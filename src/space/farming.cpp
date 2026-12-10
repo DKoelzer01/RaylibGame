@@ -275,7 +275,7 @@ bool Farm_Till(Scene& world, Planetoid& body, Vector3 ground, float radius) {
     if (gFarmTillRequest) return gFarmTillRequest(body, ground, radius); // joined (#335): the server tills
     TerrainEdit e{};
     e.till = true; e.center = ground; e.radius = radius;
-    ApplyTerrainEdit(body, e);
+    ApplyTerrainEdit(body, e, EditCause::Farming);
     QuestBook_Count("till");
     if (gSkillEvent) gSkillEvent("till", 1.0, Vector3{}); // (#919) Farming XP
     return true;
@@ -357,7 +357,7 @@ void Farm_LoadDone() {
                     if (body->densityAt(Vector3Scale(d, r)) >= ISO_LEVEL) { ground = Vector3Scale(d, r + 0.025f); break; }
                 TerrainEdit e{};
                 e.till = true; e.center = ground; e.radius = 0.75f;
-                ApplyTerrainEdit(*body, e);
+                ApplyTerrainEdit(*body, e, EditCause::Farming);
                 pl->remove(i);
                 placed[body->name + "|" + std::to_string(pl->id) + "|" + std::to_string(i)] = { body, ground };
             }

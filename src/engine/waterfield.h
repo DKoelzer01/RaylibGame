@@ -39,13 +39,16 @@ struct Brick {
     std::array<uint8_t, kBrick3> drawn{};         // the drawn water: easing toward fill (#366), read only by the chunk mesher
     std::array<uint8_t, kBrick3> shut{}; // the share of an open cell that is ground, at its bottom (#454): holds 255 - shut, water stands at shut + fill
     uint8_t kinds = 0; // bit k: some cell holds fluid of kind k
-    bool moving = false; // its water is moving (the brick is awake): thin films are drawn, not only sheets (#649)
+    bool moving = false; // its water is moving (awake, or for a hold after): its drawn current is forced, not only estimated (#649, #677)
     std::vector<int16_t> flow; // the drawn current (#677, #695): per column (x + 16 y) the solver's flow at its surface along the site's east, north (cm/s); empty: none
 };
 
 // The simulation's cell edge (m, Plan 10 W4c #642): every cell <-> metre conversion goes through it. RAYLIBGAME_FLUID_CELL
 // overrides it (A/B). A cell holds 255 fill units: CellSize()^3 m^3.
 float CellSize();
+// The thinnest water drawn as a film (fill units, ~0.5 cm; #3420): a ground-resting cell holding at least this is drawn, whether its brick is
+// awake or asleep; thinner is not. fluid.cpp redraws a cell that crosses it.
+int FilmMinFill();
 inline float CellVolume() { const float c = CellSize(); return c * c * c; }
 
 // A simulated region: a tangent frame (east, north, up: unit axes) of CellSize() cells anchored at `origin`.

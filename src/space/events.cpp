@@ -89,15 +89,15 @@ namespace {
             if (!now && !it->fold->done.load(std::memory_order_acquire)) { ++it; continue; }
             if (now) while (!it->fold->done.load(std::memory_order_acquire)) std::this_thread::yield();
             if (!PublishTerrainFold(*body, *it->fold)) {
-                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size());
-                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits); ++it; continue; }
+                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size(), EditCause::Crater);
+                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits, EditCause::Crater); ++it; continue; }
             }
             if (it->stage == Landing::Stage::Crater) {
                 std::vector<TerrainEdit> foundation;
                 PlaceMeteorite(*body, it->bottom, it->rot, &foundation);
                 if (!foundation.empty()) {
-                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size());
-                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation)); it->stage = Landing::Stage::Foundation; ++it; continue; }
+                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size(), EditCause::Crater);
+                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation), EditCause::Crater); it->stage = Landing::Stage::Foundation; ++it; continue; }
                 }
             }
             if (!now) ++landedLater;
@@ -126,8 +126,8 @@ namespace {
         // The meteorite at the bottom, half sunk (its turn rolled now: the gameplay RNG's order doesn't depend on the fold).
         const Vector3 bottom = Vector3Subtract(ground, Vector3Scale(d, 1.2f + 3.5f - 0.6f));
         const uint8_t rot = (uint8_t)GameRng_Int(0, 23);
-        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
-        else { ApplyTerrainEdit(body, c); PlaceMeteorite(body, bottom, rot, nullptr); }
+        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }, EditCause::Crater) });
+        else { ApplyTerrainEdit(body, c, EditCause::Crater); PlaceMeteorite(body, bottom, rot, nullptr); }
         if (body.trees) body.trees->addClearing(ground, 6.0f);
         ParticleBurst dust;
         dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;

@@ -52,7 +52,7 @@ SCENARIO("fluid/leak") {
         S.ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.home);
         S.r0 = c.field->radius + c.field->elevation(S.home);
         std::vector<TerrainEdit> cut = { S.box(-20.0f, 0.0f, -2.0f, 2.0f, -2.5f, 3.0f), S.box(2.0f, 40.0f, -2.0f, 2.0f, -6.0f, 3.0f) };
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.note("a 20 m reservoir behind a 2 m wall, a channel beyond (cells " + std::to_string(WaterField::CellSize()) + " m)");
         S.camera(c);
         return true;
@@ -77,7 +77,7 @@ SCENARIO("fluid/leak") {
         S.h0 = S.depthAt(*c.body, -10.0f);
         S.pastBefore = S.past(*c.body);
         std::vector<TerrainEdit> cut = { S.box(-0.2f, 2.2f, -0.5f, 0.5f, -2.0f, -1.0f) }; // 1 x 1 m through the wall, 0.5-1.5 m over the floor
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.cue();
         c.note("pool " + std::to_string(S.h0) + " m deep; the hole opened");
         return true;

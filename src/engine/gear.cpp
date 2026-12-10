@@ -3,6 +3,7 @@
 #include "itemdata.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -54,9 +55,11 @@ std::vector<GearAffix> Gear_AffixesOf(const std::string& data) {
             for (const std::string& old : seen) if (old == id) duplicate = true;
             if (!id.empty() && !number.empty() && !duplicate) {
                 char* end = nullptr;
-                const long milli = strtol(number.c_str(), &end, 10);
+                // 64-bit on purpose: `long` is 32-bit on Windows, 64-bit on Linux, so a value past 2^31 must not depend on it
+                const long long milli = strtoll(number.c_str(), &end, 10);
                 if (end && *end == '\0' && milli >= 0) {
-                    out.push_back({ id, (int)milli });
+                    // clamp instead of rejecting, so a huge roll still reads as the biggest sane value
+                    out.push_back({ id, (int)std::min<long long>(milli, INT_MAX) });
                     seen.push_back(id);
                 }
             }
@@ -214,6 +217,7 @@ void Gear_Range(const GearRow& r, int tier, float& lo, float& hi) {
 }
 
 std::vector<std::string> Gear_KindsOf(const std::string& cls) {
+    if (cls == "ranged") return { "ranged" }; // (#3386) the pseudo-class of a launcher copy (bow, sling): affix rows of kind `ranged`
     std::vector<std::string> out;
     const ComposedClass* c = Composed_Class(cls);
     if (!c) return out;
@@ -397,24 +401,18 @@ std::string Gear_Roll(const std::string& cls, const std::string& data, int rarit
     return result;
 }
 
-namespace {
 // SplitMix64 PRNG for deterministic test rolls.
-struct SplitMix64 : GearRng {
-    uint64_t state;
-    explicit SplitMix64(uint64_t seed) : state(seed) {}
-    double next() override {
-        state += 0x9E3779B97F4A7C15ULL;
-        uint64_t z = state;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-        z ^= z >> 31;
-        return (double)(z >> 11) * (1.0 / 9007199254740992.0);
-    }
-};
-} // namespace
+double GearSplitMix::next() {
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    return (double)(z >> 11) * (1.0 / 9007199254740992.0);
+}
 
 std::string Gear_RollForTest(const std::string& cls, const std::string& data, int rarity, uint64_t seed) {
-    SplitMix64 rng(seed);
+    GearSplitMix rng(seed);
     return Gear_Roll(cls, data, rarity, rng);
 }
 
@@ -440,6 +438,18 @@ TEST(Gear, AffixesReadSafely) {
     EXPECT_EQ(affixes[1].milli, 5);
     EXPECT_TRUE(Gear_AffixesOf("").empty());
     EXPECT_TRUE(Gear_AffixesOf("a=:5,x:,y:-3,z").empty());
+}
+
+TEST(Gear, AffixValueClamps) {
+    const std::vector<GearAffix> huge = Gear_AffixesOf("a=dmg_pct:99999999999");
+    ASSERT_EQ(huge.size(), 1u);
+    EXPECT_EQ(huge[0].id, "dmg_pct");
+    EXPECT_EQ(huge[0].milli, 2147483647);
+    EXPECT_TRUE(Gear_AffixesOf("a=dmg_pct:-5").empty());
+    EXPECT_TRUE(Gear_AffixesOf("a=dmg_pct:12x").empty());
+    const std::vector<GearAffix> maxInt = Gear_AffixesOf("a=dmg_pct:2147483647");
+    ASSERT_EQ(maxInt.size(), 1u);
+    EXPECT_EQ(maxInt[0].milli, 2147483647);
 }
 
 TEST(Gear, RarityNamesAndColours) {
@@ -477,7 +487,7 @@ TEST(Gear, DefaultFilesLoad) {
         EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
         for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
     }
-    EXPECT_EQ(live, 17);
+    EXPECT_EQ(live, 19);
     EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
     ASSERT_NE(Gear_Row("res_all"), nullptr);
     EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
@@ -523,7 +533,7 @@ TEST(Gear, RangeInterpolates) {
 
 TEST(Gear, EligibleByKindAndRarity) {
     ASSERT_TRUE(Composed_Load());
-    const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "poise_dmg", "stamina_cost", "durability" };
+    const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "crit_chance", "crit_dmg", "poise_dmg", "stamina_cost", "durability" };
     EXPECT_EQ(Gear_EligibleIds("weapon_sword", Composed_MakeData("bronze"), 2), sword);
     const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 2), chest);
@@ -531,6 +541,16 @@ TEST(Gear, EligibleByKindAndRarity) {
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
     EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
     EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
+}
+
+TEST(Gear, RangedKindUsesTheRangedRows) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string d = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:1500,dmg_pct:100");
+    const GearMods m = Gear_ModsOf("ranged", d);
+    EXPECT_NEAR(m.get("add_cold"), 1.5f, 1e-4f);
+    EXPECT_FLOAT_EQ(m.get("dmg_pct"), 0.0f) << "dmg_pct is a weapon-kind row, not ranged";
+    const std::vector<std::string> want = { "add_heat", "add_cold", "add_energy", "crit_chance", "crit_dmg" };
+    EXPECT_EQ(Gear_EligibleIds("ranged", "", 2), want);
 }
 
 TEST(Gear, ModsClampAndSum) {
@@ -544,11 +564,11 @@ TEST(Gear, ModsClampAndSum) {
         EXPECT_NEAR(m.get("dmg_pct"), 0.44f, 1e-4f);
         EXPECT_NEAR(m.get("durability"), 0.15f, 1e-4f);
     }
-    // crit_dmg is live=0 -> skipped
+    // crit_dmg is live since #3356: read like any affix
     {
         std::string d = ItemData::Set(sword, "a", "crit_dmg:100");
         GearMods m = Gear_ModsOf("weapon_sword", d);
-        EXPECT_EQ(m.get("crit_dmg"), 0.0f);
+        EXPECT_GT(m.get("crit_dmg"), 0.05f);
     }
     // empty data -> empty mods
     {

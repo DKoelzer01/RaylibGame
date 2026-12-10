@@ -42,6 +42,7 @@ struct DamageEvent {
     bool heavy = false;           // a heavy attack (a slash heavy bleeds)
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
+    bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
 };
 
 struct DamageResult {
@@ -53,6 +54,20 @@ struct DamageResult {
     bool parried = false;         // (#1218) a parry stopped it whole (the attacker staggers)
     bool dodged = false;          // (#1218) a dodge's invulnerability let it pass
 };
+
+// (#3356) Critical hits exist only as affix stats (crit_chance, crit_dmg) plus a small base crit on knives (gear-rarity.md).
+// chance: 0..1 per hit; bonus: the crit_dmg affix as a fraction added to the base multiplier (x1.5), so bonus 0.5 means x2.0.
+struct CritStats { float chance = 0.0f; float bonus = 0.0f; };
+constexpr float kCritBaseMultiplier = 1.5f; // GUESS
+// Rolls one crit for a hit and applies it to the event. Chance <= 0 returns false and does not advance the generator.
+// The 3-arg form takes its own generator state (tests); the 2-arg form uses the shared one (Crit_Seed), so a server's crits are
+// deterministic for a given seed and hit sequence.
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state);
+bool Crit_Roll(DamageEvent& e, const CritStats& c);
+// (#3473) predicted == true is a joined client's prediction (the server rolls the crit and sends the real hit): it never rolls,
+// e stays unchanged and the result is false; otherwise it is Crit_Roll(e, c).
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted);
+void Crit_Seed(uint32_t seed);
 
 DamageResult Combat_Damage(PlayerSession& target, const DamageEvent& e);
 struct SurvivalState;

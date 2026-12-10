@@ -39,6 +39,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <thread>
+#include <tuple>
 
 namespace {
 
@@ -147,6 +148,13 @@ struct Brick {
     Brick* nbr[6] = {};             // -x +x -y +y -z +z
     bool ready = false;             // cells classified (solid / source)
     bool keepFill = false;          // loaded from a save: the classification keeps the stored water
+    // Water a keepFill classification took out of cells that are ground now or no longer fit (#3394): cell, fill units and the
+    // fluid kind of the cell. Classify (parallel, own brick only) lists it; the step job moves it into neighbouring cells.
+    struct Lost { uint16_t cell; uint8_t units, kind; };
+    std::vector<Lost> lost;
+    // Set by an edit that ADDS ground (a dig, a lava crust or a removed part give none): only then is the water displaced. Lava
+    // cooling to rock (CrustLava) consumes its cell's lava: the rock is the lava. Cleared by the classification.
+    bool displace = false;
     bool basin = false;             // holds finite generated water (a pond): saved even once drained (#360)
     bool reach = false;             // inside a released river reach (#361): saved even once drained
     bool active = true;
@@ -171,6 +179,7 @@ struct Brick {
     int statSolid = 0; // solid cells (all solid: nothing to run, #669)
     int slot = -1;                  // GPU mode: its place in the GPU brick pool (-1: none yet)
     std::vector<FluidKernel::Vec4> faces; // CPU mode: the face flows as applied (#654: momentum between ticks; empty: at rest)
+    std::vector<int16_t> carry;           // CPU mode (#2762, FLUID_CARRY): the column pairs' sub-unit carries between ticks, 4 a cell as Grid::carry (empty: none)
     std::vector<int32_t> press;           // the pressure pass (#1168): each cell's head between ticks (CPU), or while its GPU slot is given back (empty: none)
     std::vector<int16_t> colFlow;         // the drawn current (#677): per column (x + 16 y) its flow along east, north (cm/s); empty: none yet
     std::vector<int16_t> drawnFlow; int flowStep = -100000; // the current the chunks last drew, and when (#677: a steady stream's levels never change, so it redraws on its flow)
@@ -188,6 +197,14 @@ struct Brick {
     int winTicks = 0, winFlow = 0;  // this settle window: ticks published, ticks the GPU changed it
     std::vector<int32_t> winCol; int winColN = 0; // this settle window: the columns' currents summed (cm/s, per readback) and the readbacks (#1032)
     float checkVol = 0.0f;          // its water (m^3) at the window's start: a slow drain or fill changes it, jitter does not (#680)
+    // The water surface's column records (#3450, RAYLIBGAME_WATER_HF; all unused with it off).
+    std::vector<uint32_t> rec;      // per column (x + 16 y) FluidKernel::ColumnRecord over the CPU's cells, as of its last publish that changed them (empty: none yet)
+    int recSimple = 0, recWet = 0;  // of `rec`: simple columns, columns with any water
+    bool recDirty = false;          // this publish: its cells changed, so its records and those of the bricks over and under it are computed again
+    int tile = -1;                  // its tile in the tile store (-1: none)
+    bool tileNew = false;           // the tile was handed out since the last upload: its previous records are set with its current ones
+    bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
+    long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
 inline int Height(const Brick* b, int i) { return b->shut[i] + b->fill[i]; } // where its water stands, in 255ths of the cell
@@ -213,6 +230,8 @@ struct Site {
     Vector3 origin{}, e{}, n{}, u{};
     std::unordered_map<int64_t, std::unique_ptr<Brick>> bricks;
     std::deque<Brick*> pending;     // waiting for classification
+    struct Owed { int ci, cj, ck, units, kind; }; // displaced water (#3394) waiting for its bricks to be classified, by site cell
+    std::vector<Owed> owed;
     // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step at most,
     // and the level (site cells, fractional) the fluid surface over it is held to.
     struct Spring { int ci, cj, ck, kind; float perStep, head; float acc = 0.0f; int rel = -1; float scale = 1.0f; }; // acc: fill units owed (a slow source adds < 1 a step); rel: the released reach it feeds, scale: the river's flow arriving there (#656)
@@ -403,6 +422,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     const PlanetField* pf = ref.pf;
     const float sea = pf ? pf->seaLevelRadius() : 0.0f;
     b.basin = false; b.reach = false; b.sinkRelease = -1; b.blockRelease = -1; b.blocked = 0;
+    b.lost.clear();
     const float cs = WaterField::CellSize(), hc = 0.5f * cs; // a cell, half a cell (m: W4c #642)
     std::vector<float> corner((B + 1) * (B + 1) * (B + 1), NAN); // the density at the cell corners, sampled when first needed
     for (int y = 0; y < B; ++y)
@@ -546,11 +566,15 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                     }
                 }
                 if (b.keepFill && !solid && !(fl & kSource) && b.fill[i] > 0) fl |= (b.flags[i] & kKindMask); // kept fluid stays its kind
+                const uint8_t oldFl = b.flags[i]; const int oldFill = b.fill[i];
                 b.flags[i] = fl;
                 const int tf = std::max(0, (int)tg - sh); // the generated level is a height: the ground under it holds no water (#454)
                 b.target[i] = (fl & kSource) ? (uint8_t)tf : 0;
                 if (b.keepFill) { if (solid) b.fill[i] = 0; else if (fl & kSource) b.fill[i] = (uint8_t)tf; else b.fill[i] = (uint8_t)std::min((int)b.fill[i], 255 - sh); }
                 else b.fill[i] = solid ? 0 : (uint8_t)tf;
+                // (#3394) What the cell gave up is listed, to be pushed into the cells beside it; a source's water is not (the
+                // source is infinite: it holds its level again).
+                if (b.keepFill && b.displace && oldFill > b.fill[i] && !(oldFl & kSource)) b.lost.push_back({ (uint16_t)i, (uint8_t)(oldFill - b.fill[i]), (uint8_t)CellKind(oldFl) });
             }
         }
     // Kept (loaded or reclassified) bricks pull their pond neighbours in too (#382 review): ensure() is a no-op for those
@@ -558,9 +582,9 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     // water, so a drained brick never borders the generated pond (a wall of water at the brick face).
     b.ready = true;
     b.upload = true; // GPU mode: the classified brick goes up whole
-    b.faces.clear(); // CPU mode: a (re)classified brick starts at rest (#654)
+    b.faces.clear(); b.carry.clear(); // CPU mode: a (re)classified brick starts at rest (#654)
     b.press.clear(); // and without heads (#1168: both modes; the GPU upload then gives its slot none)
-    b.keepFill = false;
+    b.keepFill = false; b.displace = false;
     b.active = true; b.idle = 0; b.changed = true;
 }
 
@@ -591,7 +615,8 @@ std::atomic<long long> pourDroppedUnits{ 0 }; // fill units pours found no room 
 // The mass ledger (#1885): fill units the CPU side added or removed since the start, by cause (Fluid::GetLedger). The kernels'
 // own changes (source cells held at their level, sinks, kernel evaporation) are not in it: a closed basin with
 // RAYLIBGAME_FLUID_NOEVAP=1 must hold its volume to what the ledger says.
-enum LedgerCause { kLedgerPoured, kLedgerTaken, kLedgerTakenFree, kLedgerSpring, kLedgerDried, kLedgerCauses };
+// displaced (#3394): ground added into wet cells pushed this water out; what found no room within reach is lost, counted here.
+enum LedgerCause { kLedgerPoured, kLedgerTaken, kLedgerTakenFree, kLedgerSpring, kLedgerDried, kLedgerDisplaced, kLedgerCauses };
 std::atomic<long long> ledgerUnits[kLedgerCauses] = {};
 long long filmFlips = 0;              // bricks whose films switched shown/hidden (stats, #660)
 long long slotReleases = 0;           // GPU slots given back by sleeping bricks (stats, #675)
@@ -603,6 +628,7 @@ void Touch(Brick* b) { if (b->settled) ++wakeTouch; b->active = true; b->idle = 
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
 // The pressure pass (#1168, CPU-only opt-in for now). Read on first use, not at static init: a scenario's s.env is set in main().
 static bool PressureOn() { static const bool on = FluidKernel::Params{}.pressure; return on; }
+bool CarryOn() { static const bool on = EnvFlag("FLUID_CARRY"); return on; } // #2762: the same switch as FluidKernel::Params::carry
 // Whether a neighbour (on face fc of a brick whose water moved) needs waking and running (#669): not a brick of solid rock
 // (water never enters it) nor a dry brick above (water rises into it only through sources, pours or levelling, which wake
 // it). Under and over a big pool they were most of every dispatch.
@@ -903,7 +929,7 @@ bool SiteHasWaterNear(Site& s, Vector3 c, float r) {
 // The bricks around a point exist (new ones queued for classification). reclassify: the ones that exist are classified again,
 // keeping their water (a terrain edit changed solidity there); false only makes the missing ones (#1414: a take ran this
 // with reclassify on, so every brick in reach went not-ready and the take, which skips those, removed nothing).
-void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true) {
+void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true, bool displace = false) {
     int ci, cj, ck;
     s.cellOf(c, ci, cj, ck);
     const int R = (int)ceilf(r / WaterField::CellSize()) + 2;
@@ -912,7 +938,7 @@ void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true) {
             for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
                 if (Brick* b = s.ensure(bi, bj, bk)) {
                     if (reclassify && b->ready) { // reclassify (solidity changed); keep the water
-                        b->ready = false; b->keepFill = true;
+                        b->ready = false; b->keepFill = true; b->displace = b->displace || displace;
                         if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                     }
                 }
@@ -962,7 +988,7 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
             }
             for (int bk = FloorDiv((int)floorf(lo - (h.depth + 3.0f) / WaterField::CellSize()), B); bk <= FloorDiv((int)ceilf(hi + 8.0f / WaterField::CellSize()), B); ++bk)
                 if (Brick* b = s.ensure(bi, bj, bk); b && b->ready) {
-                    b->ready = false; b->keepFill = true;
+                    b->ready = false; b->keepFill = true; b->displace = true; // (MaybeRelease: ground was added)
                     if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                 }
         }
@@ -1003,7 +1029,7 @@ void ApplyCommand(const Command& c) {
         if (!s && !near) return;
         if (!s) s = SiteFor(c.body, c.c, true);
         if (near) {
-            EnsureAround(*s, c.c, c.r);
+            EnsureAround(*s, c.c, c.r, true, c.m3 > 0.0f);
             if (c.m3 > 0.0f) MaybeRelease(*s, ref, c.c, c.r); // ground added into a river: release the reach (#361)
         } else {
             // Only bricks that exist: their solidity changed.
@@ -1012,7 +1038,7 @@ void ApplyCommand(const Command& c) {
             for (int bk = FloorDiv(ck - R, B); bk <= FloorDiv(ck + R, B); ++bk)
                 for (int bj = FloorDiv(cj - R, B); bj <= FloorDiv(cj + R, B); ++bj)
                     for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
-                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->keepFill = true; s->pending.push_front(b); }
+                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
         }
         return;
     }
@@ -1093,11 +1119,261 @@ void ApplyCommand(const Command& c) {
             }
 }
 
+// Water displaced by ground added into wet cells (#3394, user 2026-12-09: "Displaced into neighboring cells"). Classify lists
+// what each cell gave up (Brick::lost); the step job moves it into open cells beside and above. Water that fits nowhere within
+// reach is counted under the ledger's `displaced`, so volume = what was there - displaced, in whole fill units.
+constexpr int kDisplaceUp = 64;     // cells scanned upward in a column (16 m of 0.25 m cells): a deep pool's surface is reached
+constexpr int kDisplaceSide = 3;    // columns beside, by distance |dx| + |dy| <= this
+void CollectLost(Site& s, Brick& b) {
+    for (const Brick::Lost& l : b.lost)
+        s.owed.push_back({ b.bi * B + l.cell % B, b.bj * B + l.cell / B % B, b.bk * B + l.cell / (B * B), l.units, l.kind });
+    b.lost.clear();
+}
+// Places the owed water; returns the fill units that found no room (also added to the ledger). Order is fixed: columns by
+// (cj, ci, kind), the own column first and then the ring of columns nearer to farther (dx, then dy), each upward from the
+// lowest lost cell - never a hash order, so hosts and saves agree.
+long long PlaceOwed(Site& s) {
+    std::sort(s.owed.begin(), s.owed.end(), [](const Site::Owed& a, const Site::Owed& b) {
+        return std::tie(a.cj, a.ci, a.kind, a.ck) < std::tie(b.cj, b.ci, b.kind, b.ck); });
+    static std::vector<std::pair<int, int>> ring;
+    if (ring.empty()) {
+        for (int r = 0; r <= kDisplaceSide; ++r)
+            for (int dx = -r; dx <= r; ++dx)
+                for (int dy = -r; dy <= r; ++dy)
+                    if (abs(dx) + abs(dy) == r) ring.push_back({ dx, dy });
+    }
+    long long unplaced = 0;
+    for (size_t g = 0; g < s.owed.size();) {
+        size_t e = g; long long left = 0;
+        const Site::Owed first = s.owed[g];
+        for (; e < s.owed.size() && s.owed[e].ci == first.ci && s.owed[e].cj == first.cj && s.owed[e].kind == first.kind; ++e) left += s.owed[e].units;
+        for (size_t k = 0; k < ring.size() && left > 0; ++k)
+            for (int dz = 0; dz < kDisplaceUp && left > 0; ++dz) {
+                Brick* b; int i;
+                if (!s.cell(first.ci + ring[k].first, first.cj + ring[k].second, first.ck + dz, b, i)) continue;
+                if (b->flags[i] & (kSolid | kSource | kSink)) continue; // ground; held at their level / deleted by the kernel
+                if (b->fill[i] > 0 && CellKind(b->flags[i]) != first.kind) continue; // kinds never mix
+                const int add = (int)std::min<long long>(left, std::max(0, Cap(b, i) - b->fill[i]));
+                if (add <= 0) continue;
+                TakeKind(b, i, (uint8_t)(first.kind << kKindShift));
+                b->fill[i] = (uint8_t)(b->fill[i] + add);
+                GpuDelta(b, i, add);
+                left -= add;
+                Touch(b);
+            }
+        unplaced += left;
+        g = e;
+    }
+    s.owed.clear();
+    ledgerUnits[kLedgerDisplaced] += unplaced;
+    return unplaced;
+}
+
 // The commands a tick's job applies, taken on the main thread as it launches the job (#814): the job took them itself
 // when a worker started it, so a pour issued the same frame landed in this tick or the next by thread timing, and two
 // identical runs drifted apart.
+// ---------------------------------------------------------------------------------------------
+// The water surface's tiles (#3450, phase 1 of #3449; RAYLIBGAME_WATER_HF=1, default off). Nothing is drawn from them yet.
+//
+// A tile holds one brick's 16 x 16 column records (FluidKernel::ColumnRecord: bed, surface, kind, class) with each column's
+// current, for the last write and the one before it, so a later phase can blend between two ticks. A brick takes a tile when
+// it first has a simple column and gives it back when it holds no water. Tiles do not follow GPU slots: a sleeping brick
+// that gave its slot back keeps its tile and its last records.
+//
+// Two feeders, one rule: whoever stepped the brick last writes its tile.
+// - GPU: the flow pack (fluid_flowpack.comp) writes the tiles of the bricks it lists, every dispatch, on the GPU.
+// - CPU: the publish computes the same records from the CPU's cells for every brick whose cells (or those of the brick over
+//   or under it) changed, and queues an upload unless the last dispatch's flow pack wrote the tile from cells at least as
+//   new (card water.gotcha-gpu-mirror-lag: an upload must not overwrite a fresher GPU record). That is every changed brick
+//   in CPU mode, and in GPU mode the bricks outside the dispatch (asleep: film drying, levelling nudges), a tile just handed
+//   out, and bricks the CPU changed after the dispatch (an upload pending).
+// TilesSync (main thread, before the tick's dispatch) uploads the queue.
+//
+// The buffer, kTileWords uint32 a tile: [0, 512) the previous write (per column: record, current as the flow pack packs
+// it), [512, 1024) the current one, [1024] the tick that wrote it, [1025, 1031) the tiles of the six face neighbours
+// (-x +x -y +y -z +z, kNoTile: none), [1031] unused.
+// ---------------------------------------------------------------------------------------------
+inline bool TilesOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF"); return on; }
+constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK
+constexpr int kTilesStart = 1024, kTilesMax = 4096; // GUESS (user, 2026-12-10): 1024 tiles = 16,000 m^2 of water surface, doubling to 4096
+constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+struct TileStore {
+    std::vector<Brick*> owner;        // tile -> its brick (nullptr: free); the size is the capacity
+    std::vector<int> freeTiles;       // handed out from the back
+    int used = 0;
+    std::vector<Brick*> feed;         // bricks whose records wait for an upload (Brick::tileFeed)
+    std::vector<int> headDirty;       // tiles whose neighbour words changed
+    std::vector<uint8_t> headQueued;  // per tile: in headDirty
+    ComputeBuffer buf, listTiles;     // the tiles; per dispatch-list entry its tile (the flow pack's binding 4)
+    int bufTiles = 0;                 // tiles the buffer holds (0: not made)
+    long long dispatchSeq = 0;        // GpuTick calls: Brick::recDispatch equal to it = the last dispatch wrote the brick's tile
+    uint32_t tick = 0;                // stamped on the tiles written this tick
+    // Fluid::GetTileStats
+    long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0, gpuTiles = 0;
+    long long checks = 0, checkedTiles = 0, checkedGpu = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
+} T;
+
+inline void TileHeadDirty(int t) { if (!T.headQueued[t]) { T.headQueued[t] = 1; T.headDirty.push_back(t); } }
+inline void TileNeighboursDirty(const Brick& b) { for (const Brick* o : b.nbr) if (o && o->tile >= 0) TileHeadDirty(o->tile); }
+
+// A tile for a brick; false when the store is full (the brick stays on the marched mesh: nothing disappears).
+bool TileAlloc(Brick& b) {
+    if (T.freeTiles.empty()) {
+        const int cap = (int)T.owner.size();
+        if (cap >= kTilesMax) { ++T.refused; return false; }
+        const int grown = cap ? cap * 2 : kTilesStart;
+        T.owner.resize(grown, nullptr); T.headQueued.resize(grown, 0);
+        for (int t = grown - 1; t >= cap; --t) T.freeTiles.push_back(t); // the lowest first
+    }
+    const int t = T.freeTiles.back(); T.freeTiles.pop_back();
+    T.owner[t] = &b; b.tile = t; b.tileNew = true; ++T.used;
+    TileHeadDirty(t); TileNeighboursDirty(b);
+    return true;
+}
+void TileRelease(Brick& b) {
+    T.owner[b.tile] = nullptr; T.freeTiles.push_back(b.tile); --T.used;
+    b.tile = -1; b.tileNew = false;
+    TileNeighboursDirty(b);
+}
+
+// The CPU feeder's records of one brick, from the CPU's cells and those of the ready bricks over and under it.
+void BrickRecords(Brick& b) {
+    const Brick* up = b.nbr[5] && b.nbr[5]->ready ? b.nbr[5] : nullptr;
+    const Brick* down = b.nbr[4] && b.nbr[4]->ready ? b.nbr[4] : nullptr;
+    const auto word = [](const Brick* o, int i) { return (uint32_t)o->fill[i] | ((uint32_t)o->flags[i] << 8) | ((uint32_t)o->shut[i] << 24); };
+    const int filmMin = WaterField::FilmMinFill();
+    b.rec.resize(256);
+    b.recSimple = b.recWet = 0;
+    for (int col = 0; col < 256; ++col) {
+        uint32_t c[16];
+        for (int z = 0; z < B; ++z) c[z] = word(&b, col + B * B * z);
+        const uint32_t r = FluidKernel::ColumnRecord(c, up ? word(up, col) : FluidKernel::kNoCell, down ? word(down, col + B * B * (B - 1)) : FluidKernel::kNoCell, filmMin);
+        b.rec[col] = r;
+        b.recSimple += FluidKernel::ColClass(r) == FluidKernel::kColSimple ? 1 : 0;
+        b.recWet += r != 0u ? 1 : 0;
+    }
+}
+
+// After a publish computed a brick's records (the step job, in brick order): its tile is handed out or given back, and the
+// records are queued for upload unless the GPU's own are at least as new.
+void TileAfterRecords(Brick& b) {
+    if (b.tile < 0 && b.recSimple > 0) TileAlloc(b);
+    else if (b.tile >= 0 && b.recWet == 0) TileRelease(b);
+    if (b.tile < 0) return;
+    const auto pending = [](const Brick* o) { return o && o->upload; };
+    const bool gpuWrote = gpuMode && b.recDispatch == T.dispatchSeq && !b.upload && !pending(b.nbr[4]) && !pending(b.nbr[5]);
+    if ((b.tileNew || !gpuWrote) && !b.tileFeed) { b.tileFeed = true; T.feed.push_back(&b); }
+}
+
+// Main thread, once a tick before the step (no job running): the tile buffer is made or grown, and the queued neighbour
+// words and CPU records go up. Without compute (a headless server) there is no buffer: the records stay on the bricks.
+void TilesSync() {
+    T.tick = (uint32_t)diagTicks.load();
+    if (T.owner.empty()) return;
+    ++T.syncs;
+    if (!Compute_Available()) {
+        for (Brick* b : T.feed) b->tileFeed = false;
+        T.feed.clear();
+        for (int t : T.headDirty) T.headQueued[t] = 0;
+        T.headDirty.clear();
+        return;
+    }
+    const int cap = (int)T.owner.size();
+    if (T.bufTiles < cap) { // made, or grown: the old tiles are copied, the new ones start empty with no neighbours
+        GpuMemTag gm_("water tiles"); // VRAM accounting (#302)
+        const size_t tileBytes = (size_t)kTileWords * 4;
+        std::vector<uint32_t> init((size_t)(cap - T.bufTiles) * kTileWords, 0u);
+        for (int t = 0; t < cap - T.bufTiles; ++t) for (int f = 0; f < 6; ++f) init[(size_t)t * kTileWords + kTileNbr + f] = kNoTile;
+        ComputeBuffer nb;
+        nb.create((unsigned)(cap * tileBytes));
+        if (T.bufTiles > 0) { // glCopyBufferSubData is GL 3.1 (rlCopyShaderBuffer's direct-state call is 4.5)
+            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, nb.id);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)(T.bufTiles * tileBytes));
+            glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            T.buf.destroy();
+        }
+        T.buf = nb;
+        T.buf.upload(init.data(), (unsigned)(init.size() * 4), (unsigned)(T.bufTiles * tileBytes));
+        T.bufTiles = cap;
+    }
+    for (int t : T.headDirty) {
+        T.headQueued[t] = 0;
+        const Brick* b = T.owner[t];
+        if (!b) continue;
+        uint32_t nb[6];
+        for (int f = 0; f < 6; ++f) nb[f] = b->nbr[f] && b->nbr[f]->tile >= 0 ? (uint32_t)b->nbr[f]->tile : kNoTile;
+        T.buf.upload(nb, sizeof nb, (unsigned)((t * kTileWords + kTileNbr) * 4));
+        T.upBytes += sizeof nb;
+    }
+    T.headDirty.clear();
+    for (Brick* b : T.feed) {
+        b->tileFeed = false;
+        if (b->tile < 0 || b->rec.size() != 256) continue;
+        static uint32_t words[kTileCur + 1]; // the records with their currents, then the tick: contiguous in the tile
+        for (int c = 0; c < 256; ++c) {
+            words[2 * c] = b->rec[c];
+            words[2 * c + 1] = b->colFlow.size() == 512 ? ((uint32_t)(uint16_t)b->colFlow[2 * c] | ((uint32_t)(uint16_t)b->colFlow[2 * c + 1] << 16)) : 0u;
+        }
+        words[kTileCur] = T.tick;
+        const unsigned at = (unsigned)(b->tile * kTileWords * 4), half = kTileCur * 4;
+        if (b->tileNew) { T.buf.upload(words, half, at); T.upBytes += half; } // a fresh tile has no history: previous = current
+        else { // the tile's last write becomes its previous one, on the GPU
+            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, T.buf.id);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)(at + half), (GLintptr)at, (GLsizeiptr)half);
+            glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        }
+        T.buf.upload(words, half + 4, at + half);
+        T.upBytes += half + 4;
+        ++T.upTiles;
+        b->tileNew = false;
+    }
+    T.feed.clear();
+}
+
+// Tests (RAYLIBGAME_WATER_HF_CHECK=1, in lockstep; scenario fluid/column-records): the rule "GPU and C++ column records are
+// equal". Every tick, after the sync and before the step, the tile buffer is downloaded and each tile's current records are
+// compared with the C++ records of its brick: in lockstep the CPU's cells are the GPU's, so the tiles the last dispatch's
+// flow pack wrote must equal them word for word, and so must the uploaded ones (the upload path).
+void TilesCheck() {
+    if (T.bufTiles <= 0) return;
+    static std::vector<uint32_t> all;
+    all.resize((size_t)T.bufTiles * kTileWords);
+    T.buf.download(all.data(), (unsigned)(all.size() * 4));
+    ++T.checks;
+    for (int t = 0; t < T.bufTiles; ++t) {
+        const Brick* b = T.owner[t];
+        if (!b || b->rec.size() != 256) continue;
+        const uint32_t* tw = &all[(size_t)t * kTileWords];
+        ++T.checkedTiles;
+        if (gpuMode && b->recDispatch == T.dispatchSeq && tw[kTileTick] != T.tick) ++T.checkedGpu; // written by the last flow pack, not uploaded since
+        for (int c = 0; c < 256; ++c) {
+            const uint32_t gpu = tw[kTileCur + 2 * c], cpu = b->rec[c];
+            ++T.checkedColumns;
+            T.checkedSimple += FluidKernel::ColClass(cpu) == FluidKernel::kColSimple ? 1 : 0;
+            T.checkedComplex += FluidKernel::ColClass(cpu) == FluidKernel::kColComplex ? 1 : 0;
+            if (gpu == cpu) continue;
+            if (++T.mismatches <= 16)
+                printf("fluid tiles: MISMATCH tick %u brick %d,%d,%d column %d,%d: tile %08x (surface %d bed %d kind %d class %u), C++ %08x (surface %d bed %d kind %d class %u); stamp %u, dispatch %lld of %lld\n",
+                       T.tick, b->bi, b->bj, b->bk, c % B, c / B, gpu, FluidKernel::ColSurface(gpu), FluidKernel::ColBed(gpu), FluidKernel::ColKind(gpu), FluidKernel::ColClass(gpu),
+                       cpu, FluidKernel::ColSurface(cpu), FluidKernel::ColBed(cpu), FluidKernel::ColKind(cpu), FluidKernel::ColClass(cpu), tw[kTileTick], b->recDispatch, T.dispatchSeq);
+        }
+    }
+}
+
+// A new world or a load: every tile and the buffer go (the bricks holding them go with their sites).
+void TilesReset() {
+    T.owner.clear(); T.freeTiles.clear(); T.headQueued.clear(); T.headDirty.clear(); T.feed.clear();
+    T.used = 0;
+    if (T.buf.id) T.buf.destroy();
+    T.bufTiles = 0;
+}
+
 std::vector<Command> jobCommands;
-bool gInlineGpu = false;   // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
+bool gInlineGpu = false;  // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
 void GpuTick(int n);       // GPU mode's step (below)
 
 void RunJob() {
@@ -1125,6 +1401,9 @@ void RunJob() {
         ParallelParts(WorldJobs(), (int)work.size(), [&work](int k) { Work& w = work[k]; Classify(*w.s, *w.b, *w.ref, w.faces); },
                       -3.0f, JobTag::Fluid); // this thread takes its share; no hang with one worker (#1671)
         static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+        for (Work& w : work) CollectLost(*w.s, *w.b);
+        // Displaced water goes into neighbouring cells once the site's bricks are all classified (#3394).
+        for (auto& s : sites) if (!s->owed.empty() && s->pending.empty()) PlaceOwed(*s);
         for (Work& w : work) {
             for (Brick* o : w.b->nbr) if (o) Touch(o); // neighbours wake: water may now flow in or out
             // A pond's water at a face: the brick next to it holds more of the pond (#360: it joins whole).
@@ -1164,6 +1443,7 @@ void RunJob() {
         std::shared_ptr<WaterField::Brick> pb;
         int box[8][7]; int boxes = 0; // per 8^3 octant: cell range (x0 y0 z0 x1 y1 z1, brick-local) and the largest change
         bool settledNow = false, flip = false;
+        bool records = false; // its column records were computed this publish (#3450)
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1204,6 +1484,7 @@ void RunJob() {
                         }
                 if (dried) { b.changed = true; b.statSet = false; if (gpuMode && b.slot >= 0) b.upload = true; }
             }
+            if (TilesOn()) b.recDirty = b.changed || b.rec.empty(); // (#3450) its column records are computed again below
             if (b.changed || !b.statSet) { // kinds in the brick (bit k), wet cells, volumes: recounted when it changed
                 uint8_t kindsHere = 0;
                 int wet = 0, vol = 0, other = 0, solid = 0;
@@ -1262,7 +1543,10 @@ void RunJob() {
                     if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && gpuMode && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
                     else if (maxd <= kSettleDiff && volumeHeld) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
-                        b.faces.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
+                        b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
+                        // and no current drawn on a sleeping pool (#3417); a stream that sleeps while it still flows (lockstep has no
+                        // steady bricks, #680) keeps drawing its last one
+                        if (!flowing && !b.colFlow.empty()) std::fill(b.colFlow.begin(), b.colFlow.end(), (int16_t)0);
                     }
                     else b.steady = false;
                     b.check = b.fill; b.checkStep = stepCount; b.winTicks = b.winFlow = 0; b.winColN = 0; std::fill(b.winCol.begin(), b.winCol.end(), 0); b.checkVol = b.statVolume + b.statOther;
@@ -1340,8 +1624,11 @@ void RunJob() {
             // Per 8^3 octant of the brick (#381: one box over scattered changes marked a whole brick's chunks).
             int c0[8][3], c1[8][3], mag[8] = {}; // mag: the largest change in each (coarse chunks wait for a bigger one, world.cpp)
             for (int o = 0; o < 8; ++o) { c0[o][0] = c0[o][1] = c0[o][2] = B; c1[o][0] = c1[o][1] = c1[o][2] = -1; }
+            const int filmMin = WaterField::FilmMinFill();
             for (int i = 0; i < B3; ++i) {
-                const bool v = !b.drawnSet || abs((int)b.disp[i] - (int)b.drawn[i]) >= 6 || ((b.flags[i] ^ b.drawnFlags[i]) & kSolid) ||
+                // A cell crossing the film rule (wet <-> dry, ~0.5 cm, #3420) redraws even when it moved under 6 units: a film cell
+                // draining to 0 or gaining 1-5 units left a hole or a patch until a neighbour's change rebuilt the chunk.
+                const bool v = !b.drawnSet || abs((int)b.disp[i] - (int)b.drawn[i]) >= 6 || ((b.disp[i] >= filmMin) != (b.drawn[i] >= filmMin)) || ((b.flags[i] ^ b.drawnFlags[i]) & kSolid) ||
                                (b.disp[i] && ((b.flags[i] ^ b.drawnFlags[i]) & kKindMask)) || (movedFlip && b.disp[i] > 0 && b.disp[i] < 64) ||
                                (flowRedraw && b.disp[i] > 0 && b.disp[i] < 255); // the surface cells, for their current
                 if (!v) continue;
@@ -1364,6 +1651,21 @@ void RunJob() {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
+        // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
+        // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
+        if (TilesOn()) {
+            ParallelParts(WorldJobs(), parts, [&](int part) {
+                for (int k = part; k < n; k += parts) {
+                    Brick& b = *outs[k].b;
+                    outs[k].records = b.recDirty || (b.nbr[4] && b.nbr[4]->recDirty) || (b.nbr[5] && b.nbr[5]->recDirty);
+                    if (outs[k].records) BrickRecords(b);
+                }
+            }, -3.0f, JobTag::Fluid);
+            for (PubOut& out : outs) {
+                out.b->recDirty = false;
+                if (out.records) TileAfterRecords(*out.b);
+            }
+        }
     }
     for (PubOut& out : outs) {
         const Brick& b = *out.b;
@@ -1486,6 +1788,7 @@ struct GpuState {
     ComputeBuffer packed;
     unsigned rbBuf = 0; unsigned char* rbPtr = nullptr; size_t rbCap = 0; void* rbFence = nullptr; size_t rbFlagsBytes = 0, rbSinkAt = 0, rbSinkBytes = 0; bool sinkOn = false; // sinkOn: some release measures its outflow (#656); rbSinkAt: its counters in the mapped buffer
     size_t rbFlowAt = 0, rbFlowBytes = 0; // the drawn current's columns in the mapped buffer (#677), after the sink counters
+    size_t flowDownBytes = 0;             // synchronous readback (lockstep, #3417): the columns waiting in flowPacked for the download
     bool asyncRb = false;
     // The dry-cell skip (#675, fluid_groups.comp): per slot 3 substeps x 64 group bits (wet), the listed groups + dispatch args.
     ComputeProgram groups;
@@ -1520,7 +1823,7 @@ std::mutex flowMx;
 
 constexpr unsigned kCellsPerBrick = (unsigned)B3;
 constexpr unsigned kFacePBytes = 8, kFaceNBytes = 16; // half-precision face flows a cell (#675; were 16 and 32)
-constexpr unsigned kColBytes = 20;                    // the column flow's scratch a cell (#680: delta, demand, capacity, codes)
+constexpr unsigned kColBytes = 28;                    // the column flow's scratch a cell (#680: delta, demand, capacity, codes; #2762: the pairs' carries)
 
 bool GpuInit() {
     if (G.init) return G.ok;
@@ -1544,7 +1847,8 @@ bool GpuInit() {
         // Lockstep (tests) reads each dispatch back as it ends (GpuTick, #680): synchronously.
         G.asyncRb = !EnvFlag("RAYLIBGAME_FLUID_SYNC_READBACK") && !EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP") && GL_Caps().bufferStorage && glad_glFenceSync && G.pack.load("resources/compute/fluid_pack.comp");
         if (G.asyncRb) G.packed.create(64 * kCellsPerBrick * 2);
-        G.realFlow = G.asyncRb && !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0) && G.flowPack.load("resources/compute/fluid_flowpack.comp");
+        // Not tied to the async readback (#3417): lockstep and the download path read the current back synchronously too.
+        G.realFlow = !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0) && G.flowPack.load("resources/compute/fluid_flowpack.comp");
         if (G.realFlow) G.flowPacked.create(64 * 256 * 4);
         G.groupsOn = !(getenv("RAYLIBGAME_FLUID_GROUPS") && atoi(getenv("RAYLIBGAME_FLUID_GROUPS")) == 0) && glad_glDispatchComputeIndirect && G.groups.load("resources/compute/fluid_groups.comp");
         if (G.groupsOn) {
@@ -1588,6 +1892,13 @@ void GpuGrow(int need) {
     G.nbrDirty = true;
 }
 
+// #2762: a slot's column scratch holds its pairs' carries between substeps: zero the whole record (delta, demand, capacity and codes are rewritten every substep).
+void GpuZeroCarry(int slot) {
+    if (!CarryOn() || !G.colOn || slot < 0) return;
+    static const std::vector<unsigned> noCol((size_t)kCellsPerBrick * kColBytes / 4, 0u);
+    G.col.upload(noCol.data(), kCellsPerBrick * kColBytes, slot * kCellsPerBrick * kColBytes);
+}
+
 void GpuUploadBrick(const Brick& b) {
     static std::vector<unsigned> packed(kCellsPerBrick);
     for (int i = 0; i < B3; ++i) packed[i] = b.fill[i] | ((unsigned)b.flags[i] << 8) | ((unsigned)b.target[i] << 16) | ((unsigned)b.shut[i] << 24); // shut in bits 24-31 (#454)
@@ -1595,6 +1906,7 @@ void GpuUploadBrick(const Brick& b) {
     G.b.upload(packed.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
     static const std::vector<float> noFlow((size_t)kCellsPerBrick * 4, 0.0f); // a (re)classified brick starts at rest (#642)
     G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, b.slot * kCellsPerBrick * kFacePBytes);
+    GpuZeroCarry(b.slot);
     if (PressureOn()) { // (#1168) the heads it had when its slot was given back (as the CPU keeps them), else none
         static const std::vector<int32_t> none(kCellsPerBrick, 0);
         G.press.upload(b.press.size() == (size_t)kCellsPerBrick ? b.press.data() : none.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
@@ -1686,6 +1998,53 @@ void creditSinks(const unsigned* units, int slots) {
     }
 }
 
+// The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp), for the first
+// `count` bricks of the dispatch list. Reads the cells and the faces only: the simulated water is untouched.
+void dispatchFlowPack(size_t count, int bricks) {
+    const size_t flowBytes = count * 256 * 4;
+    if (G.flowPacked.bytes < flowBytes) G.flowPacked.resize((unsigned)(flowBytes * 2));
+    G.flowPack.use();
+    G.flowPack.setUint("count", (unsigned)count);
+    const float cs = WaterField::CellSize();
+    rlSetUniform(G.flowPack.uniform("cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
+    G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
+    { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
+    G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
+    // The water surface's column records (#3450): the listed bricks that hold a tile get theirs written in the same pass
+    // (bindings 2, 4 and 5; the step binds its own buffers there again before its next dispatch).
+    const bool records = TilesOn() && T.bufTiles > 0;
+    G.flowPack.setInt("records", records ? 1 : 0);
+    if (records) {
+        static std::vector<uint32_t> tileOf;
+        tileOf.resize(count);
+        for (size_t li = 0; li < count; ++li) {
+            Brick* br = G.owner[G.lastList[li]];
+            const bool has = br && br->tile >= 0 && br->tile < T.bufTiles;
+            tileOf[li] = has ? (uint32_t)br->tile : kNoTile;
+            if (has) { br->recDispatch = T.dispatchSeq; ++T.gpuTiles; }
+        }
+        const unsigned listBytes = (unsigned)(count * 4);
+        if (!T.listTiles.id) T.listTiles.create(std::max(listBytes * 2, 256u));
+        else if (T.listTiles.bytes < listBytes) T.listTiles.resize(listBytes * 2);
+        T.listTiles.upload(tileOf.data(), listBytes);
+        T.upBytes += listBytes;
+        G.flowPack.setInt("filmMin", WaterField::FilmMinFill());
+        G.flowPack.setUint("tick", T.tick);
+        G.nbrs.bind(2); T.listTiles.bind(4); T.buf.bind(5);
+    }
+    G.flowPack.dispatch(1, bricks);
+}
+
+// Keeps a brick's drawn current from `fp` (256 columns, east in the low 16 bits and north in the high), and sums it into the
+// settle window (#1032).
+void takeColFlow(Brick* br, const uint32_t* fp) {
+    br->colFlow.resize(512);
+    for (int c = 0; c < 256; ++c) { const uint32_t v = fp[c]; br->colFlow[2 * c] = (int16_t)(v & 0xFFFFu); br->colFlow[2 * c + 1] = (int16_t)(v >> 16); }
+    if (br->winCol.size() != 512) br->winCol.assign(512, 0); // the settle window's sum (#1032)
+    for (int k = 0; k < 512; ++k) br->winCol[k] += br->colFlow[k];
+    ++br->winColN;
+}
+
 // 1. of GpuTick: the results of the last dispatch - which bricks changed (and want neighbours), then their cells. Also right
 // after the dispatch in lockstep (#680: a tick's commands then meet the state the GPU is about to step, as on the CPU).
 void GpuReadback() {
@@ -1717,18 +2076,24 @@ void GpuReadback() {
                 const size_t n = std::min(G.lastList.size(), G.rbFlowBytes / (256 * 4));
                 for (size_t li = 0; li < n; ++li) {
                     Brick* br = G.owner[G.lastList[li]];
-                    if (!br) continue;
-                    br->colFlow.resize(512);
-                    for (int c = 0; c < 256; ++c) { const uint32_t v = fp[li * 256 + c]; br->colFlow[2 * c] = (int16_t)(v & 0xFFFFu); br->colFlow[2 * c + 1] = (int16_t)(v >> 16); }
-                    if (br->winCol.size() != 512) br->winCol.assign(512, 0); // the settle window's sum (#1032)
-                    for (int k = 0; k < 512; ++k) br->winCol[k] += br->colFlow[k];
-                    ++br->winColN;
+                    if (br) takeColFlow(br, fp + li * 256);
                 }
             }
         } else {
             flagsV.resize(G.capacity);
             G.flags.download(flagsV.data(), G.capacity * 4);
             flags = flagsV.data();
+            // The same current by a synchronous download (lockstep and the no-buffer-storage path, #3417: they drew the
+            // surface-slope estimate instead).
+            if (G.flowDownBytes) {
+                static std::vector<uint32_t> fpv;
+                fpv.resize(G.flowDownBytes / 4);
+                G.flowPacked.download(fpv.data(), (unsigned)G.flowDownBytes);
+                const size_t n = std::min(G.lastList.size(), G.flowDownBytes / (256 * 4));
+                for (size_t li = 0; li < n; ++li)
+                    if (Brick* br = G.owner[G.lastList[li]]) takeColFlow(br, fpv.data() + li * 256);
+                G.flowDownBytes = 0;
+            }
         }
         const int flagSlots = packed ? (int)(G.rbFlagsBytes / 4) : G.capacity;
         static std::vector<unsigned> cells(kCellsPerBrick);
@@ -1818,6 +2183,7 @@ void GpuReadback() {
 
 void GpuTick(int n) {
     ++diagDispatches;
+    ++T.dispatchSeq; // (#3450) a tile is the GPU's only if this dispatch's flow pack writes it
     G.sinkOn = false;
     for (auto& s : sites) for (const Site::Release& r : s->releases) G.sinkOn = G.sinkOn || r.piece >= 0;
     static int sinkTick = 0;
@@ -1930,7 +2296,7 @@ void GpuTick(int n) {
                 Brick& br = *kv.second;
                 if (!br.zeroFaces) continue;
                 br.zeroFaces = false;
-                if (br.slot >= 0) G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, br.slot * kCellsPerBrick * kFacePBytes);
+                if (br.slot >= 0) { G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, br.slot * kCellsPerBrick * kFacePBytes); GpuZeroCarry(br.slot); }
             }
     }
     // 4. The bricks to run: the awake ones and their neighbours (flux only between bricks both in the set).
@@ -1978,6 +2344,7 @@ void GpuTick(int n) {
     }
     static const bool advectOn = !EnvFlag("FLUID_NOADVECT");
     G.step.setInt("columns", G.colOn ? 1 : 0); // the column-pair flow (#680): its passes in fluid_step.comp
+    G.step.setInt("carryOn", (G.colOn && CarryOn()) ? 1 : 0); // #2762: the sub-unit carry
     G.step.setInt("advect", advectOn ? 1 : 0);
     if (G.colOn) G.col.bind(13);
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // tests: specks kept (water accounting, #454)
@@ -2030,17 +2397,7 @@ void GpuTick(int n) {
         const size_t sinkBytes = G.sinkOn ? (size_t)G.capacity * 4 : 0; // released reaches' sink counters (#656)
         // The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp).
         const size_t flowBytes = G.realFlow ? (size_t)list.size() * 256 * 4 : 0;
-        if (flowBytes) {
-            if (G.flowPacked.bytes < flowBytes) G.flowPacked.resize((unsigned)(flowBytes * 2));
-            G.flowPack.use();
-            G.flowPack.setUint("count", (unsigned)list.size());
-            const float cs = WaterField::CellSize();
-            rlSetUniform(G.flowPack.uniform("cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
-            G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
-            { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
-            G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
-            G.flowPack.dispatch(1, bricks);
-        }
+        if (flowBytes) dispatchFlowPack(list.size(), bricks);
         const size_t total = flagsBytes + packedBytes + sinkBytes + flowBytes; // mapped: flags, cells, sink counters, current
         if (G.rbCap < total) {
             if (G.rbBuf) { glDeleteBuffers(1, (GLuint*)&G.rbBuf); G.rbBuf = 0; G.rbPtr = nullptr; }
@@ -2078,6 +2435,10 @@ void GpuTick(int n) {
         G.rbFlowAt = flagsBytes + packedBytes + sinkBytes; G.rbFlowBytes = flowBytes;
         G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
+    } else if (G.realFlow) {
+        // Synchronous readback (lockstep, #3417): the current is packed now and downloaded with the cells in GpuReadback.
+        dispatchFlowPack(list.size(), bricks);
+        G.flowDownBytes = list.size() * 256 * 4;
     }
     // Lockstep (tests, #680): read this dispatch back now (synchronously), so the job that follows places its commands on
     // the state the GPU just reached - the CPU's order (commands, then the substeps) - instead of a dispatch behind.
@@ -2131,6 +2492,10 @@ void CpuTick(int n) {
         std::copy(c, c + B3, &g.b[(size_t)i * B3]);
         if (b->faces.size() == (size_t)B3) std::copy(b->faces.begin(), b->faces.end(), &g.faceP[(size_t)i * B3]);
         else std::fill(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3, FluidKernel::Vec4{});
+        if (CarryOn()) { // #2762: the pairs' carries, as the faces
+            int16_t* dst = &g.carry[(size_t)i * B3 * 4];
+            if (b->carry.size() == (size_t)B3 * 4) std::copy(b->carry.begin(), b->carry.end(), dst); else std::fill(dst, dst + (size_t)B3 * 4, (int16_t)0);
+        }
         if (PressureOn()) { // (#1168) the heads, as the faces; a brick new to the sim starts at none (the first substep fills them)
             if (b->press.size() == (size_t)B3) std::copy(b->press.begin(), b->press.end(), &g.pr[(size_t)i * B3]);
             else std::fill(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3, 0);
@@ -2168,6 +2533,8 @@ void CpuTick(int n) {
     ParallelSlots(processedCount, [&](int i) {
         Brick* br = slots[i];
         br->faces.assign(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3);
+        if (p.columns) { br->colFlow.resize(512); FluidKernel::ColumnCurrent(g, p, i, br->colFlow.data()); } // the drawn current from the run bottoms (#3418)
+        if (CarryOn()) br->carry.assign(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4);
         if (PressureOn()) br->press.assign(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3); // (#1168)
         { // the skip's history for the next tick (#747): this tick's last two substeps' wet groups
             const uint32_t* m = &g.gmask[(size_t)i * 6];
@@ -2209,7 +2576,7 @@ void CpuTick(int n) {
             }
     }
     FlushEnsures(); // the missing bricks asked for, in one fixed order (#982)
-    for (int i = 0; i < processedCount; ++i) if (!slots[i]->active) slots[i]->faces.clear(); // asleep: no momentum (#855, GpuTick)
+    for (int i = 0; i < processedCount; ++i) if (!slots[i]->active) { slots[i]->faces.clear(); slots[i]->carry.clear(); } // asleep: no momentum (#855, GpuTick)
     for (Brick* b : slots) b->cpuSlot = -1;
 }
 
@@ -2233,6 +2600,7 @@ void Fluid::Reset() {
     WaitIdle();
     std::lock_guard<std::mutex> lock(simMx);
     GpuReset(); // the GPU pool forgets its bricks (before the sites holding them go)
+    TilesReset(); // and the water surface's tiles (#3450)
     partSnaps.clear(); // build parts are read again from the new world (#391)
     sites.clear();
     refs.clear();
@@ -2246,6 +2614,16 @@ void Fluid::Reset() {
     WaterField::Clear(); // only generated water until the simulation publishes again
     WaterSurface::Clear(); // the old world's water surface map (#639): a new field may reuse its address
     accum = 0.0;
+}
+
+Fluid::TileStats Fluid::GetTileStats() {
+    std::lock_guard<std::mutex> lock(simMx);
+    TileStats s;
+    s.tiles = T.used; s.capacity = (int)T.owner.size(); s.onGpu = T.bufTiles > 0;
+    s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles; s.gpuTiles = T.gpuTiles;
+    s.checks = T.checks; s.checkedTiles = T.checkedTiles; s.checkedGpuTiles = T.checkedGpu;
+    s.checkedColumns = T.checkedColumns; s.checkedSimple = T.checkedSimple; s.checkedComplex = T.checkedComplex; s.mismatches = T.mismatches;
+    return s;
 }
 
 void Fluid::OnTerrainEdit(Planetoid& body, Vector3 localCentre, float radius, bool adds) {
@@ -2321,7 +2699,7 @@ Fluid::Ledger Fluid::GetLedger() {
     Ledger l;
     l.poured = ledgerUnits[kLedgerPoured].load() * u; l.taken = ledgerUnits[kLedgerTaken].load() * u;
     l.takenFree = ledgerUnits[kLedgerTakenFree].load() * u; l.spring = ledgerUnits[kLedgerSpring].load() * u;
-    l.dried = ledgerUnits[kLedgerDried].load() * u;
+    l.dried = ledgerUnits[kLedgerDried].load() * u; l.displaced = ledgerUnits[kLedgerDisplaced].load() * u;
     return l;
 }
 
@@ -2616,9 +2994,13 @@ static void CrustLava() {
         TerrainEdit e;
         e.center = at; e.radius = 0.55f * cell; e.strength = 0.0f;
         e.fill = true; e.paint = (int)VoxelMaterial::Basalt;
-        ApplyTerrainEdits(*p, &e, 1);
+        ApplyTerrainEdits(*p, &e, 1, EditCause::Fluid);
     }
 }
+
+static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep grid (#3427)
+static long long gLockstepLast = -1;   // the last lockstep tick run
+void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
 
 void Fluid::Update(Scene& world, float dt) {
     CrustLava();
@@ -2630,10 +3012,9 @@ void Fluid::Update(Scene& world, float dt) {
     if (lockstep) {
         // Ticks on the simulation's clock (#814): accumulating frame times put them at a phase the frames before play (the
         // loading screen) decided, so two identical runs poured into different ticks.
-        static long long lastTick = -1;
-        const long long tick = (long long)std::floor(SimTime() / kTickSeconds + 1e-9);
-        if (tick == lastTick) return;
-        lastTick = tick;
+        const long long tick = (long long)std::floor((SimTime() - gLockstepOrigin) / kTickSeconds + 1e-9);
+        if (tick == gLockstepLast) return;
+        gLockstepLast = tick;
         accum = kTickSeconds;
     }
     if (accum < kTickSeconds) return;
@@ -2655,6 +3036,11 @@ void Fluid::Update(Scene& world, float dt) {
         std::lock_guard<std::mutex> lock(simMx); // free: no job is running
         static bool decided = false;
         if (!decided) { decided = true; gpuMode = !EnvFlag("FLUID_CPU") && GpuInit(); }
+        if (TilesOn()) { // (#3450) the water surface's tiles: the last publish's uploads, before this tick's dispatch
+            TilesSync();
+            static const bool check = EnvFlag("RAYLIBGAME_WATER_HF_CHECK") && lockstep;
+            if (check) TilesCheck();
+        }
         if (gpuMode && !G.lastList.empty()) work = true; // the last dispatch's results still to read back
         for (auto& s : sites) {
             if (!s->pending.empty()) work = true;
@@ -3201,6 +3587,22 @@ bool Fluid::SteadyAt(const Planetoid& body, Vector3 local) {
     return false;
 }
 
+// Tests (#3417, #3418): the solver's current the mesher draws over the column holding a body-local point, m/s; -1 when the
+// brick has published none (the mesher then falls back to a slope estimate).
+float Fluid::DrawnCurrentAt(const Planetoid& body, Vector3 local) {
+    std::lock_guard<std::mutex> lock(simMx);
+    for (auto& s : sites) {
+        if (s->body != body.id) continue;
+        int ci, cj, ck;
+        s->cellOf(local, ci, cj, ck);
+        Brick* b; int i;
+        if (!s->cell(ci, cj, ck, b, i) || b->colFlow.size() != 512) continue;
+        const int col = i % 256; // x + 16 y
+        return 0.01f * hypotf((float)b->colFlow[2 * col], (float)b->colFlow[2 * col + 1]);
+    }
+    return -1.0f;
+}
+
 std::string Fluid::DebugAwake() {
     // Tests (#935): why Asleep() stays false - pending bricks, and the awake ones by state (the first few in full).
     std::lock_guard<std::mutex> lock(simMx);
@@ -3296,11 +3698,11 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
 }
 
 // Reclassifying a wet brick whose ground changed (keepFill: ground added by a terrain edit or a part, #2526 step 5). The water
-// is re-projected onto new cells, so its total in integer fill units must be exact: after = before - what the new ground
-// displaced, and that is exactly the water that stood in cells now solid plus what no longer fits a cell the ground partly fills
-// (shut). Nothing may appear, and cells the ground did not touch must be bit-identical. (The mass ledger has no cause for this
-// loss: the check here is the only accounting of it.) Site axes: e = +x, n = +z, up = +y, so the body-local y of a cell is its
-// height; ground is a signed-height field `sd` (open > 0), density as the terrain's: ISO_LEVEL - sd * gradient per voxel.
+// the new ground displaces is pushed into the open cells beside and above (#3394, user 2026-12-09: "Displaced into neighboring
+// cells"); what fits nowhere within reach is counted as the ledger's `displaced`. The total in integer fill units is exact:
+// before = after + displaced, nothing appears, and cells the ground did not touch keep their water. Site axes: e = +x, n = +z,
+// up = +y, so the body-local y of a cell is its height (the cell's `z` index below); ground is a signed-height field `sd`
+// (open > 0), density as the terrain's: ISO_LEVEL - sd * gradient per voxel.
 namespace {
 class ReclassField : public DensityField {
 public:
@@ -3318,14 +3720,25 @@ FieldPtr PlaneGround(float top) { const float cs = WaterField::CellSize(); retur
 FieldPtr SlabGround(float lo, float hi) { const float cs = WaterField::CellSize(); return std::make_shared<ReclassField>([=](Vector3 p) { return std::max(lo * cs - p.y, p.y - hi * cs); }); }
 FieldPtr WallGround(float lo, float hi) { const float cs = WaterField::CellSize(); return std::make_shared<ReclassField>([=](Vector3 p) { return std::max(lo * cs - p.x, p.x - hi * cs); }); }
 FieldPtr NoGround() { return std::make_shared<ReclassField>([](Vector3) { return 1.0f; }); }
+// A flat gap: floor under cell `lo`, roof from cell `hi` up, and (when `block`) a 2 x 2 column block over cells x, z 8 and 9 that
+// closes the gap there.
+FieldPtr GapGround(float lo, float hi, bool block) {
+    const float cs = WaterField::CellSize();
+    return std::make_shared<ReclassField>([=](Vector3 p) {
+        float sd = std::min(p.y - lo * cs, hi * cs - p.y);
+        if (block) sd = std::min(sd, std::max({ fabsf(p.x - 9.0f * cs) - cs, fabsf(p.z - 9.0f * cs) - cs, fabsf(p.y - 0.5f * (lo + hi) * cs) - 0.5f * (hi - lo) * cs }));
+        return sd;
+    });
+}
 
 struct ReclassRig {
     Site site;
-    ReclassRig() { site.origin = { 0, 0, 0 }; site.e = { 1, 0, 0 }; site.n = { 0, 0, 1 }; site.u = { 0, 1, 0 }; }
-    static void Classify(const Site& s, Brick& b, FieldPtr f, bool keep) {
+    long long ledger0 = 0; // the displaced counter when the rig was made
+    ReclassRig() { site.origin = { 0, 0, 0 }; site.e = { 1, 0, 0 }; site.n = { 0, 0, 1 }; site.u = { 0, 1, 0 }; ledger0 = ledgerUnits[kLedgerDisplaced].load(); }
+    static void Classify(const Site& s, Brick& b, FieldPtr f, bool keep, bool displace = true) {
         BodyRef ref; ref.field = std::move(f);
         uint8_t faces = 0;
-        b.keepFill = keep;
+        b.keepFill = keep; b.displace = keep && displace;
         ::Classify(s, b, ref, faces);
     }
     // A brick classified on `ground`, then filled: each open cell takes fillOf(x, y, z), at most what it holds.
@@ -3341,156 +3754,291 @@ struct ReclassRig {
                 }
         return b;
     }
-};
-
-struct ReclassTally {
-    long long before = 0, after = 0, inGround = 0, overCap = 0; // fill units; inGround: stood in cells now solid; overCap: no longer fits
-    int solid = 0, bad = 0;                                     // solid cells after; cells not exactly 0 (solid) or min(was, room)
-    ReclassTally& operator+=(const ReclassTally& o) { before += o.before; after += o.after; inGround += o.inGround; overCap += o.overCap; solid += o.solid; bad += o.bad; return *this; }
-};
-ReclassTally ReclassAccount(const Brick& b, const std::array<uint8_t, B3>& was) {
-    ReclassTally t;
-    for (int i = 0; i < B3; ++i) {
-        const bool g = (b.flags[i] & kSolid) != 0;
-        t.before += was[i]; t.after += b.fill[i]; t.solid += g ? 1 : 0;
-        if (g) t.inGround += was[i]; else t.overCap += std::max(0, (int)was[i] - (255 - (int)b.shut[i]));
-        t.bad += (int)b.fill[i] != (g ? 0 : std::min((int)was[i], 255 - (int)b.shut[i])) || b.fill[i] > was[i] ? 1 : 0;
+    Brick* Put(std::unique_ptr<Brick> b) { Brick* p = b.get(); site.bricks[Key(p->bi, p->bj, p->bk)] = std::move(b); return p; }
+    long long Water() const { long long t = 0; for (const auto& kv : site.bricks) for (uint8_t f : kv.second->fill) t += f; return t; }
+    long long displacedLedger() const { return ledgerUnits[kLedgerDisplaced].load() - ledger0; }
+    // The step job's part: classify the bricks again on the new ground, collect what they gave up; place it unless `hold`.
+    bool displace = true; // false: an edit that adds no ground (a lava crust, a dig)
+    long long Reclassify(FieldPtr ground, bool place = true) {
+        for (auto& kv : site.bricks) Classify(site, *kv.second, ground, true, displace);
+        for (auto& kv : site.bricks) CollectLost(site, *kv.second);
+        return place ? PlaceOwed(site) : 0;
     }
-    return t;
-}
-// The conservation identity every case must satisfy, then its literal numbers.
-void ExpectLedger(const ReclassTally& t) {
-    EXPECT_EQ(t.bad, 0);
-    EXPECT_EQ(t.before, t.after + t.inGround + t.overCap) << "water created or lost without account";
+    long long Owed() const { long long t = 0; for (const auto& o : site.owed) t += o.units; return t; }
+};
+// The identity every case must satisfy: whatever was there is still there or counted as displaced, and no cell holds more
+// than it can.
+void ExpectBalanced(const ReclassRig& rig, long long before, long long unplaced) {
+    EXPECT_EQ(before, rig.Water() + unplaced) << "water created or lost without account";
+    EXPECT_EQ(rig.displacedLedger(), unplaced) << "the ledger's displaced is what found no room";
+    for (const auto& kv : rig.site.bricks)
+        for (int i = 0; i < B3; ++i) EXPECT_LE((int)kv.second->fill[i], 255 - (int)kv.second->shut[i]) << "cell " << i << " over its room";
 }
 } // namespace
 
-// Ground added into a column of full cells: the cells it fills lose their water, every other cell is bit-identical.
-TEST(FluidReclassify, GroundIntoFullCellsDisplacesExactlyTheirWater) {
+// Ground added into a pond: the water it displaces rises over it, filling the free cells of its own column from the pond's
+// surface up, each to 255. Every other cell is as it was.
+TEST(FluidReclassify, WaterRisesOverGroundAddedFromBelow) {
     ReclassRig rig;
-    auto b = rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int) { return 255; });
-    EXPECT_EQ(std::count_if(b->flags.begin(), b->flags.end(), [](uint8_t f) { return (f & kSolid) != 0; }), 2 * 256) << "old ground: 2 cells";
-    const auto was = b->fill;
-    ReclassRig::Classify(rig.site, *b, PlaneGround(8.0f), true);
-    const ReclassTally t = ReclassAccount(*b, was);
-    ExpectLedger(t);
-    EXPECT_EQ(t.solid, 8 * 256) << "positive control: the ground really rose to 8 cells";
-    EXPECT_EQ(t.before, 14LL * 256 * 255);
-    EXPECT_EQ(t.inGround, 6LL * 256 * 255); // 391,680
-    EXPECT_EQ(t.overCap, 0);
-    EXPECT_EQ(t.after, 8LL * 256 * 255);    // 522,240
-    for (int z = 8; z < B; ++z) EXPECT_EQ((int)b->fill[Idx(3, 4, z)], 255) << "above the new ground, z " << z;
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 10 ? 255 : 0; }));
+    EXPECT_EQ(rig.Water(), 8LL * 256 * 255) << "the pond: cells 2..9";
+    const long long before = rig.Water();
+    rig.Reclassify(PlaneGround(8.0f), false);
+    EXPECT_EQ(rig.Owed(), 6LL * 256 * 255) << "positive control: the ground rose over 6 water cells, 391,680 units";
+    EXPECT_EQ(rig.Water(), 2LL * 256 * 255) << "they left their cells (the ground's own)";
+    const long long unplaced = PlaceOwed(rig.site);
+    EXPECT_EQ(unplaced, 0) << "all of it found room";
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ(rig.Water(), 8LL * 256 * 255) << "none lost";
+    for (int z = 0; z < B; ++z) EXPECT_EQ((int)b->fill[Idx(3, 4, z)], z >= 8 ? 255 : 0) << "the column: ground to 8, water 8..15 (the pond rose 6 cells), z " << z;
 }
 
-// Ground added into partly filled cells, topped by a cell it only partly fills (shut 63 of 255): water over the cell's new
-// room is lost, water under it is kept.
-TEST(FluidReclassify, GroundIntoPartlyFilledCellsKeepsWhatStillFits) {
+// Ground added into a brick with no room anywhere (every cell full, no neighbour brick): all the displaced water is counted
+// in `displaced`, none is created, the rest is untouched.
+TEST(FluidReclassify, AFullBrickWithNoRoomCountsEverythingDisplaced) {
     ReclassRig rig;
-    auto b = rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int x, int, int z) { return z == 8 ? (x < 8 ? 200 : 100) : 100; });
-    const auto was = b->fill;
-    ReclassRig::Classify(rig.site, *b, PlaneGround(8.25f), true);
-    const ReclassTally t = ReclassAccount(*b, was);
-    ExpectLedger(t);
-    EXPECT_EQ(t.solid, 8 * 256);
-    EXPECT_EQ((int)b->shut[Idx(2, 2, 8)], 63) << "the straddled cell holds 192";
-    EXPECT_EQ((int)b->fill[Idx(2, 2, 8)], 192) << "200 over a cell with room 192";
-    EXPECT_EQ((int)b->fill[Idx(12, 2, 8)], 100) << "100 fits: kept";
-    EXPECT_EQ(t.before, 128LL * 1500 + 128 * 1400);                // 371,200
-    EXPECT_EQ(t.inGround, 256LL * 600);                            // 153,600
-    EXPECT_EQ(t.overCap, 128LL * 8);                               // 1,024
-    EXPECT_EQ(t.after, 128LL * 892 + 128 * 800);                   // 216,576
+    rig.Put(rig.Wet(0, 0, 0, NoGround(), [](int, int, int) { return 255; }));
+    const long long before = rig.Water();
+    EXPECT_EQ(before, 4096LL * 255);
+    const long long unplaced = rig.Reclassify(SlabGround(6.0f, 8.0f));
+    EXPECT_EQ(unplaced, 2LL * 256 * 255) << "positive control: the slab's 130,560 units went nowhere";
+    EXPECT_EQ(rig.displacedLedger(), 130560);
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ(rig.Water(), 14LL * 256 * 255);
+    EXPECT_EQ(rig.site.bricks.size(), 1u) << "no brick was made to hold it";
 }
 
-// Ground added into the middle of a column with water above and below: both parts keep their water exactly, the slab's own
-// cells give theirs up, nothing flows through it.
-TEST(FluidReclassify, GroundIntoTheMiddleOfAWaterColumnKeepsWaterAboveAndBelow) {
+// A cell the ground only partly fills (shut 63 of 255) holds 192: the 63 over goes up with the water of the cells under it.
+TEST(FluidReclassify, OverflowOfAPartlyShutCellGoesUp) {
     ReclassRig rig;
-    auto b = rig.Wet(0, 0, 0, NoGround(), [](int, int, int) { return 255; });
-    const auto was = b->fill;
-    ReclassRig::Classify(rig.site, *b, SlabGround(6.0f, 8.0f), true); // whole cells 6 and 7
-    ReclassTally t = ReclassAccount(*b, was);
-    ExpectLedger(t);
-    EXPECT_EQ(t.solid, 2 * 256) << "positive control: the slab is ground now";
-    EXPECT_EQ(t.before, 16LL * 256 * 255); // 1,044,480
-    EXPECT_EQ(t.inGround, 2LL * 256 * 255); // 130,560
-    EXPECT_EQ(t.overCap, 0);
-    EXPECT_EQ(t.after, 14LL * 256 * 255);   // 913,920
-    for (int z = 0; z < B; ++z) if (z != 6 && z != 7) EXPECT_EQ((int)b->fill[Idx(9, 9, z)], 255) << "z " << z;
-
-    // The same slab raised by a quarter cell: its top cuts cell 8 (room 192), its foot leaves cell 5 whole.
-    auto c = rig.Wet(0, 0, 0, NoGround(), [](int, int, int) { return 255; });
-    ReclassRig::Classify(rig.site, *c, SlabGround(6.25f, 8.25f), true);
-    t = ReclassAccount(*c, was);
-    ExpectLedger(t);
-    EXPECT_EQ(t.solid, 2 * 256);
-    EXPECT_EQ((int)c->shut[Idx(9, 9, 8)], 63);
-    EXPECT_EQ((int)c->shut[Idx(9, 9, 5)], 0);
-    EXPECT_EQ(t.inGround, 2LL * 256 * 255);   // 130,560
-    EXPECT_EQ(t.overCap, 256LL * 63);         // 16,128
-    EXPECT_EQ(t.after, 3507LL * 256);         // 897,792
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z >= 2 && z <= 8 ? 255 : 0; }));
+    const long long before = rig.Water();
+    rig.Reclassify(PlaneGround(8.25f), false);
+    EXPECT_EQ((int)b->shut[Idx(2, 2, 8)], 63) << "positive control: the straddled cell holds 192";
+    EXPECT_EQ((int)b->fill[Idx(2, 2, 8)], 192);
+    EXPECT_EQ(rig.Owed(), 256LL * (6 * 255 + 63)) << "six cells of the ground and the 63 over the straddled cell";
+    const long long unplaced = PlaceOwed(rig.site);
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ((int)b->fill[Idx(2, 2, 8)], 192) << "still full";
+    for (int z = 9; z <= 14; ++z) EXPECT_EQ((int)b->fill[Idx(2, 2, z)], 255) << "above the pond's old surface, z " << z;
+    EXPECT_EQ((int)b->fill[Idx(2, 2, 15)], 63) << "the 63 over";
+    EXPECT_EQ(rig.Water(), before) << "nothing lost";
 }
 
-// Ground rising through a brick border (z = 16 cells), and a wall across a side border (x = 16 cells): the water in both
-// bricks is accounted for, none is moved or lost at the seam.
-TEST(FluidReclassify, GroundAcrossABrickBorderAccountsBothBricks) {
+// The column above is ground: the water goes into the columns beside, nearest first. A flat gap (cells 2-3, roof from 4) holding
+// 100 of 255 a cell; a block closes it at cells 8-9 x 8-9, its 800 units move to the open cells next to it.
+TEST(FluidReclassify, SidewaysWhenTheColumnAboveIsSolid) {
     ReclassRig rig;
-    const auto full = [](int, int, int) { return 255; };
-    auto lo = rig.Wet(0, 0, 0, NoGround(), full), hi = rig.Wet(0, 0, 1, NoGround(), full);
-    const auto wasLo = lo->fill, wasHi = hi->fill;
-    ReclassRig::Classify(rig.site, *lo, PlaneGround(18.25f), true);
-    ReclassRig::Classify(rig.site, *hi, PlaneGround(18.25f), true);
-    const ReclassTally a = ReclassAccount(*lo, wasLo), c = ReclassAccount(*hi, wasHi);
-    ExpectLedger(a); ExpectLedger(c);
-    EXPECT_EQ(a.solid, 4096) << "the lower brick is all ground";
-    EXPECT_EQ(a.after, 0);
-    EXPECT_EQ(a.inGround, 1044480LL);
-    EXPECT_EQ(c.solid, 2 * 256) << "the upper brick: cells 16 and 17";
-    EXPECT_EQ((int)hi->shut[Idx(5, 5, 2)], 63) << "cell 18 is cut by the plane";
-    EXPECT_EQ(c.inGround, 2LL * 256 * 255);
-    EXPECT_EQ(c.overCap, 256LL * 63);
-    EXPECT_EQ(c.after, 897792LL);
-    EXPECT_EQ(a.before + c.before - (a.after + c.after), a.inGround + c.inGround + a.overCap + c.overCap) << "both bricks together";
-
-    // A wall one cell either side of x = 16: the border runs through it.
-    auto w0 = rig.Wet(0, 0, 0, NoGround(), full), w1 = rig.Wet(1, 0, 0, NoGround(), full);
-    const auto was0 = w0->fill, was1 = w1->fill;
-    ReclassRig::Classify(rig.site, *w0, WallGround(15.0f, 17.0f), true);
-    ReclassRig::Classify(rig.site, *w1, WallGround(15.0f, 17.0f), true);
-    ReclassTally t = ReclassAccount(*w0, was0);
-    t += ReclassAccount(*w1, was1);
-    ExpectLedger(t);
-    EXPECT_EQ(t.solid, 2 * 256) << "one cell of the wall in each brick";
-    EXPECT_EQ((int)(w0->flags[Idx(15, 3, 3)] & kSolid), (int)kSolid);
-    EXPECT_EQ((int)(w1->flags[Idx(0, 3, 3)] & kSolid), (int)kSolid);
-    EXPECT_EQ(t.before, 2LL * 4096 * 255);  // 2,088,960
-    EXPECT_EQ(t.inGround, 2LL * 256 * 255); // 130,560
-    EXPECT_EQ(t.overCap, 0);
-    EXPECT_EQ(t.after, 2LL * 3840 * 255);   // 1,958,400
-    EXPECT_EQ((int)w0->fill[Idx(14, 3, 3)], 255);
-    EXPECT_EQ((int)w1->fill[Idx(1, 3, 3)], 255);
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, GapGround(2.0f, 4.0f, false), [](int, int, int z) { return z == 2 || z == 3 ? 100 : 0; }));
+    const long long before = rig.Water();
+    EXPECT_EQ(before, 2LL * 256 * 100);
+    rig.Reclassify(GapGround(2.0f, 4.0f, true), false);
+    EXPECT_EQ(rig.Owed(), 4LL * 2 * 100) << "positive control: four columns lost two cells of 100";
+    for (int z = 2; z < 4; ++z) EXPECT_EQ((int)(b->flags[Idx(8, 8, z)] & kSolid), (int)kSolid) << "the block, z " << z;
+    const long long unplaced = PlaceOwed(rig.site);
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ(rig.Water(), before) << "none lost";
+    EXPECT_EQ((int)b->fill[Idx(8, 8, 2)], 0) << "the block holds none";
+    EXPECT_EQ((int)b->fill[Idx(7, 8, 2)], 255) << "the cell beside takes its room first: 100 + 155";
+    EXPECT_EQ((int)b->fill[Idx(7, 8, 3)], 145) << "then the cell above it: 100 + 45";
+    EXPECT_EQ((int)b->fill[Idx(0, 0, 2)], 100) << "far away: untouched";
 }
 
-// Nothing changed: the reclassified brick is bit-identical (fill, flags, shut, target), and again on a second pass. Control:
-// raising the ground then changes it.
+// Across a brick border: the pond's surface is in the brick above, which exists and is classified: the displaced water goes there.
+// Without that brick it is counted displaced and none is made.
+TEST(FluidReclassify, AcrossABrickBorderIntoAnExistingNeighbourOrCountedDisplaced) {
+    const auto pond = [](int, int, int z) { return z >= 2 ? 255 : 0; };   // the lower brick: cells 2..15
+    const auto top = [](int, int, int z) { return z < 4 ? 255 : 0; };     // the upper brick: cells 16..19
+    {
+        ReclassRig rig;
+        Brick* lo = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), pond));
+        Brick* hi = rig.Put(rig.Wet(0, 0, 1, NoGround(), top));
+        const long long before = rig.Water();
+        EXPECT_EQ(before, (14LL * 256 + 4 * 256) * 255);
+        rig.Reclassify(PlaneGround(10.0f), false);
+        hi->settled = true; hi->active = false; hi->changed = false; // asleep, as after a long rest
+        const long long unplaced = PlaceOwed(rig.site);
+        EXPECT_EQ(unplaced, 0);
+        ExpectBalanced(rig, before, unplaced);
+        EXPECT_EQ((int)(lo->flags[Idx(5, 5, 9)] & kSolid), (int)kSolid) << "positive control: the ground rose to 10";
+        for (int z = 0; z < 12; ++z) EXPECT_EQ((int)hi->fill[Idx(5, 5, z)], z < 12 ? 255 : 0) << "the water of 8 cells rose through the border, z " << z;
+        EXPECT_EQ((int)hi->fill[Idx(5, 5, 12)], 0);
+        EXPECT_TRUE(hi->active && hi->changed && !hi->settled) << "the receiving brick was woken and marked";
+    }
+    {
+        ReclassRig rig;
+        rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), pond));
+        const long long before = rig.Water();
+        const long long unplaced = rig.Reclassify(PlaneGround(10.0f));
+        EXPECT_EQ(unplaced, 8LL * 256 * 255) << "positive control: no room in the brick, the brick above is missing";
+        ExpectBalanced(rig, before, unplaced);
+        EXPECT_EQ(rig.site.bricks.size(), 1u) << "no brick was made";
+    }
+}
+
+// Receivers: sources and sinks (held at their level or emptied by the kernel) and cells of another fluid take none; the water
+// goes on past them. The column's cell 6 is made a sink, cell 7 holds 50 of another fluid.
+TEST(FluidReclassify, SourcesSinksAndOtherFluidsTakeNoDisplacedWater) {
+    ReclassRig rig;
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 6 ? 255 : 0; }));
+    const long long before = rig.Water();
+    rig.Reclassify(PlaneGround(4.0f), false);
+    const int sink = Idx(3, 4, 6), other = Idx(3, 4, 7);
+    b->flags[sink] |= kSink;
+    b->flags[other] = (uint8_t)((b->flags[other] & ~kKindMask) | (1 << kKindShift)); b->fill[other] = 50;
+    const long long unplaced = PlaceOwed(rig.site);
+    EXPECT_EQ(unplaced, 0) << "it went to the columns beside";
+    EXPECT_EQ((int)b->fill[sink], 0) << "a sink takes none";
+    EXPECT_EQ((int)b->fill[other], 50) << "another fluid keeps its cell";
+    EXPECT_EQ((int)CellKind(b->flags[other]), 1);
+    EXPECT_EQ(rig.Water(), before + 50) << "all else placed";
+    EXPECT_EQ((int)b->fill[Idx(3, 4, 8)], 255) << "past them, the same column goes on";
+    EXPECT_EQ((int)b->fill[Idx(3, 4, 9)], 255);
+}
+
+// All fluids displace (user 2026-12-09 18:45: "All fluids displace"): a pond of kind 1 (lava) is pushed up like water, the
+// receiving cells take its kind, and a cell holding water (kind 0) is not mixed into: the lava goes past it.
+TEST(FluidReclassify, ALavaPondIsDisplacedLikeWaterAndNeverMixesWithWater) {
+    ReclassRig rig;
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 6 ? 255 : 0; }));
+    for (int i = 0; i < B3; ++i) if (b->fill[i] > 0) b->flags[i] = (uint8_t)((b->flags[i] & ~kKindMask) | (1 << kKindShift));
+    const int wet = Idx(3, 4, 6);
+    b->fill[wet] = 50; // water in the lava's way (kind 0)
+    const long long before = rig.Water();
+    EXPECT_EQ(before, 4LL * 256 * 255 + 50);
+    rig.Reclassify(PlaneGround(4.0f), false);
+    EXPECT_EQ(rig.Owed(), 2LL * 256 * 255) << "positive control: 130,560 units of lava lost their cells";
+    const long long unplaced = PlaceOwed(rig.site);
+    EXPECT_EQ(unplaced, 0);
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ((int)b->fill[wet], 50) << "the water cell is untouched";
+    EXPECT_EQ((int)CellKind(b->flags[wet]), 0) << "and stays water";
+    for (int z = 7; z <= 8; ++z) {
+        EXPECT_EQ((int)b->fill[Idx(3, 4, z)], 255) << "the lava went past it, z " << z;
+        EXPECT_EQ((int)CellKind(b->flags[Idx(3, 4, z)]), 1) << "kept its kind, z " << z;
+    }
+    EXPECT_EQ((int)b->fill[Idx(3, 4, 9)], 0);
+    EXPECT_EQ((int)CellKind(b->flags[Idx(3, 4, 4)]), 1) << "the lava that stayed is lava";
+}
+
+// An edit that adds no ground (a lava crust: the rock is the lava; strength 0 fills) keeps the old behaviour: the cell's fluid
+// is consumed, nothing is pushed into the neighbours and the ledger counts nothing.
+TEST(FluidReclassify, AnEditThatAddsNoGroundDisplacesNothing) {
+    ReclassRig rig;
+    rig.displace = false;
+    rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 10 ? 255 : 0; }));
+    rig.Reclassify(PlaneGround(8.0f), false);
+    EXPECT_EQ(rig.Owed(), 0);
+    EXPECT_EQ(rig.Water(), 2LL * 256 * 255) << "the water over the new ground's cells is gone, as before #3394";
+    EXPECT_EQ(PlaceOwed(rig.site), 0);
+    EXPECT_EQ(rig.displacedLedger(), 0);
+    rig.displace = true;
+    rig.Put(rig.Wet(0, 1, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 10 ? 255 : 0; }));
+    rig.Reclassify(PlaneGround(8.0f), false);
+    EXPECT_GT(rig.Owed(), 0) << "positive control: an edit that adds ground displaces";
+}
+
+// Nothing changed: the reclassified brick is bit-identical (fill, flags, shut, target), and again on a second pass; nothing is
+// displaced. Control: raising the ground then changes it.
 TEST(FluidReclassify, ReclassifyWithNoChangeKeepsEveryCellBitIdentical) {
     ReclassRig rig;
     uint32_t seed = 12345;
-    auto b = rig.Wet(0, 0, 0, PlaneGround(5.25f), [&](int, int, int) { seed = seed * 1664525u + 1013904223u; return (int)(seed >> 24); });
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(5.25f), [&](int, int, int) { seed = seed * 1664525u + 1013904223u; return (int)(seed >> 24); }));
     const auto fill = b->fill, flags = b->flags, shut = b->shut, target = b->target;
     long long total = 0; for (uint8_t f : fill) total += f;
     EXPECT_GT(total, 0) << "the fixture holds water";
     for (int pass = 0; pass < 2; ++pass) {
-        ReclassRig::Classify(rig.site, *b, PlaneGround(5.25f), true);
+        EXPECT_EQ(rig.Reclassify(PlaneGround(5.25f), false), 0);
+        EXPECT_EQ(rig.Owed(), 0) << "pass " << pass;
+        EXPECT_EQ(rig.Water(), total) << "pass " << pass;
         EXPECT_TRUE(b->fill == fill) << "pass " << pass;
         EXPECT_TRUE(b->flags == flags) << "pass " << pass;
         EXPECT_TRUE(b->shut == shut) << "pass " << pass;
         EXPECT_TRUE(b->target == target) << "pass " << pass;
     }
-    ReclassRig::Classify(rig.site, *b, PlaneGround(9.0f), true);
+    rig.Reclassify(PlaneGround(9.0f), false);
     EXPECT_FALSE(b->fill == fill) << "positive control: ground added changes the fills";
     EXPECT_FALSE(b->flags == flags) << "positive control: and the solid mask";
-    const ReclassTally t = ReclassAccount(*b, fill);
-    ExpectLedger(t);
-    EXPECT_GT(t.inGround, 0);
+    EXPECT_GT(rig.Owed(), 0);
+    const long long unplaced = PlaceOwed(rig.site);
+    ExpectBalanced(rig, total, unplaced);
+}
+
+// ---- The water surface's tiles (#3450): the store's table and the CPU feeder's records (no GL) ----
+namespace {
+// A ready brick with rows 0..floor-1 solid and `depth` fill units of water standing on them in every column.
+std::unique_ptr<Brick> PoolBrick(int floorRows, int depth) {
+    auto b = std::make_unique<Brick>();
+    b->ready = true;
+    for (int z = 0; z < floorRows; ++z) for (int i = 0; i < B * B; ++i) b->flags[i + B * B * z] = kSolid;
+    for (int z = floorRows; z < B && depth > 0; ++z, depth -= 255) for (int i = 0; i < B * B; ++i) b->fill[i + B * B * z] = (uint8_t)std::min(255, depth);
+    return b;
+}
+}
+
+TEST(FluidTiles, ABricksRecordsReadTheBricksOverAndUnderIt) {
+    auto low = PoolBrick(4, 12 * 255), high = PoolBrick(0, 300); // a pool filling `low` to its top and 300 units into `high`
+    low->nbr[5] = high.get(); high->nbr[4] = low.get();
+    BrickRecords(*low); BrickRecords(*high);
+    EXPECT_EQ(low->recSimple, 0) << "the surface is in the brick above";
+    EXPECT_EQ(low->recWet, 256);
+    EXPECT_TRUE(FluidKernel::ColJoinsAbove(low->rec[37]));
+    EXPECT_EQ(high->recSimple, 256);
+    EXPECT_TRUE(FluidKernel::ColJoinsBelow(high->rec[37]));
+    EXPECT_EQ(FluidKernel::ColSurface(high->rec[37]), 300);
+    // A brick still being classified is no neighbour, as on the GPU (no slot): the lower pool's top is then open.
+    high->ready = false;
+    BrickRecords(*low);
+    EXPECT_EQ(low->recSimple, 256);
+}
+
+TEST(FluidTiles, TheStoreGrowsFrom1024To4096ThenRefusesAndReusesReleasedTiles) {
+    TilesReset();
+    // Three bricks watched; one stand-in takes every other tile (the table only keeps the pointer).
+    auto first = std::make_unique<Brick>(), seventh = std::make_unique<Brick>(), late = std::make_unique<Brick>(), filler = std::make_unique<Brick>();
+    EXPECT_TRUE(TileAlloc(*first));
+    EXPECT_EQ(first->tile, 0);
+    EXPECT_TRUE(first->tileNew);
+    EXPECT_EQ((int)T.owner.size(), kTilesStart);
+    for (int k = 1; k < kTilesMax; ++k) {
+        ASSERT_TRUE(TileAlloc(k == 7 ? *seventh : *filler)) << k;
+        ASSERT_EQ((k == 7 ? *seventh : *filler).tile, k) << "tiles are handed out in order and keep their numbers when the store grows";
+    }
+    EXPECT_EQ((int)T.owner.size(), kTilesMax);
+    EXPECT_EQ(T.used, kTilesMax);
+    const long long refused = T.refused;
+    EXPECT_FALSE(TileAlloc(*late));
+    EXPECT_EQ(late->tile, -1);
+    EXPECT_EQ(T.refused, refused + 1);
+    TileRelease(*seventh);
+    EXPECT_EQ(seventh->tile, -1);
+    EXPECT_TRUE(TileAlloc(*late));
+    EXPECT_EQ(late->tile, 7);
+    TilesReset();
+    EXPECT_EQ(T.used, 0);
+    EXPECT_TRUE(T.owner.empty());
+}
+
+TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
+    TilesReset();
+    auto b = PoolBrick(4, 100), side = PoolBrick(4, 100);
+    b->nbr[1] = side.get(); side->nbr[0] = b.get();
+    BrickRecords(*b); TileAfterRecords(*b);
+    BrickRecords(*side); TileAfterRecords(*side);
+    ASSERT_GE(b->tile, 0);
+    ASSERT_GE(side->tile, 0);
+    EXPECT_TRUE(b->tileFeed) << "a fresh tile is seeded from the C++ records";
+    EXPECT_EQ(T.feed.size(), 2u);
+    EXPECT_NE(std::find(T.headDirty.begin(), T.headDirty.end(), b->tile), T.headDirty.end()) << "its neighbour words go up: the brick beside it took a tile";
+    // A film under the drawing limit holds no simple column but is still water: the tile stays. Dry: it goes.
+    b->fill.fill(0);
+    for (int i = 0; i < B * B; ++i) b->fill[i + B * B * 4] = 2;
+    BrickRecords(*b); TileAfterRecords(*b);
+    EXPECT_EQ(b->recSimple, 0);
+    EXPECT_GE(b->tile, 0);
+    b->fill.fill(0);
+    BrickRecords(*b); TileAfterRecords(*b);
+    EXPECT_EQ(b->tile, -1);
+    TilesReset();
 }
 #endif

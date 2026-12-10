@@ -54,6 +54,7 @@ bool Nav_MapOpen();
 void Nav_ToggleMap();                             // M (needs a Map in the inventory)
 void Nav_CloseMap();
 void Nav_Reset();                                 // a new world: nothing explored
+void Nav_ReleaseMaps();                           // leaving a world: free the map textures (keeps the explored tiles)
 void Nav_SetStart(const std::string& body, Vector3 localDir); // the start marker
 void Nav_Save(FILE* f);
 bool Nav_LoadLine(const char* tok, FILE* f);      // true if it consumed a nav line

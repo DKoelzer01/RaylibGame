@@ -47,6 +47,8 @@
 #include "recipebook.h"
 #include "craftplan.h"
 #include "skills.h"
+#include "skillplay.h" // (#3377) the swap range: a camp, bed or bench at the player's feet
+#include "gearbenchplay.h" // (#3353) the anvil's reach and the bench action on the server's copy
 #include "magicsight.h"
 #include "magic.h"
 #include "potions.h"
@@ -313,7 +315,7 @@ namespace {
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
-    std::string RemoteHeldData(uint32_t session, const std::string& held); // (below, #1219)
+    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = std::string(), const std::string& data = std::string()); // (below, #3472)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     template <class M> void SendToJoined(const M& m); // (below)
     // ---- #334 animals ----
@@ -802,12 +804,16 @@ namespace {
         std::vector<std::pair<std::string, int>> overflow;
         std::vector<PartEdit> edits;
         std::string why;
-        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why)) { refuse(why); return; }
+        CacheGear gear; // (#3352) the gear drop: this session's player, rolled with their combat level
+        gear.player = session;
+        gear.combatLevel = Skills_CombatLevel(rm.skills);
+        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why, &gear)) { refuse(why); return; }
         SendPartEdits(b.netId, plot.id, edits);
         SendChangedItems(conn, rm.inventory, before);
         std::string name;
         for (const Session& s : sessions) if (s.id == session) name = s.name;
         for (const auto& [item, n] : overflow) Combat_DropFor(b.name, DVec3(at), InvSlot{ item, (int64_t)n * 100 }, name); // what didn't fit: at the cache
+        for (const InvSlot& s : gear.found) if (rm.inventory.addInstance(s.id, s.data) < 0) Combat_DropFor(b.name, DVec3(at), s, name); // (#3352) after the deltas: a full bag drops it at the cache
         SendMsg(conn, MsgChat{ 0, std::string("Opened the ") + CacheKindName(CacheKindOf(pt)) + ":" }); // (the client's result panel: RuinCache_TakeHostLine)
         for (const CacheRoll& r : rolls) SendMsg(conn, MsgChat{ 0, "  " + r.text });
         ++machineActions;
@@ -1123,6 +1129,8 @@ namespace {
     uint32_t ConnOf(uint32_t session); // (below)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
+    int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
+    int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
         for (const auto& [conn, p] : peers) {
@@ -1197,6 +1205,7 @@ namespace {
     int animalBites = 0;
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1268,23 +1277,37 @@ namespace {
             ++animalBites;
             return rh;
         };
+        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
+        if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
+    bool DropOverflowGear(const std::string& body, const DVec3& at, const std::string& who, const InvSlot& s) { return Combat_DropFor(body, at, s, who); } // (#3474) a pile owned by the player
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops) {
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         TeamEvent(session, "count", "slain");
         auto rit = remotes.find(session);
-        if (rit == remotes.end()) return;
+        if (rit == remotes.end()) return false; // (#3515) the hitter left: nothing was credited, the loot falls where it died
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
         std::string got;
         for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
+        // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
+        for (const InvSlot& s : gear)
+            if (rm.inventory.addInstance(s.id, s.data) < 0) {
+                std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
+                Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
+                const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
+                if (!b || !DropOverflowGear(b->name, at.local, who, s))
+                    if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
+            }
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
+        return true;
     }
-    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
+    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
         const int i = Animals_FindNet(netId);
@@ -1311,14 +1334,25 @@ namespace {
             return;
         }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
-        const std::string heldData = RemoteHeldData(session, held);
+        const std::string heldData = RemoteHeldData(session, held, item, data);
         // (#1509) The hit as the client's game makes it (animals.cpp MeleeFrame): its weapon's damage, type, poise and set
         // gems, through the typed path (resistances, poise, status). A light hit: heavy and from-behind don't come with the
         // request yet (a protocol change).
-        const DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
+        DamageEvent ev = Weapon_HitEvent(held, heldData, (flags & 1) != 0, (flags & 2) != 0); // (#1509) heavy, from behind (the client's word: its own swing and aim)
+        SkillPlay_ApplyMeleePerks(rit->second.skills, held, ev); // (#3433) the held weapon's perks: damage, poise
+        // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
+        const std::string speciesId = Animals_SpeciesOf(i).first;
+        const bool elite = Animals_EliteOf(i) != 0;
+        float maxHp = 0.0f, w = 0.0f, r = 0.0f;
+        Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
         std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
         ++animalHits;
-        if (Animals_HitNetEvent(netId, ev, drops)) CreditKill(session, netId, drops);
+        const bool fell = Animals_HitNetEvent(netId, ev, drops, false, nullptr, session, Skills_CombatLevel(rit->second.skills), &gear);
+        if (fell) CreditKill(session, netId, drops, gear);
+        // (#3433) the hit pays the held weapon's skill into this player's SkillState (killed: false - a kill lands nothing extra here)
+        for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, false, speciesId, elite))
+            RemoteXp(session, xp.event.c_str(), xp.n);
         (void)world;
     }
     // (#1222) A joined player's throw or shot: the server's copy of them must be on that body, alive, rested, past the
@@ -1344,7 +1378,7 @@ namespace {
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
-        if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
+        if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;
@@ -1959,12 +1993,18 @@ namespace {
     // (#1446) Each remote player's journal of items with their own data (added, taken, record changed) as InventoryDeltas,
     // in order, once a tick; an offline player's journal is dropped (their client gets their record on the next join).
     // (#1449) A remote player's tool by its loadout id: a composed class takes its parts from that player's own copy (the
-    // first held: the loadout names only the id), never from gToolDataOf (the server's local player).
-    std::string RemoteHeldData(uint32_t session, const std::string& held) { // (#1219) the record of that player's held composed copy
+    // held copy, named by id), never from gToolDataOf (the server's local player).
+    // (#3472) The record of that player's held composed copy: the client names the one it swung (item, data). The fallback to
+    // the first held copy with a record is safe: the id is still checked against the player's own inventory, so the worst case
+    // is the copy chosen before #3472, never an item the player does not own.
+    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item, const std::string& data) { // (#1219) the record of that player's held composed copy
         if (!Composed_Is(held)) return {};
         auto rit = remotes.find(session);
-        if (rit != remotes.end())
-            for (const InvSlot& c : rit->second.inventory.grid()) if (c.id == held && c.hasData()) return c.data;
+        if (rit == remotes.end()) return {};
+        const Inventory& inv = rit->second.inventory;
+        // (#3472) The client's copy by its record, "" for a copy with none: findInstance looks it up among the player's own cells.
+        if (item == held) { if (inv.findInstance(held, data) >= 0) return data; }
+        for (const InvSlot& c : inv.grid()) if (c.id == held && c.hasData()) return c.data;
         return {};
     }
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held) {
@@ -2176,7 +2216,7 @@ namespace {
             out.strength = e.strength; out.paint = (int8_t)paint;
         }
         rm.editTokens -= 1.0;
-        ApplyTerrainEdit(*p, e);
+        ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;
@@ -2800,6 +2840,40 @@ namespace {
                 rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9; // (the new state at once)
                 return;
             }
+            case NetMsg::SkillSlot: { // (#3377) slot or unslot a keystone: the server's copy decides (learnt, slots, one per family) and the swap range at the player's feet
+                MsgSkillSlot q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Player::NetState feet; // (its body and body-local feet as the last step left them, as DropItems reads it: #856)
+                const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                const double d = body ? SkillPlay_StationDistanceAt(*body, feet.local.toFloat()) : -1.0; // (m; -1: no body, so no station)
+                std::string why;
+                rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9; // (answer at once: a refusal re-sends the truth)
+                if (!Skills_ApplySlot(rit->second.skills, q.perk, q.slot, d, &why)) {
+                    ++skillSlotsRefused;
+                    SendMsg(m.conn, MsgChat{ 0, "Can't change that keystone: " + why });
+                    return;
+                }
+                ++skillSlots;
+                return;
+            }
+            case NetMsg::GearBench: { // (#3353) salvage a gear copy or add a chosen affix to a plain one at an anvil: the server's inventory and shards decide
+                MsgGearBench q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Player::NetState feet; const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                const double d = body ? GearBenchPlay_AnvilDistanceAt(*body, feet.local.toFloat()) : -1.0;
+                Inventory& inv = rit->second.inventory;
+                const auto before = AllAmounts(inv);
+                const uint64_t seed = ((uint64_t)(uint32_t)GetRandomValue(0, 0x7FFFFFFF) << 32) | (uint32_t)GetRandomValue(0, 0x7FFFFFFF);
+                const GearBenchResult res = GearBenchPlay_Apply(inv, q.op, q.item, q.data, q.affix, d, seed);
+                if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
+                ++gearBenchActs;
+                SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
+                return;
+            }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
                 MsgSetGem q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -2938,7 +3012,7 @@ namespace {
             case NetMsg::AnimalHit: { // (#334) a swing at an animal: checked and applied here
                 MsgAnimalHit h;
                 if (!it->second.joined || !NetRead(r, h)) return;
-                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags);
+                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags, h.item, h.data);
                 return;
             }
             case NetMsg::Fire: { // (#1222) a throw or shot: made, paid and flown here
@@ -3094,8 +3168,10 @@ bool Host_Start(uint16_t port, std::string& status) {
     }
     // (#343) graves: the owner's team by name (#604's teams), and their team's claims keep a grave closed to others
     gSameTeam = [](const std::string& a, const std::string& b) { const int ta = TeamOfName(a); return ta != 0 && ta == TeamOfName(b); };
-    // (#1222) a joined player's shot on a creature: applied, and a kill credited to them
-    gRemoteShotHit = [](uint32_t session, int creature, const DamageEvent& e) { Host_HitCreature(session, Animals_NetId(creature), e); };
+    // (#1222) a joined player's shot on a creature: applied, and a kill credited to them (#3433: their perks and XP too)
+    gRemoteShotHit = [](uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage) {
+        Host_RemoteShotHit(session, creature, e, launcher, shotDamage);
+    };
     gInOwnerTeamClaim = [](const std::string& owner, const std::string& body, const DVec3& local) {
         const int team = TeamOfName(owner);
         const Claim* c = team ? Claims_At(body, local.toFloat()) : nullptr;
@@ -3124,9 +3200,26 @@ int Host_LoadoutsRefused() { return loadoutsRefused; }
 std::string Host_HeldItem(uint32_t session) { return HeldItem(session); }
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
     std::vector<std::pair<std::string, int>> drops;
-    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut)) return false;
-    CreditKill(session, netId, drops);
+    std::vector<InvSlot> gear;
+    auto rit = remotes.find(session);
+    const int lvl = rit == remotes.end() ? 0 : Skills_CombatLevel(rit->second.skills);
+    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut, session, lvl, &gear)) return false;
+    CreditKill(session, netId, drops, gear);
     return true;
+}
+// (#3433) A joined player's shot on a creature (gRemoteShotHit): their shot perks scale the hit, then it lands and its XP events
+// go to their SkillState.
+void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage) {
+    // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run); // (#3359) the XP tier's health
+    DamageEvent hit = e;
+    auto rit = remotes.find(session);
+    if (rit != remotes.end()) SkillPlay_ApplyShotPerks(rit->second.skills, launcher, hit); // (#3433) the launcher's ranged perks
+    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit);
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite)) RemoteXp(session, ev.event.c_str(), ev.n);
 }
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem) { return ((heldBits >> (int)Act::Secondary) & 1ull) != 0 && Foci_Find(heldItem) < 0; }
 bool Host_SpellCaster(uint32_t session, HostSpellCaster& out) {
@@ -3449,6 +3542,37 @@ bool Host_TestTeamUp(uint32_t a, uint32_t b) {
 int Host_TeamXpGiven() { return teamXpGiven; }
 int Host_SkillSpends() { return skillSpends; }
 int Host_SkillSpendsRefused() { return skillSpendsRefused; }
+// (#3377 tests)
+int Host_SkillSlots() { return skillSlots; }
+int Host_SkillSlotsRefused() { return skillSlotsRefused; }
+int Host_GearBenchActs() { return gearBenchActs; }
+int Host_GearBenchRefused() { return gearBenchRefused; }
+double Host_TestSkillStat(uint32_t session, const std::string& stat) { // the remote's multiplier for that stat; -1: no such player
+    auto it = remotes.find(session);
+    return it == remotes.end() ? -1.0 : Skills_Stat(it->second.skills, stat);
+}
+std::string Host_TestSlotted(uint32_t session) { // the remote's keystone slots as its save lines ("keystone_slot <family> <perk>")
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return std::string();
+    std::string out;
+    std::istringstream lines(Skills_SaveText(it->second.skills)); // (only its keystone_slot lines)
+    for (std::string line; std::getline(lines, line);) if (line.compare(0, 14, "keystone_slot ") == 0) out += line + "\n";
+    return out;
+}
+// (#3377 tests) a campfire part right at that remote player's feet, so a swap there is inside the range: false when they are
+// not on a body or the place fails.
+bool Host_TestStationBeside(Scene& world, uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    Player::NetState feet;
+    if (!it->second.player.netState(world, feet)) return false;
+    Planetoid* body = Planetoid::findNet(feet.body); // (mutable: the plot and its parts are made here)
+    if (!body) return false;
+    if (!body->plots) body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->plotFor(feet.local.toFloat(), 0.0f, true);
+    if (!plot) return false;
+    return plot->place(Part{ PartType::Campfire, { 0, 0, 0 }, 0, 0 }) >= 0;
+}
 bool Host_TestGive(uint32_t session, const std::string& item, int count) { // (tests) count < 0 takes
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
@@ -3461,6 +3585,10 @@ bool Host_TestGiveInstance(uint32_t session, const std::string& item, const std:
 bool Host_HasInstance(uint32_t session, const std::string& item, const std::string& data) {
     auto it = remotes.find(session);
     return it != remotes.end() && it->second.inventory.findInstance(item, data) >= 0;
+}
+int Host_InstanceCount(uint32_t session, const std::string& item) {
+    auto it = remotes.find(session);
+    return it == remotes.end() ? -1 : it->second.inventory.countInstances(item);
 }
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
@@ -3486,6 +3614,7 @@ bool Host_SetCreative(const std::string& name, bool on) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include "itemdata.h" // (#3472) a copy's record in the tests below
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_EQ(Build_CommitOf("playtest-20261124b e5f5f13"), "e5f5f13");
@@ -3599,6 +3728,60 @@ TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     remotes.erase(id); sessions.pop_back();
 }
 
+// (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
+TEST(HostLoot, AJoinedKillersDropsGoIntoTheirBag) {
+    const uint32_t id = 0xF3474;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    CreditKill(id, 1, { { "stone", 3 } }, {});
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
+}
+
+// (#3474) Gear that does not fit goes into a pile owned by that player, at their anchored feet.
+TEST(HostLoot, OverflowMakesAnOwnedPile) {
+    Combat_Reset();
+    EXPECT_TRUE(DropOverflowGear("terra", DVec3(0, 60000, 0), "unit-bob", InvSlot{ "stone", 100 }));
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_TRUE(list[0].dropped);
+    EXPECT_EQ(list[0].owner, "unit-bob");
+    ASSERT_EQ(list[0].items.size(), 1u);
+    EXPECT_EQ(list[0].items[0], "stone");
+    Combat_Reset();
+}
+
+// (#3474) A full bag and no body to set the gear down on: the credit goes on, and no pile is left.
+TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
+    Combat_Reset();
+    const uint32_t id = 0xF3475;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    for (auto& c : r.inventory.grid()) c = InvSlot{ "stone", 100 };
+    InvSlot g; g.id = "sword"; g.centi = 100; g.data = "x=1";
+    CreditKill(id, 1, {}, { g });
+    EXPECT_TRUE(Combat_GraveList().empty());
+    remotes.erase(id); sessions.pop_back();
+    Combat_Reset();
+}
+
+// (#3515) A session that is gone: nothing is credited (its drops fall where the animal died).
+TEST(HostLoot, UnknownSessionIsNotCredited) {
+    const uint32_t id = 0xF3516;
+    remotes.erase(id);
+    EXPECT_FALSE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+}
+
+// (#3515) A joined session: the drops go into the bag the server keeps.
+TEST(HostLoot, KnownSessionIsCredited) {
+    const uint32_t id = 0xF3517;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    EXPECT_TRUE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
+}
+
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
 TEST(HostAdmission, PerAddressAndPendingCaps) {
     if (getenv("RAYLIBGAME_MAX_PER_ADDRESS") || getenv("RAYLIBGAME_MAX_PENDING")) GTEST_SKIP() << "limits overridden by the environment";
@@ -3626,5 +3809,70 @@ TEST(HostServerAnimals, ASuccessfulUseSendsNoFailureMessage) {
     EXPECT_EQ(AnimalUseFailure(true, 2, ""), "") << "done, action 2: no message";
     EXPECT_EQ(AnimalUseFailure(false, 1, "full"), "It won't eat: full") << "not done, action 1";
     EXPECT_EQ(AnimalUseFailure(false, 2, "nothing yet"), "Nothing to take: nothing yet") << "not done, action 2";
+}
+
+// (#3472) The held copy the server picks is the one the melee hit reads.
+TEST(HostMelee, TheHeldCopyIsTheOneTheClientSwung) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+
+    // The rare copy first: the swung record wins over the first cell.
+    const uint32_t id = 0xF3472u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", plain), 0);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", plain), plain);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", RemoteHeldData(id, "weapon_sword", "weapon_sword", plain)).extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
+    EXPECT_NEAR(Weapon_HitEvent("weapon_sword", RemoteHeldData(id, "weapon_sword", "weapon_sword", rare)).extraAmount, 2.0f, 1e-4f);
+    remotes.erase(id); sessions.pop_back();
+
+    // The plain copy first: the swung record still wins.
+    const uint32_t reverse = 0xF3473u;
+    Session s2; s2.id = reverse; s2.loadout.session = reverse; s2.loadout.held = "weapon_sword"; sessions.push_back(s2);
+    Remote& r2 = remotes[reverse];
+    ASSERT_GE(r2.inventory.addInstance("weapon_sword", plain), 0);
+    ASSERT_GE(r2.inventory.addInstance("weapon_sword", rare), 0);
+    EXPECT_EQ(RemoteHeldData(reverse, "weapon_sword", "weapon_sword", plain), plain);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", RemoteHeldData(reverse, "weapon_sword", "weapon_sword", plain)).extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(reverse, "weapon_sword", "weapon_sword", rare), rare);
+    EXPECT_NEAR(Weapon_HitEvent("weapon_sword", RemoteHeldData(reverse, "weapon_sword", "weapon_sword", rare)).extraAmount, 2.0f, 1e-4f);
+    remotes.erase(reverse); sessions.pop_back();
+}
+
+// (#3472) Without a known record, the first held copy serves; another item's record is ignored.
+TEST(HostMelee, NoRecordOrAnUnknownOneTakesTheFirstCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+
+    const uint32_t id = 0xF3472u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", plain), 0);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword"), rare) << "the first copy with a record";
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", "r=9;a=add_cold:1"), rare) << "an unknown record";
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_axe", plain), rare) << "another item's record is ignored";
+    EXPECT_EQ(RemoteHeldData(id, "stone"), "") << "not composed";
+    remotes.erase(id); sessions.pop_back();
+}
+
+// (#3472) A joined player swinging a plain weapon with no record: the copy without one is theirs, not the bag's rare copy.
+TEST(HostMelee, ARecordlessCopyIsNotTheRareOne) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+
+    const uint32_t id = 0xF3474u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    r.inventory.add("weapon_sword", 1);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", ""), "");
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", "").extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
+    remotes.erase(id); sessions.pop_back();
 }
 #endif

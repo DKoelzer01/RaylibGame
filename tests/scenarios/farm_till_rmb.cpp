@@ -67,8 +67,16 @@ SCENARIO("farm/till-rmb") {
     s.step("RMB with a hoe tills (its preview the size it tills); with a shovel or a pickaxe nothing", 40.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         terrainTool.creative = false;
+        static EditCursor logAt; // (#3343) the till's edit must record its cause through the game's own path
+        if (stage == 0) logAt = c.body->editLog.head();
         const int i = stage / 3, phase = stage % 3;
-        if (i >= (int)(sizeof(cases) / sizeof(cases[0]))) return true;
+        if (i >= (int)(sizeof(cases) / sizeof(cases[0]))) {
+            int farming = 0, unknown = 0;
+            c.body->editLog.read(logAt, [&](const EditRecord& r) { farming += r.cause == EditCause::Farming; unknown += r.cause == EditCause::Unknown; return true; });
+            c.gt("(#3343) the hoe's tills are in the edit log as farming edits", farming, 0);
+            c.eq("(#3343) no edit recorded with an unknown cause", unknown, 0);
+            return true;
+        }
         const Case& k = cases[i];
         if (TerrainTool_Cooldown() > 0.0f) return false; // one stroke per cooldown: wait it out in sim time
         if (phase == 0) { // a fresh spot (3 m apart); with placedDirt, a patch of dirt laid there first

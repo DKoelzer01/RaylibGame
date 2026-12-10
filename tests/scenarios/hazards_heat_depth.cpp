@@ -54,7 +54,7 @@ SCENARIO("hazards/heat-depth") {
         S.ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.home);
         S.r0 = c.field->radius + c.field->elevation(S.home);
         const TerrainEdit rooms[2] = { S.room(0.0f, kRoomA), S.room(kRoomBx, kRoomB) };
-        ApplyTerrainEdits(*c.body, rooms, 2);
+        ApplyTerrainEdits(*c.body, rooms, 2, EditCause::Test);
         Unfit();
         c.eq("the suit's heat rating, nothing fitted", Suit_Stats().heat, 0);
         survival.heat = 0.0f; survival.health = 100.0f;
