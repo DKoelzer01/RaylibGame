@@ -60,6 +60,17 @@ void EditCamera(ScenarioCtx& c) { // above the middle building, its roof in view
     c.camera(Vector3Add(at, Vector3Add(Vector3Scale(S.east, -12.0f), Vector3Scale(S.dir, 12.0f))), Vector3Add(at, Vector3Add(Vector3Scale(S.east, 2.5f), Vector3Scale(S.dir, 5.0f))), S.dir);
 }
 double Pct(std::vector<double> v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(q * v.size()))]; }
+const char* kViews[4] = { "inside", "near", "away", "far" };
+void ViewCamera(ScenarioCtx& c, int v) { // 0 in a street between buildings, 1 from 30 m outside, 2 the same spot turned away, 3 from 1 km
+    const Vector3 ctr = Centre();
+    const Vector3 out = Vector3Add(ctr, Vector3Add(Vector3Scale(S.east, -(S.half + 30.0f)), Vector3Scale(S.dir, 10.0f)));
+    if (v == 0) {
+        const Vector3 eye = Vector3Add(BuildingPos(c, S.mid), Vector3Add(Vector3Add(Vector3Scale(S.east, -6.0f), Vector3Scale(S.north, -6.0f)), Vector3Scale(S.dir, 2.0f)));
+        c.camera(eye, Vector3Add(eye, Vector3Scale(S.north, 50.0f)), S.dir);
+    } else if (v == 1) c.camera(out, Vector3Add(ctr, Vector3Scale(S.dir, 3.0f)), S.dir);
+    else if (v == 2) c.camera(out, Vector3Add(out, Vector3Scale(S.east, -100.0f)), S.dir);
+    else c.camera(Vector3Add(ctr, Vector3Add(Vector3Scale(S.east, -(S.half + 1000.0f)), Vector3Scale(S.dir, 150.0f))), ctr, S.dir);
+}
 }
 
 SCENARIO("perf/parts-scale") {
@@ -135,6 +146,38 @@ SCENARIO("perf/parts-scale") {
             c.metric(std::string("edits: zone ") + z + " mean", std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
             c.metric(std::string("edits: zone ") + z + " max", std::max(0.0, Profiler_ZoneMaxMs(z)), "ms");
         }
+        return true;
+    });
+
+    for (int v = 0; v < 4; ++v) s.step(std::string("view ") + kViews[v], 100000.0, [v](ScenarioCtx& c) {
+        static int warm[4] = {}, n[4] = {};
+        static std::vector<double> ms;
+        static Clock::time_point last;
+        static double calls = 0.0;
+        ViewCamera(c, v);
+        if (n[v] == 0) { // warm: 30 frames and an idle world (the far view streams new ground), at most 900 frames
+            if (++warm[v] < 30 || (!WorldIdle() && warm[v] < 900)) return false;
+            Profiler_Reset(); Plot_Stats() = PlotStats{}; ms.clear(); calls = 0.0;
+            last = Clock::now(); // wall-clock: a timing metric
+            n[v] = 1;
+            return false;
+        }
+        ms.push_back(MsSince(last));
+        last = Clock::now(); // wall-clock: a timing metric
+        calls += c.world.lastDrawCalls;
+        if (++n[v] <= 120) return false;
+        std::vector<double> sorted = ms;
+        std::sort(sorted.begin(), sorted.end());
+        double sum = 0.0; for (double x : sorted) sum += x;
+        const std::string p = std::string(kViews[v]) + ": ";
+        c.metric(p + "frame mean", sum / sorted.size(), "ms");
+        c.metric(p + "frame p95", sorted[(size_t)(0.95 * sorted.size())], "ms");
+        c.metric(p + "frame max", sorted.back(), "ms");
+        for (const char* z : { "Shadow pass", "Main pass", "cpu:parts", "gpu:parts", "gpu:shadow", "plot remesh" }) c.metric(p + z, std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
+        const PlotStats st = Plot_Stats();
+        c.metric(p + "lit part draws a frame", st.litDraws / (double)sorted.size());
+        c.metric(p + "shadow part draws a frame", st.depthDraws / (double)sorted.size());
+        c.metric(p + "draw calls a frame", calls / (double)sorted.size());
         return true;
     });
 }
