@@ -2807,7 +2807,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
         if (gAnimalsReplicated) {
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
-            { const Resistances& rs = ResistOf(a); const float v1 = Damage_Apply(e.amount, e.type, rs); const float v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            { const float total = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a)); float v1, v2; DamageNumbers_Split(total, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it) (#3475: armour once on the sum)
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
@@ -4137,6 +4137,49 @@ TEST(AnimalElite, ArmouredTakesLess) {
     const float p = TypedAmount(animals[0], e);
     const float q = TypedAmount(animals[1], e);
     EXPECT_NEAR(q, 0.7f * p, 1e-4f);
+    animals.clear();
+}
+
+// (#3475) A two-part hit on the armoured elite: armour once on the sum, the numbers share it by the parts' share.
+TEST(AnimalElite, TwoPartHitChargesArmourOnce) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int armouredId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "armoured") { armouredId = id; break; }
+    }
+    ASSERT_GT(armouredId, 0);
+    animals.clear();
+    const int miner = SpeciesIndex("lost_miner");
+    ASSERT_GE(miner, 0);
+    {
+        Animal a;
+        a.species = miner;
+        a.body = "earth";
+        a.health = 80.0f;
+        a.netId = 9101;
+        animals.push_back(a);
+        Animal b;
+        b.species = miner;
+        b.body = "earth";
+        b.health = 80.0f;
+        b.netId = 9102;
+        animals.push_back(b);
+        Animals_TestMakeElite(1, armouredId);
+    }
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.type = DamageType::Slash;
+    e.extraAmount = 4.0f;
+    e.extraType = DamageType::Heat;
+    const Resistances& rs = ResistOf(animals[0]);
+    ASSERT_GT(rs.armour, 0.0f);
+    const float expect = std::max(14.0f * 0.1f, 10.0f * (1.0f - rs.r[(int)DamageType::Slash]) + 4.0f * (1.0f - rs.r[(int)DamageType::Heat]) - rs.armour);
+    const float p = TypedAmount(animals[0], e);
+    const float q = TypedAmount(animals[1], e);
+    EXPECT_NEAR(p, expect, 1e-3f);
+    EXPECT_NEAR(q, 0.7f * p, 1e-3f);
     animals.clear();
 }
 
