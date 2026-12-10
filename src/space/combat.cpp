@@ -1,4 +1,6 @@
 #include "combat.h"
+#include "damagenumbers.h"
+#include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
 #include "simclock.h"
 #include "worldtypes.h"
@@ -9,7 +11,16 @@
 #include "survival.h"
 #include "navigation.h"
 #include "gameui.h"
+#include "statusbar.h"
 #include "net.h"
+#include "itemdata.h"
+#include "ranged.h"
+#include "foci.h"
+#include "magic.h"
+#include "composed.h"
+#include "armour.h"
+#include "skillplay.h"
+#include "skills.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -21,13 +32,12 @@
 #include <vector>
 
 // Tunables (#165 first slice; the numbers agreed on the issue).
-static constexpr float kStaminaRegenPerSec = 25.0f;   // after kRegenDelay of not spending
-static constexpr double kRegenDelay = 1.0;            // s
 static constexpr float kBlockCostPerDamage = 1.5f;    // stamina per health point a block stops
 static constexpr float kBlockArcCos = 0.5f;           // a block covers +-60 deg around the view (level)
 static constexpr float kShieldBlockFraction = 0.75f;  // share of the damage a shield stops
 static constexpr float kBlockedKnockback = 0.4f;      // share of the push left through a block
 static constexpr float kKnockLift = 2.0f;             // m/s up with a push on the ground: off it, a short hop
+static constexpr double kParryRecovery = 0.4;         // (#1776) s after a parry window before the next tap can parry (GUESS)
 
 static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
@@ -36,28 +46,62 @@ static void PickUpGraves(PlayerSession& s);
 static bool IsShield(const std::string& id) { return Combat4_On() ? Shield_Of(id) != nullptr : id == "wooden_shield"; }
 static const ShieldSpec& ShieldFor(const std::string& id) { static const ShieldSpec* round = Shield_Of("wooden_shield"); const ShieldSpec* s = Shield_Of(id); return s ? *s : *round; }
 
+void Combat_RefreshArmour(SurvivalState& sv, float weaponKg) {
+    const ArmourTotals t = Armour_Totals(sv.worn);
+    sv.resist = t.res;
+    sv.armourPoise = t.poise;
+    sv.loadKg = t.weight + std::max(0.0f, weaponKg);
+    sv.loadClass = Armour_LoadClassOf(sv.loadKg);
+    sv.staminaScale = Armour_StaminaScale(sv.loadClass);
+}
+
 // Does RMB already do something with what is in the main hand? Then it keeps doing that, and a shield in the off
 // hand does not block: food and feed (eat, #201), fillers (place), buckets, shovels and hoes (till), torches and
-// snares (set down).
+// snares (set down), a focus (it casts, #2596).
 static bool RmbUsedByHand(const PlayerSession& s) {
     const std::string& held = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected].id;
     if (held.empty()) return false;
-    if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || held == "water_bucket") return true;
+    if (Magic_Enabled() && Foci_Find(held) >= 0) return true; // (#2596) a focus: RMB casts, a shield in the off hand does not block
+    if (s.terrainTool.holdingItem || TerrainTool_IsFiller(held) || held == "bucket" || Fluid::BucketKind(held) >= 0) return true;
     if (Hotbar_IsLight(held) || Hotbar_IsPlaceable(held)) return true;
+    if (Ranged_RmbAims(held)) return true; // (#1221) a throwing stone: RMB aims it
     const ToolType t = ToolOf(held).type;
     return t == ToolType::Hoe; // (its RMB tills; #1085: a shovel no longer does)
 }
 
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     SurvivalState& sv = s.survival;
+    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
+    float weaponKg = 0.0f;
+    if (const ComposedClass* cc = Composed_Class(h.id)) {
+        if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
+    }
+    Combat_RefreshArmour(sv, weaponKg);
+    // (#3358: Armour perks, by the worn set's load class)
+    { const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(s.skills, "armour_load") * Skills_Stat(s.skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(s.skills, "armour_" + cls + "_flat"); }
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
+    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(s.skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(s.skills, "shields_parry_window"); }
+    // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
+    // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
+    // the block. After each tap a short recovery before the next can parry (no spamming the window).
+    const double now = SimTime();
+    const bool held = s.terrainTool.rmbBlocks && (in.down(Act::Secondary) || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
+    if (held && !sv.rmbHeld) {
+        sv.rmbDownAt = now;
+        if (Combat4_On() && now >= sv.parryReadyAt) {
+            sv.parryStartedAt = now; sv.parryLanded = false;
+            sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
+            if (&s == &LocalSession()) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
+        }
+    }
+    sv.rmbHeld = held;
+    sv.parrying = Combat4_On() && !sv.parryLanded && !sv.dead && now - sv.parryStartedAt <= sv.shieldParryWindow + 1e-6;
     const bool wasBlocking = sv.blocking;
-    sv.blocking = s.terrainTool.rmbBlocks && (in.down(Act::Secondary) || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
-    if (sv.blocking && !wasBlocking) sv.blockStartedAt = SimTime(); // (#1218) the parry window counts from the raise
-    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; }
+    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
+    if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend.
-    if (SimTime() - sv.staminaUsedAt >= kRegenDelay) sv.stamina = std::min(100.0f, sv.stamina + kStaminaRegenPerSec * dt);
+    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt);
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
     if (Combat1_On() && !sv.dead) {
         if (sv.status.interrupted) ++sv.shocks; // (#1216) seen by the melee wind-up before Status_Step clears it
@@ -77,7 +121,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     if (Combat4_On() && !sv.dead) {
         Player& p = s.player;
         const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
-        if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt); sv.staminaUsedAt = SimTime(); }
+        if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
         if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
         sv.staminaEmpty = sv.stamina <= 0.0f;
         if (sv.windedLeft > 0.0f) { sv.windedLeft = std::max(0.0f, sv.windedLeft - dt); p.statusSpeed *= DefenseTune::kWindedWalk; }
@@ -88,13 +132,13 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         int dir = -1;
         if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
         if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
-        if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina) {
+        if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) {
             const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
             const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
             const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
             p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime;
             sv.dodgeInvuln = DefenseTune::kDodgeInvuln;
-            sv.stamina -= DefenseTune::kDodgeStamina; sv.staminaUsedAt = SimTime();
+            sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale; sv.staminaUsedAt = SimTime();
             ++sv.dodges;
         }
     }
@@ -103,14 +147,46 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
 
 void Combat_CurePoison(PlayerSession& s) { Status_CurePoison(s.survival.status); } // (#1215) a herb, when it exists
 
-DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) { return Combat_DamageFor(s.survival, s.player, e); }
+static uint32_t gCritState = 0x5eed1234u; // shared crit generator (#3356)
+void Crit_Seed(uint32_t seed) { gCritState = seed ? seed : 0x5eed1234u; }
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
+    if (c.chance <= 0.0f) return false;
+    state = state * 1664525u + 1013904223u; // the same LCG as animals.cpp Rand01
+    const float u = (state >> 8) * (1.0f / 16777216.0f);
+    if (u >= std::min(c.chance, 1.0f)) return false;
+    const float k = kCritBaseMultiplier + std::max(c.bonus, 0.0f);
+    e.amount *= k; e.extraAmount *= k; e.crit = true; // both components; poise is left alone
+    return true;
+}
+bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted) { return predicted ? false : Crit_Roll(e, c); }
+
+DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
+    const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
+    // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
+    if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
+        float p1 = 0.0f, p2 = 0.0f;
+        DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
+        DVec3 local{}; const Planetoid* pb = s.player.bodyLocal(local); // (#3473) the player's body-local spot, as netState reads it: the number turns with the planet
+        if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
+    }
+    // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
+    if (&s == &LocalSession()) {
+        if (r.parried) SkillPlay_DefendXp("parry", e.amount, nullptr);
+        else if (r.blocked) SkillPlay_DefendXp("block", e.amount, nullptr);
+        if (r.dealt > 0.0f && !r.dodged && !r.parried && e.kind != DamageKind::Other && s.survival.resist.armour > 0.0f) SkillPlay_DefendXp("armour_hit", e.amount, LoadClass_Name(s.survival.loadClass));
+    }
+    return r;
+}
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
 DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
+    if (&sv != &LocalSession().survival) Combat_RefreshArmour(sv, 0.0f); // (#1220) a server's remote player never runs Combat_Step
     // (#1218) A dodge's invulnerability: the hit passes through.
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
+    float extra = e.extraAmount;
     // Away from the source, level with the ground where the player stands.
     Vector3 away = { 0, 0, 0 };
     if (e.hasSource) {
@@ -119,21 +195,32 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const float l = Vector3Length(away);
         away = l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
     }
-    // A block stops part of a hit it faces (the source within the arc around the level view) while stamina lasts.
-    if (sv.blocking && e.hasSource && Vector3LengthSqr(away) > 0.0f) {
+    // Facing the source: within the shield's arc around the level view.
+    auto facing = [&] {
+        if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
         const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
-        const float arcCos = Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos;
-        if (Vector3DotProduct(fwd, Vector3Negate(away)) >= arcCos) {
-            // (#1218) Raised within the shield's parry window before a parryable melee hit or bite: stopped whole, for no stamina
-            // (the attacker staggers: animals.cpp).
-            if (Combat4_On() && e.parryable && (e.kind == DamageKind::Melee || e.kind == DamageKind::Bite) && SimTime() - sv.blockStartedAt <= sv.shieldParryWindow + 1e-6) {
-                r.parried = true; ++sv.parries;
-                return r;
-            }
+        return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
+    };
+    // (#1218, #1776) A parry: the tap's window overlaps the attack's live span [t - hitWindow, t] (the window may have just
+    // closed as the blow lands), facing it. A melee hit, a bite or a projectile is stopped whole, for no stamina (a melee
+    // attacker staggers: animals.cpp). One parry per tap.
+    if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
+        const double t = SimTime(), ps = sv.parryStartedAt;
+        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow >= t - e.hitWindow - 1e-6) {
+            r.parried = true; ++sv.parries;
+            sv.parryLanded = true; sv.parrying = false;
+            if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
+            return r;
+        }
+    }
+    // A block stops part of a hit it faces while stamina lasts.
+    if (sv.blocking && facing()) {
+        {
             const float stopped = amount * (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
-            const float cost = stopped * kBlockCostPerDamage;
+            const float cost = stopped * kBlockCostPerDamage * sv.staminaScale;
             if (sv.stamina >= cost) {
                 amount -= stopped;
+                extra *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction); // the shield stops the same share of the added part
                 push *= kBlockedKnockback;
                 r.blocked = true;
             } else {
@@ -147,15 +234,16 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     }
     if (Combat1_On()) { // (#1215) the hit's type through the target's resistances and armour (the 10% floor), then its effect
         if (e.type == DamageType::Energy && p.inWater) amount *= StatusTune::kShockWaterFactor; // shock: x2 in water
-        amount = Damage_Apply(amount, e.type, sv.resist);
+        if (e.extraType == DamageType::Energy && p.inWater) extra *= StatusTune::kShockWaterFactor;
+        amount = Damage_ApplyEvent(amount, e.type, extra, e.extraType, sv.resist);
         Status_Apply(sv.status, Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite));
-    }
+    } else amount += extra; // (#3368) combat 1 off: the added part still lands, unresisted, as the primary does
     // (#1217) Poise from armour: the hit wears it (a block takes its share off), and broken the player staggers (a short slow,
     // a melee wind-up broken) unless a heavy or two-handed wind-up holds it (hyper-armour).
     if (Combat3_On()) {
-        const float pmax = Poise_PlayerMax(sv.resist.armour);
+        const float pmax = Poise_PlayerMax(sv.resist.armour) + sv.armourPoise;
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
-        float pd = e.poise > 0.0f ? e.poise : e.amount * PoiseTune::kAttackPoisePerDamage;
+        float pd = e.poise > 0.0f ? e.poise : (e.amount + e.extraAmount) * PoiseTune::kAttackPoisePerDamage;
         if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
         if (Poise_Hit(sv.poise, pd, e.heavy, false, sv.hyperArmour, PoiseTune::kPlayerStaggerTime).staggered) { ++sv.staggers; r.staggered = true; }
     }
@@ -165,6 +253,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -172,7 +261,8 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
 }
 
 // Death losses by difficulty (#165). Peaceful and normal keep the inventory with a small loss; hard leaves all of it in
-// a grave at the death spot. Graves are world state (any player who died), kept until emptied, and saved.
+// a grave at the death spot. Easy (#3278) loses like normal, without a grave. Graves are world state (any player who
+// died), kept until emptied, and saved.
 struct Grave {
     std::string body;
     DVec3 local{};                   // feet at death, body-local (double: planet scale)
@@ -226,7 +316,7 @@ void Combat_OnDeath(PlayerSession& s) { Combat_OnDeathFor(s.inventory, &s.toolWe
 bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, const std::string& owner, DeathDrops mode, bool local) {
     auto& cells = inv.grid();
     if (mode == DeathDrops::Keep) { if (local) GameUI_Toast("You kept everything you carried"); return false; }
-    if ((mode == DeathDrops::Grave || worldDifficulty >= 2) && p.nearest) {
+    if ((mode == DeathDrops::Grave || worldDifficulty == 2) && p.nearest) {
         Grave g;
         g.body = p.nearest->name;
         g.local = p.nearest->toLocalD(p.position);
@@ -234,7 +324,8 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
             if (cells[i].empty()) continue;
             if (i == Inventory::kOffHand) g.offHand = (int)g.items.size();
             g.items.push_back(cells[i]);
-            cells[i] = InvSlot{};
+            if (cells[i].hasData()) inv.takeInstance(i); // (#1446) logged for a remote player's client, record kept in the grave
+            else cells[i] = InvSlot{};
         }
         if (g.items.empty()) return false;
         g.id = (uint32_t)++graveCounter;
@@ -261,7 +352,7 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
         if (k == ItemKind::Tool) {
             const int max = ToolDurability(ToolOf(c.id));
             if (max > 0 && wear) { int& u = wear->used[c.id]; u = std::min(u + max / 10, max - 1); }
-        } else if (k == ItemKind::Resource && worldDifficulty >= 1) {
+        } else if (k == ItemKind::Resource && worldDifficulty != 0) {
             const int64_t units = (int64_t)(c.amount() * 0.1);
             if (units > 0) { c.centi -= units * 100; lost += (int)units; }
         }
@@ -295,7 +386,19 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         std::vector<InvSlot> left;
         for (size_t i = 0; i < g.items.size(); ++i) {
             const InvSlot& it = g.items[i];
-            if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) { cells[Inventory::kOffHand] = it; moved = true; continue; }
+            if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) {
+                cells[Inventory::kOffHand] = it; moved = true;
+                if (it.hasData() && inv.journal) inv.instanceLog.push_back({ it.id, +1, it.data, {} }); // (#1446)
+                continue;
+            }
+            if (it.hasData()) { // (#1446) that one item back, record and all; no room: it stays in the grave
+                if (!g.dropped) ++inv.muted;
+                const int cell = inv.addInstance(it.id, it.data, it.heat);
+                if (!g.dropped) --inv.muted;
+                inv.overflowed = false;
+                if (cell >= 0) moved = true; else left.push_back(it);
+                continue;
+            }
             if (!g.dropped) ++inv.muted; // a grave: no pickup feed line per stack (a dropped pile shows them)
             const double rest = inv.addAmount(it.id, it.amount());
             if (!g.dropped) --inv.muted;
@@ -441,7 +544,7 @@ bool Combat_DropFor(const std::string& body, const DVec3& at, const InvSlot& sta
     ++graveVersion; // (#865: a server's clients see it)
     for (Grave& g : graves) // onto a pile this player just dropped here
         if (g.dropped && !g.armed && g.owner == who && g.body == body && (g.local - at).length() < kDropMerge) {
-            auto it = std::find_if(g.items.begin(), g.items.end(), [&](const InvSlot& c) { return c.id == stack.id; });
+            auto it = std::find_if(g.items.begin(), g.items.end(), [&](const InvSlot& c) { return c.id == stack.id && !c.hasData() && !stack.hasData(); }); // (#1730) a record never merges
             if (it != g.items.end()) it->centi += stack.centi; else g.items.push_back(stack);
             g.diedAt = WallNow();
             return true;
@@ -461,8 +564,10 @@ bool Combat_Drop(PlayerSession& s, const InvSlot& stack) {
     if (stack.empty() || !s.player.nearest) return false;
     if (gNetRole == NetRole::Client) { // (#865) the server drops it from the inventory it keeps; its delta takes it from ours
         if (!gDropRequest) return false;
-        ++s.inventory.muted; s.inventory.addAmount(stack.id, stack.amount(), stack.heat); --s.inventory.muted; // (back first, as MachineAct_Insert)
-        gDropRequest(stack.id, stack.centi);
+        ++s.inventory.muted; // (back first, as MachineAct_Insert; #1730: an item with a record goes back as itself)
+        if (stack.hasData()) s.inventory.addInstance(stack.id, stack.data, stack.heat); else s.inventory.addAmount(stack.id, stack.amount(), stack.heat);
+        --s.inventory.muted;
+        gDropRequest(stack.id, stack.centi, stack.data);
         return true;
     }
     return Combat_DropFor(s.player.nearest->name, s.player.nearest->toLocalD(s.player.position), stack, std::string()); // (at the feet)
@@ -552,19 +657,23 @@ void Combat_DrawGraves(Scene& world) {
 
 void Combat_Reset() { graves.clear(); graveCounter = 0; dropCounter = 0; }
 
+// (#1730) A pile's or grave's item as one save token: "id", or "id|record" for an item with its own data (ItemData
+// records hold no spaces or '|'; older saves have only the id, so they still load).
+static std::string SavedItemToken(const InvSlot& it) { return it.hasData() ? it.id + "|" + it.data : it.id; }
+
 void Combat_Save(FILE* f) {
     fprintf(f, "grave_counter %d\n", graveCounter);
     for (const Grave& g : graves) {
         if (g.dropped) { // #564
             fprintf(f, "dropped %s %.6f %.6f %.6f %d %zu", g.body.c_str(), g.local.x, g.local.y, g.local.z, g.armed ? 1 : 0, g.items.size());
-            for (const InvSlot& it : g.items) fprintf(f, " %s %lld", it.id.c_str(), (long long)it.centi);
+            for (const InvSlot& it : g.items) fprintf(f, " %s %lld", SavedItemToken(it).c_str(), (long long)it.centi);
             fprintf(f, "\n");
             // (#1852) its id (replication matches piles by it), when and by whom it was dropped (others wait 2 s)
             fprintf(f, "dropped_mp %u %lld %s\n", g.id, (long long)g.diedAt, g.owner.empty() ? "-" : g.owner.c_str());
             continue;
         }
         fprintf(f, "grave %s %.6f %.6f %.6f %d %zu", g.body.c_str(), g.local.x, g.local.y, g.local.z, g.offHand, g.items.size());
-        for (const InvSlot& it : g.items) fprintf(f, " %s %lld", it.id.c_str(), (long long)it.centi);
+        for (const InvSlot& it : g.items) fprintf(f, " %s %lld", SavedItemToken(it).c_str(), (long long)it.centi);
         fprintf(f, " %s\n", g.name.c_str()); // last: the name has a space in it
         // (#804) whose, when, the stone: a line of its own after the grave's (older saves lack it: anyone's, now)
         fprintf(f, "grave_mp %u %lld %lld %d %s\n", g.id, (long long)g.diedAt, (long long)g.ownerSeen, (int)g.style, g.owner.empty() ? "-" : g.owner.c_str());
@@ -609,13 +718,17 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
     const int savedOff = g.offHand;
     g.offHand = -1; // (#1856 M18) set below to where the off hand's item lands: an item left out before it shifts the rest
     for (size_t i = 0; i < n; ++i) {
-        char id[64] = {};
+        char tok[512] = {};
         long long c = 0;
-        if (fscanf(f, " %63s %lld", id, &c) != 2) return true;
+        if (fscanf(f, " %511s %lld", tok, &c) != 2) return true;
+        char id[64] = {};
+        std::string data; // (#1730) "id|record"
+        if (const char* bar = strchr(tok, '|')) { snprintf(id, sizeof id, "%.*s", (int)(bar - tok), tok); data = bar + 1; if (!ItemData::Valid(data)) data.clear(); }
+        else snprintf(id, sizeof id, "%.63s", tok); // (#1815) bounded: -O1's -Wformat-truncation rejected "%s" of a 512-byte token
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        g.items.push_back(InvSlot{ id, (int64_t)c });
+        { InvSlot s{ id, (int64_t)c }; s.data = data; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -721,7 +834,7 @@ bool Combat_TestFrame(Scene& world) {
         t0 = now; step = 3;
         return false;
     case 3: // a shield in the off hand, RMB held, landed again: a hit from in front
-        if (now - t0 < 0.3 || (!p.grounded && now - t0 < 3.0)) return false; // (#1218) past the parry window: an ordinary block
+        if (now - t0 < 0.6 || (!p.grounded && now - t0 < 3.0)) return false; // (#1218, #1776) held past the parry window: an ordinary block
         check(sv.blocking && s.terrainTool.rmbBlocks, "a shield in the off hand: RMB blocks (and builds nothing)");
         sv.health = sv.stamina = 100.0f;
         local0 = local();
@@ -739,7 +852,7 @@ bool Combat_TestFrame(Scene& world) {
         check(pushBlocked < 0.7f * pushPlain, "a block takes most of the push");
         const double since = now - sv.staminaUsedAt;
         printf("bench: combat: stamina %.2f s after the block: %.1f\n", since, sv.stamina);
-        if (since < kRegenDelay) check(std::fabs(sv.stamina - 77.5f) < 0.01f, "no stamina back in the first second");
+        if (since < DefenseTune::kStaminaRegenDelay) check(std::fabs(sv.stamina - 77.5f) < 0.01f, "no stamina back in the first second");
         else printf("bench: combat: (a slow frame: the first-second check is past, skipped)\n");
         step = 5;
         return false;
@@ -747,7 +860,7 @@ bool Combat_TestFrame(Scene& world) {
     case 5: { // regen 25 a second after the first second (checked against the time that really passed)
         const double since = now - sv.staminaUsedAt;
         if (since < 1.6) return false;
-        const float expect = std::min(100.0f, 77.5f + 25.0f * (float)(since - kRegenDelay));
+        const float expect = std::min(100.0f, 77.5f + 25.0f * (float)(since - DefenseTune::kStaminaRegenDelay));
         printf("bench: combat: stamina %.2f s after the block: %.1f (expected %.1f)\n", since, sv.stamina, expect);
         check(std::fabs(sv.stamina - expect) < 1.0f, "then 25 stamina a second");
         step = 6;
@@ -896,7 +1009,8 @@ bool Combat_TestFrame(Scene& world) {
 namespace {
 std::vector<GraveInfo> Piles() { std::vector<GraveInfo> o; for (const GraveInfo& g : Combat_GraveList()) if (g.dropped) o.push_back(g); return o; }
 std::vector<GraveInfo> SaveAndLoad(const std::string& extra = "") { // the save's grave lines (plus extra), read back after a reset
-    FILE* f = tmpfile();
+    FILE* f = UnitTest::ScratchFile();
+    if (!f) { ADD_FAILURE() << "no scratch file (the temp dir is unwritable)"; return {}; }
     Combat_Save(f);
     fputs(extra.c_str(), f);
     rewind(f);
@@ -973,5 +1087,163 @@ TEST(Combat, AGraveOnTheMapSaysWhenItOpensToOthers) {
     EXPECT_FALSE(Combat_GraveMark("terra", "Copper hill", label)) << "a plain waypoint";
     EXPECT_FALSE(Combat_GraveMark("luna", "Grave 3", label)) << "on another body";
     Combat_Reset();
+}
+
+TEST(Combat, ArmourReducesAHit) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f, 0.05f);
+}
+
+// (#3368) The added part goes through its own type's resistances and lands on top of the primary's.
+TEST(Combat, SecondComponentIsSummedIntoDealt) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    e.extraAmount = 4.0f; e.extraType = DamageType::Heat;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    const float expect = Damage_Apply(10.0f, DamageType::Slash, sv.resist) + Damage_Apply(4.0f, DamageType::Heat, sv.resist);
+    EXPECT_NEAR(r.dealt, expect, 0.01f);
+    EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
+    DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
+    EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
+}
+
+// (#3356) A 25% chance rolls about a quarter of the time; a crit event says so.
+TEST(Combat, CritChanceRolls) {
+    const CritStats c{ 0.25f, 0.0f };
+    uint32_t state = 1;
+    int crits = 0;
+    for (int i = 0; i < 4000; ++i) {
+        DamageEvent e; e.amount = 10.0f;
+        if (Crit_Roll(e, c, state)) { ++crits; EXPECT_TRUE(e.crit); }
+    }
+    EXPECT_NEAR(crits, 1000, 100);
+}
+
+// (#3356) A crit scales both components: x1.5 base plus the bonus; bonus 0 gives x1.5.
+TEST(Combat, CritScalesBothComponents) {
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+    const CritStats c{ 1.0f, 0.5f };
+    ASSERT_TRUE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 20.0f, 0.001f);
+    EXPECT_NEAR(e.extraAmount, 8.0f, 0.001f);
+    EXPECT_TRUE(e.crit);
+    DamageEvent plain; plain.amount = 10.0f; plain.extraAmount = 4.0f;
+    const CritStats noBonus{ 1.0f, 0.0f };
+    ASSERT_TRUE(Crit_Roll(plain, noBonus, state));
+    EXPECT_NEAR(plain.amount, 15.0f, 0.001f);
+    EXPECT_NEAR(plain.extraAmount, 6.0f, 0.001f);
+    EXPECT_TRUE(plain.crit);
+}
+
+// (#3356) No chance: no roll, no change, and the generator is left alone.
+TEST(Combat, CritNoneAtZeroChance) {
+    const CritStats c{ 0.0f, 0.0f };
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f;
+    EXPECT_FALSE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 10.0f, 0.001f);
+    EXPECT_FALSE(e.crit);
+    EXPECT_EQ(state, 1u);
+}
+
+// (#3356) The roll is deterministic: equal states give equal flags; Crit_Seed makes the shared generator repeatable.
+TEST(Combat, CritIsDeterministic) {
+    const CritStats c{ 0.5f, 0.0f };
+    uint32_t a = 42, b = 42;
+    std::vector<bool> flagsA, flagsB;
+    for (int i = 0; i < 200; ++i) {
+        DamageEvent ea; ea.amount = 10.0f;
+        DamageEvent eb; eb.amount = 10.0f;
+        flagsA.push_back(Crit_Roll(ea, c, a));
+        flagsB.push_back(Crit_Roll(eb, c, b));
+    }
+    EXPECT_EQ(flagsA, flagsB);
+    std::vector<bool> shared1, shared2;
+    for (int pass = 0; pass < 2; ++pass) {
+        Crit_Seed(7);
+        std::vector<bool> flags;
+        for (int i = 0; i < 50; ++i) {
+            DamageEvent e; e.amount = 10.0f;
+            flags.push_back(Crit_Roll(e, c));
+        }
+        if (pass == 0) shared1 = flags; else shared2 = flags;
+    }
+    EXPECT_EQ(shared1, shared2);
+}
+
+// (#3473) A joined client's prediction never rolls its own crit: the server rolls it and sends the real hit.
+TEST(Combat, CritPredictedNeverRolls) {
+    Crit_Seed(7);
+    const CritStats c{ 1.0f, 0.5f }; // chance 1.0 = always crit
+    for (int i = 0; i < 50; ++i) {
+        DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+        DamageEvent copy = e;
+        EXPECT_FALSE(Crit_RollAuthoritative(copy, c, true));
+        EXPECT_FALSE(copy.crit);
+        EXPECT_EQ(copy.amount, 10.0f);
+        EXPECT_EQ(copy.extraAmount, 4.0f);
+        DamageEvent copy2 = e;
+        EXPECT_TRUE(Crit_RollAuthoritative(copy2, c, false));
+        EXPECT_TRUE(copy2.crit);
+        EXPECT_GT(copy2.amount, 10.0f);
+    }
+}
+
+TEST(Combat, RareArmourReducesAHit) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    sv.worn.data[1] = ItemData::Set(ItemData::Set(Armour_DefaultData("bronze"), "r", "2"), "a", "res_slash:60,flat_armour:1200");
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r.dealt, 10.0f * (1.0f - 0.474f) - 2.48f, 0.05f);
+    EXPECT_LT(r.dealt, 10.0f * (1.0f - 0.45f) - 2.0f);
+}
+
+
+TEST(Combat, ArmourAddsPoiseAndLoad) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "bronze");
+    Combat_RefreshArmour(sv, 4.0f);
+    EXPECT_NEAR(sv.loadKg, 16.0f + 4.0f, 0.1f);
+    EXPECT_EQ(sv.loadClass, LoadClass::Medium);
+    EXPECT_NEAR(sv.staminaScale, 1.25f, 0.01f);
+
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(sv.poise.max, Poise_PlayerMax(2.0f) + 3.0f, 0.05f);
+}
+
+TEST(Combat, ArmourWearsOnHitsAndBreaks) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "leather");
+    for (int i = 0; i < kArmourSlots; ++i) // one stroke from breaking
+        sv.worn.data[i] = ItemData::SetInt(sv.worn.data[i], "w", ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).durability - 1);
+    Combat_RefreshArmour(sv, 0.0f);
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_LT(r.dealt, 10.0f);
+    for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
+    sv.health = 100.0f;
+    Combat_RefreshArmour(sv, 0.0f);
+    const DamageResult r2 = Combat_DamageFor(sv, p, e);
+    EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
 }
 #endif

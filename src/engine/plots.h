@@ -19,6 +19,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
 #include "voxel.h" // Int3
 
@@ -63,16 +64,40 @@ enum class PartType : uint8_t {
     Ladder,                                                          // (#1105) a wooden ladder against one face of its cell: walked through, climbed (W up, S down)
     Lever,                                                           // (#1641 slice 2c) a dungeon floor lever: pulled, it opens the portcullis gates near it (appended: saves and NetPart ids go by order)
     RuinCache,                                                       // (#2072) a sealed cache in a ruin: opened (hold E), never broken; material = its kind | kCacheOpened
+    SteamEngine, Dynamo, Motor,                                      // (#1271 L3) a boiler's steam into rotation; rotation into 32 V EU and back
+    SteamLab,                                                        // (#1271 L6) the first lab: steam packs into tier 3 research, driven by a shaft
+    Bloomery, Bellows, Anvil,                                        // (#211, #1271 L2) iron blooms from ore and charcoal; air for a bloomery or blast furnace (a shaft); the smith's anvil
+    SteamAssembler,                                                  // (#1271 L6b-2) makes steam packs on a shaft (the branch node "steam assembler")
+    LvAssembler,                                                     // (#1271 L6c) the electric assembler: circuits and research packs (a disassembly mode comes with #1427)
+    Compressor, Cutter,                                              // (#1427 L7e) LV successors of the press (plates) and the saw (planks)
+    Lathe, Wiremill,                                                 // (#1614) steam-age component machines on a shaft: rods and screws; wire and springs
+    MbController, MbCasing, MbHatch,                                 // (#1429) multiblock parts: Part::material = the index in the multiblock catalog's controllers / casings / hatches
+    TripHammer, Mixer, RotarySieve, RotaryPump,                      // (#1734) rotation-age machines on a shaft: bloom work; alloy dust; sifting; water from under it
+    BoreholeRig, LvBoreholeRig,                                      // (#2071) drills on a deposit's finite pool (deposits.txt): on a shaft (32 m reach); on LV (64 m)
+    ManaMixer, InfusionCoil,                                         // (#2393 P10) magic machines on LV: the algebra on essences (combine, invert, cancel, from-Aether); EU into Aether essence
+    Shrine,                                                          // (#2402) a ward against burden: ~16 m around it symptoms pause, and a night spent there removes burden (shrine.h)
+    TransmutationCircle,                                             // (#2391 P8) by hand, no power: one material into another that shares an aspect, paid in Aether essence (transmute.h)
+    TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
+    Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
+    Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
     Count
 };
+inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
-inline bool IsRotationPart(PartType t) { return t >= PartType::Shaft && t <= PartType::Windmill; }
+inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
 inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
+// (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
+// plot's static mesh leaves its cells out (they still collide and are hit). Null: every part is meshed (tools, tests).
+extern bool (*gPartArtModel)(PartType t);
+// (#2465) The same for one part, which the mesher asks: a part whose item varies (a multiblock casing's material, a tiered
+// machine's variant) can have a model of its own ("part:<its item>"). Null: gPartArtModel decides.
+struct Part;
+extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
 inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post); } // structure: built from a material
@@ -118,6 +143,9 @@ bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: 
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
 inline bool GateSolid(const Part& p) { return GateLocked(p) || GatePortcullis(p); }                   // a gate people cannot walk through
+inline bool IsHatchType(PartType t) { return t == PartType::Hatch || t == PartType::Airlock; } // (#1275) an airlock door is a hatch that will not open while its pair is open
+inline bool HatchOpen(const Part& p) { return IsHatchType(p.type) && (p.material & 1); }       // (#1275) a station hatch standing open: air and people pass
+inline bool HatchShut(const Part& p) { return IsHatchType(p.type) && !(p.material & 1); }      // (#1275) shut: a solid board that holds air
 inline bool PartUnbreakable(const Part& p) { return GateSolid(p) || p.type == PartType::Lever || p.type == PartType::RuinCache; }       // vault doors, portcullises and levers are opened, never broken
 const char* PartItem(const Part& p);         // the item it costs and refunds
 
@@ -148,7 +176,13 @@ public:
     struct CellRef { int part; CellShape shape; };
     std::unordered_map<Int3, CellRef> cells; // occupied cell -> part index and its shape there
     std::vector<Int3> changedCells;     // (#830) cells parts were placed in or removed from, since the grass last looked
+    std::vector<int> formed;            // (#1429 PR 3) part indices of the multiblock controllers whose structure is formed (sorted, unique; saved). Members are derived by validation: a part may belong to several structures
     uint32_t refundTo = 0;              // (#854) a server: the player whose removal is next to reach the factory (its machines' contents go to them)
+    // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
+    // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
+    std::vector<ConduitRun> belts;
+    int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
+    bool removeBelt(int id);
 
     // Plot space <-> body-local.
     Vector3 toPlot(Vector3 bodyLocal) const;
@@ -173,12 +207,17 @@ public:
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
     bool remove(int partIndex);
+    // (#1272) The part turned into another type with the same footprint (old saves: a removed machine becomes a chest); same index.
+    bool retype(int partIndex, PartType t);
     int partAt(Int3 cell) const;
     int partCount() const { return livePartCount; }
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
+    int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
+    int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
+    void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the
@@ -192,15 +231,27 @@ public:
     // The same from a double body-local centre, returning the push (body-local, m) rather than the moved centre (#1732): 60 km
     // out a float centre steps ~4 mm, and the difference of two such centres made the player's pushes jitter by that much a
     // frame (0.1-0.4 m/s kicks against a wall).
-    bool collideSphereD(const DVec3& bodyLocalCentre, float radius, Vector3& pushOut, Vector3& normalOut, Contacts* contacts = nullptr, float edgeWallCos = 0.0f) const;
-    bool collideCells(Vector3& cellPos, float radiusCells, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const; // (the shared part, in plot cell units)
+    // solidLadders (#1731): a ladder's frame pushes too (the player's own spheres), so a ladder with nothing behind it can't be
+    // walked through; everything else passes ladders.
+    bool collideSphereD(const DVec3& bodyLocalCentre, float radius, Vector3& pushOut, Vector3& normalOut, Contacts* contacts = nullptr, float edgeWallCos = 0.0f,
+                        bool solidLadders = false) const;
+    bool collideCells(Vector3& cellPos, float radiusCells, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders = false) const; // (the shared part, in plot cell units)
     bool touchesPart(Vector3 bodyLocalCentre, float radius, PartType type) const; // (#1105) a sphere overlapping a cell of that part type (ladders)
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
+    // (#2733) The occupied cells' bounding box (inclusive cell indices; min > max when there are none), kept by place and
+    // remove. The queries above return early when they can't reach it: they walked the cell hash for every plot on the
+    // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
+    Int3 cellMin() const { return boxMin; }
+    Int3 cellMax() const { return boxMax; }
 
 private:
-    struct Section { Mesh mesh{}; bool dirty = true; };
+    Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
+    void growBox(Int3 c);
+    void rebuildBox();
+    bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
     std::unordered_map<Int3, Section> sections;
     int livePartCount = 0;
     void markDirty(Int3 cell);

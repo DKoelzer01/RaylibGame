@@ -103,7 +103,7 @@ int Sample(Planetoid& body, Source& s, bool near) {
     const bool simulated = Fluid::Simulated(body, s.at);
     Vector3 v{};
     if (simulated) v = Vector3Scale(Fluid::FlowAt(body, s.at, 1.0f), 1.0f / kWheelDipArea);
-    else v = body.dirToLocal(RiverCurrent(&body, body.toWorld(s.at)));
+    else { const Vector3 w = RiverCurrent(&body, body.toWorld(s.at)); v = Vector3Scale(body.dirToLocal(w), Vector3Length(w)); } // dirToLocal normalizes (#2205)
     const int rpm = WaterWheelRpm(v, s.axis, s.up);
     s.window.push_back(rpm);
     while ((int)s.window.size() > kFarWindow) s.window.pop_front();
@@ -154,7 +154,7 @@ TEST(RotationSources, AWheelTurnsWithTheWaterAcrossItsAxis) {
 TEST(RotationSources, AWindmillNeedsTheCutInAndTopsOutAtFullWind) {
     EXPECT_EQ(RotationSources::WindmillRpm(0.0f), 0);
     EXPECT_EQ(RotationSources::WindmillRpm(1.4f), 0);
-    EXPECT_EQ(RotationSources::WindmillRpm(4.0f), 4);
+    EXPECT_EQ(RotationSources::WindmillRpm(4.0f), 8);
     EXPECT_EQ(RotationSources::WindmillRpm(8.0f), Rotation::kWindmill.rpm);
     EXPECT_EQ(RotationSources::WindmillRpm(30.0f), Rotation::kWindmill.rpm);
 }

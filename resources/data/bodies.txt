@@ -37,3 +37,8 @@ ring   rock  radius=25 count=60000 size=0.1,1 extent=3000 thickness=60 maxspin=3
 asteroid goliath radius=330 orbit=terra,48240,20 gravity=1.6 day=5400
 asteroid bastion radius=420 orbit=terra,51820,150 gravity=1.9 day=7200
 asteroid pebble  radius=220 orbit=terra,50000,260 gravity=1.3 day=3600
+
+# The star (#1273, Plan 13 step 1). Stage 1: it circles Terra once a year (24 days of 3600 s) so the sun direction turns through
+# the seasons, with Luna eclipsing it in turn. Off unless RAYLIBGAME_STAR=1; GUESS: size and distance (angular radius 0.005 rad,
+# about the real sun's 0.0047), luminosity 1 = today's light. Last in the file: it draws no random numbers.
+star   sol  radius=1000000 distance=200000000 year=86400 luminosity=1

@@ -20,6 +20,7 @@ aspect plant   | Plant   | latin Herba    | colour 70b040
 aspect beast   | Beast   | latin Bestia   | colour b07848
 aspect light   | Light   | latin Lux      | colour fff0a0
 aspect order   | Order   | latin Ordo     | colour e0e0f0
+aspect aether  | Aether  | latin Aether   | colour f0e8ff
 aspect motion  | Motion  | latin Motus    | colour c0d0ff
 
 # Nodes: their kind, and the lines that cross there.
@@ -65,6 +66,9 @@ of item:amethyst     | crystal 3, void 1
 of item:ruby         | crystal 3, fire 1
 of item:sapphire     | crystal 3, water 1
 of item:emerald      | crystal 3, life 1
+of item:peridot      | crystal 3, earth 1
+of item:obsidian     | crystal 1, fire 2
+of item:diamond      | crystal 5
 of item:glass        | crystal 1, light 1, order 1
 of item:torch        | fire 1, light 2
 of item:iron_ore     | metal 2, earth 1

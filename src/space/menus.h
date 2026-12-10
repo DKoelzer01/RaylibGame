@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame }; // ReportBug: the bug report window (#169)
+enum class MenuAction { None, NewGame, LoadGame, Resume, Save, SaveAndQuit, Exit, ReportBug, HostGame, JoinGame, CancelLoad }; // ReportBug: the bug report window (#169); CancelLoad: the loading screen's Cancel (#2249)
 struct MenuResult {
     MenuAction action = MenuAction::None;
     std::string path;            // LoadGame: the save file; HostGame: the world to host ("": a new one)
@@ -25,21 +25,29 @@ struct MenuResult {
     uint32_t suitColor = 0;
 };
 
+// (#2249) Tests: a menu action as if its button were clicked (the main loop takes it next frame, when no click is pending);
+// a load from it shows the loading screen, as the player's does.
+inline MenuResult gMenuRequest;
+
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
     float fov = 65.0f;              // degrees (vertical; narrow views are a motion-sickness trigger)
     float volume = 0.35f;
     float busVolume[7] = { 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
+    int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
-    int fpsCap = 0;                 // 0: the monitor's refresh rate
+    int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)
     bool reduceMotion = false;      // eased walking starts/stops and a smoothed camera up (motion sickness)
+    bool holdToCast = false;        // (#2923) holding the cast key casts again each time the wait ends (accessibility; off: one cast a press)
+    bool aimPreview = false;        // (#2918) a dotted arc shows where the held spell's first bolt will fly (off: nothing drawn)
     bool doubleTapDodge = true;     // (#1218) double-tapping a direction dodges
+    bool damageNumbers = true;      // (#3388) floating damage numbers
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
-    int terrainDetail = 1;          // 0 Low, 1 Medium, 2 High, 3 Ultra: LOD factor 2 / 2.5 / 3 / 4 (#297)
+    int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
@@ -51,9 +59,12 @@ struct GameSettings {
     float xpRate = 1.0f;              // (#883) the last New World screen's skill XP rate (the next one's default)
     bool invertSlotWheel = false;     // (#862) the inventory's scroll wheel: false = down sends one to the other side, up pulls one in
     int tonemap = 1;                // #131: the HDR curve, as the Graphics tab lists them: 0 Clip, 1 Knee (the default: today's look), 2 ACES
+    int antiAliasing = 2;           // (#1610) 0 Off, 1 FXAA, 2 MSAA 2x (the default, user 2026-11-23), 3 MSAA 4x (the scene; Low turns it off, #302), 4 TAA (#3430: the file only, no menu row yet)
+    int renderScale = 100;          // (#3383) the 3D scene's size, percent per side (50..100; settings.txt "renderscale"); the HUD stays native
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
-    int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights)
+    int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights), 3 easy (hostiles on, threat x0.6, hunger x0.8)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default
+    std::string captureDir;         // (#2263) settings.txt "capture_dir <folder>" (one word, no spaces): where F10 and F2 captures go; empty: the default order (recorder.cpp)
     // Multiplayer (#341): what the Host and Join pages last used (passwords are never kept).
     std::string mpName = "player", mpAddress = "127.0.0.1:27015";
     uint32_t mpSuit = 0;            // 0xRRGGBB; 0 the default suit
@@ -65,6 +76,7 @@ extern GameSettings settings;
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
+int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate (the fastest monitor's if it reads nothing; logged)
 
 // Draw (between BeginDrawing/EndDrawing) and handle clicks. Esc is handled here too.
 MenuResult Menu_Main();
@@ -83,6 +95,27 @@ void Menu_MultiplayerFailed(bool host, const std::string& why);
 void Menu_RememberServer(const std::string& address); // a server joined: first in the recent list
 // Tests (--test-mp-menu): open a multiplayer page (0 the Multiplayer page, 1 Join, 2 Host).
 void Menu_TestMultiplayer(int page);
+// (#2238) One frame of keys for a menu text field (name, address, password, port): what was typed, and the shortcuts.
+struct MenuTextKeys {
+    std::string typed;        // GetCharPressed's characters (GLFW sends none for Ctrl+letter)
+    bool selectAll = false;   // Ctrl+A: the whole text selected; typing, a paste or Backspace replaces it
+    bool paste = false;       // Ctrl+V (or Shift+Insert): the clipboard's allowed characters, whitespace dropped
+    bool backspace = false;   // Backspace (or its repeat): one character, or the selection
+    bool backWord = false;    // Ctrl+Backspace: back to the previous separator (an address's '.' or ':')
+    bool deselect = false;    // an arrow, Home or End: the selection ends, the text stays
+    std::string clipboard;    // what a paste reads
+};
+// Applies one frame's keys to a field's text; `selected` is the Ctrl+A state, kept per field by the caller.
+void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k);
+// This frame's keys from the keyboard, for the field that has focus (every menu field reads them here, #2238).
+MenuTextKeys Menu_ReadTextKeys();
+// The characters the seed field and the save-rename field take.
+extern const char* const kSeedChars;
+extern const char* const kSaveNameChars;
+// Tests: run any field (its characters and length limit) on these frames, from `start`; returns what it holds after.
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames);
+// Tests (ui/join-field): run the Join page's address field on these frames, from `start`; returns what it holds after.
+std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames);
 // The suit colours the Join page offers (0xRRGGBB; the first, 0, is the default suit).
 int Menu_SuitColorCount();
 uint32_t Menu_SuitColor(int i);

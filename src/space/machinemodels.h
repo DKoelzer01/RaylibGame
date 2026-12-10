@@ -3,6 +3,10 @@
 
 #include <raylib.h>
 #include <cstddef>
+#include <cstdint>
+#include <string>
+
+enum class PartType : uint8_t;
 
 // Machine models (Plan 5, after the animals): details built from boxes and cylinders over each machine's
 // patterned casing (plots.cpp draws the casing itself): chimneys, hoppers, drums, tanks, pipes, doors,
@@ -12,7 +16,19 @@
 
 class Scene;
 void Machines_Draw3D(Scene& world);
+void Machines_SubmitArt(Scene& world); // (#2452) machines drawn by a .glb (models.txt "part:<item>"): from Scene::onSubmitModels
+int Machines_AdaptersDrawn(); // (#2558) adapters (models.txt "attach") submitted last frame, for tests
+int Machines_WorkpiecesDrawn(); // (#2577) anvil workpieces drawn by a .glb ("workpiece:<shape>") last frame, for tests
+int Machines_PortsDrawn();    // (#2559) conduit mini-ports (models.txt "port:belt") submitted last frame, for tests
+int Machines_ShaftPortsDrawn(); // (#2749) shaft bearings (models.txt "port:shaft") submitted last frame, for tests
+void Machines_ArtChanged();            // (#2465) a .glb loaded or went: rebuild the spot lists (other parts get one only while a model draws them)
 int Machines_DrawnCount(); // tests: machines given models last frame
+// (#2465) A part type's models.txt id: "part:<cost item>", or "part:<name>" for a part the world places whose cost item
+// is the material it breaks into (meteorite, ruin cache, traps). "": none.
+std::string Machines_PartArtId(PartType t);
+// (#2465) True when a .glb draws this part: "part:<its item>" for a multiblock part or a tiered variant, else its type's.
+struct Part;
+bool Machines_PartHasArt(const Part& p);
 // Where a working machine's smoke comes out (#220): its chimney tops, or the middle of its top (campfire: over the
 // flames), body-local. Returns how many (at most max).
 class Plot;
@@ -21,5 +37,19 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
 // within maxDist.
 bool Machine_RaycastDetails(const Plot& plot, Vector3 origin, Vector3 dir, float maxDist, int& part, float& dist);
 bool Machines_TestStack(); // --test-machine-stack (#221)
+
+// (#2773) A machine's look on its .glb (the art contract on #2773): working; idle (idle, no load); blocked (stalled: output
+// full, no fuel, no water, overvoltage...); unpowered (no power). The model plays its clip of the look's name (or the
+// models.txt `clip <look> <name>` line), crossfading over kMachineLookBlendS; every emissive material is scaled by
+// MachineLook_Emissive; a material named "mana_glow" shows the machine's mana kind (a siphon: its node's). A joined client
+// sees working and idle only (stalls are not replicated).
+enum class MachineLook : uint8_t { Idle, Working, Blocked, Unpowered };
+constexpr float kMachineLookBlendS = 0.3f;
+const char* MachineLook_Name(MachineLook l);                         // "idle", "working", "blocked", "unpowered"
+MachineLook MachineLook_Of(bool working, bool stalled, bool unpowered);
+float MachineLook_Emissive(MachineLook l, double t);                 // at game time t (s): working 1, idle 0.3, blocked 0.3..1, unpowered 0
+void Machines_TestLook(int look);       // tests: every machine shows MachineLook(look); -1: the factory's
+int Machines_LookCount(MachineLook l);  // tests: machines drawn by a .glb in that look last frame
+int Machines_PosedCount();              // tests: of them, posed by a look clip
 
 #endif

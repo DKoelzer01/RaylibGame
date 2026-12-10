@@ -49,5 +49,16 @@ foreach ($c in $cases) {
         Write-Output ("FAIL want '{0}' got '{1}': {2}" -f $c[0], $got, ($c[1] -replace "`n", '\n'))
     }
 }
-Write-Output ("{0} cases, {1} failed" -f $cases.Count, $fail)
+# (#2862) which processes count as a run in progress
+function New-MgProc([int]$id, [string]$path, [bool]$exited) { [pscustomobject]@{ Id = $id; Path = $path; HasExited = $exited } }
+$procs = @(
+    (New-MgProc 1 'C:\x\build\check\bin\game.exe' $true),                 # exited, handle held: not a run
+    (New-MgProc 2 'C:\x\build\check\bin\game_tests.exe' $false),          # live: a run
+    (New-MgProc 3 'C:\Users\dewey\RaylibGame\game.exe' $false),           # the user's playtest build: aside
+    (New-MgProc 4 $null $false)                                           # no readable path: aside
+)
+$busy = @(Select-MgBusyRuns $procs)
+if ($busy.Count -ne 1 -or $busy[0].Id -ne 2) { $fail++; Write-Output ("FAIL busy runs want pid 2 only, got: {0}" -f (($busy | ForEach-Object Id) -join ',')) }
+if (@(Select-MgBusyRuns @((New-MgProc 5 'C:\x\build\check\bin\game.exe' $true))).Count -ne 0) { $fail++; Write-Output 'FAIL an exited game.exe blocked a run' }
+Write-Output ("{0} cases, {1} failed" -f ($cases.Count + 2), $fail)
 exit $fail

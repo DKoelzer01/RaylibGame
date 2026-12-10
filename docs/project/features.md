@@ -1,0 +1,47 @@
+# Feature registry
+
+State: **Shipped** on by default on staging; **Flagged** built, off by default; **Building** partly merged, work open;
+**Designed** design exists, little or no code; **Idea** issue only. Checked 2026-12-08 against staging (#3139 merge),
+env-flag defaults in src/ and merged PRs, then reconciled with the knowledge store's area state cards the same day
+(where the code had moved past a card, the code wins). Priority is in roadmap.md (from the knowledge store).
+The Design column points at docs/project/design/ (added 2026-12-08, phase 2); each design file lists its own sources.
+
+| Feature | Area | State | Flag | Design | Issues open | Waiting on Dewey |
+|---|---|---|---|---|---|---|
+| Voxel planet, GPU terrain (Plan 6) | terrain | Shipped | - | design/terrain-generation.md | #148 deferred | - |
+| Erosion terrain and formations (Plans 7, 9) | terrain | Shipped | RAYLIBGAME_EROSION=0 off | design/terrain-generation.md | - | - (Plan 9 decisions are in #586's body) |
+| Surface model (#2516) | terrain | Building | - | design/surface-model.md | #2526 5c, #2527, #2528, #2530-#2532 (#2525 and #2526 5b on staging, on by default) | R2/R3 go; #2529 |
+| Overhangs and arches (#999) | terrain | Designed | - | design/overhangs.md | #1231-#1237 | - (amendment recorded 2026-12-08) |
+| Caves and underground (#1465, #2070) | terrain | Building | caves on | design/underground.md | #2070 step 4+, #1467, #1468, #1471 | - (#1468 answered 2026-12-08) |
+| Biome variants (#1964) | terrain | Shipped | - | design/biome-variants.md | #1964 and #1980-#1987, #1989, #1990 still open | - |
+| Water (3D cell sim, Plans 4, 7, 10) | water | Shipped | - | design/water.md | #968 (P1), #1504 (P1), #2205, #3071, #2040, #2762, #333 (MP fluid) | - (leak band kept until #2762, 2026-12-08) |
+| Body frames (Plan 11, #667) | water | Flagged | RAYLIBGAME_FRAMES=1 on | design/body-frames.md | #2114 (F8a, approved 11-27, waits on a playtest build), #2113 (F8b), #1412 (F4), #1703 | - |
+| Rendering and lighting | lighting | Shipped | translucent on | design/lighting.md | #1576, #1924, #3041-#3043 | - |
+| Ladder T0-T7 and research (#1271, #1030) | progression | Shipped | RAYLIBGAME_LADDER=0 off | design/progression-ladder.md | #1694 steps 2+ | - |
+| Machines, multiblocks, belts, conduits, power | progression | Building | - | design/machines-and-logistics.md | #2559, #3063-#3065, #997, #3001, #3004, #3005 | #3016 side shafts (ruled 2026-12-04 in decisions.md; check #3016) |
+| Quests | progression | Shipped | - | design/progression-ladder.md | - | - |
+| Combat steps 1-4, 7 (#1215-#1222) | lighting | Shipped | COMBAT1..7=0 off | design/combat-and-gear.md | #1222, #3015 | - (#3015 approved 2026-12-08: delete after the develop playtest) |
+| Armour over the suit, composed (#1220) | lighting | Building | - | design/combat-and-gear.md | #1220, #3330 (in PR) | - (joined players get no worn armour yet: protocol bump; numbers GUESS) |
+| Floating damage numbers (#3388) | lighting, ui-ux | Building | Settings > Gameplay "Damage numbers" (on) | design/combat-and-gear.md | #3388 (in PR), #3391 (typed numbers on a joined client), #3356 (crit flag) | - (sizes, fade and colours GUESS) |
+| Skills overhaul (#167) | lighting, progression | Building (7 skills shipped; framework slice 1 built: RuneScape curve, six tiers, keystone loadouts, Excavation merge; slice 2A built (#3358): six melee and defence skills, tier 1-3 trees, XP events, combat level; ranged slice built (#3359): Bows, Firearms and Thrown, tier 1-3 trees, hit and kill XP; joined players' melee and ranged XP and perks on the host (#3433); keystones, abilities and capstones Designed) | - | design/skills.md | #167 | - (ruled 2026-12-09; numbers GUESS) |
+| Gear rarity and affixes (#3329) | lighting | Building | - | design/gear-rarity.md | #3329, #3330 (armour, rework to composed), #3352 (loot rolls: ruin caches and creature kills, in PR), #3353 (salvage + bench affix, in PR), #3356 (crits as affix stats + knife base crit, in PR; a joined client's crit number: #3391), #3355 (elite creatures: PR A data, seeded roll, save, drops bump, real creature tier and XP; modifier effects PR B; the tell, the net bits and spawn chances on PR C, in PR; all numbers GUESS) | - (ruled 2026-12-09; numbers GUESS; loot_rarity.txt weights, chances and pools GUESS) |
+| Endgame: trials, bosses, bounties, raids | lighting | Designed | - | design/endgame.md | #3329, #3095, #171 | - (ruled 2026-12-09) |
+| Creatures (Plan 12) | lighting | Shipped | CREATURES=0 off | design/creatures.md | - | - |
+| Learned creature minds (#3089) | research | Designed | - | design/creature-minds.md | #3091-#3095 | - |
+| Difficulty table over the mind features (#3294) | lighting | Building | `--gym-mind-difficulty` (gym check) | design/creature-minds.md | #3294 (in PR) | - (all table values GUESS) |
+| Dungeons (#719) | terrain | Shipped | DUNGEONS=0 off | #719; design/underground.md | - | - |
+| Magic crafting and essence (#1001) | progression | Flagged | RAYLIBGAME_MAGIC=1 on | design/magic-crafting.md | #1402, #2394-#2399, #2409 | - (pass 2 answered 2026-12-01, recorded) |
+| Spell grammar (#2578) | ui-ux | Building | magic flag | design/spells.md | #2916 ready, #2917, #2919, #2920, #2922, #2782 (#2918, #2921, #2923 on staging) | - (#2920 approved 2026-12-08) |
+| Magic visuals (#2769) | lighting | Building | magic flag | design/magic-visuals.md | #2771, #2772, #2774, #2776 | - |
+| Multiplayer (#303) | ui-ux | Shipped | - | design/multiplayer.md; docs/multiplayer.md (as-built note) | #333, #336, #2824, #3010, spell phase 8 | - |
+| Rockets, stations, Luna | space | Building | - | design/space.md | #1275, #1276, #1278, #1279 | - (hatch cost and gate: Progression balances, 2026-12-08) |
+| Star body, planets T10+ (Plan 13) | space | Building | RAYLIBGAME_STAR=1 on (stage 1) | design/space.md | #1273 (In review), steps 7-11 (wait on frames) | star size and distance GUESS |
+| Audio v2, Steam Audio (#1003) | ui-ux | Flagged | RAYLIBGAME_AUDIO_V2=1 on | design/audio.md | #1238-#1246 | - |
+| Voice chat, talk to NPCs (#3134-#3136) | research | Idea | - | design/voice-and-npc-dialogue.md (not designed) | #3134, #3135, #3140 | - |
+| Art pipeline and models | art | Shipped | - | design/art.md; docs/art | #1996, #2454, #2456, #2559, #2685 | - (#2456 trial approved 2026-12-08) |
+| AI playtester (#3086; tooling, likely the base of humanoid brains) | tools-and-ci | Building | - | design/ai-playtester.md | #3097-#3101 remaining | - |
+| In-engine model runtime (#3104) | research | Designed | - | design/model-runtime.md | #3115 (probe, In progress), #3114-#3129, #3140 | - |
+| Other local-model ideas (#3074-#3087) | research | Idea | - | design/creature-minds.md, design/model-runtime.md | #3074, #3075, #3087 are P1 studies (2026-12-07) | which of the rest to keep |
+| Engine editor (#2455) | tools-and-ci | Designed | - | design/editor.md; docs/notes/editor-design.md | #2455 | - |
+| Interface, map and accessibility (#810, #1017) | ui-ux | Shipped | - | design/accessibility-and-ui.md | #1017, #1725, #1692 | - |
+| Saves v14 (#1693) | core | Building | - | design/saves-and-engine.md | #1693, #1881 | - |

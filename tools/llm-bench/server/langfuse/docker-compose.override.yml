@@ -1,0 +1,22 @@
+# deweyserver (#2810), next to Langfuse's own docker-compose.yml (saved as docker-compose.upstream.yml; .env sets
+# COMPOSE_FILE to both). Only the web UI is published, on 3040: 3000, 3030, 9000, 8123 and 9091 are taken on this
+# host. Everything else stays on the stack's private network. The AI gateway is not used.
+services:
+  langfuse-worker:
+    ports: !reset []
+  langfuse-web:
+    ports: !override ["3040:3000"]
+    environment:
+      AUTH_DISABLE_SIGNUP: "true"
+      TELEMETRY_ENABLED: "false"
+  langfuse-ai-gateway:
+    profiles: ["gateway"]
+    ports: !reset []
+  clickhouse:
+    ports: !reset []
+  minio:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  postgres:
+    ports: !reset []

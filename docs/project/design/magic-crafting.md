@@ -1,0 +1,188 @@
+# Magic crafting and essence
+
+State: Flagged (features.md, 2026-12-08). Area: progression (spells and the adventure side: ui-ux).
+Flag: RAYLIBGAME_MAGIC=1 turns it on (off by default; `Magic_Enabled()`, src/space/magic.cpp). Tracking: #1001 (magic
+design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409 (wards).
+
+Sources (condensed here on 2026-12-08; the originals stay where they are):
+- Magic Design (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf (sections 0-14 and the pass 2 summary)
+- docs/plans/magic-pass-2.md (pass 2, 2026-11-29; linked, not copied whole)
+- #1001 (magic design pass) issue body and its 2026-12-01 comment (pass 2 ruling)
+- docs/notes/decisions.md, magic lines (alchemy 2026-11-2x, #1614 yield order 2026-11-22, sessions split)
+- docs/kb/ui-ux/contract-magic-split.md (who owns which part)
+
+## What it is
+An optional magic path beside tech, Thaumcraft / Ars Magica style: alchemy, magic crafting and custom spells (#170).
+Nothing on the core path to the rocket needs magic, but magic and tech convert into each other at a loss and cross-link,
+and magic plus tech together give the best yields. Magic is found in the world, then learned by studying things. This
+file covers mana, essence, alchemy, machines, transmutation, strain and burden, rituals and the tome; the spell grammar
+is in spells.md and the looks in magic-visuals.md. (source: Magic Design sections 0-1)
+
+## Design
+Principles (section 0): mana comes from the simulated world (geology, water, heat, weather, geodes); plain English
+names in the game, Latin only as tome flavour; mana kinds, spells, rituals and recipes are data files; strain makes
+magic riskier than tech but never unfair.
+
+Discovery (sections 1-2)
+- No fixed gate. First contact by any route: a damaged tome page in loot, a ley node that wakes when touched, a resonant
+  geode crystal on a ley line, or a magic creature's drop. The first find gives the tome page First Sight and opens the
+  tome tab; the Arcane quest line then guides loosely (any route satisfies a step).
+- Aspects: about 16 (aspects.txt); the first nine share the mana kinds' names, the rest are material aspects (Metal,
+  Crystal, Plant, Beast, Light, Order, Motion). Research spends an item at the research table for aspect points; with
+  magic sight on, looking at a formation or creature and holding a key studies it without destroying it.
+- Magic sight: a permanent self-buff from First Sight; survives death, sleep and reloads; a key toggles the overlay
+  (ley ribbons by kind, node glows, density, aspect motes). Attunement pages extend range 50 / 150 / 400 m (guess).
+- Tome: four branches (Alchemy, Artifice, Wards and rituals, Attunement); pages cost aspect combinations; pages per team,
+  aspects per player. Shaping (Artifice, #1614): runic workbench, then runic automata, then infused machines; Shard for
+  cutting (rods, screws, wire), Steam for force (plates, gears), Magma for heat (coils, alloys).
+- Cross links: no tech core node ever needs a tome page. Tech branch nodes that need pages: resonance tuning (tier 3,
+  First Sight), scholar's ward (tier 4), insight runes (tier 5). Data: `needs tome:<page>` on research nodes,
+  `needs node:<id>` on tome pages.
+
+Mana: four bases and a small algebra (section 3)
+- Bases Earth, Water, Fire, Air, interchangeable. Ley lines follow faults (Earth), karst and rivers (Water), volcanic
+  provinces (Fire), ridges and wind (Air; flow rises with wind, peaks in storms). Nodes where lines cross or meet big
+  formations, a few per 10 km2 (guess). Density is a field like temperature.
+- Operators, one step deep: Combine (A + B, 6 compounds), Invert (~A, the four bases and Life), Cancel (A + ~A gives
+  Aether, the conversion hub). No compound of compounds; a spell runs on one kind; a kind and its inverse never share a
+  jar or pipe.
+- The 16 kinds: Earth, Water, Fire, Air; Steam (Fire+Water, force), Magma (Earth+Fire, melting), Life (Earth+Water, heal
+  and grow), Storm (Fire+Air, energy), Mist (Water+Air, concealment), Shard (Earth+Air, cutting); Frost (~Fire), Void
+  (~Earth, dig), Still (~Air, hold), Drought (~Water, drain), Rot (~Life, decay); Aether (neutral).
+- Status effects by kind: burn (Fire, Magma heavy), knockback (Steam), shock (Storm), bleed (Shard), chill (Frost),
+  root (Still), poison (Rot). Creatures resist their own kind and take extra from its inverse.
+- Conversion (guess, raised toward 90% by pages and machines): combine 1+1 gives 1.6 (80%); split back 70% each;
+  invert 70%; cancel 1+1 gives 1.8 Aether (90%); a kind alone into Aether 60%; Aether into a base 85%.
+- Integer form for the factory sim (pass 2, P2): permille rates combine 800, split 700, invert 700, cancel 900, alone
+  600, from_aether 850; bonus capped at 900; floor rounding. The float algebra stays for UI and spells.
+
+Two resources, one rule each (pass 2 section 2; ruled Q1)
+- Mana is items: jars (`jar_<kind>`) ride belts; siphons and generators fill them; players and mana machines spend them.
+- Essence is integer `essence_<aspect>` items moved only by `Factory::MoveFluids`, one aspect per tank, phial or pipe
+  run (a mixed run moves nothing). A full jar poured into an essence tank becomes the same-named aspect: 1 jar = 8
+  measures; a tank refuses a cancelling kind. Every magic machine takes essence by pipe only.
+- World-dependent rates (field, weather, time of day) never enter the 20 Hz integer sim as floats: the main thread
+  samples them and sets a discrete recipe or recipe time between ticks; rate steps 0, 1, 2, 4 (guess).
+- Siphons on one node share its rate: 2 jars a minute in total (guess); N siphons each take N x 600 ticks a jar.
+
+Machines and crafting (pass 2 section 2.1)
+| Thing | Tier | Gate | Power | Does |
+|---|---|---|---|---|
+| Research table, siphon | 3 | pages | none | exist |
+| Mana dynamo | 4 | node `mana_dynamo` + page `insight` | makes LV | mana to EU ~50% (Storm ~70%) |
+| Distillery, essence tank, cauldron | 4 | pages | LV (distillery) | exist; 6 potions |
+| Transmutation circle | 3 | page `transmutation` | by hand | 40% back, strain and burden |
+| Runic workbench | 3 | page `shaping_bench` | by hand | components at the tech yield (0.5), strain |
+| Transmutation chamber | 4 LV / 5 MV | node `transmutation_chamber` | LV / MV | 75% / 85% cap, no burden |
+| Infused machining | 4 | node `infused_machining` + page `shaping_infusion` | machine's | 0.35 yield, 1.5x speed |
+| Infusion altar | 5 | page `infusion_altar` | essence + jars | multiblock; tools, charms, foci, ritual stones |
+| Mana mixer | 5 | node `alchemy` + page `insight` | MV | the algebra on essences |
+| Infusion coil | 5 | node `alchemy` | MV in | EU into Aether essence at 30% (guess) |
+| Environmental generators | 3-5 | one Artifice page each | none | sun mirror, wind chime, tide bell; then lightning rod focus, frost well, geothermal focus, decay altar |
+| Sending runes | 6 | node `sending_runes` | Aether per stack | paired stones, short hops |
+- Yield order is a test (metal per component): hybrid 0.35 < tech 0.5 = magic 0.5 < hand 1.0.
+- Transmutation: one material into another sharing at least one aspect, paid in Aether essence; yield in permille of
+  aspect points: circle 400, page `refined_circle` 550, page `true_circle` 700, LV chamber 750, MV 850 (cap). Gems only
+  from gem inputs, capped at 500. Never cheaper than mining the same material at the same tier (report-only check).
+  Data: `resources/data/transmute.txt` (`set`, `gem`, `deny` lines; `aether_per_point 1`).
+- Potions (cauldron over heat): healing, night vision, water breathing, cold or heat resistance, mining haste, the
+  cleansing draught (~8 planned, 6 built).
+- Wards: smelting (Magma, around a chest), growth (Life, farmland), light (no darkness spawns), stasis (Still, no
+  spoilage). Weather calling (late ritual). Familiars later, after the creature framework.
+
+Strain and burden (section 6)
+- Strain: from big spells, hand transmutation and rituals; drains over minutes (faster in bed); high strain raises
+  costs; at the top a backlash (damage and an emptied pool), never lethal (stops at a quarter of health, guess).
+- Burden (Onus): lasting, barely drains (1 point per in-game day without casting, guess). Builds from a quarter of
+  strain gained over half strain, and from hand transmutation, Void and Rot spells, rituals and backlashes (1-5 each,
+  guess); never from tech, magic sight or machine-run magic.
+- Bands 0-19 Clear; 20-39 Unsettled (edge shimmer, whispers, regen -10%); 40-59 Marked (a harmless wisp, costs +10%,
+  sight flickers); 60-79 Frayed (5+ part spells can fizzle and refund half, strain drains 25% slower, animals shy);
+  80-100 Overburdened (a weak telegraphed shade once a day, drops Rot and Aether essence; backlash at lower strain).
+  Symptoms never touch builds, items or other players, never kill, never fire while loading, paused, in a menu, asleep,
+  in a fight or inside a shrine.
+- Cures: a shrine (16 m; 10 burden per night slept, guess), the cleansing draught (-15 once a day), a warding charm
+  (-25% gain), the purification ritual (-50), Attunement perks.
+- Rituals: an altar recipe whose product is an effect (`rituals.txt`, `effect <kind> <amount>`); the sim raises a
+  "ritual done" event and the server applies it. Purification: Aether 8, Life 8 and one creature essence item. Starting
+  a ritual by hand adds strain and 2 burden (guess). A complete, fed altar always works in v1.
+
+Multiplayer and saves (Magic Design section 9; pass 2 sections 3-4)
+- The server owns pool, strain, burden, potions, aspects (per player) and tome pages (per team) and every cast.
+- New PartTypes append at the end of `PartType`; one protocol bump per PR that adds any; reserve numbers in
+  `tools/ci/protocol_reservations.txt` in the PR. Magic save lines stay optional until magic is on by default.
+- Weather calling needs a server-owned override list (region, kind, until-time) on top of the pure `Weather_At`.
+
+## Decisions
+- 2026-11-19 (Magic Design section 12): natural discovery, no fixed gate; four interchangeable base kinds with derived
+  kinds by combination and inversion; strain with a lasting part (burden); tome pages per team, aspects per player;
+  transmutation lossy at first, better with research and machines; familiars later; stylised glows by aspect, no gore;
+  magic sight is a permanent buff, not a handheld instrument; plain English names, Latin as flavour.
+- 2026-11-20: optional branch nodes give content (new methods), never % numbers; all % bonuses live in the skill tree.
+  This replaces section 7's "research boosts" percentages.
+- 2026-11-21 (section 14): burden 20+ shows a few optional Void and Rot mastery pages, never needed; Air and Storm mana
+  use the existing seeded weather state (#1162), Air also from altitude; first slice 9 of 16 kinds (four bases, Aether,
+  Frost, Storm, Shard, Rot), the other seven come with alchemy and wards; magic sight free while hidden, 10% of the
+  pool reserved while shown; gems capped at 50% from gem inputs; dying does not lower burden; no inversions beyond the
+  16 kinds in v1; the Factory tier 3 node is "resonance tuning", needing First Sight.
+- Alchemy (decisions.md): one generic essence fluid with the aspect tagged per container or network; spills fizzle (no
+  world spill yet, #1414); no ley thread (#1249).
+- 2026-11-22 (#1614, decisions.md): yield order magic + tech together best, tech alone = magic alone, hand worst; a
+  structure test fixes the order.
+- 2026-11-23 (decisions.md, contract card): magic split by feature: crafting, machines and essence logistics are
+  Progression's; spells, rituals and the adventure side are UI/UX and Adventure's.
+- 2026-12-01 (#1001 comment, "User ruling"): pass 2 Q1-Q9 all as recommended: Q1 one feed (jars into tanks, 8 measures,
+  pipe only); Q2 essence pipe feed for infused machines; Q3 altar a #1429 multiblock, core and 4 pedestals, no
+  instability in v1; Q4 purification first, weather calling after the first rituals playtest (one call per team per
+  in-game day, rain or clear); Q5 first slice P7, P1, P4, U1, U4, U3, flag on by default only after Dewey playtests it;
+  Q6 three plain focus items in v1; Q7 hold P15 until #1695's tubes are designed (runes: plot or 64 m, 1 Aether measure
+  a stack); Q8 electric magic machines follow #1427 tier variants, mana-driven ones have one form; Q9 owner split as
+  proposed. The GUESS values stand as defaults until changed. This ruling is not yet in decisions.md.
+- Superseded by pass 2: Magic Design section 3.2 "mana pipes carry one kind like a fluid" (now jars plus
+  jar-into-tank); section 10 steps 6 and 9-12 (now the pass 2 task table).
+
+## Build status and steps
+Original steps 1-5, 7 and 8a merged before pass 2 (mana field #1248, magic sight #1249, discovery #1250, aspects and
+tome #1251, siphon and jars #1252, research table #1327, alchemy v1 #1254, strain and burden model #1255). Pass 2
+tasks (checked via gh api on 2026-12-08; the task issues stay open because PRs say "Completes", so merged PRs are the
+evidence):
+| Task | Issue | State |
+|---|---|---|
+| P1 siphons share a node | #1347 | merged (PR #2474) |
+| P2 integer mana algebra | #2388 | merged (PR #2447) |
+| P3 transmute.txt | #2389 | merged (PR #2448) |
+| P4 jar into essence tank | #2390 | merged (PR #2499) |
+| P5 phial MachineAction, run line | #1400, #1401 | merged (PRs #2536, #2570) |
+| P6 far plots summary sim | #1402 | partly: test PR #2705 merged; issue open |
+| P7 tome pages gate recipes | #1348 | merged (PR #2680) |
+| P8 transmutation circle | #2391 | merged (PRs #2755, #2806) |
+| P9 transmutation chamber LV/MV | #2392 | merged (PR #2794) |
+| P10 mana mixer, infusion coil | #2393 | merged (PRs #2651, #2812) |
+| P11 generators 1 | #2394 | open |
+| P12 runic workbench | #2395 | open |
+| P13 essence-infused machines | #2396 | open |
+| P14 infusion altar | #2397 | open |
+| P15 sending runes | #2398 | open, held by Q7 |
+| P16 generators 2 | #2399 | open |
+| U1 server magic state | #2400 | merged (PR #2446) |
+| U2 spells.txt | #2401 | merged (PR #2413); see spells.md |
+| U4 shrine | #2402 | merged (PR #2507) |
+| U5 burden symptoms | #2403 | partly: shimmer and wisp merged (PR #2501); the shade unknown |
+| U6 Arcane quest steps | #2404 | merged (PR #2411, steps a6-a11) |
+| U7 finds | #2405 | merged (PR #2485) |
+| U9 rituals v1 | #1259 | open (waits on P14) |
+| U10 Arcane skill tree | #2407 | open |
+| U12 wards | #2409 | open |
+| U13 weather calling | #2410 | open, held by Q4 |
+U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: still off by default on
+staging (code_grep 2026-12-08); Q5 keeps it off until Dewey playtests the first slice.
+
+## Open questions
+- decisions.md has no entry for the 2026-12-01 pass 2 ruling, and features.md still lists "pass 2 Q1-Q9 to record":
+  recording it is upkeep, not a question for Dewey (unless he did not make it; it was posted as a relayed ruling).
+- Magic Design section 9 and pass 2 section 9 leave unchecked: whether tome pages are saved through the team store
+  (#1886), whether the warding charm item exists, and where the shade symptom stands.
+- All balance numbers (transmutation against mining, dynamo EU, generator rates, siphon rate) are GUESS until a playtest.
+
+## Not reached
+- Research digest r-5832c2c5 (on the deweyserver share): not read from here; only its summary in #1001's comment.

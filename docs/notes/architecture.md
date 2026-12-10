@@ -18,6 +18,14 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   now unclamped. The composite decodes, applies auto-exposure (log-average of a 64x36 sample grid, never brightens:
   nights stay as tuned), tonemaps (default "knee": today's look up to 0.8, highlights roll off; RAYLIBGAME_TONEMAP=aces|clip)
   and re-encodes. RAYLIBGAME_HDR=0 = the old RGBA8 target; RAYLIBGAME_EXPOSURE_LOG=1 prints exposure/luminance.
+- TAA (#1924, B1 #3410, B2 #3430; taa.h/.cpp, scenetarget.cpp, resources/post/taa.fs): `--aa taa` (settings value 4, file only until
+  B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
+  the composite (tonemapped, render size) against two R11F_G11F_B10F history textures: 3x3 un-jitter (Gaussian), camera-only
+  reprojection with `SceneTarget_TaaReprojection()` and the nearest depth, Catmull-Rom history, YCoCg variance clip (`RAYLIBGAME_TAA_CLIP`,
+  1.25), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
+  faintly. `RAYLIBGAME_TAA_JITTER=1` = jitter and bookkeeping without a resolve (B1), `=0` in the mode = the jitter held at zero,
+  `RAYLIBGAME_TAA_DEBUG=1` = red where history was clipped, magenta where rejected (feeds back into the history: a view only).
+  Frames differ by design under the jitter: compare TAA captures with the jitter held or not at all. Tests: `render/taa-resolve`.
 - Physical sky (#142, skyphys.*): Hillaire LUTs over an Earth-sized air shell (terra's 25 km of air is too short a path for red
   sunsets); the sky and the haze colour (not its amount: ~35 km visibility) come from it, 35% toward the old palette. On by
   default (user, 2026-11-18); RAYLIBGAME_SKY_PHYS=0 = the old analytic sky and haze. Tint/exposure: RAYLIBGAME_SKY_PHYS_TINT / _EXPOSURE.
@@ -50,11 +58,26 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   are infinite carved water with no dry reaches: a dry river bed is a bug (#1438). Shore stripes while a channel fills
   (#1091) are a moving flow pattern held by two deliberate rules (giver-not-resting, minSpread), parked for a spreading
   design.
+- Water surface tiles (#3450, phase 1 of #3449; `RAYLIBGAME_WATER_HF=1`, default off, nothing drawn yet): per brick a tile
+  of 16 x 16 column records (bed, surface, kind, class: `FluidKernel::ColumnRecord`, layout in fluidkernel.h), the last two
+  writes. The GPU's flow pack (`fluid_flowpack.comp`) writes the tiles of the bricks a dispatch lists; the publish computes
+  the same records on the CPU and uploads them for the rest (CPU mode, sleeping bricks, a fresh tile). The two rules must
+  return equal words: `fluid/column-records` (`RAYLIBGAME_WATER_HF_CHECK=1` compares every tile every lockstep tick).
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).
 - Factory (#997): machines sleep when idle (`RAYLIBGAME_FACTORY_SLEEP=0` = off), distant factories run as a summary
   sim (`RAYLIBGAME_FACTORY_SUMMARY=0` = off), worker threads <= 4 and <= half the cores (`RAYLIBGAME_FACTORY_WORKERS`).
+- Multiblocks in the factory (#1429 PR 4): controllers and hatches are factory machines. `Factory::Sync` sends each formed
+  structure (`Multiblock_Members`: its hatches, its tier from `volts`) in the layout; a formed or unformed list resends it
+  (it changes no part version). `MbStep` runs a structure's jobs (parallel recipes): inputs claimed and output room
+  reserved at the start, energy through energy hatches (`MbDemand` before the power step, `MbTakePower` after), shared
+  hatches in round-robin. A plot with a formed structure stays out of the summary sim (far: the 20-tick step).
+- Multiblock ghost and parts list (#1429 PR 5): `Multiblock_Plan` turns a validation into the part for each open cell and the
+  totals (hatch spots get hatches while a kind is under its minimum, else the fallback casing). The ghost is view state
+  only (buildtool.cpp, keyed by the controller's cell, no protocol): E on a controller toggles it, the wrench shows the last
+  aimed one. I ("Craft missing") calls `GameUI_QueueToHold`, which plans each item on what the earlier plans leave;
+  ingredients of other needed items go last (`CraftOrder`), so joined requests plan the same on the server.
 - Weather captures: `RAYLIBGAME_WEATHER_FORCE=0..3` (clear .. storm).
 - Caves (Plan 10, #615): all cave carving is `PlanetField::caveDistance` (voxel.cpp) and its bit-exact twin in terrain.glsl; change both
   together. `--cave-stats R [D]` (counts, the trench metric, a density hash that refactors must keep), `--test-caves` (fly into the nearest
@@ -76,24 +99,32 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
 
 ## Saves and migrations (#1693)
 
-- **One version**: `kSaveVersion` in `src/engine/saveversion.h`, written as the world file's first line (`RAYLIBGAME_SAVE 13`); the
-  player record has its own `kPlayerRecordVersion` (`RAYLIBGAME_PLAYER 1`). `kOldestSaveVersion` (13) is the oldest world file
-  that opens; older ones are refused ("This save is from an older build (version N); saves from version 13 on load."), as is a
-  newer one ("made by a newer build ... reads up to 13"). Both refuse before anything is touched; `LastLoadError()` has the
+- **One version**: `kSaveVersion` in `src/engine/saveversion.h`, written as the world file's first line (`RAYLIBGAME_SAVE 14` on
+  2026-12-04: 14 added the `part_palette` line, #1881); the player record has its own `kPlayerRecordVersion`
+  (`RAYLIBGAME_PLAYER 1`). `kOldestSaveVersion` (13) is the oldest world file that opens (13 migrates to 14 on load); older
+  ones are refused ("This save is from an older build (version N); saves from version 13 on load."), as is a newer one
+  ("made by a newer build ... reads up to 14"). Both refuse before anything is touched; `LastLoadError()` has the
   message (the menu's load toast shows it).
 - **The readers know only the current format.** Section tags (`plots5`, `planetoid`, `extras`...) stay as checks, not versions.
   `Save_LoadingVersion()` is the format being parsed (after migration, the current one).
 - **Loading an older save** (`LoadWorldSave`): the existing backup is taken first, as `<save>.backups/pre-v<from>-<date-time>/` (the newest-5 rotation never prunes `pre-v` folders), the file's lines go through
-  `Save_Migrate` (`src/engine/savemigrate.cpp`, the table `kWorldSteps`) into `<save>.migrating`, which the one reader parses and
+  `Save_Migrate` (`src/engine/savemigrate.cpp`, the table `kWorldStepTable`, read through `kWorldSteps`) into `<save>.migrating`, which the one reader parses and
   then deletes. The file on disk is untouched; the upgraded save is written by the next normal save. Data a step makes meaningless
   is removed with `ctx.drop("what")`: logged, and one toast after the load ("Save upgraded from version N; dropped: ...").
   A multiplayer client (`gNetRole == Client`) never migrates and never autosaves (the autosave in main.cpp is gated on it): the host's
   save is the only one. Player records: `PlayerRecord_Migrate`, same shape (`ReadRecordInto` runs it for a record below the
   current number; a record from a newer build is not read and the next save keeps it as a `.bak`).
-- **To bump the version**: change the format; add a step `{ N, "what it does", Step_N_to_N1 }` to `kWorldSteps` (the commented example
+- **To bump the version**: change the format; add a step `{ N, "what it does", Step_N_to_N1 }` to `kWorldStepTable` (the commented example
   in savemigrate.cpp), a function over the text lines that turns format N into N+1 (rewrite lines, `ctx.drop` what no longer means
   anything); set `kSaveVersion` to N+1; reserve nothing else. Binary region files keep their own magic (RGN5; older ones skipped
   with a warning): a region change adds its step beside the world file's. Then make a golden save with the new build:
   `$GAME --seed 42 --scenario saves/golden-write --scenario-out <dir>` and commit `<dir>/saves/golden-write/golden-vN/` as
   `tests/saves/vN/`. `saves/golden-load` (scenario, runner or local) loads every `tests/saves/v*/` through the chain and checks the
   facts in each `facts.txt`; keep the old directories, they are the test that old saves still open.
+
+## Spell editor and HUD plate (#2598)
+- `spelleditor.h/.cpp` is the pure model (no ImGui, unit tests `SpellEditor.*`): pin kinds, node and pin geometry in cells, hit-testing, wire rules (a Flow output holds one wire and a new one replaces it; Deliver and Event any number), delete rules, loop marking, the compile check after every change, the texts (auto name, step line, budgets, HUD line) and the drafts per (item, book, slot).
+- `spelltab.cpp` draws it (`GameScreen::Spells`, shown with magic): ONE InvisibleButton under the whole canvas takes the mouse and the model hit-tests it (not a button per node); parameter fields are DragInt with `NoInput`, so the tab has no text field and Tab/E keep closing the window (spike S6). Delete is guarded by `WantTextInput`. Colours and sizes only from `spellstyle.h`, icons from `spellicons.h`.
+- Inscribe and Clear slot call `SpellHost_ApplyEdit` offline and on a host, `NetClient_SendFocusEdit` on a joined client (the FocusSlot answer rekeys a plain copy's drafts to its new book). Drafts of a copy that left the inventory are dropped while the tab is drawn.
+- The HUD plate (`MagicSight_DrawHUD`): slot number, the next step's carrier and effect icons, the auto name, a pip per step when the spell has several. A joined client is not told the deck position: it shows step 1.
+- Scenario `ui/spell-editor` opens the tab, builds a spell with the model calls, inscribes and casts it; the mouse on the canvas is not driven by any test.

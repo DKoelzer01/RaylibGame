@@ -1,0 +1,117 @@
+kind	id	name	boxes	cylinders	part_mesh_tris	triangles	extent_m	placed	sheet
+animal	woolback	Woolback	25	0	0	300	1.20	1	shots/animal_woolback.png
+animal	plains_runner	Plains runner	22	0	0	264	1.50	1	shots/animal_plains_runner.png
+animal	clucker	Clucker	15	0	0	180	0.40	1	shots/animal_clucker.png
+animal	hornhide	Hornhide	24	0	0	288	1.80	1	shots/animal_hornhide.png
+animal	thornback	Thornback	27	0	0	324	1.60	1	shots/animal_thornback.png
+animal	dusk_stalker	Dusk stalker	22	0	0	264	1.40	1	shots/animal_dusk_stalker.png
+animal	creature_nest	Nest	5	0	0	60	1.60	1	shots/animal_creature_nest.png
+animal	tunnel_lurker	Tunnel lurker	26	0	0	312	1.30	1	shots/animal_tunnel_lurker.png
+animal	cave_scavenger	Cave scavenger	22	0	0	264	1.75	1	shots/animal_cave_scavenger.png
+animal	lost_miner	Lost miner	25	0	0	300	1.80	1	shots/animal_lost_miner.png
+animal	mineral_ooze	Mineral ooze	5	0	0	60	1.00	1	shots/animal_mineral_ooze.png
+animal	ruin_sentinel	Ruin sentinel	5	0	0	60	1.40	1	shots/animal_ruin_sentinel.png
+part	Cube	cube	0	0	12	12	0.50	1	shots/part_Cube.png
+part	Block	block	0	0	48	48	1.00	1	shots/part_Block.png
+part	Slope	slope	0	0	8	8	0.50	1	shots/part_Slope.png
+part	Corner	corner	0	0	6	6	0.50	1	shots/part_Corner.png
+part	Conveyor	conveyor	0	0	12	12	0.50	1	shots/part_Conveyor.png
+part	Cable	cable	0	0	12	12	0.50	1	shots/part_Cable.png
+part	Chest	chest	2	0	48	72	1.00	1	shots/part_Chest.png
+part	Generator	generator	2	2	48	168	1.00	1	shots/part_Generator.png
+part	Furnace	furnace	5	0	48	108	1.00	1	shots/part_Furnace.png
+part	Macerator	macerator	2	2	48	168	1.00	1	shots/part_Macerator.png
+part	Battery	battery	1	2	48	156	1.00	1	shots/part_Battery.png
+part	Campfire	campfire	15	5	48	468	1.00	1	shots/part_Campfire.png
+part	Kiln	kiln	2	2	48	168	1.00	1	shots/part_Kiln.png
+part	CokeOven	coke oven	2	4	48	264	1.00	1	shots/part_CokeOven.png
+part	BlastFurnace	blast furnace	2	3	48	216	1.00	1	shots/part_BlastFurnace.png
+part	Boiler	steam boiler	0	4	48	240	1.00	1	shots/part_Boiler.png
+part	ForgeHammer	forge hammer	5	0	48	108	1.00	1	shots/part_ForgeHammer.png
+part	AlloySmelter	alloy smelter	0	2	48	144	1.00	1	shots/part_AlloySmelter.png
+part	SteamMacerator	steam macerator	2	4	48	264	1.00	1	shots/part_SteamMacerator.png
+part	RocketEngine	rocket engine	0	0	48	48	1.00	1	shots/part_RocketEngine.png
+part	FuelTank	fuel tank	0	0	48	48	1.00	1	shots/part_FuelTank.png
+part	Cockpit	cockpit	0	0	48	48	1.00	1	shots/part_Cockpit.png
+part	Guidance	guidance computer	0	0	12	12	0.50	1	shots/part_Guidance.png
+part	LandingLeg	landing leg	0	0	12	12	0.50	1	shots/part_LandingLeg.png
+part	OreWasher	ore washer	1	1	48	108	1.00	1	shots/part_OreWasher.png
+part	Centrifuge	centrifuge	1	1	48	108	1.00	1	shots/part_Centrifuge.png
+part	WaterPump	water pump	0	2	48	144	1.00	1	shots/part_WaterPump.png
+part	MvGenerator	MV generator	2	2	48	168	1.00	1	shots/part_MvGenerator.png
+part	Electrolyzer	electrolyzer	0	2	48	144	1.00	1	shots/part_Electrolyzer.png
+part	ChemicalReactor	chemical reactor	0	3	48	192	1.00	1	shots/part_ChemicalReactor.png
+part	Miner	miner	5	1	48	156	1.00	1	shots/part_Miner.png
+part	HvGenerator	HV generator	2	2	48	168	1.00	1	shots/part_HvGenerator.png
+part	ArcFurnace	arc furnace	2	3	48	216	1.00	1	shots/part_ArcFurnace.png
+part	Refinery	refinery	0	6	48	336	1.00	1	shots/part_Refinery.png
+part	PrecisionAssembler	precision assembler	4	0	48	96	1.00	1	shots/part_PrecisionAssembler.png
+part	Farmland	farmland	0	0	32	32	1.00	1	shots/part_Farmland.png
+part	Fence	fence	0	0	48	48	1.00	1	shots/part_Fence.png
+part	Gate	gate	0	0	48	48	1.00	1	shots/part_Gate.png
+part	Cabin	cabin	0	0	48	48	1.00	1	shots/part_Cabin.png
+part	StationCore	station_core	0	0	48	48	1.00	1	shots/part_StationCore.png
+part	Slab	slab	0	0	12	12	0.50	1	shots/part_Slab.png
+part	Panel	panel	0	0	12	12	0.50	1	shots/part_Panel.png
+part	Pane	pane	0	0	12	12	0.50	1	shots/part_Pane.png
+part	Post	post	0	0	12	12	0.50	1	shots/part_Post.png
+part	Pipe	water pipe	0	0	12	12	0.50	1	shots/part_Pipe.png
+part	Outlet	water outlet	0	0	12	12	0.50	1	shots/part_Outlet.png
+part	FusionReactor	fusion reactor	32	0	48	432	1.00	1	shots/part_FusionReactor.png
+part	MassDriver	mass driver	6	0	48	120	1.00	1	shots/part_MassDriver.png
+part	HandPump	hand pump	2	2	48	168	1.00	1	shots/part_HandPump.png
+part	Torch	torch	2	0	12	36	0.50	1	shots/part_Torch.png
+part	Snare	snare	4	0	12	60	0.50	1	shots/part_Snare.png
+part	Meteorite	meteorite	0	0	48	48	1.00	1	shots/part_Meteorite.png
+part	PressurePlate	pressure plate	0	0	12	12	0.50	1	shots/part_PressurePlate.png
+part	GasVent	gas vent	0	0	12	12	0.50	1	shots/part_GasVent.png
+part	Bed	bed	0	0	56	56	2.00	1	shots/part_Bed.png
+part	ClaimBanner	claim banner	0	0	72	72	2.00	1	shots/part_ClaimBanner.png
+part	ClaimBanner2	bronze claim banner	0	0	72	72	2.00	1	shots/part_ClaimBanner2.png
+part	ClaimBanner3	steel claim banner	0	0	72	72	2.00	1	shots/part_ClaimBanner3.png
+part	ClaimBanner4	titanium claim banner	0	0	72	72	2.00	1	shots/part_ClaimBanner4.png
+part	Shaft	shaft	1	1	0	60	0.50	1	shots/part_Shaft.png
+part	Cogwheel	cogwheel	9	2	0	204	0.50	1	shots/part_Cogwheel.png
+part	LargeCogwheel	large cogwheel	19	2	0	324	0.50	1	shots/part_LargeCogwheel.png
+part	Gearbox	gearbox	0	0	12	12	0.50	1	shots/part_Gearbox.png
+part	HandCrank	hand crank	1	2	0	108	0.50	1	shots/part_HandCrank.png
+part	StressGauge	stress gauge	0	0	12	12	0.50	1	shots/part_StressGauge.png
+part	Millstone	millstone	1	2	48	156	1.00	1	shots/part_Millstone.png
+part	Saw	mechanical saw	18	2	48	360	1.00	1	shots/part_Saw.png
+part	Press	mechanical press	1	2	48	156	1.00	1	shots/part_Press.png
+part	WaterWheel	water wheel	48	1	0	624	1.50	1	shots/part_WaterWheel.png
+part	Windmill	windmill	8	2	0	192	0.50	1	shots/part_Windmill.png
+part	LvLab	LV lab	2	5	48	312	1.00	1	shots/part_LvLab.png
+part	MvLab	MV lab	2	5	48	312	1.00	1	shots/part_MvLab.png
+part	HvLab	HV lab	2	5	48	312	1.00	1	shots/part_HvLab.png
+part	ResearchTable	research table	0	0	48	48	1.00	1	shots/part_ResearchTable.png
+part	ManaSiphon	mana siphon	1	1	48	108	1.00	1	shots/part_ManaSiphon.png
+part	ManaDynamo	mana dynamo	5	0	48	108	1.00	1	shots/part_ManaDynamo.png
+part	Distillery	distillery	2	3	48	216	1.00	1	shots/part_Distillery.png
+part	EssenceTank	essence tank	2	0	48	72	1.00	1	shots/part_EssenceTank.png
+part	Cauldron	cauldron	1	1	48	108	1.00	1	shots/part_Cauldron.png
+part	Ladder	ladder	0	0	12	12	0.50	1	shots/part_Ladder.png
+part	Lever	lever	0	0	12	12	0.50	1	shots/part_Lever.png
+part	RuinCache	sealed cache	0	0	12	12	0.50	1	shots/part_RuinCache.png
+part	SteamEngine	steam engine	1	2	48	156	1.00	1	shots/part_SteamEngine.png
+part	Dynamo	dynamo	1	1	48	108	1.00	1	shots/part_Dynamo.png
+part	Motor	electric motor	1	1	48	108	1.00	1	shots/part_Motor.png
+part	SteamLab	steam lab	2	5	48	312	1.00	1	shots/part_SteamLab.png
+part	Bloomery	bloomery	0	0	48	48	1.00	1	shots/part_Bloomery.png
+part	Bellows	bellows	0	0	12	12	0.50	1	shots/part_Bellows.png
+part	Anvil	anvil	0	0	12	12	0.50	1	shots/part_Anvil.png
+part	SteamAssembler	steam assembler	0	0	48	48	1.00	1	shots/part_SteamAssembler.png
+part	LvAssembler	LV assembler	0	0	48	48	1.00	1	shots/part_LvAssembler.png
+part	Compressor	compressor	0	0	48	48	1.00	1	shots/part_Compressor.png
+part	Cutter	cutter	0	0	48	48	1.00	1	shots/part_Cutter.png
+part	Lathe	lathe	1	2	48	156	1.00	1	shots/part_Lathe.png
+part	Wiremill	wiremill	1	2	48	156	1.00	1	shots/part_Wiremill.png
+part	MbController	multiblock controller	1	0	12	24	0.50	1	shots/part_MbController.png
+part	MbCasing	machine casing	0	0	12	12	0.50	1	shots/part_MbCasing.png
+part	MbHatch	machine hatch	0	0	12	12	0.50	1	shots/part_MbHatch.png
+part	TripHammer	trip hammer	2	1	48	120	1.00	1	shots/part_TripHammer.png
+part	Mixer	mixer	2	1	48	120	1.00	1	shots/part_Mixer.png
+part	RotarySieve	rotary sieve	6	3	48	264	1.00	1	shots/part_RotarySieve.png
+part	RotaryPump	rotary pump	4	3	48	240	1.00	1	shots/part_RotaryPump.png
+part	BoreholeRig	borehole rig	13	3	48	348	1.00	1	shots/part_BoreholeRig.png
+part	LvBoreholeRig	LV borehole rig	8	1	48	192	1.00	1	shots/part_LvBoreholeRig.png

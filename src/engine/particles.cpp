@@ -21,6 +21,7 @@ struct Particle {
     float sky = 1.0f;              // 1 open to the sky .. 0 buried (caves), sampled where its burst was emitted (#2087)
     Color color = WHITE;
     ParticleKind kind = ParticleKind::Dust;
+    signed char sprite = -1;       // (#2770) a spell atlas cell, -1 the round sprite
     bool bounced = false;
     bool alive() const { return age < life; }
 };
@@ -30,6 +31,8 @@ std::vector<Particle> pool;
 size_t nextSlot = 0;
 uint32_t rng = 0x9E3779B9u;
 Texture2D sprite{};
+Texture2D atlas{};       // (#2770) Art's spell atlas, when the file is there
+bool atlasTried = false;
 
 float Rand01() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (rng & 0xFFFFFF) / 16777215.0f; }
 float RandRange(float a, float b) { return a + (b - a) * Rand01(); }
@@ -96,6 +99,7 @@ void Particles_Emit(const Planetoid& body, Vector3 local, const ParticleBurst& b
         Particle& p = Slot();
         p.body = body.id;
         p.kind = b.kind;
+        p.sprite = (signed char)(b.sprite >= 0 && b.sprite < kSpriteCells ? b.sprite : -1);
         const Vector3 d = Vector3Normalize(Vector3Add(dir, Vector3Scale(RandUnit(), b.spread * 1.5f)));
         p.pos = Vector3Add(local, Vector3Scale(RandUnit(), b.size * 0.5f));
         p.vel = Vector3Add(b.baseVel, Vector3Scale(d, b.speed * RandRange(0.6f, 1.2f)));
@@ -156,20 +160,44 @@ void Particles_Update(Scene&, float dt) {
     }
 }
 
-namespace { bool lastDrawLit = false; }
+namespace { bool lastDrawLit = false; int drawnLast = 0, spritesLast = 0; }
+int Particles_DrawnCount() { return drawnLast; }
+int Particles_SpritesDrawn() { return spritesLast; }
 float Particles_SkyAt(const Planetoid& body, Vector3 local) { return SkyAt(body, local); }
 bool Particles_LastDrawLit() { return lastDrawLit; }
 
+static void LoadSprite() {
+    if (sprite.id != 0) return;
+    Image img = GenImageGradientRadial(32, 32, 0.0f, WHITE, BLANK);
+    GpuMemTag gm134_("particles"); // VRAM accounting (#302)
+    sprite = LoadTextureFromImage(img);
+    UnloadImage(img);
+    SetTextureFilter(sprite, TEXTURE_FILTER_BILINEAR);
+}
+
+static void LoadAtlas() {
+    if (atlasTried) return;
+    atlasTried = true;
+    const char* path = "resources/textures/fx/spell_sprites.png";
+    if (!FileExists(path)) return;
+    GpuMemTag gm_("particles");
+    atlas = LoadTexture(path);
+    SetTextureFilter(atlas, TEXTURE_FILTER_POINT); // Art's crisp steps (#2550), as the spell marks
+}
+
+void Particles_Preload() {
+    LoadSprite();
+    LoadAtlas();
+    litShader.reloadIfChanged();
+}
+
 void Particles_Draw(Scene& world) {
     lastDrawLit = false;
+    drawnLast = 0;
+    spritesLast = 0;
     if (pool.empty()) return;
-    if (sprite.id == 0) {
-        Image img = GenImageGradientRadial(32, 32, 0.0f, WHITE, BLANK);
-        GpuMemTag gm134_("particles"); // VRAM accounting (#302)
-        sprite = LoadTextureFromImage(img);
-        UnloadImage(img);
-        SetTextureFilter(sprite, TEXTURE_FILTER_BILINEAR);
-    }
+    LoadSprite();
+    LoadAtlas();
     const Camera3D& cam = world.camera;
     const Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
     const Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up));
@@ -200,11 +228,13 @@ void Particles_Draw(Scene& world) {
         case ParticleKind::Dust: size *= 1.0f + 1.2f * t; break;
         default: break;
         }
+        if (!world.inView(at, size)) continue; // (#2140) the billboard: a size-wide square, its corners within 0.71 x size
         const float lr = Vector3Length(p.pos);
         const Vector3 upW = b->dirToWorld(lr > 1e-3f ? Vector3Scale(p.pos, 1.0f / lr) : Vector3{ 0, 1, 0 });
         const float light = std::clamp(Vector3DotProduct(upW, sun) * 2.5f + 0.35f, 0.12f, 1.0f);
         (kInfo[(int)p.kind].additive ? glow : alpha).push_back({ at, d2, size, light, &p });
     }
+    drawnLast = (int)(alpha.size() + glow.size());
     if (alpha.empty() && glow.empty()) return;
 
     std::sort(alpha.begin(), alpha.end(), [](const Item& a, const Item& b) { return a.d2 > b.d2; }); // far first
@@ -213,10 +243,17 @@ void Particles_Draw(Scene& world) {
     // and the shader adds the local lights; the glow kinds (additive) keep the default shader, their colour as given.
     bool lit = false;
     auto quads = [&](const std::vector<Item>& items) {
-        rlSetTexture(sprite.id);
+        unsigned int tex = sprite.id;
+        rlSetTexture(tex);
         rlBegin(RL_QUADS);
         for (const Item& it : items) {
             const Particle& p = *it.p;
+            // (#2770) An atlas cell, or the round sprite. The alpha list stays in its far-to-near order, so the texture
+            // switches where the two meet (spell bursts are few).
+            const bool cell = p.sprite >= 0 && atlas.id > 0;
+            const unsigned int want = cell ? atlas.id : sprite.id;
+            if (want != tex) { rlEnd(); tex = want; rlSetTexture(tex); rlBegin(RL_QUADS); }
+            const float u0 = cell ? (float)p.sprite / kSpriteCells : 0.0f, u1 = cell ? (float)(p.sprite + 1) / kSpriteCells : 1.0f;
             const float t = p.age / p.life;
             float a = 1.0f;
             Color c = p.color;
@@ -248,10 +285,11 @@ void Particles_Draw(Scene& world) {
             }
             const float h = it.size * 0.5f;
             const Vector3 r = Vector3Scale(right, h), u = Vector3Scale(camUp, h), q = it.at;
-            rlTexCoord2f(0, 0); rlVertex3f(q.x - r.x + u.x, q.y - r.y + u.y, q.z - r.z + u.z);
-            rlTexCoord2f(0, 1); rlVertex3f(q.x - r.x - u.x, q.y - r.y - u.y, q.z - r.z - u.z);
-            rlTexCoord2f(1, 1); rlVertex3f(q.x + r.x - u.x, q.y + r.y - u.y, q.z + r.z - u.z);
-            rlTexCoord2f(1, 0); rlVertex3f(q.x + r.x + u.x, q.y + r.y + u.y, q.z + r.z + u.z);
+            rlTexCoord2f(u0, 0); rlVertex3f(q.x - r.x + u.x, q.y - r.y + u.y, q.z - r.z + u.z);
+            rlTexCoord2f(u0, 1); rlVertex3f(q.x - r.x - u.x, q.y - r.y - u.y, q.z - r.z - u.z);
+            rlTexCoord2f(u1, 1); rlVertex3f(q.x + r.x - u.x, q.y + r.y - u.y, q.z + r.z - u.z);
+            rlTexCoord2f(u1, 0); rlVertex3f(q.x + r.x + u.x, q.y + r.y + u.y, q.z + r.z + u.z);
+            spritesLast += cell;
         }
         rlEnd();
         rlSetTexture(0);
@@ -282,7 +320,12 @@ void Particles_Draw(Scene& world) {
 
 void Particles_Clear() { pool.clear(); nextSlot = 0; }
 int Particles_Count() { int n = 0; for (const Particle& p : pool) n += p.alive() ? 1 : 0; return n; }
-void Particles_Unload() { Particles_Clear(); if (sprite.id > 0) UnloadTexture(sprite); sprite = Texture2D{}; litShader.unload(); }
+void Particles_Unload() { Particles_Clear(); if (sprite.id > 0) UnloadTexture(sprite); sprite = Texture2D{}; if (atlas.id > 0) UnloadTexture(atlas); atlas = Texture2D{}; atlasTried = false; litShader.unload(); }
+
+bool Particles_DrawLate() {
+    static const bool on = !(getenv("RAYLIBGAME_PARTICLES_LATE") && getenv("RAYLIBGAME_PARTICLES_LATE")[0] == '0');
+    return on;
+}
 
 float Particles_NearFade(float dist, float size) {
     static const bool on = !(getenv("RAYLIBGAME_PARTICLE_NEAR_FADE") && getenv("RAYLIBGAME_PARTICLE_NEAR_FADE")[0] == '0');

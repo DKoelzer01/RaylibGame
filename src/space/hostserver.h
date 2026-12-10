@@ -19,7 +19,10 @@
 // everyone as PlayerState at 30 Hz (unreliable); the owner reconciles its prediction, the others interpolate.
 
 #include "dvec3.h"
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -28,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct TerrainEdit;
 struct NetMessage;
 
 constexpr uint16_t kDefaultHostPort = 27015;
@@ -37,6 +41,10 @@ bool Host_Start(uint16_t port, std::string& status); // gNetRole = Host; false (
 void Host_SetAutosaveMinutes(double minutes);         // 0 = off
 void Host_SetPassword(const std::string& password);   // "" none (--host-password)
 void Host_SetMaxPlayers(int n);                       // default 8 (--max-players)
+// (#2820) --pvp: with it on, a player's spell damage reaches players of other teams (never a teammate, never a player a claim
+// protects: spellworld.h SpellWorld_Hostile). Off by default. The Welcome tells clients (settings.pvp).
+void Host_SetPvp(bool on);
+bool Host_Pvp();
 enum class DeathDrops : uint8_t;
 void Host_SetDeathDrops(DeathDrops d);                // (#804) --death-drops difficulty|keep|grave (default difficulty)
 int Host_GravesMade();
@@ -45,6 +53,55 @@ int Host_CreativeGives();                             // (#866) creative gives d
 int Host_CreativeRefused();                           // (#866) refused: not creative
 int Host_LoadoutsRefused();                           // (#1868) loadouts relayed as bare hands: the item wasn't in the player's inventory
 std::string Host_HeldItem(uint32_t session);          // (#1868) the item the server lets a session use ("" bare hands)
+// (#2590) A joined player's typed hit on a creature, by any means (swing, shot, spell: #1221, #1222, #2578): through
+// Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
+// inventory and to its client). True if it fell; dealtOut: the damage done.
+struct DamageEvent;
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+// (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
+// the hit, their shot perks and the XP events of the hit.
+void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage);
+// (#2596) A joined player as the spell host needs it (spellworld.cpp). The pointers are into the server's copy of the player
+// and stay valid until the session list changes. held: Host_HeldItem; heldData: the record of the held copy when one copy of
+// that item in the inventory carries a record (an inscribed focus, a composed tool), else "". feet: body-local on `body`.
+struct MagicPlayerState;
+struct SurvivalState;
+class Inventory;
+class Player;
+struct HostSpellCaster {
+    MagicPlayerState* magic = nullptr;
+    SurvivalState* survival = nullptr;
+    Inventory* inventory = nullptr;
+    Player* player = nullptr;
+    int team = 0;
+    uint32_t conn = 0;
+    std::string held, heldData;
+    uint64_t body = 0;               // the NetId of the body it stands on (0: none)
+    Vector3 feet{};
+    double scale = 1.0;              // that body's scale
+    Vector3 forwardLocal{ 0, 0, 1 }; // its view direction, body-local (from its last input)
+};
+bool Host_SpellCaster(uint32_t session, HostSpellCaster& out);   // false: no such player
+// (#2596) May this session's spell touch that creature? The checks of a swing (OnAnimalHit) without its cooldown: the creature
+// exists, is on the player's body, came within reachM of `fromLocal` (body-local) in the last kHitRewind seconds (x the body's
+// scale), and no claim blocks it. atLocal: the creature's place now.
+bool Host_SpellTouch(uint32_t session, uint64_t netId, Vector3 fromLocal, float reachM, Vector3& atLocal);
+// (#2808) The claim half of that check, for a spell that reaches a place without a touch (a burst): does a claim at `local`
+// (body-local on the body of that NetId) keep this session's spell out? False: no such body, no claim there, or theirs to use.
+bool Host_SpellClaimBlocks(uint32_t session, uint64_t body, Vector3 local);
+// (#2596, spec 6.3) Does a remote holding these action bits block? The Secondary bit, unless the held item is a focus (it casts).
+bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
+// (#2597, spec 5.1) A spell's effect (its particles, a light) to the joined players on its body within 150 m of it, and to the
+// caster (a session id; kSpellLocalCaster and up: the host's own player, who needs no message). Nothing when nobody is joined.
+struct MsgSpellFx;
+void Host_SpellFx(uint64_t caster, const MsgSpellFx& m);
+int Host_CastRequests();     // (#2597 tests) CastRequests that reached the spell host (past NetGuard)
+int Host_CastsRefused();     // (#2597 tests) of those, refused at the request (Busy, an empty slot...)
+int Host_CastResultsSent();  // (#2597 tests) CastResult messages sent
+int Host_SpellFxSent();      // (#2597 tests) SpellFx messages sent
+int Host_FiresMade();                                 // (#1222 tests) joined players' throws and shots made
+int Host_FiresRefused();                              // (#1222 tests) and refused (reach, cooldown, stamina, no weapon or ammo)
+std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts
@@ -54,6 +111,81 @@ bool Host_Listening();
 int Host_Joins();                                     // joins accepted so far
 int Host_Autosaves();                                 // autosaves written so far
 int Host_OnlinePlayers();                             // sessions connected now
+int Host_Connections();                               // (#2691) connections, joined or still in the handshake
+
+// (#2691) An empty dedicated server pauses its world: no connection for idleAfter seconds stops the sim steps; the first
+// connection (before its Hello, so the Welcome carries the caught-up clock) ends the pause, and the world clock and the
+// factory then jump by the paused time (a persistent world keeps real time; far factory plots catch up by rates).
+struct ServerIdle {
+    double idleAfter = 60.0; // s (GUESS, #2479; server.cfg idle_pause_seconds); 0: never pause
+    double emptySince = -1.0, pausedAt = -1.0;
+    bool Paused() const { return pausedAt >= 0.0; }
+    // Each frame: the connections now and the wall clock (s). Returns the seconds the pause lasted on the frame it ends, else 0.
+    double Update(int connections, double now) {
+        if (connections > 0) {
+            emptySince = -1.0;
+            if (!Paused()) return 0.0;
+            const double paused = now - pausedAt;
+            pausedAt = -1.0;
+            return paused > 0.0 ? paused : 0.0;
+        }
+        if (emptySince < 0.0) emptySince = now;
+        if (!Paused() && idleAfter > 0.0 && now - emptySince >= idleAfter) pausedAt = now;
+        return 0.0;
+    }
+};
+// (#2734) A dedicated server's frame costs for `status`, the warning when the sim drops time, and the perf line each
+// autosave prints. raylib's GetFPS() averaged only between calls (a first call printed 30 / one frame's time: "281 FPS"
+// was one 106.8 ms frame), and a server that dropped 10.6% of its sim time for a day logged nothing (#2691).
+struct ServerPerf {
+    static constexpr double kWindow = 60.0;     // s of frames the percentiles cover
+    static constexpr double kWarnAfter = 5.0;   // s of dropping in a row before the warning
+    static constexpr double kRunGap = 1.0;      // s without a drop that end a run
+    struct Frame { double t; float workMs; int steps; };
+    std::deque<Frame> frames;                   // the last kWindow seconds
+    double droppedTotal = 0.0;                  // sim s dropped since start (frames over the 0.1 s clamp)
+    double runStart = -1.0, runLastDrop = -1.0, runDropped = 0.0; // the current drop run (wall s, sim s)
+    bool runWarned = false;
+    double lastRunSeconds = 0.0, lastRunDropped = 0.0; // the run a Recovered ended (wall s, sim s)
+    enum Event { None, Warn, Recovered };
+    // Each unpaused frame: the wall clock (s), the frame's work (ms, before the frame-rate wait), the sim steps it ran
+    // and the sim seconds it dropped. Returns Warn once a run of drops has lasted kWarnAfter, Recovered when a warned
+    // run ends (no drop for kRunGap s).
+    Event Update(double now, float workMs, int steps, double dropped) {
+        frames.push_back({ now, workMs, steps });
+        while (!frames.empty() && frames.front().t < now - kWindow) frames.pop_front();
+        Event e = None;
+        if (runStart >= 0.0 && dropped <= 0.0 && now - runLastDrop > kRunGap) {
+            if (runWarned) { e = Recovered; lastRunSeconds = runLastDrop - runStart; lastRunDropped = runDropped; }
+            runStart = -1.0; runWarned = false;
+        }
+        if (dropped > 0.0) {
+            droppedTotal += dropped;
+            if (runStart < 0.0) { runStart = now; runDropped = 0.0; }
+            runLastDrop = now; runDropped += dropped;
+            if (!runWarned && now - runStart >= kWarnAfter) { runWarned = true; e = Warn; }
+        }
+        return e;
+    }
+    float WorkPercentile(double p) const { // ms over the window; 0 with no frames
+        if (frames.empty()) return 0.0f;
+        std::vector<float> w; w.reserve(frames.size());
+        for (const Frame& f : frames) w.push_back(f.workMs);
+        const size_t i = std::min(w.size() - 1, (size_t)(p * (double)(w.size() - 1) + 0.5));
+        std::nth_element(w.begin(), w.begin() + (std::ptrdiff_t)i, w.end());
+        return w[i];
+    }
+    double StepsPerFrame() const {
+        if (frames.empty()) return 0.0;
+        long long s = 0; for (const Frame& f : frames) s += f.steps;
+        return (double)s / (double)frames.size();
+    }
+    double FramesPerSecond() const { // frames in the window over the time it spans
+        if (frames.size() < 2) return 0.0;
+        const double span = frames.back().t - frames.front().t;
+        return span > 0.0 ? (double)(frames.size() - 1) / span : 0.0;
+    }
+};
 // Tests (#327): a session's player as the server simulates it (body NetId, body-local feet); false: no such player.
 bool Host_PlayerLocal(Scene& world, uint32_t session, uint64_t& body, DVec3& local);
 bool Host_TeleportPlayer(Scene& world, uint32_t session, uint64_t body, const DVec3& local, bool hover); // (#1171) an op's /tp
@@ -63,7 +195,9 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 // Building (#330): parts placed or removed for players so far (tests); give a player items (the admin "give", tests):
 // into the server's copy of their inventory, and the delta to them. False: no such player or item.
 int Host_PartsApplied();
+void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own sphere edit (a conjured field's fill or unfill), applied here already: to every client
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
+void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
 bool Host_SetCreative(const std::string& name, bool on); // (#823) /gamemode: an online player's game mode (false: not online)
 // Tests (#346): how many of an item the server holds for a session (-1: no such player in the world); forget every
@@ -72,13 +206,34 @@ int Host_ItemCount(uint32_t session, const std::string& item);
 std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from their Hello), for roles by identity; "" unknown
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
-bool Host_TestSetFood(uint32_t session, float food);                          // (#920 tests)
+bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
+bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a pool and a study of "node:storm", sent at once
+std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
+int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
+bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount); // (#2592 tests) a player's server-side aspects
+int Host_TomePagesSent();                                                      // (#2592 tests) TomePages messages sent
+int Host_TomeUnlocks();                                                        // (#2592 tests) TomeUnlock requests applied
+int Host_TomeUnlocksRefused();                                                 // (#2592 tests) TomeUnlock requests refused
+int Host_FocusEdits();                                                         // (#2595 tests) FocusEdit requests applied
+int Host_FocusEditsRefused();                                                  // (#2595 tests) FocusEdit requests refused
+int Host_FocusSlotsSent();                                                     // (#2595 tests) FocusSlot messages sent
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
 int Host_SkillSpends();                                                        // (#920 tests) allowed
 int Host_SkillSpendsRefused();                                                 // (#920 tests) refused
+int Host_SkillSlots();                                                         // (#3377 tests) allowed
+int Host_SkillSlotsRefused();                                                  // (#3377 tests) refused
+int Host_GearBenchActs();                                                      // (#3353 tests) bench actions allowed
+int Host_GearBenchRefused();                                                   // (#3353 tests) refused
+double Host_TestSkillStat(uint32_t session, const std::string& stat);           // (#3377 tests) a stat's multiplier from the remote's skills; -1: no such player
+std::string Host_TestSlotted(uint32_t session);                                // (#3377 tests) its "keystone_slot" save lines
+bool Host_TestStationBeside(class Scene& world, uint32_t session);             // (#3377 tests) a campfire part at that remote player's feet
 bool Host_TestGive(uint32_t session, const std::string& item, int count); // (tests) into a remote player's inventory; count < 0 takes
+bool Host_TestGiveInstance(uint32_t session, const std::string& item, const std::string& data); // (#1219 tests) one item with its record (journalled)
+bool Host_HasInstance(uint32_t session, const std::string& item, const std::string& data);      // (#1219 tests) that copy is in its inventory
+int Host_InstanceCount(uint32_t session, const std::string& item); // (#3352 tests) how many copies with a record of `item` the session's inventory holds (-1: no such session)
 double Host_PlayersApart(class Scene& world, uint32_t a, uint32_t b);          // (#865 tests) metres between two remote players
 bool Host_TestPutPlayerAt(class Scene& world, uint32_t who, uint32_t at); // (#865 tests) one remote player onto another's spot
 bool Host_ForgetPlayers();

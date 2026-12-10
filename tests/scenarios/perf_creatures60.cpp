@@ -3,6 +3,7 @@
 // mean and p95, and the animal update's mean (the scene's own cost). Limits live in tools/ci/perf_budgets.txt (runner only).
 #include "perf_budget.h"
 #include "animals.h"
+#include "creaturelegs.h"
 #include "player.h"
 #include "survival.h"
 #include "world.h"
@@ -11,7 +12,7 @@
 #include <cmath>
 
 namespace {
-struct St { BudgetFrames frames; double sum = 0.0, worst = 0.0; int n = 0, count0 = 0; Vector3 feet{}, up{}, e{}, nn{}; } S;
+struct St { BudgetFrames frames; double sum = 0.0, worst = 0.0, legMs = 0.0, legWorst = 0.0, legSolves = 0.0; int n = 0, count0 = 0; Vector3 feet{}, up{}, e{}, nn{}; } S;
 void Orbit(ScenarioCtx& c, double t) {
     const float a = (float)(t * 0.2), r = 14.0f;
     const Vector3 eye = Vector3Add(S.feet, Vector3Add(Vector3Scale(S.up, 6.0f), Vector3Add(Vector3Scale(S.e, r * cosf(a)), Vector3Scale(S.nn, r * sinf(a)))));
@@ -63,12 +64,16 @@ SCENARIO("perf/creatures-60") {
         Orbit(c, c.t + kBudgetWarmup);
         S.frames.frame();
         const double ms = Animals_LastUpdateMs(); S.sum += ms; S.worst = std::max(S.worst, ms); ++S.n;
+        const legs::Stats ls = legs::LastFrameStats(); S.legMs += ls.ms; S.legWorst = std::max(S.legWorst, ls.ms); S.legSolves += ls.solves; // (#3088)
         c.waitingFor("the timed window");
         if (c.t <= kBudgetMeasure) return false;
         S.frames.report(c);
         c.metric("animal update mean", S.n ? S.sum / S.n : 0.0, "ms");
         c.metric("animal update worst", S.worst, "ms");
         c.metric("simulated animals", Animals_SimulatedCount(), "", false);
+        c.metric("leg IK mean", S.n ? S.legMs / S.n : 0.0, "ms");
+        c.metric("leg IK worst", S.legWorst, "ms");
+        c.metric("leg IK solves per frame", S.n ? S.legSolves / S.n : 0.0, "", false);
         return true;
     });
 }

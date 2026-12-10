@@ -32,10 +32,26 @@ struct AvatarState {
     float actionPhase = 0.0f;             // 0..1 within the current swing
     int suitTier = 0;                     // suit upgrades show as accent colours
     Color suitColor{ 0, 0, 0, 0 };        // the colour the player picked when joining (#341); alpha 0: the default suit
+    std::string model;                    // (#2863) the .glb on the avatar's rig (models.txt id): "" or missing = "avatar:player"
+    // (#3240) The whole-body combat pose, visual only: filled where it is drawn (humanoid creatures from their own state, the
+    // gym replay from its trace); never sent or saved. combat 0 leaves the plain `action` arm swing.
+    int combat = 0;                       // 0 none, 1 wind-up, 2 strike (the hit window), 3 recovery
+    float combatT = 0.0f;                 // 0..1 within that phase
+    bool heavy = false;                   // a heavy attack: a deeper wind-up
+    bool guard = false;                   // a raised guard (a block)
+    float hitAge = -1.0f;                 // s since it was hit (-1: not lately)
+    float hitSide = 0.0f;                 // where that hit came from: -1 its left .. 1 its right (0 the front)
+    float parryAge = -1.0f;               // s since it parried (-1: not lately)
+    float stagger = 0.0f;                 // 0..1 staggered or stunned
+    float wary = 0.0f;                    // 0..1 a low, cautious guard (a personality's stance tell; 0 none)
 };
 
 // Draw inside the 3D pass, before InstanceBatch_Flush (the boxes go through the instance batch).
 void Avatar_Draw3D(Scene& world, const std::vector<AvatarState>& avatars);
+// (#2452) From Scene::onSubmitModels, with the same avatars, before Avatar_Draw3D: those the avatar .glb can pose
+// (models.txt "avatar:player"; prone, swimming and flying need its prone/swim/fly clips, #2646) are drawn by it, and
+// Avatar_Draw3D then draws only what they hold.
+void Avatar_SubmitArt(Scene& world, const std::vector<AvatarState>& avatars);
 // After the 3D pass (2D): names over the heads, fading with distance.
 void Avatar_DrawNameplates(Scene& world, const std::vector<AvatarState>& avatars);
 // A Player's own state as an avatar (the local player for RAYLIBGAME_AVATAR_SELF, bench players); the extras (held item,
@@ -43,5 +59,7 @@ void Avatar_DrawNameplates(Scene& world, const std::vector<AvatarState>& avatars
 AvatarState Avatar_FromPlayer(const Player& p, uint32_t session);
 // (#822) the inventory screen's preview: one avatar alone in `target`, lit like the world where it stands, seen from `eye`.
 void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& target, Vector3 eye, Vector3 at, Vector3 up);
+// (#2646) Avatars a scenario places (posed figures to look at); drawn each frame with the other players. Empty in play.
+std::vector<AvatarState>& Avatar_TestAvatars();
 
 #endif

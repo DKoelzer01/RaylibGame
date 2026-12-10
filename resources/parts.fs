@@ -22,6 +22,17 @@ uniform vec4 sunOccluder;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec4 fogShell;
+// (#2581) 1 while the translucent queue draws a section's glass (plots.cpp): premultiplied alpha out, back faces lit
+// from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
+uniform int translucent;
+uniform float time; // s (the game clock mod 3600): a mana field's drift
+uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
+// (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
+// the models (resources/textures/parts_tiles.png, Z:\art-sources\tiles\atlas_build.py; plots.cpp binds it). Anything
+// else in texture0 (raylib's 1 x 1 default: the file missing, or another draw with this shader) keeps every pattern
+// procedural.
+uniform sampler2D texture0;
+bool partTiles() { return textureSize(texture0, 0) == ivec2(256, 128); }
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -57,11 +68,41 @@ float rivets(vec2 uv, float period, float inset, float r)
     return 1.0 - smoothstep(r * 0.6, r, length(c));
 }
 
+// (#2672 batch H) The atlas slot of a pattern (atlas_build.py SLOTS), -1 for the procedural ones: cut stone, metal
+// plate, planks, brick, a log's bark (its sides; the ends keep their rings).
+int tileSlot(int pat, vec3 ln)
+{
+    if (pat == 1) return 0;
+    if (pat == 2) return 1;
+    if (pat == 6) return 2;
+    if (pat == 8) return 3;
+    if (pat == 11 && abs(ln.y) < 0.5) return 4;
+    return -1;
+}
+// The slot's tile at uv (metres), in the part's own colour: the tile over its mean (one texel of mip 6, 4 x 2 in all)
+// times base, so oak and birch planks share the oak tile. Gradients from the unwrapped uv keep fract()'s seams off the
+// mip choice; at most mip 4 (4 x 4 texels a tile), so a far wall doesn't average in its atlas neighbours.
+vec3 tile(int slot, vec3 base, vec2 uv)
+{
+    const vec2 kSlot = vec2(0.25, 0.5);
+    vec2 o = vec2(float(slot % 4), float(slot / 4)) * kSlot;
+    vec2 dx = dFdx(uv) * kSlot, dy = dFdy(uv) * kSlot;
+    float texels = 64.0 * max(length(dFdx(uv)), length(dFdy(uv)));
+    if (texels > 16.0) { float k = 16.0 / texels; dx *= k; dy *= k; }
+    vec3 c = pow(textureGrad(texture0, o + fract(uv) * kSlot, dx, dy).rgb, vec3(2.2));
+    vec3 mean = pow(textureLod(texture0, o + 0.5 * kSlot, 6.0).rgb, vec3(2.2));
+    return base * c / max(mean, vec3(0.02));
+}
+
 // Pattern -> albedo (linear), specular strength, emission.
 vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out float emit)
 {
     spec = 0.08; emit = 0.0;
     vec2 cell;
+    if (partTiles()) {
+        int slot = tileSlot(pat, ln);
+        if (slot >= 0) { spec = pat == 2 ? 0.55 : 0.08; return tile(slot, base, uv); }
+    }
     if (pat == 1) {           // cut stone: 0.5 x 0.25 m blocks
         float e = bond(uv, 0.5, 0.25, cell);
         vec3 a = base * (0.84 + 0.3 * h21(cell)) * (0.88 + 0.24 * fbm(uv * 9.0));
@@ -151,6 +192,7 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         return base * (0.7 + 0.6 * fbm(uv * 10.0)) + vec3(step(0.97, h21(floor(uv * 70.0)))) * 0.2;
     }
     if (pat == 15) { emit = 1.0; return base; }   // lamp
+    if (pat == 25) return base;                   // (#2581) a mana field: its look is main()'s translucent mode 2
     if (pat == 20 || pat == 24) {   // machine casing / rocket hull: panels, bevels, rivets, vents
         float period = pat == 24 ? 1.0 : 0.5;
         float e = gridEdge(uv, period);
@@ -200,9 +242,12 @@ void main()
     float aa = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-5);
     float spec, emit;
     vec3 albedo = surface(pat, base, uv, ln, aa, spec, emit);
-    albedo = mix(albedo, base, clamp((aa - 0.01) / 0.03, 0.0, 1.0)); // detail fades past ~1 cm per pixel
+    // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
+    bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
+    albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
 
     vec3 n = normalize(fragNormal);
+    if (translucent != 0 && !gl_FrontFacing) n = -n; // the far side of a pane or field, seen through its near side
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {
         vec3 oc = fragPosition - sunOccluder.xyz;
@@ -217,6 +262,33 @@ void main()
     vec3 color = albedo * ((hemiOn() ? hemiAmbient(ambient, n) * 1.4 : ambient * (1.4 + 0.3 * n.y)) * fragSky + vec3(1.0, 0.96, 0.88) * sunTint() * sun + lampLight(fragPosition, n)) + vec3(specular)
                + albedo * emit * 1.2;
     float dist = length(viewPos - fragPosition), fogDist = dist;
+    float fieldAlpha = 0.0;
+    if (translucent == 2) {
+        // (#2581) A mana field: clear face-on, bright at grazing angles (its outline reads against anything), lit faintly and
+        // glowing in its tint (above 1: it blooms), with soft bands drifting up through it. The pattern runs in node-local
+        // metres with periods that divide a node, so it has no seams. Fades out 100-150 m off (fields last seconds; the
+        // mesher stops at 2 m strides).
+        vec3 tint = base;
+        float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 3.0);
+        vec3 q = fragLocal + vec3(0.0, -0.35 * time, 0.0);
+        float band = fbm(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbm(vec2(q.z - q.x, q.y) * 0.5));
+        float swirl = smoothstep(0.5, 0.72, band);
+        color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
+        fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));
+        // (#2775) Where it meets the ground (fragSun 0 at the rim's vertices, 1 a triangle up: object.cpp) it fades out: the
+        // rim's normals bend into grazing angles there and the fresnel made jagged bright fins.
+        float rim = smoothstep(0.0, 0.85, fragSun);
+        fieldAlpha *= rim;
+        color *= mix(0.4, 1.0, rim);
+        if (fieldFade < 1.0) {
+            // (#2775) Expiring: it dissolves along its own bands (the thin parts first), a bright edge running ahead of the
+            // holes, and dims as it goes.
+            float cut = 1.0 - fieldFade;
+            float keep = smoothstep(cut - 0.06, cut + 0.06, band);
+            color += tint * 2.0 * (1.0 - keep) * smoothstep(cut - 0.2, cut, band);
+            fieldAlpha = max(fieldAlpha * keep, 0.6 * (1.0 - keep) * smoothstep(cut - 0.2, cut, band)) * (0.4 + 0.6 * fieldFade);
+        }
+    }
     if (fogShell.w > 0.0) {
         vec3 rd = (fragPosition - viewPos) / max(dist, 1e-3);
         vec3 oc = viewPos - fogShell.xyz;
@@ -225,5 +297,17 @@ void main()
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(1.0 - exp(-fogDensity * fogDist), 0.0, 1.0));
+    if (translucent == 2) { finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)) * fieldAlpha, fieldAlpha); return; }
+    if (translucent == 1) {
+        // Glass: the pane lets most light through, more of it reflects at grazing angles (Schlick-like), the 0.5 m frame
+        // and the reflection streaks are opaque-ish. Premultiplied: the blend is ONE, ONE_MINUS_SRC_ALPHA (translucent.cpp).
+        float frame = 1.0 - groove(gridEdge(uv, 0.5), 0.018, aa);
+        float s = fract((uv.x + uv.y) * 0.9);
+        float streak = smoothstep(0.05, 0.0, abs(s - 0.35)) * 0.3 + smoothstep(0.02, 0.0, abs(s - 0.45)) * 0.2;
+        float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 4.0);
+        float a = clamp(0.18 + 0.6 * fres + streak + frame, 0.0, 1.0);
+        finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)) * a, a);
+        return;
+    }
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
 }

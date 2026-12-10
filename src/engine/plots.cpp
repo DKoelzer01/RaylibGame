@@ -1,17 +1,27 @@
 #include "plots.h"
+#include "glcaps.h"
 #include "gpumem.h"
 #include "worldtypes.h"
+#include "machinetiers.h"
+#include "multiblock.h"
+#include "translucent.h"
 
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <map>
+#include <mutex>
+#include <string>
 #include <set>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+
+bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
+bool (*gPartArtModelOf)(const Part& p) = nullptr; // (#2465) plots.h
 
 // ---------------------------------------------------------------------------------------------
 // Part definitions
@@ -51,6 +61,22 @@ constexpr const char* kPartSaveNames[] = {
     "Ladder",
     "Lever",
     "RuinCache",
+    // the ladder branch's parts, after staging's (#1271, #1427, #1614, #1429, #1734, #2071)
+    "SteamEngine", "Dynamo", "Motor",
+    "SteamLab",
+    "Bloomery", "Bellows", "Anvil",
+    "SteamAssembler",
+    "LvAssembler",
+    "Compressor", "Cutter",
+    "Lathe", "Wiremill",
+    "MbController", "MbCasing", "MbHatch",
+    "TripHammer", "Mixer", "RotarySieve", "RotaryPump",
+    "BoreholeRig", "LvBoreholeRig",
+    "ManaMixer", "InfusionCoil",
+    "Shrine", // (#2402)
+    "TransmutationCircle", // (#2391)
+    "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
+    "Hatch", "Airlock", // (#1275)
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -148,7 +174,21 @@ const char* PartName(PartType t) {
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
+        case PartType::Shrine: return "shrine"; // (#2402)
+        case PartType::TransmutationCircle: return "transmutation circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "LV transmutation chamber"; // (#2392)
+        case PartType::TransmutationChamberMv: return "MV transmutation chamber";
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
+        case PartType::SteamLab: return "steam lab"; // (#1271 L6)
+        case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
+        case PartType::SteamAssembler: return "steam assembler"; // (#1271 L6b-2)
+        case PartType::LvAssembler: return "LV assembler"; // (#1271 L6c)
+        case PartType::Compressor: return "compressor"; case PartType::Cutter: return "cutter"; // (#1427 L7e)
+        case PartType::Lathe: return "lathe"; case PartType::Wiremill: return "wiremill"; // (#1614)
+        case PartType::TripHammer: return "trip hammer"; case PartType::Mixer: return "mixer"; case PartType::RotarySieve: return "rotary sieve"; case PartType::RotaryPump: return "rotary pump"; // (#1734)
+        case PartType::BoreholeRig: return "borehole rig"; case PartType::LvBoreholeRig: return "LV borehole rig"; // (#2071)
+        case PartType::MbController: return "multiblock controller"; case PartType::MbCasing: return "machine casing"; case PartType::MbHatch: return "machine hatch"; // (#1429)
         case PartType::FusionReactor: return "fusion reactor";
         case PartType::MassDriver: return "mass driver";
         case PartType::HandPump: return "hand pump";
@@ -158,6 +198,7 @@ const char* PartName(PartType t) {
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
+        case PartType::ManaMixer: return "mana mixer"; case PartType::InfusionCoil: return "infusion coil"; // (#2393)
         case PartType::PressurePlate: return "pressure plate";
         case PartType::GasVent: return "gas vent";
         case PartType::Farmland: return "farmland";
@@ -176,6 +217,9 @@ const char* PartName(PartType t) {
         case PartType::Press: return "mechanical press";
         case PartType::WaterWheel: return "water wheel"; // (#1270)
         case PartType::Windmill: return "windmill";
+        case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
+        case PartType::Dynamo: return "dynamo";
+        case PartType::Motor: return "electric motor";
         default: return "?";
     }
 }
@@ -218,11 +262,26 @@ const char* PartMachineName(PartType t) {
         case PartType::ResearchTable: return "research_table"; case PartType::ManaSiphon: return "mana_siphon"; case PartType::ManaDynamo: return "mana_dynamo"; // (#1252)
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence_tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
+        case PartType::SteamLab: return "steam_lab"; // (#1271 L6)
+        case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
+        case PartType::SteamAssembler: return "steam_assembler"; // (#1271 L6b-2)
+        case PartType::LvAssembler: return "lv_assembler"; // (#1271 L6c)
+        case PartType::Compressor: return "compressor"; case PartType::Cutter: return "cutter"; // (#1427 L7e)
+        case PartType::Lathe: return "lathe"; case PartType::Wiremill: return "wiremill"; // (#1614)
+        case PartType::TripHammer: return "trip_hammer"; case PartType::Mixer: return "mixer"; case PartType::RotarySieve: return "rotary_sieve"; case PartType::RotaryPump: return "rotary_pump"; // (#1734)
+        case PartType::BoreholeRig: return "borehole_rig"; case PartType::LvBoreholeRig: return "lv_borehole_rig"; // (#2071)
         case PartType::FusionReactor: return "fusion_reactor";
         case PartType::MassDriver: return "mass_driver";
         case PartType::Millstone: return "millstone"; // (#1269) rotation-driven
         case PartType::Saw: return "mechanical_saw";
         case PartType::Press: return "mechanical_press";
+        case PartType::SteamEngine: return "steam_engine"; // (#1271 L3)
+        case PartType::Dynamo: return "dynamo";
+        case PartType::Motor: return "electric_motor";
+        case PartType::ManaMixer: return "mana_mixer"; case PartType::InfusionCoil: return "infusion_coil"; // (#2393)
+        case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
+        case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
+        case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         default: return nullptr;
     }
 }
@@ -248,6 +307,8 @@ const char* PartCostItem(PartType t) {
         case PartType::Torch: return "torch"; // placed from the hand (#218)
         case PartType::Snare: return "snare"; // placed from the hand (#176)
         case PartType::Bed: return "bed"; // (#800)
+        case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
+        case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
         case PartType::Meteorite: return "nickel_iron_ore"; // what it is made of (breaking it gives more: buildtool.cpp, #177)
@@ -262,6 +323,10 @@ const char* PartCostItem(PartType t) {
         case PartType::StressGauge: return "stress_gauge";
         case PartType::WaterWheel: return "water_wheel"; // (#1270)
         case PartType::Windmill: return "windmill";
+        case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: { // (#1429) the first of the role's list (PartItem gives the part's own)
+            const char* id = Multiblock_PartItem(t, 0);
+            return *id ? id : "stone_brick";
+        }
         default: { const char* m = PartMachineName(t); return m ? m : "stone_brick"; } // shapes: material 0 (#1090: was concrete)
     }
 }
@@ -316,6 +381,10 @@ namespace {
         { "brick", "Brick", { 158, 74, 52, 255 } }, // #1098: was "clay" (terrain only); old parts become fired brick
         { "ice", "Ice", { 176, 214, 240, 255 } },
         { "coal", "Coal", { 36, 36, 40, 255 } },
+        // (#1474) The gems of the formations, appended (parts save the index).
+        { "peridot_block", "Peridot", { 140, 190, 40, 255 } },
+        { "obsidian_block", "Obsidian", { 30, 26, 36, 255 } },
+        { "diamond_block", "Diamond", { 220, 236, 244, 255 } },
     };
 }
 int BuildMaterialCount() { return (int)(sizeof(kBuildMaterials) / sizeof(kBuildMaterials[0])); }
@@ -324,7 +393,19 @@ int BuildMaterialForItem(const char* item) {
     for (int i = 0; i < BuildMaterialCount(); ++i) if (strcmp(kBuildMaterials[i].item, item) == 0) return i;
     return -1;
 }
-const char* PartItem(const Part& p) { return IsShape(p.type) ? GetBuildMaterial(p.material).item : PartCostItem(p.type); }
+const char* PartItem(const Part& p) {
+    if (IsShape(p.type)) return GetBuildMaterial(p.material).item;
+    if (IsMultiblockPart(p.type)) { const char* id = Multiblock_PartItem(p.type, p.material); if (*id) return id; } // (#1429)
+    if (p.material > 0 && IsMachine(p.type)) { // (#1427 L7a) a tiered machine's variant: its step in the material
+        static std::mutex m;
+        static std::map<std::pair<int, int>, std::string> names; // (nodes never move: the pointers stay good)
+        std::lock_guard<std::mutex> lock(m);
+        auto it = names.find({ (int)p.type, (int)p.material });
+        if (it == names.end()) it = names.emplace(std::make_pair((int)p.type, (int)p.material), MachineTiers_VariantItem(p.type, p.material)).first;
+        if (!it->second.empty()) return it->second.c_str();
+    }
+    return PartCostItem(p.type);
+}
 static Color PartColor(PartType t) {
     switch (t) {
 
@@ -362,11 +443,13 @@ static Color PartColor(PartType t) {
         case PartType::ArcFurnace: return { 90, 90, 110, 255 };
         case PartType::Refinery: return { 140, 110, 160, 255 };
         case PartType::PrecisionAssembler: return { 100, 140, 180, 255 };
-        case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: return { 210, 210, 200, 255 }; // (#1193) a white research lab
+        case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return { 210, 210, 200, 255 }; // (#1193) a white research lab
         case PartType::ResearchTable: return { 150, 110, 70, 255 }; case PartType::ManaSiphon: return { 120, 100, 190, 255 }; case PartType::ManaDynamo: return { 90, 90, 140, 255 }; // (#1252) wood, violet, dark steel
         case PartType::Distillery: return { 160, 120, 80, 255 }; case PartType::EssenceTank: return { 170, 190, 200, 255 }; case PartType::Cauldron: return { 60, 60, 66, 255 }; // (#1254) copper, glass, iron
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
+        case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
+        case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -377,6 +460,10 @@ static Color PartColor(PartType t) {
         case PartType::ClaimBanner: return { 190, 70, 60, 255 }; case PartType::ClaimBanner2: return { 205, 140, 70, 255 }; // (#343) by tier
         case PartType::ClaimBanner3: return { 150, 160, 175, 255 }; case PartType::ClaimBanner4: return { 205, 180, 215, 255 };
         case PartType::Meteorite: return { 70, 62, 58, 255 };
+        case PartType::ManaMixer: return { 110, 90, 170, 255 }; case PartType::InfusionCoil: return { 150, 120, 200, 255 }; // (#2393) violet: the magic machines
+        case PartType::TransmutationCircle: return { 130, 100, 180, 255 }; // (#2391)
+        case PartType::TransmutationChamberLv: return { 150, 110, 200, 255 }; // (#2392)
+        case PartType::TransmutationChamberMv: return { 170, 120, 220, 255 };
         case PartType::PressurePlate: return { 122, 116, 106, 255 }; // a shade off the floor's stone: a careful eye sees it
         case PartType::GasVent: return { 96, 110, 70, 255 };         // a mossy grate
         case PartType::Farmland: return { 86, 60, 38, 255 };
@@ -387,8 +474,11 @@ static Color PartColor(PartType t) {
         case PartType::Gearbox: return { 150, 112, 70, 255 };     // (#1269) a wooden casing
         case PartType::StressGauge: return { 160, 120, 76, 255 };
         case PartType::Millstone: return { 140, 138, 132, 255 };
-        case PartType::Saw: case PartType::Press: return { 146, 108, 68, 255 };
-        default: return { 168, 166, 158, 255 };                                                          // plain grey
+        case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return { 146, 108, 68, 255 };
+        case PartType::MbCasing: return { 142, 118, 92, 255 };     // (#1429) grey-bronze
+        case PartType::MbController: return { 58, 60, 68, 255 };   // dark metal
+        case PartType::MbHatch: return { 104, 120, 140, 255 };     // blue-grey
+        default: return { 168, 166, 158, 255 };                                                          // concrete
     }
 }
 
@@ -421,23 +511,26 @@ static unsigned char PartPatternOf(const Part& p) {
     }
     switch (p.type) {
         case PartType::Chest: case PartType::Fence: case PartType::Gate: return PatPlanks;
-        case PartType::Kiln: case PartType::CokeOven: case PartType::BlastFurnace: return PatBrick;
+        case PartType::Kiln: case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Bloomery: return PatBrick;
         case PartType::Campfire: return PatCoal; // the ash bed under the logs (#552)
         case PartType::Conveyor: return PatConveyor;
         case PartType::Cable: return PatCable;
         case PartType::Pipe: case PartType::Outlet: return PatMetal;
+        case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: return PatMetal; // (#1429)
         case PartType::Farmland: return PatFarmland;
         case PartType::Torch: return PatLog; // the shaft; machinemodels draws the flame
         case PartType::Snare: return PatPlanks; // a low wooden frame; machinemodels draws the noose and a catch
         case PartType::Bed: return PatPlanks; // a wooden frame (#800)
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
+        case PartType::Shrine: return PatStone; // (#2402)
+        case PartType::Hatch: case PartType::Airlock: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
         case PartType::PressurePlate: return PatStone;
         case PartType::GasVent: return PatMetal;
-        case PartType::Gearbox: case PartType::StressGauge: case PartType::Saw: case PartType::Press: return PatPlanks; // (#1269) wooden frames
+        case PartType::Gearbox: case PartType::StressGauge: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: return PatPlanks; // (#1269) wooden frames
         case PartType::Millstone: return PatStone;
         default: return IsRocketPart(p.type) ? PatHull : PatMachine;
     }
@@ -452,6 +545,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Cube: case PartType::Conveyor: case PartType::Cable: case PartType::Guidance: case PartType::LandingLeg: case PartType::Pipe: case PartType::Outlet:
         case PartType::Gearbox: case PartType::StressGauge: // (#1269)
         case PartType::RuinCache: // (#2072) a 0.5 m strongbox (every kind, for now)
+        case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 1.0f; // they are drawn turning, so a neighbour keeps its face
@@ -463,6 +557,9 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) out.push_back({ { x, y, 0 }, s });
             break;
         }
+        case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
+            out.push_back({ { 0, 0, 0 }, full });
+            break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
         case PartType::Kiln: case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Boiler:
         case PartType::ForgeHammer: case PartType::AlloySmelter: case PartType::SteamMacerator:
@@ -470,10 +567,19 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::OreWasher: case PartType::Centrifuge: case PartType::WaterPump: case PartType::MvGenerator: case PartType::Electrolyzer:
         case PartType::ChemicalReactor: case PartType::Miner: case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery:
         case PartType::PrecisionAssembler: case PartType::FusionReactor: case PartType::MassDriver: case PartType::HandPump: case PartType::Meteorite:
-        case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: // (#1193)
+        case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: // (#1193; #1271 L6)
         case PartType::ResearchTable: case PartType::ManaSiphon: case PartType::ManaDynamo: // (#1252)
         case PartType::Distillery: case PartType::EssenceTank: case PartType::Cauldron: // (#1254)
-        case PartType::Millstone: case PartType::Saw: case PartType::Press: // (#1269)
+        case PartType::ManaMixer: case PartType::InfusionCoil: // (#2393)
+        case PartType::TransmutationCircle: // (#2391)
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: // (#2392)
+        case PartType::Millstone: case PartType::Saw: case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer: case PartType::RotarySieve: case PartType::RotaryPump: // (#1269, #1614, #1734)
+        case PartType::Bloomery: // (#1271 L2)
+        case PartType::SteamAssembler: // (#1271 L6b-2)
+        case PartType::LvAssembler: // (#1271 L6c)
+        case PartType::Compressor: case PartType::Cutter: // (#1427 L7e)
+        case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
+        case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -484,7 +590,10 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Farmland: // 1 m square, half a metre deep
             for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, full });
             break;
-        case PartType::Fence: case PartType::Gate: { // a 10 cm board across the middle, 1 m long and 1 m high
+        case PartType::Shrine: // (#2402) a 1 m square, 1.5 m high stone pillar (2 x 3 x 2 cells)
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 3; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::Fence: case PartType::Gate: case PartType::Hatch: case PartType::Airlock: { // a 10 cm board across the middle, 1 m long and 1 m high
             CellShape s; s.full = false; s.planes = 2; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.6f; s.n[1] = { -1, 0, 0 }; s.d[1] = -0.4f;
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) out.push_back({ { 0, y, z }, s });
             break;
@@ -679,7 +788,7 @@ int Plot::place(const Part& p) {
     Footprint(p, fp);
     const int idx = (int)parts.size();
     parts.push_back(p);
-    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
+    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
     ++version;
     return idx;
@@ -690,11 +799,43 @@ bool Plot::remove(int idx) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
     for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
+    rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
     ++version;
     return true;
+}
+
+bool Plot::retype(int idx, PartType t) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count || parts[idx].type == t) return false;
+    Part np = parts[idx];
+    np.type = t;
+    std::vector<std::pair<Int3, CellShape>> a, b;
+    Footprint(parts[idx], a);
+    Footprint(np, b);
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) if (!(a[i].first == b[i].first)) return false;
+    parts[idx] = np;
+    for (const auto& c : b) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
+    ++version;
+    return true;
+}
+
+void Plot::growBox(Int3 c) {
+    if (boxMin.x > boxMax.x) { boxMin = boxMax = c; return; }
+    boxMin = { std::min(boxMin.x, c.x), std::min(boxMin.y, c.y), std::min(boxMin.z, c.z) };
+    boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
+}
+void Plot::rebuildBox() {
+    boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
+    for (const auto& kv : cells) growBox(kv.first);
+}
+bool Plot::boxOverlaps(Vector3 p, float rc) const {
+    // Exactly the cell range collideCells and touchesPart loop over, so skipping on false changes no result.
+    return (int)floorf(p.x + rc) >= boxMin.x && (int)floorf(p.x - rc) <= boxMax.x &&
+           (int)floorf(p.y + rc) >= boxMin.y && (int)floorf(p.y - rc) <= boxMax.y &&
+           (int)floorf(p.z + rc) >= boxMin.z && (int)floorf(p.z - rc) <= boxMax.z;
 }
 
 int Plot::partAt(Int3 c) const {
@@ -796,6 +937,10 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
     }
 }
 
+void Plot::remeshAll() {
+    for (auto& kv : sections) kv.second.dirty = true;
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     std::unordered_map<Int3, std::vector<Int3>> byDirty;
     bool any = false;
@@ -810,8 +955,19 @@ void Plot::rebuildDirty(const PlanetField* field) {
 
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
+    if (s.glass.vaoId) UnloadMesh(s.glass);
     s.mesh = Mesh{};
+    s.glass = Mesh{};
     s.dirty = false;
+    // (#2581) Glass cells go to their own mesh, drawn in the translucent queue: [first, end) vertex ranges in pos.
+    const bool splitGlass = Translucent_Enabled();
+    std::vector<std::pair<size_t, size_t>> glassRanges;
+    auto isGlassCell = [&](Int3 q) {
+        auto it = cells.find(q);
+        if (it == cells.end()) return false;
+        const Part& gp = parts[it->second.part];
+        return IsShape(gp.type) && PartPatternOf(gp) == PatGlass;
+    };
     std::map<std::array<int, 6>, float> vertexSky; // (#922) probed corners
     std::vector<float> pos, nrm, sky; // per vertex u = how buried (1 - sky exposure; parts.vs / parts.fs, #216)
     std::vector<unsigned char> col;
@@ -935,12 +1091,19 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const CellShape& shape = ref.shape;
         const Part& pp = parts[ref.part];
         if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
         Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
+        if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
+            const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
+            color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
+        }
         if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
         if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
         color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
-        // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden.
+        const bool glassCell = splitGlass && isGlassCell(c);
+        // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
+        // opaque face behind a glass neighbour, which is seen through it.
         for (int f = 0; f < 6; ++f) {
             std::vector<Vector3> poly = CubeFace(f);
             for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
@@ -948,7 +1111,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             if (PolyArea(poly) > 0.999f) {
                 CellShape ns;
                 const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
-                if (CellShapeAt(*this, nc, ns) && ns.full) continue;
+                if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
             }
             const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
             Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
@@ -981,25 +1144,65 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             if (!poly.empty()) pushSkyVerts(Vector3Add(cellLo, polyCentre(poly)), n); else pushSky(cellSky);
         }
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
-        (void)firstVertex;
+        if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
     if (pos.empty()) return;
-    s.mesh.vertexCount = (int)(pos.size() / 3);
-    s.mesh.triangleCount = s.mesh.vertexCount / 3;
-    s.mesh.vertices = (float*)MemAlloc((unsigned int)(pos.size() * sizeof(float)));
-    s.mesh.normals = (float*)MemAlloc((unsigned int)(nrm.size() * sizeof(float)));
-    s.mesh.colors = (unsigned char*)MemAlloc((unsigned int)col.size());
-    memcpy(s.mesh.vertices, pos.data(), pos.size() * sizeof(float));
-    memcpy(s.mesh.normals, nrm.data(), nrm.size() * sizeof(float));
-    memcpy(s.mesh.colors, col.data(), col.size());
-    s.mesh.texcoords = (float*)MemAlloc((unsigned int)(sky.size() * sizeof(float)));
-    memcpy(s.mesh.texcoords, sky.data(), sky.size() * sizeof(float));
-    GpuMemTag gm672_("parts"); // VRAM accounting (#302)
-    UploadMesh(&s.mesh, false);
+    // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
+    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+        if (p.empty()) return;
+        m.vertexCount = (int)(p.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+        memcpy(m.normals, n.data(), n.size() * sizeof(float));
+        memcpy(m.colors, cl.data(), cl.size());
+        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+        GpuMemTag gm672_("parts"); // VRAM accounting (#302)
+        UploadMesh(&m, false);
+    };
+    if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
+    std::vector<float> op, on, os, gp, gn, gs;
+    std::vector<unsigned char> oc, gc;
+    size_t next = 0, r = 0;
+    const size_t total = pos.size() / 3;
+    while (next < total) {
+        const bool inGlass = r < glassRanges.size() && next >= glassRanges[r].first;
+        const size_t end = inGlass ? glassRanges[r].second : (r < glassRanges.size() ? glassRanges[r].first : total);
+        auto& p = inGlass ? gp : op; auto& n = inGlass ? gn : on; auto& sk = inGlass ? gs : os; auto& cl = inGlass ? gc : oc;
+        p.insert(p.end(), pos.begin() + 3 * next, pos.begin() + 3 * end);
+        n.insert(n.end(), nrm.begin() + 3 * next, nrm.begin() + 3 * end);
+        cl.insert(cl.end(), col.begin() + 4 * next, col.begin() + 4 * end);
+        sk.insert(sk.end(), sky.begin() + 2 * next, sky.begin() + 2 * end);
+        if (inGlass) ++r;
+        next = end;
+    }
+    upload(s.mesh, op, on, oc, os);
+    upload(s.glass, gp, gn, gc, gs);
 }
 
 Plot::~Plot() {
-    for (auto& kv : sections) if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+    for (auto& kv : sections) {
+        if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
+        if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
+    }
+}
+
+int Plot::meshTriangles() const {
+    int n = 0;
+    for (const auto& kv : sections) {
+        if (kv.second.mesh.vaoId) n += kv.second.mesh.triangleCount;
+        if (kv.second.glass.vaoId) n += kv.second.glass.triangleCount;
+    }
+    return n;
+}
+
+int Plot::glassTriangles() const {
+    int n = 0;
+    for (const auto& kv : sections) if (kv.second.glass.vaoId) n += kv.second.glass.triangleCount;
+    return n;
 }
 
 Matrix Plot::cellModel(const Planetoid& body, const DVec3& renderOrigin) const {
@@ -1022,24 +1225,69 @@ static Matrix PlotSectionModel(const Plot& p, const Planetoid& body, const Rende
     return MatrixMultiply(r, bodyM);
 }
 
+// (#2672 batch H) The shapes' tile atlas (parts.fs `texture0`): loaded once; missing, the patterns stay procedural. Pixel tiles magnify nearest (#2550), minify through trilinear mips (parts.fs reads each tile's mean at mip 6).
+static Texture2D PartTiles() {
+    static Texture2D tex{};
+    static bool tried = false;
+    if (tried) return tex;
+    tried = true;
+    const char* path = "resources/textures/parts_tiles.png";
+    if (!FileExists(path)) return tex;
+    GpuMemTag tag("part tiles");
+    tex = LoadTexture(path);
+    if (!tex.id) return tex;
+    GenTextureMipmaps(&tex);
+    rlTextureParameters(tex.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
+    rlTextureParameters(tex.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    if (GL_Caps().anisotropic) rlTextureParameters(tex.id, RL_TEXTURE_FILTER_ANISOTROPIC, (int)std::min(8.0f, GL_Caps().maxAnisotropy));
+    return tex;
+}
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
+    const Texture2D tiles = PartTiles();
+    if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     const float half = kSectionCells * kCellSize * 0.5f;
+    const Matrix view = rlGetMatrixModelview();
+    const Matrix inv = MatrixInvert(view);
+    const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
     for (auto& kv : sections) {
-        if (!kv.second.mesh.vaoId) continue;
+        if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         // Cull sections outside the view (a big factory has hundreds of them).
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(Vector3Transform({ half, half, half }, model), half * 1.7321f)) continue;
-        DrawMesh(kv.second.mesh, material, model);
-        if (ctx.drawCalls) ++*ctx.drawCalls;
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (kv.second.mesh.vaoId) {
+            DrawMesh(kv.second.mesh, material, model);
+            if (ctx.drawCalls) ++*ctx.drawCalls;
+        }
+        if (kv.second.glass.vaoId) {
+            // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
+            // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
+            const Mesh glass = kv.second.glass;
+            const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+            int* calls = ctx.drawCalls;
+            Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
+                Shader sh = shader;
+                material.shader = sh;
+                rlEnableShader(sh.id);
+                if (bind) bind(sh);
+                const int on = 1, off = 0;
+                const int loc = GetShaderLocation(sh, "translucent");
+                SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
+                DrawMesh(glass, material, model);
+                SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+                if (calls) ++*calls;
+            });
+        }
     }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
-    for (auto& kv : sections) {
+    for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
 }
@@ -1067,6 +1315,7 @@ bool Plot::touchesPart(Vector3 bodyCentre, float r, PartType type) const { // (#
     if (cells.empty()) return false;
     const Vector3 p = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units
     const float rc = r / kCellSize;
+    if (!boxOverlaps(p, rc)) return false; // (#2733)
     for (int z = (int)floorf(p.z - rc); z <= (int)floorf(p.z + rc); ++z)
         for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
             for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
@@ -1083,23 +1332,25 @@ bool Plot::collideSphere(Vector3& bodyCentre, float r, Vector3& normalOut, Conta
     if (contacts) contacts->count = 0;
     if (cells.empty()) return false;
     Vector3 p = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units
+    if (!boxOverlaps(p, r / kCellSize)) return false; // (#2733) its first pass would meet no cell
     if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos)) return false;
     bodyCentre = toBody(Vector3Scale(p, kCellSize));
     return true;
 }
 
-bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideSphereD(const DVec3& bodyCentre, float r, Vector3& pushOut, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     if (contacts) contacts->count = 0;
     if (cells.empty()) return false;
     const Vector3 p0 = Vector3Scale(toPlot(bodyCentre), 1.0f / kCellSize); // cell units: plot-relative, small, exact enough
     Vector3 p = p0;
-    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos)) return false;
+    if (!boxOverlaps(p, r / kCellSize)) return false; // (#2733)
+    if (!collideCells(p, r / kCellSize, normalOut, contacts, edgeWallCos, solidLadders)) return false;
     const Vector3 d = Vector3Scale(Vector3Subtract(p, p0), kCellSize);
     pushOut = Vector3Add(Vector3Add(Vector3Scale(east, d.x), Vector3Scale(up, d.y)), Vector3Scale(north, d.z));
     return true;
 }
 
-bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos) const {
+bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* contacts, float edgeWallCos, bool solidLadders) const {
     auto toBodyDir = [&](Vector3 n) { return Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(east, n.x), Vector3Scale(up, n.y)), Vector3Scale(north, n.z))); };
     bool hit = false;
     Vector3 nSum = { 0, 0, 0 };
@@ -1112,8 +1363,24 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
             for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
                 for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
                     auto it = cells.find({ x, y, z });
-                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || parts[it->second.part].type == PartType::Ladder) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it)
+                    if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || HatchOpen(parts[it->second.part]) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
+                    if (parts[it->second.part].type == PartType::Ladder) {
+                        // (#1731) A ladder's frame as a one-way face: straight out along its facing, and only while the centre
+                        // is in front of the frame's back and over the cell's face (not past its sides or top). A box's
+                        // edges turned W into a slide along the wall off a ladder strip, and its top edge was a ledge.
+                        const Vector3 lo = { (float)x, (float)y, (float)z };
+                        const Vector3 n = Vector3Normalize(s.n[0]);
+                        const float front = (s.d[0] + Vector3DotProduct(s.n[0], lo)) / Vector3Length(s.n[0]);
+                        const float out = Vector3DotProduct(n, p) - front; // the centre in front of the frame's face
+                        const float back = front - 0.15f;                   // the frame's depth (PartCells: 15% of the cell)
+                        const Vector3 c = { std::clamp(p.x, lo.x, lo.x + 1), std::clamp(p.y, lo.y, lo.y + 1), std::clamp(p.z, lo.z, lo.z + 1) };
+                        const Vector3 side = Vector3Subtract(Vector3Subtract(p, c), Vector3Scale(n, Vector3DotProduct(n, Vector3Subtract(p, c))));
+                        if (Vector3DotProduct(n, p) < back || Vector3LengthSqr(side) > 1e-8f || out >= rc) continue;
+                        const float depth = rc - out;
+                        if (depth > deepest) { deepest = depth; bestN = n; }
+                        continue;
+                    }
                     const Vector3 q = ClosestInCell(p, { x, y, z }, s);
                     Vector3 d = Vector3Subtract(p, q);
                     float len = Vector3Length(d);
@@ -1153,6 +1420,19 @@ bool Plot::raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& f
     float ty = (bd.y > 0 ? (c.y + 1 - p.y) : (p.y - c.y)) * tdy;
     float tz = (bd.z > 0 ? (c.z + 1 - p.z) : (p.z - c.z)) * tdz;
     const float maxT = maxDist / kCellSize;
+    { // (#2733) Slab test against the cells' box (a cell of margin for the DDA's float steps): a ray that misses it walks
+      // maxDist of cells for nothing, on every plot of the body.
+        float t0 = 0.0f, t1 = maxT + 1.0f;
+        const float o3[3] = { p.x, p.y, p.z }, d3[3] = { bd.x, bd.y, bd.z };
+        const float lo3[3] = { boxMin.x - 1.0f, boxMin.y - 1.0f, boxMin.z - 1.0f }, hi3[3] = { boxMax.x + 2.0f, boxMax.y + 2.0f, boxMax.z + 2.0f };
+        for (int a = 0; a < 3; ++a) {
+            if (fabsf(d3[a]) < 1e-9f) { if (o3[a] < lo3[a] || o3[a] > hi3[a]) return false; continue; }
+            float ta = (lo3[a] - o3[a]) / d3[a], tb = (hi3[a] - o3[a]) / d3[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta); t1 = std::min(t1, tb);
+            if (t0 > t1) return false;
+        }
+    }
     Int3 face = { 0, 0, 0 };
     float t = 0.0f;
     while (t <= maxT) {
@@ -1206,6 +1486,26 @@ Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
     return plots.back().get();
 }
 
+int Plot::addBelt(ConduitRun run) {
+    run.kind = ConduitKind::Belt;
+    run.size = kBeltWidth;
+    if (!Conduit_ValidRun(run, nullptr)) return 0;
+    int id = 1;
+    for (const ConduitRun& b : belts) id = std::max(id, b.id + 1);
+    run.id = id;
+    belts.push_back(std::move(run));
+    ++version;
+    return id;
+}
+
+bool Plot::removeBelt(int id) {
+    const auto it = std::find_if(belts.begin(), belts.end(), [id](const ConduitRun& b) { return b.id == id; });
+    if (it == belts.end()) return false;
+    belts.erase(it);
+    ++version;
+    return true;
+}
+
 Plot* PlotSet::byId(uint32_t id) {
     for (auto& p : plots) if (p->id == id) return p.get();
     return nullptr;
@@ -1219,14 +1519,17 @@ int PlotSet::partCount() const {
 
 void PlotSet::save(FILE* f) const {
     int live = 0;
-    for (const auto& p : plots) if (p->partCount() > 0) ++live;
+    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty()) ++live;
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
     // plots5: plots4 plus a "wear" line per plot (rocket part damage by part index).
-    fprintf(f, "plots5 %d\n", live);
+    // plots6 (#1429 PR 3): plots5 plus a "formed <n> <part index>..." line after the wear line (the multiblock controllers whose structure is formed).
+    // plots7 (#1735 PR 3): plots6 plus a "belts <n>" line after the formed line and n belt runs, one per line, in the conduit
+    // save format ("run <id> belt <material> <size> <points> x y z ...").
+    fprintf(f, "plots7 %d\n", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0) continue;
+        if (p->partCount() == 0 && p->belts.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
@@ -1237,6 +1540,11 @@ void PlotSet::save(FILE* f) const {
         fprintf(f, "wear %d %.2f", worn, p->air); // and the air its life support holds
         for (const auto& kv : p->damage) if (kv.second > 0.0f) fprintf(f, " %d %.3f", kv.first, kv.second);
         fprintf(f, "\n");
+        fprintf(f, "formed %d", (int)p->formed.size());
+        for (int i : p->formed) fprintf(f, " %d", i);
+        fprintf(f, "\n");
+        fprintf(f, "belts %d\n", (int)p->belts.size());
+        fputs(Conduit_SaveRuns(p->belts).c_str(), f);
     }
 }
 
@@ -1244,8 +1552,10 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0)) return false;
-    const bool wear = strcmp(tag, "plots5") == 0;
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0)) return false;
+    const bool hasBelts = strcmp(tag, "plots7") == 0;               // (#1735 PR 3)
+    const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
+    const bool wear = strcmp(tag, "plots5") == 0 || hasFormed;
     const bool materials = strcmp(tag, "plots") != 0, hasFuel = strcmp(tag, "plots3") == 0 || strcmp(tag, "plots4") == 0 || wear;
     const bool slots = strcmp(tag, "plots4") == 0 || wear; // removed parts kept as placeholders
     const Part dead{ PartType::Count, { 0, 0, 0 }, 0, 0 };
@@ -1294,6 +1604,24 @@ bool PlotSet::load(FILE* f) {
             if (fscanf(f, " wear %d %f", &worn, &p->air) != 2) return false;
             for (int k = 0; k < worn; ++k) { int part = 0; float d = 0.0f; if (fscanf(f, " %d %f", &part, &d) != 2) return false; p->damage[part] = d; }
         }
+        if (hasFormed) {
+            int nf = 0;
+            if (fscanf(f, " formed %d", &nf) != 1 || nf < 0) return false;
+            for (int k = 0; k < nf; ++k) { int idx = 0; if (fscanf(f, " %d", &idx) != 1) return false; p->formed.push_back(idx); }
+        }
+        if (hasBelts) { // (#1735 PR 3) a run per line; a run that is no valid belt any more is dropped
+            int nb = 0;
+            char line[4096];
+            if (fscanf(f, " belts %d", &nb) != 1 || nb < 0 || !fgets(line, sizeof line, f)) return false; // (the rest of that line)
+            std::string text;
+            for (int k = 0; k < nb; ++k) { if (!fgets(line, sizeof line, f)) return false; text += line; }
+            std::vector<ConduitRun> runs;
+            if (!Conduit_LoadRuns(text, runs, nullptr)) return false;
+            for (ConduitRun& r : runs)
+                if (r.kind == ConduitKind::Belt && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
+                    p->belts.push_back(std::move(r));
+        }
+        Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
         plots.push_back(std::move(p));
     }
@@ -1361,6 +1689,73 @@ TEST(PlotPlacement, SingleCellPartsTakeTheAimedCellInAnyOrientation) {
             }
 }
 
+// (#2733) The cells' box lets far queries skip a plot without changing a near one's result: spheres just touching the outer
+// faces still collide, ones a hair further don't, rays that pass by miss and rays at it hit; a removal shrinks the box.
+TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
+    Plot pl;
+    pl.origin = DVec3(1000.0, 60000.0, -500.0); // planet scale: the queries are body-local doubles
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    EXPECT_GT(pl.cellMin().x, pl.cellMax().x) << "empty: no box";
+    ASSERT_GE(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const int far = pl.place({ PartType::Cube, { 3, 1, 0 }, 0, 0 });
+    ASSERT_GE(far, 0);
+    EXPECT_TRUE(pl.cellMin() == (Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 3, 1, 0 }));
+    const float r = 0.45f, s = kCellSize;
+    auto at = [&](double x, double y, double z) { return DVec3(pl.origin.x + x * s, pl.origin.y + y * s, pl.origin.z + z * s); };
+    Vector3 push, n;
+    // Beside the -x face of cell (0,0,0): just inside the radius collides, just outside doesn't.
+    EXPECT_TRUE(pl.collideSphereD(at(-(r / s) + 0.01, 0.5, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(-(r / s) - 0.01, 0.5, 0.5), r, push, n));
+    // Above the top cell (3,1,0): touching its top face from outside the box.
+    EXPECT_TRUE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s + 0.01, 0.5), r, push, n));
+    EXPECT_FALSE(pl.collideSphereD(at(2000.0, 0.5, 0.5), r, push, n)) << "1 km away";
+    Vector3 c = { (float)at(-0.5, 0.5, 0.5).x, (float)at(-0.5, 0.5, 0.5).y, (float)at(-0.5, 0.5, 0.5).z };
+    EXPECT_TRUE(pl.collideSphere(c, r, n)) << "the float overload too";
+    // Rays: from 10 cells out at the cube hits it; the same ray offset past the box misses; a ray that ends short misses.
+    Int3 cell, face; float dist = 0.0f;
+    EXPECT_TRUE(pl.raycast(at(-10.0, 0.5, 0.5), { 1, 0, 0 }, 20.0f * s, cell, face, dist));
+    EXPECT_TRUE(cell == (Int3{ 0, 0, 0 }));
+    EXPECT_NEAR(dist, 10.0f * s, 1e-3f);
+    EXPECT_FALSE(pl.raycast(at(-10.0, 0.5, 5.5), { 1, 0, 0 }, 20.0f * s, cell, face, dist)) << "passes beside the box";
+    EXPECT_FALSE(pl.raycast(at(-10.0, 0.5, 0.5), { 1, 0, 0 }, 5.0f * s, cell, face, dist)) << "ends before it";
+    EXPECT_TRUE(pl.raycast(at(0.5, 0.5, 0.5), { 0, 0, 1 }, 1.0f * s, cell, face, dist)) << "starting inside a cell";
+    EXPECT_TRUE(pl.raycast(at(3.5, 50.0, 0.5), { 0, -1, 0 }, 100.0f * s, cell, face, dist)) << "down onto the top cell";
+    EXPECT_TRUE(cell == (Int3{ 3, 1, 0 }));
+    // Removing the far cube shrinks the box: the spot above it no longer collides and the box is cell (0,0,0) alone.
+    ASSERT_TRUE(pl.remove(far));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 0, 0, 0 }));
+    EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
+    EXPECT_TRUE(pl.touchesPart({ (float)at(-0.2, 0.5, 0.5).x, (float)at(-0.2, 0.5, 0.5).y, (float)at(-0.2, 0.5, 0.5).z }, r, PartType::Cube));
+    EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
+}
+
+// (#2733) The cost the box saves: sphere and ray queries against 200 plots 1-5 km away cost about what they cost against none.
+TEST(PlotBounds, FarPlotsCostNextToNothing) {
+    std::vector<std::unique_ptr<Plot>> plots;
+    for (int i = 0; i < 200; ++i) {
+        auto pl = std::make_unique<Plot>();
+        pl->origin = DVec3(1000.0 + 20.0 * i, 60000.0, 0.0);
+        pl->east = { 1, 0, 0 }; pl->up = { 0, 1, 0 }; pl->north = { 0, 0, 1 };
+        for (int k = 0; k < 8; ++k) pl->place({ PartType::Cube, { k, 0, k % 3 }, 0, 0 });
+        plots.push_back(std::move(pl));
+    }
+    const DVec3 player(0.0, 60001.0, 0.0);
+    Vector3 push, n; Int3 cell, face; float dist;
+    int hits = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int rep = 0; rep < 200; ++rep)
+        for (const auto& pl : plots) {
+            hits += pl->collideSphereD(player, 0.45f, push, n) ? 1 : 0;
+            hits += pl->raycast(player, { 0, -1, 0 }, 8.0f, cell, face, dist) ? 1 : 0;
+        }
+    const double perQuery = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / (200.0 * 200.0 * 2.0);
+    EXPECT_EQ(hits, 0);
+    // Printed, not asserted (timing on shared CI machines): the number for the PR, against the base's walk of the cells.
+    printf("plot bounds (#2733): %.1f ns per far-plot query (a sphere or an 8 m ray)\n", perQuery);
+}
+
 TEST(BuildMaterials, LooseGroundAndRawStoneAreNotPartMaterials) {
     for (const char* m : { "dirt", "sand", "gravel", "regolith", "clay", "concrete", "stone", "granite", "basalt", "sandstone", "limestone", "marble" })
         EXPECT_LT(BuildMaterialForItem(m), 0) << m;
@@ -1383,6 +1778,49 @@ TEST(BuildMaterials, OldSlotsKeepTheirIndexAndBecomeBricks) {
     EXPECT_EQ(pat("marble_brick"), PatMarble);
     EXPECT_EQ(pat("granite_brick"), PatPolished);
     EXPECT_EQ(PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 40 }), PatBrick);
+}
+
+// (#1735 PR 3) A plot's belts: added with the next free id (an invalid run refused), removed by id, saved (plots7) and loaded;
+// a plot with only belts is saved too.
+TEST(PlotBelts, AddRemoveSaveLoad) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 4; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    ConduitRun run; run.material = "basic"; run.points = { { 2, 0, 4 }, { 30, 0, 4 }, { 30, 0, 20 } };
+    const uint32_t v0 = plot->version;
+    EXPECT_EQ(plot->addBelt(run), 1);
+    EXPECT_NE(plot->version, v0) << "the factory sees the change";
+    run.points = { { 2, 8, 4 }, { 2, 8, 30 } };
+    EXPECT_EQ(plot->addBelt(run), 2);
+    ConduitRun bad = run; bad.points = { { 3, 0, 4 }, { 9, 0, 4 } };
+    EXPECT_EQ(plot->addBelt(bad), 0) << "off the quarter-cell grid";
+    EXPECT_TRUE(plot->removeBelt(1));
+    EXPECT_FALSE(plot->removeBelt(1));
+    run.points = { { 0, 0, 0 }, { 16, 0, 0 } };
+    EXPECT_EQ(plot->addBelt(run), 3);
+    const std::vector<ConduitRun> want = plot->belts;
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_belts_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    std::remove(path);
+    ASSERT_EQ(back.plots.size(), 1u) << "a plot with belts and no parts is kept";
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), want.size());
+    for (size_t i = 0; i < got.size(); ++i) {
+        EXPECT_EQ(got[i].id, want[i].id);
+        EXPECT_EQ(got[i].material, want[i].material);
+        EXPECT_TRUE(got[i].kind == ConduitKind::Belt);
+        EXPECT_TRUE(got[i].points == want[i].points) << "run " << want[i].id;
+    }
 }
 
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen

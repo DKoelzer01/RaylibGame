@@ -1,0 +1,7 @@
+# Retired 2026-12-08: kept for history; what is next is in docs/project/roadmap.md (see docs/queues/README.md).
+# Terrain queue (#2466): first is next (groomed by pilot 2 coordinator 2026-12-07)
+#2525 surface model step 4: river long profile by rock hardness, PR #2876 open (needs CI and review)
+#2526 step 5 still water (design note claude-media/notes/terrain/2026-12-01-still-water-2526.md), then #2527 step 6, #2528 step 7
+#2070 caves to the mantle: step 4 on (ore by depth, acceptance, perf)
+#2530 R1 cliff retreat research (after step 4); R2 #2531 and R3 #2532 on the user's go
+#1467 ore vein families; #1468 underground structures; rest of #1471 cave variety

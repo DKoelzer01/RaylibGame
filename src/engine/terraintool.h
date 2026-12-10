@@ -28,9 +28,9 @@ struct TerrainToolSettings {
     float fillRadius = 1.0f;     // its radius (m)
     std::string heldTool;        // the tool item in hand (hotbar); empty or not carried: bare hands
     bool rmbBlocks = false;      // a shield in the off hand and nothing RMB uses in hand: RMB blocks, never builds (#165)
+    bool aimingThrow = false;    // (#1221) RMB held with a throwable in hand: LMB throws it, never digs
     int swings = 0;              // counts mining strokes and chops (the hands animate a swing on each)
     float swingTime = 0.3f;      // how long the current swing takes (its cooldown): the hands animate over it
-    int gemBoost = 1;            // tests: multiplies the (rare) odds of a gem or quartz per rock stroke
     // A shovel's RMB on soft ground tills it into farmland (set by the game; returns true if it did).
     std::function<bool(class Planetoid&, Vector3 localGround, float radius)> till; // (#1085) a free brush: body-local radius
     // The item in hand became another (an empty bucket filled, a full one emptied): the game rebinds
@@ -41,7 +41,7 @@ extern TerrainToolSettings& terrainTool; // the local PlayerSession's (#313)
 inline float gHudScale = 1.0f; // (#891) the interface scale for the crosshair's text (the game sets it each frame)
 // Skills (#883): the game sets these (unset: no XP, every multiplier 1, as a server and tests run). A stroke's events go
 // out (rock_stroke, ore_stroke, soil_stroke, gem, chop, tree_felled; `local`: the body-local point, for the anti-farming
-// cell); the perks' multipliers come in (rock_speed, ore_speed, rock_radius, gem_chance, ore_yield, stone_yield; #919:
+// cell); the perks' multipliers come in (rock_speed, ore_speed, rock_radius, ore_yield, stone_yield; #919:
 // soil_speed, soil_radius, chop_speed, log_yield, fibre_yield, stone_find).
 inline std::function<void(const char* event, double n, Vector3 local)> gSkillEvent;
 inline std::function<float(const char* stat)> gSkillStat;
@@ -77,20 +77,20 @@ void TerrainTool_DrawHUD();                               // 2D, after the scene
 
 // Multiplayer (#329): what a dig stroke yields, with no side effects (the local stroke and the server's validated one
 // both use it, so a client's inventory gets exactly what the server credits). `centre`/`r` the carve sphere, `hitLocal`
-// the aimed surface point (materials as drawn there), all body-local. Gems and seeds roll on GameRng (the server's).
+// the aimed surface point (materials as drawn there), all body-local. Seeds roll on GameRng (the server's).
 #include <map>
 struct DigYield {
     std::map<std::string, float> items;
     // (#1097) Placed ground's share: 1.8 of its filler a m^3 (it cost 2), no extras and no perks. TerrainTool_ScaleYield
     // adds it to `items` after scaling them.
     std::map<std::string, float> placed;
-    const char* gem = nullptr;   // a rare gem or quartz (+1)
+    const char* gem = nullptr;   // a rare find in rock (+1): a resonant crystal on a ley line (#1250); gems are mined as ore (#1474)
     const char* seed = nullptr;  // grass turned up a seed (+1)
     bool ore = false;            // some ore came out (a vein may be nearly done)
 };
-DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly, float gemBoost); // gemBoost: x the gem odds (tests, perks)
-// (#1250) A rare find in rock other than a gem (magic: a resonant crystal on a ley line), asked after the gem roll when
-// none came up: an item id or nullptr. Unset: nothing.
+DigYield TerrainTool_DigYield(Planetoid& p, Vector3 centre, float r, Vector3 hitLocal, bool softOnly);
+// (#1250) A rare find in rock (magic: a resonant crystal on a ley line), asked once per rock stroke: an item id or
+// nullptr. Unset: nothing.
 inline std::function<const char*(class Planetoid& body, Vector3 hitLocal)> gRockFind;
 float TerrainTool_PlaceCost(const Planetoid& p, const struct TerrainEdit& e); // (#1097) a soft placing blob's filler: 2 a m^3 of ground it adds
 // (#883, #1043) The perks on a stroke, from one player's stats (`stat`: a multiplier by name, 1 = none). The local stroke and

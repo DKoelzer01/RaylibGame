@@ -11,6 +11,7 @@
 // This file is the logic only (no world, no input devices): animals.cpp drives it with this frame's aim.
 
 #include "damage.h"
+#include "combat.h" // (#3356) CritStats, Crit_Roll
 
 #include <raylib.h>
 #include <cstdint>
@@ -47,6 +48,31 @@ const WeaponSpec& Weapon_Spec(WeaponClass c);
 // their id; anything else (hands, pickaxe, shovel, hoe) is Tools.
 WeaponClass Weapon_ClassOf(const std::string& itemId);
 DamageType Weapon_TypeOf(const std::string& itemId); // the class's type; a pickaxe pierces
+// (#1219) A light hit's base damage with this item: a composed copy's from its parts (data: its record); otherwise hands 2,
+// a tool 3 + 3 x tier (as before).
+float Weapon_BaseDamage(const std::string& itemId, const std::string& data);
+// (#1219, combat doc: the head sets the weight, the weight the speed) A composed copy's swing times against its class's with an
+// iron head and the default parts: (weight / that weight)^0.35, 0.85-1.2 (GUESS); 1 for anything else. Weapon_SpecOf: the
+// class's spec with its wind-up, hit window and recovery scaled by it (reach, arc and costs stay the class's).
+float Weapon_TimeScale(const std::string& itemId, const std::string& data);
+// (#1219, combat doc: gem sockets; GUESS effects) What a copy's set gems add to its hits: the first ruby, sapphire or amethyst
+// sets the hit's effect (burn, chill, shock; it replaces the type's own), each quartz x1.5 poise damage. (An emerald adds
+// durability: Composed_Stats.)
+struct GemEffect { StatusKind status = StatusKind::None; float poiseScale = 1.0f; };
+GemEffect Weapon_GemEffect(const std::string& itemId, const std::string& data);
+// (#3368) The copy's added elemental damage (the add_heat, add_cold or add_energy affix, flat points per light hit): its type and amount; amount 0 when it has none. The first of heat, cold, energy that is present.
+// (#3386) A bow or sling copy reads the ranged rows through Gear_ModsOf("ranged", data).
+struct AddedDamage { float amount = 0.0f; DamageType type = DamageType::Heat; };
+AddedDamage Weapon_AddedDamage(const std::string& itemId, const std::string& data);
+// (#3356) knife base crit + the copy's crit_chance / crit_dmg affixes (a launcher copy reads the ranged rows)
+CritStats Weapon_CritStats(const std::string& itemId, const std::string& data);
+constexpr float kKnifeBaseCrit = 0.05f; // GUESS (#3356)
+// (#3351) A light swing's stamina cost scaled by the copy's stamina_cost affix.
+float Weapon_StaminaScale(const std::string& itemId, const std::string& data);
+// (#1509) A light melee hit with this item as the server builds it for a client's hit request: damage, type, poise and the
+// set gems' effect (heavy and from-behind don't come with the request yet).
+struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false); // (#1509) heavy: x1.8 damage, x2 poise
+WeaponSpec Weapon_SpecOf(const std::string& itemId, const std::string& data);
 
 enum class MeleePhase : uint8_t { Idle, WindUp, Hit, Recovery };
 

@@ -1,6 +1,15 @@
 #include "machinemodels.h"
+#include "artdraw.h"
+#include "artregistry.h"
+#include "belttool.h"
+#include "conduit.h"
+#include "multiblockmodels.h"
 #include "rotationmodels.h"
+#include "rotationplot.h"
 #include "factory.h"
+#include "magic.h"          // (#2773) the mana field: a siphon's glow
+#include "magicmachines.h"
+#include "mana.h"
 #include "trapping.h"
 #include "instancebatch.h"
 #include "plots.h"
@@ -12,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <unordered_map>
 
@@ -40,6 +50,36 @@ struct Painter {
 constexpr float kTorchStick = 0.05f; // a placed torch's stick centre from its cell's low x/z corner (plots.cpp: 0.1 m thick, #558)
 const Color kSteel = { 140, 144, 150, 255 }, kDarkSteel = { 70, 72, 78, 255 }, kBrick = { 150, 80, 60, 255 }, kCopper = { 190, 110, 60, 255 };
 const Color kGlowOrange = { 255, 150, 50, 255 }, kGlass = { 120, 200, 230, 255 }, kPaint = { 200, 170, 50, 255 };
+
+// (#1613) The piece on an anvil: a bar on its face, in its metal's colour (from the item's name: no item has a colour of
+// its own). GUESS: 0.36 x 0.10 x 0.12 m, a little longer for a finished head (it reads as "done"). Full colour, not
+// darkened like the casing details: all instanced details render too dark today (#1962).
+// (#2577) The piece's shape ("bloom", "head" or "bar", the models.txt "workpiece:<shape>" ids) and colour; null: none.
+// A bloom is tested before the metals: iron_bloom is a slaggy rust-brown lump, not an iron bar.
+const char* WorkpieceLook(const std::string& item, Color* colour) {
+    if (item.empty()) return nullptr;
+    static const struct { const char* metal; Color c; } kMetals[] = {
+        { "bloom", { 120, 82, 62, 255 } }, // a bloom: slaggy, rust-brown
+        { "copper", { 196, 112, 64, 255 } }, { "bronze", { 176, 130, 62, 255 } }, { "tin", { 190, 192, 196, 255 } },
+        { "gold", { 222, 180, 60, 255 } }, { "tungsten", { 96, 98, 108, 255 } }, { "steel", { 150, 156, 166, 255 } },
+        { "iron", { 150, 146, 142, 255 } },
+    };
+    auto word = [&](const char* w) { // a whole _-separated word of the id ("tin" isn't in "casting")
+        const std::string k = std::string("_") + w + "_", id = "_" + item + "_";
+        return id.find(k) != std::string::npos;
+    };
+    Color c = kSteel;
+    for (const auto& m : kMetals) if (word(m.metal)) { c = m.c; break; }
+    if (colour) *colour = c;
+    return word("bloom") ? "bloom" : word("head") ? "head" : "bar";
+}
+
+void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
+    Color c;
+    const char* shape = WorkpieceLook(item, &c);
+    if (!shape) return;
+    p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
+}
 
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
     p.cyl({ x, f.h, z }, r, r * 1.15f, h, c);
@@ -95,18 +135,194 @@ float TopReach(PartType type) {
     case PartType::Centrifuge: return 0.3f;
     case PartType::HandPump: return 0.71f;
     case PartType::WaterPump: return 0.45f;
+    case PartType::RotaryPump: return 0.56f; // (#1734) its wheel on top (rotationmodels: 0.32 up, 0.24 round)
     case PartType::Electrolyzer: return 0.5f;
     case PartType::ChemicalReactor: return 0.6f;
     case PartType::Refinery: return 1.85f;
     case PartType::Miner: return 0.93f;
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: return 1.25f; // (#2071) the derrick
     case PartType::PrecisionAssembler: return 0.95f;
-    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: return 0.42f; // (#1193) the dish on its mast
+    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return 0.42f; // (#1193) the dish on its mast
     case PartType::ResearchTable: return 0.25f; case PartType::ManaSiphon: return 0.7f; case PartType::ManaDynamo: return 0.3f; // (#1252)
     case PartType::Distillery: return 0.55f; case PartType::EssenceTank: return 0.1f; case PartType::Cauldron: return 0.2f; // (#1254)
     case PartType::FusionReactor: return 0.29f;
     case PartType::MassDriver: return 1.3f;
     case PartType::Torch: return 0.25f;
     default: return 0.0f; // Kiln, CokeOven, Chest: nothing over the top but chimneys
+    }
+}
+
+// (#1254) An essence tank's essence: a pulsing block. (#2465) Code-drawn also when its .glb draws the frame round it.
+static void DrawEssence(const Frame& f, const Painter& p) {
+    const float pulse = 0.55f + 0.15f * sinf((float)GameClock() * 1.7f);
+    p.cube({ 0, f.h * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+}
+
+// (#2672) What still draws in code over a part drawn by its .glb: the state the model can't show. The models leave room
+// for it (Z:\art-sources\machines\early_build.py): a working furnace's or kiln's door glows in the door's frame (as Door()
+// places it, 2 cm proud of the front so it covers the model's door face); a burning campfire's embers; a tank's essence.
+static void DrawLive(PartType type, const Frame& f, const Painter& p, bool working) {
+    switch (type) {
+    case PartType::EssenceTank: DrawEssence(f, p); break;
+    case PartType::Furnace: case PartType::Kiln:
+        if (working) {
+            rlPushMatrix();
+            rlRotatef(f.yawDeg, 0, 1, 0);
+            const float depth = (fabsf(f.front.x) > 0.5f ? f.w : f.d) * 0.5f;
+            p.glow({ 0, f.h * 0.35f, depth + 0.02f }, { f.w * 0.45f, f.h * 0.45f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::Campfire:
+        if (working) p.glow({ 0, 0.165f, 0 }, { 0.22f, 0.06f, 0.22f }, Color{ 255, 120, 30, 255 }); // embers, as DrawMachine
+        break;
+    case PartType::Cauldron: { // the brew just over the model's rim top (1.12 m), inside its lip; the fire under the pot
+        const float bub = working ? 0.8f + 0.2f * sinf((float)GameClock() * 6.0f) : 0.25f;
+        p.glow({ 0, f.h + 0.125f, 0 }, { 0.56f, 0.01f, 0.56f }, Color{ (unsigned char)(150 * bub), (unsigned char)(230 * bub), (unsigned char)(160 * bub), 255 });
+        if (working) p.glow({ 0, 0.05f, 0 }, { 0.3f, 0.06f, 0.3f }, kGlowOrange);
+        break;
+    }
+    case PartType::Snare: // with a catch: the hare in the noose, as DrawMachine (the frame's slab is half the cell)
+        if (working) {
+            const float slab = f.h * 0.5f;
+            p.cube({ 0.05f, slab + 0.08f, 0.02f }, { 0.16f, 0.1f, 0.24f }, { 130, 105, 80, 255 });
+            p.cube({ 0.05f, slab + 0.14f, 0.15f }, { 0.08f, 0.08f, 0.08f }, { 140, 112, 86, 255 });
+            p.cube({ 0.03f, slab + 0.21f, 0.15f }, { 0.02f, 0.08f, 0.02f }, { 150, 120, 95, 255 });
+            p.cube({ 0.07f, slab + 0.21f, 0.15f }, { 0.02f, 0.08f, 0.02f }, { 150, 120, 95, 255 });
+        }
+        break;
+    case PartType::Torch: // the glowing core over the model's head at the stick (the flame is particles), as DrawMachine
+        p.glow({ -f.w * 0.5f + kTorchStick, f.h + 0.03f, -f.d * 0.5f + kTorchStick }, { 0.07f, 0.05f, 0.07f }, Color{ 255, 190, 80, 255 });
+        break;
+    case PartType::Distillery: // essence dripping on the condenser's front, as DrawMachine
+        p.glow({ 0.26f, f.h + 0.15f, 0.101f }, { 0.08f, 0.12f, 0.01f }, working ? Color{ 205, 190, 255, 255 } : Color{ 45, 40, 60, 255 });
+        break;
+    // (#2672 batch D) The steam tier (Z:\art-sources\machines\steam_build.py). Their models turn with the facing, so these
+    // turn too (a code-drawn machine's details stay in plot axes, as before).
+    case PartType::CokeOven:
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            p.glow({ 0, f.h * 0.35f, f.d * 0.5f + 0.02f }, { f.w * 0.6f, f.h * 0.35f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::AlloySmelter: // the melt in each crucible
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            for (float x : { -0.22f, 0.22f }) p.glow({ x, f.h + 0.19f, 0 }, { 0.2f, 0.02f, 0.2f }, kGlowOrange);
+            rlPopMatrix();
+        }
+        break;
+    case PartType::ForgeHammer: { // the head, rising and falling between the model's posts
+        const float lift = working ? 0.25f * (0.5f + 0.5f * sinf((float)GameClock() * 5.0f)) : 0.25f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.cube({ 0, f.h + 0.2f + lift, 0 }, { 0.35f, 0.18f, 0.3f }, kSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::SteamMacerator: case PartType::Macerator: { // the grinder wheel on the front, over the hopper's foot
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.12f, f.d * 0.5f + 0.02f); rlRotatef((working ? (float)GameClock() : 0.0f) * 400.0f, 0, 0, 1);
+        p.cube({ 0, 0, 0 }, { 0.3f, 0.05f, 0.04f }, kDarkSteel); p.cube({ 0, 0, 0 }, { 0.05f, 0.3f, 0.04f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::SteamLab: case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: { // the dish on its mast, turning while it works, and the screen in the model's bezel
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.glow({ 0, f.h * 0.3f, f.d * 0.5f + 0.02f }, { f.w * 0.5f, f.h * 0.18f, 0.01f }, working ? Color{ 120, 200, 255, 255 } : Color{ 20, 40, 60, 255 });
+        rlTranslatef(-0.25f, f.h, -0.2f); rlRotatef(working ? (float)GameClock() * 45.0f : 0.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.025f, 0.025f, 0.3f, kDarkSteel);
+        p.cyl({ 0, 0.3f, 0 }, 0.02f, 0.14f, 0.1f, kSteel);
+        rlPopMatrix();
+        break;
+    }
+    // (#2672 batch E) The electric tiers (Z:\art-sources\machines\electric_build.py), turned with their models like the steam tier.
+    case PartType::Generator: case PartType::MvGenerator: case PartType::HvGenerator: { // the fan over the model's shroud; each coil drum's end glows
+        const float spin = working ? (float)GameClock() : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        if (working) {
+            p.glow({ -f.w * 0.5f - 0.005f, f.h * 0.5f, 0 }, { 0.02f, 0.26f, 0.26f }, { 120, 200, 255, 255 }); // over the drum's end cap
+            if (type != PartType::Generator) p.glow({ f.w * 0.5f + 0.005f, f.h * 0.5f, 0 }, { 0.02f, 0.26f, 0.26f }, { 120, 200, 255, 255 }); // MV and HV: a drum each side
+        }
+        rlTranslatef(0, f.h + 0.05f, 0); rlRotatef(spin * 720.0f, 0, 1, 0);
+        p.cube({ 0, 0, 0 }, { 0.6f, 0.03f, 0.1f }, kDarkSteel); p.cube({ 0, 0, 0 }, { 0.1f, 0.03f, 0.6f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::OreWasher: { // the washing drum between the model's stands, over its trough; slats to see it turn
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.25f, 0); rlRotatef(90, 0, 0, 1);
+        rlRotatef((working ? (float)GameClock() : 0.0f) * 180.0f, 0, 1, 0);
+        p.cyl({ 0, -f.w * 0.4f, 0 }, 0.22f, 0.22f, f.w * 0.8f, kSteel);
+        p.cube({ 0.22f, 0, 0 }, { 0.03f, f.w * 0.78f, 0.06f }, kDarkSteel); p.cube({ -0.22f, 0, 0 }, { 0.03f, f.w * 0.78f, 0.06f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::Centrifuge: // the drum on the model's bearing ring, a marker to see it spin
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.02f, 0); rlRotatef((working ? (float)GameClock() : 0.0f) * 900.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.4f, 0.4f, 0.3f, kSteel);
+        p.cube({ 0.3f, 0.15f, 0 }, { 0.14f, 0.12f, 0.14f }, kPaint);
+        rlPopMatrix();
+        break;
+    case PartType::WaterPump: case PartType::HandPump: { // the intake pipe through the model's flange, cut at a block below or above (#221), as DrawMachine
+        const float lo = -std::min(0.6f, f.roomBelow), hi = f.h + std::min(0.3f, f.roomAbove);
+        const float r = type == PartType::HandPump ? 0.07f : 0.08f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.cyl({ -f.w * 0.5f + 0.2f, lo, -f.d * 0.5f + 0.2f }, r, r, hi - lo, kSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::Electrolyzer: // the cell between the model's electrodes
+        if (working) p.glow({ 0, f.h + 0.05f, 0 }, { 0.1f, 0.1f, 0.1f }, { 150, 220, 255, 255 });
+        break;
+    case PartType::ArcFurnace: // the arcs where the electrodes enter the model's roof, and the door
+        if (working) {
+            rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+            for (int k = 0; k < 3; ++k) p.glow({ 0.18f * cosf(k * 2.094f), f.h + 0.11f, 0.18f * sinf(k * 2.094f) }, { 0.1f, 0.03f, 0.1f }, { 200, 230, 255, 255 });
+            const float depth = (fabsf(f.front.x) > 0.5f ? f.w : f.d) * 0.5f;
+            p.glow({ 0, f.h * 0.35f, depth + 0.02f }, { f.w * 0.4f, f.h * 0.3f, 0.01f }, Color{ (unsigned char)(220 + 35 * sinf((float)GameClock() * 7.0f)), 120, 40, 255 });
+            rlPopMatrix();
+        }
+        break;
+    case PartType::Miner: // the drill bit under the model's chuck, turning while it works
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + 0.1f, 0); rlRotatef((working ? (float)GameClock() : 0.0f) * 300.0f, 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.12f, 0.02f, 0.7f, kDarkSteel);
+        rlPopMatrix();
+        break;
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: { // the drill string down the model's derrick, as DrawMachine
+        const bool lv = type == PartType::LvBoreholeRig;
+        const float t = (float)GameClock(), stroke = working ? 0.08f * sinf(t * (lv ? 6.0f : 3.0f)) : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0); rlTranslatef(0, f.h + stroke, 0); rlRotatef((working ? t : 0.0f) * (lv ? 360.0f : 180.0f), 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.04f, 0.04f, 1.15f, kSteel);
+        p.cube({ 0, 0.3f, 0 }, { 0.24f, 0.06f, 0.06f }, kDarkSteel);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::PrecisionAssembler: { // the arm on the model's turret and the screen in its bezel, as DrawMachine
+        const float t = (float)GameClock(), a = working ? 40.0f * sinf(t * 1.6f) : 0.0f;
+        rlPushMatrix(); rlRotatef(f.yawDeg, 0, 1, 0);
+        p.glow({ 0, f.h * 0.6f, f.d * 0.5f + 0.02f }, { f.w * 0.4f, f.h * 0.25f, 0.01f }, working ? Color{ 80, 230, 140, 255 } : Color{ 20, 50, 40, 255 });
+        rlTranslatef(-f.w * 0.5f + 0.2f, f.h + 0.1f, 0); rlRotatef(a, 0, 1, 0);
+        p.cube({ 0, 0.2f, 0 }, { 0.08f, 0.4f, 0.08f }, kPaint);
+        rlTranslatef(0, 0.4f, 0); rlRotatef(-60.0f + (working ? 20.0f * sinf(t * 2.3f) : 0.0f), 0, 0, 1);
+        p.cube({ 0.22f, 0, 0 }, { 0.44f, 0.06f, 0.06f }, kPaint);
+        rlPopMatrix();
+        break;
+    }
+    case PartType::FusionReactor: { // the plasma inside the model's ring of magnets, pulsing while it works, as DrawMachine
+        const float pulse = working ? 0.6f + 0.4f * sinf((float)GameClock() * 3.0f) : 0.25f;
+        for (int k = 0; k < 16; ++k) {
+            const float a = k * 0.3927f;
+            p.glow({ 0.31f * cosf(a), f.h + 0.18f, 0.31f * sinf(a) }, { 0.08f, 0.08f, 0.08f }, Color{ (unsigned char)(200 * pulse), (unsigned char)(120 * pulse), (unsigned char)(255 * pulse), 255 });
+        }
+        break;
+    }
+    case PartType::MassDriver: // a working driver's coils light over the model's copper ones, as DrawMachine
+        if (working) {
+            rlPushMatrix(); rlTranslatef(0, f.h + 0.1f, 0); rlRotatef(f.yawDeg, 0, 1, 0); rlRotatef(-35.0f, 1, 0, 0);
+            for (int k = 0; k < 5; ++k) p.cube({ 0, 0, 0.1f + 0.35f * k }, { 0.31f, 0.31f, 0.07f }, kGlass);
+            rlPopMatrix();
+        }
+        break;
+    default: break;
     }
 }
 
@@ -118,7 +334,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         Stack st[4];
         for (int i = 0, n = Stacks(type, f, st); i < n; ++i) Chimney(p, f, st[i].x, st[i].z, st[i].r, st[i].h, st[i].c);
     }
-    if (type == PartType::HandPump || type == PartType::WaterPump) { // the intake pipe, cut at a block below or above (#221)
+    if (type == PartType::HandPump || type == PartType::WaterPump || type == PartType::RotaryPump) { // the intake pipe, cut at a block below or above (#221; #1734 the rotary pump)
         const float lo = -std::min(0.6f, f.roomBelow), hi = top + std::min(0.3f, f.roomAbove);
         p.cyl({ x0 + 0.2f, lo, z0 + 0.2f }, type == PartType::HandPump ? 0.07f : 0.08f, type == PartType::HandPump ? 0.07f : 0.08f, hi - lo, kSteel);
     }
@@ -256,6 +472,25 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         rlPopMatrix();
         break;
     }
+    case PartType::BoreholeRig: case PartType::LvBoreholeRig: { // (#2071) a derrick: four legs leaning in to a crown block, the drill string down its middle
+        const bool lv = type == PartType::LvBoreholeRig;
+        const Color leg = lv ? kPaint : Color{ 120, 88, 56, 255 }; // steel, or timber
+        for (int k = 0; k < 4; ++k) {
+            const float sx = k & 1 ? 1.0f : -1.0f, sz = k & 2 ? 1.0f : -1.0f;
+            rlPushMatrix(); rlTranslatef(sx * 0.27f, top + 0.6f, sz * 0.27f); rlRotatef(-sz * 10.0f, 1, 0, 0); rlRotatef(sx * 10.0f, 0, 0, 1);
+            p.cube({ 0, 0, 0 }, { 0.06f, 1.22f, 0.06f }, leg);
+            rlPopMatrix();
+        }
+        p.cube({ 0, top + 0.55f, 0 }, { 0.62f, 0.05f, 0.62f }, leg);             // a brace ring halfway up
+        p.cube({ 0, top + 1.2f, 0 }, { 0.22f, 0.1f, 0.22f }, kDarkSteel);         // the crown block
+        const float stroke = working ? 0.08f * sinf(t * (lv ? 6.0f : 3.0f)) : 0.0f; // the string rises and falls with each turn
+        rlPushMatrix(); rlTranslatef(0, top + stroke, 0); rlRotatef(spin * (lv ? 360.0f : 180.0f), 0, 1, 0);
+        p.cyl({ 0, 0, 0 }, 0.04f, 0.04f, 1.15f, kSteel);                          // the drill string
+        p.cube({ 0, 0.3f, 0 }, { 0.24f, 0.06f, 0.06f }, kDarkSteel);             // the rotary table's dogs, to see it turn
+        rlPopMatrix();
+        if (lv) p.cube({ 0, top * 0.5f, f.d * 0.5f + 0.01f }, { f.w * 0.6f, 0.08f, 0.02f }, { 200, 200, 205, 255 }); // an LV band
+        break;
+    }
     case PartType::PrecisionAssembler: {
         p.cube({ 0, top + 0.02f, 0 }, { f.w * 0.8f, 0.04f, f.d * 0.8f }, kDarkSteel);
         const float a = working ? 40.0f * sinf(t * 1.6f) : 0.0f;
@@ -269,8 +504,8 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         rlPopMatrix();
         break;
     }
-    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: { // (#1193) a research lab: a white bench, flasks, a dish on a mast
-        const Color band = type == PartType::LvLab ? Color{ 90, 150, 220, 255 } : type == PartType::MvLab ? Color{ 230, 150, 60, 255 } : Color{ 180, 90, 210, 255 }; // its tier's colour
+    case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: { // (#1193; #1271 L6: the steam lab too) a research lab: a white bench, flasks, a dish on a mast
+        const Color band = type == PartType::SteamLab ? Color{ 190, 150, 90, 255 } : type == PartType::LvLab ? Color{ 90, 150, 220, 255 } : type == PartType::MvLab ? Color{ 230, 150, 60, 255 } : Color{ 180, 90, 210, 255 }; // its tier's colour
         p.cube({ 0, top * 0.55f, 0 }, { f.w * 1.01f, 0.06f, f.d * 1.01f }, band);
         for (int k = -1; k <= 1; ++k) p.cyl({ k * 0.18f, top, 0.12f }, 0.05f, 0.03f, 0.16f, kGlass);  // flasks
         rlPushMatrix(); rlTranslatef(-0.25f, top, -0.2f); rlRotatef(working ? t * 45.0f : 0.0f, 0, 1, 0);
@@ -303,8 +538,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
         break;
     }
     case PartType::EssenceTank: { // (#1254) a glass tank on a steel band; its essence shimmers
-        const float pulse = 0.55f + 0.15f * sinf(t * 1.7f);
-        p.cube({ 0, top * 0.5f, 0 }, { f.w * 0.84f, f.h * 0.86f, f.d * 0.84f }, Color{ (unsigned char)(205 * pulse), (unsigned char)(190 * pulse), (unsigned char)(255 * pulse), 255 });
+        DrawEssence(f, p);
         p.cube({ 0, top + 0.03f, 0 }, { f.w * 1.01f, 0.06f, f.d * 1.01f }, kSteel);
         break;
     }
@@ -395,7 +629,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
 
 // Per plot, rebuilt when its version changes: each machine's floor centre (plot metres), size and facing.
 namespace {
-    struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; }; // buried: 1 - sky exposure (#284)
+    struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; bool artOnly = false; }; // buried: 1 - sky exposure (#284); artOnly: no machine, only its .glb (#2465)
     struct PlotCache { uint32_t version = 0xFFFFFFFFu; std::vector<MachineSpot> spots; };
     std::unordered_map<uint64_t, PlotCache> plotCache; // key: body id ^ plot id
 
@@ -450,6 +684,398 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
     return k;
 }
 
+// The plot's machine spots, rebuilt when the plot changed.
+static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
+    PlotCache& pc = plotCache[(body.id * 1315423911ull) ^ plot.id];
+    if (pc.version != plot.version) {
+        pc.version = plot.version;
+        pc.spots.clear();
+        for (size_t i = 0; i < plot.parts.size(); ++i) {
+            const Part& part = plot.parts[i];
+            // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
+            const bool detailed = IsMachine(part.type) || part.type == PartType::HandPump || part.type == PartType::Torch || part.type == PartType::Snare;
+            const bool artOnly = !detailed && (gPartArtModelOf ? gPartArtModelOf(part) : gPartArtModel && gPartArtModel(part.type));
+            if (part.type == PartType::Count || (!detailed && !artOnly)) continue;
+            MachineSpot s;
+            if (!SpotOf(plot, i, s)) continue;
+            s.artOnly = artOnly;
+            if (body.field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
+                const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
+                const float len = Vector3Length(at);
+                float sky = 1.0f;
+                if (len > 1.0f) body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
+                s.buried = 1.0f - sky;
+            }
+            pc.spots.push_back(s);
+        }
+    }
+    return pc;
+}
+
+// The spot's frame (x east, y up, z north, origin on its floor centre) -> render space, the translation in double (#284).
+static Matrix SpotModel(const Planetoid& body, const Plot& pl, const MachineSpot& s, const DVec3& renderOrigin) {
+    const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.floorPlot.x), Vector3Scale(pl.up, s.floorPlot.y)), Vector3Scale(pl.north, s.floorPlot.z));
+    Matrix axes = MatrixIdentity();
+    axes.m0 = pl.east.x; axes.m4 = pl.up.x; axes.m8 = pl.north.x;
+    axes.m1 = pl.east.y; axes.m5 = pl.up.y; axes.m9 = pl.north.y;
+    axes.m2 = pl.east.z; axes.m6 = pl.up.z; axes.m10 = pl.north.z;
+    return MatrixMultiply(axes, body.localModel(DVec3(pl.origin.x + off.x, pl.origin.y + off.y, pl.origin.z + off.z), renderOrigin));
+}
+
+void Machines_ArtChanged() { // (#2465) the spot lists depend on which parts a model draws
+    for (auto& kv : plotCache) kv.second.version = 0xFFFFFFFFu;
+}
+
+std::string Machines_PartArtId(PartType t) {
+    switch (t) { // (#2465) placed by the world, their cost item is what they break into ("stone"): their own name
+    case PartType::Meteorite: return "part:meteorite";
+    case PartType::RuinCache: return "part:ruin_cache";
+    case PartType::PressurePlate: return "part:pressure_plate";
+    case PartType::GasVent: return "part:gas_vent";
+    case PartType::Lever: return "part:lever"; // (#2672 batch F) pulled: "part:lever_pulled"; a gate's states likewise (PartArt)
+    default: break;
+    }
+    const char* item = PartCostItem(t);
+    return item && *item ? std::string("part:") + item : std::string();
+}
+
+// (#2452) The art model drawing a spot's part type (models.txt "part:<item>"), with its entry; null: the code model.
+static std::shared_ptr<const art::ArtModel> SpotArt(PartType t, const art::ModelEntry** entry) {
+    const std::string id = Machines_PartArtId(t);
+    return id.empty() ? nullptr : art::ArtModelFor(id, entry);
+}
+
+// (#2465) The art model drawing one part: a part whose item varies tries "part:<its item>" first (a multiblock casing's
+// material, a tiered machine's variant), then its type's model. A multiblock part has no shared fallback: each material
+// is its own look (user, 2026-11-29: colours = casing material). A tiered variant falls back to its family's base model.
+static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry) {
+    if (IsShape(p.type)) return nullptr;
+    const bool multiblock = IsMultiblockPart(p.type);
+    if (multiblock || (p.material > 0 && IsMachine(p.type))) {
+        const char* item = PartItem(p);
+        if (item && *item)
+            if (auto m = art::ArtModelFor(std::string("part:") + item, entry)) return m;
+        if (multiblock) return nullptr;
+    }
+    // (#2672 batch F) A part whose state is its material has a model per state; a missing one draws the code model, not
+    // the base state's (a vault door must not look like a fence gate).
+    const char* state = p.type == PartType::Lever && p.material == 1 ? "part:lever_pulled" // pulled (Dungeon_PullLever)
+                      : GateLocked(p) ? "part:gate_vault" : GatePortcullis(p) ? "part:gate_portcullis" : nullptr;
+    if (state) return art::ArtModelFor(state, entry);
+    return SpotArt(p.type, entry);
+}
+
+bool Machines_PartHasArt(const Part& p) { return PartArt(p, nullptr) != nullptr; }
+
+static int adaptersLastFrame = 0;
+int Machines_AdaptersDrawn() { return adaptersLastFrame; }
+
+// (#2558) Adapters (models.txt "attach"): where an attached part (a bellows) touches a host (a bloomery) on a side face,
+// the adapter (a tuyere) is drawn on the shared cell face in line with the attached part's joint (its nozzle tip), its +z
+// out of the host. Touching is the sim's rule (factory.cpp: a neighbouring cell); a face the attached part's front meets
+// is taken first. Both parts must be drawn by their models: a code-model host has no room made for it.
+static void SubmitAdapters(const Planetoid& body, const Plot& plot, const MachineSpot& s, const DVec3& renderOrigin) {
+    const std::string id = Machines_PartArtId(s.type);
+    if (id.empty()) return;
+    static std::vector<std::pair<Int3, CellShape>> fp; // main thread only (the art pass)
+    const Part& part = plot.parts[s.part];
+    for (const art::AttachRule& rule : art::ArtAttachRules()) {
+        if (rule.attached != id) continue;
+        const art::ModelEntry* entry = nullptr;
+        auto adapter = art::ArtModelFor(rule.adapter, &entry);
+        if (!adapter) continue;
+        Plot::Footprint(part, fp);
+        const int* m = Orientation(part.orient); // columns: the part's x, y, z in plot axes
+        const Int3 front{ (int)lroundf(s.f.front.x), 0, (int)lroundf(s.f.front.z) };
+        const Int3 sides[4] = { front, { -front.z, 0, front.x }, { front.z, 0, -front.x }, { -front.x, 0, -front.z } };
+        bool drawn = false;
+        for (const Int3& d : sides) {
+            for (const auto& [c, shape] : fp) {
+                const int q = plot.partAt({ c.x + d.x, c.y, c.z + d.z });
+                if (q < 0 || q == s.part) continue;
+                if (rule.host != Machines_PartArtId(plot.parts[q].type) || !PartArt(plot.parts[q], nullptr)) continue;
+                // The joint in plot metres, moved onto the shared face and kept inside this cell's face.
+                const Vector3 a = rule.anchor;
+                Vector3 p = { s.floorPlot.x + m[0] * a.x + m[1] * a.y + m[2] * a.z,
+                              s.floorPlot.y + m[3] * a.x + m[4] * a.y + m[5] * a.z,
+                              s.floorPlot.z + m[6] * a.x + m[7] * a.y + m[8] * a.z };
+                const Vector3 lo = { c.x * kCellSize, c.y * kCellSize, c.z * kCellSize };
+                p.x = d.x ? (c.x + 0.5f + 0.5f * d.x) * kCellSize : std::clamp(p.x, lo.x, lo.x + kCellSize);
+                p.z = d.z ? (c.z + 0.5f + 0.5f * d.z) * kCellSize : std::clamp(p.z, lo.z, lo.z + kCellSize);
+                p.y = std::clamp(p.y, lo.y, lo.y + kCellSize);
+                MachineSpot at = s;
+                at.floorPlot = p;
+                at.f.front = { (float)-d.x, 0.0f, (float)-d.z }; // out of the host
+                const float yaw = atan2f(at.f.front.x, -at.f.front.z); // as a machine's model: see Machines_SubmitArt
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(adapter, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++adaptersLastFrame;
+                drawn = true;
+                break;
+            }
+            if (drawn) break; // one adapter per rule: the sim takes air from one furnace face too
+        }
+    }
+}
+
+static int workpiecesLastFrame = 0;
+int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
+
+// (#2577) The piece on an anvil drawn by models.txt "workpiece:<shape>" (bloom, bar, head): on the anvil model's top
+// face, along the anvil's front, its "metal" material tinted by the metal colour (as the pickaxe head). The code bar
+// (DrawWorkpiece) draws a shape with no model.
+static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
+                            const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Color c;
+    const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
+    if (!shape) return;
+    const art::ModelEntry* entry = nullptr;
+    auto piece = art::ArtModelFor(std::string("workpiece:") + shape, &entry);
+    if (!piece) return;
+    MachineSpot at = s;
+    at.floorPlot.y += anvil.bounds.max.y * anvilEntry.scale + anvilEntry.offset.y; // the anvil model's face
+    const float yaw = atan2f(s.f.front.x, -s.f.front.z); // as Machines_SubmitArt's machines
+    const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+    auto lin = [](unsigned char v) { return powf(v / 255.0f, 2.2f); }; // sRGB byte -> the linear factor ArtTint multiplies
+    ArtTint tint;
+    tint.add(piece->materialIndex("metal"), lin(c.r), lin(c.g), lin(c.b));
+    ArtDraw_Submit(piece, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)), tint);
+    ++workpiecesLastFrame;
+}
+
+static int portsLastFrame = 0;
+int Machines_PortsDrawn() { return portsLastFrame; }
+
+// (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
+// Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
+// its +z out of the face. Drawn on code-model machines too: it marks the join either way.
+static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    if (plot.belts.empty()) return;
+    const art::ModelEntry* entry = nullptr;
+    auto chute = art::ArtModelFor("port:belt", &entry);
+    if (!chute) return;
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    const Int3 out[4] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 } }; // faces N E S W (conduit.h)
+    constexpr float kSlotM = kCellSize / 8.0f, kSillY = 0.15f; // m: a slot; the model's origin over its sill
+    for (const ConduitRun& r : plot.belts) {
+        if (r.points.size() < 2) continue;
+        const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
+        for (const auto& [end, next] : ends)
+            for (const ConduitPortAt& p : ports) {
+                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
+                const CInt3 cell = Conduit_CellOf(p.slot);
+                const Int3 n = out[p.face];
+                MachineSpot at{};
+                at.floorPlot = { n.x ? (cell.x + 0.5f + 0.5f * n.x) * kCellSize : (end.x + 0.5f) * kSlotM,
+                                 cell.y * kCellSize + kSillY,
+                                 n.z ? (cell.z + 0.5f + 0.5f * n.z) * kCellSize : (end.z + 0.5f) * kSlotM };
+                const float yaw = atan2f((float)n.x, (float)n.z); // as Machines_SubmitArt's, front = n
+                const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                ArtDraw_Submit(chute, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+                ++portsLastFrame;
+                break;
+            }
+    }
+}
+
+// (#2749) Shaft bearings (models.txt "port:shaft"): where a rotation part's shaft port meets a rotation machine's port face
+// (both ports present, so the solver joins them: rotationparts.h), a flange and bearing collar on the machine's face round
+// the shaft. The model is symmetric through the face, so only the axis matters. Drawn on code-model machines too.
+struct ShaftJoin { Vector3 at; int axis; }; // plot metres: the face centre of the machine's port cell; plot axis 0 x, 1 y, 2 z
+struct ShaftJoins { uint32_t version = 0xFFFFFFFFu; std::vector<ShaftJoin> joins; };
+static std::unordered_map<uint64_t, ShaftJoins> shaftJoinCache; // by body id ^ plot id
+static int shaftPortsLastFrame = 0;
+int Machines_ShaftPortsDrawn() { return shaftPortsLastFrame; }
+
+static const std::vector<ShaftJoin>& ShaftJoinsOf(const Planetoid& body, const Plot& plot) {
+    ShaftJoins& sj = shaftJoinCache[(body.id * 1315423911ull) ^ plot.id];
+    if (sj.version == plot.version) return sj.joins;
+    sj.version = plot.version;
+    sj.joins.clear();
+    for (size_t i = 0; i < plot.parts.size(); ++i) {
+        const Part& m = plot.parts[i];
+        if (!IsRotationPart(m.type) || !IsMachine(m.type)) continue;
+        RotationPartMsg rm;
+        if (!RotationPlot_Describe(m, (int)i, rm)) continue;
+        for (const Rotation::Port& p : rm.geom.ports) {
+            const Rotation::Cell n = Rotation::Neighbour(p.cell, p.face);
+            const int j = plot.partAt({ n.x, n.y, n.z });
+            if (j < 0 || j == (int)i || !IsRotationPart(plot.parts[j].type)) continue;
+            RotationPartMsg other;
+            if (!RotationPlot_Describe(plot.parts[j], j, other)) continue;
+            bool joins = false;
+            for (const Rotation::Port& q : other.geom.ports)
+                if (q.cell == n && q.face == Rotation::Opposite(p.face)) { joins = true; break; }
+            if (!joins) continue;
+            const int ax = Rotation::FaceAxis(p.face), sg = Rotation::FaceSign(p.face);
+            Vector3 at = { (p.cell.x + 0.5f) * kCellSize, (p.cell.y + 0.5f) * kCellSize, (p.cell.z + 0.5f) * kCellSize };
+            (ax == 0 ? at.x : ax == 1 ? at.y : at.z) += 0.5f * kCellSize * sg;
+            sj.joins.push_back({ at, ax });
+        }
+    }
+    return sj.joins;
+}
+
+static void SubmitShaftPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
+    const art::ModelEntry* entry = nullptr;
+    auto bearing = art::ArtModelFor("port:shaft", &entry);
+    if (!bearing) return;
+    for (const ShaftJoin& j : ShaftJoinsOf(body, plot)) {
+        MachineSpot at{};
+        at.floorPlot = j.at;
+        const Matrix turn = j.axis == 0 ? MatrixRotateY(PI / 2) : j.axis == 1 ? MatrixRotateX(PI / 2) : MatrixIdentity(); // its shaft (model z) onto the axis
+        const Matrix local = MatrixMultiply(MatrixMultiply(entry->placement(), turn), MatrixScale(1, 1, -1));
+        ArtDraw_Submit(bearing, MatrixMultiply(local, SpotModel(body, plot, at, renderOrigin)));
+        ++shaftPortsLastFrame;
+    }
+}
+
+// ---- (#2773) Machine looks: the factory's status on a machine's .glb (the contract on #2773) ----
+
+const char* MachineLook_Name(MachineLook l) {
+    switch (l) {
+    case MachineLook::Working: return "working";
+    case MachineLook::Blocked: return "blocked";
+    case MachineLook::Unpowered: return "unpowered";
+    default: return "idle";
+    }
+}
+MachineLook MachineLook_Of(bool working, bool stalled, bool unpowered) {
+    return working ? MachineLook::Working : unpowered ? MachineLook::Unpowered : stalled ? MachineLook::Blocked : MachineLook::Idle;
+}
+float MachineLook_Emissive(MachineLook l, double t) { // GUESS values (#2479)
+    switch (l) {
+    case MachineLook::Working: return 1.0f;
+    case MachineLook::Blocked: return 0.65f + 0.35f * sinf((float)fmod(t * 1.5, 1.0) * 2.0f * PI); // 0.3..1 at 1.5 Hz
+    case MachineLook::Unpowered: return 0.0f;
+    default: return 0.3f;
+    }
+}
+
+static int testLook = -1;
+void Machines_TestLook(int look) { testLook = look >= 0 && look <= (int)MachineLook::Unpowered ? look : -1; }
+static int looksLastFrame[4] = {}, posedLastFrame = 0;
+int Machines_LookCount(MachineLook l) { return looksLastFrame[(int)l]; }
+int Machines_PosedCount() { return posedLastFrame; }
+
+namespace {
+// Per machine drawn by a .glb: its look, the one before it, when it changed (the crossfade), its mana glow (cached).
+struct LookState { MachineLook look = MachineLook::Idle, prev = MachineLook::Idle; double since = -1e9; uint32_t seen = 0; int glowKind = -2; };
+std::unordered_map<uint64_t, LookState> lookStates;
+uint32_t lookFrame = 0;
+uint64_t LookKey(uint64_t body, uint32_t plot, int part) { return (body * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)plot << 20) ^ (uint64_t)(uint32_t)part; }
+
+// The mana kind a siphon's glow shows: its jar's (the node it draws from); -1 none. Other machines: none for now.
+int GlowKind(Scene& world, const Planetoid& body, const Plot& plot, const MachineSpot& s) {
+    if (s.type != PartType::ManaSiphon) return -1;
+    const ManaField* f = Magic_Field(world);
+    if (!f || world.objects.empty() || world.objects[0].get() != &body) return -1; // (the field is the start planet's)
+    const std::string jar = MagicMachines_SiphonJar(*f, plot.toBody(s.floorPlot));
+    return jar.size() > 4 ? Mana_Find(jar.substr(4)) : -1;
+}
+
+// The pose of a machine's model in look `ls` at time t; false: the rest pose (no clip for its looks).
+bool LookPose(const art::ArtModel& m, const art::ModelEntry* entry, const LookState& ls, double t, float phase, art::Pose& out) {
+    static art::Pose a, b;
+    auto sample = [&](MachineLook l, art::Pose& p) {
+        const int c = art::ClipFor(m, entry, MachineLook_Name(l));
+        art::RestPose(m, p);
+        if (c >= 0 && m.clips[c].duration > 0.0f) art::SampleClip(m, c, (float)fmod(t + phase, (double)m.clips[c].duration), true, p);
+        return c >= 0;
+    };
+    const bool now = sample(ls.look, a);
+    const float w = std::clamp((float)((t - ls.since) / kMachineLookBlendS), 0.0f, 1.0f);
+    if (w >= 1.0f) { if (!now) return false; out.local.swap(a.local); return true; }
+    const bool before = sample(ls.prev, b);
+    if (!now && !before) return false;
+    art::BlendPoses(b, a, w, out);
+    return true;
+}
+} // namespace
+
+void Machines_SubmitArt(Scene& world) {
+    adaptersLastFrame = 0;
+    workpiecesLastFrame = 0;
+    portsLastFrame = 0;
+    shaftPortsLastFrame = 0;
+    for (int& n : looksLastFrame) n = 0;
+    posedLastFrame = 0;
+    ++lookFrame;
+    const double now = GameClock();
+    for (const auto& obj : world.objects) {
+        Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
+        if (!body || !body->isActive || !body->plots) continue;
+        const Vector3 camBody = body->toLocal(world.camera.position);
+        for (auto& plot : body->plots->plots) {
+            if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camBody) > 500.0f) continue;
+            const PlotCache& pc = SpotsOf(*body, *plot);
+            const Vector3 camPlot = plot->toPlot(camBody);
+            SubmitBeltPorts(*body, *plot, world.renderOrigin);
+            SubmitShaftPorts(*body, *plot, world.renderOrigin);
+            bool stallsRead = false; // (#2773) the plot's stalled machines, read once when a machine model needs them
+            std::vector<int> stalled, unpowered;
+            for (const MachineSpot& s : pc.spots) {
+                const art::ModelEntry* entry = nullptr;
+                auto model = PartArt(plot->parts[s.part], &entry);
+                if (!model || Vector3DistanceSqr(s.floorPlot, camPlot) > 96.0f * 96.0f) continue; // ArtDraw culls the frustum
+                if (HatchOpen(plot->parts[s.part])) continue; // (#1275) a swung-open hatch or airlock door leaves its doorway empty (the plot mesh skips it too)
+                ArtTint tint;
+                art::Pose pose;
+                bool posed = false;
+                if (IsMachine(s.type)) { // (#2773) its look: clip, emissive, mana glow
+                    MachineLook look;
+                    if (testLook >= 0) look = (MachineLook)testLook;
+                    else {
+                        if (!stallsRead) { stalled = Factory::StalledParts(body->id, plot->id); unpowered = Factory::UnpoweredParts(body->id, plot->id); stallsRead = true; }
+                        const bool working = Factory::Working(body->id, plot->id, s.part);
+                        auto has = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), s.part) != v.end(); };
+                        look = MachineLook_Of(working, has(stalled), has(unpowered));
+                    }
+                    LookState& ls = lookStates[LookKey(body->id, plot->id, s.part)];
+                    if (ls.seen == 0) { ls.look = ls.prev = look; ls.since = -1e9; } // (first seen: no fade in)
+                    else if (look != ls.look) { ls.prev = ls.look; ls.look = look; ls.since = now; }
+                    ls.seen = lookFrame;
+                    ++looksLastFrame[(int)look];
+                    tint.emissive = MachineLook_Emissive(look, now);
+                    const int glowMat = model->materialIndex("mana_glow");
+                    if (glowMat >= 0) {
+                        if (ls.glowKind == -2) ls.glowKind = GlowKind(world, *body, *plot, s);
+                        if (ls.glowKind >= 0) {
+                            const uint32_t c = Mana_Kind(ls.glowKind).colour;
+                            tint.glowMaterial = glowMat;
+                            tint.glowRgb[0] = (float)((c >> 16) & 255) / 255.0f; tint.glowRgb[1] = (float)((c >> 8) & 255) / 255.0f; tint.glowRgb[2] = (float)(c & 255) / 255.0f;
+                        }
+                    }
+                    posed = LookPose(*model, entry, ls, now, (float)(s.part % 17) * 0.53f, pose); // (machines side by side out of step)
+                    if (posed) ++posedLastFrame;
+                }
+                Matrix local;
+                if (IsMachine(s.type)) {
+                    // The plot frame (east, up, north) is left-handed: a z mirror makes it right-handed for the .glb (its
+                    // winding and handedness), and the yaw is taken in the mirrored frame so the model's +z still meets the
+                    // part's front. Machines stand upright: their facing is a yaw.
+                    const float yaw = atan2f(s.f.front.x, -s.f.front.z);
+                    local = MatrixMultiply(MatrixMultiply(entry->placement(), MatrixRotateY(yaw)), MatrixScale(1, 1, -1));
+                } else {
+                    // (#2465) Other parts turn every way (a gearbox on an upright shaft): the part's whole orientation, about
+                    // its footprint's centre (cubic footprints: one cell or 2x2x2). An x mirror keeps the model's +z on the
+                    // part's +z, which the orientation then carries to the plot.
+                    const int* o = Orientation(plot->parts[s.part].orient);
+                    Matrix r = MatrixIdentity();
+                    r.m0 = (float)o[0]; r.m4 = (float)o[1]; r.m8 = (float)o[2];
+                    r.m1 = (float)o[3]; r.m5 = (float)o[4]; r.m9 = (float)o[5];
+                    r.m2 = (float)o[6]; r.m6 = (float)o[7]; r.m10 = (float)o[8];
+                    const float half = 0.5f * s.f.h;
+                    local = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(entry->placement(), MatrixTranslate(0, -half, 0)), MatrixScale(-1, 1, 1)), r), MatrixTranslate(0, half, 0));
+                }
+                ArtDraw_Submit(model, MatrixMultiply(local, SpotModel(*body, *plot, s, world.renderOrigin)), tint, posed ? &pose : nullptr);
+                SubmitAdapters(*body, *plot, s, world.renderOrigin);
+                if (s.type == PartType::Anvil) SubmitWorkpiece(*body, *plot, s, *model, *entry, world.renderOrigin);
+            }
+        }
+    }
+}
+
 static int drawnLastFrame = 0;
 int Machines_DrawnCount() { return drawnLastFrame; }
 
@@ -469,33 +1095,21 @@ void Machines_Draw3D(Scene& world) {
         for (auto& plot : body->plots->plots) {
             if (Vector3Distance(plot->toBody({ 0, 0, 0 }), camPlotBody) > 500.0f) continue;
             if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(plot->id)) continue; // #134 experiment
-            PlotCache& pc = plotCache[(body->id * 1315423911ull) ^ plot->id];
-            if (pc.version != plot->version) {
-                pc.version = plot->version;
-                pc.spots.clear();
-                for (size_t i = 0; i < plot->parts.size(); ++i) {
-                    const Part& part = plot->parts[i];
-                    if (part.type == PartType::Count || (!IsMachine(part.type) && part.type != PartType::HandPump && part.type != PartType::Torch && part.type != PartType::Snare)) continue;
-                    MachineSpot s;
-                    if (!SpotOf(*plot, i, s)) continue;
-                    if (body->field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
-                        const Vector3 at = plot->toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
-                        const float len = Vector3Length(at);
-                        float sky = 1.0f;
-                        if (len > 1.0f) body->field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
-                        s.buried = 1.0f - sky;
-                    }
-                    pc.spots.push_back(s);
-                }
-            }
+            const PlotCache& pc = SpotsOf(*body, *plot);
             if (pc.spots.empty()) continue;
             const Vector3 camPlot = plot->toPlot(camPlotBody);                     // camera in plot metres: cheap culling
             const Vector3 e = body->dirToWorld(plot->east), u = body->dirToWorld(plot->up), n = body->dirToWorld(plot->north);
             Painter p;
             p.light = 0.45f + 0.55f * std::clamp(Vector3DotProduct(sun, u) * 2.0f + 0.5f, 0.0f, 1.0f);
             for (const MachineSpot& s : pc.spots) {
+                if (s.artOnly) continue; // (#2465) nothing to detail: Machines_SubmitArt draws it, out of the detail budget
                 const float d2 = Vector3DistanceSqr(s.floorPlot, camPlot);
                 if (d2 > 32.0f * 32.0f) continue; // the casings read on their own beyond this
+                {   // (#2140) Out of view (before the nearest-kMaxDetailed cut, so the budget goes to machines in view): the details
+                    // stand on the machine's floor cell within a few metres of it (the largest machines are 3 x 3 cells).
+                    const Matrix at = body->localModel(DVec3(plot->toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z })), world.renderOrigin);
+                    if (!world.inView({ at.m12, at.m13, at.m14 }, 4.0f)) continue;
+                }
                 Pending q; q.d2 = d2; q.body = body; q.plot = plot.get(); q.spot = &s; q.e = e; q.u = u; q.n = n; q.light = p.light;
                 pending.push_back(q);
             }
@@ -513,18 +1127,22 @@ void Machines_Draw3D(Scene& world) {
         // The plot's own model, its translation in double (#284): placed through the float toWorld ~60 km from the
         // planet's centre (~4 mm steps, float trig every frame) the details shook against the casing, which is drawn
         // with the double localModel. Plot axes in body space, then the body's rotation and the anchor's offset.
-        const Plot& pl = *q.plot;
-        const Vector3 off = Vector3Add(Vector3Add(Vector3Scale(pl.east, s.floorPlot.x), Vector3Scale(pl.up, s.floorPlot.y)), Vector3Scale(pl.north, s.floorPlot.z));
-        Matrix axes = MatrixIdentity();
-        axes.m0 = pl.east.x; axes.m4 = pl.up.x; axes.m8 = pl.north.x;
-        axes.m1 = pl.east.y; axes.m5 = pl.up.y; axes.m9 = pl.north.y;
-        axes.m2 = pl.east.z; axes.m6 = pl.up.z; axes.m10 = pl.north.z;
-        const Matrix mm = MatrixMultiply(axes, q.body->localModel(DVec3(pl.origin.x + off.x, pl.origin.y + off.y, pl.origin.z + off.z), world.renderOrigin));
+        const Matrix mm = SpotModel(*q.body, *q.plot, s, world.renderOrigin);
         Painter pp; pp.light = q.light;
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(mm));
         IB_SetBuried(s.buried);
-        DrawMachine(s.type, s.f, pp, working);
+        const art::ModelEntry* entry = nullptr;
+        const auto art = PartArt(q.plot->parts[s.part], &entry); // (#2452) its .glb draws the casing (Machines_SubmitArt)
+        if (!art) DrawMachine(s.type, s.f, pp, working);
+        else DrawLive(s.type, s.f, pp, working); // (#2465, #2672) the .glb draws the part; its live state still draws here
+        if (s.type == PartType::Anvil) { // (#1613) the piece on the face: the model's top when a .glb draws the anvil
+            Frame f = s.f;
+            if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
+            const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
+            const char* shape = WorkpieceLook(item, nullptr);
+            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
+        }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
         rlPopMatrix();
@@ -532,6 +1150,7 @@ void Machines_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
     RotationModels_Draw3D(world); // (#1269) shafts, cogs, cranks and the rotation machines' turning parts
+    MultiblockModels_Draw3D(world); // (#1429 PR 6) multiblock status lamps and seams
 }
 
 bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
@@ -592,3 +1211,22 @@ bool Machines_TestStack() {
         free0, capped, freed, (int)hit0, (int)hit1, pump.f.roomBelow, k2.f.roomAbove, ok ? "PASS" : "FAIL");
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
+    EXPECT_EQ(MachineLook_Of(true, false, false), MachineLook::Working);
+    EXPECT_EQ(MachineLook_Of(false, false, false), MachineLook::Idle);
+    EXPECT_EQ(MachineLook_Of(false, true, false), MachineLook::Blocked);
+    EXPECT_EQ(MachineLook_Of(false, true, true), MachineLook::Unpowered) << "no power is the unpowered look, not blocked";
+    EXPECT_STREQ(MachineLook_Name(MachineLook::Working), "working");
+    EXPECT_STREQ(MachineLook_Name(MachineLook::Unpowered), "unpowered");
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Working, 3.0), 1.0f);
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Unpowered, 3.0), 0.0f);
+    EXPECT_FLOAT_EQ(MachineLook_Emissive(MachineLook::Idle, 3.0), 0.3f);
+    float lo = 2.0f, hi = -1.0f;
+    for (int i = 0; i < 200; ++i) { const float e = MachineLook_Emissive(MachineLook::Blocked, i * 0.01); lo = std::min(lo, e); hi = std::max(hi, e); }
+    EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
+    EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
+}
+#endif

@@ -4,7 +4,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # Compact output for builds, tests, benches and sandbox runs (#1876). Everything a session runs lands in its context and
 # is re-read on every later turn, so print only what decides the next step and keep the full log in a file.
 #
-#   tools/quiet.sh [--label L] [--tail N] [--max N] [--all] -- <command...>
+#   tools/quiet.sh [--label L] [--log FILE] [--tail N] [--max N] [--all] -- <command...>
 #
 #   tools/quiet.sh -- cmake --build build/check -j 4
 #   tools/quiet.sh --label pump -- build/check/bin/game.exe --seed 42 --bench 3 --test-pump
@@ -15,13 +15,15 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # and warnings (deduplicated, capped); every FAIL verdict (bench "-> FAIL", "FAILED", scenario FAIL, gtest [  FAILED  ]);
 # PASS verdicts as a count (all of them with --all, or when there are few); bench and scenario summary lines; and, when
 # the command failed without any of those, the last --tail lines. Exits with the command's exit code, so gating
-# (`tools/quiet.sh -- cmake --build ... && ...`) still works. Logs: build/logs/<label>-<time>.log, pruned after 7 days.
+# (`tools/quiet.sh -- cmake --build ... && ...`) still works. Logs: build/logs/<label>-<time>.log, pruned after a day.
+# --log FILE: the full log there instead (tools/testrun.sh reads it while the command runs, #2290).
 # Read the log (Read with an offset, or grep it) only when the summary isn't enough.
 set -u
-label="" tail_n=15 max_n=30 all=0
+label="" logfile="" tail_n=15 max_n=30 all=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --label) label="$2"; shift 2 ;;
+        --log) logfile="$2"; shift 2 ;;
         --tail) tail_n="$2"; shift 2 ;;
         --max) max_n="$2"; shift 2 ;;
         --all) all=1; shift ;;
@@ -35,14 +37,14 @@ done
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 logdir="$repo/build/logs"
 mkdir -p "$logdir"
-find "$logdir" -name '*.log' -mtime +7 -delete 2>/dev/null
+find "$logdir" -name '*.log' -mmin +1440 -delete 2>/dev/null # (#2669: C: hit 0 MB free; a day is enough to read a log back)
 if [ -z "$label" ]; then
     label=$(basename "$1"); label=${label%.exe}; label=${label%.sh}
     # a game run is named by its first --test-*/--scenario argument, a build by its target dir
     for a in "$@"; do case "$a" in --test-*|--bench-*) label="$label-${a#--}"; break ;; esac; done
 fi
 label=$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_')
-log="$logdir/$label-$(date +%Y%m%d-%H%M%S).log"
+if [ -n "$logfile" ]; then mkdir -p "$(dirname "$logfile")"; log="$logfile"; else log="$logdir/$label-$(date +%Y%m%d-%H%M%S).log"; fi
 
 start=$(date +%s)
 "$@" > "$log" 2>&1

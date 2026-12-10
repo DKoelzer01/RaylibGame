@@ -293,6 +293,35 @@ static void FrameSave(ScenarioDef& s) {
     });
 }
 
+// rocket/luna-landing (#1276, Plan 13 step 4): the rocket 3 km above Luna's far side from Terra, at rest relative to Luna,
+// with the Land autopilot on. Luna has no air and 0.98 m/s^2 (Terra: 9.8 m/s^2 and an atmosphere): this finds what the
+// autopilot assumes about Terra. Gates: it touches down, gently (under 5 m/s) and without breaking a part.
+static void LunaLanding(ScenarioDef& s) {
+    Common(s);
+    s.step("land on Luna", 240.0, [](ScenarioCtx& c) {
+        if (!S.luna) { c.fail("no moon"); return true; }
+        Planetoid& m = *S.luna;
+        if (!S.placed) {
+            const DVec3 away = (m.worldPos - S.terra->worldPos) * (1.0 / (m.worldPos - S.terra->worldPos).length());
+            const DVec3 start = m.worldPos + away * (m.radius * m.scale + 3000.0);
+            if (!Rocket_TestSetState(start, m.linearVelocity)) { c.fail("not flying"); return true; }
+            Rocket_SetAutopilot(RocketAutopilot::Land);
+            S.placed = true; S.t0 = c.T;
+            return false;
+        }
+        const RocketTelemetry t = Rocket_Telemetry(c.world);
+        c.waitingFor(TextFormat("the landing (%.0f m up, %.1f m/s down, %s)", t.groundAltitude, -t.verticalSpeed, t.body.c_str()));
+        if (t.landings < 1 && t.state == RocketState::Flying && c.T - S.t0 < 230.0) return false;
+        c.note(TextFormat("after %.0f s: landings %d, touchdown %.1f m/s, %d parts broken, fuel %.0f kg, %.0f m up on %s", c.T - S.t0, t.landings, t.lastTouchdown,
+                          t.damage, t.fuel, t.groundAltitude, t.body.c_str()));
+        c.check("the rocket touched down on Luna", t.landings >= 1 && t.body == m.name, TextFormat("%d landings, body %s", t.landings, t.body.c_str()));
+        c.lt("the touchdown speed (m/s)", t.lastTouchdown, 5.0);
+        c.check("no part broke", t.damage == 0, TextFormat("%d broken", t.damage));
+        return true;
+    });
+}
+
+SCENARIO("rocket/luna-landing") { LunaLanding(s); }
 SCENARIO("rocket/frame-save") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; FrameSave(s); s.tags = { "frames", "saves", "local" }; }
 SCENARIO("rocket/orbit-closure") { OrbitClosure(s); }
 SCENARIO("rocket/orbit-closure-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitClosure(s); s.tags = { "pose", "local" }; }

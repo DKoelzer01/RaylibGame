@@ -1,0 +1,29 @@
+---
+id: terrain.invariant-bake-version
+title: A changed bake result needs a new kErosionBakeVersion
+kind: invariant
+area: terrain
+topics: [erosion, cache, ci]
+sources: [src/engine/erosion.h:kErosionBakeVersion, src/engine/erosion.cpp:ErosionParamsKey, tools/ci/static_checks.sh, tools/ci/protocol_reservations.txt, "#2009"]
+paths: [src/engine/erosion.h, src/engine/erosion.cpp, tools/ci/protocol_reservations.txt]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 b86e3ffe Terrain
+status: reviewed
+---
+`kErosionBakeVersion` (`src/engine/erosion.h`) is 37 on staging. It is mixed into `ErosionParamsKey`, so a bump makes
+every cached bake rebuild.
+
+Rule: any change that alters the grids the bake produces (erosion maths, its input ground, strata or biome inputs)
+bumps the version and notes it in the history comment.
+
+Reserve the number first in `tools/ci/protocol_reservations.txt`: `erosion <n> | <branch> | <issue> | <what>`
+(31-37 are taken). `tools/ci/static_checks.sh` fails a version that differs from the base without such a line;
+`reservation_clash.sh` fails a number reserved for another issue (#2009). A missing bump only draws a warning, and
+only for `erosion*.cpp/h`: bake inputs in `voxel.cpp`, `strata.cpp` or `canyons.cpp` draw none.
+
+If broken: old caches load as valid and show the old world; host and client hold different bakes under one key.
+
+Of two open PRs that bump, the second to merge takes staging in and keeps its own number, both reservation lines
+and the history comment. A bump costs every runner scenario one cold bake (`terrain.gotcha-stale-bake-cache`); an
+A/B switch mixes a marker into the key instead.

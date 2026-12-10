@@ -30,7 +30,7 @@ SCENARIO("perf/profiler-overhead") {
     });
     // The zones recorded per frame in a running world, times their cost: the profiler's share of a frame.
     s.step("frames", 15.0, [](ScenarioCtx& c) {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         if (c.t < 0.02) { Profiler_Reset(); S.last = now; return false; }
         S.frameMsSum += std::chrono::duration<double, std::milli>(now - S.last).count(); ++S.frames; S.last = now;
         c.waitingFor("10 s of frames");

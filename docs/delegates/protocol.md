@@ -1,0 +1,97 @@
+# Delegate protocol (#2990, part of #2986)
+
+How a coordinating Claude session hands a task to a **delegate** (a local-model session, e.g. Qwen4, that refines the
+spec and runs code_worker batches) and what the delegate hands back. Both sides are plain Markdown with the headings
+below, so a script can check them and a person can read them.
+
+## 1. The envelope (coordinator -> delegate)
+
+Launch a delegate with `tools/delegate.sh <envelope.md> [name]` (run it in the background; DELEGATE_MODEL=auto|pc|server picks the Qwen4, #3108).
+
+```
+# Task: <one line>
+issue: #N (<title>)            area: <kb area>           base: staging
+budget: <max code_worker jobs>, <max wall time>        reviewer: <session that reads every diff>
+## Goal
+What must be true when the task is done, in the user's terms. One behaviour per task.
+## Known
+Facts the coordinator already has: the cause if known, the files and functions (path:symbol), values to keep,
+the test that must pass. Card ids to read first (kb_get).
+## Constraints
+What not to touch; protocol/save rules; user decisions that apply (decisions.md date).
+## Escalate when
+Conditions that stop the delegate and come back: a decision only the user can make, a change outside the listed
+files, a test that cannot be written, two failed jobs on one chunk, any doubt about a card marked session-claim.
+```
+
+### Envelope checklist (from the UI/UX pilot, #3024; each line is a run that was lost without it)
+- **Reading cap:** "spend at most 15 minutes reading before writing specs". Without it a delegate in a large UI file read
+  and re-specced for ~2 h (run 5); with it specs were queued in ~10 min (run 6).
+- **Pin the code a chunk changes:** for a file over ~600 lines give the functions, their line ranges and the insertion
+  points, so the delegate reads those and not the whole file.
+- **Pin how a scenario reaches its screen:** the hook or flag that opens it (e.g. a `*_TestCreate(seed)` hook), never
+  "start a New World" left open. A bench flag such as `--test-menus` drives its own flow and is not an entry point (run 7).
+- **Window-only checks are the reviewer's:** the sandbox is headless; anything that needs a drawn screen (menus, the
+  bake screen, captures) is run by the reviewer on the PC. code_worker never compiles scenario files (kb proposal #25):
+  a chunk's `test_cmd` covers unit tests, and the reviewer builds and runs the scenario.
+- **Never delete or reset shared state:** caches (the erosion bake cache), saves, other sessions' build dirs.
+- **One behaviour per run:** a UI wiring task with many design points is split by gesture or step (run 5 had 8).
+
+### Size limits (user, 2026-12-08; delegate-pipeline review, 2026-12-08)
+- Envelope: at most **3 chunks**, a budget of at most 3 jobs (over 6 is refused; `delegate_request` warns over 3, over
+  4 Goal items, no reading cap, an envelope over 8 KB, HTML entities), about 3 source files, under about 400 new or changed
+  lines in total, one behaviour (two diagnose-and-fix items at most). A new module over 150 lines is one envelope,
+  pre-split into header, core and tests.
+- **No plan document over about 8 KB:** paste the 1-2 KB that matter or name sections with line ranges.
+- Each code_worker spec at most **2.5 KB**, expected diff at most about **100 lines**, 1-2 files, one test filter.
+  Chains of at most 3 jobs, riskiest last; independent chunks go in their own batch.
+- Do not use a delegate for a task already pinned line by line, or one that only resubmits saved specs: queue those
+  directly.
+- Requesters pass `coordinator="pilot 1"` or `"pilot 2"` to `delegate_request`: each coordinator has its own quota of
+  3 pending tasks and the runner alternates between them.
+- Plain text only: write `&`, `<`, `>` as themselves, never as `&amp;` or `&lt;` (an escaped signature fails the job).
+
+## 2. What the delegate does
+1. Read the cards: `kb_for_paths(files)` (read_first first), `kb_search` for the task, `kb_get` each one that applies.
+2. Look the code up on the envelope's `base:` branch; never guess a name or value. On the runner, `repo/` is a
+   read-only copy of the base: Read and Grep it (the `code_*` lookups index staging, ladder and develop only, so on any
+   other base they show the wrong code). **Read only your own folder** (`repo/`, `docs/`, `out/`): never code_worker's
+   live work tree (`~/llm/bench/jobwork`), `~/mcp-stack/code`, other runs' folders or session transcripts; they hold
+   other jobs' changes, not the base. Without `repo/` (the PC launcher) and a non-indexed base, escalate and ask for
+   the code in the envelope rather than reading another tree. Do not read a plan or research document over about 8 KB: read the
+   sections the envelope names. (A reader with a checkout uses `git show <base>:path`.)
+3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
+4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
+5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting.
+6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
+   held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
+   batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
+   delegate with a sharper envelope.
+
+## 3. The report (delegate -> coordinator)
+
+```
+# Report: <task line>
+status: queued | partial | blocked | escalated
+## Done
+What changed, branch or job ids, the tests that now pass (names), evidence.
+## Jobs
+<job id> <chunk> <spec file> <spec_lint verdict>
+## Not done / blocked
+What and why; what would unblock it.
+## Escalations
+Questions only the coordinator or user can answer, each with the delegate's recommendation.
+## New facts learned            (required; "none" is an answer)
+- <fact> -> kb_propose #<proposal id> (or: corrects <card id>)
+## Cards that misled me
+- <card id>: what was wrong (also proposed as a correction)
+```
+
+A report without "New facts learned" is incomplete. The coordinator reviews the proposals (`kb_proposals`) and closes
+each one (`kb_proposal_close`); accepted ones become cards in the next docs/kb PR.
+
+## 4. Who may do what
+Delegates run as a `delegate-N` MCP identity: every read-only tool (lookups, `spec_lint`, the `kb_*` reads,
+`kb_propose`) and code_worker within a budget; the exact list, the budget and the launcher's flags are in
+docs/delegates/allowlist.md (#2996). They do not push, merge, label PRs, close proposals or post outside the task.
+Anything else is an escalation.

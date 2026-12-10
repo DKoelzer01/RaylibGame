@@ -26,7 +26,7 @@ constexpr int kPen = 5;    // the pen's walls at cells 0 and kPen (inside: 1..kP
 struct State {
     Plot* plot = nullptr;
     Int3 base{};
-    double nextPour = 0.0;
+    double nextPour = 0.0, nextCheck = 3.0;
     float poured = 0.0f;
     int checks = 0, simWet = 0, penVerts = 0, pastVerts = 0, verts = 0;
     float worst = 0.0f; // the farthest a triangle reached past the corner (m, the nearer of its two distances from the walls' faces)
@@ -44,6 +44,9 @@ void CornerCamera(ScenarioCtx& c) { // close outside the open corner, looking in
 
 SCENARIO("water/diagonal-corner") {
     s.tags = { "fluid", "water", "build" };
+    // (#2130) Drawn even in no-render tiers: water remeshes are wall-clock paced, and the faster no-render frames show
+    // intermediate meshes that still reach 3.7 cm past the corner (#1773). Drop this once the mesher clips those too.
+    s.needsRender = true;
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 120.0;
@@ -82,7 +85,10 @@ SCENARIO("water/diagonal-corner") {
         const float mid = (S.base.x + kPen * 0.5f + 0.5f) * kCellSize, midz = (S.base.z + kPen * 0.5f + 0.5f) * kCellSize;
         if (c.t >= S.nextPour && c.t < 4.0) { S.nextPour = c.t + 0.1; S.poured += Fluid::Pour(*c.body, S.at(mid, S.floorTop() + 0.3f, midz), 0.05f); }
         if (c.t > 12.0) return true;
-        if (c.t < 3.0 || (int)(c.t * 60.0) % 30 != 0) return false; // twice a second
+        // Twice a second from 3 s, by the clock: (int)(t * 60) % 30 matched only frames on the 1/60 s grid, and a slow hosted
+        // null-GL run (#2242, staging run 46176178414) hit none of them in 12 s: 0 checks, no triangles counted.
+        if (c.t < S.nextCheck) return false;
+        S.nextCheck = c.t + 0.5;
         ++S.checks;
         std::vector<Vector3> got;
         WaterTriangleProbe_Take(got);
@@ -120,6 +126,7 @@ SCENARIO("water/diagonal-corner") {
                           S.poured, S.checks, S.verts, S.penVerts, S.pastVerts, S.worst, S.simWet));
         c.metric("water triangles past the corner", S.pastVerts, "triangles");
         c.metric("simulated water outside the corner", S.simWet, "samples");
+        c.gt("checks ran while the water settled", S.checks, 10);
         c.gt("the pen's water was drawn by the corner", S.penVerts, 0);
         c.eq("the simulation keeps the water in the pen", S.simWet, 0);
         c.eq("no water drawn past the diagonal corner", S.pastVerts, 0);

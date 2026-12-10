@@ -31,6 +31,18 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "powershell",
+            "command": "$f = Join-Path \"$env:CLAUDE_PROJECT_DIR\" '.claude/hooks/stop-guard.ps1'; if (-not (Test-Path $f)) { $r = git rev-parse --show-toplevel 2>$null; if ($r) { $f = Join-Path $r '.claude/hooks/stop-guard.ps1' } }; if (Test-Path $f) { & $f; exit $LASTEXITCODE }",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell",
@@ -57,7 +69,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__deweyserver__code_.*",
+        "matcher": "mcp__deweyserver__code_(find|grep|outline|refs|body|search)",
         "hooks": [
           {
             "type": "command",
@@ -70,7 +82,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__deweyserver__code_.*",
+        "matcher": "mcp__deweyserver__code_(find|grep|outline|refs|body|search)",
         "hooks": [
           {
             "type": "command",

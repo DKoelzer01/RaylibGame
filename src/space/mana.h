@@ -42,6 +42,7 @@ bool Mana_Cancels(int a, int b); // a and b are each other's inverse
 int Mana_Aether();               // the cancel kind
 // Conversion rates (mana.txt "rate" lines): combine, split, invert, cancel, alone, from_aether. 0 if unknown.
 float Mana_Rate(const std::string& name);
+int Mana_RatePermille(const std::string& name);
 
 // The algebra on amounts (#1252, magic step 5; the doc 3.1). Each takes what it is given and says what it used and what
 // comes out; `bonus` (0..1) closes the gap to 90% that research pages and machines earn later (0 = the base rates).
@@ -54,3 +55,10 @@ ManaYield Mana_ToAether(int a, float amount, float bonus = 0.0f);               
 ManaYield Mana_FromAether(int base, float aether, float bonus = 0.0f);                       // Aether -> a base kind
 // Splitting a compound back: `out` of each of its two parts (kinds in `kind` and the returned pair).
 std::pair<ManaYield, ManaYield> Mana_Split(int compound, float amount, float bonus = 0.0f);
+
+// Integer versions for deterministic summation (no floats).
+struct ManaYieldI { int kind = -1; int out = 0, usedA = 0, usedB = 0; };
+ManaYieldI Mana_CombineMeasures(int a, int nA, int b, int nB, int bonusPermille = 0); // A + B (or A + ~A: Aether)
+ManaYieldI Mana_InvertMeasures(int a, int n, int bonusPermille = 0);                 // A -> ~A
+ManaYieldI Mana_ToAetherMeasures(int a, int n, int bonusPermille = 0);               // a kind alone -> Aether
+ManaYieldI Mana_FromAetherMeasures(int base, int n, int bonusPermille = 0);           // Aether -> a base kind

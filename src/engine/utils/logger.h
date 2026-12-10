@@ -53,12 +53,16 @@ bool Log_Interactive();           // a person may be watching: stdout is a conso
 void Log_TestCrash(const char* kind);
 void Log_SetThreadName(const char* name); // this thread's name in its lines (default t1, t2, ...)
 void Log_Flush();                 // a bug report reads log.txt mid-run (#169)
+// (#2265) Text for stdout, printed by the log's writer thread (within 0.5 s): a periodic line that must never hold the
+// calling thread on a slow console. Before Log_Open: printed at once.
+void Log_Echo(const char* text);
 void Log_StartupChecks();         // warnings every log should carry (e.g. the debugger's debug heap)
 void Log_Write(LogLevel l, const char* category, const char* fmt, ...)
 #if defined(__GNUC__)
     __attribute__((format(gnu_printf, 3, 4))) // gnu_printf: MinGW's plain printf check rejects %zu, which the UCRT handles
 #endif
     ;
+int Log_LinesIn(const char* category); // (#2245) lines written in this category so far, any level (tests)
 [[noreturn]] void Log_FatalExit(); // flush, message box, abort (also when logging is compiled out)
 
 #define LOG_DISCARD_(...) ((void)sizeof(logdetail::Unused(__VA_ARGS__)))

@@ -110,7 +110,9 @@ public:
     float sample(Vector3 p) const;              // trilinear between lattice points
     // The placed material at a point: the nearest lattice point's, else any of the cell's corners
     // (a surface point lies between a placed solid point and air); -1 where nothing was placed.
-    int materialAt(Vector3 p) const;
+    // opaqueOnly (#2581): translucent materials (a mana field) count as nothing placed, so the opaque ground beside one
+    // keeps its own colour.
+    int materialAt(Vector3 p, bool opaqueOnly = false) const;
     // Placed ground at a lattice point near p (the nearest one): its material, -1 if the ground there was not placed (#1097).
     int placedAt(Vector3 p) const;
     // Chunks overlapping a body-local box (a build's quick test; empty -> no edits there).
@@ -125,6 +127,9 @@ public:
     // Fold a brush stroke in (smoothstep falloff, as the brush always had); samples the field
     // refuses (a planet's mantle) are skipped.
     void apply(const TerrainEdit& e, const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched = nullptr);
+    // (#2789) Every translucent point (a mana field) back to the air it was, as TerrainEdit::unfill does inside its
+    // sphere: a loaded save's fields have no timers left, so they expire at once. Returns the points changed.
+    int unfillAll(const DensityField& field, std::unordered_set<TerrainDeltas::Key>* touched = nullptr);
     void setChunk(TerrainDeltas::Key k, std::shared_ptr<const DeltaChunk> c) { next->chunks[k] = std::move(c); owned.erase(k); }
     std::shared_ptr<const TerrainDeltas> finish() { return next; }
     TerrainDeltas& state() { return *next; }

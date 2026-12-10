@@ -14,14 +14,16 @@
 //   --scenario NAME | tag:TAG | all     run one scenario (in this process) or every match (each in its own process)
 //   --scenario-list [tag:TAG]          list the scenarios and exit
 //   --scenario-out DIR                 where results.json and captures go (default: %TEMP%/raylibgame_scenarios/<time>)
-//   --scenario-keep                    keep the recording even on PASS (evidence for a PR)
+//   --scenario-keep                    keep the whole recording even on PASS (evidence for a PR); a passing scenario that
+//                                      calls keepCapture() alone keeps only its contact sheet (#2838)
 //   --scenario-no-record               no recording
 //   --scenario-report IN [OUT.html]    results.json (or a dir of them) -> an HTML report; appends to the history
 //                                      (RAYLIBGAME_TEST_HISTORY, default //DEWEYSERVER/files/claude-media/raylib-test-history)
 //
 // A scenario is a list of steps. Each step runs every frame until it returns true (done) or its deadline (sim seconds since
-// the step began) passes, which fails the scenario. Waits are on state, never on the wall clock alone; the whole scenario
-// has a wall-clock timeout too. A heartbeat line every 5 s says which step runs and what it waits for. Checks
+// the step began) passes, which fails the scenario. The deadline doesn't count sim time while the world streams or builds or
+// a loading screen runs (#2119, #2335); a step waiting on other wall-clock work says c.waitingForWall. Waits are on state,
+// never on the wall clock alone; the whole scenario has a wall-clock timeout too. A heartbeat line every 5 s says which step runs and what it waits for. Checks
 // (c.eq / c.near / c.lt / c.gt / c.between / c.check) record the value, the expectation and the verdict in results.json;
 // the scenario passes when every check passed and every step finished.
 
@@ -37,8 +39,13 @@ class PlanetField;
 enum class ScenarioWorld { Sandbox, Planet };
 
 struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; };
+// (#2187) The verdict reason for failed checks: "<n> of <m> checks failed: <name>; <name>; <name> and N more". It names
+// the failed checks so a known-failure line (tools/ci/known_failures*.txt) can match one check, not the whole scenario.
+std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks);
 struct ScenarioMetric { std::string name, unit; double value = 0.0; bool lowerIsBetter = true; };
 
+// (#3342) Limits for ScenarioCtx::pictureCheck; a negative value = report the number only, judge nothing.
+struct PictureLimits { long overBright = -1; long speckles = -1; double flicker = -1.0; };
 struct ScenarioCtx {
     Scene& world;
     Planetoid* body = nullptr;            // world.objects[0]
@@ -46,7 +53,9 @@ struct ScenarioCtx {
     double t = 0.0;                       // sim seconds since the current step began
     double T = 0.0;                       // sim seconds since the scenario began
     double wall = 0.0;                    // wall seconds since the current step began
-    double clock = 0.0;                   // what the step's deadline counts: t, or the lesser of t and wall (realTime, #1972)
+    double clock = 0.0;                   // what the step's deadline counts: t minus the sim time held by world work (#2119,
+                                          // #2335: the world streams or builds, or a loading screen ran), and in a wall wait
+                                          // (waitingForWall, realTime) each frame's sim time past its wall time
     long frame = 0;                       // frames since the scenario began
     int stepIndex = 0;
 
@@ -61,7 +70,12 @@ struct ScenarioCtx {
     void metric(const std::string& name, double v, const std::string& unit = "", bool lowerIsBetter = true); // reported only
     void note(const std::string& text);       // printed and kept in results.json
     void fail(const std::string& reason);     // ends the scenario now: FAIL
-    void waitingFor(const std::string& what); // the heartbeat says so
+    void waitingFor(const std::string& what); // the heartbeat says so (the deadline pauses while the world isn't idle anyway)
+    // (#2335) The step waits on wall-clock work the world's idle state doesn't show: real sockets, the factory's 20 Hz
+    // thread, a once-a-second log line, the audio device. Until the step ends (or says c.waitingFor), its deadline counts
+    // the lesser of sim and wall time each frame. The only way a scenario waits on the wall clock: a raw clock read in
+    // tests/scenarios needs a "wall-clock:" comment saying why (tools/ci/static_checks.sh check 11).
+    void waitingForWall(const std::string& what);
     void keepCapture(const std::string& reason); // keep the recording whatever the verdict (a look change for the user)
     void cue();                               // the recording's first frame from now (--record-on-cue)
     // Visual checks (#870 visual tier): grab the screen now as NAME.png (in the run's shots/ folder) and compare it with the
@@ -70,10 +84,30 @@ struct ScenarioCtx {
     // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, noted). On a failure the shot and a
     // difference image stay in shots/ and the recording is kept.
     bool shot(const std::string& name, double tolerancePct = 3.0);
+    // (#2451) The same for an image the scenario composed (a contact sheet of several views): saved as shots/NAME.png and
+    // compared with its baseline like a screen shot.
+    bool shotImage(const std::string& name, const Image& image, double tolerancePct = 3.0);
     // (#1071) A picture for the menu slideshow, not a check: only when RAYLIBGAME_SLIDE_SHOTS names a folder, the screen
     // goes there once as <scenario>-<name>.png (the scenario's '/' as '_'); otherwise nothing happens. Scenarios that
     // already frame their subject well call it at that moment (run them with --no-hud --native-window).
     void grab(const std::string& name);
+    // (#3342) Picture checks without a baseline: call it every frame of a step whose camera stands still, after the world has
+    // settled (it reads the frame back each call; 3 consecutive frames make one measurement). Returns false until the 3rd frame, then
+    // records, for VIEW, metrics: "VIEW: non-finite pixels" (HDR scene target before the tonemap, summed over the 3 frames; check ==0),
+    // "VIEW: over-bright pixels" (final frame, luma >= 250 of 255, max of the 3), "VIEW: speckle pixels" (final frame, a pixel
+    // 100 or more over its 8 neighbours, max of the 3), "VIEW: flicker share" (3 frames, threshold 24 of 255, 0..1); checks the three
+    // judged numbers against `lim` (<= lim; negative lim: not judged) and returns true. No-op returning true (a note, once) in a
+    // no-render run, without the HDR scene target or in a null-GL build. Never changes what is drawn.
+    bool pictureCheck(const std::string& view, const PictureLimits& lim);
+    // (#1015) State hashes against goldens: one check per subsystem, "hash LABEL SUBSYSTEM", against the line
+    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" in tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
+    // machines, item networks and shafts: Factory::StateHash), "edits" (body 0's terrain edits, as the save encodes them),
+    // "water" (the fluid snapshot's fill and flags, brick by brick). No golden yet: the check fails and prints the line to
+    // add; RAYLIBGAME_GOLDEN_UPDATE=1 passes instead and writes the updated file into the run's folder (never the checkout:
+    // #1908), to copy over the checked-in one. A golden needs a run that
+    // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
+    // Call it at a moment fixed by state or WaitTicks, never by the wall clock. Returns whether every check passed.
+    bool hashState(const std::string& label, const std::vector<std::string>& subsystems = { "factory", "edits", "water" });
 
     // Helpers the fluid and terrain tests share.
     Vector3 spawnDirLocal() const;            // the start's direction, body-local (--spawn-dir override, else the field's)
@@ -84,7 +118,8 @@ struct ScenarioCtx {
 
 struct ScenarioStep {
     std::string name;
-    double deadline = 60.0;                   // sim seconds after the step began (ScenarioCtx::clock in a realTime scenario)
+    double deadline = 60.0;                   // on ScenarioCtx::clock: sim seconds after the step began, less any held by
+                                              // world work or a wall wait (#2119, #2335)
     std::function<bool(ScenarioCtx&)> run;    // true: done
 };
 
@@ -99,6 +134,7 @@ struct ScenarioDef {
     std::string legacyFlag;                   // the --test-* flag it replaces (the report pairs their verdicts)
     bool record = true;                       // the temporary recording (perf scenarios: off, it costs frame time)
     bool needsPlanetField = true;             // body 0 must have a PlanetField (false: any body, e.g. the asteroid system, #667)
+    bool needsWorld = true;                   // (#2249) false: steps may run with no world (back at the main menu); c.body is then null
     // A legacy bench drives the run (its flag in args, e.g. --shot-graves): the scenario has no steps and never holds the
     // bench; when the game ends, every bench_*.png it wrote (or just `shots`, if listed) is compared with its baseline, as
     // c.shot does, and those checks are the verdict. The way to move a screenshot bench without rewriting it (#870).
@@ -110,9 +146,19 @@ struct ScenarioDef {
     bool expectNoClip = false;
     // (#1972) The steps wait on wall-clock work (a join over real sockets, the factory's 20 Hz thread): a headless sim runs
     // up to 50x real time, so a sim-time deadline expired before the work could finish, and a loaded machine runs it slower
-    // than real time. With this set, the step deadlines and the timeout count ScenarioCtx::clock, the lesser of sim and wall.
+    // than real time. With this set, every step is a wall wait (as ScenarioCtx::waitingForWall): its frames count the lesser
+    // of sim and wall time toward the deadlines and the timeout. Prefer waitingForWall on the steps that need it.
     bool realTime = false;
+    // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
+    // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
+    bool needsRender = false;
+    // (#2126) Terrain detail (--lod, the default is 2.5): 1.5 builds ~2.6x fewer chunks and runs a settle-heavy scenario
+    // 20-38% faster. A coarser world than players see, so only for scenarios that check no terrain shape, lighting or
+    // rendering. 0: the game's default. A --lod on the command line still wins.
+    double lod = 0.0;
     std::vector<ScenarioStep> steps;
+    // (#2249) Each frame of a loading screen during the run (steps don't run then): e.g. a screenshot of what it shows.
+    std::function<void()> loading;
     void step(const std::string& name, double deadline, std::function<bool(ScenarioCtx&)> run) { steps.push_back({ name, deadline, std::move(run) }); }
     bool hasTag(const std::string& t) const { for (const auto& x : tags) if (x == t) return true; return false; }
 };
@@ -133,14 +179,22 @@ void Scenario_PrepareArgs(int& argc, char**& argv);
 void Scenario_Setup();
 bool Scenario_Frame(Scene& world);
 void Scenario_Loading(); // (#1422) each frame of a loading screen: heartbeats and the wall backstop for a run held there
-void Scenario_Shutdown();
+int Scenario_Shutdown(); // the process exit code (#2137): 0 for a PASS or no scenario, 1 for any other verdict
 bool Scenario_Active();
+// (#2436, perf review A13) A loading screen ended on its timeout (20 s; 90 s preparing a spawn) instead of on readiness:
+// recorded as a note and the loading_timeouts metric, and a perf/ or soak/ scenario's PASS turns into a FAIL (its numbers
+// would be measured on a world still building).
+void Scenario_LoadTimedOut(double seconds, const std::string& why);
+int Scenario_LoadTimeouts(); // how many so far in this run
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;
 // (#1105) A scenario places the camera itself (world.camera, e.g. a view of the player from outside, for its recording):
 // while set, the player's first-person view does not overwrite it each frame. Scenarios that set it clear it again.
 inline bool gScenarioCamera = false;
+// (#3237) A scenario draws its own 2D text over the frame (labels, bars; the gym replay's move names): called each frame
+// after the nameplates, only while the HUD draws. Scenarios that set it clear it again.
+inline void (*gScenarioDraw2D)() = nullptr;
 std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines
 std::string Scenario_RunDir();      // (#1693) this run's folder (results.json, shots/): where saves/golden-write puts golden-v<N>/
 

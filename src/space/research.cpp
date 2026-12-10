@@ -125,6 +125,8 @@ std::string ResearchState::Text() const {
     if (!queue.empty()) { s += "queue"; for (const std::string& q : queue) s += " " + q; s += "\n"; }
     for (const auto& [id, units] : progress) if (units > 0) s += "progress " + id + " " + std::to_string(units) + "\n";
     if (insight > 0.0) { char b[64]; snprintf(b, sizeof b, "insight %.3f\n", insight); s += b; }
+    for (const auto& [tier, line] : milestoneDone) s += "milestone " + std::to_string(tier) + " " + std::to_string(line) + "\n"; // (#1271)
+    if (ladderMigrated) s += "ladder_migrated\n"; // (#1272)
     return s;
 }
 
@@ -139,6 +141,8 @@ bool ResearchState::FromText(const std::string& text) {
         else if (key == "queue") { for (std::string w; ls >> w;) queue.push_back(w); any = true; }
         else if (key == "progress") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { progress[id] = u; any = true; } }
         else if (key == "insight") { ls >> insight; any = true; }
+        else if (key == "milestone") { int t = 0, l = 0; if (ls >> t >> l) { milestoneDone.insert({ t, l }); any = true; } } // (#1271)
+        else if (key == "ladder_migrated") { ladderMigrated = true; any = true; } // (#1272)
     }
     return any;
 }
@@ -155,8 +159,32 @@ ResearchSight Research_Sight(const ResearchState& s, const ResearchNode& n, int 
     return ResearchSight::Hidden;
 }
 
+bool Research_QueueAction(ResearchState& s, ResearchQueueOp op, const std::string& node, int teamTier) {
+    const auto it = std::find(s.queue.begin(), s.queue.end(), node);
+    switch (op) {
+    case ResearchQueueOp::Add: {
+        const ResearchNode* n = Research_Find(node);
+        if (!n || s.Done(node) || it != s.queue.end() || s.queue.size() >= kResearchQueueMax) return false;
+        if (Research_Sight(s, *n, teamTier) != ResearchSight::Full) return false; // (a node the team can't see the cost of)
+        s.queue.push_back(node);
+        return true;
+    }
+    case ResearchQueueOp::Remove:
+        if (it == s.queue.end()) return false;
+        s.queue.erase(it);
+        return true;
+    case ResearchQueueOp::Up:
+        if (it == s.queue.end() || it == s.queue.begin()) return false;
+        std::iter_swap(it, it - 1);
+        return true;
+    }
+    return false;
+}
+
 void Research_Merge(const ResearchState& from, ResearchState& into) {
     into.done.insert(from.done.begin(), from.done.end());
+    into.milestoneDone.insert(from.milestoneDone.begin(), from.milestoneDone.end()); // (#1271)
+    into.ladderMigrated = into.ladderMigrated || from.ladderMigrated;
     for (const auto& [id, units] : from.progress) {
         if (into.done.count(id)) continue;
         int& u = into.progress[id];
@@ -296,6 +324,30 @@ TEST(Research, LabsRunTheQueueHeadTheyCanAndUnitsFinishNodes) {
     EXPECT_TRUE(s.queue.empty() && s.progress.empty()) << "done: out of the queue (the extra units are spent)";
     EXPECT_TRUE(Research_AddUnits(s, 4, 3).empty()) << "units of a tier nothing queued needs change nothing";
     EXPECT_EQ(Research_HeadFor(s, 7), nullptr);
+}
+
+// (#1886) The queue changes the tab makes, and a host takes from a client: only what the team may queue.
+TEST(Research, QueueActionsCheckWhatTheTeamMayQueue) {
+    ASSERT_TRUE(Research_Load());
+    ResearchState s;
+    s.done = { "steam_power" };
+    using Op = ResearchQueueOp;
+    EXPECT_TRUE(Research_QueueAction(s, Op::Add, "wire_drawing", 3));
+    EXPECT_TRUE(Research_QueueAction(s, Op::Add, "steelmaking", 3));
+    EXPECT_FALSE(Research_QueueAction(s, Op::Add, "steelmaking", 3)) << "already queued";
+    EXPECT_FALSE(Research_QueueAction(s, Op::Add, "steam_power", 3)) << "done";
+    EXPECT_FALSE(Research_QueueAction(s, Op::Add, "basic_circuits", 3)) << "the next tier is names only";
+    EXPECT_FALSE(Research_QueueAction(s, Op::Add, "aluminium", 3)) << "hidden";
+    EXPECT_FALSE(Research_QueueAction(s, Op::Add, "no_such_node", 3));
+    EXPECT_TRUE(Research_QueueAction(s, Op::Add, "basic_circuits", 4)) << "in full at tier 4";
+    EXPECT_EQ(s.queue, (std::vector<std::string>{ "wire_drawing", "steelmaking", "basic_circuits" }));
+    EXPECT_TRUE(Research_QueueAction(s, Op::Up, "basic_circuits", 3));
+    EXPECT_FALSE(Research_QueueAction(s, Op::Up, "wire_drawing", 3)) << "the head can't move up";
+    EXPECT_EQ(s.queue, (std::vector<std::string>{ "wire_drawing", "basic_circuits", "steelmaking" }));
+    EXPECT_TRUE(Research_QueueAction(s, Op::Remove, "wire_drawing", 3));
+    EXPECT_FALSE(Research_QueueAction(s, Op::Remove, "wire_drawing", 3)) << "not queued";
+    EXPECT_EQ(s.queue, (std::vector<std::string>{ "basic_circuits", "steelmaking" }));
+    EXPECT_FALSE(Research_QueueAction(s, (Op)9, "steelmaking", 3)) << "an unknown op (a bad message)";
 }
 
 #include "playerrecord.h"

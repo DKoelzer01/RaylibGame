@@ -17,6 +17,7 @@
 #include "farsphere.h"
 #include "plots.h"
 #include "terrainarena.h"
+#include "terrainjournal.h"
 
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
@@ -25,6 +26,12 @@ public:
     Mesh mesh{};          // GPU mesh (empty if the node contains no surface; unused with the terrain arena)
     ArenaAlloc arena{};   // terrain arena ranges (terrainarena.h), when the arena is available
     Mesh waterMesh{};     // sea surface in this node (empty if none)
+    Mesh transMesh{};     // (#2581) translucent ground's shell (a mana field; ChunkMeshData::trans*), drawn by the translucent queue
+    // (#2775) The shell a rebuild took away (the field expired): it dissolves over kFieldFadeSeconds of game time (SimTime,
+    // #2840) from transFadeT0, then is freed (world.cpp SubmitTranslucentGround).
+    Mesh transFading{};
+    double transFadeT0 = -1.0;
+    static constexpr double kFieldFadeSeconds = 0.5;
     FoliageGpu grass{};   // grass tufts (finest level only)
     // The build version this node still wants (0 once freed). Queued jobs check it and skip work
     // nobody wants any more (flying fast used to fill the workers with builds for nodes long passed).
@@ -68,6 +75,7 @@ public:
     void drawChunkDepth(const RenderContext& ctx, const Matrix& model);
     void drawWater(const RenderContext& ctx, const Matrix& model);  // with ctx.batch bound to the water material
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
+    void uploadTranslucent(const ChunkMeshData& data); // (#2581)
 
 private:
     void releaseMesh(bool keepWater = false);
@@ -108,7 +116,8 @@ public:
     float minHeight = 0.0f, maxHeight = 0.0f;
     std::shared_ptr<const TerrainDeltas> edits;          // player edits as density deltas; immutable snapshot, shared with workers
     std::unordered_set<TerrainDeltas::Key> dirtyRegions; // regions changed since the last save (incremental saves)
-    bool allRegionsDirty = true;                         // a fresh body: the first save writes every region
+    TerrainEditLog editLog;                              // (#3343) numbered records of resolved edits (main thread only); nothing reads it yet
+    bool allRegionsDirty = true;                       // a fresh body: the first save writes every region
     std::string regionsSavedTo;                          // the region directory it was last saved to / loaded from
 
     // LOD state (main thread only).
@@ -123,6 +132,7 @@ public:
     bool lodDirty = true;
     double lastFreeSweep = -1e9; // GetTime() of the last pass over every node for frees and cache evictions (#295)
     Vector3 lodCamLocal = { 1e30f, 1e30f, 1e30f };
+    double lodSelectedAt = -1e9;     // (#1579) when the LOD was last selected (zoomed re-selections are rate-limited)
 
     Planetoid(std::string name, DVec3 worldPos, Vector3 rotation, float scale, unsigned int seed, float radius);
     // Open-world terrain body.
@@ -162,7 +172,7 @@ public:
     bool useFarSphere(const RenderContext& ctx) const;  // far enough (zoom included) and baked
 
     float densityAt(Vector3 local) const; // includes edits; main-thread helper (raycasts)
-    static inline long long densityCalls = 0;     // (#768) densityAt calls since the start: the player-cost bench reads it
+    static inline std::atomic<long long> densityCalls{ 0 }; // (#768) densityAt calls since the start: the player-cost bench reads it; (#1650) atomic: creature probes run on workers too
     VoxelMaterial materialAt(Vector3 local) const; // the material there: placed ground's own, else the field's
     // #636: with the visible surface's normal (body-local), as the meshes pick it: steep faces show rock, not turf or gravel
     VoxelMaterial materialAt(Vector3 local, Vector3 normal) const;

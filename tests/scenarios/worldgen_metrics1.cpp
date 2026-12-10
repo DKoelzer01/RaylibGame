@@ -4,6 +4,6 @@
 #include "worldgen_metrics.h"
 
 SCENARIO("worldgen/metrics-1") {
-    s.tags = { "worldgen" };
+    s.tags = { "worldgen", "bakes" }; // (#2694) bakes cold on purpose (bakeErosion("")): the #2434 warm-bake judge skips it
     worldgen_metrics::Define(s, 1);
 }

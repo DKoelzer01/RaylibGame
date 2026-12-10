@@ -19,10 +19,29 @@ struct State {
     double nextPour = 0.0, at20 = -1.0;
     float poured = 0.0f, grade = 0.0f;
     int films[4] = {}; // wet cells left on the slope by fill: 1-2, 3-9 (films), 10-39, 40+
+    int films20[4] = {}; // the same buckets at 20 s
+    int worst20 = 0;
 } S;
 double SlopeWater(ScenarioCtx& c) { // m^3 on the slope: a box from the top 6 m down it, 2 m wide, 1.5 m over and under the ground's mean
     const Vector3 mid = Vector3Add(S.top, Vector3Scale(S.down, 3.0f));
     return Fluid::VolumeIn(*c.body, mid, S.down, S.side, S.up, { 3.0f, 1.0f, 1.5f + 3.0f * S.grade });
+}
+int SlopeFilms(ScenarioCtx& c, int out[4]) { // wet cells on the slope by fill (the published cells, 0.25 m apart over the box): 1-2, 3-9, 10-39, 40+; returns the deepest
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    if (!snap) return 0;
+    int worst = 0;
+    const Vector3 mid = Vector3Add(S.top, Vector3Scale(S.down, 3.0f));
+    const float hz = 1.5f + 3.0f * S.grade;
+    for (float u = -3.0f; u <= 3.0f; u += 0.25f)
+        for (float v = -1.0f; v <= 1.0f; v += 0.25f)
+            for (float w = -hz; w <= hz; w += 0.25f) {
+                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
+                if (f <= 0) continue;
+                ++out[f <= 2 ? 0 : f < 10 ? 1 : f < 40 ? 2 : 3];
+                worst = std::max(worst, f);
+            }
+    return worst;
 }
 }
 
@@ -81,7 +100,7 @@ SCENARIO("fluid/slope-drain") {
         const Vector3 mid = Vector3Add(S.top, Vector3Scale(S.down, 3.0f));
         c.camera(Vector3Add(Vector3Add(mid, Vector3Scale(S.side, 6.0f)), Vector3Scale(S.up, 3.0f)), mid, S.up);
         if (c.t >= S.nextPour && c.t < 2.0) { S.nextPour = c.t + 0.1; S.poured += Fluid::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f); }
-        if (S.at20 < 0.0 && c.t >= 20.0) S.at20 = SlopeWater(c);
+        if (S.at20 < 0.0 && c.t >= 20.0) { S.at20 = SlopeWater(c); S.worst20 = SlopeFilms(c, S.films20); }
         return c.t >= 240.0;
     });
     s.step("report", 1.0, [](ScenarioCtx& c) {
@@ -91,22 +110,12 @@ SCENARIO("fluid/slope-drain") {
         // What is left, by depth (the published cells, 0.25 m apart over the box): films under the spread limit (10) dry; deeper
         // water should have run on.
         {
-            const WaterField::SnapshotPtr snap = WaterField::Current();
-            int worst = 0;
-            const Vector3 mid = Vector3Add(S.top, Vector3Scale(S.down, 3.0f));
-            const float hz = 1.5f + 3.0f * S.grade;
-            for (float u = -3.0f; u <= 3.0f; u += 0.25f)
-                for (float v = -1.0f; v <= 1.0f; v += 0.25f)
-                    for (float w = -hz; w <= hz; w += 0.25f) {
-                        const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
-                        const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
-                        if (f <= 0) continue;
-                        ++S.films[f <= 2 ? 0 : f < 10 ? 1 : f < 40 ? 2 : 3];
-                        worst = std::max(worst, f);
-                    }
+            const int worst = SlopeFilms(c, S.films);
             const Fluid::Stats st = Fluid::GetStats();
             c.note(TextFormat("wet cells on the slope by fill: 1-2 %d, 3-9 %d, 10-39 %d, 40+ %d (deepest %d); bricks %d, awake %d, steady %d, settled %d",
                               S.films[0], S.films[1], S.films[2], S.films[3], worst, st.bricks, st.activeBricks, st.steadyBricks, st.settled));
+            c.note(TextFormat("wet cells on the slope by fill at 20 s: 1-2 %d, 3-9 %d, 10-39 %d, 40+ %d (deepest %d)",
+                              S.films20[0], S.films20[1], S.films20[2], S.films20[3], S.worst20));
         }
         c.metric("water left on the slope at 240 s", (float)(left * 1000.0), "litres");
         c.gt("water poured", S.poured, 0.4f);

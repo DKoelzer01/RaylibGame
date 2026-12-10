@@ -1,4 +1,6 @@
 #include "menus.h"
+#include "framepacer.h"
+#include "utils/logger.h"
 #include "playerinput.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
@@ -16,9 +18,11 @@
 #include "headless.h"
 #include "bugreport.h"
 #include "simclock.h"
+#include "utils/logger.h"
 
 #include <raylib.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -29,10 +33,28 @@ namespace fs = std::filesystem;
 
 GameSettings settings;
 
+// (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
+static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
+static bool gSettingsOpen = false;
+
 namespace {
+    // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
+    float SettingsRowHeight(float avail, float s, int rows) { return std::min(52.0f * s, avail / (std::max(5, rows) * 1.12f + 0.5f)); }
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
+    // (#2245) A debug line when a menu shows another page (checked as it draws: the pages change in many places).
+    const char* PageName(Page p) {
+        switch (p) { case Page::Main: return "main"; case Page::Load: return "load"; case Page::Settings: return "settings";
+                     case Page::Multiplayer: return "multiplayer"; case Page::Join: return "join"; case Page::Host: return "host"; }
+        return "?";
+    }
+    void LogPage(const char* menu, Page p, int& last) {
+        if ((int)p == last) return;
+        last = (int)p;
+        LOG_DEBUG("Menu", "%s menu: %s page", menu, PageName(p));
+    }
+    int loggedMain = -1, loggedPause = -1;
 
     struct SaveEntry { std::string path, name, when; fs::file_time_type time; };
     std::vector<SaveEntry> saves;
@@ -67,6 +89,42 @@ namespace {
             return true;
         }
         return false;
+    }
+    // (#1624, the user) The frame cap: a slider whose lowest stop is Uncapped (0), then 1-240, and a number box beside it
+    // that takes any value up to 1000 (click it, type, Enter or a click elsewhere). Returns true when the cap changed.
+    bool FrameCapRow(Rectangle r, int& cap) {
+        static bool editing = false;
+        static char typed[8] = "";
+        const int before = cap;
+        const int fs = (int)(r.height * 0.5f);
+        DrawText("Frame cap", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
+        const Rectangle bar = { r.x + r.width * 0.38f, r.y + r.height * 0.4f, r.width * 0.34f, r.height * 0.2f };
+        const float f = std::clamp(cap / 240.0f, 0.0f, 1.0f);
+        DrawRectangleRec(bar, kButton);
+        DrawRectangle((int)bar.x, (int)bar.y, (int)(bar.width * f), (int)bar.height, SKYBLUE);
+        DrawCircle((int)(bar.x + bar.width * f), (int)(bar.y + bar.height * 0.5f), r.height * 0.22f, kText);
+        const Rectangle hit = { bar.x - 10, r.y, bar.width + 20, r.height };
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), hit)) {
+            cap = (int)lroundf(std::clamp((GetMousePosition().x - bar.x) / bar.width, 0.0f, 1.0f) * 240.0f); // the left end: 0, Uncapped
+            editing = false;
+        }
+        const Rectangle box = { bar.x + bar.width + 16, r.y + r.height * 0.1f, r.width - (bar.x + bar.width + 16 - r.x), r.height * 0.8f };
+        const bool overBox = CheckCollisionPointRec(GetMousePosition(), box);
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (overBox && !editing) { editing = true; snprintf(typed, sizeof typed, "%d", cap); while (GetCharPressed() != 0) {} }
+            else if (!overBox && editing) { editing = false; cap = std::clamp(atoi(typed), 0, 1000); }
+        }
+        if (editing) {
+            for (int ch = GetCharPressed(); ch != 0; ch = GetCharPressed())
+                if (ch >= '0' && ch <= '9' && strlen(typed) < 4) { const size_t n = strlen(typed); typed[n] = (char)ch; typed[n + 1] = 0; }
+            if (IsKeyPressed(KEY_BACKSPACE) && typed[0]) typed[strlen(typed) - 1] = 0;
+            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) { editing = false; cap = std::clamp(atoi(typed), 0, 1000); }
+        }
+        DrawRectangleRounded(box, 0.18f, 6, editing ? kHover : overBox ? Fade(kHover, 0.7f) : kButton);
+        const char* text = editing ? TextFormat("%s_", typed) : cap == 0 ? "Uncapped" : TextFormat("%d fps", cap);
+        const int bfs = (int)(box.height * 0.5f);
+        DrawText(text, (int)(box.x + (box.width - MeasureText(text, bfs)) * 0.5f), (int)(box.y + (box.height - bfs) * 0.5f), bfs, kText);
+        return cap != before;
     }
     bool Toggle(Rectangle r, const char* label, bool& v) {
         const int fs = (int)(r.height * 0.5f);
@@ -149,6 +207,7 @@ namespace {
     // the save's name, not its row: a copy, rename or delete re-sorts the list, and a row index then pointed at another save.
     std::string renaming, deleting;
     std::string renameText;
+bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     double deleteAsked = 0.0;
     std::string saveMessage;
 
@@ -190,8 +249,10 @@ namespace {
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
+        if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
         const float s = Scale();
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
@@ -207,30 +268,37 @@ namespace {
         }
         // The tallest tab holds 5 rows and a note: shrink the rows if that would reach the Back button.
         const float top = tabY + tabH + 24 * s;
-        const float h = std::min(52.0f * s, (backY - 16 * s - top) / (5 * 1.12f + 0.5f)), gap = h * 0.12f;
+        const float h = SettingsRowHeight(backY - 16 * s - top, s, settingsRows[(int)settingsTab]), gap = h * 0.12f;
         const float w = 760.0f * s, x = (sw - w) * 0.5f;
         float y = top;
         bool changed = false;
-        auto next = [&] { y += h + gap; };
+        int rowsDrawn = 0;
+        auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
             // Terrain detail (#297): how far out the terrain keeps its finer levels (the LOD factor). Flying drops to Low.
-            static const char* detail[] = { "Low", "Medium", "High", "Ultra" };
-            changed |= Choice({ x, y, w, h }, "Terrain detail", detail, 4, settings.terrainDetail); next();
+            // (#1610) "Balanced": LOD factor 2.75, ~5% faster than High (name: user 2026-11-23).
+            static const char* detail[] = { "Low", "Medium", "Balanced", "High", "Ultra" };
+            changed |= Choice({ x, y, w, h }, "Terrain detail", detail, 5, settings.terrainDetail); next();
             changed |= Toggle({ x, y, w, h }, "Foliage", settings.foliage); next();
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
-            static const int caps[] = { 0, 60, 144, 240 };
-            static const char* capNames[] = { "Monitor", "60", "144", "240" };
-            int cap = 0;
-            for (int k = 0; k < 4; ++k) if (settings.fpsCap == caps[k]) cap = k;
-            const int capBefore = settings.fpsCap;
-            if (Choice({ x, y, w, h }, "Frame cap", capNames, 4, cap)) { settings.fpsCap = caps[cap]; changed |= capBefore != caps[cap]; }
-            next();
+            changed |= FrameCapRow({ x, y, w, h }, settings.fpsCap); next(); // (#1624) 0 = uncapped
             // #131: how bright light rolls off - Clip (hard white), Knee (today's look; highlights roll off), ACES (filmic).
             static const char* curves[] = { "Clip", "Knee", "ACES" };
             changed |= Choice({ x, y, w, h }, "Tonemap", curves, 3, settings.tonemap); next();
+            // (#1610) Anti-aliasing of the world: MSAA 4x (sharpest edges, the most GPU), 2x, FXAA (a cheap filter after the
+            // tonemap) or off. Live; Low keeps it off (#302).
+            static const char* aaNames[] = { "Off", "FXAA", "MSAA 2x", "MSAA 4x" };
+            changed |= Choice({ x, y, w, h }, "Anti-aliasing", aaNames, 4, settings.antiAliasing); next();
+            // (#3383) Render scale: the 3D scene at 50-100 % per side, upscaled to the window; the HUD stays sharp. Live.
+            static const int scales[] = { 50, 67, 75, 85, 100 };
+            static const char* scaleNames[] = { "50%", "67%", "75%", "85%", "100%" };
+            int rs = 4;
+            for (int k = 0; k < 5; ++k) if (settings.renderScale == scales[k]) rs = k;
+            if (Choice({ x, y, w, h }, "Render scale", scaleNames, 5, rs)) { settings.renderScale = scales[rs]; changed = true; }
+            next();
             changed |= Slider({ x, y, w, h }, "Brightness", settings.brightness, -1.0f, 1.0f, "%+.1f EV"); next(); // (#1166)
             // #302: Low also turns anti-aliasing (MSAA) off to save video memory; that takes a restart.
             static const int startDetail = settings.terrainDetail;
@@ -257,8 +325,8 @@ namespace {
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            static_assert((int)Act::MagicSight == (int)Act::Count - 1, "magic sight is the last action (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 1); // (#1249) no key for a feature that isn't there
+            static_assert((int)Act::MagicSight == (int)Act::Count - 4 && (int)Act::Cast == (int)Act::Count - 3 && (int)Act::SpellPrev == (int)Act::Count - 2 && (int)Act::SpellNext == (int)Act::Count - 1, "the magic actions are the last four (hidden while magic is off)");
+            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 4); // (#1249, #1253, #2596) no keys for a feature that isn't there
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;
@@ -302,7 +370,7 @@ namespace {
             changed |= Slider({ x, y, w, h }, Audio_V2() ? "Master volume" : "Volume", settings.volume, 0.0f, 1.0f, "%.2f"); next();
             if (Audio_V2()) // (#1238) the buses; the old engine has only the master volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) { changed |= Slider({ x, y, w, h }, AudioBus_Name((AudioBus)b), settings.busVolume[b], 0.0f, 1.0f, "%.2f"); next(); }
-            if (Audio_V2()) { // (#1244) captions for sounds, with their direction
+            { // (#1244) captions for sounds, with their direction; (#1635) with either audio engine (creature wind-ups and hits always)
                 static const char* const kSub[] = { "Off", "Important", "All" };
                 changed |= Choice({ x, y, w, h }, "Subtitles", kSub, 3, settings.subtitles); next();
             }
@@ -311,12 +379,15 @@ namespace {
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
+            changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
             static const char* bob[] = { "Full", "Reduced", "Off" };
             changed |= Choice({ x, y, w, h }, "Hand bob", bob, 3, settings.handBob); next();
             changed |= Toggle({ x, y, w, h }, "Speed vignette", settings.speedVignette); next();
             changed |= Toggle({ x, y, w, h }, "Firelight flicker", settings.fireFlicker); next(); // torches and campfires (#558)
             changed |= Toggle({ x, y, w, h }, "Double-tap to dodge", settings.doubleTapDodge); next(); // (#1218)
+            changed |= Toggle({ x, y, w, h }, "Damage numbers", settings.damageNumbers); next(); // (#3388)
             changed |= Toggle({ x, y, w, h }, "Reduce flashing", settings.reduceFlashing); next(); // lightning (#1162)
             static const char* vision[] = { "Normal", "Red-green", "Blue-yellow" }; // (#1432) colour-blind-safe meaning colours
             changed |= Choice({ x, y, w, h }, "Colour vision", vision, 3, settings.colorVision); next();
@@ -328,10 +399,11 @@ namespace {
         case SettingsTab::Count: break;
         }
         settingsContentBottom = y;
+        settingsRows[(int)settingsTab] = rowsDrawn; // the next frame sizes this tab's rows for what it really holds (#2955)
         settingsBackRect = { (sw - 300 * s) * 0.5f, backY, 300 * s, backH };
         if (changed) Settings_Apply();
         const bool back = Button(settingsBackRect, "Back") || IsKeyPressed(KEY_ESCAPE);
-        if (back) Settings_Save();
+        if (back) { gSettingsOpen = false; Settings_Apply(); Settings_Save(); }
         return back;
     }
 }
@@ -343,12 +415,14 @@ void Settings_Load() {
         while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
             if (!strcmp(key, "log_level")) { settings.logLevel = val; continue; }
+            if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
             // Multiplayer (#341): words (a name, addresses), the suit colour in hex.
             if (!strcmp(key, "player_uuid")) { settings.playerUuid = val; continue; } // (#346)
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
+            if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
                 continue;
@@ -367,13 +441,18 @@ void Settings_Load() {
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
+            else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
             else if (!strcmp(key, "handbob")) settings.handBob = std::clamp((int)v, 0, 2);
-            else if (!strcmp(key, "difficulty")) settings.difficulty = std::clamp((int)v, 0, 2);
+            else if (!strcmp(key, "difficulty")) settings.difficulty = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "xprate")) settings.xpRate = std::clamp((float)v, 0.5f, 5.0f); // (#883)
-            else if (!strcmp(key, "terraindetail")) settings.terrainDetail = std::clamp((int)v, 0, 3);
+            else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
+            else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
+            else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
+            else if (!strcmp(key, "renderscale")) settings.renderScale = std::clamp((int)v, 50, 100); // (#3383) a missing line stays 100
             else if (!strcmp(key, "brightness")) settings.brightness = std::clamp(v, -1.0f, 1.0f); // (#1166)
             else if (!strcmp(key, "speedvignette")) settings.speedVignette = v != 0.0f;
             else if (!strcmp(key, "fireflicker")) settings.fireFlicker = v != 0.0f;
@@ -382,6 +461,7 @@ void Settings_Load() {
             else if (!strcmp(key, "keyhints")) settings.keyHints = std::clamp((int)v, 0, 2); // (#827)
             else if (!strcmp(key, "invertslotwheel")) settings.invertSlotWheel = v != 0; // (#862)
             else if (!strcmp(key, "doubletapdodge")) settings.doubleTapDodge = v != 0; // (#1218)
+            else if (!strcmp(key, "damagenumbers")) settings.damageNumbers = v != 0; // (#3388)
         }
         fclose(f);
     }
@@ -396,24 +476,33 @@ void Settings_Save() {
             settings.foliage ? 1 : 0, settings.fpsCap, settings.vsync ? 1 : 0, settings.reduceMotion ? 1 : 0);
     for (int b = 1; b < (int)AudioBus::Count; ++b) fprintf(f, "volume_%s %.3f\n", AudioBus_Key((AudioBus)b), settings.busVolume[b]); // (#1238)
     fprintf(f, "subtitles %d\n", settings.subtitles); // (#1244)
+    fprintf(f, "llm %d\n", settings.llmMode); // (#3116)
     fprintf(f, "showhands %d\nhandbob %d\n", settings.showHands ? 1 : 0, settings.handBob);
     fprintf(f, "difficulty %d\n", settings.difficulty);
     fprintf(f, "xprate %g\n", settings.xpRate); // (#883)
     fprintf(f, "showfps %d\n", settings.showFps ? 1 : 0);
-    fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", settings.terrainDetail, settings.cameraSmoothing, settings.speedVignette ? 1 : 0); // (terrain detail was never saved, #297)
+    { static const int kOld[] = { 0, 1, 2, 2, 3 }; // (#1610) older builds read the four levels (Balanced -> High)
+      fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", kOld[std::clamp(settings.terrainDetail, 0, 4)], settings.cameraSmoothing, settings.speedVignette ? 1 : 0); } // (terrain detail was never saved, #297)
+    fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
+    fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
+    fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
     fprintf(f, "brightness %.2f\n", settings.brightness); // (#1166)
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
+    fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
+    fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
     fprintf(f, "uiscale %.2f\n", settings.uiScale); // (#821)
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
     fprintf(f, "keyhints %d\n", settings.keyHints); // (#827)
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
+    fprintf(f, "damagenumbers %d\n", settings.damageNumbers ? 1 : 0); // (#3388)
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
+    if (!settings.captureDir.empty()) fprintf(f, "capture_dir %s\n", settings.captureDir.c_str()); // (#2263) set by hand in the file
     // Multiplayer (#341; never the password).
     if (!settings.mpName.empty()) fprintf(f, "mp_name %s\n", settings.mpName.c_str());
     if (!settings.mpAddress.empty()) fprintf(f, "mp_address %s\n", settings.mpAddress.c_str());
@@ -421,6 +510,25 @@ void Settings_Save() {
     fprintf(f, "mp_suit %06x\nmp_port %d\nmp_maxplayers %d\n", settings.mpSuit, settings.mpPort, settings.mpMaxPlayers);
     if (!settings.playerUuid.empty()) fprintf(f, "player_uuid %s\n", settings.playerUuid.c_str()); // (#346)
     fclose(f);
+}
+
+int Display_MonitorHz() {
+    // (#1624) The refresh rate of the monitor the window is on. The playtest's "Monitor" cap read 60 on a 144 Hz screen: every
+    // reading went through max(60, ...), so a failed one (0) looked like 60. When the window's monitor reads nothing, the
+    // fastest monitor's rate stands in; each new answer is logged with what every monitor reports, for the next look.
+    const int current = GetCurrentMonitor(), count = GetMonitorCount();
+    int hz = current >= 0 && current < count ? GetMonitorRefreshRate(current) : 0;
+    int fastest = 0;
+    for (int m = 0; m < count; ++m) fastest = std::max(fastest, GetMonitorRefreshRate(m));
+    if (hz <= 0) hz = fastest;
+    static int logged = -1;
+    if (hz != logged) {
+        logged = hz;
+        std::string all;
+        for (int m = 0; m < count; ++m) all += TextFormat("%s%d: %d Hz (%s)", m ? ", " : "", m, GetMonitorRefreshRate(m), GetMonitorName(m));
+        LOG_INFO("Display", "refresh rate %d Hz (the window's monitor %d of %d; %s)", hz, current, count, all.c_str());
+    }
+    return hz > 0 ? hz : 60;
 }
 
 void Settings_Apply() {
@@ -433,16 +541,23 @@ void Settings_Apply() {
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
     foliageEnabled = settings.foliage;
-    { const float kDetail[] = { 2.0f, 2.5f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(settings.terrainDetail, 0, 3)]; } // #297
+    { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(settings.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = settings.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
-    if (Headless()) { SetTargetFPS(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
+    // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
+    // the 2060-class laptop's terrain pass is pixel-bound at the horizon; Balanced and up keep the full shader.
+    lodSettings.farCheapFrom = settings.terrainDetail <= 1 ? 150.0f : 0.0f;
+    if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
     else {
     if (settings.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
-    { const int fps = settings.fpsCap > 0 ? settings.fpsCap : (settings.vsync ? 0 : std::max(60, GetMonitorRefreshRate(GetCurrentMonitor())));
-      SetTargetFPS(fps); SetFrameTarget(fps, settings.vsync ? GetMonitorRefreshRate(GetCurrentMonitor()) : 0); } // (#545) the budget's target
+    // (#1624) The cap as set: 0 = uncapped (VSync, when on, still holds it to the monitor). It was "Monitor" for 0, which read
+    // 60 on a 144 Hz screen (any failed read became 60): Display_MonitorHz falls back and logs what each monitor reports.
+    { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
+      FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
     { static const int kCurve[] = { 2, 0, 1 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131) Clip, Knee, ACES
     SceneTarget_SetBrightness(settings.brightness); // (#1166)
+    { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
+    SceneTarget_SetRenderScale(std::clamp(settings.renderScale, 50, 100) / 100.0f); // (#3383)
     player.smoothMotion = settings.reduceMotion;
     gDoubleTapDodge = settings.doubleTapDodge; // (#1218)
     { const float kScale[] = { 1.0f, 0.5f, 1.0f, 2.4f }; const int k = std::clamp(settings.cameraSmoothing, 0, 3); player.eyeSmoothing = k > 0; player.eyeSmoothScale = kScale[k]; } // #168
@@ -479,6 +594,29 @@ namespace {
     bool mpMessageBad = false;
     int hostWorld = -1;                   // the save to host: an index into `saves`, -1 a new world
     std::string portText, maxText;
+    int selectedField = -1;               // (#2238) the field whose whole text Ctrl+A selected
+    constexpr size_t kAddrMax = 64;       // the Join page's address field
+
+    // (#2238) This frame's keys for the focused field. Ctrl+letter brings no character (GLFW drops codepoints below 32),
+    // so the shortcuts are read as keys.
+    MenuTextKeys ReadTextKeys() {
+        MenuTextKeys k;
+        for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128) k.typed += (char)c;
+        const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        const bool back = IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE);
+        k.selectAll = ctrl && IsKeyPressed(KEY_A);
+        k.paste = (ctrl && IsKeyPressed(KEY_V)) || (shift && IsKeyPressed(KEY_INSERT));
+        k.backWord = ctrl && back;
+        k.backspace = !ctrl && back;
+        k.deselect = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_HOME) || IsKeyPressed(KEY_END);
+        if (k.paste) {
+            const char* clip = GetClipboardText(); // (null: nothing that is text)
+            k.clipboard = clip ? clip : "";
+            LOG_DEBUG("Menu", "clipboard read: %s, %zu bytes", clip ? "text" : "no text", k.clipboard.size()); // (#2245) not the text
+        }
+        return k;
+    }
 
     // One line of text: click to type; `allowed` the characters it takes.
     void TextField(Rectangle r, const char* label, std::string& value, int id, size_t maxLen, const char* allowed, bool hidden = false) {
@@ -487,16 +625,23 @@ namespace {
         DrawText(label, (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
         const Rectangle box = { r.x + r.width * 0.34f, r.y, r.width * 0.66f, r.height };
         const bool hover = CheckCollisionPointRec(GetMousePosition(), box);
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (hover) focus = id; else if (focus == id) focus = -1; }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (hover) { if (focus != id) LOG_DEBUG("Menu", "field '%s' focused", label); focus = id; } // (#2245)
+            else if (focus == id) { LOG_DEBUG("Menu", "field '%s' unfocused", label); focus = -1; }
+        }
+        if (focus != id && selectedField == id) selectedField = -1; // (#2238) a selection ends with the field's focus
         DrawRectangleRounded(box, 0.18f, 6, focus == id ? kHover : kButton);
+        const int tx = (int)(box.x + 12 * s), ty = (int)(box.y + (box.height - fs) * 0.5f);
         if (focus == id) {
             DrawRectangleRoundedLinesEx(box, 0.18f, 6, 2.0f, Fade(SKYBLUE, 0.8f));
-            for (int c = GetCharPressed(); c > 0; c = GetCharPressed())
-                if (c < 128 && strchr(allowed, c) && value.size() < maxLen) value += (char)c;
-            if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
+            MenuTextKeys k = ReadTextKeys();
+            bool selected = selectedField == id;
+            Menu_EditText(value, selected, maxLen, allowed, k);
+            selectedField = selected ? id : -1;
         }
-        const std::string shown = hidden ? std::string(value.size(), '*') : value;
-        DrawText(TextFormat("%s%s", shown.c_str(), focus == id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(box.x + 12 * s), (int)(box.y + (box.height - fs) * 0.5f), fs, kText);
+        const std::string now = hidden ? std::string(value.size(), '*') : value;
+        if (selectedField == id && !now.empty()) DrawRectangle(tx - 2, ty - 2, MeasureText(now.c_str(), fs) + 4, fs + 4, Fade(SKYBLUE, 0.45f));
+        DrawText(TextFormat("%s%s", now.c_str(), focus == id && selectedField != id && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), tx, ty, fs, kText);
     }
     // The suit colour swatches; returns true when one was picked.
     bool SuitPicker(Rectangle r, uint32_t& suit) {
@@ -548,7 +693,7 @@ namespace {
         int i = 0;
         TextField(row(i++), "Your name", settings.mpName, 1, 24, kNameChars);
         if (join) {
-            TextField(row(i++), "Address", settings.mpAddress, 2, 64, kAddrChars);
+            TextField(row(i++), "Address", settings.mpAddress, 2, kAddrMax, kAddrChars);
             TextField(row(i++), "Password", mpPassword, 3, 32, kPassChars, true);
         } else {
             { // the world to host: the saves, or a new one
@@ -586,6 +731,7 @@ namespace {
             const bool ok = nameOk && !settings.mpAddress.empty();
             if (Button(bGo, "Join", ok) || (ok && focus >= 0 && IsKeyPressed(KEY_ENTER))) {
                 r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = settings.mpName; r.password = mpPassword; r.suitColor = settings.mpSuit;
+                LOG_DEBUG("Menu", "join %s as '%s'%s", r.address.c_str(), r.name.c_str(), r.password.empty() ? "" : " (with a password)"); // (#2245)
                 mpMessage = TextFormat("Joining %s ...", settings.mpAddress.c_str()); mpMessageBad = false; focus = -1;
                 Settings_Save();
             }
@@ -614,11 +760,53 @@ void Menu_RememberServer(const std::string& address) {
     Settings_Save();
 }
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
+void Menu_EditText(std::string& value, bool& selected, size_t maxLen, const char* allowed, const MenuTextKeys& k) {
+    auto ok = [&](char c) { return c != 0 && strchr(allowed, c) != nullptr; };
+    // (#2245) Each frame with a key: what came in, never the characters (a password field uses this too).
+    if (!k.typed.empty() || k.selectAll || k.paste || k.backspace || k.backWord || k.deselect)
+        LOG_DEBUG("Menu", "text keys: %zu typed%s%s%s%s%s (field %zu chars%s)", k.typed.size(), k.selectAll ? ", Ctrl+A" : "",
+                  k.paste ? ", paste" : "", k.backspace ? ", Backspace" : "", k.backWord ? ", Ctrl+Backspace" : "", k.deselect ? ", arrow/Home/End" : "",
+                  value.size(), selected ? ", all selected" : "");
+    if (k.selectAll) { selected = !value.empty(); return; }
+    if (k.deselect) selected = false;
+    std::string in;
+    for (char c : k.typed) if (ok(c)) in += c;
+    if (k.paste) for (char c : k.clipboard) if (c > ' ' && ok(c)) in += c; // whitespace (a copied line's newline) dropped
+    if (selected && (k.backspace || k.backWord || !in.empty())) { value.clear(); selected = false; }
+    else if (k.backWord) { // the last run of letters and digits, or the separator before it
+        size_t n = value.size();
+        while (n > 0 && !isalnum((unsigned char)value[n - 1])) --n;
+        while (n > 0 && isalnum((unsigned char)value[n - 1])) --n;
+        value.resize(n);
+    } else if (k.backspace && !value.empty()) value.pop_back();
+    for (char c : in) if (value.size() < maxLen) value += c;
+}
+
+std::string Menu_TestJoinAddress(const std::string& start, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, kAddrMax, kAddrChars, k);
+    return value;
+}
+
+MenuTextKeys Menu_ReadTextKeys() { return ReadTextKeys(); }
+const char* const kSeedChars = "0123456789";
+// Printable ASCII (SaveNameOk rejects the ones a file name can't hold, and shows the name orange).
+const char* const kSaveNameChars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+std::string Menu_TestEditText(const std::string& start, size_t maxLen, const char* allowed, const std::vector<MenuTextKeys>& frames) {
+    std::string value = start;
+    bool selected = false;
+    for (const MenuTextKeys& k : frames) Menu_EditText(value, selected, maxLen, allowed, k);
+    return value;
+}
+
 int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
 MenuResult Menu_Main() {
     MenuResult r;
+    LogPage("main", mainPage, loggedMain);
     Backdrop("PLANETOID");
     const float s = Scale();
     { // #501: which build this is (branch + commit), bottom right, on every main-menu page
@@ -650,9 +838,9 @@ MenuResult Menu_Main() {
                 DrawRectangleRounded(main, 0.18f, 6, kHover);
                 const bool ok = SaveNameOk(renameText);
                 const int tfs = (int)(main.height * 0.45f);
-                DrawText(TextFormat("%s%s", renameText.c_str(), fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
-                for (int c = GetCharPressed(); c > 0; c = GetCharPressed()) if (c < 128 && renameText.size() < 40) renameText += (char)c;
-                if (IsKeyPressed(KEY_BACKSPACE) && !renameText.empty()) renameText.pop_back();
+                if (renameSelected && !renameText.empty()) DrawRectangle((int)(main.x + 14 * s) - 2, (int)(main.y + (main.height - tfs) * 0.5f) - 2, MeasureText(renameText.c_str(), tfs) + 4, tfs + 4, Fade(SKYBLUE, 0.45f));
+                DrawText(TextFormat("%s%s", renameText.c_str(), !renameSelected && fmodf((float)GetTime(), 1.0f) < 0.5f ? "_" : ""), (int)(main.x + 14 * s), (int)(main.y + (main.height - tfs) * 0.5f), tfs, ok || renameText == e.name ? kText : ORANGE);
+                Menu_EditText(renameText, renameSelected, 40, kSaveNameChars, Menu_ReadTextKeys());
                 if ((IsKeyPressed(KEY_ENTER) || Button(bRen, "OK")) && ok) {
                     saveMessage = SaveRename(e.name, renameText) ? TextFormat("Renamed to %s", renameText.c_str()) : "Rename failed";
                     renaming.clear(); changed = true;
@@ -661,7 +849,7 @@ MenuResult Menu_Main() {
                 continue;
             }
             if (Button(main, TextFormat("%s   %s", e.name.c_str(), e.when.c_str()))) { r.action = MenuAction::LoadGame; r.path = e.path; mainPage = Page::Main; }
-            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; deleting.clear(); }
+            if (Button(bRen, "Rename")) { renaming = e.name; renameText = e.name; renameSelected = false; deleting.clear(); }
             if (Button(bCopy, "Copy")) {
                 std::string to = e.name + " copy";
                 for (int k = 2; !SaveNameOk(to) && k < 100; ++k) to = TextFormat("%s copy %d", e.name.c_str(), k);
@@ -695,6 +883,7 @@ bool Menu_TestSaves() { return TestSaveOps(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
+    LogPage("pause", pausePage, loggedPause);
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.65f));
     const float s = Scale();
     const int fs = (int)(52 * s);
@@ -720,6 +909,8 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
+TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
@@ -734,4 +925,6 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     EXPECT_FALSE(Menu_IsWorldSave((dir / "world_25.sav.synced").string())) << "not a .sav";
     fs::remove_all(dir, ec);
 }
+TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
+TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
 #endif

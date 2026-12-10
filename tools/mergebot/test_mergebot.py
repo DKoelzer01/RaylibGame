@@ -1,0 +1,284 @@
+"""Tests for the merge bot's train and ancestor evidence (#2297). Run: python3 -m unittest tools/mergebot/test_mergebot.py
+(from the repo root; no network: `req` and `gql` are replaced)."""
+import os, sys, unittest
+
+os.environ.setdefault("GITHUB_MERGE_TOKEN", "test")
+sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get("__file__", "."))))
+import mergebot as mb  # noqa: E402
+
+
+class Fake:
+    """Routes req(method, path) by the first matching (method, substring) rule; records every call."""
+    def __init__(self, rules):
+        self.rules, self.calls = rules, []
+
+    def req(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        for (m, sub), out in self.rules:
+            if m == method and sub in path:
+                return out(path, body) if callable(out) else out
+        raise AssertionError("unexpected %s %s" % (method, path))
+
+    def gql(self, query, variables):
+        self.calls.append(("GQL", query[:40], variables))
+        return {"revertPullRequest": {"revertPullRequest": {"number": 900, "url": "u900"}}}
+
+    def made(self, method, sub):
+        return [c for c in self.calls if c[0] == method and sub in c[1]]
+
+
+def install(fake):
+    mb.req, mb.gql = fake.req, fake.gql
+    mb.log = lambda *a: None
+
+
+def run(id, sha, status="completed", conclusion="success", created="2026-11-29T01:00:00Z", branch="staging"):
+    return {"id": id, "head_sha": sha, "status": status, "conclusion": conclusion, "created_at": created,
+            "head_branch": branch, "html_url": "https://run/%s" % id}
+
+
+class Evidence(unittest.TestCase):
+    def test_walks_merges_of_the_base_only(self):
+        # head h3 = merge(h2, base commit b9); h2 = merge(h1, b5); h1 has one parent: stops there
+        commits = {"h3": ["h2", "b9"], "h2": ["h1", "b5"], "h1": ["h0"]}
+        f = Fake([(("GET", "/commits/"), lambda p, b: {"parents": [{"sha": s} for s in commits[p.rsplit("/", 1)[1]]]}),
+                  (("GET", "/compare/"), lambda p, b: {"status": "behind" if p.endswith(("b9", "b5")) else "ahead"})])
+        install(f)
+        self.assertEqual(mb.evidence_shas("h3", "staging"), ["h3", "h2", "h1"])
+
+    def test_a_merge_of_a_feature_branch_stops_the_walk(self):
+        f = Fake([(("GET", "/commits/"), {"parents": [{"sha": "p1"}, {"sha": "other"}]}),
+                  (("GET", "/compare/"), {"status": "ahead"})])
+        install(f)
+        self.assertEqual(mb.evidence_shas("h", "staging"), ["h"])
+
+    def test_runner_state_uses_the_ancestor_run(self):
+        runs = {"h2": [], "h1": [{"id": 5, "status": "completed", "conclusion": "success", "created_at": "t"}]}
+        f = Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"), lambda p, b: {"workflow_runs": runs[p.split("head_sha=")[1].split("&")[0]]}),
+                  (("GET", "/commits/"), {"parents": [{"sha": "h1"}, {"sha": "b1"}]}),
+                  (("GET", "/compare/"), {"status": "behind"})])
+        install(f)
+        # h2's parents are h1 and b1; h1 has the run. (The walk asks for h1's parents too: same fake, so it continues; fine.)
+        st, why = mb.runner_state("h2", "staging", 7)
+        self.assertEqual(st, "pass")
+        self.assertIn("ancestor head h1", why)
+
+
+class Culprit(unittest.TestCase):
+    def test_single_pr(self):
+        self.assertEqual(mb.pick_culprit([4], lambda n: False)[0], 4)
+
+    def test_one_code_pr_among_several(self):
+        self.assertEqual(mb.pick_culprit([4, 5, 6], lambda n: n == 5)[0], 5)
+
+    def test_several_code_prs_are_suspects(self):
+        c, suspects, why = mb.pick_culprit([4, 5, 6], lambda n: n != 4)
+        self.assertIsNone(c)
+        self.assertEqual(suspects, [5, 6])
+
+    def test_no_code_pr_is_a_flake(self):
+        c, suspects, why = mb.pick_culprit([4, 5], lambda n: False)
+        self.assertIsNone(c)
+        self.assertIn("flake", why)
+
+
+class BatchPrs(unittest.TestCase):
+    def cm(self, sha, parents, msg):
+        return {"sha": sha, "parents": [{"sha": p} for p in parents], "commit": {"message": msg}}
+
+    def test_first_parent_only_and_dedupe(self):
+        # f1: Fix a (#10)
+        # m1: Merge pull request #11 from x/a\n\nbody (parents: h, f1)
+        # f2: Fix b (#10)
+        # m2: Merge pull request #12 from x/b (parents: m1, f2)
+        # s3: Squash thing (#13) (parents: m2)
+        # m4: Merge pull request #12 from x/b (parents: s3, f2)
+        commits = [
+            self.cm("f1", ["h"], "Fix a (#10)"),
+            self.cm("m1", ["h", "f1"], "Merge pull request #11 from x/a\n\nbody"),
+            self.cm("f2", ["m1"], "Fix b (#10)"),
+            self.cm("m2", ["m1", "f2"], "Merge pull request #12 from x/b"),
+            self.cm("s3", ["m2"], "Squash thing (#13)"),
+            self.cm("m4", ["s3", "f2"], "Merge pull request #12 from x/b"),
+        ]
+        f = Fake([(("GET", "/compare/"), {"commits": commits})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [11, 12, 13])
+
+    def test_red_not_in_compare(self):
+        f = Fake([(("GET", "/compare/"), {"commits": []})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [])
+
+
+class Train(unittest.TestCase):
+    def setUp(self):
+        mb.DRY = False
+        mb.TRAIN_REVERT = False
+        mb.BOARD_DB = "/nonexistent"
+        self.posted = []
+        mb.board_post = lambda s, b: self.posted.append((s, b))
+
+    def fake(self, runs, extra=()):
+        return Fake([(("GET", "/branches/staging"), {"commit": {"sha": "tip"}}),
+                     (("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": runs}),
+                     (("POST", "/dispatches"), None)] + list(extra))
+
+    def test_dispatches_one_batch_on_a_new_tip(self):
+        f = self.fake([run(1, "old")])
+        install(f)
+        mb.train({"posted": []})
+        d = f.made("POST", "/dispatches")
+        self.assertEqual(len(d), 1)
+        self.assertEqual(d[0][2], {"ref": "staging", "inputs": {"tier": "batch"}})
+
+    def test_no_second_batch_while_one_runs_or_exists_on_the_tip(self):
+        for runs in ([run(1, "old", status="in_progress", conclusion=None)], [run(1, "tip")]):
+            f = self.fake(runs)
+            install(f)
+            mb.train({"posted": [], "train": {"staging": {"judged": [1]}}})
+            self.assertEqual(f.made("POST", "/dispatches"), [])
+
+    def test_a_cancelled_batch_on_the_tip_is_dispatched_again(self):
+        f = self.fake([run(1, "tip", conclusion="cancelled")])
+        install(f)
+        mb.train({"posted": []})
+        self.assertEqual(len(f.made("POST", "/dispatches")), 1)
+
+    def test_green_batch_moves_the_baseline(self):
+        f = self.fake([run(1, "tip")])
+        install(f)
+        st = {"posted": []}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["green"], "tip")
+        self.assertEqual(f.made("POST", "/dispatches"), [])
+
+    def red(self, revert, prs_touching_code):
+        mb.TRAIN_REVERT = revert
+        mb.ci_known_ok = lambda rid, base=None, pr=None: (False, [])
+        mb.summary_saved = lambda rid: True
+        mb.pr_touches_code = lambda n: n in prs_touching_code
+        f = self.fake([run(2, "tip", conclusion="failure")], [
+            (("GET", "/compare/green...tip"), {"commits": [{"sha": "tip", "commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
+            (("GET", "/pulls/11"), {"node_id": "N11", "title": "Thing"}),
+            (("POST", "/labels"), None), (("POST", "/comments"), None)])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "green"}}}
+        mb.train(st)
+        return f, st
+
+    def test_red_batch_with_one_pr_reverts_it_when_enabled(self):
+        f, st = self.red(True, {11})
+        self.assertEqual(len(f.made("GQL", "mutation")), 1)
+        self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["ready"]})
+        self.assertEqual(st["train"]["staging"]["reverted"], [11])
+        self.assertIn("reverted", self.posted[0][1])
+
+    def test_red_batch_only_reports_when_revert_is_off(self):
+        f, st = self.red(False, {11})
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertIn("Probable culprit #11", self.posted[0][1])
+
+    def test_red_batch_without_a_saved_summary_waits(self):
+        mb.summary_saved = lambda rid: False
+        f = self.fake([run(2, "tip", conclusion="failure")])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "green"}}}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["judged"], [])
+        self.assertEqual(self.posted, [])
+
+
+class EvidenceGuard(unittest.TestCase):
+    """(#2542) auto-merge on a runner-evidence PR is turned off while its runner run is queued or running."""
+    def guard(self, runs, labels=("ready", "runner-evidence")):
+        mb.TRAIN, mb.DRY = False, False
+        f = Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": runs}),
+                  (("GET", "/commits/"), {"parents": [{"sha": "p"}]})])
+        install(f)
+        pr = {"number": 7, "node_id": "N7", "base": {"ref": "staging"}, "head": {"sha": "h"}, "auto_merge": {"merge_method": "SQUASH"}}
+        mb.guard_evidence(pr, set(labels))
+        return f, pr
+
+    def test_a_queued_run_turns_auto_merge_off(self):
+        f, pr = self.guard([run(1, "h", status="queued", conclusion=None)])
+        self.assertEqual([c for c in f.calls if c[0] == "GQL"][0][2], {"id": "N7"})
+        self.assertIsNone(pr["auto_merge"])
+
+    def test_a_running_run_turns_auto_merge_off(self):
+        f, _ = self.guard([run(1, "h", status="in_progress", conclusion=None)])
+        self.assertEqual(len([c for c in f.calls if c[0] == "GQL"]), 1)
+
+    def test_a_passing_run_leaves_it_on(self):
+        f, pr = self.guard([run(1, "h")])
+        self.assertEqual([c for c in f.calls if c[0] == "GQL"], [])
+        self.assertIsNotNone(pr["auto_merge"])
+
+    def test_no_run_at_all_turns_it_off(self):
+        f, _ = self.guard([])
+        self.assertEqual(len([c for c in f.calls if c[0] == "GQL"]), 1)
+
+    def test_a_pr_without_the_label_is_left_alone(self):
+        f, pr = self.guard([run(1, "h", status="queued", conclusion=None)], labels=("ready",))
+        self.assertEqual(f.calls, [])
+        self.assertIsNotNone(pr["auto_merge"])
+
+
+class LabelMerged(unittest.TestCase):
+    """(#2951) issues of a PR merged into staging get `fixed in open PR`."""
+    NOW = 1764650000  # 2025-12-02T04:33:20Z
+
+    def setUp(self):
+        mb.DRY = False
+
+    def fake(self, prs, issues):
+        def pulls(p, b):
+            return prs if "base=staging" in p else []
+        return Fake([(("GET", "/pulls?state=closed"), pulls),
+                     (("GET", "/issues/"), lambda p, b: issues[int(p.rsplit("/", 1)[1])]),
+                     (("POST", "/labels"), None)])
+
+    @staticmethod
+    def pr(n, title, merged="2025-12-02T01:00:00Z", body=""):
+        return {"number": n, "title": title, "merged_at": merged, "body": body}
+
+    @staticmethod
+    def issue(state="open", labels=(), subs=0, pull=False):
+        i = {"state": state, "labels": [{"name": x} for x in labels], "sub_issues_summary": {"total": subs}}
+        if pull:
+            i["pull_request"] = {}
+        return i
+
+    def labelled(self, f):
+        return sorted(int(c[1].split("/issues/")[1].split("/")[0]) for c in f.made("POST", "/labels"))
+
+    def test_labels_issues_named_with_a_closing_keyword_once(self):
+        f = self.fake([self.pr(10, "Fix the sky (#5, #6)", body="Fixes #5. Closes #6. Completes #8.")],
+                      {5: self.issue(), 6: self.issue(), 8: self.issue()})
+        install(f)
+        state = {}
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(self.labelled(f), [5, 6, 8])  # (user 2026-12-04) "Completes #N" is the non-closing form
+        self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["fixed in open PR"]})
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(len(f.made("POST", "/labels")), 3)  # PR 10 is remembered
+
+    def test_leaves_closed_labelled_tracking_and_pr_numbers(self):
+        f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)", body="Fixes #1. Fixes #2. Fixes #3. Fixes #4. Fixes #7.")],
+                      {1: self.issue(state="closed"), 2: self.issue(labels=["fixed in open PR"]), 3: self.issue(subs=2),
+                       4: self.issue(pull=True), 7: self.issue(labels=["tracking"])})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+    def test_bare_numbers_unmerged_and_old_prs_are_skipped(self):
+        f = self.fake([self.pr(12, "Proj_PreviewPath sampler (#5)", body="Slice 1 of #5, see #9."), self.pr(13, "Thing (#5)", merged=None, body="Fixes #5"),
+                       self.pr(14, "Old (#5)", merged="2025-11-20T01:00:00Z", body="Fixes #5")],
+                      {5: self.issue(), 9: self.issue()})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

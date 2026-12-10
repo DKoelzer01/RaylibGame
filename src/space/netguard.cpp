@@ -27,13 +27,24 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::DropItems: return { 6, 12 };     // (#865: Q drops one per press, a click outside the window a stack)
         case NetMsg::CreativeGive: return { 8, 20 };  // (#866: Catalog clicks and middle-clicks, a drag across the Catalog)
         case NetMsg::SkillSpend: return { 2, 6 };    // (#920: Learn clicks on the Skills tab)
+        case NetMsg::SkillSlot: return { 2, 6 };     // (#3377: Slot and Unslot clicks on the Skills tab)
+        case NetMsg::GearBench: return { 2, 6 };     // (#3353: a salvage or bench click)
+        case NetMsg::BeltResync: return { 2, 8 };    // (#1735: a client asks at most once a second per plot; a few plots at once)
+        case NetMsg::MapPin: return { 4, 12 };       // (#1886: clicks on the full map, right clicks removing pins)
+        case NetMsg::ResearchQueue: return { 4, 12 }; // (#1886: research tab clicks, Up and Remove)
+        case NetMsg::SetGem: return { 2, 6 }; // (#1219, #2649: a click in the gem screen; it was missing, so every SetGem was dropped)
+        case NetMsg::BakeWant: return { 0.2, 2 };    // (#998) once a join, when its erosion cache is not the server's
+        case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
+        case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
+        case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
+        case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
 }
 }
 
-NetGuard::NetGuard() { for (int i = 0; i < 64; ++i) { tokens[i] = -1.0; tokenTime[i] = 0.0; } }
+NetGuard::NetGuard() { for (int i = 0; i < kGuardKinds; ++i) { tokens[i] = -1.0; tokenTime[i] = 0.0; } }
 
 GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
     if (g.last >= 0.0) g.violations = std::max(0.0, g.violations - (now - g.last)); // (decay, also when no message)
@@ -47,7 +58,7 @@ GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFor
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;
-    const Limit lim = (k >= 0 && k < 64) ? LimitOf(kind) : Limit{ 0, 0 };
+    const Limit lim = (k >= 0 && k < kGuardKinds) ? LimitOf(kind) : Limit{ 0, 0 };
     auto bad = [&](const char* w) { why = w; g.violations += 1.0; ++g.dropped; return g.violations > kKickAt ? GuardVerdict::Kick : GuardVerdict::Drop; };
     if (bytes > kGuardMaxBytes) return bad("oversized message");
     if (lim.burst <= 0.0) return bad("a message kind clients don't send");
@@ -96,6 +107,7 @@ bool NetGuard_Test() {
         NetGuard g;
         check(NetGuard_Admit(g, NetMsg::Input, 10000, true, 0.0, why) == GuardVerdict::Drop && why == "oversized message", "oversized dropped");
         check(NetGuard_Admit(g, NetMsg::PlayerState, 40, true, 0.1, why) == GuardVerdict::Drop, "a server-only kind from a client dropped");
+        { NetGuard sg; std::string w; check(NetGuard_Admit(sg, NetMsg::SetGem, 80, true, 0.0, w) == GuardVerdict::Accept, "a client's SetGem admitted (#2649)"); }
         check(NetGuard_Admit(g, NetMsg::Input, 40, false, 0.2, why) == GuardVerdict::Drop && why == "malformed message", "malformed dropped");
         bool kicked = false;
         for (int i = 0; i < 200 && !kicked; ++i) kicked = NetGuard_Admit(g, NetMsg::Count, 8, false, 0.3 + i * 0.01, why) == GuardVerdict::Kick;
@@ -110,3 +122,51 @@ bool NetGuard_Test() {
     printf("bench: net guard (#349): normal play, a hitch, a chat flood, garbage, decay -> %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2597): the cast request's bucket, and the table's head-room ----
+#include <gtest/gtest.h>
+
+TEST(NetGuardCast, ThirtyRequestsInASecondAdmitAtMostTwelveAndNeverKick) {
+    NetGuard g; std::string why;
+    int admitted = 0; bool kicked = false;
+    for (int i = 0; i < 30; ++i) { // (all within one frame: the burst, no refill)
+        const GuardVerdict v = NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 10.0, why);
+        admitted += v == GuardVerdict::Accept; kicked |= v == GuardVerdict::Kick;
+    }
+    EXPECT_EQ(admitted, 12) << "the burst";
+    EXPECT_FALSE(kicked) << "18 drops are far from the kick";
+    EXPECT_EQ(g.dropped, 18u);
+    EXPECT_EQ(why, "too many messages");
+}
+
+TEST(NetGuardCast, RefillsSixASecond) {
+    NetGuard g; std::string why;
+    for (int i = 0; i < 12; ++i) EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 0.0, why), GuardVerdict::Accept);
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 0.0, why), GuardVerdict::Drop);
+    int admitted = 0;
+    for (int i = 0; i < 20; ++i) admitted += NetGuard_Admit(g, NetMsg::CastRequest, 18, true, 1.0, why) == GuardVerdict::Accept;
+    EXPECT_EQ(admitted, 6) << "one second later: six more";
+}
+
+TEST(NetGuardCast, MalformedIsAViolationAndServerKindsAreRefused) {
+    NetGuard g; std::string why;
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastRequest, 18, false, 0.0, why), GuardVerdict::Drop);
+    EXPECT_EQ(why, "malformed message");
+    EXPECT_DOUBLE_EQ(g.violations, 1.0);
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::CastResult, 16, true, 0.1, why), GuardVerdict::Drop) << "the server's kind, from a client";
+    EXPECT_EQ(why, "a message kind clients don't send");
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::SpellFx, 52, true, 0.2, why), GuardVerdict::Drop);
+    // slot 6 does not parse: the host's NetWellFormed is what feeds `wellFormed`
+    NetWriter w; NetWrite(w, MsgCastRequest{ 1, 0, 6, 0 });
+    EXPECT_FALSE(NetWellFormed(w.bytes));
+    NetWriter ok; NetWrite(ok, MsgCastRequest{ 1, 0, 5, 0 });
+    EXPECT_TRUE(NetWellFormed(ok.bytes));
+}
+
+TEST(NetGuardCast, TheTableHoldsEveryKind) {
+    EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
+    EXPECT_EQ((int)NetMsg::SkillSlot, 65);
+    EXPECT_EQ((int)NetMsg::GearBench, 66);
+}
+#endif

@@ -8,6 +8,7 @@
 #include <map>
 #include "damage.h" // (#1215) resistances and status effects
 #include "defense.h" // (#1218)
+#include "armour.h" // (#1220) armour worn over the suit
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -21,7 +22,12 @@ class Scene;
 // respawns you at the ship.
 struct SurvivalState {
     float oxygen = 100.0f, power = 100.0f, health = 100.0f;   // 0..100
-    Resistances resist;              // (#1215) per damage type and flat armour (armour pieces will set it, #1220)
+    Resistances resist;              // (#1215) per damage type and flat armour; Combat_RefreshArmour sets it from the worn armour (#1220)
+    ArmourWorn worn;                 // (#1220) armour worn over the suit, one id per slot (saved: armour_worn line; local player only)
+    float armourPoise = 0.0f;        // (#1220) extra max poise from the worn pieces (Combat_DamageFor adds it to Poise_PlayerMax)
+    float loadKg = 0.0f;             // (#1220) worn armour + the held weapon, kg (not saved)
+    LoadClass loadClass = LoadClass::Light; // (#1220) from loadKg (Armour_LoadClassOf)
+    float staminaScale = 1.0f;       // (#1220) the load class's stamina cost multiplier (sprint, dodge, block, swing)
     StatusState status;              // (#1215) burn, chill, bleed, poison (shock is an instant interrupt)
     float fallDamageTaken = 0.0f;   // health lost to hard landings so far (not saved; tests tell it from other damage, #439)
     const char* lastHarm = "";      // (#844) what last took health: fall, hit, vacuum, suffocation, starvation, heat (not saved; logs)
@@ -74,6 +80,10 @@ struct SurvivalState {
     bool hyperArmour = false;                                 // (#1217) in a heavy or two-handed wind-up now: hits don't stagger
     // (#1218) Parry, dodge and the winded state (defense.h).
     double blockStartedAt = -1e9;                             // sim time the block was raised (the parry window counts from it)
+    // (#1776) An RMB tap parries, a hold blocks: the press opens the parry window; held past it (or past a parry that
+    // landed) is the block. parryReadyAt: the next tap that can parry (a short recovery after each).
+    bool rmbHeld = false, parrying = false, parryLanded = false;
+    double rmbDownAt = -1e9, parryStartedAt = -1e9, parryReadyAt = 0.0;
     float windedLeft = 0.0f;                                  // s winded left (ran out of stamina: no heavies, no dodge, slow walk)
     bool staminaEmpty = false;                                // at 0 last step (the winded state starts once per emptying)
     float dodgeInvuln = 0.0f;                                 // s of a dodge's invulnerability left
@@ -95,11 +105,16 @@ extern SurvivalState& survival; // the local PlayerSession's (#313)
 
 // The world's difficulty (saved with it; new worlds take settings.difficulty): 0 peaceful (no night
 // threats or hostile animals, hunger x0.6, extra food to start), 1 normal, 2 hard (no Map in the
-// starting kit, hunger x1.25, threats bite harder and come more often).
+// starting kit, hunger x1.25, threats bite harder and come more often),
+// 3 easy (hostiles on, threat x0.6, hunger x0.8, night spawns as normal).
+constexpr int kDifficultyMax = 3; // highest world difficulty value (3 = easy, appended after hard so saves keep their numbers, #3278)
 extern int worldDifficulty;
 float Difficulty_HungerScale();
-float Difficulty_ThreatScale(); // 0 peaceful, 1 normal, 1.5 hard
+float Difficulty_ThreatScale(); // 0 peaceful, 0.6 easy, 1 normal, 1.5 hard
 const char* Difficulty_Name(int d);
+const char* Difficulty_Blurb(int d); // one line for menus: 0 peaceful, 3 easy, 2 hard, else normal
+int Difficulty_MenuOrder(int slot);  // menu slot 0..3 -> difficulty value: {0, 3, 1, 2}
+int Difficulty_MenuSlot(int d);      // inverse: 0->0, 3->1, 1->2, 2->3
 
 struct PlayerInput;
 void Survival_Update(Scene& world, float dt, const PlayerInput& in);
@@ -159,6 +174,9 @@ struct QuestBookState {
     // a team book keeps its own, the sum of what its members obtained on the server.
     bool ownObtained = false;
     std::unordered_map<std::string, double> obtained;
+    // (#1728) What the book's machines finished (a recipe's outputs, whether or not anyone took them). A "get" task counts the larger
+    // of obtained and made per item (an item both made and taken counts once). Saved as "made" lines (old saves: empty).
+    std::unordered_map<std::string, double> made;
 };
 QuestBookState& QuestBook_LocalState();
 void QuestBook_Select(QuestBookState* book);         // nullptr: the local one again
@@ -167,8 +185,12 @@ QuestBookState& QuestBook_Selected();
 // these while it evaluates a team's book (the completing player is paid through Host_Give; the team hears the news).
 inline std::function<void(const std::string& item, int count)> gQuestReward;
 inline std::function<void(const std::string& text)> gQuestNews;
+// (#1271 L6b-2) Whether a tier may close beyond its tasks (the research milestone of tiers 3-7); unset: tasks alone.
+inline std::function<bool(int tier)> gQuestTierGate;
 void QuestBook_Update();
 void QuestBook_NotePlaced(const std::string& item);
+void QuestBook_NoteMade(const std::string& item, double n = 1.0); // (#1728) a machine of this book finished n of item
+double QuestBook_MadeCap(const std::string& item);                 // (#1728) the most any "get" task or node asks of it (0: none)
 // Events counted for "do <event> <n>" tasks (eat, feed, penned, till, plant, harvest, waypoint, modules, explored).
 void QuestBook_Count(const std::string& event, double n = 1.0);
 void QuestBook_AtLeast(const std::string& event, double value); // a running maximum (penned animals, modules fitted)

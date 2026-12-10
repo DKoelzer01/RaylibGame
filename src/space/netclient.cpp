@@ -1,11 +1,17 @@
 #include "netclient.h"
+#include "focusbooks.h"
+#include "mana.h"
+#include "spellfx.h"
+#include "spelltokens.h"
 #include "playerrecord.h"
 #include "commandline.h"
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "teamquests.h"
 #include "teamstore.h"
+#include "tome.h"
 #include "factory.h"
 #include "farming.h"
 #include "claims.h"
@@ -23,8 +29,10 @@
 #include "world.h"
 #include "inventory.h"
 #include "voxel.h"
+#include "erosion.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "multiblock.h"
 #include "player.h"
 #include "scene.h"
 #include "simclock.h"
@@ -38,6 +46,21 @@
 #include <cstdio>
 #include <vector>
 #include <set>
+#include <random>
+
+// The server's inventory is the truth: ours follows its deltas. Plain items by amount (hundredths); an item with its own
+// record (#1446) one at a time: +1 into a free cell, -1 the cell holding exactly that record, 0 that record rewritten.
+void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
+    if (d.data.empty()) {
+        if (d.amount > 0.0) inv.addAmount(d.item, d.amount); else inv.removeAmount(d.item, -d.amount);
+        return;
+    }
+    if (d.amount > 0.0) { ++inv.muted; inv.addInstance(d.item, d.data); --inv.muted; return; } // (the pickup feed: from the server's own)
+    const int cell = inv.findInstance(d.item, d.data);
+    if (cell < 0) return; // not here (a client that joined after it changed): nothing to follow
+    if (d.amount < 0.0) inv.takeInstance(cell);
+    else inv.setInstanceData(cell, d.newData);
+}
 
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
@@ -59,7 +82,21 @@ namespace {
         Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true);
     }
     std::string Commit() { return Build_CommitOf(kGameVersion); } // (#1906) the hash, not "changes" from " +local changes"
+    void BakeEnd(NetClient& c, bool whole) { // (#998) the download's end: the file goes into the cache, or away
+        if (c.bakeFile) fclose(c.bakeFile);
+        c.bakeFile = nullptr;
+        uint64_t hash = 0;
+        uint64_t there = 0;
+        if (whole && PlanetErosion::PeekHash(c.bakePath, there) && there == c.welcome.bakeHash) remove(c.bakeTmp.c_str()); // (another client on this PC got it first)
+        else if (whole && PlanetErosion::PeekHash(c.bakeTmp, hash) && hash == c.welcome.bakeHash) {
+            remove(c.bakePath.c_str()); // (rename does not replace a file on Windows)
+            whole = rename(c.bakeTmp.c_str(), c.bakePath.c_str()) == 0;
+            if (!whole) remove(c.bakeTmp.c_str());
+        } else { whole = false; remove(c.bakeTmp.c_str()); }
+        c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
+    }
     void End(NetClient& c, NetClient::State s) {
+        if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         c.conn = 0;
         c.state = s;
@@ -77,6 +114,17 @@ namespace {
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
+                if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
+                return;
+            }
+            case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
+                MsgBakeData d;
+                if (c.bake != NetClient::Bake::Fetching || !NetRead(r, d) || d.hash != c.welcome.bakeHash) return;
+                if (d.total == 0 || d.offset != c.bakeGot || (c.bakeTotal != 0 && d.total != c.bakeTotal)) { BakeEnd(c, false); return; } // (refused, or out of step)
+                c.bakeTotal = d.total;
+                if (fwrite(d.bytes.data(), 1, d.bytes.size(), c.bakeFile) != d.bytes.size()) { BakeEnd(c, false); return; }
+                c.bakeGot += d.bytes.size();
+                if (c.bakeGot == c.bakeTotal) BakeEnd(c, true);
                 return;
             }
             case NetMsg::Reject: {
@@ -133,13 +181,13 @@ namespace {
                 if (!p) return;
                 TerrainEdit e{};
                 e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint;
-                e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0;
+                e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
                 if (e.box) {
                     e.half = { t.hx, t.hy, t.hz };
                     e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
                     e.az = Vector3CrossProduct(e.ax, e.ay);
                 }
-                ApplyTerrainEdit(*p, e);
+                ApplyTerrainEdit(*p, e, EditCause::Remote);
                 return;
             }
             case NetMsg::EditRefused: {
@@ -152,8 +200,8 @@ namespace {
                 MsgInventoryDelta d;
                 if (c.state != NetClient::State::Joined || !NetRead(r, d)) return;
                 ++c.inventoryDeltas;
-                if (c.inventory) { if (d.amount > 0.0) c.inventory->addAmount(d.item, d.amount); else c.inventory->removeAmount(d.item, -d.amount); }
-                else c.pendingInventory.push_back({ d.item, d.amount }); // (#803) before the game attached its inventory: kept for then
+                if (c.inventory) ApplyInventoryDelta(*c.inventory, d);
+                else c.pendingInventory.push_back(d); // (#803) before the game attached its inventory: kept for then
                 return;
             }
             case NetMsg::PlotEdit: { // (#330) in the server's order; a host in this process already changed the world
@@ -177,6 +225,11 @@ namespace {
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
+                } else if (e.op == NetPartOp::BeltAdd || e.op == NetPartOp::BeltRemove) { // (#2054) the server's belt layout
+                    NetClient_ApplyBeltEdit(*plot, e);
+                } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
+                    const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
+                    if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
                 } else plot->remove((int)e.partIndex);
                 return;
             }
@@ -274,6 +327,7 @@ namespace {
                 MsgCreatureFx fx;
                 if (c.state != NetClient::State::Joined || !NetRead(r, fx)) return;
                 ++c.creatureFxMsgs;
+                for (const MsgCreatureFx::Shot& s : fx.shots) if (s.kind > 2) ++c.playerShotsHeard; // (#1222: past the creature rows)
                 if (gAnimalsReplicated) Animals_ApplyFx(fx);
                 return;
             }
@@ -287,12 +341,15 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
                 MsgMachineView v;
                 if (c.state != NetClient::State::Joined || !NetRead(r, v)) return;
                 ++c.machineViews;
+                c.lastMachineView = v;
                 if (Planetoid* b = Planetoid::findNet(v.body)) Factory::SetRemoteView({ b->id, v.plot, v.part }, v.view);
                 return;
             }
@@ -301,6 +358,18 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
                 ++c.machineStates;
                 if (Planetoid* b = Planetoid::findNet(s.body)) Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                return;
+            }
+            case NetMsg::BeltSnapshot: { // (#1735) a near plot's belts to replay from
+                MsgBeltSnapshot s;
+                if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
+                c.belts.onSnapshot({ s.body, s.plot }, s.snap, s.names, GetTime());
+                return;
+            }
+            case NetMsg::BeltSteps: { // (#1735) the next belt steps of a plot (NetClient_Update plays them)
+                MsgBeltSteps s;
+                if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
+                c.belts.onSteps({ s.body, s.plot }, s.epoch, s.first, s.steps, s.checksum, s.names, GetTime());
                 return;
             }
             case NetMsg::Plants: { // (#335) plants the server removed (felled, picked up): gone here too, regrowing on the shared clock
@@ -326,8 +395,61 @@ namespace {
                     Skills_LoadLine(s, k.text.substr(a, b - a).c_str());
                     a = b + 1;
                 }
+                Skills_ValidateSlots(s); // (#3377) a slot line the table no longer allows is dropped
                 c.skills = s;
                 ++c.skillStates;
+                return;
+            }
+            case NetMsg::MagicState: { // (#2400) our magic state as the server keeps it: the whole state, replacing ours
+                MsgMagicState k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                MagicPlayerState m;
+                PotionState p;
+                size_t a = 0;
+                while (a < k.text.size()) {
+                    size_t b = k.text.find('\n', a);
+                    if (b == std::string::npos) b = k.text.size();
+                    const std::string line = k.text.substr(a, b - a);
+                    if (!Potion_LoadLine(p, line.c_str())) MagicSight_LoadLine(m, line.c_str());
+                    a = b + 1;
+                }
+                c.magic = m;
+                c.potions = p;
+                ++c.magicStates;
+                CastGate_MagicState(c.cast); // (#2597) the pool is the server's again: nothing spent is pending
+                return;
+            }
+            case NetMsg::CastResult: { // (#2597) what became of our cast request: the wind-up bar, the gate, the HUD's toasts
+                MsgCastResult k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                ++c.castResultMsgs;
+                c.lastCastResult = k;
+                CastGate_Result(c.cast, k, GetTime());
+                c.castResults.push_back(k);
+                while (c.castResults.size() > 64) c.castResults.pop_front();
+                return;
+            }
+            case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
+                MsgSpellFx f;
+                if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
+                ++c.spellFxMsgs;
+                c.lastSpellFx = f;
+                if (gNetRole != NetRole::Client) return; // (a host in this process showed it itself)
+                const Planetoid* b = Planetoid::findNet(f.body);
+                if (!b) return;
+                std::string code;
+                for (char ch : f.code) if (ch) code.push_back(ch);
+                const Vector3 at{ (float)f.x, (float)f.y, (float)f.z };
+                if (f.kind == kNetSpellFxDeliver) SpellFx_Deliver(code, *b, at);
+                else if (f.kind == kNetSpellFxLight) {
+                    const int t = SpellTokens_FindCode(code);
+                    const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
+                    SpellFx_Light(b, at, f.a, f.b, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
+                } else if (f.kind == kNetSpellFxBurst) { // (#2808) a burst's ring, radius `a` dm, in its first effect's colour
+                    const int t = SpellTokens_FindCode(code);
+                    const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
+                    SpellFx_Ring(b, at, f.a, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
+                }
                 return;
             }
             case NetMsg::Claims: { // (#343) the land claims: the map's circles and the border near another team's
@@ -363,8 +485,29 @@ namespace {
             case NetMsg::TeamStore: { // (#1886) our team's research, explored map and blueprint library as the server keeps them
                 MsgTeamStore t;
                 if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if ((int)t.team != c.teamStoreTeam) { c.tomeVersion = 0; c.tomePages.clear(); } // (#2592) another team's tome has its own versions: the TomePages after this store replaces it
                 ++c.teamStores; c.teamStoreTeam = (int)t.team; c.teamStoreText = t.text;
                 if (gNetRole == NetRole::Client) TeamStore_ApplyFromHost((int)t.team, t.text); // (a host in this process has the real ones)
+                return;
+            }
+            case NetMsg::TomePages: { // (#2592) our team's written tome pages as the server keeps them: the whole set, replacing ours
+                MsgTomePages t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if (t.version < c.tomeVersion) return; // (an older set that arrived late)
+                ++c.tomePageMsgs; c.tomeVersion = t.version; c.tomePages = t.pages;
+                if (gNetRole == NetRole::Client && c.teamStoreTeam) { // (a host in this process has the real tome)
+                    TomeState& tome = Tome_Team(c.teamStoreTeam);
+                    tome.pages.clear(); tome.pages.insert(t.pages.begin(), t.pages.end()); tome.version = t.version; // (its effects come with MagicState and magicsight.cpp's Tome_ApplyEffects)
+                }
+                return;
+            }
+            case NetMsg::FocusSlot: { // (#2595) one slot of a focus book as the server keeps it; a client mirrors it (a host in this process has the real table)
+                MsgFocusSlot f;
+                if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
+                ++c.focusSlotMsgs;
+                c.lastFocusSlot = f;
+                c.focusBooksHeard.insert(f.book);
+                if (gNetRole == NetRole::Client) FocusBooks_Mirror(f.book, f.slot, f.program);
                 return;
             }
             case NetMsg::Graves: { // (#804) the server's graves: drawn here; ours (and our team's) marked on the compass
@@ -453,7 +596,7 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c) {
     if (c.state == NetClient::State::Idle || c.state == NetClient::State::Rejected || c.state == NetClient::State::Closed) return;
     if (c.inventory && !c.pendingInventory.empty()) { // (#803) deltas that arrived before the inventory was attached
-        for (const auto& [item, amount] : c.pendingInventory) { if (amount > 0.0) c.inventory->addAmount(item, amount); else c.inventory->removeAmount(item, -amount); }
+        for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
     if (!c.syncHold && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
@@ -498,7 +641,21 @@ void NetClient_Update(NetClient& c) {
         return;
     }
     if (c.state == NetClient::State::Joined && now - c.lastPing >= 1.0) { SendMsg(c, MsgPing{ ++c.pingSeq, now }); c.lastPing = now; }
+    if (c.state == NetClient::State::Joined) // (#1735) the belts play on; a drifted replica asks for a snapshot
+        for (const BeltClient::Key& k : c.belts.advance(GetFrameTime(), now)) SendMsg(c, MsgBeltResync{ k.first, k.second });
     if (now - c.lastHeard > kClientSilentTimeout || !Net_IsConnected(c.conn)) { c.bye = NetBye::TimedOut; End(c, NetClient::State::Closed); }
+}
+
+bool NetClient_FetchBake(NetClient& c, const std::string& path) {
+    if (c.state != NetClient::State::Joined || c.welcome.bakeHash == 0 || c.bake == NetClient::Bake::Fetching) return false;
+    c.bakePath = path;
+    c.bakeTmp = path + ".dl" + std::to_string(std::random_device{}() & 0xFFFFFu); // (per download: two clients on one PC share the cache)
+    c.bakeFile = fopen(c.bakeTmp.c_str(), "wb");
+    if (!c.bakeFile) { c.bake = NetClient::Bake::Failed; return false; }
+    c.bakeGot = c.bakeTotal = 0;
+    c.bake = NetClient::Bake::Fetching;
+    SendMsg(c, MsgBakeWant{ c.welcome.bakeHash });
+    return true;
 }
 
 void NetClient_Disconnect(NetClient& c) {
@@ -695,9 +852,116 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     return q.seq;
 }
 
+bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
+    if (e.op == NetPartOp::BeltRemove) return plot.removeBelt((int)e.belt.id);
+    if (e.op != NetPartOp::BeltAdd || e.belt.id == 0) return false;
+    ConduitRun run;
+    run.material = e.belt.material;
+    for (size_t i = 0; i + 2 < e.belt.points.size(); i += 3) run.points.push_back({ e.belt.points[i], e.belt.points[i + 1], e.belt.points[i + 2] });
+    const int id = plot.addBelt(std::move(run));
+    if (id == 0) return false;
+    // The server's id (the same one when both plots hold the same belts: addBelt gives the next free id); kept so a
+    // later BeltRemove finds it either way.
+    if (id != (int)e.belt.id) for (ConduitRun& b : plot.belts) if (b.id == id) b.id = (int)e.belt.id;
+    return true;
+}
+
+uint32_t NetClient_RequestBelt(NetClient& c, const Planetoid& body, const Plot& plot, const ConduitRun& run, int removeId) {
+    if (c.state != NetClient::State::Joined) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.body = body.netId; q.plot = plot.id;
+    if (removeId > 0) { q.op = NetPartOp::BeltRemove; q.belt.id = (uint32_t)removeId; }
+    else {
+        if (run.points.size() < 2 || run.points.size() > kNetBeltPointsMax) return 0;
+        q.op = NetPartOp::BeltAdd; q.belt.material = run.material;
+        for (const CInt3& p : run.points) { q.belt.points.push_back(p.x); q.belt.points.push_back(p.y); q.belt.points.push_back(p.z); }
+    }
+    SendMsg(c, q);
+    return q.seq;
+}
+
+uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& plot, int partIndex, bool formed) {
+    if (c.state != NetClient::State::Joined || partIndex < 0) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::Form; q.body = body.netId; q.plot = plot.id; q.partIndex = (uint32_t)partIndex; q.formed = formed ? 1 : 0;
+    SendMsg(c, q);
+    return q.seq;
+}
+
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
+}
+
+bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name) {
+    if (c.state != NetClient::State::Joined || !c.conn) return false;
+    MsgMapPin m; m.add = add; m.body = body; m.name = name;
+    m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
+    SendMsg(c, m);
+    ++c.mapPinsSent;
+    return true;
+}
+
+bool NetClient_SendFocusEdit(NetClient& c, const std::string& item, uint32_t book, int slot, const std::string& program) {
+    if (c.state != NetClient::State::Joined || !c.conn || item.empty() || slot < 0 || slot >= kFocusBookSlots) return false;
+    SendMsg(c, MsgFocusEdit{ item, book, (uint8_t)slot, program });
+    return true;
+}
+
+// ---- (#2597) the cast gate ----
+bool CastGate_MaySend(const CastGate& g, double now) {
+    if (g.winding && now <= g.windEnd + kCastGateTimeout) return false; // (past that: the answer never came)
+    return now >= g.readyAt;
+}
+uint32_t CastGate_Sent(CastGate& g, double now, int predictedWindupMs) {
+    if (++g.seq == 0) g.seq = 1;
+    g.winding = true;
+    g.windStart = now;
+    g.windEnd = now + std::max(0, predictedWindupMs) / 1000.0;
+    return g.seq;
+}
+void CastGate_Result(CastGate& g, const MsgCastResult& m, double now) {
+    const NetCastOutcome o = (NetCastOutcome)m.outcome;
+    if (o == NetCastOutcome::Refunded) { g.pendingSpentTenths = std::max(0, g.pendingSpentTenths - (int)m.refundTenths); return; }
+    if (o == NetCastOutcome::Cast || o == NetCastOutcome::Fizzled) g.pendingSpentTenths += m.spentTenths;
+    if (m.seq != g.seq) return;
+    if (o == NetCastOutcome::WindupStarted) { g.windEnd = g.windStart + m.waitMs / 1000.0; return; } // (the bar's true length)
+    g.winding = false;
+    g.readyAt = now + m.waitMs / 1000.0;
+}
+void CastGate_MagicState(CastGate& g) { g.pendingSpentTenths = 0; }
+bool CastGate_Winding(const CastGate& g, double now, float& fraction) {
+    fraction = 0.0f;
+    if (!g.winding || now > g.windEnd + kCastGateTimeout) return false;
+    fraction = g.windEnd > g.windStart ? (float)std::min(1.0, std::max(0.0, (now - g.windStart) / (g.windEnd - g.windStart))) : 1.0f;
+    return true;
+}
+
+uint32_t NetClient_Cast(NetClient& c, uint32_t book, int slot, uint64_t hint, int predictedWindupMs) {
+    if (c.state != NetClient::State::Joined || !c.conn || slot < 0 || slot >= kFocusSlots) return 0;
+    const double now = GetTime();
+    if (!CastGate_MaySend(c.cast, now)) return 0;
+    const uint32_t seq = CastGate_Sent(c.cast, now, predictedWindupMs);
+    SendMsg(c, MsgCastRequest{ seq, book, (uint8_t)slot, hint });
+    ++c.castsSent;
+    return seq;
+}
+bool NetClient_SendCastRaw(NetClient& c, const MsgCastRequest& m) {
+    if (c.state != NetClient::State::Joined || !c.conn) return false;
+    SendMsg(c, m);
+    return true;
+}
+
+bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page) {
+    if (c.state != NetClient::State::Joined || !c.conn || page.empty() || page.size() > kMaxTomePageId) return false;
+    SendMsg(c, MsgTomeUnlock{ page });
+    return true;
+}
+
+bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& node) {
+    if (c.state != NetClient::State::Joined || !c.conn) return false;
+    SendMsg(c, MsgResearchQueue{ op, node });
+    return true;
 }
 
 // ---- Join sync (#776) helpers ----
@@ -809,13 +1073,17 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
         TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(next() % 100) / 100.0f; e.carve = true;
         edits.push_back(e);
     }
-    ApplyTerrainEdits(*p, edits.data(), edits.size());
+    ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
+}
+void NetClient_Fire(NetClient& c, const MsgFire& f) {
+    if (c.state != NetClient::State::Joined || !f.body) return;
+    SendMsg(c, f);
 }
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action) {
     if (c.state != NetClient::State::Joined || !netId || action < 1 || action > 2) return;
@@ -841,9 +1109,19 @@ void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     MsgSkillSpend q; q.perk = perk;
     SendMsg(c, q);
 }
-void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi) { // (#865)
+void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
+    if (c.state != NetClient::State::Joined || perk.empty()) return;
+    MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
+    SendMsg(c, q);
+}
+void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
     if (c.state != NetClient::State::Joined || item.empty() || centi <= 0) return;
-    MsgDropItems q; q.item = item; q.centi = centi;
+    MsgDropItems q; q.item = item; q.centi = data.empty() ? centi : 100; q.data = data;
     SendMsg(c, q);
 }
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count) { // (#866)
@@ -851,9 +1129,14 @@ void NetClient_CreativeGive(NetClient& c, const std::string& item, int count) { 
     MsgCreativeGive q; q.item = item; q.count = (uint32_t)std::max(0, count);
     SendMsg(c, q);
 }
-void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which) { // (#332)
+void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem) { // (#1219)
+    if (c.state != NetClient::State::Joined) return;
+    MsgSetGem q; q.item = item; q.data = data; q.gem = gem;
+    SendMsg(c, q);
+}
+void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data) { // (#332; #1446 data)
     if (c.state != NetClient::State::Joined || part < 0) return;
-    MsgMachineAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.action = (uint8_t)action; a.item = item;
+    MsgMachineAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.action = (uint8_t)action; a.item = item; a.data = data;
     a.count = (uint16_t)std::clamp(count, 0, 65535); a.slot = (uint8_t)std::clamp(slot, 0, 255); a.which = (uint8_t)std::clamp(which, 0, 2);
     SendMsg(c, a);
 }
@@ -862,3 +1145,159 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
     MsgPlantAction a; a.action = (uint8_t)action; a.body = bodyNetId; a.plant = plant; a.x = ground.x; a.y = ground.y; a.z = ground.z; a.seed = seed;
     SendMsg(c, a);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#1446): a client follows the server's items with their own data ----
+#include "unit_helpers.h"
+
+TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
+    UnitTest::EnsureItemDB();
+    Inventory server; server.journal = true;
+    Inventory client;
+    const int a = server.addInstance("stone_pickaxe", "h=flint;w=0");
+    server.addInstance("stone_pickaxe", "h=granite;w=5");
+    server.setInstanceData(a, "h=flint;w=9");
+    server.takeInstance(server.findInstance("stone_pickaxe", "h=granite;w=5"));
+    server.addInstance("iron_ingot", "q=104");
+    for (const Inventory::InstanceChange& ch : server.instanceLog)
+        ApplyInventoryDelta(client, MsgInventoryDelta{ ch.id, (double)ch.sign, ch.data, ch.newData });
+    EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+    EXPECT_GE(client.findInstance("stone_pickaxe", "h=flint;w=9"), 0) << "the wear update followed";
+    EXPECT_LT(client.findInstance("stone_pickaxe", "h=granite;w=5"), 0) << "the taken one went";
+    EXPECT_GE(client.findInstance("iron_ingot", "q=104"), 0);
+    // Plain deltas keep working beside them.
+    ApplyInventoryDelta(client, MsgInventoryDelta{ "iron_ingot", 3.0, {}, {} });
+    EXPECT_EQ(client.count("iron_ingot"), 3);
+    EXPECT_EQ(client.countInstances("iron_ingot"), 1);
+    // A change to an item the client never heard of: nothing happens.
+    ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
+    EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2597): the client's cast gate (spec 5.2) ----
+#include <gtest/gtest.h>
+
+namespace {
+MsgCastResult GateResult(uint32_t seq, NetCastOutcome o, int waitMs, int spent = 0, int refund = 0) {
+    MsgCastResult m; m.seq = seq; m.outcome = (uint8_t)o; m.waitMs = (uint16_t)waitMs; m.spentTenths = (uint16_t)spent; m.refundTenths = (uint16_t)refund;
+    return m;
+}
+}
+
+TEST(CastGate, NoSendWhileAWindupIsShown) {
+    CastGate g;
+    EXPECT_TRUE(CastGate_MaySend(g, 10.0)) << "nothing sent yet";
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    EXPECT_EQ(seq, 1u);
+    float f = -1.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.0, f));
+    EXPECT_FLOAT_EQ(f, 0.0f);
+    for (double t = 10.0; t < 10.35; t += 1.0 / 60.0) EXPECT_FALSE(CastGate_MaySend(g, t)) << "a held key sends nothing more, t " << t;
+    EXPECT_FALSE(CastGate_MaySend(g, 11.0)) << "the bar is over but the answer is still awaited";
+}
+
+TEST(CastGate, WindupStartedCorrectsTheBarLength) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0, 350);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 800), 10.05);
+    float f = 0.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.4, f));
+    EXPECT_NEAR(f, 0.5f, 1e-4f) << "half of the server's 800 ms, from the press";
+    EXPECT_FALSE(CastGate_MaySend(g, 10.4));
+    EXPECT_TRUE(CastGate_Winding(g, 10.9, f));
+    EXPECT_FLOAT_EQ(f, 1.0f) << "full while the cast's answer is on its way";
+}
+
+TEST(CastGate, NoSendBeforeTheWaitHasPassed) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 350), 10.02);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Cast, 500, 120), 10.37);
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.38, f)) << "the cast ends the bar";
+    EXPECT_EQ(g.pendingSpentTenths, 120);
+    EXPECT_FALSE(CastGate_MaySend(g, 10.38));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.86));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.88)) << "500 ms after the cast";
+    EXPECT_EQ(CastGate_Sent(g, 10.88), seq + 1);
+}
+
+TEST(CastGate, ARefusalOrAnInterruptEndsTheBarAndWaits) {
+    CastGate g;
+    uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refused, 200), 10.03);
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.04, f));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.2));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.24));
+    seq = CastGate_Sent(g, 10.24);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::WindupStarted, 350), 10.26);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Interrupted, 200), 10.30);
+    EXPECT_FALSE(CastGate_Winding(g, 10.31, f));
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "an interrupt spends nothing";
+    EXPECT_FALSE(CastGate_MaySend(g, 10.45));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.51));
+}
+
+TEST(CastGate, AnotherRequestsResultLeavesTheGateAlone) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq + 100, NetCastOutcome::Refused, 0), 10.01); // (a raw send's answer)
+    float f = 0.0f;
+    EXPECT_TRUE(CastGate_Winding(g, 10.02, f));
+    EXPECT_FALSE(CastGate_MaySend(g, 10.02));
+}
+
+TEST(CastGate, TheGateOpensAgainWhenNoAnswerComes) {
+    CastGate g;
+    CastGate_Sent(g, 10.0, 350);
+    EXPECT_FALSE(CastGate_MaySend(g, 10.35 + kCastGateTimeout - 0.01));
+    EXPECT_TRUE(CastGate_MaySend(g, 10.35 + kCastGateTimeout + 0.01));
+    float f = 0.0f;
+    EXPECT_FALSE(CastGate_Winding(g, 10.35 + kCastGateTimeout + 0.01, f)) << "and the bar is gone";
+}
+
+TEST(CastGate, PendingSpendUntilTheNextMagicState) {
+    CastGate g;
+    const uint32_t seq = CastGate_Sent(g, 10.0);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Cast, 500, 120), 10.4);
+    EXPECT_EQ(g.pendingSpentTenths, 120);
+    EXPECT_FLOAT_EQ(MagicSight_ShownPool(50.0f, g.pendingSpentTenths), 38.0f) << "the HUD's pool: 12.0 less";
+    EXPECT_FLOAT_EQ(MagicSight_ShownPool(5.0f, g.pendingSpentTenths), 0.0f);
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refunded, 0, 0, 90), 10.5);
+    EXPECT_EQ(g.pendingSpentTenths, 30) << "a refund before the state gives back";
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Refunded, 0, 0, 90), 10.6);
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "never below nothing";
+    CastGate_Result(g, GateResult(seq, NetCastOutcome::Fizzled, 500, 60), 10.7);
+    EXPECT_EQ(g.pendingSpentTenths, 60);
+    CastGate_MagicState(g);
+    EXPECT_EQ(g.pendingSpentTenths, 0) << "the server's pool is the truth again";
+}
+
+TEST(CastGate, ClientCastNeedsAJoinedClientAndAValidSlot) {
+    NetClient c;
+    EXPECT_EQ(NetClient_Cast(c, 0, 0, 0), 0u) << "not joined";
+    EXPECT_FALSE(NetClient_SendCastRaw(c, MsgCastRequest{ 1, 0, 0, 0 }));
+    EXPECT_EQ(c.castsSent, 0);
+    EXPECT_EQ(c.cast.seq, 0u);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit test (#3306): a joined client takes the Welcome's difficulty ----
+#include <gtest/gtest.h>
+TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
+    const NetRole savedRole = gNetRole; const int savedDiff = worldDifficulty;
+    gNetRole = NetRole::Client; worldDifficulty = 1;
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    MsgWelcome w; w.settings.difficulty = 2; // (NetRead accepts 0..2 here; #3300 extends the range to Easy = 3 and should add that case)
+    NetWriter wr; NetWrite(wr, w);
+    NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    EXPECT_EQ(c.state, NetClient::State::Joined);
+    EXPECT_EQ(worldDifficulty, 2);
+    gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+#endif

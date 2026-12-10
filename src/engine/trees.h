@@ -11,7 +11,8 @@
 // cube-sphere grid of 64 m tiles. A tile is built on a worker from the seed alone: 4 m cells, a
 // low-frequency forest field decides trees and bushes, and a candidate survives on grass or dirt,
 // above the beach and below the tree line, on gentle slopes, with solid ground underfoot and open
-// air above (terrain edits included). Same seed, same forests; nothing is stored.
+// air above. Existence is the generated world's; terrain edits hide or re-seat a plant, never
+// create one (#3256). Same seed, same forests; nothing is stored.
 //
 // Drawing: per body, one instance buffer per variant over all loaded tiles, rebuilt (a few times a
 // second at most) when tiles arrive or leave, positioned relative to an anchor near the camera.
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -85,7 +87,9 @@ constexpr float kTreeTileSize = 64.0f;      // m
 constexpr float kTreeInterestRange = 192.0f; // m: tiles kept around other interest centres (other players, #318)
 inline float kTreeDrawDistance = 2000.0f;    // trees (simple meshes past kTreeNearDistance); --tree-dist
 constexpr float kBushDrawDistance = 300.0f;
-constexpr float kTreeNearDistance = 200.0f; // full meshes inside this, simple ones beyond
+// Full meshes inside this, simple ones beyond. #1995 phase 4: 400 m (was 200): the swap to the few-prism far mesh shows
+// less out there, for +0.01-0.07 ms a frame at -O3 (perf/forest-view, perf/planet-view; bushes now stay full to 300 m).
+constexpr float kTreeNearDistance = 400.0f;
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and
 // +-32 m, plus long low-sun shadows and the 40 m the camera may move between batch rebuilds).
 constexpr float kTreeShadowFarReach = 355.0f, kTreeShadowNearReach = 115.0f; // from the sun axis through the camera: box half-diagonal + 40 m drift + 30 m tree
@@ -123,6 +127,14 @@ struct PlantHit {
 };
 using PlantRemovals = std::unordered_map<uint64_t, double>; // id -> world time it was removed
 
+// (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
+// density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
+// edited world (&edits) is not at one of them: the plant has lost its footing and must not float.
+bool TreeUndermined(const PlanetField& f, const TerrainDeltas& edits, const Plant& p);
+// (#3256) The game (src/space) sets this to drop what a felled plant drops (1 log of its species for a
+// tree); unset, a plant is only removed. Never set for bushes or stones (they drop nothing).
+inline std::function<void(const Planetoid& body, uint64_t plantId, const Vector3& root, const std::string& logItem)> gTreeFelled;
+
 // A trunk for collision, in body-local space (metres).
 struct Trunk {
     Vector3 base;
@@ -130,14 +142,20 @@ struct Trunk {
     float height, radius;
 };
 
+// A tile's instances by mesh. Immutable once built and shared (#2133): the batch sort reads it on a job while the main
+// thread goes on; a change (a plant removed) makes a new copy.
+struct TreeTileInstances {
+    std::vector<float> inst[kTreeMeshes];      // per mesh (TreeMeshOf): 8 floats each: body-local position, scale, up, hash
+    std::vector<uint64_t> ids[kTreeMeshes];    // per instance, parallel to inst
+    std::vector<uint16_t> meshes;              // the meshes with any instances (the sort skips the empty ~200 of 216)
+};
 struct TreeTile {
     bool ready = false;
     uint32_t version = 0;
     Vector3 centre{};                          // body-local, on the surface
-    std::vector<float> inst[kTreeMeshes];      // per mesh (TreeMeshOf): 8 floats each: body-local position, scale, up, hash
+    std::shared_ptr<const TreeTileInstances> draw = std::make_shared<TreeTileInstances>();
     std::vector<Trunk> trunks;
     std::vector<Plant> plants;                 // every tree and bush (picking)
-    std::vector<uint64_t> ids[kTreeMeshes];    // per instance, parallel to inst
     bool regrowing = false;                    // has saplings: rebuild now and then as they grow
     double builtAt = 0.0;                      // world time the build used
     bool pending = false;                      // a rebuild is queued
@@ -167,6 +185,8 @@ public:
     void setShadowSun(Vector3 dirLocal) { if (dirLocal.x * shadowSunLocal.x + dirLocal.y * shadowSunLocal.y + dirLocal.z * shadowSunLocal.z < 0.99985f) { shadowSunLocal = dirLocal; batchDirty = true; } }
     // A terrain edit: rebuild tiles it reaches (trees lose their ground, new ground may grow some).
     void onEdit(Vector3 localCentre, float radius, std::shared_ptr<const TerrainDeltas> edits);
+    // (#1791) Many at once (spheres: centre xyz, radius w): one pass over the tiles, each rebuilt once.
+    void onEdits(const std::vector<Vector4>& spheres, std::shared_ptr<const TerrainDeltas> edits);
     // Trunks within `range` of a body-local point.
     void trunksNear(Vector3 local, float range, std::vector<Trunk>& out) const;
     void plantsNear(Vector3 local, float range, std::vector<Plant>& out) const; // trees, bushes and stones (tests)
@@ -186,8 +206,13 @@ public:
 
     int loadedTiles() const { return (int)tiles.size(); }
     int instanceCount() const { return drawnInstances; }
+    // Instances the main view's GPU cull kept in the last frame (frustum + Hi-Z, #2141): reads the indirect commands
+    // back, a stall; tests only. -1 without the GPU cull.
+    int visibleInstances() const;
     // Tests: trees per species in loaded tiles within `range` of a body-local point.
     void speciesCounts(Vector3 local, float range, int out[(int)WoodSpecies::Count], int* classes = nullptr) const; // classes: kTreeClasses counts (#274)
+
+    struct BatchWork;                          // (#2133) a batch sort in flight on a job (trees.cpp)
 
 private:
     struct Shared;                             // results queue shared with worker jobs
@@ -197,6 +222,7 @@ private:
     float radius;
     std::unordered_map<TreeTileKey, TreeTile, TreeTileKeyHash> tiles;
     std::shared_ptr<const TerrainDeltas> edits; // the body's edits as last seen (tiles built with them)
+    Planetoid* fellBody = nullptr;              // (#3256) last update's body: the felled drop targets it
     std::shared_ptr<const PlantRemovals> removed; // copy-on-write, shared with tile builds
     std::shared_ptr<const std::vector<Vector4>> clearings; // xyz centre, w radius (body-local)
 
@@ -207,15 +233,26 @@ private:
     // Two detail levels: [0..kTreeMeshes) full meshes near the camera, then simple far meshes.
     unsigned int vao[kTreeSets][2 * kTreeMeshes] = {}, vbo[kTreeSets][2 * kTreeMeshes] = {};
     int count[kTreeSets][2 * kTreeMeshes] = {};
+    int capacity[kTreeSets][2 * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
     Vector3 shadowSunLocal = { 0, 0, 0 };     // (0: unknown, the caster sets use distance from the camera)
     // Main-view GPU culling (#292): per slot of set 0, the visible instances (compacted) and its VAO; one command buffer.
     unsigned int culledVao[2 * kTreeMeshes] = {}, culledVbo[2 * kTreeMeshes] = {}, cmdBuf = 0;
+    int culledCapacity[2 * kTreeMeshes] = {};
+    // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
+    Matrix hizModel{};
+    DVec3 hizAnchor{};
+    long long hizFrame = -1;
     Vector3 lastWantCam = { 1e30f, 0, 0 };    // tile set recomputed after the camera moves 16 m
     std::vector<Vector3> interest, lastInterest; // other interest centres (#318) and where they were at the last recompute
     int drawnInstances = 0;
 
+    // (#2133) The batch rebuild: startBatch snapshots the tiles and sorts them on a job; finishBatch uploads the result.
+    std::shared_ptr<BatchWork> batchWork;
+    bool batchInFlight = false;
+
     void request(const TreeTileKey& key, TreeTile& tile, float priority);
-    void rebuildBatches(Vector3 camLocal);
+    void startBatch(Vector3 camLocal);
+    void finishBatch();
 };
 
 // Tile helpers (exposed for tests).

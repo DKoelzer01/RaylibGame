@@ -1,2 +1,4 @@
 *.sh text eol=lf
 tests/saves/** -text
+# (#2453) Art exports in Git LFS; budgets checked by tools/ci/asset_budgets.sh. Blender sources are not in the repo.
+*.glb filter=lfs diff=lfs merge=lfs -text

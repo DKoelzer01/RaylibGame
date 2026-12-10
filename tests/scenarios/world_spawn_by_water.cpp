@@ -37,13 +37,13 @@ SCENARIO("world/spawn-by-water") {
         Player& p = LocalSession().player;
         p.flyMode = false;
         p.placeAt(c.world, *c.body, c.body->toWorld(feet)); // a spawn: the loading screen comes up
-        S.placedWall = GetTime();
+        S.placedWall = GetTime(); // wall-clock: the loading screen's length is wall time
         S.h0 = Vector3Length(feet);
         return true; // (no c.camera: a scenario camera flies the player with it)
     });
     // Steps don't run while a loading screen is up: the first frame here comes when it has closed.
     s.step("the loading screen closes once the ground is built", 2.0, [](ScenarioCtx& c) {
-        const double held = GetTime() - S.placedWall;
+        const double held = GetTime() - S.placedWall; // wall-clock: the loading screen's length is wall time
         c.check("the water is moving (the world isn't idle)", !Fluid::Asleep());
         c.lt("the spawn's loading screen beside moving water (s; it timed out at 20 s)", held, 10.0);
         return true;

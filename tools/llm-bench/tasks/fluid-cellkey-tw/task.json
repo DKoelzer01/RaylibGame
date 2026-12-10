@@ -1,0 +1,16 @@
+{
+  "id": "fluid-cellkey-tw",
+  "commit": "9ad4f65cd3d2522de930d745af93a3d69dce91b8",
+  "base": "9ad4f65cd3d2522de930d745af93a3d69dce91b8",
+  "subject": "write the test: Fluid cell keys with 21-bit fields: cells past +-1024 merged in the levelling pass (#1855 M9)",
+  "kind": "testwrite",
+  "difficulty": "medium",
+  "files": [
+    "src/engine/fluid.cpp"
+  ],
+  "test_cmd": "out=$($TESTS --gtest_brief=1 --gtest_filter=Fluid.CellKeysStayApartPastTheBrickKeysRange 2>&1); echo \"$out\" | tail -25; echo \"$out\" | grep -qE '\\[  PASSED  \\] [1-9]' && ! echo \"$out\" | grep -q '\\[  FAILED  \\]'",
+  "ref_lines_changed": 1,
+  "file_tokens_k": {
+    "src/engine/fluid.cpp": 50.4
+  }
+}

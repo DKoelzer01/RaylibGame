@@ -6,7 +6,7 @@ in vec3 fragPosition;
 in vec3 fragNormal;
 in vec3 fragTexPos;
 in vec3 fragChunkPos;
-in float fragDepth;            // depth to the sea floor (m)
+in float fragDepth;            // depth to the sea floor (m); generated water: signed, negative where the floor is above (#423)
 flat in int fragKind;          // fluid kind (fluids.txt; 0 water)
 in vec4 fragFlow;              // the current (#361): xyz direction (body-aligned), w speed m/s (0: still water)
 in vec3 fragFlowW;             // its direction in world (render) space, as fragNormal
@@ -105,10 +105,13 @@ float waveHeight(vec3 p, vec3 nb, float t) {
     return 0.025 * a + 0.01 * b;
 }
 
+uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
+
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     vec3 n = normalize(fragNormal);
+    vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
     // 20 m wrap period, so neighbouring chunks line up.
     const float k = 6.2831853 / 20.0;
@@ -120,6 +123,11 @@ void main()
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
     vec3 fdir = fragFlow.xyz;
     float speed = fragFlow.w;
+    // (#2493) A current the vertices agree on: each vertex's direction is a unit vector, so the interpolated one is shorter
+    // where they disagree (a filling pit's inflow swirls from vertex to vertex). Advected that far (up to ~9 m) a direction
+    // swinging across one triangle sheared the pattern into crumpled shards with foam on their edges. Such water draws
+    // still; a current the vertices agree on (length near 1: rivers, chutes, falls) keeps its full look.
+    speed *= smoothstep(0.6, 0.95, length(fdir));
     // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.
@@ -150,8 +158,13 @@ void main()
         float q0 = fract(time / TF), q1 = fract(time / TF + 0.5);
         float s0 = streaks(p - fd * vspeed * q0 * TF, fd), s1 = streaks(p - fd * vspeed * q1 * TF + vec3(7.31, 3.17, 5.53), fd);
         streak = mix(s0, s1, abs(q0 * 2.0 - 1.0)) - 0.5;       // ~ +-0.25
-        float c = dot(p, fd) * 4.0 - time * vspeed * 4.0;          // crests across the current, 1.6 m apart, running downstream
-        bump += (side * streak * 0.5 + fw * (cos(c) * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
+        // Crests across the current, 1.6 m apart, running downstream: the same two cross-faded copies as the streaks (#3420).
+        // One phase of time * vspeed * 4 grew without bound, so tiny speed differences between a triangle's vertices became
+        // many crests over time (a resting film drew a stripe mosaic); each copy now restarts every TF, so the phase
+        // difference stays under vspeed * TF * 4 rad however long the water has been drawn.
+        float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
+        float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
+        bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
     }
@@ -191,9 +204,14 @@ void main()
     vec3 shallow = vec3(0.02, 0.12, 0.11) * body;
     // (#1164 part 2) Absorbed per channel over the depth (red first, then green): shallows teal-green, a metre or two
     // blue-green, deeper water the dark body; the clarity (how much the bed shows, the alpha) follows the light left.
-    vec3 Tr = exp(-fragDepth * vec3(0.7, 0.28, 0.2));
+    vec3 Tr = exp(-max(fragDepth, 0.0) * vec3(0.7, 0.28, 0.2));
     float clarity = dot(Tr, vec3(0.2, 0.5, 0.3));
-    vec3 rdir = reflect(-v, n);
+    // (#3448) Far, the ripples are finer than a pixel (more so at grazing angles, where a pixel spans metres of water), so a
+    // reflection along each one's own normal only shimmers: the reflection (sky and SSR) takes the calmer normal from 15 m,
+    // all of it from 60 m (GUESS). The tilt of the surface itself (the mesh normal n0) stays.
+    // RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: the rippled normal everywhere and the fixed glint, as before (A/B).
+    vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, smoothstep(15.0, 60.0, dist))) : n;
+    vec3 rdir = reflect(-v, nRefl);
     vec3 refl = SkyPhysToward(rdir, skyColor);
     if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
         vec4 hit = ssrTrace(fragPosition, rdir);
@@ -201,7 +219,18 @@ void main()
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, fresnel);
     vec3 h = normalize(sunDir + v);
-    float glint = pow(max(dot(n, h), 0.0), 800.0) * 1.2 * sunVis;
+    // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
+    // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,
+    // and the peak falls with (s' + 2) / (s + 2), so far or grazing water gets a wide dim highlight instead of sparkle. Near
+    // water, whose normal hardly changes across a pixel, keeps the exponent 800.
+    float glintExp = 800.0, glintPeak = 1.0;
+    if (farCalm != 0) {
+        vec3 dnx = dFdx(n), dny = dFdy(n);
+        float spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.3);
+        glintExp = 1.0 / (1.0 / 800.0 + spread);
+        glintPeak = (glintExp + 2.0) / 802.0;
+    }
+    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
@@ -212,7 +241,9 @@ void main()
     // where the reflection is flat; foam is lit, pale and mostly opaque.
     color *= 1.0 + streak * 0.8 * flowAmt;
     // (#1164 part 2) Shore foam on the sea and lakes (generated water: dug pools and streams have none): a lacy band where
-    // the water is under ~0.4 m deep, surging in and out, out to ~90 m.
+    // the water is under ~0.4 m deep, surging in and out, out to ~90 m. (#423) The depth is signed (negative under the
+    // sand), so the band's edge is where the interpolated depth crosses 0.03 m inside each triangle: a straight line along
+    // the real shore. Clamped at 0 it covered whole triangles past the shore, and the foam ran in their 0.5-1 m stairs.
     if (fragGen > 0.5 && fragKind == 0) {
         float shore = 1.0 - smoothstep(0.03, 0.4, fragDepth);
         float lace = wNoise(p.xz * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);

@@ -1,9 +1,12 @@
 #include "scene.h"
+#include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "wind.h"
 #include "gpumem.h"
 #include "headless.h"
+#include "ores.h"
+#include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
 #include "utils/logger.h"
@@ -12,7 +15,9 @@
 #include "world.h"
 #include "scenetarget.h"
 #include "skyphys.h"
+#include "starmath.h"
 #include "terraingpu.h"
+#include "translucent.h"
 #include "trees.h"
 #include <raylib.h>
 #include <rlgl.h>
@@ -108,12 +113,17 @@ bool HotShader::reloadIfChanged(bool force) {
     // empty, is part of the program: its version is in the key).
     const std::string cacheFile = ProgramCache_Usable() ? ProgramCache_Path(fsPath, std::string(RAYLIB_VERSION) + "\n" + vsSrc + "\n// fragment\n" + fsSrc) : std::string();
     Shader s{};
+    const double tc = GetTime();
     if (!cacheFile.empty()) s = ShaderFromProgram(ProgramCache_Load(cacheFile));
+    if (s.id != 0) LOG_DEBUG("Shader", "%s: cached binary in %.1f ms", fsPath.c_str(), (GetTime() - tc) * 1000.0); // (#2245)
     if (s.id == 0) {
         const double t0 = GetTime();
+        LOG_DEBUG("Shader", "%s: compiling (vs %s)", fsPath.c_str(), vsPath.empty() ? "raylib default" : vsPath.c_str()); // (#2245) a hang shows which
         s = LoadShaderFromMemory(vsSrc.empty() ? nullptr : vsSrc.c_str(), fsSrc.empty() ? nullptr : fsSrc.c_str());
+        const double ms = (GetTime() - t0) * 1000.0;
+        LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
         // a slow compile stalls its frame and every scenario's start (a cold driver cache)
-        if (const double ms = (GetTime() - t0) * 1000.0; ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
+        if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
         if (!cacheFile.empty() && IsShaderValid(s) && s.id != rlGetShaderIdDefault()) ProgramCache_Save(cacheFile, s.id);
     }
     // On a compile/link error raylib hands back its default shader instead.
@@ -251,6 +261,22 @@ static void UnloadShadowmapRenderTexture(RenderTexture2D target) {
 // Scene
 // ---------------------------------------------------------------------------------------------
 
+// (#1603) The star cubemap (skybox.png, 32 MB on the GPU), shared: the menu's scene and the world's each loaded their own.
+namespace {
+    Texture2D gSkyCube{};
+    int gSkyRefs = 0;
+    Texture2D SkyCubemap_Acquire() {
+        if (gSkyRefs++ == 0) {
+            GpuMemTag gm_("sky"); // VRAM accounting (#302)
+            Image img = LoadImage("resources/skybox.png");
+            gSkyCube = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
+            UnloadImage(img);
+        }
+        return gSkyCube;
+    }
+    void SkyCubemap_Release() { if (gSkyRefs > 0 && --gSkyRefs == 0) { UnloadTexture(gSkyCube); gSkyCube = Texture2D{}; } }
+}
+
 Scene::Scene(std::string name, bool isActive)
     : name(name), isActive(isActive),
       rootObject("root", "root", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, WHITE, 1.0f)
@@ -264,9 +290,7 @@ Scene::Scene(std::string name, bool isActive)
     SetShaderValue(sky, GetShaderLocation(sky, "environmentMap"), &kCubemapMap, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "doGamma"), &kZero, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "vflipped"), &kZero, SHADER_UNIFORM_INT);
-    Image img = LoadImage("resources/skybox.png");
-    skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
-    UnloadImage(img);
+    skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = SkyCubemap_Acquire(); // (#1603) one for both scenes (menu, world)
 
     // Materials. LoadMaterialDefault allocates the maps array once; we own it for the scene's lifetime.
     terrainMaterial = LoadMaterialDefault();
@@ -337,6 +361,23 @@ void Scene::applyLightingShader() {
     { const int unit = kTerrainDetailUnit; const int loc = GetShaderLocation(s, "terrainDetail"); if (loc >= 0) SetShaderValue(s, loc, &unit, SHADER_UNIFORM_INT); }
     const Vector3 noClip = { 1e30f, 1e30f, 1e30f }; // default for anything that is not a chunk
     SetShaderValue(s, locChunkClip, &noClip, SHADER_UNIFORM_VEC3);
+    { // (#1466) the ore table: each kind's mineral colour and pattern (ores.txt)
+        float colours[3 * kOresMax]; int patterns[kOresMax];
+        Ores_ShaderTable(colours, patterns);
+        const int count = Ores_Count();
+        if (const int loc = GetShaderLocation(s, "oreColour"); loc >= 0) SetShaderValueV(s, loc, colours, SHADER_UNIFORM_VEC3, kOresMax);
+        if (const int loc = GetShaderLocation(s, "orePattern"); loc >= 0) SetShaderValueV(s, loc, patterns, SHADER_UNIFORM_INT, kOresMax);
+        if (const int loc = GetShaderLocation(s, "oreCount"); loc >= 0) SetShaderValue(s, loc, &count, SHADER_UNIFORM_INT);
+    }
+    { // (#2785) the terrain materials' looks (terrain_materials.txt `look` rows)
+        float surface[4 * kTerrainMaterialsMax] = {}, mul[3 * kTerrainMaterialsMax] = {}, over[4 * kTerrainMaterialsMax] = {}, glow[4 * kTerrainMaterialsMax] = {};
+        const int count = TerrainMaterial_ShaderTable(surface, mul, over, glow);
+        if (const int loc = GetShaderLocation(s, "matSurface"); loc >= 0) SetShaderValueV(s, loc, surface, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matMul"); loc >= 0) SetShaderValueV(s, loc, mul, SHADER_UNIFORM_VEC3, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matOver"); loc >= 0) SetShaderValueV(s, loc, over, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matGlow"); loc >= 0) SetShaderValueV(s, loc, glow, SHADER_UNIFORM_VEC4, kTerrainMaterialsMax);
+        if (const int loc = GetShaderLocation(s, "matCount"); loc >= 0) SetShaderValue(s, loc, &count, SHADER_UNIFORM_INT);
+    }
 
     const int res = SHADOW_MAP_SIZE;
     SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
@@ -436,6 +477,21 @@ void Scene::drawScene(int gamestate) {
     // happens deep in twilight, where both lights are ~0, so it never pops; the moon's strength rises from there.
     lightDirection = Vector3Normalize(sunDirection);
     moonLight = 0.0f;
+    sunEclipse = 1.0f;
+    if (Star_Active()) { // (#1273) a moon between the camera and the star covers part of its disc; the home planet is the origin of the star's frame
+        const DVec3 eye = DVec3(camera.position) + renderOrigin;
+        const DVec3 starPos = Star_Position(WorldTime());
+        StarOccluder occ[8];
+        int n = 0;
+        for (auto& obj : objects) {
+            const auto* m = dynamic_cast<const Planetoid*>(obj.get());
+            if (!m || m->kind != BodyKind::Moon || n >= 8) continue;
+            const double R = (double)m->radius * m->scale;
+            if ((eye - m->worldPos).length() < 1.5 * R) continue; // standing on it: its own night is the terrain's shading
+            occ[n++] = { m->worldPos, R };
+        }
+        sunEclipse = (float)Star_VisibilityMany(eye, starPos, Star_Radius(), occ, n);
+    }
     if (atmosphere.enabled) {
         const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
         const float d = Vector3Length(rel);
@@ -544,10 +600,18 @@ void Scene::drawScene(int gamestate) {
             lights[0].color = { (unsigned char)std::lround(255.0f * tint.x), (unsigned char)std::lround(255.0f * tint.y), (unsigned char)std::lround(255.0f * tint.z), 255 };
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z };
         } else {
+            tint = Vector3Scale(tint, sunEclipse); // (#1273) an eclipse dims the direct light (the sky and ambient keep their own)
             lights[0].color = { (unsigned char)(k * tint.x), (unsigned char)(k * tint.y), (unsigned char)std::min(255.0f, (k + 6.0f) * tint.z), 255 };
             sunFade = { 1.0f - tint.x, 1.0f - tint.y, 1.0f - tint.z }; // the same tint for grass, trees, parts and instances
         }
     }
+
+    // (#2130) No-render: the camera and the sun's light are this frame's (game code reads them); the passes are skipped.
+    if (NoRender()) return;
+
+    // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    ArtDraw_BeginFrame();
+    if (onSubmitModels) onSubmitModels();
 
     // --- Shadow pass ---
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
@@ -612,6 +676,7 @@ void Scene::drawScene(int gamestate) {
                         }
                     rlDisableShader();
                 }
+                if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
             EndMode3D();
         EndTextureMode();
     };
@@ -632,6 +697,9 @@ void Scene::drawScene(int gamestate) {
     }
     GpuTimer_Mark("shadow");
     KickGpu();
+    // (#2143) The flush's own segment: no GPU commands, but when the CPU is behind the GPU idles here until the next
+    // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
+    GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
     }
 
@@ -642,6 +710,9 @@ void Scene::drawScene(int gamestate) {
     {   // Distant forests: the canopy tint takes over where the real trees fade out.
         const float treeDist = kTreeDrawDistance;
         SetShaderValue(s, GetShaderLocation(s, "treeDistance"), &treeDist, SHADER_UNIFORM_FLOAT);
+        { static const float farCheapEnv = getenv("RAYLIBGAME_FAR_CHEAP") ? (float)atof(getenv("RAYLIBGAME_FAR_CHEAP")) : -1.0f; // (#1610 item 4) m; 0 off
+          const float farCheap = farCheapEnv >= 0.0f ? farCheapEnv : lodSettings.farCheapFrom; // (#1924) else the preset's
+          SetShaderValue(s, GetShaderLocation(s, "farCheapFrom"), &farCheap, SHADER_UNIFORM_FLOAT); }
         const float farForest = FarForestOn();
         SetShaderValue(s, GetShaderLocation(s, "farForest"), &farForest, SHADER_UNIFORM_FLOAT);
         BiomeTint_Bind(s); // (#2032) ground grass and the canopy tint by biome
@@ -716,6 +787,12 @@ void Scene::drawScene(int gamestate) {
                                  atmosphere.enabled && !underwater ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
         SetShaderValue(s, locFogShell, shell, SHADER_UNIFORM_VEC4);
     }
+    { // (#1591) the game clock for the lava crust's pulse (looked up per shader: it hot-reloads)
+        static unsigned int timeFor = 0; static int locTime = -1;
+        if (timeFor != s.id) { timeFor = s.id; locTime = GetShaderLocation(s, "time"); }
+        const float now = (float)fmod(GameClock(), 3600.0);
+        if (locTime >= 0) SetShaderValue(s, locTime, &now, SHADER_UNIFORM_FLOAT);
+    }
     // Hemisphere ambient (#130): the local up at the camera, or zero (off: flat ambient; RAYLIBGAME_HEMI=0 for A/B).
     static const bool hemiOff = getenv("RAYLIBGAME_HEMI") && getenv("RAYLIBGAME_HEMI")[0] == '0';
     const Vector3 hemiUp = atmosphere.enabled && !hemiOff ? atmUp : Vector3{ 0, 0, 0 };
@@ -749,6 +826,7 @@ void Scene::drawScene(int gamestate) {
     // #142: the physical sky's look-up tables (on by default; RAYLIBGAME_SKY_PHYS=0: off), rebuilt as the camera height and the sun move.
     if (atmosphere.enabled && SkyPhys_On())
         SkyPhys_Update(atmosphere.radius, atmosphere.radius + atmosphere.height, Vector3Distance(camera.position, atmosphere.centre), Vector3DotProduct(atmUp, sun));
+    GpuTimer_Mark("sky:luts"); // (#2143) the sky's parts apart
     {   // #142: the physical haze colour on lit surfaces (skyphys_haze.glsl): its LUT (#819) on unit 15, by the air and weather.
         const unsigned lut = atmosphere.enabled ? SkyPhys_HazeTexture() : 0;
         const bool underwaterFog = effFogDensity >= 0.06f;
@@ -777,13 +855,25 @@ void Scene::drawScene(int gamestate) {
         const Vector3 sunView = Vector3Subtract(Vector3Transform(sunN, view), Vector3Transform({ 0, 0, 0 }, view));
         const float elev = Vector3DotProduct(atmUp, sunN);
         const float te = std::clamp((elev - 0.02f) / 0.14f, 0.0f, 1.0f);
-        const float strength = moonLight <= 0.0f ? 0.4f * te * te * (3.0f - 2.0f * te) * (1.0f - 0.8f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
+        // Overcast keeps half of it (#137; it was cut to a fifth). Stronger than 0.4 speckles grass (the march's jitter
+        // against thin blades); the grounding term in the SSAO pass carries the base-of-object darkening instead.
+        const float strength = moonLight <= 0.0f ? 0.4f * te * te * (3.0f - 2.0f * te) * (1.0f - 0.5f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         SceneTarget_SetContact(sunView, strength);
-        SceneTarget_SetHiZView(MatrixMultiply(view, rlGetMatrixProjection())); // #134: the view this frame's depth is drawn with
+        SceneTarget_SetHiZView(MatrixMultiply(view, SceneTarget_PlainProjection())); // #134: the view this frame's depth is drawn with (no TAA jitter, #3410)
+        if (SceneTarget_TaaJitterOn()) {   // (#3410, B1) the previous camera, kept in the ground body's frame (not render space: the origin moves)
+            const Matrix plain = SceneTarget_PlainProjection();
+            const Taa::Pose cur = Taa::PoseFromView(view, camera.position, plain.m0, plain.m5, plain.m14);
+            const Taa::Stored& prev = SceneTarget_TaaPrevious();
+            const bool sameBody = prev.valid && prev.body == (ground ? ground->id : 0ull); // SOI change, landing, leaving: no history
+            const Taa::Pose prevNow = sameBody ? Taa::PoseNow(prev, ground, renderOrigin) : Taa::Pose{};
+            SceneTarget_TaaFrame(cur, sameBody ? &prevNow : nullptr, Taa::Store(ground, renderOrigin, cur), GetFrameTime());
+        }
     }
+        GpuTimer_Mark("sky:target");
         rlDisableBackfaceCulling();
         rlDisableDepthMask();
         if (drawSkybox) DrawModel(skybox, (Vector3){0, 0, 0}, 1.0f, WHITE); // skybox.vs strips translation and scales the cube
+        GpuTimer_Mark("sky:stars");
         if (drawSkybox) {
             // The sky (and the sun disc, also in space) blended over the stars.
             Shader& as = atmosphereShader.shader;
@@ -1058,7 +1148,7 @@ void Scene::drawScene(int gamestate) {
             KickGpu();
         }
 
-        const Frustum viewFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+        const Frustum viewFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), SceneTarget_PlainProjection())); // culling: no TAA jitter (#3410)
         ctx.terrainMaterial = &terrainMaterial;
         ctx.depthMaterial = &depthMaterial;
         ctx.frustum = &viewFrustum;
@@ -1067,7 +1157,9 @@ void Scene::drawScene(int gamestate) {
         drawTrees(-1);
         GpuTimer_Mark("trees");
         for (const auto& obj : objects) if (obj && !isFar(obj.get())) obj->draw(ctx);
+        GpuTimer_Mark("terrain"); // after "parts" (world.cpp): the bodies' chunks
         for (const auto& obj : rootObject.children) if (obj) obj->draw(ctx);
+        GpuTimer_Mark("objects");
         if (drawPassExtra) drawPassExtra(ctx, revZ); // one pass: it also rebuilds (the mid pass did)
         GpuTimer_Mark("near");
         KickGpu();
@@ -1127,6 +1219,10 @@ void Scene::drawScene(int gamestate) {
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
             SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
+            // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
+            static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
+            const int farCalm = farCalmAllowed ? 1 : 0;
+            SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
             if (ssr) {
                 rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
                 rlActiveTextureSlot(17); rlEnableTexture(sd);
@@ -1172,7 +1268,19 @@ void Scene::drawScene(int gamestate) {
         frameLighting = setFoliageLighting;
         frameSun = lightDirection; frameAmbient = effAmbient; frameFog = effFog; frameFogDensity = effFogDensity; frameAmbientUp = hemiUp;
         frameFogShell = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z, atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
+        frameFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection())); // (#2140) this pass's planes
+        // A/B switch: RAYLIBGAME_FRAME_CULL=0 draws these paths as before (distance cuts only).
+        static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
+        frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
+        ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
+        // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
+        static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
+        if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
+        Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
+        GpuTimer_Mark("translucent");
+        if (onDraw3DLate) onDraw3DLate();
+        frameFrustumOn = false;
         frameLighting = nullptr;
     EndMode3D();
     GpuTimer_Mark("draw3d");
@@ -1206,7 +1314,7 @@ void Scene::drawUI(int gamestate) {
 Scene::~Scene() {
     if (skybox.meshCount > 0) {
         UnloadShader(skybox.materials[0].shader);
-        UnloadTexture(skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture);
+        SkyCubemap_Release();
         UnloadModel(skybox);
     }
     if (terrainTexturesLoaded) {

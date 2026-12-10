@@ -33,8 +33,9 @@ struct Player {
     static constexpr float kDoubleTapFly = 0.3f;
     int spawns = 0;                   // counts spawnOn/placeAt: the game raises the loading screen on a new one
     float jetpackFuel = 1.0f;         // 0..1, recharges on the ground
-    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W climbs, S descends, nothing
-    // holds; Space pushes off. climbInput / climbJump are this frame's input, set by update() for the physics steps.
+    // (#1105) Ladders: touching one (the capsule overlaps a ladder's cell) turns gravity off; W (or holding Space, #1731)
+    // climbs, S descends, nothing holds; Space with S pushes off. Its frame is solid to the player (#1731). climbInput /
+    // climbJump are this frame's input, set by update() for the physics steps.
     bool onLadder = false;
     float climbInput = 0.0f;          // +1 W, -1 S, 0 holds
     bool climbJump = false;
@@ -101,6 +102,9 @@ struct Player {
     // (#1218) A dodge under way (Combat_Step starts it): a fixed step along dodgeDir (world, level) for dodgeLeft s.
     Vector3 dodgeDir = { 0, 0, 0 };
     float dodgeLeft = 0.0f, dodgeSpeed = 0.0f;
+    DVec3 dodgeOrbit{};             // (#1218) a sideways dodge while locked on: circles this point (world)
+    float dodgeOrbitSign = 0.0f;     //   +1 / -1 the way round (n x (here - target)), 0 a straight dodge
+    bool dodgeOrbitDone = false;     //   this dodge was looked at (animals.cpp)
     float runMultiplier = 2.0f;
     // Knockback (#165): a push relative to the ground, applied at the next physics step. On the ground it lifts
     // you off it like a jump does (grounded velocity is overwritten by walking each step); in the air it adds.
@@ -125,6 +129,9 @@ struct Player {
     bool restoreFrame(const FramePos& f);
     // Ride along with body from the next update on (else one slow frame leaves you behind its spin).
     void anchorTo(Planetoid& body);
+    // (#2256) Where the player is on its body, as netState reports it: the last step's spot, or (not stepped since a spawn
+    // or a record load) the ground or air anchor's, never the stale world position of a player the server has not stepped.
+    const Planetoid* bodyLocal(DVec3& local) const;
     // Multiplayer (#327): everything a step depends on, in the nearest body's frame (time-independent: the server and a
     // predicting client step the same input at different times). vel is relative to the surface under the feet, on body
     // axes. applyNetState sets the player to it with the ground or air anchor update() expects, so the next step goes on

@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
+#include <atomic>
 #include <memory>
 #include <cstdio>
 #include <functional>
@@ -58,6 +59,9 @@ struct LodSettings {
     // (per body) or more than cacheNodes nodes; then the least recently wanted go first.
     int cacheVertices = 8 << 20;   // ~580 MB of GPU memory (72 bytes a vertex with its indices)
     int cacheNodes = 40000;
+    // (#1924) The cheap far-terrain shading (#1610 item 4: one texture fetch per material, no blend noise) from this
+    // distance (m); 0: off. Set by the terrain detail preset; RAYLIBGAME_FAR_CHEAP overrides it (benches: default off).
+    float farCheapFrom = 0.0f;
 };
 extern LodSettings lodSettings;
 // #134 experiment: chunks the main pass leaves out (RAYLIBGAME_OCC_SKIP in benches; empty otherwise).
@@ -97,8 +101,9 @@ struct TerrainHit {
 void worldHandler(Scene& world);
 // Interest centres (#318): body-local points, besides the camera and the local player, around which world services keep
 // running - tree tiles (trunk collision, plant picking) and animals (spawning and simulation). A server sets one per
-// connected player; tests set them by hand. body = Planetoid::id.
-struct InterestCentre { uint64_t body = 0; Vector3 local{}; };
+// connected player; tests set them by hand. body = Planetoid::id. who: the player's session (0: none, a test's centre),
+// the key of their meteor-shower timer (#2716).
+struct InterestCentre { uint64_t body = 0; Vector3 local{}; uint32_t who = 0; };
 inline std::vector<InterestCentre> gInterestCentres;
 // The simulation's frame time: GetFrameTime(), or a fixed step while recording (#375: --fixed-dt, implied by --record)
 // so captures are reproducible. Gameplay code reads this; UI timing keeps the real clock.
@@ -135,6 +140,9 @@ void regenerateWorld(Scene& world);
 // A hash of what every machine regenerates from the seed (#316): the seed, each generated body's id, kind and size, and its
 // CPU density field sampled at fixed points (no edits). Client and server compare it at join to catch mismatched builds.
 uint64_t WorldFingerprint(const Scene& world);
+// Takes the fingerprint's density samples on a worker and keeps them per field, so a join's WorldFingerprint is a hash of
+// kept numbers (#2735: the planet's 294 samples took 28-46 s on a server and held the main thread through the join).
+void WorldFingerprint_Warm(const Scene& world);
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
@@ -172,10 +180,36 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+// (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
+// in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
+struct NodeTrace {
+    double request = -1.0, prep = -1.0, gpuQueued = -1.0, gpuDone = -1.0, meshed = -1.0, uploaded = -1.0;
+    float priority = 0.0f;
+    int requests = 0, holdFrames = 0, gpuQueuePeak = 0, uploadBacklogPeak = 0;
+    bool cpuPath = false;
+};
+void World_TraceNode(uint64_t body, const NodeKey& key);
+NodeTrace World_NodeTrace();
 
 bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit);
-void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit); // local-space brush
-void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count); // many strokes, one snapshot
+// The cause is only recorded in the body's edit log (#3343, terrainjournal.h); it changes nothing else.
+void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause cause = EditCause::Unknown); // local-space brush
+void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
+// Last revision in a body's edit log (0: none yet).
+uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#1791) A big batch folded off the main thread (a structure site's cuts took 150-420 ms): FoldTerrainEditsAsync folds
+// the strokes from the body's current snapshot on a worker; once `done`, PublishTerrainFold (main thread) swaps the
+// result in and rebuilds what it reaches, exactly as ApplyTerrainEdits would. It returns false, changing nothing, when
+// another edit landed since the fold began (the result would drop it): fold again from the new snapshot.
+struct TerrainFold {
+    std::vector<TerrainEdit> edits;
+    std::shared_ptr<const TerrainDeltas> base, result;
+    std::unordered_set<TerrainDeltas::Key> touched;
+    EditCause cause = EditCause::Unknown; // for the edit log (#3343)
+    std::atomic<bool> done{ false };
+};
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& planetoid, std::vector<TerrainEdit> edits, EditCause cause = EditCause::Unknown);
+bool PublishTerrainFold(Planetoid& planetoid, TerrainFold& fold);
 // Rebuild the chunks (every level) around a body-local point: water claimed by the simulation (fluid.h).
 // strideReach: extra reach in strides of each level's nodes (their own features reach that far, e.g. static water: #251).
 void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, float strideReach = 1.0f);
@@ -195,8 +229,20 @@ bool IsUnderwater(Scene& world, Vector3 renderPoint);
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
-void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's
+void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
+// The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so
+// any player name on this PC reuses one bake). SetWorldSavePath clears it.
+void SetErosionCachePath(const char* path);
+std::string ErosionCachePath();
+// (#2261) A joined client's bake cache: <dir>/world_<seed>_<hash of the Welcome's world-gen text and bodies>.erosion. When
+// it doesn't exist but `legacy` (the per-name client_<name>.sav.erosion from before) does, that file is copied in first.
+std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy);
+// (#2371) A single-player save's bake and the shared copy of its world's (saves/bakes, keyed like the joined one): before
+// the bake, a save with no cache gets the shared copy (true: copied in); after it, a run that baked, or a missing shared
+// copy, puts the save's cache there. shared "" = off (MP and scenarios set their own cache path).
+bool SharedBake_Before(const std::string& cache, const std::string& shared);
+void SharedBake_After(const std::string& cache, const std::string& shared, bool baked);
 // (#346) after each save, the world file and player records are copied to <save>.backups/<date-time>/; the newest
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)

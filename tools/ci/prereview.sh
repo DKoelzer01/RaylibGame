@@ -3,7 +3,7 @@
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
 # Mechanical pre-review of a diff (#1877): what a script can catch before a Claude session spends review turns on it.
 # Used by sessions before they ask for review or label a PR ready, on subagent diffs, and as the guardrail of the planned
-# local coding tool (local_code: --files and --max-lines are its chunk scope).
+# code worker (code_worker: --files and --max-lines are its chunk scope).
 #
 #   tools/ci/prereview.sh [BASE] [--files a,b,dir/,*.glob] [--max-lines N] [--committed]
 #
@@ -79,7 +79,9 @@ fi
 # --- line endings (work-tree files: git stores LF and converts on checkout, so the diff can't show them)
 for p in "${changed[@]}" "${untracked[@]}"; do
     [ -f "$p" ] || continue
-    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|tests/saves/*) continue ;; esac
+    case "$p" in *.png|*.jpg|*.wav|*.ogg|*.ttf|*.bin|*.gz|*.zip|*.exe|*.dll|*.glb|*.ktx2|*.mp3|*.otf|tests/saves/*) continue ;; esac
+    # (#2545) any other binary: a NUL byte in the file (CR/LF bytes inside a model or texture are not line endings)
+    [ "$(tr -cd '\0' < "$p" | wc -c)" -gt 0 ] && continue
     # count CRs with tr: a native Windows awk reads in text mode and never sees them
     crlf=$(tr -cd '\r' < "$p" | wc -c); lf=$(( $(wc -l < "$p") - crlf ))
     case "$p" in
@@ -117,7 +119,11 @@ done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
 
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
-sc_out=$(GITHUB_STEP_SUMMARY=/dev/null bash tools/ci/static_checks.sh "$mb" 2>&1)
+# (#2669) The self-tests of the CI scripts (4 minutes here) only run when the diff touches tools/ci; static checks stop at
+# 5 minutes (exit 124 is a blocker) and say so first, so a slow machine never looks like a hang.
+skip_self=1; for p in "${changed[@]:-}" "${untracked[@]:-}"; do case "$p" in tools/ci/*) skip_self=0 ;; esac; done
+echo "prereview: static checks running (self-tests of tools/ci $([ $skip_self = 1 ] && echo skipped || echo included); limit 300 s)..." >&2
+sc_out=$(STATIC_SKIP_SELFTESTS=$skip_self GITHUB_STEP_SUMMARY=/dev/null timeout 300 "$BASH" tools/ci/static_checks.sh "$mb" 2>&1) # "$BASH": a PATH `bash` may be busybox (#2324)
 sc_rc=$?
 # warnings about files this diff doesn't touch are already on the base branch: not this diff's problem
 changed_set=" ${changed[*]:-} ${untracked[*]:-} "

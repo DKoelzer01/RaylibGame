@@ -76,7 +76,7 @@ bool Save_ReadLines(const std::string& path, std::vector<std::string>& lines) {
             if (buf[i] == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
             else cur += buf[i];
         }
-    if (!cur.empty()) lines.push_back(cur);
+    if (!cur.empty()) { if (cur.back() == '\r') cur.pop_back(); if (!cur.empty()) lines.push_back(cur); }
     fclose(f);
     return true;
 }
@@ -90,3 +90,59 @@ bool Save_WriteLines(const std::string& path, const std::vector<std::string>& li
 
 int Save_LoadingVersion() { return gLoadingVersion; }
 void Save_SetLoadingVersion(int version) { gLoadingVersion = version; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests: Save_ReadLines strips \r from every line, including the last ----
+#include "unit_helpers.h"
+#include <cstdio>
+#include <cstring>
+
+static void ReadBack(const char* bytes, bool& ok, std::vector<std::string>& lines) {
+    const std::string path = "savemigrate_readlines_test.tmp";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) { ok = false; return; }
+    fwrite(bytes, 1, strlen(bytes), f);
+    fclose(f);
+    ok = Save_ReadLines(path, lines);
+    remove(path.c_str());
+}
+
+TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
+    // Test "a\r\nb\r" -> {"a","b"}
+    {
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\r\nb\r", ok, lines);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, (std::vector<std::string>{"a", "b"}));
+    }
+    // Test "a\nb\n" -> {"a","b"}
+    {
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\nb\n", ok, lines);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, (std::vector<std::string>{"a", "b"}));
+    }
+    // Test "x" -> {"x"}
+    {
+        bool ok; std::vector<std::string> lines;
+        ReadBack("x", ok, lines);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, (std::vector<std::string>{"x"}));
+    }
+    // Test "a\r\n\r" -> {"a"} (a final lone CR is dropped)
+    {
+        bool ok; std::vector<std::string> lines;
+        ReadBack("a\r\n\r", ok, lines);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, (std::vector<std::string>{"a"}));
+    }
+    // Test "" -> {}
+    {
+        bool ok; std::vector<std::string> lines;
+        ReadBack("", ok, lines);
+        ASSERT_TRUE(ok);
+        EXPECT_EQ(lines, (std::vector<std::string>{}));
+    }
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS

@@ -1,0 +1,8 @@
+# Launcher table (#3291). key=value rows; projectiles.txt is the ammo table.
+# keys: id= class=thrown|sling|bow|crossbow|firearm|energy|turret|cast tier= item= ammo= (carried items, priority order; self = the held item is shot) kind= (projectiles.txt id) dry= (kind with no ammo carried) draw= drawmin= speed=min..full spread= bloom= mag= reload= reloadkind= rate= pellets= heat= cool= overheat= power= stamina= damage= (scale) type= pierce= armourpen= parry= block= noise= noisereload= flash= tell= recover= traverse= elev= sensor= zoom= aimrmb= noammo= ('_' = space) shotdamage= range=min..max windup= (creature launchers: shotdamage is absolute damage; creatures.txt names one with ranged=<id>; class=turret means every creature of that kind shoots); the numbers are GUESS values copied from the old code constants in ranged.cpp and creatures.txt.
+id=throw_stone class=thrown tier=0 item=throwing_stone ammo=self kind=thrown_stone aimrmb=yes rate=0.6 stamina=8
+id=throw_spear class=thrown tier=0 item=weapon_spear ammo=self kind=thrown_spear damage=1.25 rate=0.6 stamina=8
+id=sling class=sling tier=0 item=weapon_sling ammo=throwing_stone,stone,gravel kind=sling_stone aimrmb=yes rate=0.6 stamina=8 noammo=Nothing_to_sling:_carry_stones_or_gravel
+id=bow class=bow tier=1 item=weapon_bow ammo=arrow_iron,arrow_bronze,arrow_flint dry=arrow_flint draw=0.8 drawmin=0.5 speed=45..60 zoom=0.7 aimrmb=yes rate=0.6 stamina=8 noammo=No_arrows
+id=sentinel_dart class=turret tier=0 kind=dart shotdamage=7 speed=28 range=0..22 windup=1.2 rate=2.5
+id=scav_stone class=thrown tier=0 kind=stone shotdamage=6 speed=16 range=5..14 windup=0.6 rate=2.8

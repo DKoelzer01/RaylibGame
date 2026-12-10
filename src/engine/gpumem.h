@@ -8,13 +8,34 @@
 // cost) unless GpuMem_Install is called.
 
 #include <cstddef>
+#include <map>
+#include <string>
+#include <vector>
 
 void GpuMem_Install();          // after the GL context exists
 bool GpuMem_Active();
 void GpuMem_Report(const char* label); // "bench: vram: ..." lines
 size_t GpuMem_Total();
 
-struct GpuMemTag {               // the subsystem allocations in this scope are counted under
+// (#3336) Test-readable counters: the live objects and bytes GpuMem_Total counts, plus how many storage-specifying
+// calls the wrappers saw (re-specifying one object counts again), split by kind.
+struct GpuMemStats {
+    size_t liveBuffers = 0, liveTextures = 0, liveRenderbuffers = 0; // GL objects alive now (counted since install)
+    size_t liveBytes = 0;                                            // the same number as GpuMem_Total()
+    size_t allocCalls = 0;                                           // storage-specifying calls since install; re-specifying one object counts again
+    size_t bufferCalls = 0, textureCalls = 0, renderbufferCalls = 0; // allocCalls split by kind
+    size_t liveObjects() const { return liveBuffers + liveTextures + liveRenderbuffers; }
+};
+GpuMemStats GpuMem_Stats();
+std::map<std::string, size_t> GpuMem_BytesByTag(); // live bytes per GpuMemTag
+// "" when a and b are equal; else "tag A->B; tag A->B" (bytes), one entry per tag whose bytes differ (a missing tag is 0), tags sorted.
+std::string GpuMem_DiffTags(const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b);
+
+// (#3439) One line per live object of a tag ("<bytes> B <what> @ <caller return addresses>"), biggest first, so a test can
+// name the object that differs between two points (the addresses map with `nm game.exe` as GpuMem_Report's do).
+std::vector<std::string> GpuMem_ListTag(const char* tag);
+
+struct GpuMemTag {             // the subsystem allocations in this scope are counted under
     const char* prev;
     explicit GpuMemTag(const char* tag);
     ~GpuMemTag();

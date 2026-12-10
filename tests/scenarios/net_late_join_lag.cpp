@@ -22,7 +22,7 @@ namespace {
 // a second headless), and a client sending an input a frame that fast is a flood the server kicks. A game is real time.
 void RealTime() {
     static double next = 0.0;
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }

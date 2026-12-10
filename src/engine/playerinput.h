@@ -26,6 +26,8 @@ enum class Act : int {
     LockOn,                                           // middle mouse: the soft lock-on on a creature, toggled (#1216)
     Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
+    Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
+    SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
     Count
 };
 
@@ -62,6 +64,10 @@ bool PlayerInput_KeyBlocked(int code); // a keyboard binding code while text foc
 const PlayerInput& PlayerInput_Frame();
 inline Vector2 gFakeLook = { 0.0f, 0.0f }; // added to the mouse motion every frame (--play-load turning, #509)
 inline uint64_t gFakeHeld = 0; // actions held as if their keys were down (bit = 1 << Act; --play-load walking, #509)
+inline int gFakeSlot = -1;    // (#1219 tests) a hotbar key 0..9 pressed once (the next frame takes it, then -1)
+// (#2369) Actions pressed once by a script, as PlayerInput_BindingPressed sees them (the game window's keys, the map): set
+// before the frame's key handling (a scenario step or its loading hook), cleared by the next PlayerInput_BeginFrame.
+inline uint64_t gFakePressed = 0;
 const PlayerInput& PlayerInput_Step();
 // `in` when enabled, else PlayerInput::None() (the old inputEnabled flags).
 inline const PlayerInput& PlayerInput_If(bool enabled, const PlayerInput& in) { return enabled ? in : PlayerInput::None(); }

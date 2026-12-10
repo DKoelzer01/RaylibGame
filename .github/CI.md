@@ -5,7 +5,7 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC, a batched `staging` run every 4 h, manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job), the GPU bit-exact check (`--test-terrain-gpu` on EGL), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh`, the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` |
+| Self-hosted runner on deweyserver (server runners: `raylibgame-linux`, `gpu`, `cpu`; PC runner: `raylibgame-linux`, `cpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL) and fluid parity (`gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | The user's PC | none (agents and the user) | by hand, the midnight regression | rendering, visual baselines and captures, perf timing (quiet windows), the local half of the regression (`tools/regression.sh planet --only local`; the full run when asked) |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -30,9 +30,12 @@ machine, which only the PC has.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (passed through the cache). A scenario
-  that fails here but passes on the GPU runner (`scenario_history`) needs the GPU path: add it to the exclude list.
-  **Not** in `CI ok`'s needs yet (report-only), so it holds no merge and adds no wall time to the gate.
-- **CI ok**: passes when every job above (except the null-GL scenarios) passed or was skipped. **Make this the required check** (branch protection on
+  that fails here every time but passes on the GPU runner (`scenario_history`) needs the GPU path: add it to the
+  exclude list. (#2123) A tracked flake goes in `tools/ci/known_failures.txt` with its note ending
+  "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
+  shard fails only on a failure that no such line matches, and its summary
+  marks each one "known (#N)" or NEW.
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped. **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 
@@ -51,20 +54,38 @@ files recompiles only those plus the links.
 Off until the repository variable is set: Settings > Secrets and variables > Actions > Variables > New repository
 variable `SELF_HOSTED_ENABLED` = `true`. While it is unset, the job is skipped at once (never queued for a missing
 runner). `NIGHTLY_BRANCH` (optional) picks the branch the nightly run builds, default `staging`; a schedule only
-fires from the default branch's (`main`'s) copy of the workflow, so the nightly starts once this file reaches `main`.
+fires from the default branch's copy of the workflow (`staging` since 2026-11-29, #2329), so the cron here is the nightly.
 
 The runners (three ephemeral GPU runners in Docker on deweyserver, all with the labels below; a job takes whichever is
 free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
 curl, libssl-dev, libegl1) plus ccache, the NVIDIA container runtime with `NVIDIA_VISIBLE_DEVICES=all` and
 `NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility` (the GPU step fails loudly on the null GL), and the labels
-`raylibgame-linux` and `gpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
+`raylibgame-linux`, `gpu` and `cpu`. The PC runner carries `raylibgame-linux` and `cpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
 **Slots (#1410):** jobs run at once on several runners, which may share that volume, so each job claims a slot,
 `ci-persist/slotN` with its own `out/` (the build and binary) and `run/` (saves, the bake, test scratch), held by a
 `flock` for the whole job (`tools/ci/selfhosted_env.sh`); ccache is shared. A job's log starts with its runner, the
 volume's device and inode, and its slot. (Before, concurrent jobs shared one `out/` and `run/` and overwrote each
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
-After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
+After the tests, the CPU and GPU jobs' summaries list every `-> FAIL` line of their logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
+**These jobs are red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
+matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green job with amber steps
+means known failures only; read them in the summary.
+**The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
+turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
+advice only. The bot dispatches one `tier=batch` run on the base's new tip whenever none is queued or running, so a batch
+is every merge since the previous one started. Green moves the baseline. Red with a NEW failure: the bot names the PRs
+merged since the last green batch; with one PR, or one PR touching `src/` or `resources/`, that is the culprit and with
+`TRAIN_REVERT=1` the bot opens its revert (GitHub's revertPullRequest) labelled `ready`; several code PRs are only listed
+as suspects (bisecting runs: a later phase). For PRs on other bases the runner gate below still holds, and its evidence
+counts from an ancestor head when only merges of the base came after it.
+**Quarantine (#2328):** a scenario under 90% pass over its recent runs goes into the quarantine section of
+`tools/ci/nightly_scenarios.txt` (`name  # [<owner>, until <date>] #<issue> <why>`, expiry at most 14 days ahead, static
+check 10). The batch and affected tiers and the hosted null-GL shards skip it; the full tier still runs it, and
+`quarantine_list.sh` (read by `known_list.sh`) makes its failure "known", so a flake no longer reddens a PR's runner
+run. The owner fixes it and drops the line; an expired line is a warning. Don't add to `known_failures.txt` for a flake.
 **The merge bot's runner gate** (`runner-evidence` PRs, deweyserver `mergebot`) passes a red run when every failure is
 known: in the run's own `known_failures.txt` or the base branch's current one. **Known-flaky** (user, 2026-11-27): in a
 PR that touches nothing under `src/` or `resources/`, a NEW *scenario* failure also passes when that scenario passed at
@@ -76,9 +97,10 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact), `linux-gpu` (the GPU bit-exact check, the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
-whose host and client logs go into the `selfhosted-test-results` artifact) and `regression` (below; nightly or on
-request). **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
+request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check, fluid parity) and the `perf` job (full tier only) run on label `gpu`.
+**GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
 the GPU bit-exact check (`--test-terrain-gpu`) and the fluid CPU = GPU parity run only when a shader, the terrain
 generation (voxel, noise, erosion, rivers, strata, the GPU terrain, meshing, world-gen data), fluid, render-target or
 build file changed (the affected tier gates the same way on the PR's diff from its merge base). Which scenarios and
@@ -86,7 +108,7 @@ whether the server and join tests run depends on the tier (see "Tiers"); a sched
 everything, as does a push whose base isn't in the checkout's last 50 commits. The step summary says which and why. The
 host-side fetch script takes the newest push run whose `package` job succeeded, so a failing test elsewhere in the run
 no longer holds a server build back. Each later job rebuilds incrementally first (a no-op unless another branch's run
-used the build folder in between).
+used the build folder in between). The `linux-gpu` job is skipped when the plan says there are no GPU changes (#1392).
 
 ## Tiers (#1871)
 
@@ -95,9 +117,9 @@ tier first; its summary line says which and why.
 
 | Tier | When | What runs |
 |---|---|---|
-| **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to; the server and join tests only when mapped (`SERVER`) |
-| **batch** | `staging` every 4 h (the second cron; skipped when staging hasn't moved since the last batch), or a dispatch on `staging`/`develop`/`main` | all headless scenarios, the server and join tests, the full-run steps (fluid parity, pose twins, perf budgets) |
-| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the world generation metrics (`tag:worldgen`, also on manual batch dispatches) and the headless regression (nightly, or `regression=headless`) |
+| **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
+| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the fluid parity step (#2353: the world generation metrics and perf budgets run in the full tier only) |
+| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`), the perf budgets (report-only) and the headless regression (nightly, or `regression=headless`) |
 
 - **The map** (`tools/ci/scenario_map.txt`): `<regex on a changed path> | <targets>`; targets are scenario names,
   `tag:X`, `ALL` or `SERVER`. Every matching line adds its targets. A changed scenario file adds its own scenarios
@@ -108,18 +130,23 @@ tier first; its summary line says which and why.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
   deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
-- **Until `selfhosted.yml` is on `main`** no cron fires (see "The nightly trigger" below): the timed batch waits for
-  that (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
-  (`-f tier=scheduled` skips it when staging hasn't moved).
+- **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
+  the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
+  (`-f tier=scheduled` skips it when staging's tip already has a passing run).
 - `vars.INTEGRATION_BRANCH` names the integration branch (default `staging`).
+- **The plan job runs on `ubuntu-latest` (#2144)**, so a run that plans a skip or no scenarios never waits for a GPU
+  runner. **A timed batch skips a commit that already has a passing run (#2219, user 2026-11-28):** the `passed` job
+  posts the commit status `self-hosted/passed` after a batch or full run passes (known failures allowed: 0 NEW in the
+  GPU job's marks; the regression passed or didn't run). A failed, cancelled or unfinished run posts nothing, so the
+  next batch tests that commit again. **The nightly always runs**, so a release candidate is tested on a quiet day too.
+  When the statuses can't be read, the batch doesn't skip.
 - **Superseded runs are cancelled (#2117, user 2026-11-28).** `concurrency` groups runs by the branch they build and
   by class: `full` (the nightly, a push to `develop`, `tier=full`), `timed` (the 4-h batch, `tier=scheduled`) and `run`
   (everything else, e.g. a PR's evidence). In `full` and `run` the newer run cancels the older one, queued or running:
   dispatching a PR branch again for a new head drops the old head's run, and the merge bot reads the new head's run.
   Two dispatches on one branch in the same class also cancel each other, so don't start a second run on a branch
   whose run you still need (e.g. an `extra_scenarios` run beside a PR's evidence run). `timed` runs never cancel:
-  a duplicate queues and its plan step skips a commit already covered (`ci_plan.sh` marks the commit for the next
-  timed batch after the nightly, a manual batch or a full run too). The 4-h cron leaves out 04:30, beside the
+  a duplicate queues and its plan step skips a commit that already has a passing run. The 4-h cron leaves out 04:30, beside the
   05:00 nightly. Hosted PR checks cancel per PR (or per pushed branch) the same way.
 
 ## The regression, split (#1028)
@@ -153,8 +180,9 @@ Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this
 branch's workflow; `-f regression_sets="planet multiplayer"` adds the multiplayer set).
 
-**The nightly trigger.** A `schedule` fires only from the default branch's (`main`'s) copy of the workflow, so the
-`cron` in this file does nothing until `selfhosted.yml` is on `main`. Until then the nightly is started from outside:
+**The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
+`staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
+silent (keep exactly one nightly run). If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

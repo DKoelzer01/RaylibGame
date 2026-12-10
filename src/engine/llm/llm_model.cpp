@@ -1,0 +1,625 @@
+#include "llm/llm_kernels.h"
+#include "llm/llm_model.h"
+#include "llm/llm_quant.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
+    if (path == kLlmPathTwin && (w.quant == 8 || w.quant == 12 || w.quant == 14)) {
+        // Twin path: quantise activation once, then use exact integer dot
+        if (w.quant == 8) {
+            uint64_t nblocks = w.rowLen / 32;
+            std::vector<LlmQ8Block> blocks(nblocks);
+            Llm_QuantizeQ8_0(x, w.rowLen, blocks.data());
+            for (uint64_t r = 0; r < w.rows; ++r) {
+                y[r] = Llm_DotRowQFast(8, w.data + r * w.rowBytes, w.rowLen, blocks.data());
+            }
+        } else {
+            // quant 12 or 14
+            uint64_t nblocks = w.rowLen / 256;
+            std::vector<LlmQ8KBlock> blocks(nblocks);
+            Llm_QuantizeQ8_K(x, w.rowLen, blocks.data());
+            for (uint64_t r = 0; r < w.rows; ++r) {
+                y[r] = Llm_DotRowQFast(w.quant, w.data + r * w.rowBytes, w.rowLen, blocks.data());
+            }
+        }
+    } else {
+        // Ref path (or quant 0/1 under Twin): dequant row, scalar dot
+        std::vector<float> row(w.rowLen);
+        for (uint64_t r = 0; r < w.rows; ++r) {
+            Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+            float acc = 0.0f;
+            for (uint64_t i = 0; i < w.rowLen; ++i) {
+                acc += row[i] * x[i];
+            }
+            y[r] = acc;
+        }
+    }
+}
+
+void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y) {
+    float ss = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) ss += x[i] * x[i];
+    float scale = 1.0f / sqrtf(ss / (float)n + eps);
+    for (uint32_t i = 0; i < n; ++i) {
+        y[i] = (x[i] * scale) * w[i];
+    }
+}
+
+void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base) {
+    uint32_t half = headDim / 2;
+    for (uint32_t i = 0; i < half; ++i) {
+        float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
+        float theta = (float)pos * freq;
+        float c = cosf(theta);
+        float s = sinf(theta);
+        float x0 = v[i];
+        float x1 = v[i + half];
+        v[i] = x0 * c - x1 * s;
+        v[i + half] = x0 * s + x1 * c;
+    }
+}
+
+void Llm_Softmax(float* v, uint32_t n) {
+    float m = v[0];
+    for (uint32_t i = 1; i < n; ++i) {
+        if (v[i] > m) m = v[i];
+    }
+    float sum = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        v[i] = expf(v[i] - m);
+        sum += v[i];
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        v[i] /= sum;
+    }
+}
+
+float Llm_Silu(float x) {
+    return x / (1.0f + expf(-x));
+}
+
+namespace {
+
+const RbmMeta* FindMeta(const RbmFile& f, const std::string& key) {
+    auto it = std::find_if(f.meta.begin(), f.meta.end(), [&](const RbmMeta& m) { return m.key == key; });
+    return it != f.meta.end() ? &(*it) : nullptr;
+}
+
+bool GetU64(const RbmFile& f, const std::string& key, uint64_t* out, bool required, uint64_t defaultValue, std::string* err) {
+    const RbmMeta* m = FindMeta(f, key);
+    if (m) {
+        if (m->kind != kRbmMetaU64) {
+            if (err) *err = "meta " + key + " is not u64";
+            return false;
+        }
+        *out = m->u;
+    } else {
+        if (required) {
+            if (err) *err = "missing meta " + key;
+            return false;
+        }
+        *out = defaultValue;
+    }
+    return true;
+}
+
+bool GetF64(const RbmFile& f, const std::string& key, float* out, float defaultValue, std::string* err) {
+    const RbmMeta* m = FindMeta(f, key);
+    if (m) {
+        if (m->kind != kRbmMetaF64) {
+            if (err) *err = "meta " + key + " is not f64";
+            return false;
+        }
+        double d = 0;
+        std::memcpy(&d, &m->u, sizeof(d));
+        *out = static_cast<float>(d);
+    } else {
+        *out = defaultValue;
+    }
+    return true;
+}
+
+bool LoadMat(const RbmFile& f, const std::string& name, bool optional, LlmMat* out, std::string* err) {
+    const RbmTensor* t = Rbm_Find(f, name);
+    if (!t) {
+        if (optional) return true;
+        if (err) *err = "missing tensor " + name;
+        return false;
+    }
+    if (t->nDims < 2) {
+        if (err) *err = "tensor " + name + " must have at least 2 dimensions";
+        return false;
+    }
+    const uint64_t rowLen = t->dims[0];
+    const uint64_t rows = t->dims[1];
+    const uint64_t dims[2] = {rowLen, 1};
+    uint64_t rowBytes = 0;
+    if (!Rbm_TensorBytes(t->quant, dims, 1, &rowBytes)) {
+        if (err) *err = "tensor " + name + " has invalid row bytes";
+        return false;
+    }
+    if (t->bytes != rowBytes * rows) {
+        if (err) *err = "tensor " + name + " has unexpected byte count";
+        return false;
+    }
+    out->data = Rbm_TensorData(f, *t);
+    out->quant = t->quant;
+    out->rowLen = static_cast<uint32_t>(rowLen);
+    out->rows = static_cast<uint32_t>(rows);
+    out->rowBytes = static_cast<uint32_t>(rowBytes);
+    return true;
+}
+
+bool LoadVec(const RbmFile& f, const std::string& name, bool optional, uint64_t n, std::vector<float>* out, std::string* err) {
+    const RbmTensor* t = Rbm_Find(f, name);
+    if (!t) {
+        if (optional) return true;
+        if (err) *err = "missing tensor " + name;
+        return false;
+    }
+    if (t->nDims < 1 || t->dims[0] != n) {
+        if (err) *err = "tensor " + name + " has unexpected length";
+        return false;
+    }
+    uint64_t totalElems = 1;
+    for (uint32_t i = 0; i < t->nDims; ++i) totalElems *= t->dims[i];
+    if (totalElems != n) {
+        if (err) *err = "tensor " + name + " has unexpected element count";
+        return false;
+    }
+    out->resize(static_cast<size_t>(n));
+    const uint8_t* data = Rbm_TensorData(f, *t);
+    if (!Llm_DequantRow(t->quant, data, n, out->data())) {
+        if (err) *err = "tensor " + name + " dequantization failed";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes) {
+    const uint64_t cap = ctx < 4096 ? ctx : 4096;  // cache only ever holds min(ctx, 4096) tokens
+    uint64_t total = 1;
+    if (nLayers != 0 && nLayers > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= nLayers;
+    if (cap != 0 && cap > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= cap;
+    if (kvDim != 0 && kvDim > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= kvDim;
+    if (sizeof(float) > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= sizeof(float);
+    if (2 > std::numeric_limits<uint64_t>::max() / total) return false;
+    total *= 2;  // k and v
+    if (bytes) *bytes = total;
+    return total <= (8ull << 30);  // 8 GiB cap
+}
+
+bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
+    LlmModel m;
+
+    std::string arch = "qwen3";
+    const RbmMeta* archMeta = FindMeta(f, "general.architecture");
+    if (archMeta) {
+        if (archMeta->kind != kRbmMetaString) {
+            if (err) *err = "meta general.architecture is not a string";
+            return false;
+        }
+        arch = archMeta->s;
+    }
+    const std::string p = arch + ".";
+
+    uint64_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, ctx = 0;
+    if (!GetU64(f, p + "block_count", &nLayers, true, 0, err)) return false;
+    if (!GetU64(f, p + "embedding_length", &hidden, true, 0, err)) return false;
+    if (!GetU64(f, p + "feed_forward_length", &ffn, true, 0, err)) return false;
+    if (!GetU64(f, p + "attention.head_count", &nHeads, true, 0, err)) return false;
+    if (!GetU64(f, p + "attention.head_count_kv", &nKvHeads, false, nHeads, err)) return false;
+    if (!GetU64(f, p + "context_length", &ctx, false, 2048, err)) return false;
+
+    // Hard caps on the meta values before any allocation or cast to uint32.
+    if (ctx > 131072) {
+        if (err) *err = "context_length too large";
+        return false;
+    }
+    if (hidden > 16384) {
+        if (err) *err = "embedding_length too large";
+        return false;
+    }
+    if (ffn > 65536) {
+        if (err) *err = "feed_forward_length too large";
+        return false;
+    }
+    if (nHeads > 256) {
+        if (err) *err = "head_count too large";
+        return false;
+    }
+    if (nKvHeads > 256) {
+        if (err) *err = "head_count_kv too large";
+        return false;
+    }
+
+    float eps = 0.0f, ropeBase = 0.0f;
+    if (!GetF64(f, p + "attention.layer_norm_rms_epsilon", &eps, 1e-6f, err)) return false;
+    if (!GetF64(f, p + "rope.freq_base", &ropeBase, 10000.0f, err)) return false;
+
+    if (nLayers == 0 || nLayers > 256) {
+        if (err) *err = "invalid block count";
+        return false;
+    }
+    if (hidden == 0 || ffn == 0) {
+        if (err) *err = "invalid embedding or feed-forward length";
+        return false;
+    }
+    if (nHeads == 0 || nKvHeads == 0 || nHeads % nKvHeads != 0) {
+        if (err) *err = "invalid head counts";
+        return false;
+    }
+
+    if (!LoadMat(f, "token_embd.weight", false, &m.embd, err)) return false;
+    if (m.embd.rows > 4194304) {
+        if (err) *err = "vocab too large";
+        return false;
+    }
+    if (m.embd.rowLen != hidden) {
+        if (err) *err = "token_embd.weight row length does not match embedding_length";
+        return false;
+    }
+    m.vocab = static_cast<uint32_t>(m.embd.rows);
+
+    const RbmTensor* headTensor = Rbm_Find(f, "output.weight");
+    if (headTensor) {
+        if (!LoadMat(f, "output.weight", false, &m.head, err)) return false;
+        if (m.head.rowLen != hidden || m.head.rows != m.vocab) {
+            if (err) *err = "output.weight dimensions do not match embedding";
+            return false;
+        }
+    } else {
+        m.head = m.embd;
+    }
+
+    if (!LoadVec(f, "output_norm.weight", false, hidden, &m.outNorm, err)) return false;
+
+    m.nLayers = static_cast<uint32_t>(nLayers);
+    m.hidden = static_cast<uint32_t>(hidden);
+    m.ffn = static_cast<uint32_t>(ffn);
+    m.nHeads = static_cast<uint32_t>(nHeads);
+    m.nKvHeads = static_cast<uint32_t>(nKvHeads);
+    m.ctx = static_cast<uint32_t>(ctx);
+    m.eps = eps;
+    m.ropeBase = ropeBase;
+
+    // Qwen3 models have headDim != hidden/nHeads, so derive it from layer 0's q rows / nHeads.
+    LlmMat q0;
+    if (!LoadMat(f, "blk.0.attn_q.weight", false, &q0, err)) return false;
+    if (q0.rows % nHeads != 0) {
+        if (err) *err = "attn_q rows not divisible by head_count";
+        return false;
+    }
+    const uint32_t headDim = static_cast<uint32_t>(q0.rows / nHeads);
+    if (headDim == 0 || headDim % 2 != 0) {
+        if (err) *err = "invalid head dimension";
+        return false;
+    }
+    m.headDim = headDim;
+
+    const uint64_t kvDim = static_cast<uint64_t>(nKvHeads) * headDim;
+    if (!Llm_KvBytesOk(nLayers, ctx, kvDim, nullptr)) {
+        if (err) *err = "KV cache too large";
+        return false;
+    }
+
+    m.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        const std::string prefix = "blk." + std::to_string(l) + ".";
+        LlmLayer& layer = m.layers[l];
+
+        if (!LoadMat(f, prefix + "attn_q.weight", false, &layer.q, err)) return false;
+        if (!LoadMat(f, prefix + "attn_k.weight", false, &layer.k, err)) return false;
+        if (!LoadMat(f, prefix + "attn_v.weight", false, &layer.v, err)) return false;
+        if (!LoadMat(f, prefix + "attn_output.weight", false, &layer.o, err)) return false;
+        if (!LoadMat(f, prefix + "ffn_gate.weight", false, &layer.gate, err)) return false;
+        if (!LoadMat(f, prefix + "ffn_up.weight", false, &layer.up, err)) return false;
+        if (!LoadMat(f, prefix + "ffn_down.weight", false, &layer.down, err)) return false;
+
+        if (layer.q.rowLen != hidden || layer.q.rows != static_cast<uint32_t>(nHeads) * headDim) {
+            if (err) *err = prefix + "attn_q.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.k.rowLen != hidden || layer.k.rows != static_cast<uint32_t>(nKvHeads) * headDim) {
+            if (err) *err = prefix + "attn_k.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.v.rowLen != hidden || layer.v.rows != static_cast<uint32_t>(nKvHeads) * headDim) {
+            if (err) *err = prefix + "attn_v.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.o.rowLen != static_cast<uint32_t>(nHeads) * headDim || layer.o.rows != hidden) {
+            if (err) *err = prefix + "attn_output.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.gate.rowLen != hidden || layer.gate.rows != static_cast<uint32_t>(ffn)) {
+            if (err) *err = prefix + "ffn_gate.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.up.rowLen != hidden || layer.up.rows != static_cast<uint32_t>(ffn)) {
+            if (err) *err = prefix + "ffn_up.weight dimensions do not match model";
+            return false;
+        }
+        if (layer.down.rowLen != static_cast<uint32_t>(ffn) || layer.down.rows != hidden) {
+            if (err) *err = prefix + "ffn_down.weight dimensions do not match model";
+            return false;
+        }
+
+        if (!LoadVec(f, prefix + "attn_norm.weight", false, hidden, &layer.attnNorm, err)) return false;
+        if (!LoadVec(f, prefix + "ffn_norm.weight", false, hidden, &layer.ffnNorm, err)) return false;
+        if (!LoadVec(f, prefix + "attn_q_norm.weight", true, headDim, &layer.qNorm, err)) return false;
+        if (!LoadVec(f, prefix + "attn_k_norm.weight", true, headDim, &layer.kNorm, err)) return false;
+        if (!LoadVec(f, prefix + "attn_q.bias", true, static_cast<uint32_t>(nHeads) * headDim, &layer.qBias, err)) return false;
+        if (!LoadVec(f, prefix + "attn_k.bias", true, static_cast<uint32_t>(nKvHeads) * headDim, &layer.kBias, err)) return false;
+        if (!LoadVec(f, prefix + "attn_v.bias", true, static_cast<uint32_t>(nKvHeads) * headDim, &layer.vBias, err)) return false;
+    }
+
+    m.id = Rbm_Fnv1a64(f.buf, static_cast<size_t>(f.dataOffset));
+
+    *out = m;
+    return true;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "llm/llm_convert.h"
+#include "llm/llm_format.h"
+
+TEST(LlmModel, LoadSynth) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(f, &model, &err)) << err;
+
+    EXPECT_EQ(model.nLayers, 2u);
+    EXPECT_EQ(model.hidden, 64u);
+    EXPECT_EQ(model.ffn, 256u);
+    EXPECT_EQ(model.nHeads, 4u);
+    EXPECT_EQ(model.nKvHeads, 2u);
+    EXPECT_EQ(model.headDim, 16u);
+    EXPECT_EQ(model.vocab, 512u);
+    EXPECT_EQ(model.ctx, 128u);
+    EXPECT_EQ(model.head.data, model.embd.data);
+    EXPECT_EQ(model.layers[0].down.quant, 14u);
+    EXPECT_EQ(model.layers[1].down.quant, 12u);
+    EXPECT_EQ(model.outNorm.size(), 64u);
+    EXPECT_TRUE(model.layers[0].qNorm.empty());
+}
+
+TEST(LlmModel, LoadRejectsBadMeta) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+
+    for (RbmMeta& m : f.meta) {
+        if (m.key == "qwen3.block_count") {
+            m.u = 3;
+            break;
+        }
+    }
+    LlmModel model;
+    std::string err2;
+    EXPECT_FALSE(Llm_ModelLoad(f, &model, &err2));
+    EXPECT_FALSE(err2.empty());
+
+    RbmFile f2;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f2, &err)) << err;
+    for (RbmMeta& m : f2.meta) {
+        if (m.key == "qwen3.attention.head_count") {
+            m.u = 3;
+            break;
+        }
+    }
+    LlmModel model2;
+    std::string err3;
+    EXPECT_FALSE(Llm_ModelLoad(f2, &model2, &err3));
+    EXPECT_FALSE(err3.empty());
+}
+
+TEST(LlmModel, LoadRejectsOversizeMeta) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &buf, &err)) << err;
+
+    // Fresh parse, override one u64 meta, load; the helper returns the err string.
+    auto loadWithMeta = [&](const std::string& key, uint64_t value) -> std::string {
+        RbmFile f;
+        EXPECT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+        bool found = false;
+        for (RbmMeta& m : f.meta) {
+            if (m.key == key) {
+                m.u = value;
+                found = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found) << "missing meta " << key;
+        LlmModel model;
+        std::string loadErr;
+        EXPECT_FALSE(Llm_ModelLoad(f, &model, &loadErr));
+        return loadErr;
+    };
+
+    EXPECT_NE(loadWithMeta("qwen3.context_length", 131073).find("context_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.embedding_length", 16385).find("embedding_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.feed_forward_length", 65537).find("feed_forward_length"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.attention.head_count", 257).find("head_count"), std::string::npos);
+    EXPECT_NE(loadWithMeta("qwen3.attention.head_count_kv", 257).find("head_count_kv"), std::string::npos);
+    // The vocab cap (4194304 rows) has no unit test: the synthetic model's vocab is fixed.
+    // head_count=3 is within the caps, so it must fail later, on q rows not divisible by 3.
+    // head_count_kv defaults to head_count, so 3 heads would otherwise trip "invalid head
+    // counts" before q0 is loaded; the divisibility check runs after q0 loads.
+    {   // head_count 3 with head_count_kv 3 passes the head-count checks and fails on 64 q rows % 3
+        RbmFile f3;
+        ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f3, &err)) << err;
+        for (RbmMeta& m : f3.meta) {
+            if (m.key == "qwen3.attention.head_count" || m.key == "qwen3.attention.head_count_kv") m.u = 3;
+        }
+        LlmModel model3;
+        std::string err3b;
+        EXPECT_FALSE(Llm_ModelLoad(f3, &model3, &err3b));
+        EXPECT_NE(err3b.find("divisible"), std::string::npos) << err3b;
+    }
+
+    // context_length == 131072 is at the cap, not over it (success is not asserted).
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+    for (RbmMeta& m : f.meta) {
+        if (m.key == "qwen3.context_length") {
+            m.u = 131072;
+            break;
+        }
+    }
+    LlmModel model;
+    std::string capErr;
+    Llm_ModelLoad(f, &model, &capErr);
+    EXPECT_EQ(capErr.find("context_length too large"), std::string::npos);
+}
+
+TEST(LlmModel, KvBytesOk) {
+    uint64_t b = 0;
+    EXPECT_TRUE(Llm_KvBytesOk(2, 128, 32, &b));
+    EXPECT_EQ(b, 2ull * 128 * 32 * sizeof(float) * 2);
+    EXPECT_FALSE(Llm_KvBytesOk(256, 4096, 1ull << 20, &b));
+    EXPECT_FALSE(Llm_KvBytesOk(1ull << 40, 1ull << 40, 1ull << 40, &b));
+    EXPECT_TRUE(Llm_KvBytesOk(1, 10000, 8, &b));
+    EXPECT_EQ(b, 1ull * 4096 * 8 * sizeof(float) * 2);  // ctx capped at 4096
+}
+
+TEST(LlmModel, RmsNormBasic) {
+    float x[2] = {3.0f, 4.0f};
+    float w[2] = {1.0f, 1.0f};
+    float y[2] = {0};
+    Llm_RmsNorm(x, w, 2, 0.0f, y);
+    EXPECT_NEAR(y[0], 0.8485281f, 1e-6f);
+    EXPECT_NEAR(y[1], 1.1313708f, 1e-6f);
+}
+
+TEST(LlmModel, RopePos0Unchanged) {
+    float v[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    Llm_Rope(v, 4, 0, 10000.0f);
+    EXPECT_FLOAT_EQ(v[0], 1.0f);
+    EXPECT_FLOAT_EQ(v[1], 2.0f);
+    EXPECT_FLOAT_EQ(v[2], 3.0f);
+    EXPECT_FLOAT_EQ(v[3], 4.0f);
+}
+
+TEST(LlmModel, RopePos1HeadDim2) {
+    float v[2] = {1.0f, 0.0f};
+    Llm_Rope(v, 2, 1, 10000.0f);
+    EXPECT_NEAR(v[0], cosf(1.0f), 1e-6f);
+    EXPECT_NEAR(v[1], sinf(1.0f), 1e-6f);
+}
+
+TEST(LlmModel, SoftmaxUniform) {
+    float v[2] = {0.0f, 0.0f};
+    Llm_Softmax(v, 2);
+    EXPECT_NEAR(v[0], 0.5f, 1e-6f);
+    EXPECT_NEAR(v[1], 0.5f, 1e-6f);
+}
+
+TEST(LlmModel, SoftmaxExtreme) {
+    float v[2] = {1000.0f, 0.0f};
+    Llm_Softmax(v, 2);
+    EXPECT_NEAR(v[0], 1.0f, 1e-6f);
+    EXPECT_NEAR(v[1], 0.0f, 1e-6f);
+}
+
+TEST(LlmModel, SiluBasic) {
+    EXPECT_FLOAT_EQ(Llm_Silu(0.0f), 0.0f);
+    EXPECT_NEAR(Llm_Silu(1.0f), 0.7310586f, 1e-5f);
+}
+
+TEST(LlmModel, MatVecRefF32) {
+    // 2-row f32 matrix, rowLen 4, rowBytes 16
+    // row 0: {1,2,3,4}, row 1: {0,1,0,-1}
+    float data[8] = {1,2,3,4, 0,1,0,-1};
+    uint8_t bytes[32];
+    std::memcpy(bytes, data, 32);
+    LlmMat w;
+    w.data = bytes;
+    w.quant = 0;
+    w.rowLen = 4;
+    w.rows = 2;
+    w.rowBytes = 16;
+    float x[4] = {1,1,1,1};
+    float y[2] = {0};
+    Llm_MatVec(w, kLlmPathRef, x, y);
+    EXPECT_FLOAT_EQ(y[0], 10.0f);
+    EXPECT_FLOAT_EQ(y[1], 0.0f);
+
+    float y2[2] = {0};
+    Llm_MatVec(w, kLlmPathTwin, x, y2);
+    EXPECT_FLOAT_EQ(y2[0], 10.0f);
+    EXPECT_FLOAT_EQ(y2[1], 0.0f);
+}
+
+TEST(LlmModel, MatVecTwinVsRefQ8_0) {
+    // 4 rows of rowLen 64, Q8_0 (2 blocks per row, 34 bytes per block = 68 bytes per row)
+    uint64_t state = 42;
+    auto lcgByte = [&]() -> uint8_t {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<uint8_t>(state >> 56);
+    };
+    const uint64_t rowLen = 64;
+    const uint64_t nblocks = rowLen / 32;  // 2
+    const uint64_t blockBytes = 34;
+    const uint64_t rowBytes = nblocks * blockBytes;  // 68
+    const uint64_t rows = 4;
+    std::vector<uint8_t> mat(static_cast<size_t>(rowBytes * rows));
+    for (size_t i = 0; i < mat.size(); ++i) mat[i] = lcgByte();
+    // Set each block's scale bytes (bytes 0-1) to f16 0x2000 (little-endian: 0x00, 0x20)
+    for (uint64_t r = 0; r < rows; ++r) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            uint8_t* blk = mat.data() + static_cast<size_t>(r * rowBytes + b * blockBytes);
+            blk[0] = 0x00;
+            blk[1] = 0x20;
+        }
+    }
+    float x[64];
+    for (uint64_t i = 0; i < 64; ++i) x[i] = sinf((float)i);
+
+    LlmMat w;
+    w.data = mat.data();
+    w.quant = 8;
+    w.rowLen = rowLen;
+    w.rows = rows;
+    w.rowBytes = rowBytes;
+
+    float yRef[4] = {0};
+    Llm_MatVec(w, kLlmPathRef, x, yRef);
+    float yTwin[4] = {0};
+    Llm_MatVec(w, kLlmPathTwin, x, yTwin);
+
+    float maxRef = 0.0f;
+    for (uint64_t r = 0; r < rows; ++r) {
+        float a = std::fabs(yRef[r]);
+        if (a > maxRef) maxRef = a;
+    }
+    for (uint64_t r = 0; r < rows; ++r) {
+        EXPECT_LE(std::fabs(yTwin[r] - yRef[r]), 0.02f * maxRef + 1e-3f);
+    }
+}
+#endif // RAYLIBGAME_UNIT_TESTS

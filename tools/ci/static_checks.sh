@@ -15,10 +15,26 @@
 #   5. Every scenario lands in exactly one of the two runner scenario steps (or carries a local-only tag): else an error.
 #   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
 #      two branches can't ship the same number for different wire formats.
-#   7. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
+#   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
+#   8. A kNetProtocol / kSaveVersion / kErosionBakeVersion number this branch reserves is not reserved for another issue on origin/staging,
 #      origin/ladder or in an open PR into them (tools/ci/reservation_clash.sh, #2009): an error against BASE.
+#   8. Every tools/ci/known_failures.txt line's note starts "[<owner>, until <date>]", at most 7 days ahead (#2122): else an
+#      error; a line past its date is a warning.
+#   9. Every scenario (SCENARIO("...") in tests/scenarios) has an owner in tools/ci/scenario_owners.txt (#2127):
+#      tools/ci/scenario_owners.sh, an error for a scenario added or renamed against BASE, else a warning (#2223).
+#  10. Every quarantine line of tools/ci/nightly_scenarios.txt has "[<owner>, until <date>] #<issue>", at most 14 days ahead
+#      (#2328): else an error; a line past its date is a warning.
+#  11. No unexplained wall-clock read in tests/scenarios (tools/ci/wall_clock_check.sh, #2335): a read needs a
+#      "wall-clock: <why>" comment; waits use c.waitingForWall. An error on a line added against BASE, else a warning.
+#  12. Art assets (tools/ci/asset_budgets.sh, #2453): every .glb is an LFS pointer within its size budget
+#      (tools/ci/asset_budgets.txt), each model pack has a LICENSE.txt, no .blend in the repo; reports the assets/ size
+#      and its change against BASE. Reads git objects only: no LFS download. Errors fail the job.
+#  14. The engine/game boundary (tools/ci/engine_boundary.sh, #2457): no file under src/engine includes src/space, src/editor
+#      or src/fantasy (by path, or a bare name that exists only there); its planted-include tests run too. An error.
+#  15. Shader text rules (tools/ci/shader_lint.sh, #3335): no plain sampler2D shadow map, no #include of a missing file, no #version above 430, no
+#      ungated #extension, no fastmath pragma, no legacy GLSL names. An error on a line added against BASE, else a warning; its own tests run too.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3 and 5). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 14 and 15). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -194,10 +210,9 @@ if [ -z "$part1" ] || [ -z "$part2" ] || [ -z "$part3" ] || [ "$part4" != worldg
     errors=$((errors + 1))
 else
     unplaced=""
-    for f in tests/scenarios/*.cpp; do
-        name=$(grep -o 'SCENARIO("[^"]*")' "$f" | head -1 | sed 's/SCENARIO("\(.*\)")/\1/')
-        [ -n "$name" ] || continue
-        tags=$(grep -o 's.tags = {[^}]*}' "$f" | head -1 | grep -o '"[a-z0-9_-]*"' | tr -d '"' | tr '\n' ' ')
+    # One awk pass over all files (#2669: five processes a file took 6 minutes on Windows): "file|name|tags " per scenario file,
+    # the first SCENARIO("...") and the first `s.tags = {...}` of each.
+    while IFS='|' read -r f name tags; do
         in1=0; in2=0; in3=0; in4=0; local=0
         for t in $tags; do
             for x in $part1; do [ "$t" = "$x" ] && in1=1; done
@@ -213,7 +228,16 @@ else
             echo "::error file=$f::scenario $name matches neither runner scenario step (tags: $tags): add a tag to a list in $WF or a local-only tag ($LOCAL_ONLY_TAGS)"
             errors=$((errors + 1)); unplaced="$unplaced $name"
         fi
-    done
+    done < <(awk '
+        function flush() { if (name != "") print file "|" name "|" tags }
+        FNR == 1 { flush(); file = FILENAME; name = ""; tags = ""; gotn = 0; gott = 0 }
+        !gotn && match($0, /SCENARIO\("[^"]*"\)/) { name = substr($0, RSTART + 10, RLENGTH - 12); gotn = 1 }
+        !gott && match($0, /s.tags = \{[^}]*\}/) {
+            s = substr($0, RSTART, RLENGTH); t = ""
+            while (match(s, /"[a-z0-9_-]*"/)) { t = t substr(s, RSTART + 1, RLENGTH - 2) " "; s = substr(s, RSTART + RLENGTH) }
+            tags = t; gott = 1
+        }
+        END { flush() }' tests/scenarios/*.cpp)
     sum ""; sum "**Scenario steps (#1367):** part 1 \`$part1\`, part 2 \`$part2\`, pose twins (nightly) \`$part3\`, world generation (full tier, manual runs) \`$part4\`; local-only tags \`$LOCAL_ONLY_TAGS\`${unplaced:+; not placed:$unplaced}"
 fi
 
@@ -282,12 +306,155 @@ fi
 # ---- 7. (#2009) a number this branch reserves is not reserved for another issue on the other base or in an open PR ----
 # (check 6 reads only this branch's copy). RESERVATION_CLASH=0 skips it (offline).
 if [ "${RESERVATION_CLASH:-1}" != 0 ]; then
-    rc_out=$(bash tools/ci/reservation_clash.sh "$BASE" 2>&1)
+    rc_out=$("$BASH" tools/ci/reservation_clash.sh "$BASE" 2>&1)
     rc_rc=$?
     printf '%s\n' "$rc_out" | grep -E '^(::|reservation_clash:)'
-    sum ""; sum "**Reservation clashes (check 7):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
+    sum ""; sum "**Reservation clashes (check 8):** $(printf '%s\n' "$rc_out" | grep '^reservation_clash:' | sed 's/^reservation_clash: //')"
     [ "$rc_rc" -ne 0 ] && errors=$((errors + 1))
 fi
+
+# ---- 7. The integer simulation stays integer (#1015) ----
+# The files in tools/ci/sim_integer_files.txt use no float, double or libm before their unit-test block (comments ignored):
+# else an error, since their state must hash the same on every machine and compiler.
+SIMLIST=tools/ci/sim_integer_files.txt
+sim_hits=0
+while read -r f; do
+    [ -f "$f" ] || { echo "::error file=$SIMLIST::static check 7: $f is listed but missing"; errors=$((errors + 1)); continue; }
+    hits=$(tr -d '\r' < "$f" | awk '/^#ifdef RAYLIBGAME_UNIT_TESTS/ { exit } { sub(/\/\/.*/, "") }
+        /(^|[^A-Za-z_])(float|double)([^A-Za-z_]|$)|<cmath>|<math\.h>/ { print NR }')
+    for n in $hits; do
+        annot error "$f" "$n" "float, double or libm in an integer-only simulation file ($SIMLIST, #1015): its state must hash the same on every machine"
+        sim_hits=$((sim_hits + 1))
+    done
+done < <(tr -d '\r' < "$SIMLIST" | grep -v '^#' | grep -v '^[[:space:]]*$')
+errors=$((errors + sim_hits))
+sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc '^#\|^[[:space:]]*$') listed): $sim_hits float/libm use(s)"
+
+# ---- 8. (#2122) every known-failure line names its owner and an expiry, at most 7 days ahead ----
+# The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
+# warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
+# error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
+# (#2469) The null-GL shards' lines (#2123) are in the same file, tagged "(nogl only)".
+for KF in tools/ci/known_failures.txt; do
+if [ -f "$KF" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    latest=$(date -u -d "$today +7 days" +%F 2>/dev/null || echo 9999-12-31)
+    kf_out=$(tr -d '\r' < "$KF" | awk -F'|' -v today="$today" -v latest="$latest" -v kf="$KF" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            note = $3; sub(/^[[:space:]]+/, "", note)
+            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)\]/) {
+                printf "::error file=%s,line=%d::known failure line without \"[<owner>, until <YYYY-MM-DD>]\" at the start of its note (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2122)\n", kf, NR; bad++; next
+            }
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            o = note; sub(/^\[/, "", o); sub(/,.*/, "", o)
+            if (d == "never") { never++; next }
+            if (d > latest) { printf "::error file=%s,line=%d::known failure expiry %s is more than 7 days ahead (latest %s, #2122)\n", kf, NR, d, latest; bad++; next }
+            if (d < today) { printf "::warning file=%s,line=%d::known failure expired %s (%s): fix it, drop it, or renew it (#2122)\n", kf, NR, d, o; expired++ }
+            lines++
+        }
+        END { printf "known_lines: %d dated, %d never, %d expired, %d bad\n", lines, never, expired, bad; exit bad > 0 }')
+    kf_rc=$?
+    printf '%s\n' "$kf_out" | grep -E '^::'
+    sum ""; sum "**Known failures (check 8, $(basename "$KF")):** $(printf '%s\n' "$kf_out" | grep '^known_lines:' | sed 's/^known_lines: //')"
+    [ "$kf_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+done
+
+# ---- 9. (#2127) every scenario has an owner (tools/ci/scenario_owners.txt), so a flake is routed to a session ----
+SO=tools/ci/scenario_owners.txt
+if [ -f "$SO" ]; then
+    so_out=$("$BASH" tools/ci/scenario_owners.sh "$BASE")
+    so_rc=$?
+    printf '%s\n' "$so_out" | grep -E '^::'
+    sum ""; sum "**Scenario owners (check 9):** $(printf '%s\n' "$so_out" | grep '^owners:' | sed 's/^owners: //')"
+    [ "$so_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+
+# ---- 10. (#2328) every quarantined scenario names its owner and an expiry, at most 14 days ahead ----
+# A quarantine line of tools/ci/nightly_scenarios.txt ("name  # [<owner>, until <date>] #N why") is malformed without a known
+# owner, a date and an issue (an error); a date further than 14 days out is an error; past its date a warning. A note that
+# starts "[" is taken as a quarantine, so a typo in the owner is caught here and not silently read as a timing comment.
+# KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
+NS=tools/ci/nightly_scenarios.txt
+if [ -f "$NS" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    latest=$(date -u -d "$today +14 days" +%F 2>/dev/null || echo 9999-12-31)
+    q_out=$(tr -d '\r' < "$NS" | awk -v today="$today" -v latest="$latest" -v f="$NS" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            i = index($0, "#"); if (i == 0) next
+            note = substr($0, i + 1); sub(/^[[:space:]]+/, "", note)
+            if (note !~ /^\[/) next   # a timing comment
+            if (note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\] #[0-9]+ /) {
+                printf "::error file=%s,line=%d::quarantine line without \"[<owner>, until <YYYY-MM-DD>] #<issue> <why>\" (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2328)\n", f, NR; bad++; next
+            }
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            if (d > latest) { printf "::error file=%s,line=%d::quarantine expiry %s is more than 14 days ahead (latest %s, #2328)\n", f, NR, d, latest; bad++; next }
+            if (d < today) { printf "::warning file=%s,line=%d::quarantine expired %s: fix the scenario, drop the line, or renew it (#2328)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "quarantined: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    q_rc=$?
+    printf '%s\n' "$q_out" | grep -E '^::'
+    sum ""; sum "**Quarantine (check 10):** $(printf '%s\n' "$q_out" | grep '^quarantined:' | sed 's/^quarantined: //')"
+    [ "$q_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+
+# ---- 11. (#2335) no unexplained wall-clock read in a scenario: deadlines and waits are sim time ----
+wc_out=$("$BASH" tools/ci/wall_clock_check.sh "$BASE")
+wc_rc=$?
+printf '%s\n' "$wc_out" | grep -E '^::'
+sum ""; sum "**Wall-clock reads in scenarios (check 11):** $(printf '%s\n' "$wc_out" | grep '^wall_clock:' | sed 's/^wall_clock: //')"
+[ "$wc_rc" -ne 0 ] && errors=$((errors + 1))
+
+# ---- 12. (#2453) art assets: LFS pointers within budget, a licence per model pack, no .blend sources ----
+as_out=$("$BASH" tools/ci/asset_budgets.sh "$BASE")
+as_rc=$?
+printf '%s\n' "$as_out" | grep -E '^::'
+sum ""; sum "**Art assets (check 12):** $(printf '%s\n' "$as_out" | grep '^assets:' | sed 's/^assets: //')"
+[ "$as_rc" -ne 0 ] && errors=$((errors + 1))
+
+# ---- 13. (#2468) the verdict script's own tests: a missing scenario log is judged by its part's results, never by the exit code alone ----
+# STATIC_SKIP_SELFTESTS=1 (prereview.sh, when the diff leaves tools/ci alone, #2669): these two self-tests take ~4 minutes on a
+# Windows PC (hundreds of process starts) and only change with the scripts they test; hosted CI always runs them.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then mf_out="ok (skipped)"; mf_rc=0; else
+mf_out=$("$BASH" tools/ci/mark_failures.tests.sh 2>&1)
+mf_rc=$?
+fi
+if [ "$mf_rc" -ne 0 ]; then
+    printf '%s\n' "$mf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/mark_failures.sh::mark_failures test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**mark_failures tests (check 13):** $(printf '%s\n' "$mf_out" | grep -c '^ok') ok, $(printf '%s\n' "$mf_out" | grep -c '^FAIL') failed"
+
+# ---- 14. (#2457) the engine/game boundary: nothing in src/engine includes src/space, src/editor or src/fantasy; its own tests ----
+eb_out=$("$BASH" tools/ci/engine_boundary.sh)
+eb_rc=$?
+printf '%s\n' "$eb_out" | grep '^::error'
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then eb_t=""; eb_trc=0; else
+eb_t=$("$BASH" tools/ci/test_engine_boundary.sh 2>&1); eb_trc=$?
+fi
+if [ "$eb_trc" -ne 0 ]; then
+    printf '%s\n' "$eb_t" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/engine_boundary.sh::boundary test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**Engine/game boundary (check 14):** $(printf '%s\n' "$eb_out" | grep '^boundary:' | sed 's/^boundary: //')"
+[ "$eb_rc" -ne 0 ] && errors=$((errors + 1))
+
+# ---- 15. (#3335) shader text rules: hosted CI has no GL, so GLSL mistakes are found by text; its own tests ----
+sl_out=$("$BASH" tools/ci/shader_lint.sh "$BASE")
+sl_rc=$?
+printf '%s\n' "$sl_out" | grep -E '^::'
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sl_t=""; sl_trc=0; else
+sl_t=$("$BASH" tools/ci/shader_lint.tests.sh 2>&1); sl_trc=$?
+fi
+if [ "$sl_trc" -ne 0 ]; then
+    printf '%s\n' "$sl_t" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/shader_lint.sh::shader lint test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**Shader text rules (check 15):** $(printf '%s\n' "$sl_out" | grep '^shader_lint:' | sed 's/^shader_lint: //')"
+[ "$sl_rc" -ne 0 ] && errors=$((errors + 1))
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

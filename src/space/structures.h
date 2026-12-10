@@ -44,6 +44,8 @@ bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Ve
 struct StructureInterior { std::string set, skip; int cells = 0, solid = 0; }; // skip: why it wasn't built (cells -1)
 std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid& body, Vector3 nearLocal);
 int Structures_SitesBuilt();          // tests: sites built by the world placement
+int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
+double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
@@ -54,5 +56,16 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out);
+// Tests (#1468 step 2): the colony underground site nearest a body-local point (within range) built at once as a
+// mineshaft. The site's frame and passage anchor, the stope's middle (body-local), and what was checked: the points
+// along the entrance, drift, cross-cuts and stope that are open, the parts placed, the chests waiting for mine_cache,
+// and how many of 5 points 1.5 m outside the room box are still rock. false: no colony site there.
+struct MineshaftInfo {
+    bool built = false;
+    Vector3 anchor{}, dir{}, up{}, side{}, stope{};
+    float depth = 0.0f, distance = 0.0f, floorDrop = 0.0f;
+    int colony = 0, native = 0, parts = 0, openPoints = 0, openAir = 0, crossCuts = 0, torches = 0, chests = 0, rockRound = 0;
+};
+bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out);
 
 #endif

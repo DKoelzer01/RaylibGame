@@ -39,8 +39,10 @@ layout(std430, binding = 7) buffer Flux { int flux[]; };
 // N: this substep's flows and carries (x: x y, y: z w) and the momentum flows alone (z: x y).
 layout(std430, binding = 8) buffer FacesP { uvec2 faceP[]; };
 layout(std430, binding = 9) buffer FacesN { uvec4 faceN[]; };
+// Every store rounds with halfRN / packHalfRN (#2116), never packHalf2x16 alone: its rounding is the driver's.
+#include "half_rn.glsl"
 vec4 loadP(int g) { uvec2 u = faceP[g]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
-void storeP(int g, vec4 v) { faceP[g] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+void storeP(int g, vec4 v) { faceP[g] = uvec2(packHalfRN(v.xy), packHalfRN(v.zw)); }
 vec4 loadN(int g) { uvec4 u = faceN[g]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
 vec2 loadM(int g) { return unpackHalf2x16(faceN[g].z); }
 uniform uint count;        // processed slots
@@ -68,7 +70,8 @@ layout(std430, binding = 12) buffer SinkOut { uint sinkOut[]; };     // per slot
 // (16 bits each: aGives | (giver row + 64) << 1 | (taker row - giver row + 110) << 9, rows from the run's bottom).
 uniform int columns;       // 1: the column-pair flow
 uniform int advect;        // 1: momentum is carried with the water
-struct ColCell { int delta; uint dem; uint cap; uint code01; uint code23; };
+uniform int carryOn;       // #2762: 1: the sub-unit carry (FLUID_CARRY; fluidkernel.cpp Params::carry)
+struct ColCell { int delta; uint dem; uint cap; uint code01; uint code23; uint carry01; uint carry23; }; // #2762: carry01 / carry23: the four pairs' sub-unit carries, signed 16 bits each (1/16384 unit), pair k in word k / 2, low half for even k
 layout(std430, binding = 13) buffer ColScratch { ColCell col[]; };
 // The pressure pass (#1168, FluidKernel's twin): each cell's head (fill units above its own bottom) as the last substep left
 // it (pr, kept by slot) and this substep's (prN, written by the vertical pass, copied to pr per cell by the apply pass).
@@ -143,10 +146,11 @@ uint downFlux(uint u, uint l, bool lProc, bool lExists) {
 // The fall, except into a cell held up by pressure (#1168: FluidKernel::fall): none into a cell whose head stands at or
 // above the falling water's surface (from that cell's bottom).
 const int kPushMax = 32; // the pressure pass's push at most (fill units a substep; FluidKernel::kPushMax)
+const int kConfined = 1 << 30; // a head with real confinement behind it (#2037; FluidKernel::kConfined)
 uint fall(uint u, int gl, uint l, bool lProc, bool lExists) {
     uint f = downFlux(u, l, lProc, lExists);
     if (f == 0u || pressure == 0 || gl < 0) return f;
-    return pr[gl] >= 255 + int(SH(u) + F(u)) ? 0u : f;
+    return ((pr[gl] & kConfined) != 0 && (pr[gl] & ~kConfined) >= 255 + int(SH(u) + F(u))) ? 0u : f;
 }
 
 // Whether a cell rests (can spread sideways): on solid, a full cell, or another fluid kind.
@@ -190,9 +194,10 @@ bool sameWater(uint c, uint kind) { return (FL(c) & SOLID) == 0u && F(c) > 0u &&
 // ---- The pressure pass (#1168): FluidKernel::headPrev / headNow / upMove, the same integer steps. ----
 int headPrev(int gi, bool proc) {
     uint c = inC[gi];
-    if (proc || pr[gi] > 0) return pr[gi];
+    if (proc || pr[gi] > 0) return pr[gi] & ~kConfined;
     return F(c) >= CAP(c) ? 255 : int(SH(c) + F(c));
 }
+bool confinedPrev(int gi, bool proc) { return (proc || pr[gi] > 0) && (pr[gi] & kConfined) != 0; }
 bool capped(int gi) { // a cell under solid: where water is confined (FluidKernel::capped)
     uint s; int x, y, z;
     cellPos(gi, s, x, y, z);
@@ -204,7 +209,7 @@ int headNow(uint slot, int x, int y, int z, uint c) {
     if ((FL(c) & SOLID) != 0u || F(c) == 0u) return 0;
     if (F(c) < CAP(c)) return int(SH(c) + F(c));
     uint kind = KIND(c);
-    int h = 255;
+    int h = 255, hc = -(1 << 29); // the open maximum (unmarked sources) and the confined one (#2037)
     bool meCapped = capped(int(slot) * 4096 + x + 16 * y + 256 * z);
     for (int k = 0; k < 6; ++k) {
         int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
@@ -212,10 +217,12 @@ int headNow(uint slot, int x, int y, int z, uint c) {
         int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
         if (gn < 0 || !sameWater(inC[gn], kind)) continue;
         int hn = headPrev(gn, pn);
-        if (dz > 0) h = max(h, hn + 255);
-        else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) h = max(h, hn - 256); }
-        else if (meCapped || capped(gn)) h = max(h, hn - 1); // sideways only through confined water
+        if (dz > 0) { if (confinedPrev(gn, pn)) hc = max(hc, hn + 255); else h = max(h, hn + 255); }
+        else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) { if (confinedPrev(gn, pn)) hc = max(hc, hn - 256); else h = max(h, hn - 256); } }
+        else if (meCapped || capped(gn)) hc = max(hc, hn - 1); // sideways only through confined water
     }
+    bool confined = hc > h;
+    h = max(h, hc);
     for (int k = 0; k < 6; ++k) { // a sleeping neighbour whose stored head this one would raise is asked to wake
         int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
         bool pn; int face;
@@ -226,7 +233,7 @@ int headNow(uint slot, int x, int y, int z, uint c) {
         int want = dz > 0 ? h - 256 : dz < 0 ? h + 255 : h - 1;
         if (nFull && want > headPrev(gn, false) + wakeUnits) atomicOr(flagsOut[slot], 1u << uint(1 + face));
     }
-    return h;
+    return confined ? (h | kConfined) : h;
 }
 int upMove(int gc) {
     if (pressure == 0) return 0;
@@ -242,7 +249,8 @@ int upMove(int gc) {
     if (F(a) > 0u && (KIND(a) != KIND(c) || F(a) >= CAP(a))) return 0;
     if ((FL(a) & (SOURCE | SINK)) == SOURCE) return 0;
     if ((FL(c) & SOURCE) != 0u && (FL(a) & DUG) == 0u) return 0;
-    int excess = pr[gc] - (255 + int(SH(a) + F(a)));
+    if ((pr[gc] & kConfined) == 0) return 0; // open water's head is no pressure (#2037)
+    int excess = (pr[gc] & ~kConfined) - (255 + int(SH(a) + F(a)));
     if (excess < 4) return 0;
     uint as_; int ax, ay, az;
     cellPos(ga, as_, ax, ay, az);
@@ -451,6 +459,8 @@ int cellAtRow(int cell, int row) {
     return cell;
 }
 vec4 loadQ(int g) { uvec4 u = faceN[g]; return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)); }
+int carryOf(uint w, int k) { return bitfieldExtract(int(w), (k & 1) * 16, 16); } // pair k's signed 16-bit carry from its word
+uint carryBits(int v) { return uint(v) & 0xFFFFu; }
 // Whether water would move between run A and a sleeping neighbour's column B (#855; fluidkernel.cpp wakesNeighbour).
 bool wakesNeighbour(ColRun A, ColRun B, bool spill, uint kind) {
     if (spill) return A.surf - A.bed >= minSpread[kind];
@@ -471,8 +481,8 @@ void askAbove(ColRun r) {
 }
 // Plans the pair between run A (bottom cell gi) and the neighbour column on side (dx, dy): returns its Q (+: A gives),
 // sets planned (units) and code (16 bits) and adds the units to the demand. A wet pair belongs to the -x / -y side's run.
-float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, out int planned, out uint code) {
-    planned = 0; code = 0u;
+float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, int carryIn, out int planned, out uint code, out int carryOut) {
+    planned = 0; code = 0u; carryOut = 0; // #2762: every early return leaves the carry 0
     uint c = rc(gi);
     uint kind = KIND(c);
     if (!A.ok) return 0.0;
@@ -563,7 +573,15 @@ float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, out int
     precise float fricDiv = 1.0 + dt * (frictionLin[kind] + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
     q = divRN(q, fricDiv);
     precise float plan = abs(q) * dt * UNITS;
-    if (plan < 1.0) return q;
+    int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
+    if (carryOn != 0) {
+        if (q == 0.0) return q;
+        precise float planBig = min(plan, 32767.0) * 16384.0;
+        int planFx = int(floor(planBig));
+        acc = carryIn + (q > 0.0 ? planFx : -planFx);
+        want = abs(acc) >> 14;
+        if (want == 0) { carryOut = acc; return q; }
+    } else if (plan < 1.0) return q;
     bool aGives = q > 0.0;
     int giverTop = aGives ? A.top : B.top;
     int avail = aGives ? runAvail(A) : runAvail(B);
@@ -576,12 +594,13 @@ float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, out int
     uint ct = rc(taker), cg = rc(giverTop);
     if ((FL(ct) & (SOURCE | SINK)) == SOURCE) return 0.0;
     if ((FL(cg) & SOURCE) != 0u && (FL(ct) & DUG) == 0u) return 0.0;
-    int units = int(floor(min(plan, min(float(avail), float(room)))));
+    int units = int(floor(min(carryOn != 0 ? float(want) : plan, min(float(avail), float(room)))));
     if (units <= 0) return q * 0.5;
     // A slow, nearly level pair (under kMatchPlan units a substep, 2 x wakeUnits of head) carries only the momentum it moved (#855, fluidkernel.cpp).
-    if (float(units) < floor(plan) || (float(units) < plan && plan < kMatchPlan && dH < 2 * wakeUnits)) q = divRN((aGives ? 1.0 : -1.0) * float(units), dt * UNITS);
+    if (carryOn != 0 ? units < want : (float(units) < floor(plan) || (float(units) < plan && plan < kMatchPlan && dH < 2 * wakeUnits))) q = divRN((aGives ? 1.0 : -1.0) * float(units), dt * UNITS);
     int rowDiff = takerRow - giverRow;
     if (giverRow < -64 || giverRow > 191 || rowDiff < -110 || rowDiff > 17) return q; // out of the code's reach: no move
+    if (carryOn != 0 && units == want) { int rem = abs(acc) & 16383; carryOut = acc < 0 ? -rem : rem; } // #2762: the remainder; a choked pair keeps none
     planned = units;
     code = (aGives ? 1u : 0u) | (uint(giverRow + 64) << 1) | (uint(rowDiff + 110) << 9);
     atomicAdd(col[giverTop].dem, uint(units) << 16);
@@ -638,6 +657,7 @@ void main() {
         vec4 Q = vec4(0.0);
         int U[4] = int[4](0, 0, 0, 0);
         uint code[4] = uint[4](0u, 0u, 0u, 0u);
+        int carryIn[4] = int[4](0, 0, 0, 0), carryOut[4] = int[4](0, 0, 0, 0); // #2762
         bool pb; int fb;
         int gb = neighbour(slot, x, y, z, 0, 0, -1, pb, fb);
         // A source's run plans its pairs too (#982: a column of generated water never gave sideways, so a cave dug out to a
@@ -647,15 +667,17 @@ void main() {
         if (bottom) {
             vec4 P = loadP(g);
             ColRun A = runUp(g, 0);
-            Q.x = colPair(g, A, 1, 0, P.x, true, U[0], code[0]);
-            Q.y = colPair(g, A, 0, 1, P.y, true, U[1], code[1]);
-            Q.z = colPair(g, A, -1, 0, P.z, false, U[2], code[2]);
-            Q.w = colPair(g, A, 0, -1, P.w, false, U[3], code[3]);
+            if (carryOn != 0) { uint c01 = col[g].carry01, c23 = col[g].carry23; carryIn[0] = carryOf(c01, 0); carryIn[1] = carryOf(c01, 1); carryIn[2] = carryOf(c23, 2); carryIn[3] = carryOf(c23, 3); }
+            Q.x = colPair(g, A, 1, 0, P.x, true, carryIn[0], U[0], code[0], carryOut[0]);
+            Q.y = colPair(g, A, 0, 1, P.y, true, carryIn[1], U[1], code[1], carryOut[1]);
+            Q.z = colPair(g, A, -1, 0, P.z, false, carryIn[2], U[2], code[2], carryOut[2]);
+            Q.w = colPair(g, A, 0, -1, P.w, false, carryIn[3], U[3], code[3], carryOut[3]);
             if (Q.x != 0.0 || Q.y != 0.0 || Q.z != 0.0 || Q.w != 0.0) atomicOr(flagsOut[slot], 1u);
             col[g].code01 = code[0] | (code[1] << 16);
             col[g].code23 = code[2] | (code[3] << 16);
         }
-        faceN[g] = uvec4(packHalf2x16(Q.xy), packHalf2x16(Q.zw), uint(U[0]) | (uint(U[1]) << 16), uint(U[2]) | (uint(U[3]) << 16));
+        if (carryOn != 0) { col[g].carry01 = carryBits(carryOut[0]) | (carryBits(carryOut[1]) << 16); col[g].carry23 = carryBits(carryOut[2]) | (carryBits(carryOut[3]) << 16); }
+        faceN[g] = uvec4(packHalfRN(Q.xy), packHalfRN(Q.zw), uint(U[0]) | (uint(U[1]) << 16), uint(U[2]) | (uint(U[3]) << 16));
         return;
     }
     if (pass == 3) {
@@ -682,10 +704,13 @@ void main() {
             if (inD > rm) units = min(units, planned * rm / inD);
             if (units < planned) {
                 precise float sc = divRN(float(units), float(planned));
-                if (k == 0) Q.x = unpackHalf2x16(packHalf2x16(vec2(Q.x * sc, 0.0))).x;
-                else if (k == 1) Q.y = unpackHalf2x16(packHalf2x16(vec2(Q.y * sc, 0.0))).x;
-                else if (k == 2) Q.z = unpackHalf2x16(packHalf2x16(vec2(Q.z * sc, 0.0))).x;
-                else Q.w = unpackHalf2x16(packHalf2x16(vec2(Q.w * sc, 0.0))).x;
+                if (k == 0) Q.x = halfRN(Q.x * sc);
+                else if (k == 1) Q.y = halfRN(Q.y * sc);
+                else if (k == 2) Q.z = halfRN(Q.z * sc);
+                else Q.w = halfRN(Q.w * sc);
+            }
+            if (carryOn != 0 && units < planned) { // #2762: a pair the limiter scaled keeps no fraction
+                if (k < 2) col[g].carry01 &= ~(0xFFFFu << (16u * uint(k))); else col[g].carry23 &= ~(0xFFFFu << (16u * uint(k - 2)));
             }
             if (units <= 0) continue;
             atomicAdd(col[giver].delta, -units);
@@ -699,7 +724,7 @@ void main() {
                 if (w >= 0) atomicAdd(flux[(uint(w) * 4096u + uint(cell) % 4096u) * 4u + uint(k & 1)], along);
             }
         }
-        faceN[g] = uvec4(packHalf2x16(Q.xy), packHalf2x16(Q.zw), n4.z, n4.w);
+        faceN[g] = uvec4(packHalfRN(Q.xy), packHalfRN(Q.zw), n4.z, n4.w);
         return;
     }
     if (pass == 1) {
@@ -717,7 +742,7 @@ void main() {
             if (k == 0) { N.x = q; N.z = sign(P.z) == sign(q) ? P.z : 0.0; M.x = qm; }
             else { N.y = q; N.w = sign(P.w) == sign(q) ? P.w : 0.0; M.y = qm; }
         }
-        faceN[g] = uvec4(packHalf2x16(N.xy), packHalf2x16(N.zw), packHalf2x16(M.xy), 0u);
+        faceN[g] = uvec4(packHalfRN(N.xy), packHalfRN(N.zw), packHalfRN(M.xy), 0u);
         return;
     }
     if ((fl & SOLID) != 0u) { outC[g] = c; if (pass == 2) faceP[g] = uvec2(0u); return; }
@@ -736,7 +761,7 @@ void main() {
         int upOut = 0, upIn = 0; // the pressure pass (#1168): the head now, and what full cells push up
         if (pressure != 0) {
             prN[g] = headNow(slot, x, y, z, c);
-            if (abs(prN[g] - pr[g]) > wakeUnits) atomicOr(flagsOut[slot], 1u);
+            if (abs((prN[g] & ~kConfined) - (pr[g] & ~kConfined)) > wakeUnits || ((prN[g] ^ pr[g]) & kConfined) != 0) atomicOr(flagsOut[slot], 1u);
             upOut = upMove(g);
             upIn = (gb >= 0 && pB) ? upMove(gb) : 0;
         }
@@ -754,7 +779,9 @@ void main() {
         faceP[g] = uvec2(faceN[g].x, faceN[g].y);
         uint inKind = kind;
         int nf = colApply(g, c, inKind);
-        if (f == 0 && nf > 0) kind = inKind;
+        // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
+        // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
+        if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
         if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) atomicAdd(sinkOut[slot], uint(nf - int(TG(c)))); // a sink's net intake (#656, #875: the columns counted none)
         if ((fl & SOURCE) != 0u) nf = int(TG(c));
         else if (evaporate != 0 && nf > 0 && nf < minSpread[kind] && col[g].delta == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)

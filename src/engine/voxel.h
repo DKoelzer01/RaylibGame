@@ -15,6 +15,8 @@
 #include "strata.h"
 #include "worldgenparams.h"
 
+struct VeinDeposit; // oreveins.h (#1467)
+
 extern const int CHUNK_SIZE;          // cells per chunk edge (samples per edge = CHUNK_SIZE + 1)
 // The finest terrain cell (body-local units, metres on planets): the edit lattice spacing and the
 // octree's level-0 stride. 0.25 m makes the dig spheres the tools show (0.35-1.2 m) exactly what is
@@ -76,7 +78,10 @@ namespace std {
 // Ids 0-7 are the legacy weights (per-chunk draws); later ones ride the arena's per-chunk palette (#480: up to 256).
 enum class VoxelMaterial : uint8_t { Rock = 0, Regolith = 1, Ice = 2, Ore = 3, Sand = 4, Gravel = 5, Grass = 6, Snow = 7, Clay = 8,
                                     Granite = 9, Basalt = 10, Sandstone = 11, Limestone = 12, Marble = 13,
-                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085)
+                                    Pebbles = 14, Silt = 15, Mud = 16, Farmland = 17, Ash = 18, Lava = 19, ManaField = 20, Mycelium = 21, SulfurCrust = 22, SaltCrust = 23, NitreCrust = 24, Count }; // 9-13: rock strata (#587); 14-16: river beds, floodplains, wet shores (#595); 17: tilled dirt (#1085); 18-19: a volcano's ash and its crater's glowing lava crust (#1591); 20: a spell's mana field (#2581, translucent); 21: the glowing fungal mat of fungal caves (#1471); 22: the sulfur crust of geothermal vent fields in volcanic caves (#1471)
+// (#2581) Translucent ground: only ever placed through the delta channel (the generators never return it). The chunk
+// mesher leaves it out of the opaque mesh (the ground behind it is meshed) and meshes its shell with air separately.
+bool VoxelMaterialTranslucent(int m); // terrain_materials.txt `translucent` (terrainmaterial.cpp, #2785)
 enum class Biome : uint8_t { Ocean = 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra, Alpine, Polar, Count };
 // Bench override (--bench-biome): findSpawnDir returns the nearest deep patch of this biome (-1: off).
 inline int gSpawnBiome = -1;
@@ -109,6 +114,8 @@ struct TerrainEdit {
     // radius); `paint` colours what it adds. Strength unused.
     bool fill = false;
     int paint = -1;        // adding: the VoxelMaterial the added ground is made of (-1: the field's own)
+    // Unfill (#2581): a translucent field's expiry: its points within `radius` go back to air, the ground is untouched.
+    bool unfill = false;
     // Till (#1085): no change to the ground's shape; soil (grass, dirt, clay, silt, mud) within `radius` of the centre and
     // within half a metre under the surface (and the lattice points just over it) becomes Farmland. A free brush.
     bool till = false;
@@ -190,7 +197,7 @@ private:
 // floor, ridged mountains, hills, river valleys), 3D caves, ore veins that get richer with depth,
 // and an unmineable mantle 1.5% of the radius below sea level. Same uniform density gradient as
 // asteroids. Moons: no oceans or snow, craters instead of ridges.
-class RiverNetwork;
+#include "rivers.h" // RiverNetwork::Params (#2523)
 class PlanetField : public DensityField {
 public:
     float radius;                 // sea level (m)
@@ -235,6 +242,9 @@ public:
     // The ground beside a river before the river shapes it (#640): elevation() without the channel and with the gullies
     // and cliff faces faded out, as elevation() does near a river. The bake-native network holds its levels under it.
     float riverBankHeight(Vector3 dir) const;
+    // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
+    // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
+    float riverBakeGround(Vector3 dir) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -242,17 +252,33 @@ public:
     // Whether inland water may lie within `extent` metres of a direction (cheap; meshing skips the
     // per-sample work elsewhere).
     bool inlandWaterNear(Vector3 dir, float extent, float footprint = 0.0f) const;
-    // Ore at a point `depth` m under the original surface: an index into kOreKinds, or -1.
+    // Ore at a point `depth` m under the original surface: a kind (a row of resources/data/ores.txt, ores.h), or -1.
     //   Deposits: a 96 m grid; about a third of its cells hold one lumpy blob 7-18 m across of a single
     //   kind (coal, iron, copper, tin; bauxite below 20 m, ilmenite below 60 m) - a find worth mining.
     //   Scattered: small pockets of the common ores (iron, copper, tin) and coal everywhere, most near the surface.
-    static constexpr int kOreKindCount = 6;
-    static const char* OreKindName(int kind);   // "iron_ore", "copper_ore", "tin_ore", "coal", "bauxite_ore", "ilmenite_ore"
+    static int OreKindCount();                  // (#1466) the kinds in ores.txt
+    static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
-    int depositNear(Vector3 p, float reach) const; // the kind of a deposit within `reach` m, or -1 (miners)
-    // The ore deposit whose cell holds p (#207: a vein mined out): its centre, radius (the blob reaches ~1.35x it with its
-    // lumpiness) and kind; false if the cell has none.
+    int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
+    // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
+    // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
+    bool depositBelow(Vector3 base, float reach, VeinDeposit& out, int& cx, int& cy, int& cz) const;
+    // The ore deposit whose cell holds p (#207: a vein mined out): its centre, the radius its shape fits in (a blob reaches
+    // ~1.35x it with its lumpiness) and its family's main ore; false if the cell has none.
     bool depositAt(Vector3 p, Vector3& centre, float& radius, int& kind) const;
+    const char* depositFamilyAt(Vector3 p) const; // (#1467) its vein family's id (ore_families.txt), nullptr if none
+    VeinDeposit depositOf(int cx, int cy, int cz) const; // (#1467) a 96 m cell's deposit (oreveins.h), cached per thread
+    // (#1474) Gem formations: the same cells' second layer (gem_formations.txt, its own seed), so gems never move an ore
+    // deposit. Drills don't see them (depositBelow reads only the ore layer): gems are mined by hand.
+    VeinDeposit gemFormationOf(int cx, int cy, int cz) const;
+    // The nearest gem formation whose envelope comes within `reach` m of p: its centre and main gem's ore kind. False: none.
+    bool gemFormationNear(Vector3 p, float reach, Vector3& centre, int& kind) const;
+    // (#2276) The nearest crystal cave's lining within `reach` m of p (the suit's gem_eye scan): the point of its wall
+    // nearest p, and quartz as its kind (the lining is quartz with amethyst patches). False: none.
+    bool crystalCaveNear(Vector3 p, float reach, Vector3& wall, int& kind) const;
+private:
+    VeinDeposit cachedDeposit(int cx, int cy, int cz, bool gem) const; // depositOf / gemFormationOf
+public:
     // The kind of stone that rock is here (M21, building variety): an item id - marble in rare deep
     // pockets, basalt deep down and under the sea, granite in the mountains, sandstone on low coastal
     // land, limestone elsewhere (in broad regions).
@@ -263,7 +289,10 @@ public:
     // #1990: the erosion bake's column: strataColumn + the biome's bake multipliers (biomes.txt `bake`), from a bake-free
     // estimate at the input land height h0 (m): biomeOf/variantAt on climateAt(dir, h0), never elevation() or the bake.
     StrataColumn bakeStrataColumn(Vector3 dir, float h0) const;
+    // The rock at body-local point p: its stratum's at the surface and, `depth` m under the ground, the 3D rock field
+    // (#2517, Strata_RockAtDepth). Without a depth it is measured from elevation() (digging, probes; not per vertex).
     RockType rockTypeAt(Vector3 p) const;
+    RockType rockTypeAt(Vector3 p, float depth) const;
     // Tests (#561): true on this thread = the bake is ignored (erosion() answers nullptr), so land() / elevationBase()
     // give the noise terrain the GPU point kernel ports (it has no bake).
     static inline thread_local bool tIgnoreBake = false;
@@ -296,7 +325,9 @@ public:
     // nearWater = inLake (in a lake's water; lakeIsPond of those at the pond's own level) + lakeBank + river.
     struct PondCensus { int bake = 0, kept = 0, shadowed = 0, nearWater = 0, inLake = 0, lakeIsPond = 0, lakeCellsMax = 0, lakeBank = 0, river = 0,
                         low = 0, depth = 0, within = 0, wet = 0; float nearest = -1.0f, smallest = -1.0f;
-                        float nearestWet = -1.0f; Vector3 nearestWetDir{ 0, 1, 0 }; }; // the nearest hollow showing water (any rule)
+                        float nearestWet = -1.0f; Vector3 nearestWetDir{ 0, 1, 0 };
+                        int dryInside = 0, openBank = 0, shoreSamples = 0; float maxBank = 0.0f; // #2526: the shore rule measured
+                        }; // the nearest hollow showing water (any rule)
     PondCensus pondCensus(Vector3 dir, float within) const;
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
@@ -307,6 +338,8 @@ public:
     // scale so borders interleave instead of running as hard lines; tints use the smooth climate.
     struct Climate { float temp = 15.0f, moist = 0.5f; }; // temp in C (annual mean at the surface), moist 0..1
     Climate climateAt(Vector3 dir, float elev) const;
+    // How much of a swamp a place is, 0..1: moist, warm lowland (the weight biomeShape lowers the ground by; #2524).
+    static float swampWeight(float temp, float moist, float h);
     Biome biomeAt(Vector3 dir, float elev) const;
     Biome biomeOf(const Climate& c, float elev) const;
     // Biome variants (#1977, biomevariants.h): a ~2.5 km variant noise, mapped to an even 0..1 over the planet
@@ -342,6 +375,12 @@ public:
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
+    // (#2523) rivers() loaded the network stored beside the bake (false: built it, or not yet asked); a network built afresh
+    // from the same inputs (tests: it must equal the stored one), and the stored network's key for those inputs (0: none).
+    bool riversStored() const { return riverState && riverState->stored; }
+    std::unique_ptr<RiverNetwork> buildRivers() const;
+    uint64_t riverCacheKey() const;
+    std::unique_ptr<RiverNetwork> loadRivers(const std::string& path, uint64_t key) const; // RiverNetwork::Load on this bake (null: none)
     float maxRadius() const override { return radius + maxElevation; }
     float minRadius() const override { return mantleRadius - 1.0f; } // digging stops at the mantle
     float occluderRadius() const override { return mantleRadius; }
@@ -367,15 +406,23 @@ public:
     struct CaveHit { int kind = 0; float mouth = 0.0f; bool collapsed = false; }; // kind: 0 none, 1 tunnel, 2 cavern
     float caveDistance(Vector3 p, float d, float depth, float surface, float fp, const Column3D* col, CaveHit* hit = nullptr, float* solid = nullptr) const; // solid (#615 step 3): metres inside rubble aprons (densityNear adds them)
     // (#615 step 2) The cave graph: passages generated per 256 m cell (sea-level projection) from the seed, cached. A block
-    // gets the segments whose capsules can reach it, 5 vec4 each: (a, ra), (b, rb), (up, flat), box lo, box hi. False
+    // gets the segments whose capsules can reach it, 6 vec4 each: (a, ra), (b, rb), (up, flat), (box lo, kind), box hi, (side, 0). False
     // when more than maxSegs (the GPU's cap: the block takes the CPU path). RAYLIBGAME_CAVES=1: graph tunnels instead of
     // the noise tunnels (and their #549 mouths); 0 (the default until natural mouths, step 3) keeps today's caves.
     bool blockCaveSegs(Vector3 origin, float stride, int S, float footprint, std::vector<float>& out, int maxSegs) const;
+    static constexpr int kGpuCaveSegsMax = 64;  // (#1465) a block with more cave segments takes the CPU path (was 32: ~15% of cave blocks over it)
     static bool CavesGraph();
     // (#615 step 3) The nearest hillside cave mouth to a direction within range (m): its axis point at the slope face and the
     // outward (downhill) direction, body-local. Tests and captures.
     bool nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind = -1) const; // kind: -1 any entrance, 0 hillside, 1 karst sink, 2 resurgence (#1052), 3 a chamber centre (#1058)
-    void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out) const; // #1116: the entries of one kind within range (tests)
+    void caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii = nullptr) const; // #1116: the entries of one kind within range (tests)
+    // (#1076) The fault fissures nearest dir, nearest first: each one's middle (on its axis) and half-length (m), up to `most`.
+    // It looks along the planet's fault lines (200,000 directions, then the cells at the nearest line points). Tests, captures.
+    void faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths = nullptr) const;
+    // (#2070 step 4) The connectors between cave bands whose top lies within range (m along the ground) of dir: each one's
+    // points, top (a vertex of the band above) to bottom; band: the band it leads down into (1 middle, 2 deep). Tests, captures.
+    struct CaveLinkPath { std::vector<Vector3> pts; float radius = 0.0f; int band = 0; bool spiral = false; };
+    void caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const;
     struct CaveShaft { Vector3 top, up; float radius, depth; };          // #1067: a shaft open to the sky (karst sink, tube skylight)
     void shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out) const; // those whose shaft can reach the box [lo, hi]
     int caveMouthsNear(Vector3 dir, float range) const; // (#615 step 3) how many mouths within range (m) of a direction (stats)
@@ -394,7 +441,7 @@ public:
     // blocks that take the per-sample path instead (wholly outside the surface band, or too large).
     struct BlockGrid {
         Vector3 n{}, t1{}, t2{};
-        float umin = 0, vmin = 0, su = 1, sv = 1;
+        float i0 = 0, j0 = 0, su = 1, sv = 1; // the first node's global lattice index (a whole number; #2152), the spacing
         int nu = 0, nv = 0;
         std::vector<float> h;            // elevation per node
         std::vector<Column3D> cols;      // 3D band strength per node
@@ -411,7 +458,8 @@ public:
     float maxElevationValue() const { return maxElevation; }
     bool isMoon() const { return moon; }
 private:
-    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; ~RiverState(); };
+    struct RiverState { std::once_flag once; std::unique_ptr<RiverNetwork> net; std::string cachePath; bool stored = false; ~RiverState(); }; // cachePath: the stored network (#2523; empty: none); stored: net came from it
+    RiverNetwork::Params riverParams() const; // the network's build settings and the ground functions it samples
     // Height-grid nodes (prepareBlock) on the cube faces' global lattices, shared by the blocks that use them (#251):
     // stacked blocks of a column read the same nodes. Sharded; a shard is dropped when full.
     struct GridNodeCache;
@@ -427,6 +475,8 @@ public:
     void bakeErosion(const std::string& cachePath); // loads the bake from cachePath when it matches, else bakes and saves it
     float profileLandHeight(Vector3 dir, float footprint) const; // land(dir, fp).h, for --profile-density
     float testBroadLand(Vector3 dir, float footprint) const { return broadLand(land(dir, footprint), dir, footprint); } // (#1856 M11 tests) rivers' smooth land
+    // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
+    static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
@@ -437,10 +487,12 @@ private:
     float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
     Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
-    struct Pond { bool exists; Vector3 dir; float r, level, depth; };
+    struct Pond { bool exists; Vector3 dir; float r, level, depth; float shore[16]; float reach; }; // shore: radii (m) at 16 diamond-angle directions (#2526); reach: the largest
     Pond pondOfCell(int cx, int cy, int cz) const;       // deterministic per cell (cached per thread)
     // A bake pond through the terrain's rules (#360): reason 0 kept, 1 by a lake or river, 2 level too low, 3 bowl depth.
     Pond bakePond(int index, int& reason) const;
+    Pond stillPond(int index, int& reason) const; // the #2526 rule: shore fitted once on the bake's ground
+    float pondShore(const Pond& p, Vector3 dir) const; // the pond's shore radius (m) toward dir (#2526)
     float riverWeight(const Land& l) const;
     // A river here: its weight (0: none), water level (smooth: from the land without its fine hills
     // and detail, so it does not follow every bump) and width factor (wider toward the sea).
@@ -450,9 +502,6 @@ private:
     float broadLand(const Land& l, Vector3 dir, float smoothFootprint) const; // the land without fine hills and detail
 };
 
-// Gems (M22): the rare gem a stone kind holds (granite amethyst, marble ruby, basalt sapphire,
-// limestone emerald), or nullptr; any rock may also give quartz.
-const char* GemForStone(const char* stone);
 
 // No terrain at all: a body that only carries a build plot (a rocket in flight, rocket.h).
 class EmptyField : public DensityField {
@@ -538,7 +587,13 @@ struct ChunkMeshData {
     std::vector<float> waterDepth;         // per water vertex: (depth to the floor in m, fluid kind: fluids.txt)
     std::vector<unsigned char> waterFlow;  // per water vertex (#361): the current, body-local (rgb = dir * 0.5 + 0.5, a = speed / 4 m/s)
     std::vector<unsigned short> waterIndices;
-    std::vector<float> grass;              // grass tufts (foliage.h: kGrassFloats each), finest level only
+    // (#2581) Translucent ground (VoxelMaterialTranslucent): its shell with air, same frame as positions; near levels only
+    // (stride <= 2 m). Its faces against opaque ground are left out (they lie on the opaque mesh).
+    std::vector<float> transPositions;
+    std::vector<float> transNormals;
+    std::vector<float> transGround;       // (#2775) per vertex: 1 on the opaque ground (the shell's rim), else 0
+    std::vector<unsigned short> transIndices;
+    std::vector<float> grass;             // grass tufts (foliage.h: kGrassFloats each), finest level only
     std::vector<unsigned short> indices;
     std::vector<unsigned char> matIds;     // #480: per vertex, its VoxelMaterial id (0-255; the arena packs a per-chunk palette of up to 16)
     ArenaPacked arena;                     // #302, #480: the terrain arena's packed vertices, filled on the worker

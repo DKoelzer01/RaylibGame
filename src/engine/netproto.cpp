@@ -1,4 +1,5 @@
 #include "netproto.h"
+#include "itemdata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,8 +13,16 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Bye: return "bye"; case NetMsg::Ping: return "ping"; case NetMsg::Pong: return "pong";
         case NetMsg::Input: return "input"; case NetMsg::PlayerState: return "player state"; case NetMsg::TerrainEdit: return "terrain edit"; case NetMsg::Shower: return "shower"; case NetMsg::Roster: return "roster"; case NetMsg::Loadout: return "loadout";
         case NetMsg::PartRequest: return "part request"; case NetMsg::PartRefused: return "part refused"; case NetMsg::PlotEdit: return "plot edit";
-        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::TeamStore: return "team store";
+        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::SetGem: return "set gem"; case NetMsg::TeamStore: return "team store";
+        case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
+        case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
+        case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
+        case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
+        case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
+        case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
+        case NetMsg::SkillSlot: return "skill slot"; // (#3377)
+        case NetMsg::GearBench: return "gear bench"; // (#3353)
         default: return "?";
     }
 }
@@ -100,6 +109,7 @@ void NetWrite(NetWriter& w, const MsgWelcome& m) {
     w.varu(m.bodies.size()); for (const std::string& b : m.bodies) w.str(b);
     w.u64(m.fingerprint); w.u32(m.serverTick); w.f64(m.worldTime); w.str(m.worldgen); w.boolean(m.sandbox); w.str(m.motd.substr(0, 200));
     w.u8(m.settings.difficulty); w.boolean(m.settings.pvp); w.boolean(m.settings.claims); w.u8(m.settings.maxPlayers);
+    w.u64(m.bakeHash); w.varu(m.bakeBytes);
 }
 bool NetRead(NetReader& r, MsgWelcome& m) {
     m.protocol = r.u32(); m.session = r.u32(); m.reconnected = r.boolean(); m.seed = r.u32();
@@ -109,7 +119,9 @@ bool NetRead(NetReader& r, MsgWelcome& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) m.bodies.push_back(r.str(1024));
     m.fingerprint = r.u64(); m.serverTick = r.u32(); m.worldTime = r.f64(); m.worldgen = r.str(4096); m.sandbox = r.boolean(); m.motd = r.str(200);
     m.settings.difficulty = r.u8(); m.settings.pvp = r.boolean(); m.settings.claims = r.boolean(); m.settings.maxPlayers = r.u8();
-    if (m.settings.difficulty > 2) r.ok = false;
+    if (m.settings.difficulty > 3) r.ok = false; // (#3278) 3 = easy, appended after hard; a host sends 0..3
+    m.bakeHash = r.u64(); m.bakeBytes = r.varu();
+    if (m.bakeBytes > kBakeMaxBytes) r.ok = false;
     return Done(r);
 }
 
@@ -324,7 +336,7 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
     m.why = (NetEditRefusal)why;
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); }
+void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); } // (#1446) data
 void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
 
@@ -385,9 +397,24 @@ bool NetRead(NetReader& r, MsgSyncDone& m) {
     m.entries = (uint32_t)e; m.bytes = r.varu();
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgBakeWant& m) { Id(w, NetMsg::BakeWant); w.u64(m.hash); }
+bool NetRead(NetReader& r, MsgBakeWant& m) { m.hash = r.u64(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgBakeData& m) {
+    Id(w, NetMsg::BakeData);
+    w.u64(m.hash); w.varu(m.offset); w.varu(m.total); w.blob(m.bytes.data(), m.bytes.size());
+}
+bool NetRead(NetReader& r, MsgBakeData& m) {
+    m.hash = r.u64(); m.offset = r.varu(); m.total = r.varu();
+    if (m.total > kBakeMaxBytes || m.offset > m.total) r.ok = false;
+    m.bytes = r.blob(kBakePiece);
+    if (m.offset + m.bytes.size() > m.total) r.ok = false;
+    return Done(r);
+}
 bool NetRead(NetReader& r, MsgInventoryDelta& m) {
-    m.item = r.str(48); m.amount = r.f64();
+    m.item = r.str(48); m.amount = r.f64(); m.data = r.str(255); m.newData = r.str(255);
     if (m.item.empty() || !(std::fabs(m.amount) < 1e6)) r.ok = false;
+    if (!ItemData::Valid(m.data) || !ItemData::Valid(m.newData)) r.ok = false; // (#1446)
+    if (!m.data.empty() && m.amount != 1.0 && m.amount != -1.0 && !(m.amount == 0.0 && !m.newData.empty())) r.ok = false;
     return Done(r);
 }
 
@@ -411,26 +438,54 @@ static void ReadPart(NetReader& r, NetPart& p) {
     p.orient = r.u8(); p.material = r.u8();
     if (p.orient >= 24) r.ok = false;
 }
+// (#2054) A belt run: its id; BeltAdd also its material and corners.
+static bool IsBeltOp(NetPartOp op) { return op == NetPartOp::BeltAdd || op == NetPartOp::BeltRemove; }
+static void WriteBelt(NetWriter& w, NetPartOp op, const NetBelt& b) {
+    w.varu(b.id);
+    if (op != NetPartOp::BeltAdd) return;
+    w.str(b.material);
+    const size_t n = std::min(b.points.size() / 3, kNetBeltPointsMax);
+    w.varu(n);
+    for (size_t i = 0; i < n * 3; ++i) w.vari(b.points[i]);
+}
+static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
+    const uint64_t id = r.varu();
+    if (id > 0xFFFFFFFFull) r.ok = false;
+    b.id = (uint32_t)id;
+    if (op != NetPartOp::BeltAdd) return;
+    b.material = r.str(32);
+    const uint64_t n = r.varu();
+    if (n < 2 || n > kNetBeltPointsMax) { r.ok = false; return; }
+    b.points.resize((size_t)n * 3);
+    for (int32_t& v : b.points) {
+        const int64_t s = r.vari();
+        if (std::llabs(s) > 8000000) r.ok = false; // slots: 1/8 of ReadPart's cell bound
+        v = (int32_t)s;
+    }
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
-    else w.varu(m.partIndex);
+    else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.seq = r.u32();
     const uint8_t op = r.u8();
-    if (op > (uint8_t)NetPartOp::Remove) r.ok = false;
+    if (op >= (uint8_t)NetPartOp::Count || op == (uint8_t)NetPartOp::NewPlot) r.ok = false; // (NewPlot: the server's, never asked for)
     m.op = (NetPartOp)op; m.body = r.varu();
     const uint64_t plot = r.varu();
     if (plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
+    else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
         m.partIndex = (uint32_t)i;
+        if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; }
     }
     return Done(r);
 }
@@ -447,7 +502,8 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     w.varu(m.session); w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
-    else w.varu(m.partIndex);
+    else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
     const uint64_t s = r.varu();
@@ -460,7 +516,8 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
-    else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; }
+    else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
+    else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
 
@@ -544,17 +601,22 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
+        case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
+        case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
         case NetMsg::Animals: { MsgAnimals m; return NetRead(r, m); }
         case NetMsg::AnimalHit: { MsgAnimalHit m; return NetRead(r, m); }
         case NetMsg::Damage: { MsgDamage m; return NetRead(r, m); }
         case NetMsg::CreatureFx: { MsgCreatureFx m; return NetRead(r, m); }
+        case NetMsg::SetGem: { MsgSetGem m; return NetRead(r, m); }
         case NetMsg::Vitals: { MsgVitals m; return NetRead(r, m); }
         case NetMsg::UseItem: { MsgUseItem m; return NetRead(r, m); }
         case NetMsg::BedUse: { MsgBedUse m; return NetRead(r, m); }
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
         case NetMsg::TeamStore: { MsgTeamStore m; return NetRead(r, m); }
+        case NetMsg::MapPin: { MsgMapPin m; return NetRead(r, m); }
+        case NetMsg::ResearchQueue: { MsgResearchQueue m; return NetRead(r, m); }
         case NetMsg::CraftRequest: { MsgCraftRequest m; return NetRead(r, m); }
         case NetMsg::MachineAction: { MsgMachineAction m; return NetRead(r, m); }
         case NetMsg::MachineView: { MsgMachineView m; return NetRead(r, m); }
@@ -568,6 +630,20 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+    case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
+    case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
+        case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
+        case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
+        case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
+        case NetMsg::FocusEdit: { MsgFocusEdit m; return NetRead(r, m); }
+        case NetMsg::FocusSlot: { MsgFocusSlot m; return NetRead(r, m); }
+        case NetMsg::Fire: { MsgFire m; return NetRead(r, m); }
+        case NetMsg::CastRequest: { MsgCastRequest m; return NetRead(r, m); }
+        case NetMsg::CastResult: { MsgCastResult m; return NetRead(r, m); }
+        case NetMsg::SpellFx: { MsgSpellFx m; return NetRead(r, m); }
+        case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
+        case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
+        case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
         default: return false;
     }
 }
@@ -587,8 +663,9 @@ bool NetProto_Test() {
     {
         MsgWelcome a; a.session = 7; a.reconnected = true; a.seed = 42; a.bodies = { "planet Terra 0 0 0 60000", "moon Luna 1 2 3 9000" };
         a.fingerprint = 0x1234567890abcdefull; a.serverTick = 123456; a.worldTime = 4321.5; a.worldgen = "ocean 0.5\nkarst 0\n"; a.sandbox = true; a.motd = "be nice"; a.settings = { 2, true, false, 16 };
+        a.bakeHash = 0xfeedfacecafebeefull; a.bakeBytes = 41234567;
         MsgWelcome b; std::vector<uint8_t> s;
-        check(RoundTrip(a, b, &s) && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
+        check(RoundTrip(a, b, &s) && b.bakeHash == a.bakeHash && b.bakeBytes == a.bakeBytes && b.session == 7 && b.reconnected && b.seed == 42 && b.bodies == a.bodies && b.fingerprint == a.fingerprint &&
               b.serverTick == 123456 && b.worldTime == 4321.5 && b.worldgen == a.worldgen && b.sandbox && b.motd == "be nice" && b.settings.difficulty == 2 && b.settings.pvp && !b.settings.claims && b.settings.maxPlayers == 16, "welcome");
         samples.push_back(s);
     }
@@ -646,6 +723,7 @@ bool NetProto_Test() {
     }
     { MsgEditRefused a{ 9, NetEditRefusal::Cost }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.seq == 9 && b.why == NetEditRefusal::Cost, "edit refused"); samples.push_back(s); }
     { MsgInventoryDelta a{ "gravel", -0.375 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.item == "gravel" && b.amount == -0.375, "inventory delta"); samples.push_back(s); }
+    { MsgInventoryDelta a{ "tool_pickaxe", 0.0, "h=flint;w=3", "h=flint;w=4" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.data == "h=flint;w=3" && b.newData == "h=flint;w=4", "inventory delta with data (#1446)"); samples.push_back(s); }
     {
         MsgPartRequest a, b; a.seq = 4; a.op = NetPartOp::Place; a.body = 2; a.plot = 0; a.anchor[0] = 12.5f; a.anchor[1] = 59991.123f; a.anchor[2] = -3.0f;
         a.part = { 1, -3, 7, 120, 5, 2 };
@@ -666,6 +744,28 @@ bool NetProto_Test() {
         MsgPlotEdit c, d; c.session = 2; c.seq = 4; c.op = NetPartOp::Place; c.body = 2; c.plot = 9; c.part = { 9, 0, 1, 0, 3, 0 };
         check(RoundTrip(c, d, &s) && d.op == NetPartOp::Place && d.part.type == 9 && d.part.y == 1 && d.part.orient == 3, "plot edit (place)");
         samples.push_back(s);
+        MsgPlotEdit e, g; e.session = 2; e.seq = 5; e.op = NetPartOp::Form; e.body = 2; e.plot = 9; e.partIndex = 40; e.formed = 1; // (#1429)
+        check(RoundTrip(e, g, &s) && g.op == NetPartOp::Form && g.plot == 9 && g.partIndex == 40 && g.formed == 1, "plot edit (form)");
+        samples.push_back(s);
+        e.formed = 0;
+        check(RoundTrip(e, g, &s) && g.op == NetPartOp::Form && g.formed == 0, "plot edit (unform)");
+        samples.push_back(s);
+        MsgPartRequest h, k; h.seq = 6; h.op = NetPartOp::Form; h.body = 2; h.plot = 9; h.partIndex = 40; h.formed = 1;
+        check(RoundTrip(h, k, &s) && k.op == NetPartOp::Form && k.plot == 9 && k.partIndex == 40 && k.formed == 1, "part request (form)");
+        samples.push_back(s);
+        // (#2054) belt runs: an L-shaped run laid, then taken up
+        MsgPartRequest bq, bk; bq.seq = 7; bq.op = NetPartOp::BeltAdd; bq.body = 2; bq.plot = 9; bq.belt.material = "basic"; bq.belt.points = { 6, 0, 4, 48, 0, 4, 48, 0, -20 };
+        check(RoundTrip(bq, bk, &s) && bk.op == NetPartOp::BeltAdd && bk.belt.material == "basic" && bk.belt.points == bq.belt.points, "part request (belt add)");
+        samples.push_back(s);
+        MsgPlotEdit be, bg; be.session = 2; be.seq = 7; be.op = NetPartOp::BeltAdd; be.body = 2; be.plot = 9; be.belt = bq.belt; be.belt.id = 3;
+        check(RoundTrip(be, bg, &s) && bg.op == NetPartOp::BeltAdd && bg.belt.id == 3 && bg.belt.points == bq.belt.points, "plot edit (belt add)");
+        samples.push_back(s);
+        be.op = NetPartOp::BeltRemove; be.belt = NetBelt{}; be.belt.id = 3;
+        check(RoundTrip(be, bg, &s) && bg.op == NetPartOp::BeltRemove && bg.belt.id == 3, "plot edit (belt remove)");
+        samples.push_back(s);
+        bq.op = NetPartOp::BeltRemove; bq.belt = NetBelt{}; bq.belt.id = 3;
+        check(RoundTrip(bq, bk, &s) && bk.op == NetPartOp::BeltRemove && bk.belt.id == 3, "part request (belt remove)");
+        samples.push_back(s);
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
     {
@@ -685,6 +785,13 @@ bool NetProto_Test() {
         check(RoundTrip(a, b, &s) && b.entry == 3 && b.offset == 16384 && b.size == 40000 && b.bytes == a.bytes, "sync data"); samples.push_back(s);
     }
     { MsgSyncDone a{ 7, 12, 123456789 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.entries == 12 && b.bytes == 123456789, "sync done"); samples.push_back(s); }
+    { MsgBakeWant a{ 0x0123456789abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.hash == a.hash, "bake want"); samples.push_back(s); }
+    { // (#998) a piece of the bake; a piece past the file's end is malformed
+        MsgBakeData a, b; a.hash = 77; a.offset = 65536; a.total = 100000; a.bytes.assign(30000, 0x5A); std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.hash == 77 && b.offset == 65536 && b.total == 100000 && b.bytes == a.bytes, "bake data"); samples.push_back(s);
+        MsgBakeData over = a; over.bytes.assign(40000, 1);
+        check(!RoundTrip(over, b), "bake data past the file's end is refused");
+    }
     { // #769: quantised states round-trip exactly; a snapshot with a full and a delta entry decodes to the same states
         MsgPlayerState ps; ps.session = 4; ps.tick = 900; ps.ackInput = 812; ps.body = 1; ps.local = { 12345.678, -60001.25, 7.5 };
         ps.vx = 3.21f; ps.vy = -0.5f; ps.vz = 6.0f; ps.yaw = 2.0f; ps.pitch = -0.3f; ps.flags = 1 | 32; ps.jetpackFuel = 0.5f; ps.action = 1; ps.actionPhase = 0.25f;
@@ -714,8 +821,12 @@ bool NetProto_Test() {
         check(RoundTrip(a, b, &s) && b.tick == 77 && b.entries.size() == 1 && b.entries[0].netId == a.entries[0].netId && b.entries[0].species == 3 &&
               fabs(b.entries[0].pos.y - a.entries[0].pos.y) < 0.001 && fabs(b.entries[0].health - 17.5f) < 0.06f && b.entries[0].flags == 3 && b.removed == a.removed, "animals");
         samples.push_back(s);
-        MsgAnimalHit h{ 0x2000000000000005ull, 2 }, hb; std::vector<uint8_t> s2;
-        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 2, "animal hit"); samples.push_back(s2);
+        MsgAnimalHit h{ 0x2000000000000005ull, 0, 3 }, hb; std::vector<uint8_t> s2; // (#1509) a heavy hit from behind
+        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3 && hb.item.empty() && hb.data.empty(), "animal hit (flags)"); samples.push_back(s2);
+        MsgAnimalHit hr{ 0x2000000000000005ull, 0, 0, "weapon_sword", "r=2;a=add_heat:2000" }, hrb; // (#3472) the held copy's record
+        check(RoundTrip(hr, hrb) && hrb.item == "weapon_sword" && hrb.data == "r=2;a=add_heat:2000", "animal hit (record)");
+        MsgAnimalHit hx = hr, hxb; hx.data = "a b=c";
+        check(!RoundTrip(hx, hxb), "animal hit: a malformed record is a malformed message (#3472)");
         MsgDamage dm{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull }, db; std::vector<uint8_t> s3;
         check(RoundTrip(dm, db, &s3) && db.amount == 8.0f && db.kind == 2 && db.hasSource && db.knockback == 3.0f && db.sourceId == dm.sourceId && fabs(db.local.y - 60000.0) < 0.001, "damage"); samples.push_back(s3);
         { // (#1343, #1364) creature shots and events
@@ -726,6 +837,25 @@ bool NetProto_Test() {
             check(RoundTrip(fa, fb, &sf) && fb.shots.size() == 1 && fb.shots[0].id == 7u && fb.shots[0].kind == 2 && fb.shots[0].vel.y == 4.5f && fb.shots[0].owner == 99ull &&
                   fabs(fb.shots[0].pos.y - 60000.25) < 0.001 && fb.ended == fa.ended && fb.events.size() == 1 && fb.events[0].netId == 1234ull && fb.events[0].kind == 2 && fb.events[0].species == 9, "creature fx");
             samples.push_back(sf);
+            MsgCreatureFx pa, pb; // (#1222) a player's shot: any projectiles.txt row, but none past kNetShotKinds
+            pa.shots.push_back({ 8u, 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 60.0f }, 9, 3ull });
+            check(RoundTrip(pa, pb) && pb.shots.size() == 1 && pb.shots[0].kind == 9, "creature fx: a player's arrow");
+            pa.shots[0].kind = kNetShotKinds;
+            NetWriter bw; NetWrite(bw, pa);
+            MsgCreatureFx bad; NetReader br(bw.bytes.data() + 1, bw.bytes.size() - 1);
+            check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
+        }
+        { // (#1222) a throw or shot from a joined player
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, "weapon_spear", "r=2;a=add_heat:2000" }, b; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
+                  fabs(b.draw - 0.75f) < 0.005f && b.item == "weapon_spear" && b.data == "r=2;a=add_heat:2000", "fire");
+            MsgFire nc = a, nb; nc.item.clear(); nc.data.clear();
+            check(RoundTrip(nc, nb) && nb.item.empty() && nb.data.empty(), "fire: no record round-trips empty (#3472)");
+            MsgFire bad = a, badb; bad.data = "a b=c";
+            check(!RoundTrip(bad, badb), "fire: a malformed record is a malformed message (#3472)");
+            samples.push_back(s);
+            MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
+            check(!RoundTrip(z, zb), "fire: no aim is malformed");
         }
         MsgVitals va{ 72.5f, 40.25f, 99.0f, 0.0f, -3.5f, 1 | 8, 3 }, vb; std::vector<uint8_t> s4;
         check(RoundTrip(va, vb, &s4) && fabs(vb.health - 72.5f) < 0.006f && fabs(vb.food - 40.25f) < 0.006f && vb.temperature == -3.5f && vb.flags == 9 && vb.deaths == 3, "vitals"); samples.push_back(s4);
@@ -741,6 +871,8 @@ bool NetProto_Test() {
             check(RoundTrip(a, b, &s) && b.graves.size() == 1 && b.graves[0].dropped && b.graves[0].items.size() == 2 && b.graves[0].items[1] == "oak_log", "graves: a dropped pile"); samples.push_back(s);
             MsgDropItems da{ "stone", 250 }, db; std::vector<uint8_t> s2;
             check(RoundTrip(da, db, &s2) && db.item == "stone" && db.centi == 250, "drop items"); samples.push_back(s2);
+            { MsgSetGem a{ "weapon_sword", "h=steel;g=wood;b=iron;w=3", "ruby" }, b; std::vector<uint8_t> s; // (#1219)
+              check(RoundTrip(a, b, &s) && b.item == a.item && b.data == a.data && b.gem == "ruby", "set gem"); samples.push_back(s); }
             MsgCreativeGive ca{ "diamond", 64 }, cb; std::vector<uint8_t> s3;
             check(RoundTrip(ca, cb, &s3) && cb.item == "diamond" && cb.count == 64, "creative give"); samples.push_back(s3);
         }
@@ -749,6 +881,12 @@ bool NetProto_Test() {
         { // #1886
             MsgTeamStore a{ 7, "section research\ndone smelting\nsection_end\n" }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.team == 7 && b.text == a.text, "team store"); samples.push_back(s);
+            MsgMapPin pa, pb; std::vector<uint8_t> s2;
+            pa.add = false; pa.body = "terra"; pa.name = "Copper hill"; pa.dir[0] = 0.6f; pa.dir[1] = 0.0f; pa.dir[2] = -0.8f;
+            check(RoundTrip(pa, pb, &s2) && !pb.add && pb.body == "terra" && pb.name == pa.name && pb.dir[0] == 0.6f && pb.dir[2] == -0.8f, "map pin");
+            samples.push_back(s2);
+            MsgResearchQueue ra{ 3, "steam_power" }, rb; std::vector<uint8_t> s3;
+            check(RoundTrip(ra, rb, &s3) && rb.op == 3 && rb.node == "steam_power", "research queue"); samples.push_back(s3);
         }
         { // #604
             MsgTeamState a, b; std::vector<uint8_t> s;
@@ -768,13 +906,43 @@ bool NetProto_Test() {
             MsgMachineAction a{ 7, 4, 17, 8, "stone", 12, 31, 0 }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.action == 8 && b.item == "stone" && b.count == 12 && b.slot == 31, "machine action: into a slot"); samples.push_back(s);
         }
+        { // (#1446 2b) a composed item into a chest slot carries its record
+            MsgMachineAction a{ 7, 4, 17, 8, "tool_pickaxe", 1, 3, 0, "head=bronze;handle=wood;binding=leather;q=100;w=12" }, b; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.item == "tool_pickaxe" && b.data == a.data, "machine action: with data"); samples.push_back(s);
+            MsgMachineAction bad = a, rb; bad.data = "head=bronze;=x;;";
+            check(!RoundTrip(bad, rb), "machine action: a bad record is refused");
+        }
         MsgMachineView va2, vb2; va2.body = 9; va2.plot = 2; va2.part = 3; va2.view.status = MachineStatus::Working; va2.view.progress = 40; va2.view.duration = 120;
-        va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.valid = true;
+        va2.view.runLine = "fill 3/8"; va2.view.inSlots = { { "iron_ore", 3 }, { "", 0 } }; va2.view.outSlots = { { "iron_ingot", 2 } }; va2.view.hasFuelSlot = true; va2.view.fuelSlot = { "coal", 5 }; va2.view.hotOutputs = true; va2.view.canLight = true; va2.view.fire = kFireOut; va2.view.mode = 1; va2.view.pick = "lv_pack"; va2.view.depositLeft = 4321; va2.view.alt = "packed_coke"; va2.view.valid = true;
         std::vector<uint8_t> s11;
         check(RoundTrip(va2, vb2, &s11) && vb2.view.status == MachineStatus::Working && vb2.view.progress == 40 && vb2.view.inSlots.size() == 2 && vb2.view.inSlots[0].first == "iron_ore"
-              && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.valid, "machine view"); samples.push_back(s11);
+              && vb2.view.runLine == "fill 3/8" && vb2.view.outSlots[0].second == 2 && vb2.view.fuelSlot.first == "coal" && vb2.view.hotOutputs && vb2.view.canLight && vb2.view.fire == kFireOut && vb2.view.mode == 1 && vb2.view.pick == "lv_pack" && vb2.view.depositLeft == 4321 && vb2.view.alt == "packed_coke" && vb2.view.valid, "machine view"); samples.push_back(s11);
+        { // (#1446 2b) a slot's record rides along, sparse
+            MsgMachineView a = va2, b; a.view.inSlots = { { "iron_ore", 3 }, { "tool_pickaxe", 1 }, { "", 0 } }; a.view.inData = { "", "head=bronze;w=4", "" }; std::vector<uint8_t> s;
+            check(RoundTrip(a, b, &s) && b.view.inData.size() == 3 && b.view.inData[0].empty() && b.view.inData[1] == "head=bronze;w=4" && b.view.inData[2].empty(), "machine view: slot data"); samples.push_back(s);
+            MsgMachineView o = a, ob; o.view.outSlots = { { "", 0 }, { "weapon_sword", 1 } }; o.view.outData = { "", "h=steel;q=106" }; std::vector<uint8_t> so; // (#1446 2c)
+            check(RoundTrip(o, ob, &so) && ob.view.outData.size() == 2 && ob.view.outData[0].empty() && ob.view.outData[1] == "h=steel;q=106" && ob.view.inData[1] == "head=bronze;w=4", "machine view: output data"); samples.push_back(so);
+        }
         MsgMachineStates sa{ 9, 2, { 3, 5, 8 } }, sb; std::vector<uint8_t> s12;
         check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8, "machine states"); samples.push_back(s12);
+        { // (#1735) belts
+            MsgBeltSnapshot ba, bb; ba.body = 9; ba.plot = 2; ba.snap.epoch = 7; ba.snap.step = 12345;
+            ConduitRun run; run.id = 4; run.kind = ConduitKind::Belt; run.material = "basic"; run.size = kBeltWidth; run.points = { { 0, 8, 2 }, { 40, 8, 2 }, { 40, 8, -6 } };
+            BeltLine l = Belt_MakeLine(run, 6);
+            Belt_TryInsert(l, 3, 0); Belt_TryInsert(l, 5, 100); l.end = BeltEnd::Belt; l.outLine = 0; l.outPos = 16; l.asleep = true;
+            ba.snap.runs = { run }; ba.snap.lines = { l }; ba.names = { { 3, "stone" }, { 5, "iron_ore" } };
+            std::vector<uint8_t> sb1;
+            check(RoundTrip(ba, bb, &sb1) && bb.snap.epoch == 7 && bb.snap.step == 12345 && bb.snap.runs.size() == 1 && bb.snap.runs[0].points.size() == 3 && bb.snap.runs[0].points[2].z == -6
+                  && bb.snap.lines.size() == 1 && Belt_Checksum(bb.snap.lines[0]) == Belt_Checksum(l) && bb.snap.lines[0].asleep && bb.snap.lines[0].outPos == 16 && bb.snap.lines[0].end == BeltEnd::Belt
+                  && bb.names.size() == 2 && bb.names[1].second == "iron_ore", "belt snapshot"); samples.push_back(sb1);
+            MsgBeltSteps ta, tb; ta.body = 9; ta.plot = 2; ta.epoch = 7; ta.first = 12346; ta.checksum = 0xDEADBEEFu;
+            BeltSyncStep e1; e1.wakes = { 0, 3 }; e1.loads = { { 1, 5 } }; e1.takes = { 2 };
+            ta.steps = { e1, BeltSyncStep{} }; ta.names = { { 5, "iron_ore" } };
+            std::vector<uint8_t> sb2;
+            check(RoundTrip(ta, tb, &sb2) && tb.epoch == 7 && tb.first == 12346 && tb.steps.size() == 2 && tb.steps[0] == e1 && tb.steps[1] == BeltSyncStep{} && tb.checksum == 0xDEADBEEFu && tb.names.size() == 1, "belt steps"); samples.push_back(sb2);
+            MsgBeltResync ra{ 9, 2 }, rb; std::vector<uint8_t> sb3;
+            check(RoundTrip(ra, rb, &sb3) && rb.body == 9 && rb.plot == 2, "belt resync"); samples.push_back(sb3);
+        }
         MsgPlantAction pa{ 2, 0x2000000000000003ull, 0x0102030405060708ull, 12.25f, 60001.5f, -3.75f, "grain_seeds" }, pb; std::vector<uint8_t> s13;
         check(RoundTrip(pa, pb, &s13) && pb.action == 2 && pb.body == pa.body && pb.plant == pa.plant && pb.x == 12.25f && pb.y == 60001.5f && pb.z == -3.75f && pb.seed == "grain_seeds", "plant action"); samples.push_back(s13);
         MsgPlants la{ 5, 3, { { 0xFFEEDDCCBBAA9988ull, 12345.25 }, { 7, 0.5 } } }, lb; std::vector<uint8_t> s14;
@@ -786,7 +954,73 @@ bool NetProto_Test() {
     }
     { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
+    { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
+    { // (#2592) tome pages: the round trip, and the malformed cases (an empty or over-long page id, too many pages)
+        MsgTomeUnlock a{ "first_sight" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.page == "first_sight", "tome unlock (#2592)"); samples.push_back(s);
+        MsgTomeUnlock e{ "" }, eo; check(!RoundTrip(e, eo), "tome unlock: an empty page id is malformed");
+        NetWriter lw; Id(lw, NetMsg::TomeUnlock); lw.str(std::string(kMaxTomePageId + 1, 'a'));
+        NetReader lr(lw.bytes.data() + 1, lw.bytes.size() - 1); MsgTomeUnlock lo; check(!NetRead(lr, lo), "tome unlock: a page id over 32 characters is malformed");
+        MsgTomePages pa{ 7, { "first_sight", "spellcraft", "bound_moments" } }, pb; std::vector<uint8_t> s2;
+        check(RoundTrip(pa, pb, &s2) && pb.version == 7 && pb.pages == pa.pages, "tome pages (#2592)"); samples.push_back(s2);
+        MsgTomePages ea{ 1, {} }, eb; check(RoundTrip(ea, eb) && eb.pages.empty() && eb.version == 1, "tome pages: an empty set");
+        NetWriter cw; Id(cw, NetMsg::TomePages); cw.u32(1); cw.varu(kMaxTomePages + 1);
+        NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgTomePages co; check(!NetRead(cr, co), "tome pages: a count over the cap is malformed");
+    }
+    { // (#2595) focus edit: the round trip, and the malformed cases
+        MsgFocusEdit a{ "wand", 7, 1, "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2" }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.item == "wand" && b.book == 7 && b.slot == 1 && b.program == "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2", "focus edit");
+        samples.push_back(s);
+        MsgFocusEdit e{ "wand", 0, 0, "" }, eo; check(RoundTrip(e, eo) && eo.item == "wand" && eo.book == 0 && eo.slot == 0 && eo.program.empty(), "focus edit: an empty program is valid");
+        NetWriter lw; Id(lw, NetMsg::FocusEdit); lw.str(std::string(kMaxFocusItemId + 1, 'a'));
+        NetReader lr(lw.bytes.data() + 1, lw.bytes.size() - 1); MsgFocusEdit lo; check(!NetRead(lr, lo), "focus edit: an item over 32 characters is malformed");
+        MsgFocusEdit sa{ "wand", 7, 6, "g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2" }, sb; check(!RoundTrip(sa, sb), "focus edit: slot 6 is malformed");
+        NetWriter lw2; Id(lw2, NetMsg::FocusEdit); lw2.str("wand"); lw2.u32(7); lw2.u8(1); lw2.str(std::string(401, 'a'));
+        NetReader lr2(lw2.bytes.data() + 1, lw2.bytes.size() - 1); MsgFocusEdit lo2; check(!NetRead(lr2, lo2), "focus edit: a program over 400 characters is malformed");
+        NetWriter lw3; Id(lw3, NetMsg::FocusEdit); lw3.str(std::string(33, 'a'));
+        NetReader lr3(lw3.bytes.data() + 1, lw3.bytes.size() - 1); MsgFocusEdit lo3; check(!NetRead(lr3, lo3), "focus edit: an item over 32 characters is malformed");
+        NetWriter lw4; Id(lw4, NetMsg::FocusEdit); lw4.str("wand"); lw4.u32(7); lw4.u8(1); lw4.str("G1/RT@1_4");
+        NetReader lr4(lw4.bytes.data() + 1, lw4.bytes.size() - 1); MsgFocusEdit lo4; check(!NetRead(lr4, lo4), "focus edit: a program with an uppercase letter is malformed");
+    }
+    { // (#2595) focus slot: the round trip, and the malformed cases
+        MsgFocusSlot a{ 7, 5, "g1/rt/" }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.book == 7 && b.slot == 5 && b.program == "g1/rt/", "focus slot");
+        samples.push_back(s);
+        MsgFocusSlot e{ 0, 0, "" }, eo; check(!RoundTrip(e, eo), "focus slot: book 0 is malformed");
+        MsgFocusSlot sa{ 7, 6, "g1/rt/" }, sb; check(!RoundTrip(sa, sb), "focus slot: slot 6 is malformed");
+        NetWriter cw; Id(cw, NetMsg::FocusSlot); cw.u32(7); cw.u8(5); cw.str(std::string(401, 'a'));
+        NetReader cr(cw.bytes.data() + 1, cw.bytes.size() - 1); MsgFocusSlot co; check(!NetRead(cr, co), "focus slot: a program over 400 characters is malformed");
+    }
+    { // (#2597) the cast messages: the round trips, their fixed sizes (spec 5.1: 17, 15 and 51 bytes after the id) and the malformed cases
+        MsgCastRequest a{ 9, 7, 5, 0x1122334455667788ull }, b; std::vector<uint8_t> s;
+        check(RoundTrip(a, b, &s) && b.seq == 9 && b.book == 7 && b.slot == 5 && b.hint == 0x1122334455667788ull && s.size() == 1 + 17, "cast request (#2597)");
+        samples.push_back(s);
+        MsgCastRequest bad{ 9, 7, 6, 0 }, bo; check(!RoundTrip(bad, bo), "cast request: slot 6 is malformed");
+        MsgCastResult ra{ 9, (uint8_t)NetCastOutcome::Cast, 0, 120, 0, 1, 2, 500, kNetCastBacklash }, rb; std::vector<uint8_t> rs;
+        check(RoundTrip(ra, rb, &rs) && rb.seq == 9 && rb.outcome == 1 && rb.reason == 0 && rb.spentTenths == 120 && rb.refundTenths == 0 && rb.pos == 1 &&
+              rb.steps == 2 && rb.waitMs == 500 && rb.flags == kNetCastBacklash && rs.size() == 1 + 15, "cast result (#2597)");
+        samples.push_back(rs);
+        MsgCastResult ro{ 9, (uint8_t)NetCastOutcome::Count, 0, 0, 0, 0, 0, 0, 0 }, rob; check(!RoundTrip(ro, rob), "cast result: an unknown outcome is malformed");
+        MsgCastResult rr{ 9, (uint8_t)NetCastOutcome::Refused, kNetCastReasons, 0, 0, 0, 0, 0, 0 }, rrb; check(!RoundTrip(rr, rrb), "cast result: an unknown reason is malformed");
+        MsgCastResult rf{ 9, (uint8_t)NetCastOutcome::Cast, 0, 0, 0, 0, 0, 0, 4 }, rfb; check(!RoundTrip(rf, rfb), "cast result: an unknown flag is malformed");
+        MsgSpellFx fa{ 77, kNetSpellFxLight, { 'l', 'i' }, 2ull, 1.25, 60001.5, -4.0, 0xABCDEFull, 60, 200 }, fb; std::vector<uint8_t> fs;
+        check(RoundTrip(fa, fb, &fs) && fb.castId == 77 && fb.kind == kNetSpellFxLight && fb.code[0] == 'l' && fb.code[1] == 'i' && fb.body == 2ull && fb.x == 1.25 &&
+              fb.y == 60001.5 && fb.z == -4.0 && fb.target == 0xABCDEFull && fb.a == 60 && fb.b == 200 && fs.size() == 1 + 51, "spell fx (#2597)");
+        samples.push_back(fs);
+        MsgSpellFx fk{ 78, kNetSpellFxBurst, { 'c', 'h' }, 2ull, 1.0, 2.0, 3.0, 0ull, 40, 0 }, fkb; // (#2808) a burst's ring: the same fields
+        check(RoundTrip(fk, fkb) && fkb.kind == kNetSpellFxBurst && fkb.code[0] == 'c' && fkb.code[1] == 'h' && fkb.a == 40 && fkb.z == 3.0, "spell fx: kind 2, a burst");
+        MsgSpellFx fu = fa, fub; fu.kind = 200; check(RoundTrip(fu, fub) && fub.kind == 200, "spell fx: an unknown kind still parses (the client ignores it)");
+        MsgSpellFx fn = fa, fnb; fn.x = std::nan(""); check(!RoundTrip(fn, fnb), "spell fx: a position that is not a number is malformed");
+        MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
+    }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
+    { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
+      MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
+      MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
+    { MsgGearBench a{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 2 && b.item == "weapon_sword" && b.data == "h=bronze;g=wood;b=bronze" && b.affix == "dmg_pct", "gear bench (#3353)"); samples.push_back(s);
+      MsgGearBench bad3{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 3 is malformed (#3353)");
+      MsgGearBench bad0{ 0, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b0; check(!RoundTrip(bad0, b0), "gear bench: op 0 is malformed (#3353)");
+      MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
+      MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
@@ -847,8 +1081,8 @@ bool NetRead(NetReader& r, MsgAnimals& m) {
     for (uint64_t i = 0; i < k && r.ok; ++i) m.removed.push_back(r.varu());
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); }
-bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); if (m.action > 2) r.ok = false; return Done(r); }
+void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } // (#1509) flags; (#3472) the held copy's record
+bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); m.item = r.str(64); m.data = r.str(255); if (m.action > 2 || m.flags > 3 || !ItemData::Valid(m.data)) r.ok = false; return Done(r); } // (#1509); (#3472) a malformed record is a malformed message
 // (#1343, #1364) Creature shots and events.
 void NetWrite(NetWriter& w, const MsgCreatureFx& m) {
     Id(w, NetMsg::CreatureFx);
@@ -873,7 +1107,7 @@ bool NetRead(NetReader& r, MsgCreatureFx& m) {
     for (uint64_t i = 0; i < ns && r.ok; ++i) {
         MsgCreatureFx::Shot s;
         s.id = r.u32(); s.body = r.varu(); s.pos = r.pos(); s.vel.x = r.f32(); s.vel.y = r.f32(); s.vel.z = r.f32(); s.kind = r.u8(); s.owner = r.varu();
-        if (s.kind > 2 || !(std::fabs(s.vel.x) < 200.0f && std::fabs(s.vel.y) < 200.0f && std::fabs(s.vel.z) < 200.0f)) r.ok = false;
+        if (s.kind >= kNetShotKinds || !(std::fabs(s.vel.x) < 200.0f && std::fabs(s.vel.y) < 200.0f && std::fabs(s.vel.z) < 200.0f)) r.ok = false;
         m.shots.push_back(s);
     }
     const uint64_t ne = r.varu();
@@ -953,21 +1187,35 @@ bool NetRead(NetReader& r, MsgQuestBook& m) { m.team = r.u32(); m.text = r.str(6
 // (#1886) A longer text is the sender's bug (the host drops the map section first): written cut, and then read as broken.
 void NetWrite(NetWriter& w, const MsgTeamStore& m) { Id(w, NetMsg::TeamStore); w.u32(m.team); w.str(m.text.substr(0, MsgTeamStore::kMaxText)); }
 bool NetRead(NetReader& r, MsgTeamStore& m) { m.team = r.u32(); m.text = r.str(MsgTeamStore::kMaxText); return Done(r); }
+void NetWrite(NetWriter& w, const MsgMapPin& m) {
+    Id(w, NetMsg::MapPin); w.boolean(m.add); w.str(m.body.substr(0, 64)); w.str(m.name.substr(0, MsgMapPin::kMaxName));
+    w.f32(m.dir[0]); w.f32(m.dir[1]); w.f32(m.dir[2]);
+}
+bool NetRead(NetReader& r, MsgMapPin& m) {
+    m.add = r.boolean(); m.body = r.str(64); m.name = r.str(MsgMapPin::kMaxName);
+    m.dir[0] = r.f32(); m.dir[1] = r.f32(); m.dir[2] = r.f32();
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgResearchQueue& m) { Id(w, NetMsg::ResearchQueue); w.u8(m.op); w.str(m.node.substr(0, 64)); }
+bool NetRead(NetReader& r, MsgResearchQueue& m) { m.op = r.u8(); m.node = r.str(64); return Done(r); }
 void NetWrite(NetWriter& w, const MsgCraftRequest& m) { Id(w, NetMsg::CraftRequest); w.u32(m.recipe); w.str(m.output.substr(0, 64)); w.u8(m.count); w.boolean(m.useChests); w.boolean(m.recursive); }
 bool NetRead(NetReader& r, MsgCraftRequest& m) { m.recipe = r.u32(); m.output = r.str(64); m.count = r.u8(); m.useChests = r.boolean(); m.recursive = r.boolean(); return Done(r) && !m.output.empty() && m.count >= 1 && m.count <= 64; }
 // (#865, #866) drops and creative items
-void NetWrite(NetWriter& w, const MsgDropItems& m) { Id(w, NetMsg::DropItems); w.str(m.item.substr(0, 64)); w.vari(m.centi); }
-bool NetRead(NetReader& r, MsgDropItems& m) { m.item = r.str(64); m.centi = r.vari(); return Done(r) && !m.item.empty() && m.centi > 0 && m.centi <= 100000000; }
+void NetWrite(NetWriter& w, const MsgDropItems& m) { Id(w, NetMsg::DropItems); w.str(m.item.substr(0, 64)); w.vari(m.centi); w.str(m.data.substr(0, 255)); }
+bool NetRead(NetReader& r, MsgDropItems& m) { m.item = r.str(64); m.centi = r.vari(); m.data = r.str(255); return Done(r) && !m.item.empty() && m.centi > 0 && m.centi <= 100000000 && ItemData::Valid(m.data) && (m.data.empty() || m.centi == 100); }
+void NetWrite(NetWriter& w, const MsgSetGem& m) { Id(w, NetMsg::SetGem); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.gem.substr(0, 64)); } // (#1219)
+bool NetRead(NetReader& r, MsgSetGem& m) { m.item = r.str(64); m.data = r.str(255); m.gem = r.str(64); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r); }
 void NetWrite(NetWriter& w, const MsgCreativeGive& m) { Id(w, NetMsg::CreativeGive); w.str(m.item.substr(0, 64)); w.varu(m.count); }
 bool NetRead(NetReader& r, MsgCreativeGive& m) { m.item = r.str(64); m.count = (uint32_t)std::min<uint64_t>(r.varu(), 1000000); return Done(r); }
 
 // ---- Machines on the server (#332) ----
 void NetWrite(NetWriter& w, const MsgMachineAction& m) {
-    Id(w, NetMsg::MachineAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.action); w.str(m.item.substr(0, 64)); w.u16(m.count); w.u8(m.slot); w.u8(m.which);
+    Id(w, NetMsg::MachineAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.action); w.str(m.item.substr(0, 64)); w.u16(m.count); w.u8(m.slot); w.u8(m.which); w.str(m.data.substr(0, 255)); // (#1446 2b) data
 }
 bool NetRead(NetReader& r, MsgMachineAction& m) {
-    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8();
-    if (part < 0 || part > 1000000 || m.action < 1 || m.action > 10 || m.which > 2) r.ok = false; // (8, 9: #862; 10: a campfire, #1103 - widen with each new action, #1365)
+    m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari(); m.action = r.u8(); m.item = r.str(64); m.count = r.u16(); m.slot = r.u8(); m.which = r.u8(); m.data = r.str(255);
+    if (!ItemData::Valid(m.data)) r.ok = false; // (#1446 2b)
+    if (part < 0 || part > 1000000 || m.action < 1 || m.action > kNetMachineActionMax || m.which > 2) r.ok = false; // (#1365, #2326: machineact.h asserts the actions fit)
     m.part = (int32_t)part;
     return Done(r);
 }
@@ -992,19 +1240,48 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     w.str(v.input.substr(0, 128)); w.str(v.output.substr(0, 128));
     WriteSlots(w, v.inSlots); WriteSlots(w, v.outSlots);
     w.boolean(v.hasFuelSlot); w.str(v.fuelSlot.first.substr(0, 64)); w.vari(v.fuelSlot.second);
-    w.vari(v.water); w.vari(v.waterMax); w.vari(v.heat); w.vari(v.heatMax); w.boolean(v.hotOutputs); w.boolean(v.canLight); w.u8(v.fire); w.boolean(v.valid);
+    w.vari(v.water); w.vari(v.waterMax); w.vari(v.heat); w.vari(v.heatMax); w.boolean(v.hotOutputs); w.boolean(v.canLight); w.u8(v.fire); w.u8(v.mode); w.str(v.pick.substr(0, 64)); w.boolean(v.valid);
+    { // (#1446 2b) the input slots' own records, sparse: how many, then slot and record each
+        size_t n = 0; for (size_t i = 0; i < v.inData.size() && i < kMaxViewSlots; ++i) n += v.inData[i].empty() ? 0 : 1;
+        w.varu(n);
+        for (size_t i = 0; i < v.inData.size() && i < kMaxViewSlots; ++i) if (!v.inData[i].empty()) { w.varu(i); w.str(v.inData[i].substr(0, 255)); }
+    }
+    { // (#1446 2c) the output slots' records, the same way
+        size_t n = 0; for (size_t i = 0; i < v.outData.size() && i < kMaxViewSlots; ++i) n += v.outData[i].empty() ? 0 : 1;
+        w.varu(n);
+        for (size_t i = 0; i < v.outData.size() && i < kMaxViewSlots; ++i) if (!v.outData[i].empty()) { w.varu(i); w.str(v.outData[i].substr(0, 255)); }
+    }
+    w.vari(v.depositLeft); // (#2071, protocol 63)
+    w.str(v.alt.substr(0, 64)); // (#2072, protocol 73)
+    w.str(v.runLine.substr(0, 128)); // (#1401, protocol 85)
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
     MachineView& v = m.view;
     const uint8_t st = r.u8();
-    if (st > (uint8_t)MachineStatus::NoWater || part < 0 || part > 1000000) r.ok = false;
+    if (st > (uint8_t)MachineStatus::TooClose || part < 0 || part > 1000000) r.ok = false;
     v.status = (MachineStatus)st; m.part = (int32_t)part;
     v.progress = (int)r.vari(); v.duration = (int)r.vari(); v.energy = (int)r.vari(); v.energyMax = (int)r.vari();
     v.input = r.str(128); v.output = r.str(128);
     ReadSlots(r, v.inSlots); ReadSlots(r, v.outSlots);
     v.hasFuelSlot = r.boolean(); v.fuelSlot.first = r.str(64); v.fuelSlot.second = (int)r.vari();
-    v.water = (int)r.vari(); v.waterMax = (int)r.vari(); v.heat = (int)r.vari(); v.heatMax = (int)r.vari(); v.hotOutputs = r.boolean(); v.canLight = r.boolean(); v.fire = r.u8(); v.valid = r.boolean();
+    v.water = (int)r.vari(); v.waterMax = (int)r.vari(); v.heat = (int)r.vari(); v.heatMax = (int)r.vari(); v.hotOutputs = r.boolean(); v.canLight = r.boolean(); v.fire = r.u8(); v.mode = r.u8(); v.pick = r.str(64); v.valid = r.boolean();
+    { // (#1446 2b) the input slots' own records
+        v.inData.assign(v.inSlots.size(), std::string());
+        const uint64_t n = r.varu();
+        if (n > kMaxViewSlots) r.ok = false;
+        for (uint64_t k = 0; k < n && r.ok; ++k) { const uint64_t i = r.varu(); std::string d = r.str(255); if (i >= v.inData.size() || !ItemData::Valid(d)) { r.ok = false; break; } v.inData[(size_t)i] = std::move(d); }
+    }
+    { // (#1446 2c) the output slots' records
+        v.outData.assign(v.outSlots.size(), std::string());
+        const uint64_t n = r.varu();
+        if (n > kMaxViewSlots) r.ok = false;
+        for (uint64_t k = 0; k < n && r.ok; ++k) { const uint64_t i = r.varu(); std::string d = r.str(255); if (i >= v.outData.size() || !ItemData::Valid(d)) { r.ok = false; break; } v.outData[(size_t)i] = std::move(d); }
+    }
+    v.depositLeft = r.vari(); // (#2071)
+    if (v.depositLeft < -1) r.ok = false;
+    v.alt = r.str(64); // (#2072)
+    v.runLine = r.str(128); // (#1401)
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -1021,6 +1298,127 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) { const int64_t p = r.vari(); if (p < 0 || p > 1000000) r.ok = false; m.working.push_back((int32_t)p); }
     return Done(r);
 }
+// (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
+// step, item names. A line's sink, tail position and packed cache aren't sent: the replica derives them (BeltReplica::reset).
+namespace {
+constexpr uint64_t kMaxBeltLines = 4096, kMaxBeltPoints = 256, kMaxBeltItems = 65536, kMaxBeltSteps = 256, kMaxBeltEvents = 4096, kMaxBeltNames = 4096;
+constexpr int64_t kMaxBeltLength = int64_t(1) << 40, kMaxBeltItemId = 1000000;
+void WriteBeltNames(NetWriter& w, const std::vector<std::pair<int32_t, std::string>>& names) {
+    const size_t n = std::min<size_t>(names.size(), kMaxBeltNames);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) { w.vari(names[i].first); w.str(names[i].second); }
+}
+void ReadBeltNames(NetReader& r, std::vector<std::pair<int32_t, std::string>>& names) {
+    names.clear();
+    const uint64_t n = r.varu();
+    if (n > kMaxBeltNames) { r.ok = false; return; }
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        const int64_t id = r.vari();
+        std::string s = r.str(64);
+        if (id < 0 || id > kMaxBeltItemId) { r.ok = false; return; }
+        names.push_back({ (int32_t)id, std::move(s) });
+    }
+}
+int ReadBeltIndex(NetReader& r, uint64_t lines) { const uint64_t i = r.varu(); if (i >= lines) { r.ok = false; return 0; } return (int)i; }
+} // namespace
+void NetWrite(NetWriter& w, const MsgBeltSnapshot& m) {
+    Id(w, NetMsg::BeltSnapshot); w.varu(m.body); w.u32(m.plot);
+    const BeltSyncSnapshot& s = m.snap;
+    w.u32(s.epoch); w.vari(s.step);
+    const size_t n = std::min<size_t>({ s.lines.size(), s.runs.size(), (size_t)kMaxBeltLines });
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) {
+        const ConduitRun& run = s.runs[i];
+        const BeltLine& l = s.lines[i];
+        w.vari(run.id); w.u8((uint8_t)run.kind); w.str(run.material); w.varu((uint64_t)std::max(1, run.size));
+        const size_t np = std::min<size_t>(run.points.size(), kMaxBeltPoints);
+        w.varu(np);
+        for (size_t p = 0; p < np; ++p) { w.vari(run.points[p].x); w.vari(run.points[p].y); w.vari(run.points[p].z); }
+        w.vari(l.id); w.vari(l.length); w.vari(l.speed); w.u8((uint8_t)l.end);
+        w.vari(l.outLine); w.vari(l.outPos); w.boolean(l.asleep);
+        const size_t ni = std::min<size_t>(l.items.size(), kMaxBeltItems);
+        w.varu(ni);
+        for (size_t k = 0; k < ni; ++k) { w.vari(l.items[k].item); w.vari(l.items[k].gap); }
+    }
+    WriteBeltNames(w, m.names);
+}
+bool NetRead(NetReader& r, MsgBeltSnapshot& m) {
+    m.body = r.varu(); m.plot = r.u32();
+    BeltSyncSnapshot& s = m.snap;
+    s.epoch = r.u32(); s.step = r.vari();
+    s.runs.clear(); s.lines.clear();
+    const uint64_t n = r.varu();
+    if (n > kMaxBeltLines || s.step < 0) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        ConduitRun run;
+        run.id = (int)r.vari(); const uint8_t kind = r.u8(); run.material = r.str(64); run.size = (int)r.varu();
+        if (kind > (uint8_t)ConduitKind::Belt || run.size < 1 || run.size > 4) { r.ok = false; break; }
+        run.kind = (ConduitKind)kind;
+        const uint64_t np = r.varu();
+        if (np > kMaxBeltPoints) { r.ok = false; break; }
+        for (uint64_t p = 0; p < np && r.ok; ++p) { CInt3 c; c.x = (int)r.vari(); c.y = (int)r.vari(); c.z = (int)r.vari(); run.points.push_back(c); }
+        BeltLine l;
+        l.id = (int)r.vari(); l.length = r.vari(); l.speed = (int)r.vari(); const uint8_t end = r.u8();
+        l.outLine = (int)r.vari(); l.outPos = r.vari(); l.asleep = r.boolean();
+        if (l.length < 0 || l.length > kMaxBeltLength || l.speed < 0 || end > (uint8_t)BeltEnd::Belt) { r.ok = false; break; }
+        l.end = (BeltEnd)end;
+        if (l.end == BeltEnd::Belt && (l.outLine < 0 || (uint64_t)l.outLine >= n || l.outPos < 0)) { r.ok = false; break; }
+        const uint64_t ni = r.varu();
+        if (ni > kMaxBeltItems) { r.ok = false; break; }
+        int64_t total = 0;
+        for (uint64_t k = 0; k < ni && r.ok; ++k) {
+            BeltItem it; const int64_t id = r.vari(); it.gap = r.vari();
+            if (id < 0 || id > kMaxBeltItemId || it.gap < 0 || (k > 0 && it.gap < kBeltGap)) { r.ok = false; break; }
+            it.item = (int)id; total += it.gap;
+            if (total > l.length) { r.ok = false; break; } // every item on the belt
+            l.items.push_back(it);
+        }
+        s.runs.push_back(std::move(run)); s.lines.push_back(std::move(l));
+    }
+    if (r.ok) ReadBeltNames(r, m.names);
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgBeltSteps& m) {
+    Id(w, NetMsg::BeltSteps); w.varu(m.body); w.u32(m.plot);
+    w.u32(m.epoch); w.vari(m.first);
+    const size_t n = std::min<size_t>(m.steps.size(), kMaxBeltSteps);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) {
+        const BeltSyncStep& s = m.steps[i];
+        const size_t nw = std::min<size_t>(s.wakes.size(), kMaxBeltEvents), nl = std::min<size_t>(s.loads.size(), kMaxBeltEvents), nt = std::min<size_t>(s.takes.size(), kMaxBeltEvents);
+        w.varu(nw); for (size_t k = 0; k < nw; ++k) w.varu((uint64_t)std::max(0, s.wakes[k]));
+        w.varu(nl); for (size_t k = 0; k < nl; ++k) { w.varu((uint64_t)std::max(0, s.loads[k].first)); w.vari(s.loads[k].second); }
+        w.varu(nt); for (size_t k = 0; k < nt; ++k) w.varu((uint64_t)std::max(0, s.takes[k]));
+    }
+    w.u32(m.checksum);
+    WriteBeltNames(w, m.names);
+}
+bool NetRead(NetReader& r, MsgBeltSteps& m) {
+    m.body = r.varu(); m.plot = r.u32();
+    m.epoch = r.u32(); m.first = r.vari();
+    m.steps.clear();
+    const uint64_t n = r.varu();
+    if (n > kMaxBeltSteps || m.first < 1) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        BeltSyncStep s;
+        uint64_t c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; }
+        for (uint64_t k = 0; k < c && r.ok; ++k) s.wakes.push_back(ReadBeltIndex(r, kMaxBeltLines));
+        c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; }
+        for (uint64_t k = 0; k < c && r.ok; ++k) {
+            const int li = ReadBeltIndex(r, kMaxBeltLines); const int64_t id = r.vari();
+            if (id < 0 || id > kMaxBeltItemId) { r.ok = false; break; }
+            s.loads.push_back({ li, (int)id });
+        }
+        c = r.varu(); if (c > kMaxBeltEvents) { r.ok = false; break; }
+        for (uint64_t k = 0; k < c && r.ok; ++k) s.takes.push_back(ReadBeltIndex(r, kMaxBeltLines));
+        m.steps.push_back(std::move(s));
+    }
+    m.checksum = r.u32();
+    if (r.ok) ReadBeltNames(r, m.names);
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgBeltResync& m) { Id(w, NetMsg::BeltResync); w.varu(m.body); w.u32(m.plot); }
+bool NetRead(NetReader& r, MsgBeltResync& m) { m.body = r.varu(); m.plot = r.u32(); return Done(r); }
 
 // ---- Plants and farming (#335) ----
 void NetWrite(NetWriter& w, const MsgPlantAction& m) {
@@ -1103,13 +1501,112 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
     return Done(r);
 }
 
+// (#1222) A throw or shot: f32 aim (a unit int16 is fine too, but this is a few bytes a second), the draw in 1/255ths.
+void NetWrite(NetWriter& w, const MsgFire& m) {
+    Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
+    w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
+    w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); // (#3472) the copy fired as its record (as MsgGearBench)
+}
+bool NetRead(NetReader& r, MsgFire& m) {
+    m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
+    m.item = r.str(64); m.data = r.str(255);
+    if (!ItemData::Valid(m.data)) r.ok = false; // (#3472) a malformed record is a malformed message
+    const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
+    if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
+    return Done(r);
+}
+
 // ---- Land claims (#343) ----
 namespace { constexpr size_t kMaxClaimsPerMsg = 4096; }
 // (#920) the player's skills: the save's text lines (a few dozen at most)
 void NetWrite(NetWriter& w, const MsgSkillState& m) { Id(w, NetMsg::SkillState); w.str(m.text.substr(0, 8192)); }
 bool NetRead(NetReader& r, MsgSkillState& m) { m.text = r.str(8192); return Done(r); }
+// (#2400) the player's magic state: the record's magic_ and potion lines (the studied map is the longest part)
+void NetWrite(NetWriter& w, const MsgMagicState& m) { Id(w, NetMsg::MagicState); w.str(m.text.substr(0, 16384)); }
+bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Done(r); }
+// (#2592) a tome page written by the client (the server checks cost and prerequisites), and the team's whole set back
+void NetWrite(NetWriter& w, const MsgTomeUnlock& m) { Id(w, NetMsg::TomeUnlock); w.str(m.page.substr(0, kMaxTomePageId)); }
+bool NetRead(NetReader& r, MsgTomeUnlock& m) { m.page = r.str(kMaxTomePageId); return Done(r) && !m.page.empty(); }
+void NetWrite(NetWriter& w, const MsgTomePages& m) {
+    Id(w, NetMsg::TomePages); w.u32(m.version);
+    const size_t n = std::min(m.pages.size(), kMaxTomePages);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) w.str(m.pages[i].substr(0, kMaxTomePageId));
+}
+bool NetRead(NetReader& r, MsgTomePages& m) {
+    m.version = r.u32(); m.pages.clear();
+    const uint64_t n = r.varu();
+    if (n > kMaxTomePages) r.ok = false;
+    for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
+    return Done(r);
+}
+// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2595) inscribe a spell program into a slot of a focus
+void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
+    Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
+}
+bool NetRead(NetReader& r, MsgFocusEdit& m) {
+    m.item = r.str(kMaxFocusItemId);
+    if (!r.ok || m.item.empty() || m.item.size() > kMaxFocusItemId) return false;
+    m.book = r.varu();
+    if (!r.ok) return false;
+    m.slot = r.u8();
+    if (!r.ok || m.slot >= kFocusSlots) return false;
+    m.program = r.str(kMaxFocusProgram);
+    if (!r.ok) return false;
+    if (m.program.size() > kMaxFocusProgram) return false;
+    for (char c : m.program) {
+        if (!FocusProgramChar(c)) return false;
+    }
+    return Done(r);
+}
+// (#2595) one slot of a focus book: the program, as the server keeps it
+void NetWrite(NetWriter& w, const MsgFocusSlot& m) {
+    Id(w, NetMsg::FocusSlot); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
+}
+bool NetRead(NetReader& r, MsgFocusSlot& m) {
+    m.book = r.varu();
+    if (!r.ok || m.book == 0) return false;
+    m.slot = r.u8();
+    if (!r.ok || m.slot >= kFocusSlots) return false;
+    m.program = r.str(kMaxFocusProgram);
+    if (!r.ok || m.program.size() > kMaxFocusProgram) return false;
+    for (char c : m.program) {
+        if (!FocusProgramChar(c)) return false;
+    }
+    return Done(r);
+}
+// (#2597; spec 5.1) The cast messages: fixed-width fields, 17, 15 and 51 bytes after the id.
+void NetWrite(NetWriter& w, const MsgCastRequest& m) { Id(w, NetMsg::CastRequest); w.u32(m.seq); w.u32(m.book); w.u8(m.slot); w.u64(m.hint); }
+bool NetRead(NetReader& r, MsgCastRequest& m) {
+    m.seq = r.u32(); m.book = r.u32(); m.slot = r.u8(); m.hint = r.u64();
+    return Done(r) && m.slot < kFocusSlots;
+}
+void NetWrite(NetWriter& w, const MsgCastResult& m) {
+    Id(w, NetMsg::CastResult); w.u32(m.seq); w.u8(m.outcome); w.u8(m.reason); w.u16(m.spentTenths); w.u16(m.refundTenths);
+    w.u8(m.pos); w.u8(m.steps); w.u16(m.waitMs); w.u8(m.flags);
+}
+bool NetRead(NetReader& r, MsgCastResult& m) {
+    m.seq = r.u32(); m.outcome = r.u8(); m.reason = r.u8(); m.spentTenths = r.u16(); m.refundTenths = r.u16();
+    m.pos = r.u8(); m.steps = r.u8(); m.waitMs = r.u16(); m.flags = r.u8();
+    return Done(r) && m.outcome < (uint8_t)NetCastOutcome::Count && m.reason < kNetCastReasons && m.flags <= (kNetCastBacklash | kNetCastBurden);
+}
+void NetWrite(NetWriter& w, const MsgSpellFx& m) {
+    Id(w, NetMsg::SpellFx); w.u32(m.castId); w.u8(m.kind); w.u8((uint8_t)m.code[0]); w.u8((uint8_t)m.code[1]); w.u64(m.body);
+    w.f64(m.x); w.f64(m.y); w.f64(m.z); w.u64(m.target); w.u16(m.a); w.u16(m.b);
+}
+bool NetRead(NetReader& r, MsgSpellFx& m) {
+    m.castId = r.u32(); m.kind = r.u8(); m.code[0] = (char)r.u8(); m.code[1] = (char)r.u8(); m.body = r.u64();
+    m.x = r.f64(); m.y = r.f64(); m.z = r.f64(); m.target = r.u64(); m.a = r.u16(); m.b = r.u16();
+    auto sane = [](double v) { return v == v && v > -1e9 && v < 1e9; }; // (a number, within any body)
+    return Done(r) && sane(m.x) && sane(m.y) && sane(m.z);
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
+void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
+bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
+void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); } // (#3353)
+bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r) && (op == 1 || op == 2) && !m.item.empty() && (op == 1 || !m.affix.empty()) && ((m.op = (uint8_t)op), true); } // (#3353)
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1214,6 +1711,22 @@ TEST(NetProto, BitFlipsNeverCrash) {
 // (#1365) The largest value each sender writes must read back: a read range left at an older maximum drops the message on
 // the receiving side without a trace (a till's flag 16 on every client; a campfire's machine action 10 on the server).
 // Widen a range here and in its NetRead together when a new flag, kind or action is added.
+TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
+    MsgPartRequest q, back; q.seq = 1; q.op = NetPartOp::BeltAdd; q.body = 2; q.plot = 9; q.belt.material = "basic";
+    q.belt.points = { 0, 0, 0, 8, 0, 0 };
+    EXPECT_TRUE(RoundTrip(q, back)) << "two corners: the shortest run";
+    q.belt.points = { 0, 0, 0 };
+    EXPECT_FALSE(RoundTrip(q, back)) << "one corner is no run";
+    q.belt.points.assign(kNetBeltPointsMax * 3, 0);
+    EXPECT_TRUE(RoundTrip(q, back));
+    q.belt.points = { 0, 0, 0, 9000000, 0, 0 };
+    EXPECT_FALSE(RoundTrip(q, back)) << "a corner far off any plot";
+    q.belt.points = { 0, 0, 0, 8, 0, 0 }; q.plot = 0;
+    EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
+    q.plot = 9; q.op = NetPartOp::NewPlot;
+    EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit till; till.body = 1; till.center = { 10.0, 60000.0, -2.0 }; till.radius = 0.6f; till.flags = 16; till.session = 2; till.seq = 1;
     MsgTerrainEdit tillBack;
@@ -1227,10 +1740,42 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgMachineAction fireBack;
     EXPECT_TRUE(RoundTrip(fire, fireBack)) << "a campfire's light / put out (action 10, #1103) reaches the server";
     EXPECT_EQ(fireBack.action, 10);
-    MsgMachineAction past = fire; past.action = 11;
+    MsgMachineAction pick = fire; pick.action = 16; pick.item = "basic_circuit"; pick.count = 0; // a recipe pick (16, #2326)
+    EXPECT_TRUE(RoundTrip(pick, fireBack)) << "a recipe pick (action 16) reaches the server";
+    EXPECT_EQ(fireBack.action, 16);
+    MsgMachineAction phial = fire; phial.action = 17; phial.item = "phial_fire"; phial.count = 0; // a phial on a vessel (17, #1400)
+    EXPECT_TRUE(RoundTrip(phial, fireBack)) << "a phial use (action 17) reaches the server";
+    EXPECT_EQ(fireBack.action, 17);
+    EXPECT_EQ(fireBack.item, "phial_fire");
+    MsgMachineAction hatch = fire; hatch.action = kNetMachineActionMax; hatch.item.clear(); hatch.count = 0; // the largest: a station hatch swung (18, #1275)
+    EXPECT_TRUE(RoundTrip(hatch, fireBack)) << "a hatch toggle (action 18) reaches the server";
+    EXPECT_EQ(fireBack.action, 18);
+    MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
+    EXPECT_TRUE(RoundTrip(cache, fireBack)) << "a cache's open (13, #2150) reaches the server";
+    MsgMachineAction alt = fire; alt.action = 14; alt.item = "packed_coke"; alt.count = 0;
+    EXPECT_TRUE(RoundTrip(alt, fireBack)) << "choosing an alternate recipe (14, #2072) reaches the server";
+    EXPECT_EQ(fireBack.item, "packed_coke");
+    MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
+    MsgGearBench big; big.op = 2; big.item = std::string(64, 'a'); big.data = "h=" + std::string(253, 'a'); big.affix = std::string(24, 'b'); // (#3353) item 64, data 255, affix 24
+    MsgGearBench back;
+    EXPECT_TRUE(RoundTrip(big, back)) << "the largest bench request (#3353) reaches the server";
+    EXPECT_EQ(back.item.size(), 64u);
+    EXPECT_EQ(back.data.size(), 255u);
+    EXPECT_EQ(back.affix.size(), 24u);
+    EXPECT_EQ(back.op, 2);
+    big.op = 1; big.affix.clear();
+    EXPECT_TRUE(RoundTrip(big, back)) << "a salvage needs no affix";
+    big.op = 2;
+    EXPECT_FALSE(RoundTrip(big, back)) << "an affix request names an affix";
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";
+    MsgWelcome wel; wel.session = 1; wel.settings = { 3, false, false, 8 }; // (#3278) easy, the largest difficulty a host sends
+    MsgWelcome welBack;
+    EXPECT_TRUE(RoundTrip(wel, welBack)) << "a Welcome of an Easy world reaches the client";
+    EXPECT_EQ(welBack.settings.difficulty, 3);
+    wel.settings.difficulty = 4;
+    EXPECT_FALSE(RoundTrip(wel, welBack)) << "a difficulty nobody sends is still refused";
 }
 #endif

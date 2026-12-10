@@ -37,5 +37,9 @@ const GLCaps& GL_Caps() {
                 c.major, c.minor, c.vendor.c_str(), c.renderer.c_str(), c.limited ? " (RAYLIBGAME_GL_LIMIT=43)" : "",
                 c.clipControl ? "yes" : "no", c.bufferStorage ? "yes" : "no", c.directStateAccess ? "yes" : "no",
                 c.indirectParameters ? "yes" : "no", c.shaderDrawParameters ? "yes" : "no", c.anisotropic ? "yes" : "no", c.maxAnisotropy);
+    // (#2251) Which GPU and driver ran, at WARN: it reaches log.txt whatever the log level or shipping build (a hybrid
+    // laptop on its integrated GPU looked like a slow game), and is flushed at once, so a driver crash keeps it.
+    const char* ver = (const char*)glGetString(GL_VERSION);
+    LOG_WARN("GL", "GPU: %s / %s, OpenGL %s\n", c.vendor.c_str(), c.renderer.c_str(), ver ? ver : "?");
     return c;
 }

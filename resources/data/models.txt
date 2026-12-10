@@ -1,0 +1,174 @@
+# Art models (#2454, src/engine/artregistry.h): a game object -> an optional .glb under assets/models/. An object with no
+# line, a missing file or a failed load draws its code-built model (user ruling 2026-11-29, #2450): add one line per
+# model as it lands. Edits here and re-exported files reload while the game runs.
+#   model <kind>:<name> <file under assets/models/> [scale <s>] [yaw <degrees>] [offset <x> <y> <z>]
+#   clip <game state> <clip name>     for the model line above; a state with no line plays the clip of its own name
+#   attach <attached id> <host id> <adapter id> <x> <y> <z>   (#2558) draw the adapter where the attached part touches
+#       the host (both drawn by models), on the shared face in line with the joint x y z (metres in the attached part's
+#       frame: from its floor centre, y up, z to its front). Host models carry no baked stubs.
+# Example (the style-test slice, #2452):
+#   model creature:woolback creatures/woolback.glb
+#   clip walk walk
+model part:anvil machines/anvil.glb
+model workpiece:bloom workpieces/bloom.glb   # (#2577) the piece on an anvil face; its "metal" material takes the metal's colour
+model workpiece:bar workpieces/bar.glb
+model workpiece:head workpieces/head.glb
+model part:bloomery machines/bloomery.glb
+model part:bellows machines/bellows.glb
+model port:tuyere machines/tuyere.glb
+attach part:bellows part:bloomery port:tuyere 0 0.19 0.25   # the nozzle tip, at the bellows' front face
+model part:blast_furnace machines/blast_furnace.glb
+attach part:bellows part:blast_furnace port:tuyere 0 0.19 0.25
+# (#2559) conduit mini-ports, drawn where a conduit joins a machine face: origin = the joint on the face, +z out of it.
+model port:belt ports/port_belt.glb
+model port:pipe ports/port_pipe.glb
+model port:cable ports/port_cable.glb
+model port:shaft ports/port_shaft.glb   # (#2749) a bearing where a shaft joins a rotation machine: origin the face centre, symmetric through it
+model part:gearbox machines/gearbox.glb
+model part:stress_gauge machines/stress_gauge.glb
+model creature:woolback creatures/woolback.glb
+# (#2625) the other quadrupeds: Z:\art-sources\creatures\quadruped_build.py (SPECIES=<id>), the woolback's rig and clips
+model creature:plains_runner creatures/plains_runner.glb
+model creature:hornhide creatures/hornhide.glb
+model creature:thornback creatures/thornback.glb
+model creature:dusk_stalker creatures/dusk_stalker.glb
+model avatar:player creatures/avatar.glb
+model part:compressor machines/compressor.glb
+model part:cutter machines/cutter.glb
+model item:pickaxe tools/pickaxe.glb
+model part:steam_assembler machines/steam_assembler.glb
+model part:lv_assembler machines/lv_assembler.glb
+model part:research_table machines/research_table.glb
+# (#2672 batch B) early-game parts: art-sources/machines/early_build.py (MODEL=campfire|furnace|kiln|chest). A working
+# door's glow and the campfire's embers stay code-drawn over them (machinemodels.cpp DrawLive).
+model part:campfire machines/campfire.glb
+model part:electric_furnace machines/furnace.glb   # the part's item (PartCostItem); "furnace" is its recipe map
+model part:kiln machines/kiln.glb
+model part:chest machines/chest.glb
+model part:bed machines/bed.glb   # MODEL=bed: 1 x 2 m, the pillow at the back (-z)
+model part:cauldron machines/cauldron.glb   # the brew and its fire glow in code (DrawLive)
+model part:distillery machines/distillery.glb   # the essence drip glows in code (DrawLive)
+model part:fence machines/fence.glb
+model part:ladder machines/ladder.glb   # against the cell's -x face, as its 15% frame
+model part:snare machines/snare.glb   # a catch is code-drawn (DrawLive)
+model part:millstone machines/millstone.glb   # the base: the runner stone turns over it in code (rotationmodels.cpp)
+model part:torch machines/torch.glb   # at its cell's low x/z corner; the core glows in code, the flame is particles
+model part:claim_banner machines/banner.glb   # MODEL=banner..banner4: the pole and flag by tier
+model part:bronze_claim_banner machines/banner2.glb
+model part:steel_claim_banner machines/banner3.glb
+model part:titanium_claim_banner machines/banner4.glb
+# (#2672 batch D) the steam tier: art-sources/machines/steam_build.py (MODEL=<the file's name>). What moves or glows is drawn
+# in code over them (machinemodels.cpp DrawLive): door and crucible glow, the hammer head, the grinder wheel, the lab's dish.
+model part:coke_oven machines/coke_oven.glb
+model part:boiler machines/boiler.glb
+model part:forge_hammer machines/forge_hammer.glb
+model part:alloy_smelter machines/alloy_smelter.glb
+model part:steam_macerator machines/steam_macerator.glb
+model part:steam_lab machines/steam_lab.glb
+model part:essence_tank machines/essence_tank.glb   # (#2465) the frame only: the essence inside is code-drawn (machinemodels.cpp)
+model part:meteorite meteorites/meteorite.glb   # (#2465) a world-placed part: its id is its name, not its ore (Machines_PartArtId)
+model part:ruin_cache ruins/ruin_cache.glb
+# (#2465) multiblock parts and tiered variants are drawn per item: part:<the part's item> (a variant falls back to its base)
+model part:bronze_casing machines/bronze_casing.glb
+model part:steel_casing machines/steel_casing.glb
+# multiblock hatches: their casing with the fitting on the front (+z); green lamp = in, red = out
+model part:fluid_in_hatch machines/fluid_in_hatch.glb
+model part:fluid_out_hatch machines/fluid_out_hatch.glb
+model part:item_in_hatch machines/item_in_hatch.glb
+model part:item_out_hatch machines/item_out_hatch.glb
+model part:lv_energy_hatch machines/lv_energy_hatch.glb
+# multiblock controllers: their casing with a readout on the front (+z) and a mark of what each runs below it
+model part:large_tank_controller machines/large_tank_controller.glb
+model part:coke_oven_battery_controller machines/coke_oven_battery_controller.glb
+model part:large_macerator_controller machines/large_macerator_controller.glb
+model part:large_boiler_controller machines/large_boiler_controller.glb
+# (#2465) rocket and station parts: a rocket is the plot itself (rocket.cpp), so these draw on the pad and in flight
+model part:rocket_engine rocketry/rocket_engine.glb
+model part:fuel_tank rocketry/fuel_tank.glb
+model part:cockpit rocketry/cockpit.glb
+model part:guidance_computer rocketry/guidance_computer.glb
+model part:landing_leg rocketry/landing_leg.glb
+model part:station_core rocketry/station_core.glb
+model part:cabin rocketry/cabin.glb
+# (#2640) the clucker (biped) and the tunnel lurker (six legs): art-sources/creatures/clucker_build.py, lurker_build.py
+model creature:clucker creatures/clucker.glb
+model creature:tunnel_lurker creatures/tunnel_lurker.glb
+# (#2672 batch A) static creatures: art-sources/creatures/static_build.py (MODEL=ooze|sentinel|nest). The ooze's wobble,
+# size and colours and the sentinel's eye stay in code (animals.cpp). The humanoids (lost miner, cave scavenger) draw as
+# the avatar's model.
+model creature:mineral_ooze creatures/mineral_ooze.glb
+model creature:ruin_sentinel creatures/ruin_sentinel.glb
+model creature:creature_nest creatures/creature_nest.glb
+# (#2620) ranged weapons: art-sources/tools/ranged_build.py (MODEL=bow|sling|stone|arrow). The bow's string and the sling's
+# swing are drawn by the game (viewmodel.cpp); proj:arrow flies along its +y (projectiles.cpp).
+model item:weapon_bow tools/bow.glb
+model item:weapon_sling tools/sling.glb
+model item:throwing_stone tools/stone.glb
+model proj:arrow tools/arrow.glb
+# (#1275) station doors: origin the footprint floor centre, the board on x = 0; drawn shut (the game hides an open one)
+model part:hatch stations/hatch.glb
+model part:airlock stations/airlock.glb
+# (#2672 batch C) the rotation machines: art-sources/machines/rotation_build.py (MODEL=<the file's name>). The bodies carry the
+# bearing stands; what turns (flywheel, blade, camshaft, paddles, trommel, wheel, drum) is drawn by rotationmodels.cpp on top.
+model part:mechanical_saw machines/mechanical_saw.glb
+model part:mechanical_press machines/press.glb
+model part:lathe machines/lathe.glb
+model part:wiremill machines/wiremill.glb
+model part:trip_hammer machines/trip_hammer.glb
+model part:mixer machines/mixer.glb
+model part:rotary_sieve machines/rotary_sieve.glb
+model part:rotary_pump machines/rotary_pump.glb
+model part:steam_engine machines/steam_engine.glb
+model part:dynamo machines/dynamo.glb
+model part:electric_motor machines/electric_motor.glb
+# (#2780) spell foci: art-sources/tools/focus_build.py (MODEL=wand|staff|scepter), in the pickaxe's handle frame. The "runes"
+# material is tinted by the game: dark (carved) on a plain copy, lit on an inscribed one (viewmodel.cpp FocusRunesTint).
+model item:wand tools/wand.glb
+model item:staff tools/staff.glb
+model item:scepter tools/scepter.glb
+# (#2672 batch E) the electric tiers: art-sources/machines/electric_build.py (MODEL=<the file's name>). A steel case in a dark
+# iron frame, a junction box on the back, tier studs on the front. What turns or glows is drawn in code over them
+# (machinemodels.cpp DrawLive): the generators' fans and coil glow, the grinder, the washer's and centrifuge's drums, the
+# water pump's intake pipe, the electrolyzer's cell, the arc furnace's arcs and door.
+model part:generator machines/generator.glb
+model part:mv_generator machines/mv_generator.glb
+model part:hv_generator machines/hv_generator.glb
+model part:macerator machines/macerator.glb
+model part:battery machines/battery.glb
+model part:ore_washer machines/ore_washer.glb
+model part:centrifuge machines/centrifuge.glb
+model part:water_pump machines/water_pump.glb
+model part:electrolyzer machines/electrolyzer.glb
+model part:chemical_reactor machines/chemical_reactor.glb
+model part:arc_furnace machines/arc_furnace.glb
+model part:refinery machines/refinery.glb
+model part:miner machines/miner.glb   # the drill bit turns in code under its chuck
+model part:precision_assembler machines/precision_assembler.glb   # the arm and screen in code
+model part:lv_lab machines/lv_lab.glb   # the steam lab's bench: the dish and screen in code; MV adds a tube rack, HV a bell jar
+model part:mv_lab machines/mv_lab.glb
+model part:hv_lab machines/hv_lab.glb
+model part:fusion_reactor machines/fusion_reactor.glb   # the plasma glows in code inside the magnet ring
+model part:mass_driver machines/mass_driver.glb   # a working driver's coils light in code
+model part:borehole_rig machines/borehole_rig.glb   # the shaft-driven rig (timber); its drill string turns in code
+model part:lv_borehole_rig machines/lv_borehole_rig.glb
+# (#2672 batch F) small parts: art-sources/machines/smallparts_build.py (MODEL=<the file's name>). The hand pump's intake pipe
+# is drawn in code through its lid flange; a pulled lever (material 1) draws part:lever_pulled (machinemodels.cpp PartArt).
+model part:hand_pump machines/hand_pump.glb
+model part:water_outlet machines/water_outlet.glb
+model part:lever machines/lever.glb
+model part:lever_pulled machines/lever_pulled.glb
+model part:pressure_plate machines/pressure_plate.glb
+model part:gas_vent machines/gas_vent.glb
+# (#2672 batch G) held tools: art-sources/tools/handtools_build.py (MODEL=axe|shovel|hoe), in the pickaxe's handle frame; the
+# "head" material takes the tier's or the composed head's colour (viewmodel.cpp; avatar.cpp: the tier's). One model a tool type.
+model item:axe tools/axe.glb
+model item:shovel tools/shovel.glb
+model item:hoe tools/hoe.glb
+# A gate's material is its state (plots.h): 0 a fence gate, 1 a locked vault door, 2 a portcullis. The two dungeon ones
+# stack in 2 m doorways, so they tile upward.
+model part:gate machines/gate.glb
+model part:gate_vault machines/gate_vault.glb
+model part:gate_portcullis machines/gate_portcullis.glb
+# (#2863) the shade: art-sources/creatures/shade_build.py, on the avatar's rig and clips (a humanoid species: avatar.cpp poses it,
+# AvatarState::model). Its robe "ghost" is alpha-blended and its eyes and core "glow" emissive (#2774's contract).
+model creature:shade creatures/shade.glb

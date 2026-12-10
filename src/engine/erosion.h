@@ -28,7 +28,7 @@ using StrataFn = std::function<StrataColumn(Vector3, float)>; // #587: the rock 
 
 // Bump with any change to the bake's code (Simulate, SetRock, the refinement, the pond extraction): a cache from
 // another version or other parameters is baked again rather than loaded (#355 review).
-constexpr uint32_t kErosionBakeVersion = 34; // 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
+constexpr uint32_t kErosionBakeVersion = 37; // 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
 struct ErosionParams {
     float cell = 100.0f;      // m (#1988: 200 -> 100, option B), coarse cell at a face centre (gnomonic cells shrink toward the face edges)
     int steps = 400;
@@ -76,6 +76,7 @@ public:
     bool ready() const { return n > 0; }
     bool save(const std::string& path) const;          // ERO6: the params key, deltas, split bytes, deflated in 16 pieces; the ponds; the hash; written to path.tmp, then renamed
     bool load(const std::string& path, float planetRadius, unsigned int seed, uint64_t paramsKey); // false: missing, other seed, radius, parameters or code version
+    static bool PeekHash(const std::string& path, uint64_t& hash); // (#998) a cache file's hash from its header, without loading it
     uint64_t hash() const { return hashValue; }
     float buildSeconds = 0.0f, coarseSeconds = 0.0f, refineSeconds = 0.0f, maxCut = 0.0f, maxRaise = 0.0f;
     std::string profile;      // #605: seconds per pass of the last build()
@@ -86,7 +87,19 @@ public:
     // #1988 (option B): a river node's direction moved along a smooth noise field (the meander; dir unchanged off B), and
     // the m to lower the ground at dist m from a river whose water is at level (its valley; 0 off B and past the rim).
     Vector3 meanderShift(Vector3 dir, float area) const;
+    struct ValleyNoise { float w, d, p; }; // the valley's width, depth cap and cross-profile along it, each -1..1
+    ValleyNoise valleyNoise(Vector3 dir) const;
+    // #2524: a valley's cross-section: its rim's distance from the river's centreline (m), the most it cuts (m), the flat
+    // floor's share of the rim distance and the wall's exponent (1.0: a V .. 2.2: a U). From a river's half width and the
+    // noise at a place. A river network stores one per node (RiverNetwork::Piece), so a valley is a record of its river;
+    // valleyCut with a half width takes the shape at dir itself (the rule before, and the river cache key's fingerprint).
+    struct ValleyShape { float rim, depth, floorShare, wallExp; };
+    static ValleyShape valleyShape(float halfWidth, const ValleyNoise& vn);
+    float valleyCut(Vector3 dir, float h, float dist, float level, const ValleyShape& s) const;
     float valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth) const;
+    // #2524: the share (0..1) of the slope-drawn detail (gullies, B detail, cliff faces) the ground keeps at dist m from a
+    // river's centreline: none on its valley floor and out to wet m (where its water ends), all of it from the valley's rim.
+    static float valleyDetail(float dist, float wet, const ValleyShape& s);
     int fineCells() const { return 6 * fe * fe; }
     float fineCell() const { return fe > 0 ? fineMetres : 0.0f; }
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
@@ -94,7 +107,9 @@ public:
     struct Pond { Vector3 dir; float r, level, depth; };
     const std::vector<Pond>& ponds() const { return pondList; }
     // #1990: drop the bake's ponds `keep` refuses (the biome's pond share), before the cache is written.
-    template <class F> void keepPonds(F keep) { std::vector<Pond> k; for (const Pond& q : pondList) if (keep(q)) k.push_back(q); pondList.swap(k); }
+    // Rehashes (#2300): the hash covers the ponds, and a cache saved with the pre-trim hash failed its own load, so
+    // every start baked again.
+    template <class F> void keepPonds(F keep) { std::vector<Pond> k; for (const Pond& q : pondList) if (keep(q)) k.push_back(q); pondList.swap(k); computeHash(); }
 
     // Drainage on the final terrain (#547, bake-native rivers): after the faces, one priority flood over every face's own
     // 50 m cells (a single grid across the face edges) gives each cell its receiver (steepest descent on the filled
@@ -114,9 +129,24 @@ public:
     // Filled cells (lakes and ponds of the flood): cell -> the water level there (m).
     const std::vector<std::pair<int, float>>& filledCells() const { return filled; }
 
+    // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
+    // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
+    //   drainage  log10 of the flow area (m^2), 50 m cells; 4.7 off the network (drainageAt)
+    //   wetness   0..1: 1 in a filled cell (lake, pond), 0 from 150 m beyond its shore, 50 m cells
+    //   slope     degrees of the coarse surface, 100 m cells (central differences one cell apart)
+    //   erosion   m the bake removed from the input there (+; deposited -), 100 m cells
+    struct BakeFields { float drainage = 4.7f, wetness = 0.0f, slope = 0.0f, erosion = 0.0f; };
+    BakeFields fieldsAt(Vector3 dir) const;
+
 private:
     std::vector<uint8_t> flow;                       // per cell: receiver direction (low 4 bits, 15: none) | area class << 4
     std::vector<std::pair<int, float>> filled;       // sorted by cell
+    std::vector<int16_t> cut;                        // #1989: per coarse cell, input - baked height, 0.1 m (ERO9)
+    std::vector<uint8_t> wet;                        // #1989: per flow cell, 255 filled .. 0 at 3 cells out (derived: computeWet)
+    void computeWet();
+    float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
+    float wetOf(int g) const { return wet[g] / 255.0f; }
+    float drainOf(int g) const;
     void routeFinal(int threads);                    // the drainage and incision above (build's last pass)
 public:
     float routeSeconds = 0.0f;
@@ -153,5 +183,13 @@ float TerrainBDetail(Vector3 p, Vector3 dir, Vector3 grad, float footprint, unsi
 float ErosionBakeProgress(); // 0..1 while a bake runs (the loading screen, #362)
 bool ErosionBaking();        // a bake is running (not a cache read: #505)
 int ErosionBakeCount();      // bakes run so far (tests: a load must read the cache, #505)
+void PlanetErosion_RequestAbort(); // #2279: ask a running bake to stop (any thread): PlanetErosion::build returns early, not ready(), and save() writes nothing
+bool PlanetErosion_Aborted();      // #2279: an abort was requested and not yet reset
+void PlanetErosion_ResetAbort();   // #2279: clear the request before the next bake (build does not clear it, so a request made just before a bake starts is kept)
+// Bytes deflated in pieces on threads (the bake file's format, #362/#1989; the stored river network uses it too, #2523).
+// ReadPieces fails on a damaged or short stream, or one whose pieces don't add up to total.
+void WritePieces(FILE* f, const std::vector<unsigned char>& raw);
+bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total);
+const char* ErosionCacheRejectReason(); // why this thread's last PlanetErosion::load failed ("" it didn't; #2300)
 
 #endif

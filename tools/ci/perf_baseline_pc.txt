@@ -1,0 +1,7 @@
+# PC perf baseline (#2435): `scene | metric | value | kind`. kind: mean (+8% fails), p95 (+15%), phase (+20%).
+# Written by `tools/perf_check.sh --update-baseline` from an -O3 build on a quiet PC (3 medians): the values below are
+# PLACEHOLDERS (-O1 numbers of 2026-11-29, not valid) until the first -O3 run replaces them. GUESS thresholds, per #2435.
+perf/planet-view | frame mean | 5.47 | mean
+perf/planet-view | frame p95 | 8.36 | p95
+perf/planet-view | phase:first-frame | 9700 | phase
+perf/planet-view | phase:river-network | 5490 | phase

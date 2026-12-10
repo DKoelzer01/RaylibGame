@@ -28,6 +28,7 @@ struct Recipe {
     std::string output;
     int outputCount = 1;
     std::vector<std::pair<std::string, int>> inputs;
+    bool formShape = false; // (#1614) made by the form table (forms.txt): a component shape, raw material to disassembly
 };
 
 // An item a save may still hold that the game no longer has, and what it becomes on load ("" = keep the id).
@@ -75,7 +76,10 @@ struct InvSlot {
     std::string id;
     int64_t centi = 0;
     float heat = 0.0f; // #580: 1 fresh out of a furnace, kiln or crucible, cooling to 0 (Inventory::cool); merges average it by amount
+    std::string data;  // (#1446) this one item's own record (itemdata.h: parts, quality, sockets, wear); "" = a plain item.
+                       // A cell with data holds exactly one unit and never merges with another.
     bool empty() const { return centi <= 0 || id.empty(); }
+    bool hasData() const { return !data.empty(); }
     double amount() const { return centi / 100.0; }
 };
 
@@ -104,17 +108,45 @@ public:
     void addFractional(const std::string& id, float amount);
     // Returns what did not fit (the grid is full); `overflowed` is set so the game can say so.
     // heat (#580): how hot what comes in is (0 cold .. 1 straight out of a furnace); stacks it joins average it by amount.
-    double addAmount(const std::string& id, double amount, float heat = 0.0f);
+    // credit false (#1728): don't count it in `obtained` (a stack already counted when it went onto the cursor comes back in).
+    double addAmount(const std::string& id, double amount, float heat = 0.0f, bool credit = true);
+    // (#1728) Count what was obtained without adding it to a cell: a machine take that goes straight onto the cursor never passes
+    // addAmount. Credits `obtained` exactly as addAmount / addInstance do (an item with data: one, plus the old tool id a composed
+    // tool counts as); never the pickup feed or onAdded (the cursor take is not a pickup; a server credits its joined players itself).
+    void noteObtained(const std::string& id, double amount, const std::string& data = std::string());
     void cool(float dt);           // hot stacks cool to nothing over kCoolSeconds (#580)
     static constexpr float kCoolSeconds = 90.0f;
     void add(const std::string& id, int count) { if (count > 0) addAmount(id, count); }
     bool remove(const std::string& id, int count) { return removeAmount(id, count); }
+    // Plain items only (#1446): add, remove, count and amount never touch a cell with data, so paying for a recipe or a
+    // build never takes someone's weapon. Items with data go in with addInstance and out with takeInstance (a cell).
     bool removeAmount(const std::string& id, double amount);
     int count(const std::string& id) const;     // whole units
     double amount(const std::string& id) const; // with the fraction
+    // (#1446) One item with its own record into an empty cell (a tool prefers an empty hotbar cell, as plain tools do).
+    // Returns the cell, or -1 when no cell is free (overflowed is set). data "" adds one plain unit instead.
+    int addInstance(const std::string& id, const std::string& data, float heat = 0.0f, bool credit = true); // credit false (#1728): see addAmount
+    InvSlot takeInstance(int cell);             // the cell's item, record and all; the cell is emptied (an empty slot if none)
+    int countInstances(const std::string& id) const; // items of `id` that carry data
+    int held(const std::string& id) const { return count(id) + countInstances(id); } // (#1449) possession: plain ones and copies with data
+    bool setInstanceData(int cell, const std::string& newData); // a held item's record changed (wear, sockets); false if no such item
+    int findInstance(const std::string& id, const std::string& data) const; // the cell holding exactly that item, -1 none
+    // (#1446) With `journal` on (a server, for each remote player), every change to an item with data is logged here:
+    // +1 added, -1 taken, 0 its record changed to newData. The server drains it into InventoryDelta messages each tick.
+    struct InstanceChange { std::string id; int sign = 0; std::string data, newData; };
+    std::vector<InstanceChange> instanceLog;
+    bool journal = false;
     bool canCraft(const Recipe& r) const;
     bool craft(const Recipe& r);
-    void clear() { for (auto& s : slots) s = InvSlot{}; partial.clear(); obtained.clear(); }
+    // (#1613) Takes n of a composed class's head part: forged heads (with a record) first, the best quality first (then the
+    // lowest cell), then plain ones. Returns the quality the tool gets (the average of the heads taken, a plain one 100,
+    // rounded down; a sword takes 2 blades), or -1 (nothing taken) when there aren't n.
+    int takeHeadParts(const std::string& id, int n);
+    void clear() {
+        if (journal) for (const InvSlot& s : slots) if (!s.empty() && s.hasData()) instanceLog.push_back({ s.id, -1, s.data, {} }); // (#1446)
+        for (auto& s : slots) s = InvSlot{};
+        partial.clear(); obtained.clear();
+    }
     // Everything ever obtained (crafted, mined, taken from machines), whatever happened to it since:
     // quest tasks count these. Saved with the game.
     std::unordered_map<std::string, double> obtained;

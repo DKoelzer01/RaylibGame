@@ -1,6 +1,7 @@
 #include "helpmanual.h"
 #include "structures.h"
 #include "inventory.h"
+#include "machinetiers.h"
 #include "factory.h"
 #include "plots.h"
 #include "itemicons.h"
@@ -120,11 +121,18 @@ namespace {
         for (const auto& r : mr) {
             bool makes = false;
             for (const auto& o : r.out) makes |= o.first == id;
+            for (const auto& o : r.chance) makes |= o.first == id;
             if (!makes) continue;
             if (!any) { Heading("Made in machines"); any = true; }
             Link(MachineItem(r.machine), 0, uid++);
             ImGui::SameLine(); ImGui::TextDisabled("(%.1f s%s)", r.ticks / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", r.eu) : "");
-            ImGui::Indent(); RecipeLine(r.in, r.out, uid); ImGui::Unindent(); // on its own line: machine recipes ran off the page
+            ImGui::Indent(); RecipeLine(r.in, r.out, uid); // on its own line: machine recipes ran off the page
+            if (!r.chance.empty()) { // (#1734) outputs by chance: "and sometimes Iron ore (8%), ..."
+                std::string s = "and sometimes";
+                for (size_t k = 0; k < r.chance.size(); ++k) { const ItemDef* d = itemDB.find(r.chance[k].first); s += TextFormat("%s %s (%g%%)", k ? "," : "", d ? d->name.c_str() : r.chance[k].first.c_str(), (double)r.chance[k].second); }
+                ImGui::TextDisabled("%s", s.c_str());
+            }
+            ImGui::Unindent();
         }
         any = false;
         for (const Recipe& r : itemDB.recipes()) {
@@ -151,13 +159,31 @@ namespace {
             if (!any) { Heading("Fuel for"); any = true; }
             Link(MachineItem((PartType)t), 0, uid++);
         }
-        const PartType m = MachineOfItem(id);
+        PartType m = MachineOfItem(id);
+        int step = 0;
+        { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { m = vt; step = vs; } } // (#1427 L7d) a tiered variant
         if (m != PartType::Count) { // a machine: what it makes and burns
+            const int myTier = MachineTiers_Tiered(m) ? MachineTiers_PartTier(m, step, 0) : -1;
+            if (myTier >= 0) { // (#1427 L7d) its tiers, each its own item
+                Heading("Tiers");
+                ImGui::TextWrapped("%s (%d V). Runs its tier's recipes and every one below; those under its tier are overclocked "
+                                   "(x%d speed for x%d EU a tick per tier).", MachineTiers_Name(myTier), MachineTiers_Volts(myTier),
+                                   MachineTiers_Overclock().speed, MachineTiers_Overclock().eu);
+                for (int s = 0; s <= MachineTiers_MaxStep(m); ++s) { if (s) ImGui::SameLine(); Link(MachineTiers_VariantItem(m, s), 0, uid++); }
+            }
+            if (const PartType next = MachineTiers_Successor(m); next != PartType::Count) { // (#1427 L7e) its job from LV on
+                Heading("From LV on");
+                ImGui::TextWrapped("An electric machine does this job, with tiers:");
+                Link(MachineItem(next), 0, uid++);
+            }
             any = false;
             for (const auto& r : mr) {
                 if (r.machine != m) continue;
                 if (!any) { Heading("Recipes in this machine"); any = true; }
-                ImGui::TextDisabled("(%.1f s%s)", r.ticks / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", r.eu) : "");
+                const int steps = myTier >= 0 && r.tier >= 0 ? MachineTiers_Steps(myTier, r.tier) : 0;
+                if (steps < 0) ImGui::TextDisabled("(%s: a %s machine or better)", MachineTiers_Name(r.tier), MachineTiers_Name(r.tier));
+                else ImGui::TextDisabled("(%.1f s%s%s)", MachineTiers_Ticks(r.ticks, steps) / 20.0f, r.eu > 0 ? TextFormat(", %d EU/t", MachineTiers_Eu(r.eu, steps)) : "",
+                                         steps > 0 ? ", overclocked" : "");
                 ImGui::SameLine();
                 RecipeLine(r.in, r.out, uid);
             }
@@ -231,3 +257,106 @@ bool HelpManual_LoadLine(const char* tok, FILE* f) {
     return true;
 }
 const std::string& HelpManual_PageItem() { return page.item; }
+
+// (#3201) Plain text of the same pages DrawItemPage/DrawTab draw, in the same order, so a reader outside the window
+// sees what a player sees. Ids, not display names, in the lists: the ids are what a save and the data files name.
+std::vector<std::string> HelpManual_TopicTitles() {
+    if (!loaded) Load();
+    std::vector<std::string> out;
+    for (const Topic& t : topics) out.push_back(t.title);
+    return out;
+}
+
+bool HelpManual_TopicText(const std::string& query, std::string& title, std::string& text) {
+    if (!loaded) Load();
+    std::string q = Lower(query);
+    for (char& c : q) if (c == '_') c = ' '; // the caller's ids read as words
+    int first = -1;
+    for (int i = 0; i < (int)topics.size(); ++i) { // an exact title wins over a title that merely contains the query
+        if (Lower(topics[i].title) == q) { title = topics[i].title; text = topics[i].text; return true; }
+        if (first < 0 && Contains(topics[i].title, q)) first = i;
+    }
+    if (first < 0) return false;
+    title = topics[first].title; text = topics[first].text;
+    return true;
+}
+
+std::string HelpManual_ItemText(const std::string& id) {
+    if (!loaded) Load();
+    const ItemDef* d = itemDB.find(id);
+    if (!d) return "";
+    if (!Visible(id)) return "Not discovered yet.";
+    std::vector<std::string> lines;
+    lines.push_back(d->name + " (" + (d->kind == ItemKind::Tool ? "tool" : d->kind == ItemKind::Block ? "block" : "resource")
+                    + ", " + std::to_string(StackLimit(id)) + " per slot)");
+    lines.push_back(d->description);
+    std::string made; // "Made by hand"
+    for (const Recipe& r : itemDB.recipes()) {
+        if (r.output != id) continue;
+        std::string s = "Made by hand:";
+        for (size_t i = 0; i < r.inputs.size(); ++i) { if (i) s += ", "; s += r.inputs[i].first + " x" + std::to_string(r.inputs[i].second); }
+        s += " -> " + r.output + " x" + std::to_string(r.outputCount);
+        made += made.empty() ? "" : "\n";
+        made += s;
+    }
+    if (!made.empty()) lines.push_back(made);
+    std::string machineMade; // "Made in <machine>"
+    for (const auto& r : Factory::RecipeList()) {
+        bool makes = false;
+        for (const auto& o : r.out) makes |= o.first == id;
+        for (const auto& o : r.chance) makes |= o.first == id;
+        if (!makes) continue;
+        std::string s = "Made in " + MachineItem(r.machine) + ":";
+        for (size_t i = 0; i < r.in.size(); ++i) { if (i) s += ", "; s += r.in[i].first + " x" + std::to_string(r.in[i].second); }
+        s += " ->";
+        for (size_t i = 0; i < r.out.size(); ++i) { if (i) s += ", "; s += r.out[i].first + " x" + std::to_string(r.out[i].second); }
+        s += " (" + std::to_string(r.ticks / 20.0f) + " s)";
+        machineMade += machineMade.empty() ? "" : "\n";
+        machineMade += s;
+    }
+    if (!machineMade.empty()) lines.push_back(machineMade);
+    std::vector<std::string> handUses, machineUses, fuelFor; // "Used by hand in", "Used in machines", "Fuel for"
+    for (const Recipe& r : itemDB.recipes()) {
+        bool uses = false;
+        for (const auto& in : r.inputs) uses |= ItemMatches(in.first, id);
+        if (uses && std::find(handUses.begin(), handUses.end(), r.output) == handUses.end()) handUses.push_back(r.output);
+    }
+    for (const auto& r : Factory::RecipeList()) {
+        bool uses = false;
+        for (const auto& in : r.in) uses |= in.first == id;
+        if (!uses) continue;
+        const std::string m = MachineItem(r.machine);
+        if (std::find(machineUses.begin(), machineUses.end(), m) == machineUses.end()) machineUses.push_back(m);
+    }
+    for (int t = 0; t < (int)PartType::Count; ++t) {
+        if (!PartMachineName((PartType)t)) continue;
+        const std::vector<std::string> fuels = Factory::FuelsOf((PartType)t);
+        if (std::find(fuels.begin(), fuels.end(), id) == fuels.end()) continue;
+        const std::string m = MachineItem((PartType)t);
+        if (std::find(fuelFor.begin(), fuelFor.end(), m) == fuelFor.end()) fuelFor.push_back(m);
+    }
+    auto join = [](const std::vector<std::string>& v) { std::string s; for (size_t i = 0; i < v.size(); ++i) { if (i) s += ", "; s += v[i]; } return s; };
+    if (!handUses.empty()) lines.push_back("Used by hand in: " + join(handUses));
+    if (!machineUses.empty()) lines.push_back("Used in machines: " + join(machineUses));
+    if (!fuelFor.empty()) lines.push_back("Fuel for: " + join(fuelFor));
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) { if (i) out += "\n"; out += lines[i]; }
+    return out;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(HelpManual, TextApi) {
+    if (itemDB.find("campfire") == nullptr) ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    std::vector<std::string> titles = HelpManual_TopicTitles();
+    EXPECT_NE(std::find(titles.begin(), titles.end(), std::string("Controls")), titles.end());
+    std::string t, x;
+    ASSERT_TRUE(HelpManual_TopicText("controls", t, x));
+    EXPECT_EQ(t, "Controls");
+    EXPECT_FALSE(x.empty());
+    EXPECT_FALSE(HelpManual_TopicText("no such guide zz", t, x));
+    EXPECT_EQ(HelpManual_ItemText("no_such_item_zz"), "");
+    EXPECT_NE(HelpManual_ItemText("campfire").find("Made by hand:"), std::string::npos);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

@@ -2,6 +2,13 @@
 
 The user's decisions by date and area, moved out of CLAUDE.md (#1478). Check here before changing a behaviour the user decided.
 
+Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-28..11-30, Opus 96%, mean context 185K)
+- Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
+  changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
+  check; real defects found there come back here to adjust the path.
+- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
+
 Player and building (2026-11-14)
 - Player collision capsule 1.7 m tall (5 spheres at most 0.23 m apart; `RAYLIBGAME_PLAYER_HEIGHT` for A/B); 2 m
   doorways and tunnels must pass.
@@ -31,8 +38,11 @@ Materials and progression
   save as RGN4. Placing uses the filler in hand first.
 - Stone tools, their repair and the tier-0 quest use stone; loose stones (tree-system variant 9) are
   picked up with LMB for 1-2 stone.
-- Gems are rare: 1 in 3000 rock strokes (quartz 1 in ~1900); veins come later. Tests use
-  `terrainTool.gemBoost`.
+- (2026-11-28, #1474) Gems come only from natural formations (pegmatite, corundum in marble, volcanic glass and
+  peridot, kimberlite pipes, vugs; geodes and crystal caves next), never at random from rock: the 1-in-3000 stroke
+  drop and `gemBoost` are gone. CPU/GPU parity wherever a formation carves. New gems: diamond (kimberlite), peridot and
+  obsidian (volcanic). The `gem_eye` perk is ore sense only (formations show in the suit scan), no boost to the
+  processing byproduct (#2211, Progression).
 
 World and rendering
 - Lakes = whole filled basins of the river flood, level held 3 m under the land sampled around them;
@@ -54,7 +64,8 @@ World and rendering
   previewed sphere (--test-dig-shape IoU ~0.85, pass bar 0.83: #425). Delta chunks hold sparse 4^3 bricks; regions are RGN5.
 - Shadows (2026-11-12): two cascades (near +-32 m, far +-200 m, 2048 each), bilinear PCF, normal-offset
   lookup + slope bias; trees and bushes draw into both (tree vertex shader + depth.fs). Grass casts none
-  by choice (blades thinner than a near texel).
+  by choice (blades thinner than a near texel). *Superseded in part (noted 2026-12-08): the code has a third, wide
+  terrain-only cascade (+-2 km, #138, src/engine/scene.h); trees still draw into the near and far ones.*
 - Foliage (user, 2026-11-12): grass = 3 instanced meshes (tuft, 14-blade clump, 24-blade dense clump;
   variant rides in scale + 10*variant), 7 per m^2, darker lower half, drawn to 100 m; trees to 2 km,
   bushes 300 m. The user trades a few FPS for view distance (walk bench ~220 FPS). Draw distances are
@@ -96,6 +107,7 @@ GL features and streaming (2026-11-13, stack #287-#293)
 Water (Plan 4, user answers)
 - Sea, rivers and large lakes (> ~1 km^2) are infinite; rivers can be diverted; small lakes/ponds
   are finite once disturbed. The sea can flood a channel dug inland below sea level.
+  *Superseded 2026-12-08 (user): all lakes are infinite now; only ponds drain.*
 - Multi-level (cave) water must work. Buckets AND pipes/pumps. All of F1-F6 before the next playtest.
 - Decided (2026-11-11): F2 is a sparse 3D cell simulation, Terraria-style, 1 m voxels (fill amount
   per cell; down, then sideways; a slow levelling pass for U-bends / cave pressure), surface meshed
@@ -106,6 +118,8 @@ Water (Plan 4, user answers)
 Rulings 2026-11-19 to 2026-11-21 (user)
 - Order: Plan 11 body frames (#667) is P0; the research/tech tree (#1030) follows it. Combat 5-8 (#1219-#1222) are built in
   the `ladder` branch now; the ladder lands in m84 once, after the tiered machines and the user's playtest.
+  *Superseded: Plan 11 is P1 since 2026-11-27 (Rulings 2026-11-27 below); `staging` replaced m84 on 2026-11-26 (#1870)
+  and the `ladder` branch was merged and retired on 2026-11-29 (#2381). Current priorities: docs/project/roadmap.md.*
 - The ladder (#1271): tiers 0-7 rewritten; Progression builds the anvil (shared with combat 5); research gates hand
   recipes, machine placement AND machine recipes; machines removed by the rework are refunded into chests; tiers 8+
   follow Plan 13 (8 Orbit+Luna, 9 Belt, 10 Tempest+fusion; Space writes them). The macerator is core at tier 4; tier 4
@@ -129,8 +143,9 @@ Rulings 2026-11-19 to 2026-11-21 (user)
 - Weapons (#1219): per-item instance data first (#1446: parts, quality, sockets, wear on unstackable items), then the
   weapons. **All tools are composed items too** (#1449): one item per class (tool_pickaxe...), with head/handle/binding
   materials, anvil quality, sockets and wear on the copy; mining tier from the head material. Disassembling a composed
-  item gives back the **raw materials** its parts were made of (ingots, planks...), scaled by the tier yield - not the
-  parts (user, 2026-11-22). Factory slots (#1446 step 2b): chests carry items with data for players;
+  item gives back the **raw materials its parts were made of** (ingots, planks...), scaled by the tier yield and by the
+  item's remaining durability, not the parts (user, 2026-11-22; L7c). Factory slots (#1446 step 2b): chests carry items
+  with data for players;
   belts, inserters and machines refuse them, except an assembler in Disassemble mode.
 - Machines with several recipes get a recipe picker ("Makes": Any or one output), saved per machine (L6c, #1459).
 - Underground plan (#1465, after the ladder and Plan 11): metals at full GregTech scale (+1-2 magic metals), real-ish
@@ -140,7 +155,8 @@ Rulings 2026-11-19 to 2026-11-21 (user)
   metals Progression.
 - 2026-11-22: ore patterns per kind for colour vision (#1464) as shown; dry river channels (#1438): fade detail and
   rock features inside channels, after Plan 11 F5, together with wider rivers sized to their valleys + a water-cycle
-  slider (#637); the ladder merges into m84 after L7 and composed tools T1 (combat 5-8 continues on m84); stations
+  slider (#637); the ladder merges into m84 after L7 and composed tools T1 (combat 5-8 continues on m84) *(superseded:
+  staging replaced m84 2026-11-26, #1870; the ladder branch merged and retired 2026-11-29, #2381)*; stations
   become Fixed(station) frames in F5 (with a free-fall term); the asteroid ship's flight moves to frames in F8.
 - Coordination (#1476): the machine slot is self-serve through tools/slot.sh with hooks; CLAUDE.md holds core rules
   only; auto-merge on "CI ok"; known runner failures listed; protocol numbers reserved in a file.
@@ -179,6 +195,41 @@ Rulings 2026-11-23 (user)
 - Creature sim (#1650): all 5 accepted: 200 active within 300 m / 30 engaged; 2 ms mean / 4 ms p99 on the user's PC; the
   same budget on the host for 4 players far apart, far creatures sent at 2 Hz; far creatures (past ~60 m) may move
   less accurately; slices 2-3 (tiers + threads) before slice 5 (new AI/combat patterns).
+  **Superseded in part (user, 2026-12-07, #3089):** a learned behaviour backbone (trained policies, #3075) replaces
+  behaviour trees and utility AI as the creature decision layer; behaviour trees stay as the fallback. The motor layer
+  (paths, telegraphs, parry windows, hit boxes) stays hand-made; the 2 ms mean / 4 ms p99 budget still holds.
+  Plan answers (user, 2026-12-07, #3089 Q1-Q8; plan `Z:\claude-media\notes\research\2026-12-07-creature-mind-stack-plan.md`):
+  the PPO trainer may run as Python on deweyserver or on the user's PC (hidden, low priority, with the slot, never during
+  a playtest; an exception to "no Python" for this trainer only); passive animals stay scripted; dumb creatures adapt
+  within a fight only, but packs learn over time to avoid areas players occupy (#3094); difficulty also changes reaction
+  delay, randomness and aggression; three blind A/B sessions per learned candidate; the LLM runs on the CPU by default,
+  GPU opt-in, weights ship with the game (corrected 2026-12-08 00:05, see #3104 below); a scripted picker with searched weights counts as the learned backbone (a
+  neural policy replaces it only by winning an A/B); pattern fighters and bosses stay partly scripted but adapt, so they
+  can't be learned once and farmed (#3095).
+  In-game model stack (user, 2026-12-07 22:37, #3103 U1-U8; report
+  `Z:\claude-media\notes\research\2026-12-07-in-game-model-stack-research.md`): Qwen4 writes training data wherever
+  Anthropic's terms bar Claude outputs (Claude may write and judge eval sets); one shared ~2 B base with LoRA adapters at
+  Q6/Q8; training may run on the user's PC at any time until the user says otherwise (slot rules still apply); all text
+  input is sanitised against prompt injection (#3105); the model runs in a bespoke in-engine inference runtime modelled on
+  llama.cpp and Basalt (CPU AVX2 plus GL compute), not a llama-server child process (#3104, after the #3074 measurement).
+  Inference runtime (user, 2026-12-07 23:58, #3104 U1-U4; plan
+  `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md`): one model family; our own runtime,
+  with llama.cpp used offline only and ggml's int8 loops and Unicode tables ported with MIT attribution; the GL path may
+  be dropped. Shipping (user, 2026-12-08 00:05, replaces 23:58 and #3089 Q6 "weights an optional download"): everything
+  we make that the game uses ships in the install (base model, all adapters, policy nets, speech models if adopted);
+  only extras (source files and assets, documentation) are separate downloads. The scripted fallback stays for "off"
+  and for failures.
+  Voice (user, 2026-12-08 00:58, relayed by Game Feature Research; note
+  `Z:\claude-media\notes\research\2026-12-08-voice-npcs-and-proximity-chat.md`): **proximity voice chat between players
+  is in scope** (#3134), reversing the audio plan's (#1003) "voice chat is out of scope"; players may talk to NPCs by
+  voice (#3135), and **NPCs may overhear** players' voice chat and react; player-NPC dialogue should be "quite
+  responsive, akin to modern ai chat bots" (research #3136; its results may change #3104's steps). Speech-to-text and
+  text-to-speech run on the #3104 runtime, not the GPL Piper engine (#3085).
+  NPC dialogue responsiveness (user, 2026-12-08 01:08, #3136; research
+  `Z:\claude-media\notes\research\2026-12-08-responsive-npc-dialogue-research.md`, work in #3140): a third thread for
+  speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
+  every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
+  when several want to speak; **overhearing is on, with no icon or indicator**.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -267,13 +318,73 @@ Rulings 2026-11-24 to 2026-11-26 (user)
   - Slow scenarios and the -cpu/-pose/-off twins run nightly only, plus when a PR's paths map to them (#2121).
   - deweyserver: fixed cores per CI runner, everything else (sandbox, local model) niced (#2124).
   - Each known-failure line has an owner and a 7-day expiry and drops off after 5 straight passes (#2122).
-- Sessions (user, 2026-11-26): the coordinator may stop and restart topic sessions itself near 250K tokens
+- Sessions (user, 2026-11-26): the coordinator may stop and restart topic sessions itself near 250K tokens *(superseded:
+  ~180K since 2026-11-29, see Process at the top)*
   (`tools/coord/cycle_session.sh`, #1897; before it, the user cleared them by hand). A Tools and CI session owns CI and tooling
   (#1871, #1874). Local model plan: the coordinator drives the subject sessions; they design and decide, and implement
   through the local model once it runs.
+- code_worker (user, 2026-11-28, #2214): opt-in by task type for all sessions (the CLAUDE.md rule). The strict trial (no
+  hand edits) stays with Progression and Tools and CI until Tools and CI reports its verdicts on #2214; a strict rule for
+  everyone is decided after the 35B model is in and benchmarked. A review that finds only nits applies the diff as-is.
+- code_worker made strict for all sessions (user, 2026-12-01): every code edit goes through code_worker; manual edits
+  only when it can't do the task (CLAUDE.md lists the cases and the PR-body note). Runs on the 64K llm-small (the 35B MoE
+  was too slow on the 5060 Ti under load); limits live in the tool's help, not in CLAUDE.md.
+- Session waker removed (user, 2026-12-04, #2994): topic work moves to on-demand local sessions that live only as long
+  as their task (#2986, #2990), so the waker (`tools/coord/waker.ps1`) and the deweyserver watcher outbox (#2951 part 3)
+  are gone. A session waiting on code_worker uses `tools/cw-wait.sh` in the background; the user's global pause
+  (`build/stop-all-work`, #2966) stays.
 - Research picks (user, 2026-11-26): progression state (research, blueprints, map) is team-scoped and sent to late
   joiners; world saves get a name palette (part/item names in the save instead of relying on enum order). Twelve
   research items moved to the front of the session queues.
+
+Rulings recorded 2026-11-28 (user, via the coordinator, #2309)
+- CI and runner:
+  - Runner fixes approved: #2162, #2163, #2165, #2179. A scheduled run skips a commit that already has a passing run;
+    the nightly run stays (#2220). The CPU-only build runner (#2144, #2207) is approved; the user runs its deweyserver
+    commands, and root actions still need a per-action OK.
+  - CI and test changes go into ladder at once, and new branches start from bases that have them. Tools and CI
+    measures the runner for 24 h before and after (#1871).
+  - At most 2 GPU jobs run at once on the runner (#2270). Sandbox and llm-bench priority stays as it is (the user's
+    choice).
+  - CI-speed fixes come first because slow CI holds up everything: #2119/#2132 (held sim time), #2288 (frames/ride),
+    #2293 (ci_summary shows every failed step), #2294 (test_join warm bake), #2300 (stale shared erosion bake cache).
+    They merge into staging on hosted "CI ok" plus a sandbox run showing nothing broke, with no runner-evidence wait,
+    and into main too when the scheduled runs need them. Once they are all in, every session merges staging into its
+    branches, and ladder gets them through a staging -> ladder sync.
+  - Sonnet agent definitions, and Tools and CI runs on Sonnet (#2296). A merge-train trial (#2297, under #1871) and
+    per-session wait metrics (#2298). Topic sessions still restart at about 250K tokens, not 120K. *(Superseded: ~180K
+    since 2026-11-29.)*
+- Agents and tools:
+  - code_worker (#2214): the first pilots are Tools and CI (general coding) and Progression (repo-specific testing).
+    Pilot sessions hand the worker specs only, and a review that finds only nits applies the diff as-is. Tool names and
+    descriptions don't mention a local model (#2267: `summarize_log`).
+  - Sessions must not search source by hand; they use the code lookups (#2266, enforced by the user-level hook).
+  - Tools return a summary before any raw output (#2248).
+- GUESS values confirmed: the drill rigs and their sound (#2155), the cache pools (#2160), the macerator (#2197), the
+  cache opener EU and the 3 s hold (#2171), the scenario owners (#2166, #2190), the coke battery (#2195) and the rare
+  ores list.
+- Gems (#1474): mining host stone never drops gems at random; gems come only from natural formations. Diamond, peridot
+  and obsidian are new items. The gem eye only senses ore; it gives no byproduct boost. Processing host stone in the
+  ore loop has a rare gem byproduct (#2211, done in #2221: 0.25% chance, GUESS).
+- Grass gets designed meshes (#2168, done in #2222).
+- Multiblocks: the large boiler (four boilers in one structure) is #1429 PR 9 (#2260). It is a steam generator with
+  a fuel hatch and a water hatch. Its animation is PR 10, and recipe fluid hatches come in a later PR.
+- Water: column-pair water flow is on by default (#2291).
+- Ladders (#1731): holding Space climbs, and Space+S pushes off.
+- Playtests: a new build is installed only when the user asks; the client and the server must match. #998 stays P1.
+- Closed as not planned: #2135, #2164.
+- Process audit (#2327, user: yes to all ten questions, high priority): runner evidence per batch through the merge
+  train with the bot reverting the culprit (#2297); flaky scenarios quarantined instead of known lines (#2328); a
+  one-day trial of restarts at 150K; `staging` as the default branch (#2329); a scheduled task instead of the overnight
+  coordinator, one-night trial (#2330); a daily staging -> ladder sync (#2331); the merge bot's code in the repository
+  (#2332); one hint-only day for the lookup gate (#2333); stale `fixed in open PR` issues closed once their fix is in
+  develop, and small sub-steps kept as checklist items (#2334); Sonnet by default for Progression's data and multiblock
+  PRs and for known-line, docs and scenario PRs; sim-time deadlines fixed in the harness with a static check (#2335).
+- Models: the coordinator moves to Sonnet once #2297 and #2328 are merged; design and architecture decisions go to an
+  on-demand Fable or Opus subagent, with no standing design session.
+- The 4-hourly self-hosted batch is dropped; the nightly is the only schedule (#2315). The CI-speed fixes reach the
+  other branches only after #2300 (stale shared erosion bake cache) merges.
+- Every issue or PR number written for the user carries a short title (#2319).
 
 Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling names its day, the rest are from
 2026-11-26/27)
@@ -311,7 +422,8 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
   - Ruin caches (#2072 comment 7232931559): a cache opens with power, a specific part or a tool (later also a key from an
     enemy or the ruin); each cache names its opener kinds. The 3 s hold is confirmed. Power comes from a real grid,
     not the suit battery: a small cache opens from a deployed battery bank, better and deeper ones need enough power
-    for a line run down into the caves (amounts: GUESS, from UI/UX and Progression). Density is confirmed: one small
+    for a line run down into the caves (amounts: Progression's table in cache_openers.txt, 2000/20000/100000 EU at
+    8/32/128 EU/t, confirmed 2026-11-28). Density is confirmed: one small
     cache in most ruin sets, a vault in larger ones, deep vaults only underground.
   - The flare recipe and light (#2062) and the tunnel lurker's dry-cave regions (#1740) are confirmed.
 - Fluids:
@@ -349,6 +461,7 @@ the earlier playtest batches is in git history and the closed issues.
   they want.
 - Merges (user, 2026-11-24, #1744): sessions label finished PRs `ready` (plus `runner-evidence` when the proof is a runner
   run), and the deweyserver merge bot merges them. The coordinator keeps m84 -> develop -> main and ladder -> m84.
+  *(Superseded: staging -> develop -> main since 2026-11-26, #1870; no ladder branch since 2026-11-29, #2381.)*
 - Pace (user, 2026-11-23): until a weekly budget reset, every session still finishes a few items a day, infrastructure first.
 - Sandbox (user, 2026-11-24, #1744): slot 2 has no load gate (the load is our own runners while the user develops). Sandbox
   jobs get CPU priority over the runners.
@@ -396,3 +509,307 @@ the earlier playtest batches is in git history and the closed issues.
   pools) and water springs in wet hill biomes (head 1.2 m over the ground: streams). --test-oil, --test-spring.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
+
+## Water: ground added into wet cells (user, 2026-12-09 16:45 CST, #3394)
+- Verbatim: "Displaced into neighboring cells". Water that ground (a terrain edit or a part) takes the room of is pushed into
+  neighbouring open cells, not destroyed. Order (up the column, then the side columns by distance, across existing brick
+  borders), reach (64 cells up, 3 columns sideways) and the skipped receivers (sources, sinks, another fluid) are the
+  implementer's guesses (`PlaceOwed`, fluid.cpp); water that fits nowhere in reach is counted as the ledger's `displaced`.
+  Only edits that ADD ground displace (terrain placing, parts): lava cooling to rock (`CrustLava`) still consumes its lava.
+- Verbatim (18:45 CST): "All fluids displace". Ground placed into lava (or any other fluid kind) displaces it the same way as
+  water; kinds still never mix (a cell holding another fluid is skipped).
+
+## Water: how thin and how far a film is drawn (user, 2026-12-09 21:05 CST, #3420; causes note `Z:\claude-media\notes\water\2026-12-09-film-artefacts-causes-3420.md`)
+- How thin: a film is drawn from about 1 cm, PER CELL, not per brick ("Go with suggested"). One rule for awake and sleeping bricks
+  (`WaterField::FilmMinFill()`, 10 fill units at the 0.25 m cell); thinner water is not drawn in either state. The per-brick
+  `moving` split of the film lift and of the skin cull is gone; a drawn film is still lifted ~5 cm over its ground share (the
+  fluid's bed is stepped) until the film is draped on the terrain (a later task).
+- How far: films show to about 150 m, fading ("Go with suggested"). Not done yet (needs the film on the terrain at every level).
+- Resting water under 15 cm SHOWS. Verbatim: "yes it should show (likely causing the jagged edges as suddenly the thin water meshing
+  with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
+- Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
+  (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
+
+## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
+The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
+and an env switch (#3450 to #3455).
+- Hybrid surface: where a brick column is simple (one supported run with open air above) a height surface built on the GPU
+  draws it; falling water, undersides, roofed water, two layers in one brick, far levels of detail and generated water stay
+  on the marched mesh. The model stays "a sparse 3D cell simulation, not a column height field": this is drawing only.
+- Range: near only, where level-0 chunks are (about 40-56 m, GUESS; from the live level-of-detail factor).
+- One tick (25 ms) of latency from blending between the last two ticks is accepted; no extrapolation.
+- The #366 rise ease is dropped for height-surface columns (the blend replaces it); the slow drain stays for shallow columns
+  only (under about 6 cm). To be judged on the phase 3 capture.
+- Default on after phase 4 and a playtest; phases 1-3 are opt-in (`RAYLIBGAME_WATER_HF=1`).
+- Tile capacity: 1024 tiles growing to 4096 (GUESS); over capacity a brick falls back to the marched mesh, nothing disappears.
+- Films are drawn at their true thickness on the terrain in phase 5 (the ~5 cm lift of the 2026-12-09 film ruling then goes for
+  those columns).
+- The miplands corner rule (`reczkok/miplands`, MIT) is ported with its copyright and permission notice in the shader header
+  and a line in the third-party notices.
+- A new test rule: "GPU and C++ column records are equal". The per-column record the GPU packs (`fluid_flowpack.comp`) and its
+  C++ twin (`FluidKernel::ColumnRecord`) are integer-only and must return the same word for the same cells (scenario
+  `fluid/column-records`). It is a drawing rule: a mismatch is cosmetic, not a parity failure of the simulation.
+
+## The `ladder` branch is retired (user, 2026-11-29, #2381)
+
+- `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
+
+## Perf review rulings (user, 2026-11-29, #2412)
+
+- This PC is the perf authority: a perf check in every playtest build AND a nightly quiet run on the staging tip (Windows scheduled task OK, the PC left on, #2435). Profiler on by default in playtest builds (#2437).
+- Load-time targets (GUESS, adjust after the first nightly numbers): new world <= 45 s cold, <= 12 s with a known seed; load a save <= 12 s; MP rejoin <= 15 s; no frame over 50 ms in play outside a loading screen; no loading screen ended by its timeout. No laptop min-spec set yet.
+- Owners: Tools and CI owns perf tooling and the nightly; topic sessions own their rows; the coordinator owns the morning line and the issues.
+- Runner perf budgets (#1690) stay report-only; the runner gates exact work counters, not ms. No quiet window on deweyserver (Frigate keeps running).
+- One content-addressed generation cache for all worlds, capped at the newest 10 (A4).
+- Issues: #2433 (phase line and stamp), #2434 (second start must load), #2435 (PC perf check and nightly), #2436 (soak scenarios and readiness load end), #2437 (profiler and main-thread budgets).
+
+## Art overhaul and content workflow (user, 2026-11-29, #2450)
+
+- Style: keep the current low-poly look; the rough parts are the animations and the missing textures. A style-test slice (3-4 models, #2452) comes before the full pass; the user picks a direction from it, then #1996 (Blender refinement pass) becomes the full pass and moves from Lighting and Graphics to Art.
+- Art files: Git LFS in this repo, provided models stay small and simple; Blender sources may live on deweyserver if needed. Model set and size budgets in the issues are GUESSes for the user to confirm.
+- Code models stay as the fallback: a data file maps an object to an optional `.glb`; a missing file draws the current code model. Swaps happen one model at a time. Small PRs into staging, no long-lived art branch.
+- Ownership: the new **Art** session owns the art pass and asset pipeline (#2451-#2454, #2456); **Tools and CI** owns the engine editor (#2455, a separate `editor.exe`; `game.exe`, its tests and timing are unaffected) and the engine/game boundary check and audit (#2457); Art and Deweyserver Infrastructure collaborate. Lighting and Graphics keeps the renderer side of #1719 (static .glb pipeline).
+- A local art model on deweyserver may generate interim assets (#2456: study only, nothing installed without the user's OK); human-made art replaces them later.
+- Style-test slice (#2452, user 2026-11-29): the woolback, the avatar, the anvil (chosen over the furnace) and the pickaxe. The roughness ranking of the inventory (#2451, `docs/art/inventory.md`) is accepted as presented.
+- Asset storage (#2453, user 2026-11-29): `.blend` sources live on the deweyserver share (`Z:\art-sources\<pack>\`); only exported `.glb` models are in the repo (Git LFS); static check 12 refuses `.blend` files.
+- Not decided: splitting the engine into its own repo (the #2457 audit is the input).
+
+## Process audit 2 rulings (user, 2026-11-29, #2459)
+
+- Tier 1 first, as one batch, top priority, built by Tools and CI: #2466 (T1a: sessions take their own next item: a queue per area and a turn-end hook), #2467 (T1b: no waiting on the user for revertible choices; blocked-prompt alert; health check after a restart), #2468 (T1c: runner waits: dispatch arms a waiter, GitHub green means 0 NEW).
+- A session with a recommendation for a revertible choice takes it without waiting for the user; each such choice goes on one list the user reviews. Irreversible or outward-facing actions, and anything already ruled in this file, stay held.
+- After tier 1 lands: a 7-day process freeze. No rule, hook, skill or CI-tooling change except one batch a day, drawn in order from #2469 (tier 2 and 3 checklist).
+- Each area needs two or more Ready issues with a clear owner (T1a's hook reads that queue).
+
+## Surface terrain: one cohesive model (user, 2026-11-29, #2516)
+
+- Plan and research track approved: "Yes, the research track and surface terrain plan can go ahead as planned." Decisions 1-11 of the review taken as recommended (`build/surface-model-review.md`, comment on #2516).
+- Bake the river graph and the feature list (falls, pools, alcoves, shelters); a separate Stage B/C bake version; swamps flattened in the bake input. The water level is decided once, and the ground near water is built from it.
+- Waterfalls (step 2, #641) go first. Fall kinds follow the rock. Small streams get their own valley.
+- Placed alcoves at water (the approval comment lists "reverse the no-overhangs-at-rivers rule for placed alcoves only") are NOT recorded as a ruling yet: they conflict with the 2026-11-19 overhang ruling below (noise field, not placed features). Terrain asked the user; record the answer here.
+  *Answered (user, 2026-11-29, #2516 comment 7265001173; recorded 2026-12-08):* "For the cliff and overhang research,
+  both should exist if needed. Go with the plan we just made for now, and if overhangs still aren't generating as I would
+  like, we can place them as features later." So noise-driven overhangs (#1232, fed by the cliff band #2527) and placed
+  alcoves at falls, cliff bands, river bends and sea notches (#2528) both exist; the no-overhangs-at-rivers rule is
+  reversed for placed alcoves only. This amends the 2026-11-19 #999 ruling below.
+- Research track: R1 (#2530) after step 4; R2/R3 (#2531, #2532) on the user's go after steps 7 and 6.
+- Still gated: step 9 (#2529, deleting option A) is irreversible: ask again after a step-5 playtest. Boulders in fall aprons wait for Water to confirm. Steps 2 (Fall poolRadius/poolDepth) and 5 (claimPond, lake ids) touch Water's side.
+- Ponds as one rule (step 5b, #2526; Terrain, Fable advisor's plan D1-D8, 2026-12-07; GUESS values on #2479): a pond's shore is 16 radii fitted once from the bake's ground (derived from the bake bytes, not stored: no bake bump); the level is the bake's, bounded by the lowest bake ground on the ring at the shore cap + 1.0 m; no runtime re-fit; "bowl depth" is no longer a reject (lake, lake-bank and river overlap rules stay). Inside the shore the detail is cleared, with a bowl under the level; outside, a bank 0.3 m over it fades to the ground over 12 m: the pond bank is the second place water raises ground (after the river freeboard). `RAYLIBGAME_STILL_WATER=0` runs the old rule. Lakes and plunge pools (5c) are not done.
+- Owner: Terrain. Sub-issues #2522-#2532, #641, #1232.
+
+## Earlier rulings behind #2516 (recorded 2026-11-29 from Terrain's sources)
+
+- Overhangs and arches (user, 2026-11-19, #999, comment 7031735227, study decisions 1-14 in comment 7032181113): buildable overhangs wanted; earlier cliffs and overhangs were "well below the user's standards". Overhangs come from a **Minecraft-style noise field, not placed geological features**; rare, scaled by the Cliffs-and-canyons slider; arches bigger (up to ~100 m); retire the old 3D band afterwards; no collapse when undermined; no map markers for natural features; floating islands stay for now. *Amended 2026-11-29: placed alcoves may exist beside the noise field (see the placed-alcove answer above, #2516).*
+- Lakes (bake-native, #547; supersedes the "Lakes = whole filled basins ... held 3 m under the land ... capped (4 m) bank" lines above): a lake is a filled basin of the flood deeper than `lakeDepth`; its level is the basin's highest filled height; no held-under rule, no bank (`src/engine/rivers.cpp:643`, `:951`).
+
+- Below a fall the rock decides (user, 2026-11-29, #641, comment 7266080630): a plunge pool at the base, then banks that vary along the river (a cliff where a hard bed crops out, talus or a gentle bank in soft rock), with no fixed cross-section; width and wall angle change along the river. The even 1 m/m slopes of #2441's gorge head past each fall's lip read as a man-made V. Sets #2516 step 2 (#641) and ties it to step 6 (#2527, cliff-band field).
+
+## Translucent ground (user, 2026-11-30, #2581)
+- A mana field (translucent terrain) does not blend with the real terrain it meets: it only fills air, and the ground under and beside it keeps its shape and material. (The first version raised the ground a few cm and bared it to dirt, "the dirt looked like it came up to meet the sphere".)
+
+## Spell casting input (user, 2026-11-30, #2596)
+
+- Right click casts while a focus is held; a chest, machine or other interactable under the cursor still opens instead of casting (spec build/spec-spell-phase1.md 6.3; scenario magic/spell-cast checks it).
+
+## Spell grammar phases 2-7 (user, 2026-11-30, #2578; plan build/plan-spell-phases-2-7.md, questions U1-U16)
+
+- U1 phases 2-7 use the research roadmap's revision 3 numbers; 8 parity, 9 earthworks, 10 automation follow. U2 heals on other players in phase 2, damage once #1222 (Combat 8) is merged, under the friendly-fire setting. U3 owners as planned (UI/UX and Adventure builds 2-7; Lighting and Graphics the projectile core, fold mask, material table, creature impulse; Water the fluid adapter; Progression essence items; Art the looks). U4 phase 4 runs beside 2-3.
+- U5 a scroll is **consumed** when inscribed from (not kept). U6 libraries 32 personal / 64 team, any member edits the team spellbook. U7 phase 5 splits into 5a (lights, runes, blink; save version bump) and 5b (terrain). U8 `conjure` ships as an opaque emissive placeholder behind RAYLIBGAME_MAGIC.
+- U9 `dig` gives the full yield **and Mining XP**. U10 `beam` in phase 3 if #1222 is merged by then. U11 hold-to-cast toggle in phase 4, off by default. U12 kind-fed casting picks ley, then jar, then pool. U13 pool by focus tier 100 / 150 / 220 mana.
+- U14 the flight pack already exists (#163, `flight_pack` in suit_modules.txt: H hovers on suit power): the hover spell reuses its physics, nothing waits on a design. The armour enchant is the part that waits. U15 refunded mana **takes back its strain** too (reverses the phase 1 spec's default, question 2): a refund of a big step gives back 0.5 strain per unit refunded. U16 design passes: inverse-kind interactions first (blocks 7c), world taint with phase 10, armour enchant last.
+
+## Spell grammar phase 2 questions (user, 2026-11-30, #2578)
+The user took all seven recommendations of build/spec-spell-phase2.md section 10:
+1. With pvp on, spells hurt other teams only, never inside the target's own claim (not teammates).
+2. A heal reaches any player it meets, an enemy included (`targets player`; aim is the player's job).
+3. A burst (4 m radius) passes through walls in phase 2; line of sight comes with phase 3's `area`.
+4. A direct burst centres on the caster (a nova); the ranged explosion is Bolt -> on hit -> Burst.
+5. A bolt arcs slightly (gravity 0.3), so phase 3's `flat` matters.
+6. `touch` finds players, so Touch -> Heal on a friend is legal.
+7. `poison` is Rot and adds 2 burden a cast like any Rot effect.
+
+## Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)
+
+docs/plans/magic-pass-2.md section 8, Q1-Q9: **all as recommended.**
+- Q1 one feed: jars pour into essence tanks; machines take essence by pipe only (1 jar = 8 measures).
+- Q2 pipe feed from the #1614 cascade. Q3 the altar is a #1429 multiblock, a core and 4 pedestals, no instability in v1.
+- Q4 purification first; weather calling after the first rituals playtest (one call per team per in-game day, rain or clear).
+- Q5 first slice P7, P1, P4, U1, U4, U3; `RAYLIBGAME_MAGIC` goes on by default only after the user playtests it.
+- Q6 three plain focus items in v1. Q7 hold P15 until #1695's tubes are designed; runes are the short hop (the plot or
+  64 m, 1 Aether measure a stack). Q8 electric magic machines follow the #1427 variant rule; mana-driven ones have one
+  form. Q9 the owner split as proposed.
+- The values marked GUESS in that plan (8 measures a jar, 4 pedestals, one call a day, 64 m, 1 measure a stack) stand as
+  defaults until changed. (Step 6 of that plan, spells, was replaced by the spell grammar #2578.)
+
+## Knowledge-card review rulings (user, 2026-12-04, #2986)
+Questions the area sessions raised while reviewing their knowledge cards; the user took each recommendation unless noted.
+- **Issue references:** a PR that completes an issue says `Completes #N`, never a closing keyword (staging is the default
+  branch, so "Fixes #N" closed issues at the staging merge). The merge bot labels `Completes #N` issues `fixed in open PR`.
+- **Tooling ownership:** Tools and CI maintains the user-level hook copies (`~/.claude/hooks/rg-*.ps1`) with the repository's.
+- **Card upkeep:** each area session keeps its own cards current; the Coordinator keeps `core` and runs `kb_stale` after merges.
+- **Water:** every lake is an infinite source and only ponds drain: an accepted reading of the Plan 4 ruling. Multiplayer
+  fluids (#333), when built, are server-authoritative on the CPU kernel; clients draw the bricks the server streams.
+- **Art:** the Blender build scripts stay on the share (`Z:\art-sources`) only, not in the repository (the user declined
+  the recommendation). The size budgets (256 KB a .glb, 512 px textures, 64 joints) are confirmed, no longer GUESS. The
+  y-axis rotation machines (millstone, steam lab, steam assembler) get a side shaft port.
+- **Lighting and Graphics:** #2822 is closed. The old paths behind `RAYLIBGAME_COMBAT1/2/3/4/7=0` and
+  `RAYLIBGAME_CREATURES=0` are deleted once combat is playtest-confirmed in develop.
+- **Terrain:** the nightly runner list runs the river and surface scenarios on seed 2554 as well as 42.
+- **UI/UX and Adventure:** spell scenario failures (`magic/spell-*`, `magic/focus-inscribe`, `magic/tome-join`) route to
+  UI/UX, and the `spell*` files get `scenario_map.txt` lines; magic crafting scenarios stay with Progression. #2917's box
+  select and zoom are still wanted there (its `fixed in open PR` label was removed).
+- **Delegates:** the code_worker budget of a delegate identity is 20 jobs a day, 4 waiting (docs/delegates/allowlist.md).
+  *Superseded 2026-12-05: no daily limit, at most 4 waiting (user, docs/delegates/allowlist.md).*
+- **Stop guard:** off for now (`RAYLIBGAME_STOP_GUARD=0` in the user's settings env), until the user turns it back on.
+
+## AI playtesters (user, 2026-12-08 01:18, #3086 Q1-Q8; plan `Z:\claude-media\notes\ai\2026-12-07-3086-ai-playtester-plan.md`)
+- Long runs get a slot kind `playtester` (up to 3 h), only while the user is away, started by `tools/playtest.sh`,
+  which stops the game the moment the slot is asked back for a user playtest (an exception to the 15-minute hold, as the
+  regression has).
+- The first real runs (M1b) run the game on the PC beside Basalt in a hidden window; move to deweyserver if VRAM is short.
+- M1 may charge travel by time and find clay and ore by oracle; the report labels both. Each run starts with a fresh
+  handbook. On a stall the scaffold may give the scripted next step (assist 2), counted in the report.
+- Hunger and day/night stay on; hostile creatures are off for tiers 0-1 if a switch exists, else on with deaths counted.
+- Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
+
+## Vision and project source of truth (user, 2026-12-08 ~01:35, relayed by the audit session; `docs/project/`)
+- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now.
+- The working title is **Ringbound**, everywhere (plan pages that say Planetoid are out of date).
+- The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic.
+- One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
+  is the current source; GitHub board 5 lags in places, so where they differ the knowledge store wins and the board is
+  corrected. Priority: high, but it must not block the local AI stack or the Basalt work.
+
+## Civilization, history and humanoid minds (user, 2026-12-08 02:42, #3146 Q1-Q6 "yes to all"; plan `Z:\claude-media\notes\research\2026-12-08-civilization-and-mind-hierarchy-plan.md`)
+- **Q1:** humanoid daily life (jobs, schedules, errands) runs on the one #3089/#3086 picker; the civilization levels
+  only weight it. No separate utility AI.
+- **Q2:** today's peoples are towns descended from the colony's survivors plus bandit clans; the native civilization
+  is gone (ruins, artifacts, myths). Scale (data, tuned in playtest): 10-15 towns, 40-80 hamlets and camps, 3-6
+  factions, a village 1-3 km from spawn, at most 30 NPC bodies in a loaded town.
+- **Q3:** the Legends screen is revealed by discovery (ruins, books, rumours, talking); "show all" in creative.
+- **Q4:** the player's base is a site in history (factions trade, petition and react). Raids on it and bounties
+  against the player are on by default, with a world option to turn them off; peaceful worlds keep trade and petitions.
+- **Q5:** overheard threats only raise a guard's suspicion; a crime needs a witnessed act. Overhearing stays on with no
+  indicator.
+- **Q6:** on the default CPU path the model writes prose and plays leaders in conversation; model steering of NPC
+  minds (daily plans) is built only after it shows a visible gain over the rules. A dedicated server or GPU raises
+  every cap.
+- Steps are sub-issues of #3146: track A #3161-#3166, track B #3167 (N1, humanoid bodies, the critical path)-#3171 and
+  #3147, track C #3172-#3173, track D #3174-#3180 with #3151; H5 is #3154. Colony management is tracked in #3181.
+
+## Colony management (user, 2026-12-08 07:07, #3181; note `Z:\claude-media\notes\research\2026-12-08-colony-management.md`)
+- **No town-hall block.** Recruitment comes from natural play: a wanderer becomes a companion, then a settler; also
+  hiring residents and buying a town plot (#3188). The game recognises a settlement from what was built (#3189).
+- **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
+  advance with them (#3190).
+- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
+  railways are part of #159 (Create-style contraptions and vehicles), like the Create mod's trains: #3193, Progression
+  (user, 07:15).
+- **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
+  network.
+- **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
+  a tier without the player (#3181, #1030).
+- **Builders and blueprints (user, 07:22):** colony builders build blueprint ghosts from colony storage (#3198) and
+  design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
+  believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
+  is modest quality with details. Note `Z:\claude-media\notes\research\2026-12-08-builders-and-blueprints.md`.
+
+## In-game AI integration (user, 2026-12-08 08:01 "Go with all", #3104; plan `Z:\claude-media\notes\research\2026-12-08-ai-integration-plan.md` section 5.1)
+- D1: one 0.8 B-class base for every model class at v1, confirmed by the zero-shot and first-adapter evals before runtime code is tied to a size; 2 B stays a later option for the GPU path and dedicated servers.
+- D2: one shared base now; a from-scratch structured-output model is a study, run only if the evals show a shortfall.
+- D3: dense first, in a form llama.cpp runs (the oracle for goldens, the quantiser, the speed gate). Architectures llama.cpp cannot run (looped, Ark-style) are a separate project with their own PyTorch goldens.
+- D4: a pass line per class: dialogue and orders may cost up to ~3 ms p99 during a conversation; background classes stay under 0.5 ms p99 through a frame-aware throttle.
+- D5: owners: Tools and CI owns the runtime, the converter, `llmrun` and the data and training pipeline; Lighting and Graphics owns the GL path; UI/UX and Adventure owns the game side of `llm.h`.
+- D6: training on the PC, in a container or a self-contained environment outside the repo. Data generation runs at night with Basalt up; Basalt stops for 1-2 h training windows. The server's card stays with code_worker.
+- D7: weights live in a versioned folder on the share, fetched by hash for playtest and release builds, never in git. CI uses a synthetic model.
+- D8: text dialogue first. The speech study runs now; speech is built after #3126 (first trader).
+- D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
+- D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
+- Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
+
+## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
+The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
+exceptions (items 7 and 15). Each line is what that yes means, taken from the question or its recommendation.
+- **Team spellbook (#2920):** go, including its network protocol and save change.
+- **Spell canvas (#3033, #3034):** keep the 80% default zoom and the icon buttons.
+- **Local art model (#2456):** the trial is approved: FLUX.1 [schnell], quantized, on the 5060 Ti when the code model is
+  idle, base-colour textures only. Installing it on deweyserver is approved; it still goes through the usual workflow.
+- **Old combat and creature paths (#3015):** delete them once the new combat is playtest-confirmed in develop.
+- **Terrain:** seed 2554 joins the nightly river and surface scenarios (#3013). Fault fissures (#1076): a small share
+  are open-topped (GUESS 15%), on dry ground only, built in step 2 with the rubble floor and chockstones. Native-era
+  underground sites (#1468) are found by exploring only for now; a surface ruin that hints at one is a later step. The
+  placed-overhang amendment (2026-11-29, see Overhangs above) is recorded on #999.
+- **Water:** keep the widened fluid leak band in CI until #2762 (column flow sub-unit carry) lands.
+- **Space hatch and airlock (item 7):** "this needs proper design balancing by Progression". Progression owns the
+  Hatch part's cost and what gates the hatch and airlock; no values are ruled.
+- **Guess values listed on #2479:** accepted as they stand (each stays marked GUESS and revertible after playtest).
+- **Owners for #2685 (kiln smoke) and #2559 (art joint ports):** the coordinator assigns them.
+- **Public Roadmap page:** update it to point at docs/project/roadmap.md (the text is shown to the user before the
+  public page changes).
+- **Board 5:** #2578 and #2769 set to In progress (done 2026-12-08).
+- **Multiplayer transport (#303):** Steam relay, lobbies and invites are still wanted; GameNetworkingSockets by IP is
+  what ships today.
+- **Lakes (item 15):** "all lakes infinite now". Every lake is an infinite source; only ponds drain. This replaces the
+  Plan 4 ruling on small finite lakes.
+- **Body-frames save format:** format 14 (saves were already 13), as the #667 implementation plan says.
+- **Expired known-failure lines (tools/ci/known_failures.txt):** their owners fix, drop or renew them.
+- **claude.ai plan pages:** each gets a one-line banner pointing at docs/project/design/.
+
+## Gear, skills and endgame (user, 2026-12-09, ML coordinator session; #3329, #167, #166, #3330)
+Designs: docs/project/design/gear-rarity.md, skills.md, endgame.md. Every ruling below was the user's answer to a
+question with options; GUESS numbers in the designs are not rulings.
+- **Gear (#3329):** an ARPG / Apotheosis-style layer over composed gear; tier-gated, never level-gated. Six rarities
+  Common, Uncommon, Rare, Epic, Mythic, Ancient; affixes 0/1/2/3/4/4 + an Ancient implicit; rarity raises the roll floor
+  (0-50, 20-70, 40-85, 60-100, 85-110%); a Mythic of tier N ~ a Common of tier N+1.5. Crafted gear starts plain and a
+  crafting bench adds one chosen affix for shards; salvage, reforging, affix transfer to a higher-tier base (values
+  re-roll); sockets by rarity + a socketing station; at 0 durability an item gives no stats until repaired, affixes
+  never lost. Crits as affix stats (small base on knives). Elite creatures yes (8 modifiers first). Uniques and sets
+  later. No prefix/suffix split. Flat added elemental damage. Gear can add perk ranks and (Ancient) count a keystone as
+  slotted. Affix ranges as drafted are the starting point. Rarity odds = source + difficulty + combat level (the sum of
+  combat skill levels); Ancient from endgame sources and the T6-T7 reforge.
+- **Armour (#3330, with #166):** the first slice is reworked to composed armour (plate, lining, fittings, anvil quality,
+  one stat block) before it merges; a full hide set stays at ~42% (room for affixes and the Armour tree); load classes
+  light <15 kg x1, medium <25 kg x1.25, heavy x1.6 stamina, for now.
+- **Skills (#167):** like Icarus with longer trees and a grind that stays relevant. RuneScape XP curve, 99 a soft max,
+  levelling goes on and each level past 99 buys infinite perks with greatly diminished returns; 60-100 h to 99 in one
+  skill. Tiers open at 1, 15, 30, 50, 75, 99 (tier 1 at level 1). Each tier holds more ranks than the points earned in
+  its window. XP and perks uncapped, keystones only while slotted: two pools (combat, work), each 2 slots + 1 per skill at
+  99 in its group. Keystones have an upside and a real drawback; abilities cost stamina and have a cooldown, one per held
+  weapon. Combat skills by weapon family (Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour, Bows, Firearms,
+  Thrown). All trees get the overhaul, combat first. New skills: Fishing, Husbandry, Smithing, Cooking, Alchemy,
+  Engineering, Piloting. Mining and Digging merge into Excavation.
+  Supersedes the skills.txt header's "Tiers open at skill level 5, 15 and 30" (2026-11-18 slice 1) and #166's "crits,
+  rarities deferred". The 2026-11-18 "no cap, one character can master everything" stands (perks), with the loadout.
+- **Endgame scaling:** place + endless challenge tiers inside trials (x1.15 enemy health and damage per tier, +1 elite
+  affix every 5 tiers, rarity odds and XP +10% per tier; a guardian unlocks the next) + per-player scaling, full
+  (GW2-style), with per-player loot; a POI's tier is a floor.
+- **Endgame content:** trials opened with crafted keys; boss lairs on each body with summon keys for repeats; POIs reset
+  (loot and creatures) after N days; bounties; leaderboards (highest trial tier, per build); the unique and set chase;
+  base defence raids scaling with base value.
+- **Upkeep (user, 11:47):** as these get implemented, every PR also updates the docs (its design file, features.md) and
+  the knowledge store (the cards for the files it changes).
+
+## Miplands research answers (user, 2026-12-09 12:09 CST, #3331; report `Z:\claude-media\notes\research\2026-12-09-miplands-comparison.md`)
+
+- **Cave lighting (#1765):** build the sky-visibility and enclosure volume (the report's idea 1) now, as the design for
+  #1765. Bounce light and point-light shadows from the same volume (idea 7; #1013, #1576) follow only if it looks
+  convincing in captures.
+- **TAA (#1924):** add TAA for low-end machines, with a render-scale option. Supersedes "TAA is not planned"
+  (`docs/project/design/lighting.md`, graphics tracker #128).
+- **Lakes and water (#2526):** a design spike on what to adopt from miplands, the water sim especially (ours has many
+  rough edges). Design notes first; no sim code until the notes are reviewed.
+- **Cheap test ideas:** adopt them (steady-frame and teardown tests #3336, shader checks #3335, picture checks for
+  invalid pixels, flicker and speckle under #1016).
+- All of it as reversible work: branches and PRs; pilot 2 merges.
+
+## TAA and render scale (user, 2026-12-09 12:39 CST, "Yes to suggested", #1924; design `Z:\claude-media\notes\lighting\2026-12-09-render-scale-and-taa-design-1924.md`)
+
+1. TAA is a fifth Anti-aliasing value (Off, FXAA, MSAA 2x, MSAA 4x, TAA), appended so saved values keep their meaning. The
+   default stays MSAA 2x; no preset system.
+2. Terrain detail Low forbids only MSAA; FXAA and TAA stay selectable. This changes the #302 rule that Low forces
+   anti-aliasing off.
+3. Default render scale 100 % for everyone, no automatic lowering. A one-click "Low-end" choice (Low + TAA + 67 %) can
+   come later.
+4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
+   step (B4) is built.
+5. No per-object motion vectors now; only if a capture shows creature or avatar trails.

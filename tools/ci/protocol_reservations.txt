@@ -11,9 +11,31 @@
 44 | ladder          | #1271 | the ladder rework (assembler mode, recipe pick in MachineView)
 45 | ladder          | #1446 | item instance data in inventory deltas, drops, graves
 46 | ladder          | #1446 | item instance data in chest and machine slots
+47 | ladder          | #1446 | item instance data in machine output slots (anvil quality, T2)
+48 | ladder          | #1219 | SetGem: a gem from the inventory set in a weapon's socket
+49 | ladder          | #1509 | AnimalHit flags: a client's heavy and from-behind hits
+50 | ladder          | #1614 | the lathe and wiremill part types in NetPart
+51 | ladder          | #1429 | the multiblock part types (controller, casing, hatch) in NetPart
+52 | ladder          | #1429 | multiblock forming: NetPartOp Form and the formed flag
 53 | staging         | #1922 | a creative flyer's pose (body, feet, velocity) in each input step
+54 | ladder          | #1734 | the trip hammer and mixer part types in NetPart
+55 | ladder          | #1734 | the rotary sieve part type in NetPart
+56 | ladder          | #1734 | the rotary pump part type in NetPart
 57 | staging         | #1886 | TeamStore: the team's progression store (research, map, blueprints) to its members
+59 | ladder          | #1735 | belt sync: BeltSnapshot, BeltSteps, BeltResync (belts replayed on clients; 57, 58 are #1886's)
+62 | ladder          | #2071 | a drill's statuses in MachineView (no deposit, depleted, too close)
+63 | ladder          | #2071 | the borehole rig part types in NetPart; a drill's deposit units left in MachineView
+61 | ladder          | #2097 | staging and ladder merged (57 staging, 58 and 60 open PRs #2047/#2101, 59 ladder #1735)
 60 | staging         | #2072 | the ruin cache part type in NetPart; MachineAction 13 opens a cache
+65 | staging         | #1886 | MapPin and ResearchQueue: a client's map pins and research queue changes, for its team (58 before staging passed it; 61-64 are open PRs')
+67 | ladder          | #2103 | staging and ladder merged again (66 staging #2169 via #2160, 65 staging #1886, 63 ladder #2071, 60 staging #2072)
+68 | ladder          | #2054 | belt runs laid and taken up from a client: NetPartOp BeltAdd, BeltRemove (66 is staging #2169, 67 the #2103 sync)
+69 | ladder          | #2103 | ladder with #2054 merged into the sync (68 ladder #2054, 67 the sync before it, 66 staging #2169)
+71 | ladder          | #2326 | MachineAction 15 an assembler's mode, 16 a recipe pick (11, 12 were the dungeon's vault and lever codes)
+72 | staging+ladder | #2381 | the ladder merged into staging: ladder 71 plus staging's erosion bake download (BakeWant 54, BakeData 55; 70)
+70 | staging         | #998  | the erosion bake's hash and size in Welcome; BakeWant and BakeData ship the server's bake to a joining client (66 is #2169's; 67-69 the ladder's)
+75 | staging         | #2169 | a machine's alternate recipe in MachineView, MachineAction 14 chooses it (was 66, then 73: #2160, the ladder merge and #2400 took those)
+79 | staging         | #2592 | TomeUnlock and TomePages: the team's tome pages owned by the server (NetMsg 58, 59 after Fire took 57; spell grammar phase 1, PR T)
 
 # kSaveVersion reservations (#1881), the same way: reserve the next save version here, in your PR, BEFORE bumping
 # kSaveVersion (src/engine/saveversion.h) and adding its migration step; a static check fails a branch whose kSaveVersion
@@ -30,3 +52,21 @@ erosion 31 | staging         | #1967 | the bake as on staging 2026-11-27 (the ba
 erosion 32 | staging         | #2018 | creep spares only 0.4 m+ hollows, shallow slope pits drain again (PR #2019)
 erosion 33 | staging         | #1988 | Terrain v2 option B default (PR #2007)
 erosion 34 | staging         | #1990 | the biome shapes the bake: per-variant erodibility, talus, creep, glacial (biomes.txt bake)
+erosion 35 | staging         | #1989 | the bake fields for the biome: + the cut grid in the cache (ERO9)
+erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed beds, pinch-outs, fault throw (#2064)
+erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input ground (was pulled down after the bake)
+74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
+83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
+80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
+82 | staging         | #1400 | MachineAction 17: a phial or full jar used on an alchemy vessel (the host pours, deltas back)
+81 | staging         | #2393 | the mana mixer and infusion coil part types in NetPart
+85 | staging         | #1401 | MachineView.runLine: the host sends an alchemy vessel's run line for the watched machine
+84 | staging         | #2595 | FocusEdit and FocusSlot: inscribing a focus's spell program, and the server's answer (NetMsg 60, 61; spell grammar phase 1, PR E)
+86 | staging         | #2581 | VoxelMaterial ManaField (20): a translucent material in the terrain delta materials (older peers clamp it)
+87 | staging         | #2597 | CastRequest, CastResult and SpellFx: a joined player's spell cast on the server (NetMsg 62-64; spell grammar phase 1, PR F2)
+88 | space-hatch-airlock-1275 | #1275 | Hatch and Airlock part types in NetPart (open/shut bit in the part material)
+89 | ai-3278-easy-difficulty | #3278 | Welcome settings.difficulty may be 3 (Easy, appended after hard; range check only, layout unchanged)
+96 | skills-slot-net-3377 | #3377 | SkillSlot: a joined player's keystone slot or unslot (NetMsg 65; 90-93 and 95 are other open PRs', 94 is #3397's)
+94 | net-launcher-cell-3397 | #3397 | MsgFire.cell: the held inventory cell, so the host picks the right copy of two same-id launchers (Fire layout gains a varint)
+99 | gear-slice3-3353 | #3353 | GearBench: a joined player's salvage or bench affix (NetMsg 66); the server checks the anvil, shards and copy
+100 | fix-3472-held-copy | #3472 | MsgFire and MsgAnimalHit carry the held copy as its record (item + data); MsgFire.cell is gone (Fire and AnimalHit layouts change)

@@ -23,6 +23,8 @@ constexpr int kDefault[(int)Act::Count] = {
     kMouse + MOUSE_BUTTON_MIDDLE,
     0, // (#1218) the dodge key: unbound
     KEY_Y,
+    KEY_BACKSLASH, // (#1253) cast
+    KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, // (#2596) previous / next spell
 };
 int binding[(int)Act::Count] = {}; // the live bindings (filled from kDefault on first use)
 bool bindingsReady = false;
@@ -48,6 +50,8 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "lock_on", "Lock on to a creature (toggle)" },
     { "dodge", "Dodge (also: double-tap a direction)" },
     { "magic_sight", "Magic sight: tap to show or hide, hold to study" },
+    { "cast", "Cast spell (second key)" },
+    { "spell_prev", "Previous spell" }, { "spell_next", "Next spell" },
 };
 constexpr int kSlotKeys[10] = { KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT, KEY_NINE, KEY_ZERO };
 static_assert((int)Act::Count <= 64, "Act bits fit a uint64_t");
@@ -57,7 +61,8 @@ bool textFocus = false; // (#1081) a text field has the keyboard
 
 bool Down(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonDown(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyDown(b); }
 bool Pressed(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonPressed(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyPressed(b); }
-bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : IsKeyReleased(b); }
+// A release that happens while typing must not toggle game actions (#1857 M6): the same gate as Down and Pressed.
+bool Released(int b) { return b <= 0 ? false : b >= kMouse ? IsMouseButtonReleased(b - kMouse) : !PlayerInput_KeyBlocked(b) && IsKeyReleased(b); }
 }
 
 const PlayerInput& PlayerInput::None() { static const PlayerInput none; return none; }
@@ -80,10 +85,12 @@ void PlayerInput_BeginFrame() {
         if (!(gFakeHeld & bit) && (fakeBefore & bit)) f.released |= bit;
     }
     fakeBefore = gFakeHeld;
+    gFakePressed = 0; // (#2369) read by this frame's key handling, which runs before this
     f.look = GetMouseDelta();
     f.look.x += gFakeLook.x; f.look.y += gFakeLook.y; // --play-load turning (#509)
     f.wheel = GetMouseWheelMove();
     for (int i = 0; i < 10; ++i) if (!PlayerInput_KeyBlocked(kSlotKeys[i]) && IsKeyPressed(kSlotKeys[i])) { f.slot = i; break; }
+    if (gFakeSlot >= 0 && gFakeSlot < 10) { f.slot = gFakeSlot; gFakeSlot = -1; } // (#1219) a scripted hotbar key
     frameIn = f;
     // The step's input: held state is current; edges, motion and wheel add up until a step takes them.
     stepIn.enabled = true;
@@ -116,7 +123,10 @@ bool PlayerInput_ActFromId(const char* id, Act& out) {
     for (int a = 0; a < (int)Act::Count; ++a) if (strcmp(kActs[a].id, id) == 0) { out = (Act)a; return true; }
     return false;
 }
-bool PlayerInput_BindingPressed(Act a) { const int b = PlayerInput_Binding(a); return b > 0 && Pressed(b); }
+bool PlayerInput_BindingPressed(Act a) {
+    const int b = PlayerInput_Binding(a);
+    return (b > 0 && Pressed(b)) || ((int)a >= 0 && a < Act::Count && (gFakePressed >> (int)a) & 1ull);
+}
 
 const char* PlayerInput_KeyName(int code) {
     static char buf[24];
@@ -161,6 +171,33 @@ TEST(PlayerInputTextFocus, TypingKeepsKeyboardBindingsFromTheGame) { // (#1081: 
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
     PlayerInput_SetTextFocus(false);
     EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
+}
+
+TEST(PlayerInputTextFocus, ReleasesAreGatedLikePressesAndHolds) {
+    PlayerInput_SetTextFocus(true);
+    EXPECT_TRUE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "M while typing is a letter, not the map";
+    EXPECT_TRUE(PlayerInput_KeyBlocked(KEY_ONE)) << "and digits aren't hotbar slots";
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Primary))) << "mouse buttons stay live";
+    EXPECT_FALSE(Released(PlayerInput_Binding(Act::Map))) << "released while typing should be gated";
+    PlayerInput_SetTextFocus(false);
+    EXPECT_FALSE(PlayerInput_KeyBlocked(PlayerInput_Binding(Act::Map))) << "no text field: the keys are the game's";
+}
+
+// (#2596) The spell keys are appended: the saved and networked order of the actions before them stays.
+TEST(PlayerInputSpellKeys, PrevAndNextAreTheLastTwoActionsOnTheBrackets) {
+    EXPECT_EQ((int)Act::SpellPrev, (int)Act::Count - 2);
+    EXPECT_EQ((int)Act::SpellNext, (int)Act::Count - 1);
+    EXPECT_EQ((int)Act::Cast, (int)Act::Count - 3);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::SpellPrev), KEY_LEFT_BRACKET);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::SpellNext), KEY_RIGHT_BRACKET);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::Cast), KEY_BACKSLASH);
+    EXPECT_STREQ(PlayerInput_ActId(Act::SpellPrev), "spell_prev");
+    EXPECT_STREQ(PlayerInput_ActLabel(Act::SpellPrev), "Previous spell");
+    EXPECT_STREQ(PlayerInput_ActLabel(Act::SpellNext), "Next spell");
+    EXPECT_STREQ(PlayerInput_ActLabel(Act::Cast), "Cast spell (second key)");
+    Act a = Act::Forward;
+    EXPECT_TRUE(PlayerInput_ActFromId("spell_next", a));
+    EXPECT_EQ(a, Act::SpellNext);
 }
 
 TEST(HoldLatch, HeldDiggingIsNeverInterrupted) {

@@ -1,0 +1,43 @@
+# Spell tokens (#2591, the spell grammar #2578): every part a spell program can hold. See src/space/spelltokens.h.
+# token <id> | <code> | <class> | <name> | <key value>...    costs in tenths of a mana measure, factors in permille.
+# The code is what saved programs store: 2 lower-case letters, never reused, never renamed. 
+token root    | rt | root     | Cast
+token touch   | to | carrier  | Touch   | cost 20 | reach 30 | finds creature player point
+token self    | se | carrier  | Self    | cost 10 | finds player
+token burn    | bu | effect   | Burn    | kind fire  | cost 60 | damage heat 12 | status burn | targets creature
+token chill   | ch | effect   | Chill   | kind frost | cost 60 | damage cold 8  | status chill | targets creature
+token heal    | he | effect   | Heal    | kind life  | cost 80 | heal 25 | targets player
+token light   | li | effect   | Light   | kind fire  | cost 30 | light 80 200 | targets creature player point
+token power   | pw | modifier | Power   | factor 1400 | power 1500
+token range   | rg | modifier | Range   | factor 1300 | reach 1500
+token on_hit  | oh | trigger  | On hit  | carriers touch bolt orb
+token after   | af | trigger  | After   | param 1 50 10
+token twin    | tw | multi    | Twin    | outs 2
+token repeat  | rp | control  | Repeat  | param 2 4 3
+token echo    | ec | control  | Echo    | param 1 3 1
+token if_hurt | ih | control  | If hurt | cond hurt
+token shock       | sk | effect  | Shock       | kind storm | cost 70 | damage energy 10 | status shock  | targets creature
+token bleed       | bl | effect  | Bleed       | kind shard | cost 60 | damage slash 6   | status bleed  | targets creature
+token poison      | po | effect  | Poison      | kind rot   | cost 50 | damage pierce 4  | status poison | targets creature
+token if_creature | ic | control | If creature | cond creature
+token bolt        | bo | carrier | Bolt        | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point
+token burst       | br | carrier | Burst       | cost 50 | reach 40  | area 8 | finds creature player point
+# Phase 3 (#2898, #2899, #2901): pulse <times> <ticks apart>; fan <carriers> <tenths of a degree between neighbours>. The orb's numbers, the fan and the costs are a GUESS.
+token orb     | ob | carrier  | Orb     | cost 60 | reach 120 | speed 20 | flies spell_orb | finds creature player point
+token on_end  | oe | trigger  | On end  | carriers bolt orb
+token pulse   | pu | trigger  | Pulse   | carriers bolt orb | pulse 4 15
+token split   | sp | modifier | Split   | factor 1000 | fan 3 100
+# Phase 3B (#2899): speed multiplies a carrier's flight speed (permille); area adds targets to a burst. The numbers are a GUESS.
+token speed   | sd | modifier | Speed   | factor 1300 | speed 1500
+token area    | ar | modifier | Area    | factor 1300 | area 4
+# pierce: the bolt strikes up to N creatures on its way and flies on (its triggers wait for its end); flat: it flies straight. GUESS values.
+token pierce  | pi | modifier | Pierce  | factor 1400 | pierce 1
+token flat    | fl | modifier | Flat    | factor 1100 | flat
+# duration: an effect lasts longer (a Light's glow, permille of its seconds). GUESS values.
+token duration | du | modifier | Duration | factor 1200 | duration 1500
+# bounce: the bolt bounces off up to N surfaces; each_bounce releases its payload once per bounce (a bounce that never came is refunded). GUESS values.
+token bounce      | bn | modifier | Bounce      | factor 1300 | bounce 2
+token each_bounce | eb | trigger  | Each bounce | carriers bolt orb | eachbounce
+# seek <metres>: the server turns a bolt toward the caster's hint or the nearest hostile creature in that range every 6 ticks. chain <jumps>: the effect jumps to the next creature within 6 m. GUESS values.
+token seek        | sg | modifier | Seek        | factor 1500 | seek 12
+token chain       | cn | modifier | Chain       | factor 1500 | chain 2

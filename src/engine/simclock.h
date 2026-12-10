@@ -14,6 +14,7 @@ constexpr int kSimHz = 60;
 constexpr int kSimMaxSteps = 6;
 inline double gSimAccum = 0.0;   // frame time not yet stepped (s)
 inline long long gSimTick = 0;   // steps run since start
+inline double gSimDropped = 0.0; // (#2734) s of frame time the kSimMaxSteps cap dropped since start
 inline float SimDt() { return 1.0f / (float)kSimHz; }
 inline double SimTime() { return (double)gSimTick / (double)kSimHz; }
 inline long long SimTick() { return gSimTick; }
@@ -21,7 +22,7 @@ inline float SimAlpha() { return (float)std::clamp(gSimAccum * kSimHz, 0.0, 1.0)
 inline int SimClock_BeginFrame(float frameDt) {
     gSimAccum += frameDt > 0.0f ? frameDt : 0.0f;
     int steps = (int)(gSimAccum * kSimHz + 1e-6);
-    if (steps > kSimMaxSteps) { steps = kSimMaxSteps; gSimAccum = (double)steps / kSimHz; }
+    if (steps > kSimMaxSteps) { steps = kSimMaxSteps; gSimDropped += gSimAccum - (double)steps / kSimHz; gSimAccum = (double)steps / kSimHz; }
     return steps;
 }
 inline void SimClock_EndStep() { gSimAccum = std::max(0.0, gSimAccum - 1.0 / kSimHz); ++gSimTick; }

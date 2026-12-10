@@ -33,6 +33,7 @@ void Profiler_PrintSummary() {}
 void Profiler_MeasureZoneCost(double& onNs, double& offNs) { onNs = offNs = 0.0; }
 void Profiler_Reset() {}
 double Profiler_ZoneMeanMs(const char*) { return -1.0; }
+double Profiler_ZoneMaxMs(const char*) { return -1.0; }
 void Profiler_SetHitchStamp(double (*)(), std::string (*)()) {}
 void Profiler_SetHitchCap(size_t) {}
 bool Profiler_WriteSession(const std::string&, std::string&) { return false; }
@@ -80,7 +81,11 @@ std::map<const char*, Stat*> gZoneByPtr;
 struct Counter { uint64_t n = 0; double sum = 0.0, max = -1e300, last = 0.0; };
 std::map<std::string, Counter> gCounters;
 Stat gFrames;
-struct Hitch { double atS, ms; std::vector<std::pair<std::string, double>> top; double gameS = -1.0; std::string context; };
+// (#2265) tree: the main thread's zones of that frame (0.5 ms or more, in start order, depth = nesting), and its cpu: marks
+// of 1 ms or more: a hitch's top three named a stall's outer zone, not the part that stalled.
+struct TreeItem { int depth; std::string name; double ms; };
+struct Hitch { double atS, ms; std::vector<std::pair<std::string, double>> top; double gameS = -1.0; std::string context; uint64_t frame = 0; std::vector<TreeItem> tree; };
+std::vector<Event> gMainEvents; // this frame's main-thread zones (Frame drains the rings on the main thread)
 // (#1372) a hitch is a frame over this (ms): RAYLIBGAME_PROFILE_HITCH_MS lowers it to name the zones of shorter spikes
 const double gHitchMs = [] { const char* e = getenv("RAYLIBGAME_PROFILE_HITCH_MS"); const double v = e ? atof(e) : 0.0; return v > 0.0 ? v : 20.0; }();
 double (*gGameClock)() = nullptr;          // (#886) stamped on each hitch: the game time, and what was going on
@@ -165,11 +170,13 @@ void Frame() {
             const uint32_t head = r->head.load(std::memory_order_acquire);
             uint32_t tail = r->tail;
             if (head - tail > kRing - 64) { const uint32_t skip = head - tail - (kRing - 64); r->lost += skip; gLostTotal += skip; tail += skip; } // lapped: the oldest are gone
+            const bool mainRing = r == tRing;
             for (; tail != head; ++tail) {
                 const Event e = r->ev[tail & (kRing - 1)];
                 const double ns = (double)(e.t1 - e.t0) * gNsPerTick;
                 ZoneStat(e.name).add(ns);
                 AddFrameZone(e.name, ns / 1e6);
+                if (mainRing) gMainEvents.push_back(e);
             }
             r->tail = tail;
         }
@@ -185,12 +192,26 @@ void Frame() {
                 if (gHitchContext) h.context = gHitchContext();
                 std::sort(gFrameZones.begin(), gFrameZones.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
                 for (size_t i = 0; i < gFrameZones.size() && i < 3; ++i) h.top.push_back({ gFrameZones[i].first, gFrameZones[i].second });
+                h.frame = gFrames.count;
+                // The main thread's zones nest by time: parents start first and end last (the ring holds them by end).
+                std::sort(gMainEvents.begin(), gMainEvents.end(), [](const Event& a, const Event& b) { return a.t0 != b.t0 ? a.t0 < b.t0 : a.t1 > b.t1; });
+                std::vector<uint64_t> open;
+                constexpr size_t kTreeMax = 40;
+                if (ms >= 2.0 * gHitchMs) for (const Event& e : gMainEvents) { // (the long ones only: a session keeps thousands)
+                    while (!open.empty() && open.back() <= e.t0) open.pop_back();
+                    const double ms = (double)(e.t1 - e.t0) * gNsPerTick / 1e6;
+                    if (ms >= 0.5 && h.tree.size() < kTreeMax) h.tree.push_back({ (int)open.size(), e.name, ms });
+                    open.push_back(e.t1);
+                }
+                for (const auto& z : gFrameZones) // the cpu: marks (Profiler_Sample) are flat: after the tree, by size
+                    if (ms >= 2.0 * gHitchMs && z.second >= 1.0 && strncmp(z.first, "cpu:", 4) == 0 && h.tree.size() < kTreeMax + 16) h.tree.push_back({ 0, z.first, z.second });
                 gHitches.push_back(std::move(h));
             }
         }
     }
     gLastFrameTsc = now;
     gFrameZones.clear();
+    gMainEvents.clear();
     if (gFrames.count % 60 == 0) { Calibrate(); SampleVram(); }
 }
 } // namespace Prof
@@ -211,7 +232,7 @@ void Profiler_Reset() {
         for (Ring* r : gRings) r->tail = r->head.load(std::memory_order_acquire);
     }
     for (auto& kv : gZones) kv.second = Stat{};
-    gCounters.clear(); gFrames = Stat{}; gHitches.clear(); gHitchesOver = 0; gFrameZones.clear(); gLastFrameTsc = 0; gLostTotal = 0;
+    gCounters.clear(); gFrames = Stat{}; gHitches.clear(); gHitchesOver = 0; gFrameZones.clear(); gMainEvents.clear(); gLastFrameTsc = 0; gLostTotal = 0;
 }
 void Profiler_Sample(const char* name, double ms) {
     if (!Prof::gOn) return;
@@ -230,6 +251,12 @@ double Profiler_ZoneMeanMs(const char* name) {
     if (!Prof::gOn) return -1.0;
     const auto it = gZones.find(name);
     return it == gZones.end() || it->second.count == 0 ? -1.0 : it->second.sumNs / (double)it->second.count / 1e6;
+}
+
+double Profiler_ZoneMaxMs(const char* name) {
+    if (!Prof::gOn) return -1.0;
+    const auto it = gZones.find(name);
+    return it == gZones.end() || it->second.count == 0 ? -1.0 : it->second.maxNs / 1e6;
 }
 
 std::string Profiler_SummaryJson() {
@@ -264,7 +291,14 @@ std::string Profiler_SummaryJson() {
         j += std::string(i ? ",\n      " : "\n      ") + "{\"at_s\": " + N(h.atS) + ", \"ms\": " + N(h.ms) +
              (h.gameS >= 0.0 ? ", \"game_s\": " + N(h.gameS) : std::string()) + (h.context.empty() ? std::string() : ", \"context\": \"" + Esc(h.context) + "\"") + ", \"top\": [";
         for (size_t k = 0; k < h.top.size(); ++k) j += std::string(k ? ", " : "") + "{\"zone\": \"" + Esc(h.top[k].first) + "\", \"ms\": " + N(h.top[k].second) + "}";
-        j += "]}";
+        j += "], \"frame\": " + std::to_string(h.frame);
+        if (!h.tree.empty()) {
+            j += ", \"tree\": [";
+            for (size_t k = 0; k < h.tree.size(); ++k)
+                j += std::string(k ? ", " : "") + "{\"depth\": " + std::to_string(h.tree[k].depth) + ", \"zone\": \"" + Esc(h.tree[k].name) + "\", \"ms\": " + N(h.tree[k].ms) + "}";
+            j += "]";
+        }
+        j += "}";
     }
     j += gHitches.empty() ? "],\n" : "\n    ],\n";
     j += "    \"counters\": [";
@@ -331,7 +365,8 @@ bool Profiler_WriteSession(const std::string& dir, std::string& path) {
         fprintf(f, "  %-16s %7.1f ms  ", when, h.ms);
         for (size_t k = 0; k < h.top.size(); ++k) fprintf(f, "%s%s %.1f", k ? ", " : "", h.top[k].first.c_str(), h.top[k].second);
         if (!h.context.empty()) fprintf(f, "   [%s]", h.context.c_str());
-        fprintf(f, "\n");
+        fprintf(f, "   (frame %llu)\n", (unsigned long long)h.frame);
+        for (const TreeItem& t : h.tree) fprintf(f, "      %*s%-*s %8.2f ms\n", 2 * t.depth, "", 40 - 2 * std::min(t.depth, 10), t.name.c_str(), t.ms);
     }
     if (gHitches.empty()) fprintf(f, "  none\n");
     fprintf(f, "\nCounters (mean / max / last):\n");
@@ -387,6 +422,33 @@ TEST(Profiler, ZonesFromThreadsReachTheSummary) {
     EXPECT_NE(j.find("\"lost_zones\": 0"), std::string::npos) << j;
 }
 
+// (#2265) A long frame keeps its main-thread zone tree: the stalled child under its parent, a worker's zone left out.
+TEST(Profiler, AHitchKeepsTheMainThreadsZoneTree) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Prof::Frame();
+    std::thread w([] { PROFILE_SCOPE("unit/tree worker"); std::this_thread::sleep_for(std::chrono::milliseconds(2)); });
+    {
+        PROFILE_SCOPE("unit/tree outer");
+        { PROFILE_SCOPE("unit/tree quick"); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        { PROFILE_SCOPE("unit/tree stall"); std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
+    }
+    w.join();
+    Profiler_Sample("cpu:unit mark", 3.0);
+    Prof::Frame();
+    const std::string j = Profiler_SummaryJson();
+    Profiler_Enable(false);
+    const size_t tree = j.find("\"tree\": [");
+    ASSERT_NE(tree, std::string::npos) << j;
+    const std::string t = j.substr(tree, j.find(']', tree) - tree);
+    EXPECT_NE(t.find("{\"depth\": 0, \"zone\": \"unit/tree outer\""), std::string::npos) << t;
+    EXPECT_NE(t.find("{\"depth\": 1, \"zone\": \"unit/tree quick\""), std::string::npos) << t;
+    EXPECT_NE(t.find("{\"depth\": 1, \"zone\": \"unit/tree stall\""), std::string::npos) << t;
+    EXPECT_LT(t.find("unit/tree quick"), t.find("unit/tree stall")) << t; // in start order
+    EXPECT_NE(t.find("\"zone\": \"cpu:unit mark\", \"ms\": 3"), std::string::npos) << t;
+    EXPECT_EQ(t.find("unit/tree worker"), std::string::npos) << t;
+}
+
 TEST(Profiler, PercentilesFromTheHistogramAreWithinABin) {
     Stat s;
     for (int i = 1; i <= 1000; ++i) s.add(i * 1000.0); // 1..1000 us
@@ -431,6 +493,20 @@ double Profiler_CommitMB() {
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS pmc{};
     if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) return pmc.PagefileUsage / 1048576.0;
+#endif
+    return 0.0;
+}
+double Profiler_RssMB() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) return pmc.WorkingSetSize / 1048576.0;
+#elif defined(__linux__)
+    if (FILE* f = fopen("/proc/self/status", "r")) {
+        char line[256]; double kb = 0.0;
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "VmRSS: %lf kB", &kb) == 1) break;
+        fclose(f);
+        return kb / 1024.0;
+    }
 #endif
     return 0.0;
 }

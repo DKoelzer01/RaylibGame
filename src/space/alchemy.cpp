@@ -1,7 +1,10 @@
 #include "alchemy.h"
 
+#include "machineact.h" // (#1400) a joined client asks the host to pour
 #include "plots.h"
 #include "tome.h"
+#include "mana.h"
+#include "transmute.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -49,6 +52,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
             if (name == "tank_measures") outS.tankMeasures = (int)v;
             else if (name == "pipe_measures") outS.pipeMeasures = (int)v;
             else if (name == "feed_measures") outS.feedMeasures = (int)v;
+            else if (name == "jar_measures") outS.jarMeasures = (int)v;
             else if (name == "spill_m3") outS.spillM3 = (float)v;
             else if (name == "fizzle_seconds") outS.fizzleSeconds = (float)v;
             else if (name == "distill_ticks") outS.distillTicks = (int)v;
@@ -121,6 +125,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
         } else return fail("not a set, essence or potion line");
     }
     if (outS.feedMeasures > outS.tankMeasures) { error = "alchemy.txt: feed_measures above tank_measures"; return false; }
+    if (outS.jarMeasures < 1 || outS.jarMeasures > outS.tankMeasures) { error = "alchemy.txt: jar_measures must be 1 .. tank_measures"; return false; }
     settings = outS;
     looks = std::move(outL);
     potions = std::move(outP);
@@ -149,6 +154,11 @@ std::string Alchemy_AspectOfItem(const std::string& item) {
     std::string a;
     if (StartsWith(item, "essence_")) a = item.substr(8);
     else if (StartsWith(item, "phial_")) a = item.substr(6);
+    return Aspects_Find(a) ? a : std::string();
+}
+std::string Alchemy_AspectOfJar(const std::string& item) {
+    std::string a;
+    if (StartsWith(item, "jar_")) a = item.substr(4);
     return Aspects_Find(a) ? a : std::string();
 }
 
@@ -200,6 +210,78 @@ void Alchemy_Recipes(std::vector<Factory::RecipeInfo>& out) {
         r.eu = 0;
         out.push_back(r);
     }
+    // (#2393 P10) The mana mixer: the algebra on essences, one recipe per move at 8 measures of each input (integer, pinned by Mana_*Measures).
+    if (!Mana_Loaded()) Mana_Load();
+    if (Mana_Loaded()) {
+        constexpr int kMix = 8; // measures of each input
+        auto essence = [](int kind) { const std::string id = Mana_Kind(kind).id; return Aspects_Find(id) ? Alchemy_EssenceItem(id) : std::string(); };
+        // y: what the move uses and makes; kindA (and kindB, or -1) the input kinds.
+        auto add = [&](const ManaYieldI& y, int kindA, int kindB) {
+            if (y.kind < 0 || y.out <= 0 || y.usedA <= 0) return;
+            const std::string ea = essence(kindA), eb = kindB >= 0 ? essence(kindB) : std::string(), eo = essence(y.kind);
+            if (ea.empty() || eo.empty() || (kindB >= 0 && eb.empty())) return;
+            Factory::RecipeInfo r;
+            r.machine = PartType::ManaMixer;
+            r.in.push_back({ ea, y.usedA });
+            if (kindB >= 0 && y.usedB > 0) r.in.push_back({ eb, y.usedB });
+            r.out.push_back({ eo, y.out });
+            r.ticks = settings.brewTicks;
+            r.eu = settings.distillEu * 4; // GUESS (MV machine): four distilleries' draw
+            out.push_back(r);
+        };
+        const int n = Mana_Count(), aether = Mana_Aether();
+        for (int a = 0; a < n; ++a) {
+            for (int b = a + 1; b < n; ++b) if (Mana_Combine(a, b) >= 0) add(Mana_CombineMeasures(a, kMix, b, kMix), a, b); // includes a kind with its inverse: Aether
+            if (a == aether) continue;
+            if (Mana_Inverse(a) >= 0) add(Mana_InvertMeasures(a, kMix), a, -1);
+            add(Mana_ToAetherMeasures(a, kMix), a, -1);
+            if (Mana_Kind(a).op == ManaOp::Base) add(Mana_FromAetherMeasures(a, kMix), aether, -1); // the input is Aether essence
+        }
+    }
+    // (#2393 P10) The infusion coil: a quartz and power into Aether essence (GUESS: 4 measures a 5 s, the plan's 30% read as an efficiency to tune).
+    if (Aspects_Find("aether")) {
+        Factory::RecipeInfo r;
+        r.machine = PartType::InfusionCoil;
+        r.in.push_back({ "quartz", 1 });
+        r.out.push_back({ Alchemy_EssenceItem("aether"), 4 });
+        r.ticks = settings.distillTicks;
+        r.eu = settings.distillEu * 4;
+        out.push_back(r);
+    }
+    // (#2391 P8) The transmutation circle: by hand, no power. One material into another that shares an aspect (Transmute_Allowed),
+    // paid in Aether essence. A craft takes the fewest inputs that give a whole output at the circle's rate (Transmute_OutPer1000In,
+    // integer permille): 5 stone for 1 dirt, or 1 input for several outputs when the input is worth more.
+    if (Transmute_Set("circle") == 0) Transmute_Load();
+    // (#2392 P9) The chambers do the same on power at a better rate: LV (chamber_lv) and MV (chamber_mv), no burden.
+    struct TransmuteMachine { PartType machine; const char* set; int eu; };
+    const TransmuteMachine machines[] = {
+        { PartType::TransmutationCircle, "circle", 0 },
+        { PartType::TransmutationChamberLv, "chamber_lv", settings.distillEu },
+        { PartType::TransmutationChamberMv, "chamber_mv", settings.distillEu * 2 }, // GUESS: the MV chamber draws twice the LV one
+    };
+    std::vector<std::string> items;
+    for (const auto& [type, aspects] : Aspects_Sources()) if (StartsWith(type, "item:") && !aspects.empty()) items.push_back(type.substr(5));
+    for (const TransmuteMachine& m : machines) {
+        const int rate = Transmute_Set(m.set);
+        if (rate <= 0 || !Aspects_Find("aether")) continue;
+        for (const std::string& from : items)
+            for (const std::string& to : items) {
+                if (!Transmute_Allowed(from, to)) continue;
+                const int per1000 = Transmute_OutPer1000In(from, to, rate); // outputs for 1000 inputs
+                if (per1000 <= 0) continue;
+                const int nIn = per1000 >= 1000 ? 1 : (1000 + per1000 - 1) / per1000;
+                const int nOut = (int)((long long)nIn * per1000 / 1000);
+                if (nOut <= 0) continue;
+                Factory::RecipeInfo r;
+                r.machine = m.machine;
+                r.in.push_back({ from, nIn });
+                r.in.push_back({ Alchemy_EssenceItem("aether"), Transmute_AetherCost(to, nOut) });
+                r.out.push_back({ to, nOut });
+                r.ticks = settings.brewTicks;
+                r.eu = m.eu;
+                out.push_back(r);
+            }
+    }
 }
 
 RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySettings& s) {
@@ -222,7 +304,7 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
     if (!tankAspects.empty()) plan.aspect = tankAspects[0];
     else
         for (const RunMember& m : members)
-            if (m.role == RunRole::Distillery && plan.aspect.empty())
+            if ((m.role == RunRole::Distillery || m.role == RunRole::Mixer || m.role == RunRole::Coil) && plan.aspect.empty())
                 for (const auto& [item, n] : m.essence) if (n > 0) { plan.aspect = aspectOf(item); break; }
     if (plan.aspect.empty()) return plan; // nothing to carry
     const std::string item = "essence_" + plan.aspect;
@@ -233,6 +315,11 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
         const RunMember& m = members[i];
         if (m.role == RunRole::Tank) room[i] = std::max(0, s.tankMeasures - have[i]);
         else if (m.role == RunRole::Cauldron && std::find(m.wants.begin(), m.wants.end(), item) != m.wants.end()) room[i] = std::max(0, s.feedMeasures - have[i]);
+        else if (m.role == RunRole::Mixer) { // (#2393) its inputs hold up to a feed of each aspect; what it made waits in its outputs
+            int waiting = 0;
+            for (const auto& [it, n] : m.inEssence) if (it == item) waiting += n;
+            room[i] = std::max(0, s.feedMeasures - waiting);
+        }
         else if (m.role == RunRole::Outlet) room[i] = 1 << 30;
     }
     int budget = s.pipeMeasures;
@@ -247,10 +334,15 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
             }
         }
     };
-    send(RunRole::Distillery, RunRole::Cauldron);
-    send(RunRole::Distillery, RunRole::Tank);
-    send(RunRole::Distillery, RunRole::Outlet);
+    // (#2393) a mixer is a producer (its result) and a taker (its inputs); a coil only produces.
+    for (const RunRole from : { RunRole::Distillery, RunRole::Mixer, RunRole::Coil }) {
+        send(from, RunRole::Cauldron);
+        send(from, RunRole::Mixer);
+        send(from, RunRole::Tank);
+        send(from, RunRole::Outlet);
+    }
     send(RunRole::Tank, RunRole::Cauldron);
+    send(RunRole::Tank, RunRole::Mixer);
     send(RunRole::Tank, RunRole::Outlet);
     return plan;
 }
@@ -280,11 +372,12 @@ int essenceKind = -1;
 std::map<Factory::MachineKey, std::string> panel; // the last pass's run state per vessel
 inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
 // Where a vessel keeps its essence: a distillery in its outputs, a tank and a cauldron in their inputs.
-int WhichOf(PartType t) { return t == PartType::Distillery ? 1 : 0; }
+int WhichOf(PartType t) { return t == PartType::Distillery || t == PartType::ManaMixer || t == PartType::InfusionCoil ? 1 : 0; }
 std::string AspectName(const std::string& aspect) { const AspectDef* a = Aspects_Find(aspect); return a ? a->name : aspect; }
 }
 
 bool Alchemy_IsVessel(PartType t) { return t == PartType::Distillery || t == PartType::EssenceTank || t == PartType::Cauldron; }
+bool Alchemy_IsRunPart(PartType t) { return Alchemy_IsVessel(t) || t == PartType::ManaMixer || t == PartType::InfusionCoil; }
 int Alchemy_EssenceKind() { return essenceKind; }
 AlchemyStats Alchemy_Stats() { return stats; }
 
@@ -322,7 +415,7 @@ void Alchemy_Update(Scene& world, double now) {
             bool anyVessel = false;
             for (int i = 0; i < (int)pl->parts.size(); ++i) {
                 const PartType t = pl->parts[i].type;
-                const bool vessel = Alchemy_IsVessel(t);
+                const bool vessel = Alchemy_IsRunPart(t);
                 anyVessel = anyVessel || vessel;
                 if (t != PartType::Pipe && !vessel && t != PartType::Outlet && t != PartType::WaterPump && t != PartType::HandPump) continue;
                 Plot::Footprint(pl->parts[i], fp);
@@ -353,8 +446,9 @@ void Alchemy_Update(Scene& world, double now) {
                     const PartType t = pl->parts[m].type;
                     run.parts.push_back(m);
                     run.roles.push_back(t == PartType::Distillery ? RunRole::Distillery : t == PartType::EssenceTank ? RunRole::Tank : t == PartType::Cauldron ? RunRole::Cauldron
+                                      : t == PartType::ManaMixer ? RunRole::Mixer : t == PartType::InfusionCoil ? RunRole::Coil
                                       : t == PartType::Outlet ? RunRole::Outlet : RunRole::WaterPump);
-                    hasVessel = hasVessel || Alchemy_IsVessel(t);
+                    hasVessel = hasVessel || Alchemy_IsRunPart(t);
                 }
                 if (hasVessel) runs.push_back(std::move(run));
             }
@@ -384,7 +478,10 @@ void Alchemy_Update(Scene& world, double now) {
         for (size_t m = 0; m < run.parts.size(); ++m) {
             members[m].role = run.roles[m];
             const int k = keyOf[r][m];
-            if (k >= 0 && slots[k].valid) members[m].essence = WhichOf(run.plot->parts[run.parts[m]].type) ? slots[k].out : slots[k].in;
+            if (k >= 0 && slots[k].valid) {
+                members[m].essence = WhichOf(run.plot->parts[run.parts[m]].type) ? slots[k].out : slots[k].in;
+                if (run.roles[m] == RunRole::Mixer) members[m].inEssence = slots[k].in;
+            }
             if (run.roles[m] == RunRole::Cauldron) members[m].wants = cauldronWants;
         }
         const RunPlan plan = Alchemy_PlanRun(members, s);
@@ -428,11 +525,37 @@ void Alchemy_Update(Scene& world, double now) {
 }
 
 bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, const std::string& held) {
+    if (!Alchemy_IsPhialUse(type, held)) return false;
+    if (gNetRole == NetRole::Client) { // (#1400) the server owns the vessel and the inventory: it pours and sends the deltas
+        if (gMachineRequest) gMachineRequest(body, plot, part, kMachineActPhial, held, 0, 0, 0);
+        return true;
+    }
+    std::string say;
+    Alchemy_UsePhialsFor(inventory, body, plot, part, type, held, say);
+    if (!say.empty()) GameUI_Toast(say.c_str());
+    return true;
+}
+
+bool Alchemy_IsPhialUse(PartType type, const std::string& held) {
+    if (type == PartType::EssenceTank && !Alchemy_AspectOfJar(held).empty()) return true;
     if (!Alchemy_IsVessel(type)) return false;
+    return held == "phial" || (!Alchemy_AspectOfItem(held).empty() && held.rfind("phial_", 0) == 0);
+}
+
+bool Alchemy_UsePhialsFor(Inventory& inventory, uint64_t body, uint32_t plot, int part, PartType type, const std::string& held, std::string& say) {
+    if (!Alchemy_IsPhialUse(type, held)) return false;
+    if (type == PartType::EssenceTank && !Alchemy_AspectOfJar(held).empty()) {
+        const int have = inventory.count(held);
+        if (have <= 0) return true;
+        const Factory::MachineKey key = std::make_tuple(body, plot, part);
+        std::string refusal;
+        const int n = Alchemy_PourJars(key, type, held, have, refusal);
+        if (!refusal.empty()) say = refusal;
+        if (n > 0 && inventory.remove(held, n)) inventory.add("mana_jar", n);
+        return true;
+    }
     const std::string heldAspect = Alchemy_AspectOfItem(held);
-    const bool empty = held == "phial", full = !heldAspect.empty() && held.rfind("phial_", 0) == 0;
-    if (!empty && !full) return false;
-    if (gNetRole == NetRole::Client) { GameUI_Toast("Phials work only on the host for now"); return true; }
+    const bool empty = held == "phial";
     const int have = inventory.count(held);
     if (have <= 0) return true;
     const Factory::MachineKey key = std::make_tuple(body, plot, part);
@@ -444,30 +567,53 @@ bool Alchemy_UsePhials(uint64_t body, uint32_t plot, int part, PartType type, co
     if (empty) { // fill: from its biggest essence
         const std::pair<std::string, int>* best = nullptr;
         for (const auto& st : stacks) if (!best || st.second > best->second) best = &st;
-        if (!best || best->second <= 0) { GameUI_Toast("Nothing to fill a phial with"); return true; }
+        if (!best || best->second <= 0) { say = "Nothing to fill a phial with"; return true; }
         Factory::FluidMove fm; fm.hasFrom = true; fm.from = key; fm.fromWhich = which; fm.item = best->first; fm.count = std::min(have, best->second);
         const int n = Factory::MoveFluids({ fm })[0];
         if (n > 0 && inventory.remove("phial", n)) inventory.add(Alchemy_PhialItem(Alchemy_AspectOfItem(fm.item)), n);
         return true;
     }
     // Pour: a tank of one aspect, or a cauldron's brew; never into a distillery.
-    if (type == PartType::Distillery) { GameUI_Toast("A distillery only gives essence"); return true; }
+    if (type == PartType::Distillery) { say = "A distillery only gives essence"; return true; }
     const std::string item = Alchemy_EssenceItem(heldAspect);
     int cap = s.feedMeasures;
     if (type == PartType::EssenceTank) {
         for (const auto& st : stacks)
-            if (st.second > 0 && st.first != item) { GameUI_Toast(TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str())); return true; }
+            if (st.second > 0 && st.first != item) { say = TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str()); return true; }
         cap = s.tankMeasures;
     } else {
         bool wanted = false;
         for (const PotionDef& p : Alchemy_Potions()) for (const auto& [a, n] : p.brew) wanted = wanted || a == heldAspect;
-        if (!wanted) { GameUI_Toast(TextFormat("No brew uses %s essence", AspectName(heldAspect).c_str())); return true; }
+        if (!wanted) { say = TextFormat("No brew uses %s essence", AspectName(heldAspect).c_str()); return true; }
     }
     Factory::FluidMove fm; fm.hasTo = true; fm.to = key; fm.toWhich = 0; fm.item = item; fm.count = have; fm.cap = cap;
     const int n = Factory::MoveFluids({ fm })[0];
-    if (n <= 0) { GameUI_Toast("It's full"); return true; }
+    if (n <= 0) { say = "It's full"; return true; }
     if (inventory.remove(held, n)) inventory.add("phial", n);
     return true;
+}
+
+int Alchemy_PourJars(const Factory::MachineKey& key, PartType type, const std::string& jar, int count, std::string& refusal) {
+    if (type != PartType::EssenceTank) { refusal = "Jars pour only into an essence tank"; return 0; }
+    const std::string aspect = Alchemy_AspectOfJar(jar);
+    if (aspect.empty()) { refusal = "Not a full jar"; return 0; }
+    const auto& slots = Factory::ReadFluids({ key });
+    if (slots.empty() || !slots[0].valid) { refusal = "Tank not ready"; return 0; }
+    const int which = 0;
+    const auto& stacks = slots[0].in;
+    auto Count = [](const std::vector<std::pair<std::string, int>>& slots, const std::string& item) { int n = 0; for (const auto& [id, k] : slots) if (id == item) n += k; return n; };
+    for (const auto& st : stacks)
+        if (st.second > 0 && st.first != Alchemy_EssenceItem(aspect)) {
+            refusal = TextFormat("This tank holds %s essence: aspects never mix", AspectName(Alchemy_AspectOfItem(st.first)).c_str());
+            return 0;
+        }
+    const AlchemySettings& s = Alchemy_Settings();
+    const int room = s.tankMeasures - Count(stacks, Alchemy_EssenceItem(aspect));
+    const int jars = std::min(count, room / s.jarMeasures);
+    if (jars <= 0) { refusal = "It's full"; return 0; }
+    Factory::FluidMove fm; fm.hasTo = true; fm.to = key; fm.toWhich = 0; fm.item = Alchemy_EssenceItem(aspect); fm.count = jars * s.jarMeasures; fm.cap = s.tankMeasures;
+    const int moved = Factory::MoveFluids({ fm })[0];
+    return moved / s.jarMeasures;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -500,12 +646,23 @@ TEST(Alchemy, ShippedDataLoadsAndEveryAspectHasALook) {
     EXPECT_EQ(Alchemy_AspectOfItem("phial"), "");
 }
 
+TEST(Alchemy, AspectOfJar) {
+    LoadShipped();
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_water"), "water");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_fire"), "fire");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_none"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("mana_jar"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("jar_nothing"), "");
+    EXPECT_EQ(Alchemy_AspectOfJar("phial_water"), "");
+}
+
 TEST(Alchemy, BadDataIsRefused) {
     LoadShipped();
     std::string error;
     EXPECT_FALSE(Alchemy_LoadText("essence nothing | glow 1\n", error)) << "unknown aspect";
     EXPECT_FALSE(Alchemy_LoadText("set nothing 3\n", error));
     EXPECT_FALSE(Alchemy_LoadText("set tank_measures 0\n", error));
+    EXPECT_FALSE(Alchemy_LoadText("set jar_measures 0\n", error));
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect fly\n", error)) << "unknown effect";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2, fire 1, water 1 | effect heal 5\n", error)) << "three essences";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect night_vision\n", error)) << "a timed effect needs seconds";
@@ -539,6 +696,75 @@ TEST(Alchemy, RecipesComeFromTheAspectsAndTheBrews) {
     EXPECT_EQ(in["water"], 1);
     EXPECT_EQ(in["phial"], 1) << "an empty phial per potion";
     EXPECT_LE(cleanse->in.size(), 4u) << "fits a machine's four input slots";
+}
+
+TEST(Alchemy, ManaMixerRecipesFollowTheAlgebra) {
+    LoadShipped();
+    ASSERT_TRUE(Mana_Loaded() || Mana_Load());
+    std::vector<Factory::RecipeInfo> rs;
+    Alchemy_Recipes(rs);
+    int mixes = 0;
+    const Factory::RecipeInfo* storm = nullptr; const Factory::RecipeInfo* cancel = nullptr; const Factory::RecipeInfo* fromAether = nullptr;
+    for (const auto& r : rs) {
+        if (r.machine != PartType::ManaMixer) continue;
+        ++mixes;
+        EXPECT_LE(r.in.size(), 2u);
+        ASSERT_EQ(r.out.size(), 1u);
+        for (const auto& i : r.in) EXPECT_EQ(i.first.rfind("essence_", 0), 0u);
+        std::map<std::string, int> in(r.in.begin(), r.in.end());
+        if (r.out[0].first == "essence_storm" && in.count("essence_fire") && in.count("essence_air")) storm = &r;
+        if (r.out[0].first == "essence_aether" && in.count("essence_fire") && in.count("essence_frost")) cancel = &r;
+        if (r.out[0].first == "essence_fire" && r.in.size() == 1 && in.count("essence_aether")) fromAether = &r;
+    }
+    EXPECT_GT(mixes, 10);
+    ASSERT_NE(storm, nullptr) << "fire and air combine into Storm";
+    const ManaYieldI y = Mana_CombineMeasures(Mana_Find("fire"), 8, Mana_Find("air"), 8);
+    EXPECT_EQ(storm->out[0].second, y.out);
+    EXPECT_GT(storm->out[0].second, 0);
+    ASSERT_NE(cancel, nullptr) << "a kind and its inverse cancel into Aether";
+    ASSERT_NE(fromAether, nullptr) << "Aether turns back into a base";
+}
+
+// (#2391 P8) The circle's recipes follow transmute.txt: only allowed pairs, never more than the circle's rate gives, paid in Aether.
+TEST(Alchemy, TransmutationCircleRecipesFollowTheTable) {
+    LoadShipped();
+    ASSERT_TRUE(Transmute_Set("circle") > 0 || Transmute_Load());
+    const int circle = Transmute_Set("circle");
+    std::vector<Factory::RecipeInfo> rs;
+    Alchemy_Recipes(rs);
+    int n = 0;
+    for (const auto& r : rs) {
+        if (r.machine != PartType::TransmutationCircle) continue;
+        ++n;
+        ASSERT_EQ(r.in.size(), 2u);
+        ASSERT_EQ(r.out.size(), 1u);
+        const std::string& from = r.in[0].first; const int nIn = r.in[0].second;
+        const std::string& to = r.out[0].first; const int nOut = r.out[0].second;
+        EXPECT_TRUE(Transmute_Allowed(from, to)) << from << " -> " << to;
+        EXPECT_EQ(r.in[1].first, "essence_aether");
+        EXPECT_EQ(r.in[1].second, Transmute_AetherCost(to, nOut)) << "paid in Aether by the output's aspect points";
+        EXPECT_LE((long long)nOut * 1000, (long long)nIn * Transmute_OutPer1000In(from, to, circle)) << from << " -> " << to << ": never more than the rate gives";
+        EXPECT_EQ(r.eu, 0) << "by hand: no power";
+        if (Transmute_IsGem(to)) EXPECT_TRUE(Transmute_IsGem(from)) << "a gem comes only from a gem";
+    }
+    EXPECT_GT(n, 10);
+}
+
+TEST(Alchemy, InfusionCoilMakesAetherFromQuartz) {
+    LoadShipped();
+    std::vector<Factory::RecipeInfo> rs;
+    Alchemy_Recipes(rs);
+    int coil = 0;
+    for (const auto& r : rs) {
+        if (r.machine != PartType::InfusionCoil) continue;
+        ++coil;
+        ASSERT_EQ(r.in.size(), 1u);
+        EXPECT_EQ(r.in[0], (std::pair<std::string, int>{ "quartz", 1 }));
+        ASSERT_EQ(r.out.size(), 1u);
+        EXPECT_EQ(r.out[0], (std::pair<std::string, int>{ "essence_aether", 4 }));
+        EXPECT_GT(r.eu, 0);
+    }
+    EXPECT_EQ(coil, 1);
 }
 
 TEST(Alchemy, ItemsLoadIntoTheItemTable) {
@@ -587,6 +813,30 @@ TEST(Alchemy, ARunCarriesOneAspect) {
     // Nothing on it: idle.
     p = Alchemy_PlanRun({ Member(RunRole::Tank), Member(RunRole::Outlet) }, s);
     EXPECT_TRUE(p.aspect.empty());
+    EXPECT_TRUE(p.moves.empty());
+}
+
+// (#2393) A mana mixer is a taker (its inputs, up to a feed of the run's aspect) and a producer (its result goes on to a tank); a coil only produces.
+TEST(Alchemy, MixerAndCoilJoinARun) {
+    AlchemySettings s; s.pipeMeasures = 8; s.tankMeasures = 20; s.feedMeasures = 4;
+    // A tank of Fire feeds the mixer up to its feed, less what already waits in its inputs.
+    RunMember mixer = Member(RunRole::Mixer);
+    mixer.inEssence = { { "essence_fire", 1 } };
+    RunPlan p = Alchemy_PlanRun({ Member(RunRole::Tank, { { "essence_fire", 10 } }), mixer }, s);
+    EXPECT_EQ(p.aspect, "fire");
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].from, 0); EXPECT_EQ(p.moves[0].to, 1); EXPECT_EQ(p.moves[0].count, 3);
+    // The mixer's result (Aether) goes to a tank on its own run, and never back into the mixer.
+    RunMember made = Member(RunRole::Mixer, { { "essence_aether", 6 } });
+    p = Alchemy_PlanRun({ made, Member(RunRole::Tank) }, s);
+    EXPECT_EQ(p.aspect, "aether");
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].from, 0); EXPECT_EQ(p.moves[0].to, 1); EXPECT_EQ(p.moves[0].count, 6);
+    // A coil makes Aether into a tank; an empty coil on a run with an empty tank is idle.
+    p = Alchemy_PlanRun({ Member(RunRole::Coil, { { "essence_aether", 4 } }), Member(RunRole::Tank) }, s);
+    ASSERT_EQ(p.moves.size(), 1u);
+    EXPECT_EQ(p.moves[0].count, 4);
+    p = Alchemy_PlanRun({ Member(RunRole::Coil), Member(RunRole::Tank) }, s);
     EXPECT_TRUE(p.moves.empty());
 }
 

@@ -1,5 +1,7 @@
+#include "profiler.h"
 #include "structures.h"
 #include "ruincache.h" // (#2072) cache lines
+#include "cacheopeners.h"
 #include "magicdiscovery.h" // (#1250) First Sight pages only in chests near a ley line
 #include "buildtool.h"
 #include "factory.h"
@@ -8,6 +10,7 @@
 #include "plots.h"
 #include "scene.h"
 #include "trees.h"
+#include "undergroundsites.h"
 #include "animals.h"
 #include "navigation.h"
 #include "net.h"
@@ -68,6 +71,9 @@ constexpr float kWaterMargin = 8.0f, kMaxRise = 2.5f; // m: clear of water this 
 constexpr uint64_t kRingTile = 7ull << 48;             // past the six cube faces
 constexpr int kSpotTries = 4;                          // spots tried in a tile before it is left empty
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
+// (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
+// seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
+std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> underSites;
 // Built sites (#164 discovery): where they are and whether the player has found them (a waypoint then).
 struct BuiltSite { std::string body; uint64_t tile = 0; Vector3 dir{}; std::string name, kind; bool found = false; };
 std::vector<BuiltSite> builtSites;
@@ -160,11 +166,17 @@ bool LoadSet(const std::string& path, Set& s) {
                 std::string kw, table; // an optional trailing "loot <table>": the part breaks open for it (#1641 slice 2c)
                 if (ss >> kw >> table && kw == "loot") s.breakLoot.push_back({ { x, y, z }, table });
             }
-        } else if (cmd == "cache") { // (#2072) "cache small|vault|deep_vault x y z": a sealed ruin cache (never decayed)
+        } else if (cmd == "cache") { // (#2072) "cache small|vault|deep_vault x y z [opener <id>]": a sealed ruin cache (never decayed)
             std::string k; int x, y, z;
             if (!(ss >> k >> x >> y >> z)) continue;
             const int kind = k == "vault" ? (int)CacheKind::Vault : k == "deep_vault" ? (int)CacheKind::DeepVault : (int)CacheKind::Small;
-            add(PartType::RuinCache, { x, y, z }, 0, kind);
+            int opener = 0; // the kind's default (cache_openers.txt)
+            std::string kw, id;
+            if (ss >> kw >> id && kw == "opener") {
+                if (const CacheOpener* o = CacheOpener_Find(id)) opener = o->index;
+                else fprintf(stderr, "structures: %s: no cache opener %s (cache_openers.txt): the kind's default\n", path.c_str(), id.c_str());
+            }
+            add(PartType::RuinCache, { x, y, z }, 0, kind | CacheOpenerBits(opener));
         } else if (cmd == "fill" || cmd == "walls") {
             std::string t, m; int x0, y0, z0, x1, y1, z1;
             if (!(ss >> t >> x0 >> y0 >> z0 >> x1 >> y1 >> z1 >> m) || TypeNamed(t) == PartType::Count) continue;
@@ -385,28 +397,46 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
     return s;
 }
 
-// A site's parts still to place (#164: a few a frame, so building a site is no hitch): the plot is made and the ground
-// shaped when the site is decided; RunJob places parts and their foundations until done or out of time, and queues
-// each chest's loot as it goes down.
+// A site's parts still to place (#164: a few a frame, so building a site is no hitch): the plot is made when the site is
+// decided; RunJob shapes the ground (all the site's cuts in one fold), then places parts and their foundations until done
+// or out of time, and queues each chest's loot as it goes down.
 struct BuildJob {
     uint64_t body = 0; uint32_t plot = 0; uint32_t seed = 0;
     std::vector<std::pair<Part, std::string>> parts; // the part, and its loot table for a chest ("" none)
     size_t next = 0;
-    std::vector<TerrainEdit> edits;                  // carved first (a dungeon's rooms and corridors, #719)
-    size_t nextEdit = 0;
+    std::vector<TerrainEdit> edits;                  // in order: the site's pad, interior and doorways, a dungeon's rooms and corridors (#719)
+    enum class Ground { Todo, Folding, In } ground = Ground::Todo; // the edits: not started, on a worker, in the body's snapshot
+    std::shared_ptr<TerrainFold> fold;               // (#1791) on a worker: the edits, then the placed parts' foundations
+    std::vector<TerrainEdit> foundations;            // placed parts' foundations waiting for the fold in flight
 };
 std::vector<BuildJob> jobs;
 int lastPlaced = 0; // parts the last RunJob placed (all of them, for a forced build)
-bool RunJob(Planetoid& body, BuildJob& job, double budgetMs) { // true when the job is done
+// async (#1791): terrain folds on a worker and is swapped in a later frame - the site's cuts first (150-420 ms on the main
+// thread), the parts waiting for them as before; then each frame's parts' foundations in one fold (one at a time they were
+// up to 40 ms each). Otherwise (a save, a forced test build) everything is done now, a fold in flight included.
+bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false) { // true when the job is done
     Plot* plot = body.plots ? body.plots->byId(job.plot) : nullptr;
     if (!plot) return true; // the plot is gone (a reload, a world change): nothing to finish
     const auto t0 = std::chrono::steady_clock::now();
     auto spent = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
     lastPlaced = 0;
-    while (job.nextEdit < job.edits.size()) {
-        ApplyTerrainEdit(body, job.edits[job.nextEdit++]);
-        if (spent() > budgetMs) return false;
+    if (job.fold) { // in once done; folded again from the new snapshot if an edit landed meanwhile (rare)
+        if (!async) {
+            if (!PublishTerrainFold(body, *job.fold)) ApplyTerrainEdits(body, job.fold->edits.data(), job.fold->edits.size(), EditCause::Structure);
+            job.fold.reset();
+        } else if (job.fold->done.load(std::memory_order_acquire)) {
+            if (PublishTerrainFold(body, *job.fold)) job.fold.reset();
+            else job.fold = FoldTerrainEditsAsync(body, job.fold->edits, EditCause::Structure);
+        }
+        if (!job.fold && job.ground == BuildJob::Ground::Folding) job.ground = BuildJob::Ground::In;
     }
+    if (job.ground == BuildJob::Ground::Todo) {
+        if (job.edits.empty()) job.ground = BuildJob::Ground::In;
+        else if (!async) { ApplyTerrainEdits(body, job.edits.data(), job.edits.size(), EditCause::Structure); job.ground = BuildJob::Ground::In; }
+        else { job.fold = FoldTerrainEditsAsync(body, job.edits, EditCause::Structure); job.ground = BuildJob::Ground::Folding; }
+    }
+    if (job.ground != BuildJob::Ground::In) return false; // the parts wait for the ground
+    if (async) BuildTool_BeginFoundationBatch();
     while (job.next < job.parts.size()) {
         const auto& [p, table] = job.parts[job.next++];
         const int idx = plot->place(p);
@@ -418,14 +448,19 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs) { // true when the 
         }
         if (spent() > budgetMs) break;
     }
-    return job.next >= job.parts.size();
+    if (async) BuildTool_TakeFoundationBatch(job.foundations);
+    if (!job.foundations.empty()) {
+        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); job.foundations.clear(); }
+        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); job.foundations.clear(); }
+    }
+    return job.next >= job.parts.size() && !job.fold && job.foundations.empty();
 }
 // Each frame: the oldest job gets a little time (kJobBudgetMs).
 constexpr double kJobBudgetMs = 1.5;
 void PlaceJobs() {
     while (!jobs.empty()) {
         Planetoid* b = Planetoid::find(jobs.front().body);
-        if (b && !RunJob(*b, jobs.front(), kJobBudgetMs)) return; // out of time: more next frame
+        if (b && !RunJob(*b, jobs.front(), kJobBudgetMs, true)) return; // out of time: more next frame
         jobs.erase(jobs.begin());
         return;
     }
@@ -926,6 +961,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     for (const Part& p : parts) { Footprint(p, fp); for (auto& c : fp) { mn.x = std::min(mn.x, c.first.x); mn.z = std::min(mn.z, c.first.z); mx.x = std::max(mx.x, c.first.x); mx.z = std::max(mx.z, c.first.z); } }
     const int dyGround = (int)floorf((lo - e) / kCellSize) - (int)lroundf(S.bury / kCellSize);
     const int dy = dyGround + S.yOffset; // parts below the ground (wonders) keep their depth
+    // (#1778) The site's ground edits (carves, the pad, the interior, the doorways) go in as one snapshot: one at a time,
+    // each copied the edit map and queued its remesh (a site took 410 ms on the sandbox).
+    std::vector<TerrainEdit> siteEdits;
     // Wonders shape the ground first (#164): each carve turned with the site, from the site's centre at ground level.
     for (const auto& c : S.carves) {
         Vector3 o = c.first;
@@ -934,7 +972,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         ce.center = plot->toBody({ o.x, o.y + dyGround * kCellSize, o.z });
         ce.radius = c.second;
         ce.carve = true;
-        ApplyTerrainEdit(body, ce);
+        siteEdits.push_back(ce);
     }
     const Int3 shift = { -(mn.x + mx.x + 1) / 2, dy, -(mn.z + mx.z + 1) / 2 };
     // The ground pad (#164 design): over the footprint and a metre round it, ground more than 0.5 m above the floor is
@@ -951,7 +989,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         pad.half = { 0.5f * (x1 - x0), 0.75f, 0.5f * (z1 - z0) };
         pad.ax = plot->east; pad.ay = plot->up; pad.az = plot->north;
         pad.radius = Vector3Length(pad.half);
-        ApplyTerrainEdit(body, pad);
+        siteEdits.push_back(pad);
         // (#1637, the user: structures kept terrain inside their rooms) The pad stops 2 m up: on a slope the hill stood inside
         // taller rooms. The whole interior is air - the footprint inset a cell from its walls, from the floor row to the top -
         // and each doorway (a gap at the foot of a wall with wall beside it) is cut 2 m out, so the way in is open. The
@@ -965,7 +1003,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             cut.half = { 0.5f * (ax1 - ax0), 0.5f * (ay1 - ay0), 0.5f * (az1 - az0) };
             cut.ax = plot->east; cut.ay = plot->up; cut.az = plot->north;
             cut.radius = Vector3Length(cut.half);
-            ApplyTerrainEdit(body, cut);
+            siteEdits.push_back(cut);
         };
         const float cs = kCellSize, yb = (float)dy * cs, yt = (float)(dy + S.size.y) * cs;
         static const bool interiors = !(getenv("RAYLIBGAME_STRUCTURE_INTERIORS") && getenv("RAYLIBGAME_STRUCTURE_INTERIORS")[0] == '0'); // (A/B: 0 = the pad only)
@@ -988,9 +1026,11 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             }
     }
     // The parts to place (decayed, moved, in the biome's stone), each chest with its loot table. They go down in a build
-    // job, a few a frame (PlaceJobs): placing a site's 60-180 parts with their foundations at once was a 0.4 s frame.
+    // job, a few a frame (PlaceJobs): placing a site's 60-180 parts with their foundations at once was a 0.4 s frame. The
+    // job shapes the ground first, folded on a worker (#1791).
     BuildJob job;
     job.body = body.id; job.plot = plot->id; job.seed = site.seed;
+    job.edits = std::move(siteEdits); // (a dungeon's cuts go after them)
     uint32_t h = site.seed ^ 0xdecaf;
     const float topY = (float)std::max(1, S.size.y);
     for (Part p : parts) {
@@ -1012,7 +1052,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
-        PlanDungeon(job, body, pf, *plot, lastDungeonArgs.floorY, lastDungeonArgs.half, site.seed, lastDungeonArgs.stone);
+        { PROFILE_SCOPE("st: PlanDungeon"); PlanDungeon(job, body, pf, *plot, lastDungeonArgs.floorY, lastDungeonArgs.half, site.seed, lastDungeonArgs.stone); }
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
@@ -1073,7 +1113,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); jobs.clear(); lastCheck = -10.0; }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1089,10 +1129,12 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     auto& done = builtTiles[body.name];
     auto consider = [&](uint64_t tile, Vector3 centre) {
         if (done.count(tile)) return;
-        const Site site = SiteOf(*pf, tile, centre, pf->radius, start);
+        Site site;
+        { PROFILE_SCOPE("st: SiteOf"); site = SiteOf(*pf, tile, centre, pf->radius, start); }
         if (!site.any) { done.insert(tile); return; }
         if (Vector3Distance(Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir)), me) > kBuildRange) return; // not yet
         done.insert(tile);
+        PROFILE_SCOPE("st: BuildSite");
         if (BuildSite(&world, body, *pf, tile, site, false) >= 0) ++sitesBuilt;
     };
     for (int k = 0; k < 25; ++k) { // a 5 x 5 grid 125 m apart: every 512 m tile within build range gets a sample
@@ -1103,6 +1145,122 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     }
     if (GroundDistance(up, start, pf->radius) < kRingFar + kBuildRange)
         for (int k = 0; k < 2; ++k) consider(kRingTile + (uint64_t)k, start);
+}
+
+// Underground sites (#1468 step 2): the lost colony's mineshafts. The site layer (undergroundsites.h) gives a room box in
+// solid rock beside a cave passage; the mine is cut inside it, in the box's own frame (x along the entrance direction,
+// y up, z to the side; the origin is the box's centre): a drift from the passage's wall, level with the passage's
+// floor, two or three cross-cuts off it, and a stope at its end with a chest (loot table mine_cache) and torches.
+// Terrain cuts and parts on a plot of its own, as a dungeon is: saved as edits and parts. The plot's grid keeps the
+// ground's axes (a client derives them from the plot's origin), so the chest and torches stand turned to the walls.
+// Native sites are a later step: they are left unbuilt. All sizes are GUESSES. RAYLIBGAME_MINESHAFTS=0 turns them off.
+bool MinesOn() { static const bool on = !(getenv("RAYLIBGAME_MINESHAFTS") && atoi(getenv("RAYLIBGAME_MINESHAFTS")) == 0); return on; }
+constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay under 8 << 48)
+uint64_t UnderKey(int cx, int cy, int cz) {
+    return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
+}
+struct MinePlan {                 // tests: the last mineshaft planned (body-local)
+    uint64_t key = 0;             // its cell (UnderKey)
+    uint32_t plot = 0;
+    Vector3 stope{};              // the stope's middle, 1.5 m over its floor
+    std::vector<Vector3> open;    // 1 m over the floor along the entrance, the drift, each cross-cut and the stope: must be open
+    int crossCuts = 0, torches = 0, chests = 0;
+    float floorDrop = 0.0f;       // m: the floor under the passage's axis
+};
+MinePlan lastMine;
+// Plans the mineshaft of a colony site and queues its build job: the parts planned, or -1.
+int BuildMineshaft(Planetoid& body, const PlanetField& pf, const UndergroundSite& site) {
+    constexpr float kHalfW = 1.0f, kDriftH = 2.4f, kCutHalfW = 0.8f, kCutH = 2.2f;
+    lastMine = MinePlan{};
+    lastMine.key = UnderKey(site.cx, site.cy, site.cz);
+    uint32_t h = Hash((uint64_t)site.seed ^ 0x319e5ull);
+    // The floor: the passage's under the anchor (0.25 m steps down its axis), kept inside the room box.
+    float drop = 1.5f;
+    while (drop < kUndergroundSiteHalfUp - 0.5f && pf.baseDensity(Vector3Subtract(site.anchor, Vector3Scale(site.up, drop + 0.25f))) < ISO_LEVEL) drop += 0.25f;
+    const float fy = -drop;
+    lastMine.floorDrop = drop;
+    auto at = [&](float x, float y, float z) {
+        return Vector3Add(site.centre, Vector3Add(Vector3Scale(site.dir, x), Vector3Add(Vector3Scale(site.up, y), Vector3Scale(site.side, z))));
+    };
+    std::vector<TerrainEdit> cuts;
+    auto box = [&](float x0, float x1, float y0, float y1, float z0, float z1) {
+        TerrainEdit e{};
+        e.carve = true; e.box = true;
+        e.center = at(0.5f * (x0 + x1), 0.5f * (y0 + y1), 0.5f * (z0 + z1));
+        e.half = { 0.5f * (x1 - x0), 0.5f * (y1 - y0), 0.5f * (z1 - z0) };
+        e.ax = site.dir; e.ay = site.up; e.az = site.side;
+        e.radius = Vector3Length(e.half);
+        cuts.push_back(e);
+    };
+    const float xIn = -kUndergroundSiteHalfLong;                                        // the box's face toward the passage
+    const float xAnchor = xIn - kUndergroundSiteEntry - site.anchorRadius;              // the passage's axis
+    const float xEnd = xIn + 17.0f + 3.0f * Unit(h);                                    // the drift's end: the stope's mouth
+    const float stopeLong = 3.5f, stopeSide = 3.0f + 1.5f * Unit(h), stopeH = 3.5f + Unit(h);
+    box(xAnchor, xIn + 1.0f, fy, fy + kDriftH, -kHalfW, kHalfW);                        // the entrance, from the passage's axis
+    box(xIn, xEnd, fy, fy + kDriftH, -kHalfW, kHalfW);                                  // the drift
+    box(xEnd, xEnd + 2.0f * stopeLong, fy, fy + stopeH, -stopeSide, stopeSide);         // the stope
+    for (float x = xAnchor + site.anchorRadius + 1.0f; x < xEnd; x += 4.0f) lastMine.open.push_back(at(x, fy + 1.0f, 0.0f));
+    lastMine.stope = at(xEnd + stopeLong, fy + 1.5f, 0.0f);
+    lastMine.open.push_back(at(xEnd + stopeLong, fy + 1.0f, 0.0f));
+    const int nCuts = 2 + (Unit(h) < 0.5f ? 1 : 0);
+    float sign = Unit(h) < 0.5f ? 1.0f : -1.0f;
+    std::vector<Vector3> torchAt; // on the floor
+    torchAt.push_back(at(xIn + 1.0f, fy, 0.6f));
+    for (int i = 0; i < nCuts; ++i, sign = -sign) {
+        const float x = xIn + 4.0f + (xEnd - xIn - 7.0f) * i / std::max(1, nCuts - 1) + Unit(h);
+        const float len = 4.0f + 4.0f * Unit(h);
+        box(x - kCutHalfW, x + kCutHalfW, fy, fy + kCutH, sign > 0.0f ? kHalfW - 0.2f : -kHalfW - len, sign > 0.0f ? kHalfW + len : -kHalfW + 0.2f);
+        lastMine.open.push_back(at(x, fy + 1.0f, sign * (kHalfW + len - 1.0f)));
+        if (i == 1) torchAt.push_back(at(x, fy, sign * (kHalfW + 1.0f)));
+        ++lastMine.crossCuts;
+    }
+    torchAt.push_back(at(xEnd + 1.0f, fy, stopeSide - 0.8f));
+    torchAt.push_back(at(xEnd + 2.0f * stopeLong - 1.0f, fy, -stopeSide + 0.8f));
+
+    if (!body.plots) body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor(at(xEnd + stopeLong, fy, 0.0f), 0.0f, true);
+    if (!plot) return -1;
+    lastMine.plot = plot->id;
+    BuildJob job;
+    job.body = body.id; job.plot = plot->id; job.seed = site.seed;
+    job.edits = std::move(cuts);
+    // The parts, in the cells their spots fall in (0.1 m over the floor: the plot's up is the stope's, not the anchor's).
+    auto cellOf = [&](Vector3 bodyLocal) { return plot->cellAt(plot->toPlot(Vector3Add(bodyLocal, Vector3Scale(site.up, 0.1f)))); };
+    job.parts.push_back({ Part{ PartType::Chest, cellOf(at(xEnd + stopeLong + 1.0f, fy, 0.0f)), 0, 0 }, "mine_cache" });
+    ++lastMine.chests;
+    for (const Vector3& t : torchAt) { job.parts.push_back({ Part{ PartType::Torch, cellOf(t), 0, 0 }, "" }); ++lastMine.torches; }
+    const int planned = (int)job.parts.size();
+    jobs.push_back(std::move(job));
+    return planned;
+}
+// The colony sites round one interest centre, each built once when its room box comes within build range.
+void BuildUnderground(Planetoid& body, Vector3 me) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || pf->moon || !MinesOn()) return;
+    auto& done = builtTiles[body.name];
+    auto& seen = underSites[body.name];
+    constexpr int kFreshCells = 4; // cells looked at for the first time per call (once a second)
+    int lo[3], hi[3], fresh = 0;
+    const float m[3] = { me.x, me.y, me.z };
+    for (int a = 0; a < 3; ++a) { lo[a] = (int)floorf((m[a] - kBuildRange) / kUndergroundSiteCell); hi[a] = (int)floorf((m[a] + kBuildRange) / kUndergroundSiteCell); }
+    for (int x = lo[0]; x <= hi[0]; ++x)
+        for (int y = lo[1]; y <= hi[1]; ++y)
+            for (int z = lo[2]; z <= hi[2]; ++z) {
+                const uint64_t key = UnderKey(x, y, z);
+                if (done.count(key)) continue;
+                auto it = seen.find(key);
+                if (it == seen.end()) {
+                    if (fresh++ >= kFreshCells) continue; // the rest next second (a cell's site reads the cave graph)
+                    PROFILE_SCOPE("st: UndergroundSite");
+                    it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first;
+                }
+                const UndergroundSite& s = it->second;
+                if (!s.exists) { done.insert(key); continue; }
+                if (s.era != UndergroundEra::Colony || Vector3Distance(s.centre, me) > kBuildRange) continue; // native: a later step; far: not yet
+                done.insert(key);
+                PROFILE_SCOPE("st: BuildMineshaft");
+                BuildMineshaft(body, *pf, s);
+            }
 }
 
 // Discovery (#164): a site is found by coming within kFoundRange of it, or by centring it in the telescope (the ground
@@ -1140,12 +1298,15 @@ void DiscoverNear(Scene& world, Planetoid& body, Vector3 me) {
 bool structuresOn = true; // tests that count every part on the planet turn world structures off (Structures_SetEnabled)
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
+double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
 void Structures_Update(Scene& world) {
+    struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~Timed() { lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timed;
     if (!structuresOn) return;
-    PlaceJobs(); // every frame: a site's parts go down a few at a time
+    { PROFILE_SCOPE("st: PlaceJobs"); PlaceJobs(); } // every frame: a site's parts go down a few at a time
     if (GetTime() - lastCheck < 1.0) return;
     lastCheck = GetTime();
-    Ensure();
+    { PROFILE_SCOPE("st: Ensure"); Ensure(); }
     if (sets.empty()) return;
     Planetoid* body = player.nearest;
     const bool onFoot = body && !player.flyMode;
@@ -1153,12 +1314,12 @@ void Structures_Update(Scene& world) {
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
-        if (onFoot) BuildAround(world, *body, me);
+        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
-            if (Planetoid* b = Planetoid::find(ic.body)) BuildAround(world, *b, ic.local);
+            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); }
     }
     if (!onFoot) return;
-    DiscoverNear(world, *body, me);
+    { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
     // Chests near the player get their loot (the factory knows the chest by now: it was built at least a second ago).
     for (size_t i = 0; i < pending.size();) {
         const PendingLoot& L = pending[i];
@@ -1414,7 +1575,7 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         const Vector3 hillAt = Vector3Add(ground, Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(side, s.dir)), 7.0f), Vector3Scale(s.dir, -1.0f)));
         TerrainEdit hill{ hillAt, 4.5f, 0.0f };
         hill.fill = true;
-        ApplyTerrainEdit(body, hill);
+        ApplyTerrainEdit(body, hill, EditCause::Structure);
         StructureInterior r; r.set = sets[i].name;
         if (BuildSite(&world, body, *pf, kRingTile + 300 + (uint64_t)i, s, true) < 0 || !body.plots) { r.cells = -1; r.skip = lastSkip; out.push_back(r); continue; }
         Plot* plot = body.plots->byId(lastSitePlot); // (the plot it was built on)
@@ -1648,4 +1809,45 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
            ruin.any ? sets[ruin.set].name.c_str() : "(no ruin)", dr, (unsigned long long)hash, ok && ring ? "ok" : "WRONG");
     return ok && ring;
 }
+bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out) {
+    out = MineshaftInfo{};
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    std::vector<UndergroundSite> sites;
+    UndergroundSites_Near(*pf, nearLocal, range, sites);
+    const UndergroundSite* best = nullptr;
+    for (const UndergroundSite& s : sites) {
+        out.colony += s.era == UndergroundEra::Colony; out.native += s.era == UndergroundEra::Native;
+        if (s.era == UndergroundEra::Colony && (!best || Vector3Distance(s.centre, nearLocal) < Vector3Distance(best->centre, nearLocal))) best = &s;
+    }
+    if (!best) return false;
+    // Built as the world builds it: the underground pass from the site's middle (a few new cells a call), then its job at once.
+    const size_t pending0 = pending.size(), jobs0 = jobs.size();
+    const uint64_t key = UnderKey(best->cx, best->cy, best->cz);
+    auto& done = builtTiles[body.name];
+    for (int k = 0; k < 64 && !done.count(key); ++k) BuildUnderground(body, best->centre);
+    if (!done.count(key) || lastMine.key != key) return false; // off (RAYLIBGAME_MINESHAFTS=0), or another site was built after it
+    while (jobs.size() > jobs0) {
+        const bool mine = jobs.back().plot == lastMine.plot;
+        RunJob(body, jobs.back(), 1e9);
+        if (mine) out.parts = lastPlaced;
+        jobs.pop_back();
+    }
+    out.built = out.parts > 0;
+    out.anchor = best->anchor; out.dir = best->dir; out.up = best->up; out.side = best->side; out.stope = lastMine.stope;
+    out.depth = best->depth; out.distance = Vector3Distance(best->centre, nearLocal); out.floorDrop = lastMine.floorDrop;
+    out.crossCuts = lastMine.crossCuts; out.torches = lastMine.torches;
+    out.openPoints = (int)lastMine.open.size();
+    for (const Vector3& p : lastMine.open) out.openAir += body.densityAt(p) < ISO_LEVEL;
+    for (size_t k = pending0; k < pending.size(); ++k) out.chests += pending[k].table == "mine_cache";
+    // Rock round the mine still: 1.5 m past the room box's far face, sides, top and bottom.
+    for (int k = 0; k < 5; ++k) {
+        const Vector3 axis = k < 1 ? best->dir : k < 3 ? best->side : best->up;
+        const float half = (k < 1 ? kUndergroundSiteHalfLong : k < 3 ? kUndergroundSiteHalfSide : kUndergroundSiteHalfUp) + 1.5f;
+        out.rockRound += body.densityAt(Vector3Add(best->centre, Vector3Scale(axis, (k == 0 || (k & 1)) ? half : -half))) >= ISO_LEVEL;
+    }
+    return out.built;
+}
 int Structures_SitesBuilt() { return sitesBuilt; }
+int Structures_JobsPending() { return (int)jobs.size(); }
+double Structures_LastUpdateMs() { return lastUpdateMs; }

@@ -18,6 +18,10 @@ bool GameSave_TakeLoadedFrame(unsigned long long& bodyNetId, DVec3& local, Frame
 // Called by a load that found no player of ours (a world from a dedicated server, say): put a new player at the world's
 // start with the starting kit. The world's own state (quests, difficulty) is the save's.
 void GameSave_SetNewPlayerHook(std::function<void()> hook);
+// (#2157) Called at the end of a load in a game with no player of its own (a dedicated server): its unused player object
+// still centres streaming, cave gas and the render origin, so it goes to the world's start (no kit), with the bodies
+// already in their saved rotation.
+void GameSave_SetServerSpawnHook(std::function<void()> hook);
 class Scene;
 bool GameSave_TestSplit(Scene& world); // --test-save-split (#346)
 
@@ -27,9 +31,9 @@ bool GameSave_TestSplit(Scene& world); // --test-save-split (#346)
 #include <vector>
 struct Player; class Inventory; struct SurvivalState;
 struct PlayerRecordMeta { std::string uuid, name; double firstSeen = 0.0, playTime = 0.0; std::string kept; };
-struct SkillState;
-bool PlayerRecord_Read(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, SkillState* skills = nullptr);
-bool PlayerRecord_Write(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, double sessionSeconds, SkillState* skills = nullptr); // skills (#920): a remote player's
+struct SkillState; struct MagicPlayerState; struct PotionState;
+bool PlayerRecord_Read(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, SkillState* skills = nullptr, MagicPlayerState* magic = nullptr, PotionState* potions = nullptr);
+bool PlayerRecord_Write(const std::string& path, Player& p, Inventory& inv, SurvivalState& sv, PlayerRecordMeta& meta, double sessionSeconds, SkillState* skills = nullptr, MagicPlayerState* magic = nullptr, PotionState* potions = nullptr); // skills (#920), magic and potions (#2400): a remote player's
 std::vector<PlayerRecordMeta> PlayerRecord_List(); // the uuid and name of every record beside the save (a server's name claims)
 
 #endif

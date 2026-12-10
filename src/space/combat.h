@@ -34,11 +34,15 @@ struct DamageEvent {
     DamageType type = DamageType::Blunt;
     StatusKind status = StatusKind::None; // an explicit effect (None: from the type, the heavy / back flags and a bite)
     float poise = 0.0f;           // poise damage (#1217)
+    float extraAmount = 0.0f;     // (#3368) a second component: added elemental damage (0: none)
+    DamageType extraType = DamageType::Heat; // its type (only read when extraAmount > 0)
     uint8_t faction = 0;          // the attacker's faction (friendly fire, #1223)
-    bool parryable = true;        // a melee hit a parry can turn (#1218)
+    bool parryable = true;        // a hit a parry can turn: melee, bites, projectiles (#1218, #1776)
+    float hitWindow = 0.15f;      // (#1776) s the attack was live before contact: a parry whose window overlaps [t - this, t] turns it (GUESS)
     bool heavy = false;           // a heavy attack (a slash heavy bleeds)
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
+    bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
 };
 
 struct DamageResult {
@@ -51,6 +55,20 @@ struct DamageResult {
     bool dodged = false;          // (#1218) a dodge's invulnerability let it pass
 };
 
+// (#3356) Critical hits exist only as affix stats (crit_chance, crit_dmg) plus a small base crit on knives (gear-rarity.md).
+// chance: 0..1 per hit; bonus: the crit_dmg affix as a fraction added to the base multiplier (x1.5), so bonus 0.5 means x2.0.
+struct CritStats { float chance = 0.0f; float bonus = 0.0f; };
+constexpr float kCritBaseMultiplier = 1.5f; // GUESS
+// Rolls one crit for a hit and applies it to the event. Chance <= 0 returns false and does not advance the generator.
+// The 3-arg form takes its own generator state (tests); the 2-arg form uses the shared one (Crit_Seed), so a server's crits are
+// deterministic for a given seed and hit sequence.
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state);
+bool Crit_Roll(DamageEvent& e, const CritStats& c);
+// (#3473) predicted == true is a joined client's prediction (the server rolls the crit and sends the real hit): it never rolls,
+// e stays unchanged and the result is false; otherwise it is Crit_Roll(e, c).
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted);
+void Crit_Seed(uint32_t seed);
+
 DamageResult Combat_Damage(PlayerSession& target, const DamageEvent& e);
 struct SurvivalState;
 DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e); // (#337) any player's state (a server's remote players)
@@ -59,6 +77,7 @@ DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const Dam
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);
 void Combat_CurePoison(PlayerSession& s); // (#1215) what bitterroot does (#1374: eating it cures through Survival_UseItemFor)
 inline bool gDoubleTapDodge = true; // (#1218) double-tapping a direction dodges (Settings, on by default)
+void Combat_RefreshArmour(SurvivalState& sv, float weaponKg); // (#1220) resist, armourPoise, loadKg, loadClass, staminaScale from sv.worn
 
 // Hit feel, the local view only (never the simulation): a short camera shake after applyToCamera, and whether the held
 // tool's animation pauses (hit-stop). Reduce motion turns both off.
@@ -78,7 +97,7 @@ bool Combat_Drop(PlayerSession& s, const struct InvSlot& stack);
 // only their walk arms it). A joined client's
 // Combat_Drop sends gDropRequest instead (the item, hundredths of a unit): the server makes the pile and the deltas.
 bool Combat_DropFor(const std::string& body, const DVec3& at, const struct InvSlot& stack, const std::string& who); // at: body-local feet
-inline std::function<void(const std::string& item, int64_t centi)> gDropRequest;
+inline std::function<void(const std::string& item, int64_t centi, const std::string& data)> gDropRequest; // data (#1446): that one item's record
 int Combat_DroppedPiles();
 // (#1225) Cave scavengers steal dropped piles: the nearest within radius (body-local), and taking it whole.
 bool Combat_PileNear(const std::string& body, Vector3 at, float radius, Vector3& pileAt);

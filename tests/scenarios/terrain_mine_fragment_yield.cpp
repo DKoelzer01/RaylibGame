@@ -50,7 +50,7 @@ SCENARIO("terrain/mine-fragment-yield") {
         const float radius = 1.2f;
         TerrainEdit fill{};
         fill.fill = true; fill.center = c.body->toLocal(centreRender); fill.radius = radius; fill.paint = (int)VoxelMaterial::Gravel;
-        ApplyTerrainEdit(*c.body, fill);
+        ApplyTerrainEdit(*c.body, fill, EditCause::Test);
         const double expected = 1.8 * (4.0 / 3.0) * PI * radius * radius * radius; // the placed-ground rate a m^3
         const float near = radius + 0.6f;
         // The aim grid over the fragment's face: -1.0 .. 1.0 m across and up, every 0.5 m.
@@ -83,7 +83,7 @@ SCENARIO("terrain/mine-fragment-yield") {
         const double g1 = inventory.amount("gravel");
         for (int n = 0; n < 20; ++n) if (AimAt(c, centreRender, centreRender, near)) TerrainTool_Stroke(true);
         c.eq("20 more swings yield nothing", inventory.amount("gravel") - g1, 0.0, 1e-6);
-        const DigYield probe = TerrainTool_DigYield(*c.body, fill.center, radius, fill.center, true, 0.0f);
+        const DigYield probe = TerrainTool_DigYield(*c.body, fill.center, radius, fill.center, true);
         float left = 0.0f;
         for (const auto& kv : probe.items) left += kv.second;
         for (const auto& kv : probe.placed) left += kv.second;

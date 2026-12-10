@@ -275,7 +275,7 @@ bool Farm_Till(Scene& world, Planetoid& body, Vector3 ground, float radius) {
     if (gFarmTillRequest) return gFarmTillRequest(body, ground, radius); // joined (#335): the server tills
     TerrainEdit e{};
     e.till = true; e.center = ground; e.radius = radius;
-    ApplyTerrainEdit(body, e);
+    ApplyTerrainEdit(body, e, EditCause::Farming);
     QuestBook_Count("till");
     if (gSkillEvent) gSkillEvent("till", 1.0, Vector3{}); // (#919) Farming XP
     return true;
@@ -291,6 +291,7 @@ void Farm_Draw3D(Scene& world) {
         if (!c) continue;
         const Vector3 base = body->toWorld(pos);
         if (Vector3Distance(base, world.camera.position) > 120.0f) continue;
+        if (!world.inView(base, 0.9f)) continue; // (#2140) a plant under 0.8 m tall, a quarter metre across
         // A frame on the ground: up from the body's centre, east and south across it (right-handed, so the cubes are not
         // turned inside out under backface culling).
         const Vector3 ul = Vector3Normalize(pos);
@@ -356,7 +357,7 @@ void Farm_LoadDone() {
                     if (body->densityAt(Vector3Scale(d, r)) >= ISO_LEVEL) { ground = Vector3Scale(d, r + 0.025f); break; }
                 TerrainEdit e{};
                 e.till = true; e.center = ground; e.radius = 0.75f;
-                ApplyTerrainEdit(*body, e);
+                ApplyTerrainEdit(*body, e, EditCause::Farming);
                 pl->remove(i);
                 placed[body->name + "|" + std::to_string(pl->id) + "|" + std::to_string(i)] = { body, ground };
             }

@@ -42,6 +42,10 @@ float Damage_Apply(float amount, DamageType type, const Resistances& res, bool i
     return std::max(amount * kMinDamageShare, afterArmour);
 }
 
+float Damage_ApplyEvent(float amount, DamageType type, float extra, DamageType extraType, const Resistances& res, bool ignoresArmour) {
+    return Damage_Apply(amount, type, res, ignoresArmour) + (extra > 0.0f ? Damage_Apply(extra, extraType, res, ignoresArmour) : 0.0f);
+}
+
 StatusKind Status_FromHit(DamageType type, StatusKind explicitStatus, bool heavy, bool fromBehind, bool bite) {
     if (explicitStatus != StatusKind::None) return explicitStatus;
     switch (type) {
@@ -109,6 +113,7 @@ PoiseHit Poise_Hit(PoiseState& p, float poiseDamage, bool heavy, bool small, boo
         if (p.bonus) { h.damageScale = PoiseTune::kStaggerBonus; p.bonus = false; }
         return h;
     }
+    if (p.immune > 0.0f) return h;  // (#1218) just out of a stagger: not worn, so heavy hits can't chain one stagger into the next
     p.value = std::max(0.0f, p.value - std::max(0.0f, poiseDamage));
     if (p.unstaggerable || hyper) return h;
     if (p.value <= 0.0f || (small && heavy)) {
@@ -125,7 +130,8 @@ void Poise_Stagger(PoiseState& p, float seconds) {
 
 void Poise_Step(PoiseState& p, float dt) {
     if (dt <= 0.0f) return;
-    if (p.stagger > 0.0f) { p.stagger = std::max(0.0f, p.stagger - dt); if (p.stagger <= 0.0f) p.bonus = false; }
+    if (p.stagger > 0.0f) { p.stagger = std::max(0.0f, p.stagger - dt); if (p.stagger <= 0.0f) { p.bonus = false; p.immune = PoiseTune::kStaggerImmune; } }
+    else if (p.immune > 0.0f) p.immune = std::max(0.0f, p.immune - dt);
     p.sinceHit += dt;
     if (p.sinceHit >= PoiseTune::kRegenDelay && p.value < p.max) p.value = std::min(p.max, p.value + p.max * dt / PoiseTune::kRegenTime);
 }
@@ -149,6 +155,27 @@ TEST(Damage, FormulaResistanceArmourAndFloor) {
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Heat, res), 2.0f);              // immune still takes the floor
     Resistances weak; weak.r[(int)DamageType::Blunt] = -0.5f;
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Blunt, weak), 30.0f);           // (#1228) a weakness: x1.5
+}
+
+// (#3368) A hit's second component: resisted on its own type, and nothing at all when there is none.
+TEST(Damage, SecondComponentIsResistedOnItsOwnType) {
+    Resistances res; res.r[(int)DamageType::Slash] = 0.2f; res.r[(int)DamageType::Heat] = 0.5f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 4.0f, DamageType::Heat, res), 10.0f); // 8 + 2
+}
+
+TEST(Damage, NoSecondComponentIsTheSameAsBefore) {
+    struct Case { float amount; DamageType type; Resistances res; bool ignoresArmour; float expect; };
+    const Case cases[] = {
+        { 20.0f, DamageType::Blunt, {}, false, 20.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), false, 7.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), true, 10.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.armour = 100.0f; return r; }(), false, 2.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.r[(int)DamageType::Blunt] = -0.5f; return r; }(), false, 30.0f },
+    };
+    for (const Case& c : cases) {
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), Damage_Apply(c.amount, c.type, c.res, c.ignoresArmour));
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), c.expect);
+    }
 }
 
 TEST(Damage, StatusFromHit) {
@@ -225,6 +252,17 @@ TEST(Poise, BreaksStaggersAndTheNextHitDoesMore) {
     EXPECT_FALSE(Poise_Staggered(p));
     EXPECT_FLOAT_EQ(p.value, p.max);                                      // full again
     EXPECT_EQ(p.staggers, 1);
+}
+
+TEST(Poise, NoStunlockRightAfterAStagger) { // (#1218 playtest: heavy hits froze a Lost Miner)
+    PoiseState p; Poise_Init(p, 37.0f);           // a lost miner (80 health)
+    EXPECT_TRUE(Poise_Hit(p, 40.0f, true, false).staggered);
+    for (int i = 0; i < 61; ++i) Poise_Step(p, 1.0f / 60.0f); // the stagger's 1 s ends
+    EXPECT_FALSE(Poise_Staggered(p));
+    EXPECT_FALSE(Poise_Hit(p, 40.0f, true, false).staggered) << "just out of a stagger: not straight back into one";
+    EXPECT_FLOAT_EQ(p.value, p.max) << "and not worn";
+    for (int i = 0; i < 100; ++i) Poise_Step(p, 1.0f / 60.0f); // the immunity's 1.5 s pass
+    EXPECT_TRUE(Poise_Hit(p, 40.0f, true, false).staggered) << "after it, a heavy breaks it again";
 }
 
 TEST(Poise, ComesBackAfterARest) {
