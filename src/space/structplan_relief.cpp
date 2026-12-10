@@ -504,9 +504,16 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
         occ = rebuildOcc();
 
-        // (5) The planter boxes themselves.
-        for (const Int3& b : boxes)
-            SpTryAdd(out, occ, m, Part{ PartType::Cube, b, 0, (uint8_t)oakM }, SpRole::Trim, true);
+        // (5) The planter boxes themselves: a shallow oak slab (lower half-cell) with a slab of foliage on top.
+        const int leafM = BuildMaterialForItem("green_plaster");
+        // The oak slab is upside-down (upper half of its cell) so it meets the foliage slab on the lower half of the cell above.
+        const uint8_t oakO = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
+        for (const Int3& b : boxes) {
+            if (oakO == 255) break;
+            if (!SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oakO, b), oakO, (uint8_t)oakM }, SpRole::Trim, true)) continue;
+            if (leafM < 0) continue;
+            SpTryAdd(out, occ, m, Part{ PartType::Slab, Int3{ b.x, b.y + 1, b.z }, 0, (uint8_t)leafM }, SpRole::Trim, true);
+        }
     }
 
     if (st.Relief("balcony") >= 0 && ((uint32_t)out.parts.size() * 2654435761u >> 16) % 10 < (uint32_t)st.Relief("balcony")) {
@@ -736,8 +743,10 @@ TEST(StructRelief, WindowBoxes) {
     BuildingStyle st = *StructStyle_Get("medieval");
     st.relief.push_back({ "winbox", 1 });
     const int oakM = BuildMaterialForItem("oak_planks");
+    const int leafM = BuildMaterialForItem("green_plaster");
 
     int total = 0;
+    int leaves = 0;
     for (unsigned seed = 0; seed < 10; ++seed) {
         SiteBrief brief;
         brief.building = "cottage";
@@ -769,11 +778,14 @@ TEST(StructRelief, WindowBoxes) {
                 EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
                 seen.insert(cell);
             }
-            if (out.parts[i].type == PartType::Cube && out.roles[i] == SpRole::Trim && out.parts[i].material == oakM)
-                ++total;
+            if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) {
+                if (out.parts[i].material == oakM) ++total;
+                if (out.parts[i].material == leafM) ++leaves;
+            }
         }
     }
     EXPECT_GT(total, 3);
+    EXPECT_EQ(leaves, total);
 }
 
 TEST(StructRelief, Balcony) {
