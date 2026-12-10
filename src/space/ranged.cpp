@@ -181,6 +181,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     Shot shot;
     if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
     if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
+    if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) cell = -1; // (#3397) a hint from a client: only a cell holding the held item counts, else the first copy
     draw = shot.draws() ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
     out = ProjSpawn{};
@@ -293,7 +294,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
         // copy in the creature fx is matched to it (Animals_ApplyFx), and the server's end ends it.
         if (!gFireRequest) return;
         MsgFire f;
-        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw;
+        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw; f.cell = cell;
         gFireRequest(f);
         ProjSpawn s;
         s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind; s.owner = gFireSession;
@@ -440,5 +441,47 @@ TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)
     ASSERT_TRUE(Ranged_MakeShot("weapon_spear", plain, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, p, why)) << why;
     EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
     EXPECT_FLOAT_EQ(p.damage, s.damage);
+}
+
+// ---- Unit tests (#3397): the launcher cell the shot is fired from picks the copy whose affix rides on the shot ----
+TEST(Ranged, FireCellPicksTheCopy) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.add("arrow_flint", 6);
+    const int cold = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:3000"));
+    const int heat = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_heat:2000"));
+    ASSERT_GE(cold, 0);
+    ASSERT_GE(heat, 0);
+    ASSERT_NE(cold, heat);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, heat, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cold, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 3.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Cold);
+    // A bad cell is no hint: the first copy with a record (the cold one) fires instead.
+    int ar = -1;
+    for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == "arrow_flint") { ar = i; break; }
+    ASSERT_GE(ar, 0);
+    const int bad[] = { 9999, -1, ar };
+    for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); ++i) {
+        ProjSpawn b;
+        ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, bad[i], 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, b, why)) << why;
+        EXPECT_NEAR(b.addedAmount, 3.0f, 1e-4f) << "cell " << bad[i];
+        EXPECT_EQ(b.addedType, DamageType::Cold) << "cell " << bad[i];
+    }
+}
+
+TEST(Ranged, FireCellBadForAThrownSpear) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    const int a = inv.addInstance("weapon_spear", ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000"));
+    ASSERT_GE(a, 0);
+    inv.add("arrow_flint", 1); // another cell exists, so the spear is not the only thing carried
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, 9999, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
 }
 #endif
