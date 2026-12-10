@@ -2461,7 +2461,7 @@ bool Shielded(Scene& world, Planetoid& here, Vector3 eye, Vector3 at) {
     return false;
 }
 
-std::string HeldSkillItem() { return ToolOf(terrainTool.heldTool).type == ToolType::Hands ? std::string() : terrainTool.heldTool; } // (#3358) "" = bare hands
+std::string HeldSkillItem() { const std::string& h = terrainTool.heldTool; return Weapon_ClassOf(h) == WeaponClass::Tools && ToolOf(h).type == ToolType::Hands ? std::string() : h; } // (#3358) "" = a fist: a composed weapon is ToolType::Hands too, so only a non-weapon in hand counts
 
 void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 dirW) {
     const double now = SimTime();

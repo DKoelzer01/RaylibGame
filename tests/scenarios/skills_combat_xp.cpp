@@ -18,6 +18,7 @@
 #include "playerinput.h"
 #include "playersession.h"
 #include "simclock.h"
+#include "skillplay.h"
 #include "skills.h"
 #include "survival.h"
 #include "terraintool.h"
@@ -139,7 +140,8 @@ SCENARIO("skills/combat-xp") {
     s.step("Keen Edge acts on the swing", 8.0, [](ScenarioCtx& c) {
         if (c.t < 2.0) { Pin(); LookAtDummy(c); return false; } // stamina comes back
         if (!Swing(c)) return false;
-        c.near("damage with Keen Edge 10 (x1.2)", S.hp0 - S.hpAtHit, 9.0 * 1.2, 1e-3);
+        c.near("Keen Edge 10 multiplies the sword's damage stat by 1.2", SkillPlay_MeleeStat("weapon_sword", "damage"), 1.2, 1e-9);
+        c.gt("the hit lands for at least 9 x 1.2 (the first hit's bleed may add)", S.hp0 - S.hpAtHit, 9.0 * 1.2 - 1e-3);
         LocalSession().skills.ranks.erase("keen_edge");
         return true;
     });
