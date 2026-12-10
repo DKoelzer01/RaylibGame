@@ -698,4 +698,39 @@ TEST(MicroSky, RoofDarkens) {
     ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
     EXPECT_EQ(p.microProbeCount, 2) << "and leaves the cache untouched";
 }
+
+// (#3405 M14) collideCells meets the micro bits: a sphere rests on a 2-bit sill, passes beside a rod whose face is out of
+// reach, and an empty plot hits nothing.
+TEST(PlotMicroCollide, SphereRestsOnSill) {
+    Plot p;
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 0, 0, 0 }, { 16, 2, 16 } }).ok); // a floor 2 bits = 0.125 cell high in cell 0,0,0
+    Vector3 pos = { 0.5f, 0.325f, 0.5f };
+    Vector3 n;
+    const bool hit = p.collideCells(pos, 0.3f, n, nullptr, 0.0f);
+    EXPECT_TRUE(hit);
+    EXPECT_NEAR(pos.y, 0.125f + 0.3f, 1e-3f);
+}
+
+TEST(PlotMicroCollide, SpherePassesBesideRod) {
+    Plot p;
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 7, 0, 7 }, { 9, 16, 9 }, 1 }).ok); // the rod
+    Vector3 pos = { 0.8f, 0.5f, 0.5f };
+    Vector3 n;
+    // The rod's x face is at 9/16 = 0.5625; the gap 0.2375 is wider than the 0.2 radius.
+    EXPECT_FALSE(p.collideCells(pos, 0.2f, n, nullptr, 0.0f));
+    EXPECT_EQ(pos.x, 0.8f);
+    pos = { 0.7f, 0.5f, 0.5f };
+    EXPECT_TRUE(p.collideCells(pos, 0.2f, n, nullptr, 0.0f));
+    EXPECT_GT(pos.x, 0.7f) << "pushed out in +x";
+}
+
+TEST(PlotMicroCollide, NoBitsNoHit) {
+    Plot p;
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    Vector3 pos = { 0.5f, 0.5f, 0.5f };
+    Vector3 n;
+    EXPECT_FALSE(p.collideCells(pos, 0.3f, n, nullptr, 0.0f));
+}
 #endif // RAYLIBGAME_UNIT_TESTS

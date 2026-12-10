@@ -841,10 +841,15 @@ void Plot::rebuildBox() {
     for (const auto& kv : cells) growBox(kv.first);
 }
 bool Plot::boxOverlaps(Vector3 p, float rc) const {
-    // Exactly the cell range collideCells and touchesPart loop over, so skipping on false changes no result.
-    return (int)floorf(p.x + rc) >= boxMin.x && (int)floorf(p.x - rc) <= boxMax.x &&
-           (int)floorf(p.y + rc) >= boxMin.y && (int)floorf(p.y - rc) <= boxMax.y &&
-           (int)floorf(p.z + rc) >= boxMin.z && (int)floorf(p.z - rc) <= boxMax.z;
+    // Exactly the cell range collideCells and touchesPart loop over, over the parts' cells and the micro cells, so skipping on
+    // false changes no result.
+    const bool parts = (int)floorf(p.x + rc) >= boxMin.x && (int)floorf(p.x - rc) <= boxMax.x &&
+                       (int)floorf(p.y + rc) >= boxMin.y && (int)floorf(p.y - rc) <= boxMax.y &&
+                       (int)floorf(p.z + rc) >= boxMin.z && (int)floorf(p.z - rc) <= boxMax.z;
+    const bool bits = (int)floorf(p.x + rc) >= microMin.x && (int)floorf(p.x - rc) <= microMax.x &&
+                      (int)floorf(p.y + rc) >= microMin.y && (int)floorf(p.y - rc) <= microMax.y &&
+                      (int)floorf(p.z + rc) >= microMin.z && (int)floorf(p.z - rc) <= microMax.z;
+    return parts || bits;
 }
 
 int Plot::partAt(Int3 c) const {
@@ -1592,6 +1597,16 @@ bool Plot::collideCells(Vector3& p, float rc, Vector3& normalOut, Contacts* cont
         for (int z = (int)floorf(p.z - rc); z <= (int)floorf(p.z + rc); ++z)
             for (int y = (int)floorf(p.y - rc); y <= (int)floorf(p.y + rc); ++y)
                 for (int x = (int)floorf(p.x - rc); x <= (int)floorf(p.x + rc); ++x) {
+                    auto mi = micro.find({ x, y, z });
+                    if (mi != micro.end()) for (const MicroBox& b : mi->second.getBoxes()) {
+                        const Vector3 lo = { x + b.lo[0] / 16.0f, y + b.lo[1] / 16.0f, z + b.lo[2] / 16.0f }, hi = { x + b.hi[0] / 16.0f, y + b.hi[1] / 16.0f, z + b.hi[2] / 16.0f };
+                        const Vector3 q = { std::clamp(p.x, lo.x, hi.x), std::clamp(p.y, lo.y, hi.y), std::clamp(p.z, lo.z, hi.z) };
+                        Vector3 d = Vector3Subtract(p, q); float len = Vector3Length(d);
+                        if (len >= rc) continue;
+                        if (len < 1e-5f) { d = { 0, 1, 0 }; len = 0.0f; }
+                        const float depth = rc - len;
+                        if (depth > deepest) { deepest = depth; bestN = len > 0.0f ? Vector3Scale(d, 1.0f / len) : d; }
+                    }
                     auto it = cells.find({ x, y, z });
                     if (it == cells.end() || (parts[it->second.part].type == PartType::Gate && !GateSolid(parts[it->second.part])) || HatchOpen(parts[it->second.part]) || (parts[it->second.part].type == PartType::Ladder && !solidLadders)) continue; // people pass a gate (not a locked one, #1641), and a ladder (#1105: they climb it; #1731: the player meets its frame)
                     const CellShape& s = it->second.shape;
