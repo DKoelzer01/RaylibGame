@@ -382,7 +382,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
             if (Squad_On(c) && n > 1) {
                 int busy = 0;
                 for (int j = 0; j < n; ++j) if (j != k && beasts[(size_t)j].hp > 0.0f && busyOf(j)) ++busy;
-                denied = !Squad_TokenFree(c.squadTokens, busy);
+                denied = !Squad_TokenFree(Squad_Tokens(c, n), busy);
             }
             const float dist = d0[(size_t)k];
             if (poiseOn) Poise_Step(g.poise, dt);
@@ -933,6 +933,7 @@ int Gym_Main(int argc, char** argv) {
     GymConfig cfg;
     std::string tracePath;
     bool report = false;
+    bool mindDiff = false; // (#3294) --gym-mind-difficulty: measure the mind features per difficulty and stop
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--gym")) {
             if (i + 1 < argc && argv[i + 1][0] != '-') cfg.fights = atoi(argv[++i]); // --gym N
@@ -999,6 +1000,8 @@ int Gym_Main(int argc, char** argv) {
             Creatures_SetHabits(false);                     // (#3281) A/B switch: disable the habit model
         } else if (!strcmp(argv[i], "--gym-no-weaponrules")) {
             Creatures_SetWeaponRules(false);                // (#3283) A/B switch: no counter-play per weapon class
+        } else if (!strcmp(argv[i], "--gym-mind-difficulty")) {
+            mindDiff = true;                                // (#3294) measure the mind features per difficulty and stop
         } else if (!strcmp(argv[i], "--gym-roster-report")) {
             report = true;                              // (#3246) print the roster report and stop
         }
@@ -1007,6 +1010,23 @@ int Gym_Main(int argc, char** argv) {
     if (!report && !cfg.kitOnRoster && cfg.rosterTiers != 0 && cfg.kitMode != 0) { printf("gym: --gym-roster and --gym-kits are exclusive (a kit replaces the roster)\n"); return 1; }
 
     if (report) return SparRoster_Report(cfg.creature, cfg.group, cfg.fights, cfg.seed, cfg.rosterTiers ? cfg.rosterTiers : 15, cfg.rosterSet, stdout);
+
+    if (mindDiff) { // (#3294) the mind features must order easy < normal < hard: aim sigma falls, tokens, habit rise
+        const int ds[3] = { 3, 1, 2 };
+        const char* names[3] = { "easy", "normal", "hard" };
+        MindDiffMeasure m[3];
+        for (int i = 0; i < 3; ++i) {
+            if (!MindDiff_Measure(cfg.creature, ds[i], cfg.group > 1 ? cfg.group : 4, m[i])) { printf("gym: unknown creature '%s'\n", cfg.creature.c_str()); return 1; }
+            printf("%-6s aim %.2f deg  cunning cap %.2f  habit +%.2f  evidence %.1f  tau %.0f s  tokens %d\n",
+                names[i], m[i].aimSigmaDeg, m[i].cunningCap, m[i].habitUp, m[i].habitEvidence, m[i].habitTau, m[i].tokens);
+        }
+        const bool ordered = m[0].aimSigmaDeg > m[1].aimSigmaDeg && m[1].aimSigmaDeg > m[2].aimSigmaDeg
+            && m[0].tokens < m[1].tokens && m[1].tokens <= m[2].tokens
+            && m[0].habitUp < m[1].habitUp && m[1].habitUp < m[2].habitUp
+            && m[0].habitTau < m[1].habitTau && m[1].habitTau < m[2].habitTau;
+        if (!ordered) { printf("gym: mind features not ordered Easy < Normal < Hard\n"); return 1; }
+        return 0;
+    }
 
     std::vector<GymTraceRow> rows;
     if (!tracePath.empty()) cfg.trace = &rows;
