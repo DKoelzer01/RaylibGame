@@ -7,6 +7,7 @@ fluid/column-records-cpu   # (#3450) the same buffer, uploaded
 fluid/u-bend               # 1 of 5 checks; GPU 2/2
 fluid/u-bend-cpu           # 1 of 5 checks; GPU 2/2
 water/film-on-tiles        # 1 of 3 checks; GPU 20/20
+water/height-surface       # (#3451) reads the drawn grid back (transform feedback over the tile buffer): needs GL and compute
 world/spawn-by-water       # 1 of 5 checks; GPU 15/16
 # Baselines that fail by design everywhere (#1168: the pressure pass off, the U-bend never levels); the runner skips
 # them by tag and known_failures.txt lists them (#2034).

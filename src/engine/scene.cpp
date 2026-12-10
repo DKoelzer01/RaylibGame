@@ -2,6 +2,7 @@
 #include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
+#include "fluid.h"
 #include "wind.h"
 #include "gpumem.h"
 #include "headless.h"
@@ -297,6 +298,7 @@ Scene::Scene(std::string name, bool isActive)
     depthMaterial = LoadMaterialDefault();
     waterMaterial = LoadMaterialDefault();
     water.reloadIfChanged(true);
+    if (Fluid::SurfaceDrawOn()) waterSurface.reloadIfChanged(true);
     grass.reloadIfChanged(true);
     trees.reloadIfChanged(true);
     treeDepth.reloadIfChanged(true);
@@ -447,6 +449,7 @@ void Scene::drawScene(int gamestate) {
     if (lighting.reloadIfChanged()) applyLightingShader();
     if (depth.reloadIfChanged()) depthMaterial.shader = depth.shader;
     water.reloadIfChanged();
+    if (Fluid::SurfaceDrawOn()) waterSurface.reloadIfChanged();
     grass.reloadIfChanged();
     trees.reloadIfChanged();
     treeDepth.reloadIfChanged();
@@ -833,8 +836,9 @@ void Scene::drawScene(int gamestate) {
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         constexpr int kSkyUnit = 15; // past local lights (13, 14), terrain detail (12), layers (11), wind (10)
         if (lut) { rlActiveTextureSlot(kSkyUnit); rlEnableTexture(lut); rlActiveTextureSlot(0); }
-        for (HotShader* hs : { &lighting, &trees, &water, &parts }) {
+        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
             Shader& sh = hs->shader;
+            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
             if (!lut) continue;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
@@ -1041,12 +1045,17 @@ void Scene::drawScene(int gamestate) {
         auto prepareWater = [&] {
             Shader& ws = water.shader;
             const float now = (float)fmod(GameClock(), 3600.0);
-            SetShaderValue(ws, GetShaderLocation(ws, "viewPos"), &camera.position, SHADER_UNIFORM_VEC3);
-            SetShaderValue(ws, GetShaderLocation(ws, "sunDir"), &lightDirection, SHADER_UNIFORM_VEC3);
-            SetShaderValue(ws, GetShaderLocation(ws, "skyColor"), &skyHorizon, SHADER_UNIFORM_VEC3);
-            SetShaderValue(ws, GetShaderLocation(ws, "fogColor"), &effFog, SHADER_UNIFORM_VEC3);
-            SetShaderValue(ws, GetShaderLocation(ws, "fogDensity"), &effFogDensity, SHADER_UNIFORM_FLOAT);
-            SetShaderValue(ws, GetShaderLocation(ws, "time"), &now, SHADER_UNIFORM_FLOAT);
+            // The height surface's program (#3451: water.fs with its own vertex stage) gets the same; not loaded: skipped.
+            for (Shader* s : { &ws, &waterSurface.shader }) {
+                if (s->id == 0) continue;
+                SetShaderValue(*s, GetShaderLocation(*s, "viewPos"), &camera.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, GetShaderLocation(*s, "sunDir"), &lightDirection, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, GetShaderLocation(*s, "skyColor"), &skyHorizon, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, GetShaderLocation(*s, "fogColor"), &effFog, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, GetShaderLocation(*s, "fogDensity"), &effFogDensity, SHADER_UNIFORM_FLOAT);
+                SetShaderValue(*s, GetShaderLocation(*s, "time"), &now, SHADER_UNIFORM_FLOAT);
+            }
+            ctx.waterSurfaceShader = waterSurface.shader.id ? &waterSurface.shader : nullptr;
             waterMaterial.shader = ws;
             ctx.waterMaterial = &waterMaterial;
             ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
@@ -1214,19 +1223,23 @@ void Scene::drawScene(int gamestate) {
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
             static const bool ssrAllowed = !(getenv("RAYLIBGAME_WATER_SSR") && getenv("RAYLIBGAME_WATER_SSR")[0] == '0');
-            Shader& ws = water.shader;
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
-            SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
-            SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
             if (ssr) {
                 rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
                 rlActiveTextureSlot(17); rlEnableTexture(sd);
                 rlActiveTextureSlot(0);
+            }
+            for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
+                if (s->id == 0) continue;
+                Shader& ws = *s;
+                SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
+                if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
                 SetShaderValue(ws, GetShaderLocation(ws, "ssrColor"), &u13, SHADER_UNIFORM_INT);
@@ -1332,6 +1345,7 @@ Scene::~Scene() {
     lighting.unload();
     depth.unload();
     water.unload();
+    waterSurface.unload();
     grass.unload();
     trees.unload();
     treeDepth.unload();
