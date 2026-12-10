@@ -29,6 +29,7 @@ SCENARIO("ui/damage-numbers") {
     s.tags = { "ui", "combat" };
     s.world = ScenarioWorld::Sandbox;
     s.needsRender = true;
+    s.args = { "--day" }; // daylight: the recording has to show colours over a lit creature
     s.timeout = 60.0;
 
     // The player stands at the start: animals are simulated only near a player (a bench camera in the air is none).
@@ -50,8 +51,9 @@ SCENARIO("ui/damage-numbers") {
     s.step("numbers", 10.0, [](ScenarioCtx& c) {
         const Vector3 u = Vector3Normalize(S.p);
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(u, Vector3{ 0, 1, 0 }));
-        c.camera(Vector3Add(Vector3Add(S.p, Vector3Scale(side, 5.0f)), Vector3Scale(u, 1.2f)), // 5 m to the side, 1.2 m up
-                 Vector3Add(S.p, Vector3Scale(u, 0.3f)), u);
+        const Vector3 eye = Vector3Add(Vector3Add(S.p, Vector3Scale(side, 5.0f)), Vector3Scale(u, 1.2f)); // 5 m to the side, 1.2 m up
+        const Vector3 aim = Vector3Add(S.p, Vector3Scale(u, 0.7f));
+        c.camera(eye, aim, u);
         if (c.t >= 0.4 && !S.hit) { // a hit: one number with both components
             S.hit = true;
             S.spawned0 = DamageNumbers_Spawned();
@@ -60,7 +62,7 @@ SCENARIO("ui/damage-numbers") {
             const int i = Animals_FindNet(S.net);
             if (i >= 0) Animals_HitEvent(i, e, &dealt);
             else dealt = 10.0f; // (it died or moved: the hit still shows what it would have dealt)
-            DamageNumbers_FromHit(c.body->netId, DVec3(Vector3Add(S.p, Vector3Scale(u, 0.2f))), c.body->dirToWorld(u), e, dealt, false, false);
+            DamageNumbers_FromHit(c.body->netId, DVec3(Vector3Add(S.p, Vector3Scale(u, 1.0f))), c.body->dirToWorld(u), e, dealt, false, false);
             c.eq("the hit left one number", DamageNumbers_Spawned(), S.spawned0 + 1);
             const DamageNumber* dn = nullptr;
             for (int k = 0; k < kDamageNumberRing; ++k) {
@@ -73,7 +75,7 @@ SCENARIO("ui/damage-numbers") {
         }
         if (c.t >= 0.55 && !S.crit) { // a crit: the crit flag, its own type
             S.crit = true;
-            DamageNumbers_Spawn(c.body->netId, DVec3(Vector3Add(S.p, Vector3Scale(u, 0.9f))), c.body->dirToWorld(Vector3{ 0, 1, 0 }), 9.0f, DamageType::Cold, 0.0f, DamageType::Heat, true, false);
+            DamageNumbers_Spawn(c.body->netId, DVec3(Vector3Add(S.p, Vector3Scale(u, 1.5f))), c.body->dirToWorld(Vector3{ 0, 1, 0 }), 9.0f, DamageType::Cold, 0.0f, DamageType::Heat, true, false);
             bool got = false;
             for (int k = 0; k < kDamageNumberRing; ++k) {
                 const DamageNumber* q = DamageNumbers_At(k);
@@ -83,8 +85,9 @@ SCENARIO("ui/damage-numbers") {
         }
         if (c.t >= 0.7 && !S.taken) { // a number on the player: taken
             S.taken = true;
-            const Vector3 up = player.up;
-            DamageNumbers_Spawn(0, player.position + DVec3(Vector3Scale(up, 1.0f)), c.body->dirToWorld(u), 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat, false, true);
+            // The camera flies here, not the player: the number sits in front of the camera, where a player's own would be.
+            const Vector3 ahead = Vector3Add(eye, Vector3Scale(Vector3Normalize(Vector3Subtract(aim, eye)), 1.5f));
+            DamageNumbers_Spawn(c.body->netId, DVec3(ahead), c.body->dirToWorld(u), 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat, false, true);
             bool got = false;
             for (int k = 0; k < kDamageNumberRing; ++k) {
                 const DamageNumber* q = DamageNumbers_At(k);

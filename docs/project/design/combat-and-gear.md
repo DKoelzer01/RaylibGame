@@ -105,6 +105,20 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
 - After your first hit on a species its inspect line shows "weak: blunt, resists: slash"; armour tooltips show flat
   value, per-type percentages and load class.
 
+### Floating damage numbers (#3388; spec Z:\claude-media\notes\ui\2026-12-09-3388-damage-numbers-spec.md)
+- A hit leaves a number that rises and fades (0.8 s, ring of 64, `src/space/damagenumbers.cpp`), coloured by damage type
+  (`resources/data/damage_colours.txt`, Okabe-Ito-leaning; an unknown-type row for a client's taken damage). A hit with a
+  second component (#3368) shows two numbers side by side, the hit's dealt damage split by the components' raw share. A
+  crit (the flag exists, nothing sets it until #3356) is larger and fake-bold (the default font has none). Semi-transparent
+  (peak 0.8) with a black outline; sizes scale with screen height; setting Settings > Gameplay "Damage numbers" (on).
+- Emitted from `MeleeFrame` and `PlayerShotEvent` (the local player's hits on creatures, single player and host) and from
+  `Combat_Damage` (damage taken, shown with a "-", below the centre, not rising). Positions are body-local and rebuilt
+  each frame through the body's pose (a body moves). Not shown: other players' hits, dodged or parried hits, spells.
+- A joined client predicts numbers for its own melee swings and shows damage taken in white from `MsgDamage.amount`
+  (before resistance); its shots and spells show none. Typed numbers there need a protocol byte: #3391.
+- Draw is after the 3D pass and the name plates, before the HUD (main.cpp, next to `Avatar_DrawNameplates`). Scenario
+  `ui/damage-numbers`; numbers GUESS (user to confirm in play).
+
 ### Tier placement (source: design 14, Factory page 7.2)
 The factory ladder supersedes the design's old tier labels: thrown weapons, knives, sling and hide armour at T0-1; bow,
 cast bronze heads and bronze armour at T1; crossbow and forged iron at T2; muskets, steel weapons and armour, shields

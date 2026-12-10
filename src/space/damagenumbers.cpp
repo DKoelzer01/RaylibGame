@@ -1,7 +1,6 @@
 // Floating combat damage numbers (#3388): see damagenumbers.h.
 #include "damagenumbers.h"
 #include "combat.h"
-#include "gameui.h"
 #include "menus.h"
 #include "scene.h"
 #include "worldtypes.h"
@@ -107,9 +106,11 @@ void DamageNumbers_Taken(const DVec3& playerPos, const Vector3& up, bool hasSour
 }
 
 float DamageNumbers_Alpha(float age) {
-    float t = 1.0f - age / kDamageNumberLife;
-    t = std::clamp(t, 0.0f, 1.0f);
-    return 0.65f * t;
+    // Semi-transparent so the target shows through (0.8), held for the first 0.2 s so the number can be read, then a linear
+    // fade to nothing at the end of its life (tuned in captures: a plain linear fade from 0.65 was too faint to read).
+    constexpr float kPeak = 0.8f, kHold = 0.2f;
+    const float t = (kDamageNumberLife - age) / (kDamageNumberLife - kHold);
+    return kPeak * std::clamp(t, 0.0f, 1.0f);
 }
 
 void DamageNumbers_Layout(float w1, float w2, float gap, float& x1, float& x2) {
@@ -137,23 +138,23 @@ std::string NumberText(float v, bool taken) {
 
 // One text: a black outline (four offsets) and then the colour, all at the number's fading alpha. A crit fakes bold (the
 // default font has none): the colour pass twice, 1 px apart, and a wider outline.
-void DrawNumberText(const std::string& text, int x, int y, int size, Color col, float alpha, bool crit) {
-    const int o = crit ? 2 : 1;
+void DrawNumberText(const std::string& text, int x, int y, int size, Color col, float alpha, bool crit, int px) {
+    const int bold = crit ? px : 0; // the second colour pass sits `px` to the right
     const Color black = Fade(BLACK, alpha);
-    DrawText(text.c_str(), x - o, y, size, black);
-    DrawText(text.c_str(), x + o + (crit ? 1 : 0), y, size, black);
-    DrawText(text.c_str(), x, y - 1, size, black);
-    DrawText(text.c_str(), x, y + 1, size, black);
+    DrawText(text.c_str(), x - px, y, size, black);
+    DrawText(text.c_str(), x + px + bold, y, size, black);
+    DrawText(text.c_str(), x, y - px, size, black);
+    DrawText(text.c_str(), x, y + px, size, black);
     const Color fill = Fade(col, alpha);
     DrawText(text.c_str(), x, y, size, fill);
-    if (crit) DrawText(text.c_str(), x + 1, y, size, fill);
+    if (crit) DrawText(text.c_str(), x + bold, y, size, fill);
 }
 }
 
 void DamageNumbers_Draw(Scene& world) {
     if (!settings.damageNumbers || DamageNumbers_Live() == 0) return;
-    const float hud = GameUI_HudScale();
     const int sw = GetScreenWidth(), sh = GetScreenHeight();
+    const float ui = sh / 1080.0f; // sizes are for a 1080p screen (the HUD scale is smaller than the text a hit needs)
     const Vector3 camPos = world.camera.position;
     const Vector3 camFwd = Vector3Subtract(world.camera.target, camPos);
     for (int i = 0; i < kDamageNumberRing; ++i) {
@@ -165,26 +166,28 @@ void DamageNumbers_Draw(Scene& world) {
         const Planetoid* b = n.body ? Planetoid::findNet(n.body) : nullptr;
         if (n.body && !b) continue;
         const DVec3 w = b ? b->toWorldD(n.pos) : n.pos;
-        const float rise = 0.6f * (1.0f - (1.0f - t) * (1.0f - t)); // m, ease-out
+        // m, ease-out. A number on our own player stays put: rising it would carry it up onto the crosshair.
+        const float rise = n.taken ? 0.0f : 0.6f * (1.0f - (1.0f - t) * (1.0f - t));
         const Vector3 f = Vector3Add((w - world.renderOrigin).toFloat(), Vector3Scale(n.up, rise));
         const Vector3 toNum = Vector3Subtract(f, camPos);
         if (Vector3DotProduct(toNum, camFwd) <= 0.0f || Vector3Length(toNum) > 60.0f) continue; // behind, or too far to read
         Vector2 sp = GetWorldToScreen(f, world.camera);
         if (sp.x < -60.0f || sp.x > sw + 60.0f || sp.y < -60.0f || sp.y > sh + 60.0f) continue;
         sp.x += (float)((int)((n.seed >> 8) % 29) - 14); // fans rapid hits out sideways, off the crosshair
-        if (n.taken) sp.y += 40.0f * hud;               // below the centre
-        const int size = (int)std::lround((n.crit ? 24 : 18) * hud);
+        if (n.taken) sp.y += 90.0f * ui;                // below the centre
+        const int size = std::max(14, (int)std::lround((n.crit ? 52 : 38) * ui));
+        const int px = std::max(1, (int)std::lround(2.0f * ui)); // outline width, and a crit's fake-bold offset
         const std::string t1 = NumberText(n.value > 0.0f ? n.value : n.extra, n.taken);
         const Color c1 = DamageNumbers_Colour(n.value > 0.0f ? n.type : n.extraType);
         const int x0 = (int)sp.x, y0 = (int)sp.y - size / 2;
         if (n.value > 0.0f && n.extra > 0.0f) {
             const std::string t2 = NumberText(n.extra, n.taken);
             float x1, x2;
-            DamageNumbers_Layout((float)MeasureText(t1.c_str(), size), (float)MeasureText(t2.c_str(), size), 4.0f * hud, x1, x2);
-            DrawNumberText(t1, x0 + (int)x1, y0, size, c1, alpha, n.crit);
-            DrawNumberText(t2, x0 + (int)x2, y0, size, DamageNumbers_Colour(n.extraType), alpha, n.crit);
+            DamageNumbers_Layout((float)MeasureText(t1.c_str(), size), (float)MeasureText(t2.c_str(), size), 16.0f * ui, x1, x2);
+            DrawNumberText(t1, x0 + (int)x1, y0, size, c1, alpha, n.crit, px);
+            DrawNumberText(t2, x0 + (int)x2, y0, size, DamageNumbers_Colour(n.extraType), alpha, n.crit, px);
         } else {
-            DrawNumberText(t1, x0 - MeasureText(t1.c_str(), size) / 2, y0, size, c1, alpha, n.crit);
+            DrawNumberText(t1, x0 - MeasureText(t1.c_str(), size) / 2, y0, size, c1, alpha, n.crit, px);
         }
     }
 }
@@ -289,8 +292,9 @@ TEST(DamageNumbers, ColourTableLoads) {
 }
 
 TEST(DamageNumbers, FadeAlpha) {
-    EXPECT_NEAR(DamageNumbers_Alpha(0.0f), 0.65f, 1e-5f);
-    EXPECT_NEAR(DamageNumbers_Alpha(0.4f), 0.325f, 1e-5f);
+    EXPECT_NEAR(DamageNumbers_Alpha(0.0f), 0.8f, 1e-5f);
+    EXPECT_NEAR(DamageNumbers_Alpha(0.2f), 0.8f, 1e-5f); // holds, then fades
+    EXPECT_NEAR(DamageNumbers_Alpha(0.5f), 0.4f, 1e-5f);
     EXPECT_NEAR(DamageNumbers_Alpha(0.8f), 0.0f, 1e-5f);
     EXPECT_NEAR(DamageNumbers_Alpha(2.0f), 0.0f, 1e-5f);
 }
