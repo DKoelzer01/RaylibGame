@@ -896,16 +896,17 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
         pendingBlasts.clear();
         for (const Blast& b : list) {
             ApplyBlastToAnimals(b);
+            DamageEvent e;
+            e.amount = b.damage;
+            e.type = DamageType::Heat;
+            e.status = StatusKind::Burn;
+            e.sourceId = b.source;
+            // The local player is not in gAnimalTargets (that lists the joined players only): its place is playerLocal.
+            if (here && here->name == b.body && Vector3Distance(playerLocal, b.pos.toFloat()) < b.radius) Combat_Damage(LocalSession(), e);
             for (const AnimalTarget& t : gAnimalTargets) {
-                Planetoid* body = t.session != 0 ? Planetoid::findNet(t.body) : here;
-                if (!body || body->name != b.body || Vector3Distance(t.session != 0 ? t.local : playerLocal, b.pos.toFloat()) >= b.radius) continue;
-                DamageEvent e;
-                e.amount = b.damage;
-                e.type = DamageType::Heat;
-                e.status = StatusKind::Burn;
-                e.sourceId = b.source;
-                if (t.session != 0) { if (gAnimalDamageRemote) gAnimalDamageRemote(t.session, e); }
-                else Combat_Damage(LocalSession(), e);
+                Planetoid* body = Planetoid::findNet(t.body);
+                if (t.session == 0 || !body || body->name != b.body || Vector3Distance(t.local, b.pos.toFloat()) >= b.radius) continue;
+                if (gAnimalDamageRemote) gAnimalDamageRemote(t.session, e);
             }
         }
     }
