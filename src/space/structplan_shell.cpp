@@ -269,13 +269,6 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 }
         }
     }
-    for (const auto& w : wallSet) {
-        // (#3563) Only the storey-0 walls go in the bus: the thinning pass thins the walls of storey 0, and a
-        // one-storey plan's module walls (bay k < p.storeys, tower k < p.storeys + 1) are the only wallSet
-        // entries that read k > 0.
-        if (w.first != 0) continue;
-        out.wallBus.push_back({ w.first, w.second.first, w.second.second });
-    }
     // C19 windows: per room side, a window starts at t with t % sb == sb / 2 and t..t+bw-1 all eligible
     // (exterior, not a door-gap bu, not adjacent to one); each (bu, lv) replaces the wall Block.
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
@@ -681,7 +674,6 @@ static void SpPad(SpBuilt& out, int cells) {
         door.x += cells / 2;
         door.y += cells / 2;
     }
-    for (auto& w : out.wallBus) { w[1] += cells / 2; w[2] += cells / 2; } // bu coords, as the doors
     out.size.x += 2 * cells;
     out.size.z += 2 * cells;
 }
@@ -703,7 +695,6 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
         StructPlan_PropsV2(p, L, seed, brief, out); // (#3244 E11 C30) the room props on the built shell
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
         StructPlan_LogTrimToPlanks(out);
-        if (const BuildingStyle* tst = StructStyle_Get(p.culture)) StructPlan_ThinWallsV2(m, *tst, out); // (#3563) walls one cell thick, of 1-cell Cubes
         StructPlan_Wear(out, brief, seed);
         SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
@@ -725,22 +716,6 @@ static Int3 SpMinCell(const Part& p) {
     return mn;
 }
 
-TEST(StructShell, WallBusRecorded) {
-    for (unsigned seed = 1; seed <= 5; ++seed) {
-        SiteBrief brief;
-        brief.building = "cottage"; brief.culture = "medieval"; brief.size = "tiny"; brief.storeys = 1;
-        SpBuilt out; std::vector<SpIssue> iss;
-        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss));
-        EXPECT_GE(out.wallBus.size(), 12u);
-        std::set<std::array<int, 3>> seen;
-        for (const auto& w : out.wallBus) {
-            EXPECT_EQ(w[0], 0); // one storey
-            EXPECT_GE(w[1], 1) << "the pad moved them 1 bu in";
-            EXPECT_GE(w[2], 1) << "the pad moved them 1 bu in";
-            EXPECT_TRUE(seen.insert(w).second) << "no entry appears twice";
-        }
-    }
-}
 TEST(StructShell, Skeleton) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName);
