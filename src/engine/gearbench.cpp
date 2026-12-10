@@ -18,6 +18,7 @@ struct SalvageRow { int rarity; int y0, y7; };
 std::vector<SalvageRow> gSalvage;
 int gAffixC0 = 0, gAffixC7 = 0;
 int gRerollCost[6] = {0,0,0,0,0,0}; int gRaiseCost[6] = {0,0,0,0,0,0};
+int gTransferCost[6] = {0,0,0,0,0,0};
 bool gLoaded = false;
 
 std::string Trim(const std::string& s) {
@@ -50,6 +51,7 @@ bool GearBench_LoadText(const std::string& text) {
     bool hasAffix = false;
     int rerollCost[6] = {0,0,0,0,0,0};
     int raiseCost[6] = {0,0,0,0,0,0};
+    int transferCost[6] = {0,0,0,0,0,0};
     {
         std::istringstream in(text);
         std::string line;
@@ -95,6 +97,14 @@ bool GearBench_LoadText(const std::string& text) {
                 if (!ToInt(p[2], cost) || cost < 1) return false;
                 if (raiseCost[rar] != 0) return false; // no duplicate rarity
                 raiseCost[rar] = cost;
+            } else if (p[0] == "transfer") {
+                if (p.size() != 3) return false; // transfer | rarity | cost
+                int rar = 0;
+                if (!ToInt(p[1], rar) || rar < 1 || rar > 5) return false;
+                int cost = 0;
+                if (!ToInt(p[2], cost) || cost < 1) return false;
+                if (transferCost[rar] != 0) return false; // no duplicate rarity
+                transferCost[rar] = cost;
             } else {
                 return false; // unknown row type
             }
@@ -110,7 +120,7 @@ bool GearBench_LoadText(const std::string& text) {
     gSalvage = std::move(salvage);
     gAffixC0 = affixC0;
     gAffixC7 = affixC7;
-    for (int i = 0; i < 6; ++i) { gRerollCost[i] = rerollCost[i]; gRaiseCost[i] = raiseCost[i]; }
+    for (int i = 0; i < 6; ++i) { gRerollCost[i] = rerollCost[i]; gRaiseCost[i] = raiseCost[i]; gTransferCost[i] = transferCost[i]; }
     gLoaded = true;
     return true;
 }
@@ -153,6 +163,12 @@ int GearBench_RaiseCost(int toRarity) {
     if (toRarity < 2 || toRarity > 4) return 0;
     EnsureLoaded();
     return gRaiseCost[toRarity];
+}
+
+int GearBench_TransferCost(int rarity) {
+    if (rarity < 1 || rarity > 5) return 0;
+    EnsureLoaded();
+    return gTransferCost[rarity];
 }
 
 bool GearBench_IsPlain(const std::string& cls, const std::string& data) {
@@ -372,6 +388,64 @@ GearBenchResult GearBench_Raise(Inventory& inv, int cell, uint64_t seed) {
     return result;
 }
 
+std::string GearBench_TransferError(const std::string& srcCls, const std::string& srcData, const std::string& dstCls, const std::string& dstData) {
+    if (Gear_KindsOf(srcCls).empty() || Gear_KindsOf(dstCls).empty()) return "not a gear item";
+    if (Gear_RarityOf(srcData) < 1 || Gear_AffixesOf(srcData).empty()) return "the source has no affixes to transfer";
+    if (Gear_KindsOf(srcCls) != Gear_KindsOf(dstCls)) return "the items are not the same kind";
+    if (!GearBench_IsPlain(dstCls, dstData)) return "the target must be a plain item";
+    if (Gear_TierOf(dstCls, dstData) < Gear_TierOf(srcCls, srcData)) return "the target must be the same tier or higher"; // (user 2026-12-10: same tier allowed)
+    return "";
+}
+
+GearBenchResult GearBench_Transfer(Inventory& inv, int srcCell, int dstCell, uint64_t seed) {
+    GearBenchResult result;
+    if (srcCell < 0 || srcCell >= Inventory::kCells || dstCell < 0 || dstCell >= Inventory::kCells) { result.error = "no such item"; return result; }
+    const InvSlot& srcSlot = inv.grid()[srcCell];
+    const InvSlot& dstSlot = inv.grid()[dstCell];
+    if (srcSlot.empty() || !srcSlot.hasData() || dstSlot.empty() || !dstSlot.hasData()) { result.error = "no such item"; return result; }
+    if (srcCell == dstCell) { result.error = "pick two different items"; return result; }
+    const std::string srcError = GearBench_TransferError(srcSlot.id, srcSlot.data, dstSlot.id, dstSlot.data);
+    if (!srcError.empty()) { result.error = srcError; return result; }
+    const int rarity = Gear_RarityOf(srcSlot.data);
+    const int cost = GearBench_TransferCost(rarity);
+    const std::string shard = GearBench_ShardId(rarity);
+    if (inv.count(shard) < cost) {
+        result.error = "needs " + std::to_string(cost) + " " + std::string(Gear_RarityName(rarity)) + " shards";
+        return result;
+    }
+    // Copy the strings out of the slots first (slots change)
+    const std::string srcCls = srcSlot.id;
+    const std::string srcData = srcSlot.data;
+    const std::string dstCls = dstSlot.id;
+    const std::string dstData = dstSlot.data;
+    const int dstTier = Gear_TierOf(dstCls, dstData);
+    GearSplitMix rng(seed);
+    std::string entries;
+    for (const GearAffix& a : Gear_AffixesOf(srcData)) {
+        const double d = rng.next();
+        int milli = a.milli;
+        const GearRow* row = Gear_Row(a.id);
+        if (row) {
+            float lo = 0, hi = 0;
+            Gear_Range(*row, dstTier, lo, hi);
+            const double u = (double)GearTune::kFloor[rarity] + (double)(GearTune::kCap[rarity] - GearTune::kFloor[rarity]) * d;
+            milli = (int)lround(((double)lo + (double)(hi - lo) * u) * 1000.0);
+        }
+        if (!entries.empty()) entries += ",";
+        entries += a.id + ":" + std::to_string(milli);
+    }
+    std::string newData = ItemData::Set(dstData, "r", std::to_string(rarity));
+    newData = ItemData::Set(newData, "a", entries);
+    inv.remove(shard, cost);
+    inv.takeInstance(srcCell);
+    inv.setInstanceData(dstCell, newData);
+    result.ok = true;
+    result.shard = shard;
+    result.shards = cost;
+    result.rarity = rarity;
+    return result;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3353): gear bench salvage and chosen affixes ----
 #include "unit_helpers.h"
@@ -466,6 +540,32 @@ TEST(GearBench, ReforgeCosts) {
     // Test that an invalid raise row (rarity 5) returns false and costs remain unchanged
     EXPECT_FALSE(GearBench_LoadText(minimalText + "\nraise | 5 | 2\n"));
     EXPECT_EQ(GearBench_RerollCost(3), 0);
+}
+
+TEST(GearBench, TransferCosts) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    EXPECT_EQ(GearBench_TransferCost(1), 2);
+    EXPECT_EQ(GearBench_TransferCost(2), 3);
+    EXPECT_EQ(GearBench_TransferCost(3), 4);
+    EXPECT_EQ(GearBench_TransferCost(4), 6);
+    EXPECT_EQ(GearBench_TransferCost(5), 8);
+    EXPECT_EQ(GearBench_TransferCost(0), 0);
+    EXPECT_EQ(GearBench_TransferCost(6), 0);
+
+    const std::string minimalText = "salvage | 1 | 1 | 3\nsalvage | 2 | 2 | 5\nsalvage | 3 | 3 | 8\nsalvage | 4 | 5 | 12\nsalvage | 5 | 8 | 20\naffix | 2 | 6\n";
+    EXPECT_TRUE(GearBench_LoadText(minimalText));
+    EXPECT_EQ(GearBench_TransferCost(3), 0);
+
+    EXPECT_FALSE(GearBench_LoadText(minimalText + "\ntransfer | 6 | 2\n"));
+    EXPECT_EQ(GearBench_TransferCost(3), 0);
+    EXPECT_FALSE(GearBench_LoadText(minimalText + "\ntransfer | 2 | 0\n"));
+    EXPECT_EQ(GearBench_TransferCost(3), 0);
+    EXPECT_FALSE(GearBench_LoadText(minimalText + "\ntransfer | 2 | 3\ntransfer | 2 | 4\n"));
+    EXPECT_EQ(GearBench_TransferCost(3), 0);
 }
 
 TEST(GearBench, Eligible) {
@@ -834,5 +934,162 @@ TEST(GearBench, ReforgeRefused) {
     EXPECT_EQ(r.error, "a Common item has no affixes to reroll");
     EXPECT_EQ(inv.grid()[commonCell].data, common);
     EXPECT_EQ(inv.count("shard_uncommon"), 0);
+}
+
+#include <set>
+
+TEST(GearBench, Transfer) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+    UnitTest::EnsureItemDB();
+
+    auto makeInventory = [](const std::string& srcData, const std::string& dstData, int* aOut, int* bOut) {
+        Inventory inv;
+        *aOut = inv.addInstance("weapon_sword", srcData);
+        *bOut = inv.addInstance("weapon_sword", dstData);
+        inv.add("shard_rare", 5);
+        return inv;
+    };
+
+    const std::string src = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 2, 7);
+    const std::string dst = Composed_MakeData("steel"); // tier 3, one tier above the tier-1 source
+    int a = -1, b = -1;
+    Inventory inv = makeInventory(src, dst, &a, &b);
+    ASSERT_GE(a, 0);
+    ASSERT_GE(b, 0);
+
+    GearBenchResult r = GearBench_Transfer(inv, a, b, 11);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.rarity, 2);
+    EXPECT_EQ(r.shards, 3);
+    EXPECT_EQ(r.shard, "shard_rare");
+    EXPECT_EQ(inv.count("shard_rare"), 2);
+    EXPECT_TRUE(inv.grid()[a].empty());
+    EXPECT_EQ(Gear_RarityOf(inv.grid()[b].data), 2);
+
+    const auto srcAffixes = Gear_AffixesOf(src);
+    const auto dstAffixes = Gear_AffixesOf(inv.grid()[b].data);
+    ASSERT_EQ(dstAffixes.size(), srcAffixes.size());
+    bool anyDifferent = false;
+    for (size_t i = 0; i < srcAffixes.size(); ++i) {
+        EXPECT_EQ(dstAffixes[i].id, srcAffixes[i].id);
+        if (dstAffixes[i].milli != srcAffixes[i].milli) anyDifferent = true;
+    }
+    EXPECT_TRUE(anyDifferent);
+    EXPECT_TRUE(InRange("weapon_sword", inv.grid()[b].data, 2));
+
+    int a2 = -1, b2 = -1;
+    Inventory inv2 = makeInventory(src, dst, &a2, &b2);
+    ASSERT_GE(a2, 0);
+    ASSERT_GE(b2, 0);
+    ASSERT_TRUE(GearBench_Transfer(inv2, a2, b2, 11).ok);
+    EXPECT_EQ(inv2.grid()[b2].data, inv.grid()[b].data);
+
+    std::set<std::string> distinct;
+    for (uint64_t seed = 1; seed <= 8; ++seed) {
+        int ax = -1, bx = -1;
+        Inventory invx = makeInventory(src, dst, &ax, &bx);
+        ASSERT_GE(ax, 0);
+        ASSERT_GE(bx, 0);
+        ASSERT_TRUE(GearBench_Transfer(invx, ax, bx, seed).ok);
+        distinct.insert(invx.grid()[bx].data);
+    }
+    EXPECT_GE(distinct.size(), 2u);
+}
+
+TEST(GearBench, TransferRefused) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+    UnitTest::EnsureItemDB();
+
+    const std::string src = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 2, 7);
+
+    Inventory inv;
+    const int a = inv.addInstance("weapon_sword", src);
+    const int sameTierB = inv.addInstance("weapon_sword", Composed_MakeData("bronze"));
+    inv.add("shard_rare", 5);
+    GearBenchResult r = GearBench_Transfer(inv, a, sameTierB, 11);
+    EXPECT_TRUE(r.ok) << r.error << " (a plain copy of the same tier may take the affixes: user 2026-12-10)";
+    EXPECT_EQ(inv.findInstance("weapon_sword", src), -1) << "the source copy is used up";
+    EXPECT_EQ(inv.count("shard_rare"), 5 - GearBench_TransferCost(2));
+
+    const std::string ironSrc = Gear_RollForTest("weapon_sword", Composed_MakeData("iron"), 2, 7);
+    inv = Inventory();
+    const int ironA = inv.addInstance("weapon_sword", ironSrc);
+    const int lowerTierB = inv.addInstance("weapon_sword", Composed_MakeData("bronze"));
+    inv.add("shard_rare", 5);
+    r = GearBench_Transfer(inv, ironA, lowerTierB, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "the target must be the same tier or higher");
+    EXPECT_EQ(inv.grid()[ironA].data, ironSrc);
+    EXPECT_EQ(inv.grid()[lowerTierB].data, Composed_MakeData("bronze"));
+    EXPECT_EQ(inv.count("shard_rare"), 5);
+
+    inv = Inventory();
+    const std::string pickSrc = Gear_RollForTest("tool_pickaxe", Composed_MakeData("bronze"), 2, 7); // a tool; the target is a weapon
+    ASSERT_FALSE(Gear_AffixesOf(pickSrc).empty());
+    const int chestA = inv.addInstance("tool_pickaxe", pickSrc);
+    const int swordB = inv.addInstance("weapon_sword", Composed_MakeData("iron"));
+    inv.add("shard_rare", 5);
+    r = GearBench_Transfer(inv, chestA, swordB, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "the items are not the same kind");
+    EXPECT_EQ(inv.grid()[chestA].data, pickSrc);
+    EXPECT_EQ(inv.grid()[swordB].data, Composed_MakeData("iron"));
+    EXPECT_EQ(inv.count("shard_rare"), 5);
+
+    inv = Inventory();
+    const std::string nonPlainSrc = Gear_RollForTest("weapon_sword", Composed_MakeData("iron"), 1, 5);
+    const int nonPlainA = inv.addInstance("weapon_sword", nonPlainSrc);
+    const int nonPlainB = inv.addInstance("weapon_sword", nonPlainSrc);
+    inv.add("shard_rare", 5);
+    r = GearBench_Transfer(inv, nonPlainA, nonPlainB, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "the target must be a plain item");
+    EXPECT_EQ(inv.grid()[nonPlainA].data, nonPlainSrc);
+    EXPECT_EQ(inv.grid()[nonPlainB].data, nonPlainSrc);
+    EXPECT_EQ(inv.count("shard_rare"), 5);
+
+    inv = Inventory();
+    const std::string plainSrc = Composed_MakeData("bronze");
+    const int plainA = inv.addInstance("weapon_sword", plainSrc);
+    const int plainB = inv.addInstance("weapon_sword", Composed_MakeData("iron"));
+    inv.add("shard_rare", 5);
+    r = GearBench_Transfer(inv, plainA, plainB, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "the source has no affixes to transfer");
+    EXPECT_EQ(inv.grid()[plainA].data, plainSrc);
+    EXPECT_EQ(inv.grid()[plainB].data, Composed_MakeData("iron"));
+    EXPECT_EQ(inv.count("shard_rare"), 5);
+
+    inv = Inventory();
+    const int noShardA = inv.addInstance("weapon_sword", src);
+    const int noShardB = inv.addInstance("weapon_sword", Composed_MakeData("iron"));
+    r = GearBench_Transfer(inv, noShardA, noShardB, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "needs 3 Rare shards");
+    EXPECT_EQ(inv.grid()[noShardA].data, src);
+    EXPECT_EQ(inv.grid()[noShardB].data, Composed_MakeData("iron"));
+    EXPECT_EQ(inv.count("shard_rare"), 0);
+
+    inv = Inventory();
+    const int sameA = inv.addInstance("weapon_sword", src);
+    inv.add("shard_rare", 5);
+    r = GearBench_Transfer(inv, sameA, sameA, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "pick two different items");
+    EXPECT_EQ(inv.grid()[sameA].data, src);
+    EXPECT_EQ(inv.count("shard_rare"), 5);
+
+    r = GearBench_Transfer(inv, -1, sameA, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no such item");
+    r = GearBench_Transfer(inv, 999, sameA, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no such item");
 }
 #endif
