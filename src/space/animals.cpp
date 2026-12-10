@@ -794,6 +794,9 @@ std::pair<std::string, std::string> Animals_SpeciesOf(int i) {
     const Species& s = species[animals[i].species];
     return { s.id, s.name };
 }
+int Animals_EliteOf(int index) { // (#3355) the elite modifier id of animal `index` (0: plain or out of range)
+    return index >= 0 && index < (int)animals.size() ? animals[index].elite : 0;
+}
 bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run) {
     LoadSpecies();
     const int i = SpeciesIndex(id);

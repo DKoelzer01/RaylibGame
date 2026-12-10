@@ -97,6 +97,7 @@ ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from
     h.item = p.s.item; h.itemData = p.s.itemData; h.normal = normal;
     h.addedAmount = p.s.addedAmount; h.addedType = p.s.addedType;
     h.critChance = p.s.critChance; h.critBonus = p.s.critBonus;
+    h.launcher = p.s.launcher;
     return it->second(h);
 }
 }

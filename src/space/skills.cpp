@@ -1,5 +1,6 @@
 #include "skills.h"
 #include "melee.h"
+#include "rangedweapons.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -190,6 +191,26 @@ std::string Skills_WeaponSkill(const std::string& itemId) {
         default: // Tools
             return "";
     }
+}
+
+std::string Skills_LauncherSkill(int launcherClass) {
+    switch ((LauncherClass)launcherClass) {
+        case LauncherClass::Thrown:
+        case LauncherClass::Sling:
+            return "thrown";
+        case LauncherClass::Bow:
+        case LauncherClass::Crossbow:
+            return "bows";
+        case LauncherClass::Firearm:
+            return "firearms";
+        default: // Energy, Turret, Cast
+            return "";
+    }
+}
+
+std::string Skills_RangedSkill(const std::string& itemId) {
+    const Launcher* l = Launcher_ForItem(itemId);
+    return l ? Skills_LauncherSkill((int)l->cls) : std::string();
 }
 
 namespace { constexpr double kFillWindow = 600.0; } // s: ground the player filled stays "theirs" this long
@@ -624,7 +645,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
         "knives_unarmed_speed", "knives_unarmed_damage", "knives_unarmed_poise",
         "shields_block", "shields_parry_window",
-        "armour_load", "armour_light_load", "armour_heavy_flat" };
+        "armour_load", "armour_light_load", "armour_heavy_flat",
+        "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage" };
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
@@ -634,9 +656,9 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SkillDef& s : Skills_All()) EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
 }
 
-TEST(SkillsCombatData, SixTreesLoad) { // (#3358)
+TEST(SkillsCombatData, NineTreesLoad) { // (#3358)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
-    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour" };
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown" };
     for (const char* id : ids) {
         const SkillDef* d = Skills_Find(id);
         ASSERT_NE(d, nullptr) << id;
@@ -650,11 +672,11 @@ TEST(SkillsCombatData, SixTreesLoad) { // (#3358)
 TEST(SkillsCombatData, CombatLevelSumsThem) { // (#3358)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     SkillState s;
-    EXPECT_EQ(Skills_CombatLevel(s), 6) << "unstarted counts 1 per skill";
+    EXPECT_EQ(Skills_CombatLevel(s), 9) << "unstarted counts 1 per skill";
     s.xp["blades"] = Skills_XpForLevel(2);
-    EXPECT_EQ(Skills_CombatLevel(s), 7);
+    EXPECT_EQ(Skills_CombatLevel(s), 10);
     s.xp["shields"] = Skills_XpForLevel(2) + Skills_XpForLevel(3);
-    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour" };
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown" };
     int expected = 0;
     for (const char* id : ids) expected += Skills_Level(s, id);
     EXPECT_EQ(Skills_CombatLevel(s), expected);
@@ -724,7 +746,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 13u);
+    EXPECT_EQ(Skills_All().size(), 16u);
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -990,5 +1012,56 @@ TEST(SkillsCombat, WeaponSkill) {
     EXPECT_EQ(Skills_WeaponSkill("weapon_knife"), "knives_unarmed");
     EXPECT_EQ(Skills_WeaponSkill(""), "knives_unarmed");
     EXPECT_EQ(Skills_WeaponSkill("tool_pickaxe"), "");
+}
+
+TEST(SkillsCombat, RangedSkillMapping) {
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Thrown), "thrown");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Sling), "thrown");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Bow), "bows");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Crossbow), "bows");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Firearm), "firearms");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Energy), "");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Turret), "");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Cast), "");
+
+    EXPECT_EQ(Skills_RangedSkill("weapon_bow"), "bows");
+    EXPECT_EQ(Skills_RangedSkill("weapon_sling"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("throwing_stone"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("weapon_spear"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("weapon_sword"), "");
+    EXPECT_EQ(Skills_RangedSkill(""), "");
+}
+
+TEST(SkillsCombatData, RangedEventsAndStats) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+
+    SkillState s;
+    Skills_Event(s, "hit_bows", 1.8);
+    EXPECT_NEAR(s.xp["bows"], 7.2, 1e-9);
+    Skills_Event(s, "kill_bows", 1.0);
+    EXPECT_NEAR(s.xp["bows"], 13.2, 1e-9);
+    Skills_Event(s, "hit_firearms", 1.0);
+    EXPECT_NEAR(s.xp["firearms"], 4.0, 1e-9);
+    Skills_Event(s, "hit_thrown", 1.0);
+    EXPECT_NEAR(s.xp["thrown"], 4.0, 1e-9);
+    Skills_Event(s, "kill_thrown", 1.0);
+    EXPECT_NEAR(s.xp["thrown"], 10.0, 1e-9);
+    EXPECT_EQ(s.xp.count("blades"), 0u);
+
+    s.ranks["steady_aim"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "bows_damage"), 1.10, 1e-9);
+
+    s.ranks["quick_draw"] = 5;
+    s.ranks["quiver_discipline"] = 10;
+    EXPECT_NEAR(Skills_Stat(s, "bows_draw"), 1.0 + 0.15 + 0.20, 1e-9);
+
+    s.ranks["strong_arm"] = 10;
+    s.ranks["precision_toss"] = 9;
+    EXPECT_NEAR(Skills_Stat(s, "thrown_damage"), 1.38, 1e-9);
+
+    s.ranks["ball_weight"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "firearms_poise"), 1.20, 1e-9);
+
+    EXPECT_DOUBLE_EQ(Skills_Stat(s, "blunt_damage"), 1.0);
 }
 #endif
