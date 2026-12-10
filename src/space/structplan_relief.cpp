@@ -507,7 +507,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (ground) windows.push_back(i);
         }
 
-        // (3) A planter box cell for each kept window: outside the wall, one bu out, at the sill height.
+        // (3) A planter box cell for each kept window: the cell right outside the wall face (the pane fills the wall's
+        // outer layer), at the sill height; the sill Board there is removed in (4).
         std::vector<Int3> boxes;
         const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         for (size_t wi = 0; wi < windows.size(); wi += 2) {
@@ -537,7 +538,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                             break;
                         }
                     if (inFp) continue;
-                    boxes.push_back({ c.first.x + 2 * d.x, yb - 1, c.first.z + 2 * d.z });
+                    boxes.push_back({ c.first.x + d.x, yb - 1, c.first.z + d.z });
                     break;
                 }
             }
@@ -823,6 +824,8 @@ TEST(StructRelief, WindowBoxes) {
 
     int total = 0;
     int leaves = 0;
+    int foliage = 0;
+    int againstWall = 0;
     for (unsigned seed = 0; seed < 10; ++seed) {
         SiteBrief brief;
         brief.building = "cottage";
@@ -859,9 +862,38 @@ TEST(StructRelief, WindowBoxes) {
                 if (out.parts[i].material == leafM) ++leaves;
             }
         }
+
+        // Every planter foliage slab must sit against a non-foliage part: the box touches the wall it hangs on.
+        std::map<std::array<int, 3>, size_t> owner;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) owner[{ c.first.x, c.first.y, c.first.z }] = i;
+        }
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Slab || out.roles[i] != SpRole::Trim) continue;
+            if (out.parts[i].material != (uint8_t)leafM) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                const Int3 f = c.first;
+                ++foliage;
+                const Int3 nbrs[4] = { { f.x + 1, f.y, f.z }, { f.x - 1, f.y, f.z }, { f.x, f.y, f.z + 1 }, { f.x, f.y, f.z - 1 } };
+                for (const Int3& n : nbrs) {
+                    auto it = owner.find({ n.x, n.y, n.z });
+                    if (it == owner.end()) continue;
+                    const Part& q = out.parts[it->second];
+                    if (q.type == PartType::Slab && out.roles[it->second] == SpRole::Trim && q.material == (uint8_t)leafM) continue;
+                    ++againstWall;
+                    break;
+                }
+            }
+        }
     }
     EXPECT_GT(total, 3);
     EXPECT_GT(leaves, 3); // foliage on top of the planters (other oak slabs in the shell make total larger)
+    EXPECT_GT(foliage, 0);
+    EXPECT_EQ(againstWall, foliage) << "planter foliage floats off the wall";
 }
 
 TEST(StructRelief, Balcony) {
