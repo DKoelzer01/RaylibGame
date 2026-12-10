@@ -4776,9 +4776,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                             if (dl > 1e-4f) {
                                 downhill = Vector3Scale(downhill, 1.0f / dl);
                                 const float steep = std::clamp((0.97f - upN) / 0.6f, 0.0f, 1.0f);
+                                // (#3420) Only water that moves, or a real fall: a film at rest tilted past 14 degrees by the
+                                // chunk lattice was forced to 3 * steep m/s and drew a stripe mosaic of fast water.
+                                const bool runs = simSpeed > 0.05f || steep >= 0.5f;
                                 const Vector3 f = Vector3Add(Vector3Scale(along, 1.0f - steep), Vector3Scale(downhill, steep));
                                 const float fl = Vector3Length(f);
-                                if (fl > 1e-4f) { simFlow = Vector3Scale(f, 1.0f / fl); simSpeed = std::min(4.0f, std::max(simSpeed, 3.0f * steep)); }
+                                if (runs && fl > 1e-4f) { simFlow = Vector3Scale(f, 1.0f / fl); simSpeed = std::min(4.0f, std::max(simSpeed, 3.0f * steep)); }
                             }
                         }
                         if (sim.moving(bp)) {

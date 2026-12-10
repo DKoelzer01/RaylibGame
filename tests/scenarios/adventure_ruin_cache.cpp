@@ -9,6 +9,8 @@
 #include "cacheopeners.h"
 #include "factory.h"
 #include "gameui.h"
+#include "gear.h"
+#include "gearloot.h"
 #include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
@@ -130,6 +132,13 @@ SCENARIO("adventure/ruin-cache") {
         return true;
     });
     s.step("charged: half the hold opens nothing", 10.0, [](ScenarioCtx& c) {
+        static bool lootSet = false; // (once, at the step's first frame: the drop table is set before the hold starts)
+        if (!lootSet) {
+            std::string e;
+            c.check("a table that always drops a Rare stone sword from a small cache",
+                    GearLoot_LoadText("source cache_small | chance 100 | weights 0 0 1 0 0 0\npool 0 | weapon_sword stone - -\n", e), e);
+            lootSet = true;
+        }
         charge = 1.0f;
         Aim(c, kSmall);
         if (!HoldE(c, kCacheHoldSeconds * 0.5, 0.5)) return false;
@@ -142,10 +151,18 @@ SCENARIO("adventure/ruin-cache") {
         if (!HoldE(c, kCacheHoldSeconds + 0.4, 1.0)) return false;
         c.check("opened", Opened(c, kSmall));
         c.eq("the charge spent once", spends, 1);
-        // (#2072 slice 2) What it holds is caches.txt's roll (unit-tested: Caches.*); a small cache holds 2 rewards.
-        c.eq("a small cache's 2 result lines", (int)RuinCache_LastResult().size(), 2);
+        // (#2072 slice 2) What it holds is caches.txt's roll (unit-tested: Caches.*); a small cache holds 2 rewards plus its gear line.
+        c.eq("a small cache's 2 rewards plus its gear line", (int)RuinCache_LastResult().size(), 3);
+        c.check("the gear line", RuinCache_LastResult().back() == "Rare stone sword", RuinCache_LastResult().back());
+        c.eq("one sword copy in the bag", inventory.countInstances("weapon_sword"), 1);
+        for (const InvSlot& sl : inventory.grid())
+            if (sl.id == "weapon_sword" && sl.hasData()) {
+                c.eq("it is Rare", Gear_RarityOf(sl.data), 2);
+                c.eq("with 2 affixes", (int)Gear_AffixesOf(sl.data).size(), 2);
+            }
         for (const std::string& l : RuinCache_LastResult()) c.note("reward: " + l);
         c.metric("result lines", (double)RuinCache_LastResult().size(), "");
+        GearLoot_Load(); // the shipped table again
         return true;
     });
     s.step("E on it again: empty, nothing more", 10.0, [](ScenarioCtx& c) {

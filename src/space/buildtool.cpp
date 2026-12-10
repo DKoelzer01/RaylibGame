@@ -35,6 +35,7 @@
 #include "teamstore.h"  // (#2072) a joined client's team: its alternate recipes
 #include "navigation.h" // (#2072) Nav_MinimapRect: the cache panel keeps clear of the minimap
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
+#include "skills.h"     // (#3352) Skills_CombatLevel: the gear roll
 #include "playersession.h"
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
@@ -1186,9 +1187,12 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         std::vector<std::pair<std::string, int>> overflow;
         std::vector<PartEdit> edits;
         std::string why;
-        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
+        CacheGear gear; // (#3352) the gear drop: the local player (0), rolled with this player's combat level
+        gear.combatLevel = Skills_CombatLevel(LocalSession().skills);
+        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*cb, *cp, edits); // everyone sees it opened
         for (const auto& [item, n] : overflow) Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)n * 100 });
+        for (const InvSlot& s : gear.found) if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s); // (#3352) a full bag drops it at the player
         std::vector<std::string> lines;
         for (const CacheRoll& r : rolls) lines.push_back(r.text);
         RuinCache_ShowResult(CacheKindOf(q), lines);
