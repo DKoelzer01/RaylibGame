@@ -50,7 +50,7 @@ SCENARIO("terrain/mine-fragment-yield") {
         const float radius = 1.2f;
         TerrainEdit fill{};
         fill.fill = true; fill.center = c.body->toLocal(centreRender); fill.radius = radius; fill.paint = (int)VoxelMaterial::Gravel;
-        ApplyTerrainEdit(*c.body, fill);
+        ApplyTerrainEdit(*c.body, fill, EditCause::Test);
         const double expected = 1.8 * (4.0 / 3.0) * PI * radius * radius * radius; // the placed-ground rate a m^3
         const float near = radius + 0.6f;
         // The aim grid over the fragment's face: -1.0 .. 1.0 m across and up, every 0.5 m.

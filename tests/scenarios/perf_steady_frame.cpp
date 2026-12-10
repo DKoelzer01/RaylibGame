@@ -82,7 +82,7 @@ SCENARIO("perf/steady-frame") {
             S.eye = Vector3Add(S.eye, Vector3Scale(S.ax, 30.0f));
             S.at = Vector3Add(S.at, Vector3Scale(S.ax, 30.0f));
             TerrainEdit cut{ Vector3Add(S.eye, Vector3Scale(S.up, -3.0f)), 1.5f, -1.0f, true };
-            ApplyTerrainEdits(*c.body, &cut, 1);
+            ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
             gTimeSkipSeconds = BodyHourSeconds(c.world);
         }
         if (c.t > 3.0 && WorldIdle()) {

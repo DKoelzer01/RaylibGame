@@ -2616,7 +2616,7 @@ static void CrustLava() {
         TerrainEdit e;
         e.center = at; e.radius = 0.55f * cell; e.strength = 0.0f;
         e.fill = true; e.paint = (int)VoxelMaterial::Basalt;
-        ApplyTerrainEdits(*p, &e, 1);
+        ApplyTerrainEdits(*p, &e, 1, EditCause::Fluid);
     }
 }
 

@@ -90,7 +90,7 @@ SCENARIO("fluid/pond") {
                 cut.push_back({ S.at(d, floorH - 0.5f), 3.5f, -1.0f, true });
             }
         }
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         S.pit = S.at(S.along(S.r + 14.0f), floorH - 4.5f);
         S.mid = S.at(S.along(S.r * 0.3f), S.level - 0.3f);
         return true;
