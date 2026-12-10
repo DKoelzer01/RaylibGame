@@ -516,6 +516,8 @@ the earlier playtest batches is in git history and the closed issues.
   borders), reach (64 cells up, 3 columns sideways) and the skipped receivers (sources, sinks, another fluid) are the
   implementer's guesses (`PlaceOwed`, fluid.cpp); water that fits nowhere in reach is counted as the ledger's `displaced`.
   Only edits that ADD ground displace (terrain placing, parts): lava cooling to rock (`CrustLava`) still consumes its lava.
+- Verbatim (18:45 CST): "All fluids displace". Ground placed into lava (or any other fluid kind) displaces it the same way as
+  water; kinds still never mix (a cell holding another fluid is skipped).
 
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
