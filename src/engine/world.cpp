@@ -597,6 +597,7 @@ static void SyncGrassBlockers(Planetoid& p) {
     bool changed = false;
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
     if (!changed) return;
+    PROFILE_SCOPE("grass blockers");
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         if (pl->cells.empty()) continue;
