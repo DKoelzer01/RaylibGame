@@ -47,6 +47,9 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
 // first (the bench is the anvil), then the copy is found by its class and record.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed) {
     GearBenchResult result;
+    if (op != 1 && op != 2) { result.error = "unknown bench action"; return result; }
+    if (item.empty() || item.size() > 64 || data.empty() || data.size() > 255 || !ItemData::Valid(data) || Gear_KindsOf(item).empty()) { result.error = "bad bench request"; return result; }
+    if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
     if (anvilDist < 0.0 || anvilDist > kGearBenchRange) { result.error = "Needs an anvil within 4 m"; return result; }
     const int cell = inv.findInstance(item, data);
     if (cell < 0) { result.error = "no such item"; return result; }
@@ -249,5 +252,34 @@ TEST(GearBenchPlay, UnknownItemOrAction) {
     r = GearBenchPlay_Apply(inv, 3, "weapon_sword", data, "", 2.0, 1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "unknown bench action");
+}
+
+TEST(GearBenchPlay, RejectsMalformedFields) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    const std::string data = ItemData::Set(Composed_MakeData("bronze"), "r", "2");
+    inv.addInstance("weapon_sword", data);
+    inv.add("shard_uncommon", 5);
+
+    // Every refused call leaves the held copy and the shards untouched.
+    auto refused = [&](int op, const std::string& item, const std::string& rec, const std::string& affix, const char* want) {
+        const GearBenchResult r = GearBenchPlay_Apply(inv, op, item, rec, affix, 2.0, 1);
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(r.error, want);
+        EXPECT_NE(inv.findInstance("weapon_sword", data), -1);
+        EXPECT_EQ(inv.count("shard_uncommon"), 5);
+    };
+    refused(0, "weapon_sword", data, "", "unknown bench action");
+    refused(3, "weapon_sword", ItemData::Set(data, "r", "1"), "", "unknown bench action");
+    refused(1, "", data, "", "bad bench request");
+    refused(1, "weapon_sword", "not a record", "", "bad bench request");
+    refused(1, "stone", data, "", "bad bench request");
+    refused(2, "weapon_sword", data, "", "bad bench request");
+    refused(2, "weapon_sword", data, "Dmg Pct;x", "bad bench request");
+    refused(2, "weapon_sword", data, std::string(30, 'a'), "bad bench request");
 }
 #endif

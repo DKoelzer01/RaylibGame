@@ -9,6 +9,7 @@
 #include <cctype>
 #include <fstream>
 #include <sstream>
+#include <climits>
 
 namespace {
 // The bench tables (resources/data/gear_bench.txt). Loaded once from the data file, or swapped by a test.
@@ -33,6 +34,7 @@ bool ToInt(const std::string& v, long& out) {
     char* end = nullptr;
     const long n = strtol(v.c_str(), &end, 10);
     if (!end || end == v.c_str() || *end != '\0') return false;
+    if (n < (long)INT_MIN || n > (long)INT_MAX) return false;
     out = n;
     return true;
 }
@@ -60,6 +62,7 @@ bool GearBench_LoadText(const std::string& text) {
                 const int y0 = (int)n;
                 if (!ToInt(p[3], n)) return false;
                 const int y7 = (int)n;
+                if (y0 < 0 || y7 < 0) return false;
                 salvage.push_back({ (int)(long)strtol(p[1].c_str(), nullptr, 10), y0, y7 });
             } else if (p[0] == "affix") {
                 if (p.size() != 3) return false; // affix | c0 | c7
@@ -68,6 +71,7 @@ bool GearBench_LoadText(const std::string& text) {
                 affixC0 = (int)n;
                 if (!ToInt(p[2], n)) return false;
                 affixC7 = (int)n;
+                if (affixC0 < 1 || affixC7 < 1) return false;
                 hasAffix = true;
             } else {
                 return false; // unknown row type
@@ -153,6 +157,9 @@ GearBenchResult GearBench_Salvage(Inventory& inv, int cell) {
     if (rarity < 1) { result.error = "nothing to salvage from a Common item"; return result; }
     const int n = GearBench_SalvageYield(rarity, Gear_TierOf(cls, data));
     const std::string shard = GearBench_ShardId(rarity);
+    Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr; ++trial.muted;
+    trial.takeInstance(cell);
+    if (trial.addAmount(shard, n) > 0.0) { result.error = "no room for the shards"; return result; }
     inv.takeInstance(cell);
     inv.add(shard, n);
     result.ok = true;
@@ -341,6 +348,46 @@ TEST(GearBench, Salvage) {
     r = GearBench_Salvage(inv, -1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "no such item");
+}
+
+TEST(GearBench, SalvageNeedsRoom) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string rareSword = ItemData::Set(sword, "r", "2");
+    const int tmp = inv.addInstance("weapon_sword", rareSword);
+    ASSERT_GE(tmp, 0);
+    inv.grid()[Inventory::kOffHand] = inv.takeInstance(tmp);
+    while (inv.addInstance("weapon_sword", sword) >= 0) {}
+    GearBenchResult r = GearBench_Salvage(inv, Inventory::kOffHand);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no room for the shards");
+    EXPECT_EQ(inv.grid()[Inventory::kOffHand].id, "weapon_sword");
+    EXPECT_EQ(inv.grid()[Inventory::kOffHand].data, rareSword);
+    EXPECT_EQ(inv.count("shard_rare"), 0);
+}
+
+TEST(GearBench, LoadTextRejectsBadNumbers) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    const std::string good = "salvage|1|1|3\nsalvage|2|2|5\nsalvage|3|3|8\nsalvage|4|5|12\nsalvage|5|8|20\naffix|2|6\n";
+    EXPECT_TRUE(GearBench_LoadText(good));
+    EXPECT_FALSE(GearBench_LoadText("salvage|1|1|3\nsalvage|2|2|5\nsalvage|3|3|8\nsalvage|4|5|12\nsalvage|5|8|20\naffix|0|6\n"));
+    EXPECT_EQ(GearBench_AffixCost(0), 2);
+    EXPECT_FALSE(GearBench_LoadText("salvage|1|1|3\nsalvage|2|2|5\nsalvage|3|3|8\nsalvage|4|5|12\nsalvage|5|8|20\naffix|2|-1\n"));
+    EXPECT_EQ(GearBench_AffixCost(0), 2);
+    EXPECT_FALSE(GearBench_LoadText("salvage|1|-1|3\nsalvage|2|2|5\nsalvage|3|3|8\nsalvage|4|5|12\nsalvage|5|8|20\naffix|2|6\n"));
+    EXPECT_EQ(GearBench_AffixCost(0), 2);
+    EXPECT_FALSE(GearBench_LoadText("salvage|1|99999999999|3\nsalvage|2|2|5\nsalvage|3|3|8\nsalvage|4|5|12\nsalvage|5|8|20\naffix|2|6\n"));
+    EXPECT_EQ(GearBench_AffixCost(0), 2);
 }
 
 TEST(GearBench, AddAffix) {
