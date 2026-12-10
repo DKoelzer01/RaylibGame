@@ -93,6 +93,14 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
   stops; its parent starts a fresh subagent from that handoff.
+- **Local models draft, Claude checks (user, 2026-12-10, #3605; reversible):** Claude does high-level planning, design and
+  architecture; the Qwen4 stack does mid-level design and implementation. Topic subagents no longer write specs, the split
+  into code_worker jobs, first-pass diff reviews or CI failure triage themselves: a delegate drafts each one (`delegate_request`;
+  envelope kinds `build`, `review`, `triage` in docs/delegates/protocol.md). The subagent checks the draft against the issue
+  and the vision (docs/project/README.md, decisions.md), then accepts it or sends ONE correction back; after a second miss it
+  escalates to its coordinator. Coordinators keep architecture, cross-topic design and the final review before `ready`.
+  What a subagent still writes by hand (envelopes, its one correction, verdicts, PR bodies, notes, the code-worker.md
+  manual-edit exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
   (`tools/coord/cycle_session.sh check <name>`, write `build/session-handoff.md` with done, PRs, next, blocked, then
   `tools/coord/cycle_session.sh self` and end the turn); **coordinators restart at 250K, between tasks only** (also the

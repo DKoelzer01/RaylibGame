@@ -24,6 +24,23 @@ Conditions that stop the delegate and come back: a decision only the user can ma
 files, a test that cannot be written, two failed jobs on one chunk, any doubt about a card marked session-claim.
 ```
 
+### Envelope kinds (user, 2026-12-10, #3605: local models draft, Claude checks)
+Add a line `kind: build | review | triage` under `issue:` (no line = `build`). The requester (a Claude subagent) checks
+the result against the issue and the vision and accepts it or sends ONE correction: a new envelope of the same kind
+whose Known section names what was wrong. A second miss goes to the requester's coordinator.
+- **build** (today's flow): the delegate writes the specs, splits them into code_worker chunks, runs `spec_lint` and
+  queues the batch (section 2). For a task too big for one envelope, the first `build` run may return only the split
+  (`status: partial`, the chunk list with files, ranges and tests under "Not done"), for the requester to accept before
+  the specs are queued.
+- **review** (budget 0 jobs): Known names the batch (`code_worker_batch`) or the job ids, the issue's acceptance points
+  and anything to watch. The delegate reads every job's diff and its test result and reports one verdict per job under
+  "Done": `<job id> ok | nit | wrong | unsure: <file:line> <why>`, plus, for `wrong`, the spec change that would fix it.
+  It queues nothing.
+- **triage** (budget 0 jobs): Known names the CI run (`ci_summary` or `gh_ci_summary` id) or the failing test and the
+  branch. The delegate reads the summary (and only the log lines it needs) and checks tools/ci/known_failures.txt. It
+  reports per failure: known (#N) or new, the likely cause with `file:line` evidence, and a ready-to-send `build`
+  envelope for the fix under "Escalations". It queues nothing.
+
 ### Envelope checklist (from the UI/UX pilot, #3024; each line is a run that was lost without it)
 - **Reading cap:** "spend at most 15 minutes reading before writing specs". Without it a delegate in a large UI file read
   and re-specced for ~2 h (run 5); with it specs were queued in ~10 min (run 6).

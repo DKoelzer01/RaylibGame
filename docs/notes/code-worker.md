@@ -21,9 +21,12 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     tool timeout, repeating until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling calls. Then pick up the
     result (`delegate_report`, the job output). (Two coordinators idled for hours on 2026-12-08 after ending a turn with a
     job or delegate pending and nothing to wake them.)
-  - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
-    spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
-    role that reads every diff before `ready`).
+  - **Review (reworked 2026-12-10, #3605):** every diff is read, in three layers. A `review` delegate does the first pass
+    (one verdict per job: ok / nit / wrong, with the line and why). The topic subagent checks those verdicts against the
+    issue and opens the diffs the delegate flagged or was unsure of. The coordinator does the final review before `ready`
+    (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the spec (through the delegate, one
+    correction) and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the
+    coordinator who does the final review).
   - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
     sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
     a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
@@ -31,5 +34,6 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
   - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
-  - Design, architecture, planning and review stay with the session; code_worker writes the code.
+  - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
+    splits, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude checks"); code_worker writes the code.
   Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
