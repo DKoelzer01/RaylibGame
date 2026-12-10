@@ -3563,6 +3563,31 @@ TEST(FluidReclassify, SourcesSinksAndOtherFluidsTakeNoDisplacedWater) {
     EXPECT_EQ((int)b->fill[Idx(3, 4, 9)], 255);
 }
 
+// All fluids displace (user 2026-12-09 18:45: "All fluids displace"): a pond of kind 1 (lava) is pushed up like water, the
+// receiving cells take its kind, and a cell holding water (kind 0) is not mixed into: the lava goes past it.
+TEST(FluidReclassify, ALavaPondIsDisplacedLikeWaterAndNeverMixesWithWater) {
+    ReclassRig rig;
+    Brick* b = rig.Put(rig.Wet(0, 0, 0, PlaneGround(2.0f), [](int, int, int z) { return z < 6 ? 255 : 0; }));
+    for (int i = 0; i < B3; ++i) if (b->fill[i] > 0) b->flags[i] = (uint8_t)((b->flags[i] & ~kKindMask) | (1 << kKindShift));
+    const int wet = Idx(3, 4, 6);
+    b->fill[wet] = 50; // water in the lava's way (kind 0)
+    const long long before = rig.Water();
+    EXPECT_EQ(before, 4LL * 256 * 255 + 50);
+    rig.Reclassify(PlaneGround(4.0f), false);
+    EXPECT_EQ(rig.Owed(), 2LL * 256 * 255) << "positive control: 130,560 units of lava lost their cells";
+    const long long unplaced = PlaceOwed(rig.site);
+    EXPECT_EQ(unplaced, 0);
+    ExpectBalanced(rig, before, unplaced);
+    EXPECT_EQ((int)b->fill[wet], 50) << "the water cell is untouched";
+    EXPECT_EQ((int)CellKind(b->flags[wet]), 0) << "and stays water";
+    for (int z = 7; z <= 8; ++z) {
+        EXPECT_EQ((int)b->fill[Idx(3, 4, z)], 255) << "the lava went past it, z " << z;
+        EXPECT_EQ((int)CellKind(b->flags[Idx(3, 4, z)]), 1) << "kept its kind, z " << z;
+    }
+    EXPECT_EQ((int)b->fill[Idx(3, 4, 9)], 0);
+    EXPECT_EQ((int)CellKind(b->flags[Idx(3, 4, 4)]), 1) << "the lava that stayed is lava";
+}
+
 // An edit that adds no ground (a lava crust: the rock is the lava; strength 0 fills) keeps the old behaviour: the cell's fluid
 // is consumed, nothing is pushed into the neighbours and the ledger counts nothing.
 TEST(FluidReclassify, AnEditThatAddsNoGroundDisplacesNothing) {

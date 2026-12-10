@@ -69,15 +69,16 @@ void Build(ScenarioDef& s) {
     s.step("pour 1.9 m^3 into a corner and let it rest", 60.0, [](ScenarioCtx& c) {
         static double nextPour = 0.0;
         if (c.t < 0.1) nextPour = 0.0;
-        if (c.t >= nextPour && c.t < 2.0) {
+        if (c.t >= nextPour && c.t < 4.0) { // gently: 0.05 m^3 every 0.1 s (2 m^3), so the pen is not sloshing when the block goes in
             nextPour = c.t + 0.1;
-            Fluid::Pour(*c.body, S.at(S.cell(1, S.base.x), S.floorTop() + 0.6f, S.cell(1, S.base.z)), 0.1f);
+            Fluid::Pour(*c.body, S.at(S.cell(1, S.base.x), S.floorTop() + 0.6f, S.cell(1, S.base.z)), 0.05f);
         }
-        return c.t > 14.0;
+        return c.t > 24.0;
     });
     s.step("build the block in the water, let the level settle", 60.0, [](ScenarioCtx& c) {
         if (!S.placed) {
             S.placed = true;
+            c.cue(); // --record-start finds the moment the block goes in
             S.v0 = Fluid::GetStats().volume; S.l0 = Fluid::GetLedger(); S.level0 = S.level(*c.body);
             const uint8_t mat = (uint8_t)std::max(0, BuildMaterialForItem("stone_brick"));
             for (int x = 2; x <= 3; ++x)
