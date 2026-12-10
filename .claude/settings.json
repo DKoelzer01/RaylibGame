@@ -65,6 +65,17 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "powershell",
+            "command": "$f = Join-Path \"$env:CLAUDE_PROJECT_DIR\" '.claude/hooks/read-size.ps1'; if (-not (Test-Path $f)) { $r = git rev-parse --show-toplevel 2>$null; if ($r) { $f = Join-Path $r '.claude/hooks/read-size.ps1' } }; if (Test-Path $f) { & $f; exit $LASTEXITCODE }",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
