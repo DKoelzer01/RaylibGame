@@ -34,9 +34,10 @@ SCENARIO("ui/damage-numbers-taken") {
             ? Vector3{ (float)(local.x / len), (float)(local.y / len), (float)(local.z / len) }
             : Vector3{ 0, 1, 0 };
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
-        // The camera frames the hit: 1.7 m above the player, 5 m to the side, angled 0.5 m down toward the number.
-        const Vector3 eye = local.toFloat() + up * 1.7f;
-        const Vector3 aim = eye + side * 5.0f - up * 0.5f;
+        // The camera frames the number: 1.7 m above the player, 1.5 m back from it, looking at the spot 0.8 m ahead of the player and 1 m above its feet.
+        const Vector3 feet = local.toFloat();
+        const Vector3 eye = feet + up * 1.7f - side * 1.5f;
+        const Vector3 aim = feet + up * 1.0f + side * 0.8f;
         c.camera(eye, aim, up);
 
         static int N = 0;
