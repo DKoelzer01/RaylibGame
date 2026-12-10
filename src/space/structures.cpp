@@ -1363,7 +1363,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = builtTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); } // (#3544) a damaged count stops at the first bad read
         return true;
     }
     if (strcmp(tok, "structure_site") == 0) {
@@ -1376,14 +1376,14 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "structure_kinds") == 0) {
         size_t n = 0; char k[32];
-        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) if (fscanf(f, " %31s", k) == 1) foundKinds.insert(k);
+        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) { if (fscanf(f, " %31s", k) != 1) break; foundKinds.insert(k); } // (#3544)
         return true;
     }
     if (strcmp(tok, "structure_found") == 0) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = foundTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); } // (#3544) a damaged count stops at the first bad read
         return true;
     }
     if (strcmp(tok, "structure_break") == 0) { // (#1641 slice 2c) a prop that breaks open
@@ -1851,3 +1851,28 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests: a damaged count in a structure line ends at the end of the file (#3544) ----
+#include "unit_helpers.h"
+#include <chrono>
+TEST(StructuresSave, ADamagedCountDoesNotHangTheLoad) {
+    // One token per loop, each with a count far past the numbers on its line (a damaged %zu read): the loop keeps
+    // reading until the file ends.
+    Structures_Reset();
+    const char* tokens[] = { "structure_tiles", "structure_found", "structure_kinds" };
+    const char* texts[] = { "terra 300000000 5 6\n", "terra 300000000 5\n", "300000000 ruin camp\n" };
+    for (size_t i = 0; i < 3; ++i) {
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        fputs(texts[i], f);
+        rewind(f);
+        const auto t0 = std::chrono::steady_clock::now();
+        EXPECT_TRUE(Structures_LoadLine(tokens[i], f));
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); // s
+        fclose(f);
+        EXPECT_LT(seconds, 2.0) << tokens[i]; // s: without the stop each call makes 300 million failing reads, far longer
+    }
+    Structures_Reset();
+}
+#endif
