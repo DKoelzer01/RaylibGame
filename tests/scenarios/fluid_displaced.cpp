@@ -83,7 +83,9 @@ void Build(ScenarioDef& s) {
     s.step("pour 1.9 m^3 into a corner and let it rest", 60.0, [](ScenarioCtx& c) {
         static double nextPour = 0.0;
         if (c.t < 0.1) nextPour = 0.0;
-        if (c.t >= nextPour && c.t < 4.0) { // gently: 0.05 m^3 every 0.1 s (2 m^3), so the pen is not sloshing when the block goes in
+        // The 1e-6 s: nextPour lands exactly on a frame (6 frames after the last pour) and `>=` on it is decided by rounding,
+        // which made the pours come every 6 or 7 frames (#3427).
+        if (c.t >= nextPour - 1e-6 && c.t < 4.0) { // gently: 0.05 m^3 every 0.1 s (2 m^3), so the pen is not sloshing when the block goes in
             nextPour = c.t + 0.1;
             Fluid::Pour(*c.body, S.at(S.cell(1, S.base.x), S.floorTop() + 0.6f, S.cell(1, S.base.z)), 0.05f);
         }
