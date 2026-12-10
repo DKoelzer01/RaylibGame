@@ -1575,7 +1575,10 @@ void RunJob() {
                     // every tick, so "the GPU changed it" held ~140 bricks of a still pond awake as steady flow. The net current
                     // (the mean of its columns' signed flows, #677's colFlow, cm/s) averages jitter out; a real stream moves
                     // its columns the same way. No current published yet: the old rule.
-                    bool flowing = b.winTicks > 0 && b.winFlow * 2 >= b.winTicks;
+                    // On the CPU there is no GPU change count (winFlow stays 0): the net current alone decides, else a stream that
+                    // rests in its levels was "not flowing" and had its drawn current zeroed on sleeping (#3437: with the calmer
+                    // water, fluid/stream-draw drew 0 for a moment under null GL).
+                    bool flowing = b.winTicks > 0 && (b.winFlow * 2 >= b.winTicks || !gpuMode);
                     // The current is the window's mean (user, #1032): one readback's last substep caught a trickle that moved a unit
                     // now and then as a full unit's speed (28-68 cm/s over a shallow column), and a channel still topping up slowly
                     // stayed "steady" for minutes. RAYLIBGAME_STEADY_SNAPSHOT=1: the last readback alone (the old rule), for A/B.

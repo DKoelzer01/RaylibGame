@@ -72,7 +72,6 @@ void Build(ScenarioDef& s) {
     s.step("let the stream run", 60.0, [](ScenarioCtx& c) {
         if (c.t > 12.0 && c.t <= 30.0) { // developed: sampled from 12 s to 30 s
             const double v = S.mid(*c.body);
-            if (v == 0.0 && S.missing < 3) { ++S.missing; c.note(TextFormat("DIAG zero at t=%.2f asleep=%d %s", c.t, (int)Fluid::Asleep(), Fluid::DebugAwake().c_str())); } // TEMP
             if (v < 0.0) ++S.missing; else { S.lo = std::min(S.lo, v); S.hi = std::max(S.hi, v); }
         }
         return c.t > 30.0;
