@@ -2051,8 +2051,15 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                 // c is the arch's first cell (the door head row). Try the four horizontal directions: the way out is the one
                 // with the most free space in front (a lane 5 cells wide) and nothing overhead (inside, the roof and floors are overhead).
                 static const Int3 kDirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-                for (const Int3& d : kDirs) {
+                bool gap = true; // a door: nothing in the three cells under the arch (a window has its panes there)
+                for (int dy = 1; dy <= 3; ++dy) if (plot->partAt({ c.x, c.y - dy, c.z }) >= 0) gap = false;
+                if (gap) for (const Int3& d : kDirs) {
                     const Int3 s{ d.z, 0, d.x }; // sideways
+                    bool indoors = false; // the other side of the door is a room: something overhead 2-3 m behind the arch
+                    for (int k = 4; k <= 6 && !indoors; ++k)
+                        for (int dy = 1; dy <= 14 && !indoors; ++dy)
+                            if (plot->partAt({ c.x - k * d.x, c.y + dy, c.z - k * d.z }) >= 0) indoors = true;
+                    if (!indoors) continue;
                     auto freeCell = [&](Int3 q) {
                         if (plot->partAt(q) >= 0) return false;
                         return body.densityAt(plot->toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize })) < ISO_LEVEL; // (no bank)
@@ -2066,8 +2073,8 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                         if (blocked) break;
                         clear = k;
                     }
-                    bool overhead = false; // a part over the way out (a roof, a gantry, a balcony)
-                    for (int k = 2; k <= clear && !overhead; ++k)
+                    bool overhead = false; // a part over the way out (a roof, a gantry, a balcony): the wall's own thickness and its eave are overhead out to 1.5 m
+                    for (int k = 4; k <= clear && !overhead; ++k)
                         for (int dy = 1; dy <= 14 && !overhead; ++dy)
                             if (plot->partAt({ c.x + k * d.x, c.y + dy, c.z + k * d.z }) >= 0) overhead = true;
                     const int score = clear - (overhead ? 20 : 0);
