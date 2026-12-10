@@ -1133,8 +1133,28 @@ TEST(StructShell, SharedWallOnce) {
                                     const Int3 pa{ 2 * fax, y, 2 * fay };
                                     const Int3 pb{ 2 * fbxf, y, 2 * fbyf };
                                     int count = 0;
-                                    for (const Part& part : out.parts)
-                                        if (part.origin == pa || part.origin == pb) ++count;
+                                    for (const Part& part : out.parts) {
+                                        // (#3563) A turned part's origin is not always a cell of its footprint: a turned Pane2 (window,
+                                        // type 128) or turned Stair/eave part (type 120, role Trim) stored in the neighbouring bu has the
+                                        // wall bu's origin but its footprint cells lie in that neighbour (e.g. Pane2 origin 26,4,20 with
+                                        // footprint cell 25,3,20). Count a part only when its footprint contains the bu origin cell.
+                                        std::vector<std::pair<Int3, CellShape>> fp;
+                                        Plot::Footprint(part, fp);
+                                        bool hit = false;
+                                        for (const auto& c : fp)
+                                            if (c.first == pa || c.first == pb) { hit = true; break; }
+                                        if (!hit) {
+                                            // The Arch at a door gap top has footprint cells at y+1 within the same bu;
+                                            // count it when its origin is at pa/pb and its footprint stays in that bu.
+                                            const Int3& org = (part.origin == pa) ? pa : (part.origin == pb) ? pb : Int3{-1, -1, -1};
+                                            if (org.x >= 0)
+                                                for (const auto& c : fp)
+                                                    if (c.first.x >= org.x && c.first.x < org.x + 2 &&
+                                                        c.first.y >= org.y && c.first.y < org.y + 2 &&
+                                                        c.first.z >= org.z && c.first.z < org.z + 2) { hit = true; break; }
+                                        }
+                                        if (hit) ++count;
+                                    }
                                     const bool cornerA = (fax == A.x || fax == A.x + A.w - 1) && (fay == A.y || fay == A.y + A.h - 1);
                                     const bool cornerB = (fbxf == B.x || fbxf == B.x + B.w - 1) && (fbyf == B.y || fbyf == B.y + B.h - 1);
                                     if (cornerA && cornerB) EXPECT_GE(count, 1);

@@ -211,6 +211,18 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
             for (int dx = -1; dx <= 1; ++dx) keepClear.insert({ bx + dx, by + dz });
     };
     for (const SpDoor& d : out.doors) keepAround(d.x, d.y); // the door gap is already in bu
+    // (#3563) The gap of a wall shared by two rooms is 2 bu deep (the shell's gaps hold {gbx,gby} and
+    // {gbx+cx,gby+cy}); SpDoor holds one of the two bu, so the doorway's front on the other room's side
+    // is 2 bu away from it. keepAround clears only the 3x3 around the held bu, leaving that far-side
+    // front free for a prop, which then shuts the doorway (measured: medieval hall small 2 storeys
+    // seed 2, room 1 at bu 8,7, gap bu rows 6 and 7, prop at bu 8,5 blocked the door and made loot
+    // probe cell 16,0,18 unreachable). Keep the four bu at distance 2 on the axes clear as well.
+    for (const SpDoor& d : out.doors) {
+        keepClear.insert({ d.x - 2, d.y });
+        keepClear.insert({ d.x + 2, d.y });
+        keepClear.insert({ d.x, d.y - 2 });
+        keepClear.insert({ d.x, d.y + 2 });
+    }
     for (const Part& q : out.parts) {
         if (q.type != PartType::Stair) continue;
         std::vector<std::pair<Int3, CellShape>> fp;
