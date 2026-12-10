@@ -6,7 +6,7 @@
 ^art/                        | Art
 ^determinism/                 | Tools
 ^(fluid|water|frames)/        | Water
-^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|gear|tools|slides)/ | L&G
+^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|gear|elites|tools|slides)/ | L&G
 ^(factory|build|machines|research|magic|skills|craft|farm)/ | Progression
 ^(rocket|space)/              | Space
 ^playtest/ | Tools

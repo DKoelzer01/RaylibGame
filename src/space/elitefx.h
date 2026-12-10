@@ -8,6 +8,8 @@
 #include "creatures.h"
 #include "damage.h"
 
+#include <cstdint>
+
 // Elite_Spec: a copy of `base` with the modifier's spec changes applied.
 //   frenzied: cooldown *= Num("cooldown",1), windUp *= Num("windup",1)
 //   tracker:  sight *= Num("sense_x",1), aggroRange *= Num("sense_x",1),
@@ -38,5 +40,11 @@ StatusKind Elite_StrikeStatus(int id, StatusKind current);
 //             leeched += heal; returns heal.
 //   other ids: 0.
 float Elite_Leech(int id, float dealt, float maxHealth, float& leeched);
+
+// (#3355) Elite net flags for AnimalNet.flags: bit 8 = elite, bits 16/32/64 = id-1.
+// Elite_NetBits: the bits for an elite id, 0 for id 0 or an id outside 1..8.
+// Elite_FromNetBits: the elite id from the flags, 0 when bit 8 is clear.
+uint8_t Elite_NetBits(int id);
+int Elite_FromNetBits(uint8_t flags);
 
 #endif
