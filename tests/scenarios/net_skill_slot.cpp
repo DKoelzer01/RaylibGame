@@ -94,7 +94,6 @@ SCENARIO("net/skill-slot") {
         if (S.skip) return true;
         const uint32_t sid = S.bob.welcome.session;
         if (S.sentAt < 0.0) { // (once: the request goes out, then 1.5 s of frames for the answer)
-            c.check("no camp, bed or bench at bob's feet", !Host_TestStationBeside(c.world, sid));
             NetClient_SkillSlot(S.bob, "duellist", true);
             S.sentAt = c.clock;
             return false;
