@@ -289,6 +289,35 @@ Part Turned(Part p, int quarters) {
 }
 Int3 TurnedCell(Int3 c, int quarters) { for (int k = 0; k < (quarters & 3); ++k) c = { c.z, c.y, -c.x }; return c; }
 
+// (#3244 part 12) The inside of a building's plan as rectangles of columns. wall[x + z * w] != 0: column (x, z) holds a wall. A column is inside when a wall column exists anywhere on each of its four sides in its own row / line (a wall column can itself be inside; the grid edge is not a wall). Per z, each maximal run x0..x1 of inside columns is a rectangle; a run with the same x0 and x1 as a rectangle ending on row z - 1 extends that one.
+struct SiteRect { int x0 = 0, x1 = 0, z0 = 0, z1 = 0; }; // inclusive
+std::vector<SiteRect> SiteInteriorRects(const std::vector<uint8_t>& wall, int w, int h) {
+    auto at = [&](int x, int z) { return wall[x + z * w] != 0; };
+    auto inside = [&](int x, int z) {
+        bool a = false, b = false, c = false, d = false;
+        for (int i = 0; i < x; ++i) a = a || at(i, z);
+        for (int i = x + 1; i < w; ++i) b = b || at(i, z);
+        for (int j = 0; j < z; ++j) c = c || at(x, j);
+        for (int j = z + 1; j < h; ++j) d = d || at(x, j);
+        return a && b && c && d;
+    };
+    std::vector<SiteRect> out;
+    for (int z = 0; z < h; ++z) {
+        int x = 0;
+        while (x < w) {
+            if (!inside(x, z)) { ++x; continue; }
+            const int x0 = x;
+            while (x < w && inside(x, z)) ++x;
+            const int x1 = x - 1;
+            bool merged = false;
+            for (SiteRect& r : out)
+                if (r.z1 == z - 1 && r.x0 == x0 && r.x1 == x1) { r.z1 = z; merged = true; break; }
+            if (!merged) out.push_back({ x0, x1, z, z });
+        }
+    }
+    return out;
+}
+
 // The biome's stone (#164: biome materials): sandstone in the dry south, granite in the cold, limestone in the wet.
 int BiomeStone(int mat, Biome b) {
     static const int stone = BuildMaterialForItem("stone_brick");
@@ -1097,8 +1126,18 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         };
         const float cs = kCellSize, yb = (float)dy * cs, yt = (float)(dy + S.size.y) * cs;
         static const bool interiors = !(getenv("RAYLIBGAME_STRUCTURE_INTERIORS") && getenv("RAYLIBGAME_STRUCTURE_INTERIORS")[0] == '0'); // (A/B: 0 = the pad only)
-        if (interiors && mx.x - mn.x >= 2 && mx.z - mn.z >= 2)
+        // (#3244 part 12) pool (v2) builds: the wall columns (foot rows) and the inside, as rectangles; the old box cut the whole bounding box (eaves, an L plan's empty corner) down to the floor: a moat
+        const int gridW = mx.x - mn.x + 1, gridH = mx.z - mn.z + 1;
+        std::vector<uint8_t> wallGrid; std::vector<SiteRect> insideRects;
+        if (!S.pool.empty()) {
+            wallGrid.assign((size_t)gridW * (size_t)gridH, 0);
+            for (const Int3& c : solidCell) if (c.y == 0 || c.y == 1) wallGrid[(c.x - mn.x) + (c.z - mn.z) * gridW] = 1;
+            insideRects = SiteInteriorRects(wallGrid, gridW, gridH);
+        }
+        if (interiors && S.pool.empty() && mx.x - mn.x >= 2 && mx.z - mn.z >= 2)
             box((mn.x + 1 + shift.x) * cs, (mx.x + shift.x) * cs, yb, yt, (mn.z + 1 + shift.z) * cs, (mx.z + shift.z) * cs);
+        for (const SiteRect& r : insideRects)
+            if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, yb, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
         // Doorways: an empty cell at the foot of the boundary (set cells, before turning's shift) with wall on both sides of it.
         auto solid = [&](int x, int y, int z) { return solidCell.count({ x, y, z }) > 0; };
         const float out = 2.0f;
@@ -2259,6 +2298,53 @@ TEST(StructurePlans, ForcedBuiltNullByDefault) {
     // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
     // SpBuilt into BuildSite.
     EXPECT_EQ(forcedBuilt, nullptr);
+}
+
+TEST(StructuresSite, InteriorRects) {
+    auto mark = [&](std::vector<uint8_t>& wall, int w, int x0, int x1, int z0, int z1) {
+        for (int x = x0; x <= x1; ++x) { wall[x + z0 * w] = 1; wall[x + z1 * w] = 1; }
+        for (int z = z0; z <= z1; ++z) { wall[x0 + z * w] = 1; wall[x1 + z * w] = 1; }
+    };
+    auto covers = [&](const std::vector<SiteRect>& rects, int w, int x, int z) {
+        for (const SiteRect& r : rects) if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) return true;
+        return false;
+    };
+    { // Case 1: a rectangular ring
+        const int w = 10, h = 8;
+        std::vector<uint8_t> wall((size_t)w * h, 0);
+        mark(wall, w, 1, 6, 1, 5);
+        const std::vector<SiteRect> rects = SiteInteriorRects(wall, w, h);
+        EXPECT_TRUE(covers(rects, w, 2, 2)); EXPECT_TRUE(covers(rects, w, 5, 4)); EXPECT_TRUE(covers(rects, w, 3, 3));
+        EXPECT_FALSE(covers(rects, w, 1, 1)); EXPECT_FALSE(covers(rects, w, 6, 5)); EXPECT_FALSE(covers(rects, w, 0, 0));
+        EXPECT_FALSE(covers(rects, w, 7, 3)); EXPECT_FALSE(covers(rects, w, 1, 3)); EXPECT_FALSE(covers(rects, w, 3, 1));
+        int covered = 0;
+        for (int z = 0; z < h; ++z) for (int x = 0; x < w; ++x) if (covers(rects, w, x, z)) ++covered;
+        EXPECT_EQ(covered, 12);
+        EXPECT_EQ(rects.size(), 1u);
+    }
+    { // Case 2: an L plan
+        const int w = 10, h = 8;
+        std::vector<uint8_t> wall((size_t)w * h, 0);
+        mark(wall, w, 0, 5, 0, 7);
+        mark(wall, w, 5, 9, 0, 3);
+        const std::vector<SiteRect> rects = SiteInteriorRects(wall, w, h);
+        std::vector<int> grid((size_t)w * h, 0);
+        for (const SiteRect& r : rects)
+            for (int z = r.z0; z <= r.z1; ++z) for (int x = r.x0; x <= r.x1; ++x) ++grid[x + z * w];
+        for (int i = 0; i < (int)grid.size(); ++i) EXPECT_LE(grid[i], 1) << "a column covered twice at " << i % w << ", " << i / w;
+        int covered = 0;
+        for (int i : grid) if (i > 0) ++covered;
+        EXPECT_EQ(covered, 33);
+        EXPECT_TRUE(covers(rects, w, 1, 1)); EXPECT_TRUE(covers(rects, w, 8, 2)); EXPECT_TRUE(covers(rects, w, 5, 1));
+        EXPECT_TRUE(covers(rects, w, 4, 6)); EXPECT_TRUE(covers(rects, w, 5, 3));
+        EXPECT_FALSE(covers(rects, w, 7, 5)); EXPECT_FALSE(covers(rects, w, 0, 0)); EXPECT_FALSE(covers(rects, w, 9, 1));
+        EXPECT_FALSE(covers(rects, w, 5, 4)); EXPECT_FALSE(covers(rects, w, 6, 3));
+        EXPECT_LE(rects.size(), 4u);
+    }
+    { // Case 3: no walls, no inside
+        std::vector<uint8_t> wall((size_t)4 * 4, 0);
+        EXPECT_TRUE(SiteInteriorRects(wall, 4, 4).empty());
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
