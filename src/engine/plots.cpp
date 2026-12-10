@@ -10,6 +10,7 @@
 #include "translucent.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
+#include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -1488,6 +1489,34 @@ int Plot::MicroLodFor(float distM) {
     return 2; // past it the bits are not drawn at all
 }
 
+Vector3 PlotSectionCentre(Int3 key) {
+    const float s = kSectionCells * kCellSize; // 8 m, one section
+    return { (key.x + 0.5f) * s, (key.y + 0.5f) * s, (key.z + 0.5f) * s };
+}
+
+bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius) {
+    return !f || f->sphereVisible(centre, radius); // no frustum: nothing is culled
+}
+
+// (#3564) Inclusive cell indices of the parts' cells (boxMin/boxMax) and of the micro cells (microMin/microMax),
+// min > max when a box is empty; the sphere over them in plot metres.
+bool Plot::bounds(Vector3& centre, float& radius) const {
+    Vector3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+    const auto grow = [&lo, &hi](Int3 a, Int3 b) {
+        lo = Vector3Min(lo, Vector3{ (float)a.x, (float)a.y, (float)a.z });
+        hi = Vector3Max(hi, Vector3{ (float)b.x, (float)b.y, (float)b.z });
+    };
+    bool any = false;
+    if (boxMax.x >= boxMin.x) { grow(boxMin, boxMax); any = true; }
+    if (microMax.x >= microMin.x) { grow(microMin, microMax); any = true; }
+    if (!any) return false;
+    const Vector3 a = Vector3Scale(lo, kCellSize);                            // low cell corners, metres
+    const Vector3 c = Vector3Scale(Vector3Add(hi, Vector3{ 1, 1, 1 }), kCellSize); // high ones
+    centre = Vector3Scale(Vector3Add(a, c), 0.5f);
+    radius = Vector3Length(Vector3Scale(Vector3Subtract(c, a), 0.5f));         // half the diagonal
+    return true;
+}
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
@@ -1495,16 +1524,23 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
-    const float half = kSectionCells * kCellSize * 0.5f;
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
+
+    // (#3564) Frustum cull, no distance cut: the plot's own sphere first, then each section's sphere before its mesh
+    // matrix is built. A 1M-part world has ~6000 sections on a body and the matrix per section is the cost.
+    const Matrix plotModel = cellModel(body, ctx.renderOrigin);
+    Vector3 boundsCentre{}; float boundsRadius = 0.0f;
+    const bool hasBounds = bounds(boundsCentre, boundsRadius);
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
     for (auto& kv : sections) {
         if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
+        // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
+        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
+        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        // Cull sections outside the view (a big factory has hundreds of them).
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
         if (kv.second.mesh.vaoId) {
             DrawMesh(kv.second.mesh, material, model);
             ++Plot_Stats().litDraws;
@@ -1534,35 +1570,44 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
         const float d = Vector3Distance(centre, eye);
         microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
         if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
-        DrawMesh(kv.second, material, model);
+        DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
         ++Plot_Stats().litDraws;
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
     for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
         if (!kv.second.vaoId) continue;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
         const float d = Vector3Distance(centre, eye);
         microLod[kv.first] = MicroLodFor(d);
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
         if (MicroLodFor(d) != 1) continue;
-        DrawMesh(kv.second, material, model);
+        DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
         ++Plot_Stats().litDraws;
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
-    updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
+    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
+    // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
+    // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
+    // it casts no shadow: at 1M parts this pass drew all ~6000 sections of a body.
+    const Matrix plotModel = cellModel(body, ctx.renderOrigin);
+    Vector3 boundsCentre{}; float boundsRadius = 0.0f;
+    const bool hasBounds = bounds(boundsCentre, boundsRadius);
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius)) return;
+    const auto casts = [&plotModel, fr](Int3 key) {
+        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM);
+    };
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
-        if (kv.second.mesh.vaoId) {
+        if (kv.second.mesh.vaoId && casts(kv.first)) {
             DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
@@ -1572,7 +1617,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         if (!kv.second.vaoId) continue;
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 0) {
+        if (lod == 0 && casts(kv.first)) {
             DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
@@ -1581,7 +1626,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         if (!kv.second.vaoId) continue;
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 1) {
+        if (lod == 1 && casts(kv.first)) {
             DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
@@ -2283,5 +2328,27 @@ TEST(PlotStats, SectionDirtyAt) {
     EXPECT_TRUE(p.sectionDirtyAt({ 15, 0, 0 }));   // the same section (0,0,0)
     EXPECT_FALSE(p.sectionDirtyAt({ 16, 5, 5 }));  // section (1,0,0): untouched
     EXPECT_FALSE(p.sectionDirtyAt({ -1, 5, 5 }));  // section (-1,0,0): untouched
+}
+
+TEST(PlotCull, FrustumKeepsStraddlersDropsOutside) {
+    const Frustum f = Frustum::fromViewProj(MatrixOrtho(-10, 10, -10, 10, 1, 100));
+    EXPECT_TRUE(PlotSphereInFrustum(&f, { 0, 0, -50 }, 1.0f));
+    EXPECT_TRUE(PlotSphereInFrustum(&f, { 11, 0, -50 }, 2.0f));       // straddles the +x plane
+    EXPECT_FALSE(PlotSphereInFrustum(&f, { 30, 0, -50 }, 1.0f));
+    EXPECT_FALSE(PlotSphereInFrustum(&f, { 0, 0, -120 }, 1.0f));      // past the far plane
+    EXPECT_TRUE(PlotSphereInFrustum(nullptr, { 1000, 0, -50 }, 1.0f)); // no frustum: never culled
+}
+
+TEST(PlotCull, PlotBoundsCoverTheCells) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    Vector3 c{}; float r = 0.0f;
+    EXPECT_FALSE(p.bounds(c, r)); // nothing placed: no sphere
+    ASSERT_GE(p.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(p.place({ PartType::Cube, { 31, 15, 15 }, 0, 0 }), 0);
+    ASSERT_TRUE(p.bounds(c, r));
+    EXPECT_NEAR(c.x, 8.0f, 1e-3f); // cells 0..31, 0..15, 0..15 are metres 0..16, 0..8, 0..8
+    EXPECT_NEAR(c.y, 4.0f, 1e-3f);
+    EXPECT_NEAR(c.z, 4.0f, 1e-3f);
+    EXPECT_NEAR(r, 9.798f, 1e-2f); // half of |(16,8,8)|
 }
 #endif

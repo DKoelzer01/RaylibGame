@@ -28,6 +28,7 @@
 class Planetoid;
 class PlanetField;
 struct RenderContext;
+struct Frustum;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
 struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
 struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
@@ -285,6 +286,8 @@ public:
     // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
     Int3 cellMin() const { return boxMin; }
     Int3 cellMax() const { return boxMax; }
+    // (#3564) The sphere over every occupied and micro cell, in plot metres; false when the plot holds none.
+    bool bounds(Vector3& centre, float& radius) const;
 
 private:
     Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
@@ -334,5 +337,11 @@ private:
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
 struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0; double buildMs = 0.0; };
 PlotStats& Plot_Stats();
+
+// (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
+// passes run per section. A null frustum culls nothing.
+Vector3 PlotSectionCentre(Int3 key);
+constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
+bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
 #endif
