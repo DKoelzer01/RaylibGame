@@ -50,6 +50,8 @@ board's auto-add workflow adds new issues itself, but sets no fields, so:
 
 ## Board rules (moved from CLAUDE.md, #3584)
 
+- **Issues:** one issue per task; related ones as sub-issues (`gh issue create --parent <n>`, or the `file-issue` skill's `--parent`).
+
 - **Board** (project 5, every open issue with Status, Priority, Size, Kind): never run `gh project` (it exhausted the
   GraphQL budget, #582). Set fields with the deweyserver MCP `board_set(issue, status, priority, size, kind)` (one
   batched call); `board_get(issue)` reads them. If the tool reports no token, put "#N -> fields" in your report. Status: Backlog -> Ready -> In progress -> In review -> Done (in develop).

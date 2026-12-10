@@ -75,7 +75,7 @@ through). Every other rule here applies. A local model knows less and guesses mo
 ## Messages, protocol, part order, lead session
 
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
-  "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
+  "noted"); a message marked "FYI" needs no reply. Batch your requests. Messages to the coordinator: the number + one line. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
   is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
 - **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
