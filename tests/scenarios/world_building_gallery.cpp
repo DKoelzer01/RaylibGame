@@ -36,6 +36,14 @@ struct GalleryShot { int idx; std::string name; float e[3]; float t[3]; };
 static const std::vector<GalleryShot>& GalleryShots() {
     static std::vector<GalleryShot> shots = [] {
         std::vector<GalleryShot> v = {
+            // (tuned on frames, part 12) the features the walk-by's fixed stops don't show
+            { 13, "gantry-a",   { 18.f, 4.f, 10.f },  { 6.f, 2.5f, 0.f } },  // gantry, three-quarter view
+            { 13, "gantry-b",   { 18.f, 4.f, -10.f }, { 6.f, 2.5f, 0.f } },  // gantry, the other three-quarter view
+            { 13, "gantry-top", { 10.f, 13.f, 0.f },  { 6.f, 0.f, 0.5f } },  // gantry from above: runways and bridge
+            { 13, "string",     { -10.f, 3.5f, 3.f }, { 0.f, 3.5f, 0.f } },  // string course between the storeys
+            { 12, "jetty-d",    { 4.f, 3.f, -12.f },  { 0.f, 3.5f, 0.f } },  // jetty facade, square on
+            { 12, "jetty-f",    { 13.f, 5.f, -9.f },  { 0.f, 3.f, 0.f } },   // jetty facade, three-quarter view
+            { 9,  "corbel-c",   { 9.f, 2.f, 6.f },    { 3.f, 3.f, 0.f } },   // eave, cornice and corbels from below
         };
         const char* e = getenv("RAYLIBGAME_GALLERY_CAM");
         std::string s = e ? e : "";
@@ -138,7 +146,8 @@ SCENARIO("world/building-gallery") {
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
                 const Vector3 fwd = Vector3CrossProduct(side, up);
                 const Vector3 dir = ph == 6 ? side : ph == 7 ? Vector3Negate(side) : ph == 8 ? fwd : Vector3Negate(fwd);
-                // (eye 3.2 m: the building sits in a dug pit with the grass at its rim, so 1.4 m looked through grass)
+                // (eye 3.2 m: on the uphill side the site's batter rises 1 in 2 from the wall, so a 1.4 m eye stood in the bank; part 12:
+                // at 11 m the uphill stop can still clip into a steep hillside)
                 const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 3.2f), Vector3Scale(dir, -(11.0f + out))));
                 c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.8f)), up);
                 gPhase = ph + 1;
