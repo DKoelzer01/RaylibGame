@@ -23,5 +23,5 @@ class Scene;
 void SkillPlay_Step(Scene& world, float dt);
 
 bool SkillPlay_IsStationPart(PartType t);   // parts a keystone swap counts as a camp, bed or bench
-double SkillPlay_StationDistanceAt(const Planetoid& body, Vector3 bodyLocal); // m from bodyLocal to the nearest station part on body; -1 when none
-double SkillPlay_StationDistance(Scene& world); // m from the local player to the nearest such part on any body; -1 when none
+double SkillPlay_StationDistanceAt(const Planetoid& body, Vector3 bodyLocal); // m from bodyLocal (body-local) to the nearest station part on body; -1 when none
+double SkillPlay_StationDistance(Scene& world); // m from the local player's feet to the nearest such part on the body they are on; -1 when none

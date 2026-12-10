@@ -88,8 +88,10 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
   host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
   SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
-  within `kSkillSwapRange` = 4 m allows a swap). GUESS: no camp/bed/bench helper exists, so the hook is not wired yet and
-  swapping is refused until a feature supplies the distance.
+  within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
+  every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
+  `SkillPlay_StationDistance`) and the hook returns that cached distance, -1 when none. GUESS: the part list (the game has no
+  crafting bench part; crafting is by hand), so the set is a design call. Test: scenario `skills/swap-station`.
 - Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). No
   combat skill exists in the data yet.
 - Excavation: Mining and Digging are one skill. `legacy_skill <old> <new>` and `legacy_perk <old> <new>` lines in skills.txt
