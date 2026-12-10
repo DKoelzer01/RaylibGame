@@ -9,6 +9,7 @@
 #include <functional>
 
 #include "voxel.h"
+#include "microledger.h"
 
 // Item and recipe definitions, loaded from resources/data/*.txt so content can change without
 // recompiling.
@@ -165,6 +166,7 @@ public:
     // inventory. muted > 0 (loading a save) skips it.
     std::function<void(const std::string&, double)> onAdded;
     int muted = 0;
+    MicroLedger microCredit; // (#3405) the sub-centi remainder a microblock charge or refund leaves (kept per player, saved with the slots)
 private:
     // Room for `id` across the grid in hundredths (existing stacks plus empty slots).
     int64_t room(const std::string& id) const;
