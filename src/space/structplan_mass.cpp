@@ -969,7 +969,7 @@ TEST(StructLayout, EntryOpensOutside) {
                 // A porch outside the entry is still outside; a bay/annex/tower in front of it seals the building.
                 bool intoPorch = false;
                 for (size_t v = 0; v < m.volumes.size(); ++v)
-                  if (m.kinds[v] == "porch" && SpCellIn(m.volumes[v], nx, ny)) { intoPorch = true; break; }
+                  if ((m.kinds[v] == "porch" || m.kinds[v] == "gantry") && SpCellIn(m.volumes[v], nx, ny)) { intoPorch = true; break; }
                 if (intoPorch) { ++open; continue; }
                 bool blocked = false;
                 for (size_t v = 0; v < m.volumes.size(); ++v)
