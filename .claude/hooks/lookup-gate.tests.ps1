@@ -67,5 +67,35 @@ foreach ($k in $cases) {
         Write-Output "FAIL want '$want' got '$got': [$tool] $shown"
     }
 }
-Write-Output "$($cases.Count - $fail)/$($cases.Count) passed"
+# --- (#3523) the text a deny line logs: one line, printable ASCII, at most 200 characters
+$logCases = @(
+    @('grep -rn Foo src/engine', 'Bash', 'grep -rn Foo src/engine'),
+    @('cat a | grep b', 'Bash', "cat a |$nl  grep`tb  "),
+    @(('x' * 200), 'Bash', ('x' * 450)),
+    @('echo ? src/a.cpp', 'Bash', "echo $([char]0x2014) src/a.cpp"),
+    @('pattern=Foo path=src/engine glob= type=cpp', 'Grep', @{ pattern = 'Foo'; path = 'src/engine'; type = 'cpp' }),
+    @('', 'Bash', '')
+)
+foreach ($k in $logCases) {
+    $want, $tool, $arg = $k
+    $in = if ($arg -is [hashtable]) { [pscustomobject]$arg } else { [pscustomobject]@{ command = $arg } }
+    $got = Get-DenyLogText $tool $in
+    if ($got -cne $want) { $fail++; Write-Output "FAIL deny log text: want '$want' got '$got'" }
+}
+# --- (#3527) the deny reason: lookups on staging, ladder and develop; read your own tree on a feature branch
+$reasonCases = @(
+    @('staging', 'code_grep\(pattern', 'refuses a feature branch'),
+    @('develop', 'code_grep\(pattern', 'refuses a feature branch'),
+    @('ladder', 'code_find\(symbol\)', 'refuses a feature branch'),
+    @('fix/some-branch', 'refuses a feature branch', 'code_find\(symbol\)'),
+    @('HEAD', 'refuses a feature branch', 'code_find\(symbol\)'),
+    @('', 'Read with offset/limit', 'select:mcp__deweyserver')
+)
+foreach ($k in $reasonCases) {
+    $b, $must, $mustNot = $k
+    $r = Get-DenyReason $b
+    if ($r -notmatch $must -or $r -match $mustNot) { $fail++; Write-Output "FAIL deny reason for branch '$b'" }
+}
+$total = $cases.Count + $logCases.Count + $reasonCases.Count
+Write-Output "$($total - $fail)/$total passed"
 exit $fail
