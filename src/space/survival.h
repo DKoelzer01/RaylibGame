@@ -8,6 +8,7 @@
 #include <map>
 #include "damage.h" // (#1215) resistances and status effects
 #include "defense.h" // (#1218)
+#include "armour.h" // (#1220) armour worn over the suit
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -21,7 +22,12 @@ class Scene;
 // respawns you at the ship.
 struct SurvivalState {
     float oxygen = 100.0f, power = 100.0f, health = 100.0f;   // 0..100
-    Resistances resist;              // (#1215) per damage type and flat armour (armour pieces will set it, #1220)
+    Resistances resist;              // (#1215) per damage type and flat armour; Combat_RefreshArmour sets it from the worn armour (#1220)
+    ArmourWorn worn;                 // (#1220) armour worn over the suit, one id per slot (saved: armour_worn line; local player only)
+    float armourPoise = 0.0f;        // (#1220) extra max poise from the worn pieces (Combat_DamageFor adds it to Poise_PlayerMax)
+    float loadKg = 0.0f;             // (#1220) worn armour + the held weapon, kg (not saved)
+    LoadClass loadClass = LoadClass::Light; // (#1220) from loadKg (Armour_LoadClassOf)
+    float staminaScale = 1.0f;       // (#1220) the load class's stamina cost multiplier (sprint, dodge, block, swing)
     StatusState status;              // (#1215) burn, chill, bleed, poison (shock is an instant interrupt)
     float fallDamageTaken = 0.0f;   // health lost to hard landings so far (not saved; tests tell it from other damage, #439)
     const char* lastHarm = "";      // (#844) what last took health: fall, hit, vacuum, suffocation, starvation, heat (not saved; logs)

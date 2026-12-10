@@ -37,6 +37,7 @@ namespace {
         size_t total() const { size_t s = 0; for (auto& p : parts) s += p.second; return s; }
     };
     std::unordered_map<GLuint, Obj> buffers, textures, renderbuffers;
+    size_t bufferCalls = 0, textureCalls = 0, renderbufferCalls = 0; // (#3336) storage-specifying calls since install, per kind
 
     PFNGLBUFFERDATAPROC oBufferData; PFNGLBUFFERSTORAGEPROC oBufferStorage; PFNGLNAMEDBUFFERSTORAGEPROC oNamedBufferStorage;
     PFNGLDELETEBUFFERSPROC oDeleteBuffers;
@@ -89,6 +90,7 @@ namespace {
         }
     }
     void Set(std::unordered_map<GLuint, Obj>& m, GLuint id, int part, size_t bytes, const char* desc = nullptr) {
+        if (&m == &buffers) ++bufferCalls; else if (&m == &textures) ++textureCalls; else ++renderbufferCalls; // (#3336) every wrapper allocation goes through Set
         if (!id) id = 0xFFFFFFFFu; // unknown binding: still counted
         Obj& o = m[id];
         if (o.parts.empty()) { o.tag = currentTag; if (std::strcmp(currentTag, "other") == 0) CaptureStack(o.stack); if (desc) snprintf(o.desc, sizeof(o.desc), "%s", desc); }
@@ -185,6 +187,44 @@ size_t GpuMem_Total() {
     return s;
 }
 
+GpuMemStats GpuMem_Stats() { // (#3336) what the wrappers counted, for the tests
+    GpuMemStats s;
+    s.liveBuffers = buffers.size();
+    s.liveTextures = textures.size();
+    s.liveRenderbuffers = renderbuffers.size();
+    s.liveBytes = GpuMem_Total();
+    s.bufferCalls = bufferCalls;
+    s.textureCalls = textureCalls;
+    s.renderbufferCalls = renderbufferCalls;
+    s.allocCalls = bufferCalls + textureCalls + renderbufferCalls;
+    return s;
+}
+
+std::map<std::string, size_t> GpuMem_BytesByTag() { // (#3336) the same per-tag split GpuMem_Report prints
+    std::map<std::string, size_t> all;
+    for (auto* m : { &buffers, &textures, &renderbuffers })
+        for (auto& kv : *m) all[std::string(kv.second.tag)] += kv.second.total();
+    return all;
+}
+
+std::string GpuMem_DiffTags(const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b) {
+    std::string out; // (#3336) one entry per tag whose bytes differ; both maps are sorted, so the tags come out sorted
+    for (auto& kv : a) {
+        const size_t x = kv.second;
+        auto it = b.find(kv.first);
+        const size_t y = it == b.end() ? 0 : it->second;
+        if (x == y) continue;
+        if (!out.empty()) out += "; ";
+        out += kv.first + " " + std::to_string(x) + "->" + std::to_string(y);
+    }
+    for (auto& kv : b) {
+        if (a.count(kv.first)) continue; // already covered by the pass over a
+        if (!out.empty()) out += "; ";
+        out += kv.first + " 0->" + std::to_string(kv.second);
+    }
+    return out;
+}
+
 void GpuMem_Report(const char* label) {
     if (!active) return;
     std::map<std::string, size_t> all;
@@ -227,3 +267,39 @@ void GpuMem_Report(const char* label) {
     glGetIntegerv(0x87FC, ati); // GL_TEXTURE_FREE_MEMORY_ATI (KB)
     if (glGetError() == GL_NO_ERROR && ati[0] > 0) printf("bench: vram (%s): driver: %.0f MB free for textures\n", label, ati[0] / 1024.0);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests: the counters the wrappers keep (#3336). No GL: Set/Erase are called as the wrappers call them ----
+#include <gtest/gtest.h>
+
+TEST(GpuMem, CountersCountCallsLiveObjectsAndBytesPerTag) {
+    const GpuMemStats s0 = GpuMem_Stats();
+    GpuMemTag tag("unit-test"); // the objects below are counted under this tag
+    Set(buffers, 0xA0000001u, 0, 100);
+    Set(buffers, 0xA0000001u, 0, 200); // re-specifying one object: a new call, the same live object
+    Set(textures, 0xA0000002u, 0, 50);
+    const GpuMemStats s1 = GpuMem_Stats();
+    EXPECT_EQ(s1.allocCalls - s0.allocCalls, 3u);
+    EXPECT_EQ(s1.bufferCalls - s0.bufferCalls, 2u);
+    EXPECT_EQ(s1.textureCalls - s0.textureCalls, 1u);
+    EXPECT_EQ(s1.liveBuffers - s0.liveBuffers, 1u);
+    EXPECT_EQ(s1.liveTextures - s0.liveTextures, 1u);
+    EXPECT_EQ(s1.liveBytes - s0.liveBytes, 250u); // 200 bytes of buffer (the 100 replaced) + 50 of texture
+    EXPECT_EQ(GpuMem_BytesByTag()["unit-test"], 250u);
+    const GLuint b = 0xA0000001u;
+    Erase(buffers, 1, &b);
+    const GpuMemStats s2 = GpuMem_Stats();
+    EXPECT_EQ(s2.liveBuffers, s0.liveBuffers);
+    EXPECT_EQ(s2.liveBytes - s0.liveBytes, 50u); // the texture is still live
+    EXPECT_EQ(s2.allocCalls - s0.allocCalls, 3u); // freeing is not an allocation
+    const GLuint t = 0xA0000002u;
+    Erase(textures, 1, &t); // leave no object behind for the next test
+}
+
+TEST(GpuMem, DiffTagsNamesTheTagsThatDiffer) {
+    const std::map<std::string, size_t> a = { { "a", 1 }, { "b", 2 } };
+    const std::map<std::string, size_t> b = { { "a", 1 }, { "b", 5 }, { "c", 7 } };
+    EXPECT_EQ(GpuMem_DiffTags(a, b), "b 2->5; c 0->7");
+    EXPECT_EQ(GpuMem_DiffTags(a, a), "");
+}
+#endif // RAYLIBGAME_UNIT_TESTS

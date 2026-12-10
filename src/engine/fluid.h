@@ -115,7 +115,9 @@ namespace Fluid {
     float PourDropped();                                                                       // m^3 pours found no room for, in all (#766)
     // The mass ledger (#1885): m^3 the CPU side added or removed since the start, by cause. Not in it: the kernels' own
     // changes (source cells held at their level, sinks, kernel evaporation; RAYLIBGAME_FLUID_NOEVAP=1 turns evaporation off).
-    struct Ledger { double poured = 0.0, taken = 0.0, takenFree = 0.0, spring = 0.0, dried = 0.0; };
+    // displaced (#3394): ground added into wet cells pushed water into the cells beside and above; this is what found no room
+    // within reach and was lost. Volume now = poured - taken - dried - displaced (+ sources and sinks).
+    struct Ledger { double poured = 0.0, taken = 0.0, takenFree = 0.0, spring = 0.0, dried = 0.0, displaced = 0.0; };
     Ledger GetLedger();
     float FluidAt(const Planetoid& body, Vector3 local, float radius, int kind);          // m^3 of moving fluid of a kind within radius
     int KindAt(const Planetoid& body, Vector3 local, float radius);                      // the most plentiful non-water kind there, or -1
@@ -161,6 +163,7 @@ namespace Fluid {
     std::string DebugCell(const Planetoid& body, Vector3 local); // tests: "fill N flags SRTD"
     std::string DebugAwake();   // tests (#935): pending and awake bricks by state
     bool SteadyAt(const Planetoid& body, Vector3 local); // tests (#1131): the brick holding that point is in steady flow (#674)
+    float DrawnCurrentAt(const Planetoid& body, Vector3 local); // tests (#3417): the solver's current drawn there, m/s; -1: none published
 }
 
 #endif

@@ -192,6 +192,23 @@ anvil            | steel_pick_head 1    | steel_ingot 3           | 160 | 0
 anvil            | steel_shovel_head 1  | steel_ingot 2           | 160 | 0
 anvil            | steel_axe_head 1     | steel_ingot 3           | 160 | 0
 anvil            | steel_hoe_head 1     | steel_ingot 2           | 160 | 0
+# (#1220) Armour pieces forged at the anvil from plates, a lining and fittings (the same parts as the hand recipes; the quality is the anvil's)
+anvil            | armour_head 1        | leather_plate 1, fibre_lining 1, leather_fittings 1 | 120 | 0
+anvil            | armour_chest 1       | leather_plate 3, fibre_lining 1, leather_fittings 1 | 120 | 0
+anvil            | armour_legs 1        | leather_plate 2, fibre_lining 1, leather_fittings 1 | 120 | 0
+anvil            | armour_feet 1        | leather_plate 1, fibre_lining 1, leather_fittings 1 | 120 | 0
+anvil            | armour_head 1        | bronze_plate 1, fibre_lining 1, bronze_fittings 1 | 160 | 0
+anvil            | armour_chest 1       | bronze_plate 3, fibre_lining 1, bronze_fittings 1 | 160 | 0
+anvil            | armour_legs 1        | bronze_plate 2, fibre_lining 1, bronze_fittings 1 | 160 | 0
+anvil            | armour_feet 1        | bronze_plate 1, fibre_lining 1, bronze_fittings 1 | 160 | 0
+anvil            | armour_head 1        | iron_plate 1, fibre_lining 1, iron_fittings 1 | 160 | 0
+anvil            | armour_chest 1       | iron_plate 3, fibre_lining 1, iron_fittings 1 | 160 | 0
+anvil            | armour_legs 1        | iron_plate 2, fibre_lining 1, iron_fittings 1 | 160 | 0
+anvil            | armour_feet 1        | iron_plate 1, fibre_lining 1, iron_fittings 1 | 160 | 0
+anvil            | armour_head 1        | steel_plate 1, fibre_lining 1, steel_fittings 1 | 200 | 0
+anvil            | armour_chest 1       | steel_plate 3, fibre_lining 1, steel_fittings 1 | 200 | 0
+anvil            | armour_legs 1        | steel_plate 2, fibre_lining 1, steel_fittings 1 | 200 | 0
+anvil            | armour_feet 1        | steel_plate 1, fibre_lining 1, steel_fittings 1 | 200 | 0
 mechanical_press | iron_ingot 1       | iron_bloom 1              | 100 | 0
 # (#1734) the trip hammer: bloom work on shaft power, faster than the press (4 s at its rated speed, GUESS); never heads
 trip_hammer      | iron_ingot 1       | iron_bloom 1              | 80  | 0

@@ -73,6 +73,32 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 6. Gathering and crafting trees, new skills (Fishing, Husbandry, Smithing, Cooking, Alchemy, Engineering, Piloting).
 7. Synergy perks; Magic schools with #1001.
 
+## Built: slice 1, the framework (#167)
+What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where it settles the design:
+- Curve: the RuneScape table above, cached to level 500 and summed beyond (no cap). Level 1 is 0 XP, so a skill with no XP is
+  level 1; points = level (level 1 already gives one), floored at 0 for a migrated over-spent tree.
+- Tiers: `perk` lines carry tier 1-6 (open at 1, 15, 30, 50, 75, 99) and a max rank. `kind <perk> <passive|keystone|ability|
+  capstone|infinite>`, `family <perk> <id>` (keystone family; default the skill). An infinite perk opens at level 100, has no
+  rank cap and its `effect` value is the max bonus: bonus = max x (1 - 0.97^rank).
+- Skill group: `skill <id> "<name>" [combat|work]` (default work). The loadout of a keystone follows its skill's group.
+- Loadouts: slots = 2 + one per skill of that group at 99. A keystone works only while slotted; one keystone per family across
+  both loadouts. Capstones are not slot-gated (GUESS: the signature perk at 99 is always on). Saved as `keystone_slot
+  <combat|work> <perk>` lines. Joined (#3377): the server's SkillState text already carries the `keystone_slot` lines (the
+  client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 96) and the
+  host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
+  SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
+- Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
+  within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
+  every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
+  `SkillPlay_StationDistance`) and the hook returns that cached distance, -1 when none. GUESS: the part list (the game has no
+  crafting bench part; crafting is by hand), so the set is a design call. Test: scenario `skills/swap-station`.
+- Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). No
+  combat skill exists in the data yet.
+- Excavation: Mining and Digging are one skill. `legacy_skill <old> <new>` and `legacy_perk <old> <new>` lines in skills.txt
+  map old save lines when they are read: XP of the old skills is summed, perk ids did not change so learnt perks carry over.
+  No save version bump (the skill lines are read by name).
+- The Skills tab shows six tier rows and a Loadouts section (a list).
+
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.

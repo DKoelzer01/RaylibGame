@@ -12,6 +12,7 @@
 namespace FluidKernel {
 
 constexpr float kMatchPlan = 3.0f; // column pairs planning fewer units a substep carry only the momentum they moved (#855)
+constexpr int kCarryOne = 16384; // #2762: one fill unit in the carry's fixed point (2^14)
 
 void Grid::resize(int slots) {
     a.assign((size_t)slots * 4096, 0u); b.assign((size_t)slots * 4096, 0u);
@@ -19,6 +20,7 @@ void Grid::resize(int slots) {
     nbr.assign((size_t)slots * 6, -1); processed.assign(slots, 0); flags.assign(slots, 0u); delta.assign((size_t)slots * 4096, 0); sinkOut.assign(slots, 0u);
     dem.assign((size_t)slots * 4096, 0u); cap.assign((size_t)slots * 4096, 0u);
     pairCode.assign((size_t)slots * 4096 * 4, (uint16_t)0);
+    carry.assign((size_t)slots * 4096 * 4, (int16_t)0);
     pr.assign((size_t)slots * 4096, 0); prN.assign((size_t)slots * 4096, 0);
     gmask.assign((size_t)slots * 6, 0u); gon.assign(slots, ~0ull); groupsFull = true;
     gRoot.assign(slots, 1.0f);
@@ -414,6 +416,9 @@ struct Pass {
     // A: this run (runUp(gi, 0)), walked once for its four pairs (#747: each pair walked it again).
     float colPair(int gi, const ColRun& A, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
         planned = 0.0f;
+        const size_t ci = (size_t)4 * gi + k; // #2762: this pair's carry, cleared here so every early return below leaves it 0
+        int carryIn = 0;
+        if (p.carry) { carryIn = g.carry[ci]; g.carry[ci] = 0; }
         const uint32_t c = inC[gi];
         const uint32_t kind = KIND(c);
         if (!A.ok) return 0.0f;
@@ -531,7 +536,14 @@ struct Pass {
         const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
-        if (plan < 1.0f) { return q; }
+        int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
+        if (p.carry) {
+            if (q == 0.0f) return q;
+            const int planFx = (int)std::floor(std::min(plan, 32767.0f) * 16384.0f);
+            acc = carryIn + (q > 0.0f ? planFx : -planFx);
+            want = std::abs(acc) >> 14;
+            if (want == 0) { g.carry[ci] = (int16_t)acc; return q; } // less than a unit: keep the fraction
+        } else if (plan < 1.0f) { return q; }
         const bool aGives = q > 0.0f;
         const int giverTop = aGives ? A.top : B.top;
         const int avail = aGives ? runAvail(A) : runAvail(B);
@@ -552,14 +564,15 @@ struct Pass {
         // min(1, avail / out, room / in): exact conservation, any order (integer atomics), no choke.
         // FLUID_COL_QUARTER=1: the old quarter limit, moved here (A/B).
         static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
-        const int units = (int)std::floor(std::min({ plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
+        const int units = (int)std::floor(std::min({ p.carry ? (float)want : plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
         if (units <= 0) { return q * 0.5f; }
         // A slow, nearly level pair's momentum is what it moved (#855): below kMatchPlan units a substep and 2 x wakeUnits of
         // head (3 cm), keeping the fraction floor() left behind carried momentum the water never had - it stuck, then slipped
         // a unit too far - and a basin at rest rocked by a few cm for good (no pond slept). Other pairs keep it: a thin front
         // moves a few units a substep (dropping up to one every substep stalled the dam-break's front at 5 m), and a stream on
         // a slope plans as few (dropping it there, the flow meter read a 1 m^3/s stream as 1.4).
-        if ((float)units < std::floor(plan) || ((float)units < plan && plan < kMatchPlan && dH < 2 * p.wakeUnits)) q = (aGives ? 1.0f : -1.0f) * (float)units / (p.dt * p.units);
+        // With the carry the fraction is not lost: only a choked pair (fewer units than due) takes what moved; the slow-and-level clause is off.
+        if (p.carry ? units < want : ((float)units < std::floor(plan) || ((float)units < plan && plan < kMatchPlan && dH < 2 * p.wakeUnits))) q = (aGives ? 1.0f : -1.0f) * (float)units / (p.dt * p.units);
         if (quarter) {
             __atomic_fetch_sub(&g.delta[giverTop], units, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
@@ -567,6 +580,7 @@ struct Pass {
         }
         const int rowDiff = takerRow - giverRow;
         if (giverRow < -64 || giverRow > 191 || rowDiff < -110 || rowDiff > 17) return q; // out of the 16-bit code's reach: no move
+        if (p.carry && units == want) { const int rem = std::abs(acc) & (kCarryOne - 1); g.carry[ci] = (int16_t)(acc < 0 ? -rem : rem); } // #2762: the remainder; a choked pair keeps none
         planned = (float)units;
         g.pairCode[(size_t)4 * gi + k] = (uint16_t)((aGives ? 1u : 0u) | ((uint32_t)(giverRow + 64) << 1) | ((uint32_t)(rowDiff + 110) << 9));
         __atomic_fetch_add(&g.dem[giverTop], (uint32_t)units << 16, __ATOMIC_RELAXED); // out
@@ -622,6 +636,7 @@ struct Pass {
                 Q.w = colPair(gi, A, 0, -1, P.w, false, 3, U.w);
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
+            if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
             g.faceN[(size_t)2 * gi] = H(Q); // in half precision, as the GPU stores it (#680 GPU layout)
             g.faceN[(size_t)2 * gi + 1] = U;
             return;
@@ -651,6 +666,7 @@ struct Pass {
                 if (out > av) units = std::min(units, planned * av / out);
                 if (in > rm) units = std::min(units, planned * rm / in);
                 if (units < planned) *q4[k] = H(*q4[k] * ((float)units / (float)planned));
+                if (p.carry && units < planned) g.carry[(size_t)4 * gi + k] = 0; // #2762: a pair the limiter scaled keeps no fraction
                 if (units <= 0) continue;
                 __atomic_fetch_sub(&g.delta[giver], units, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
@@ -878,6 +894,34 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
 
 float HalfRound(float f) { return H(f); } // tests (#968): the half rounding the shader's packHalf2x16 must match
 
+// The drawn current (#677, #3418): the CPU twin of fluid_flowpack.comp's column branch. The column kernel stores a run's pair
+// flows (Q, and the units each pair planned) in the run's BOTTOM cell and nothing in the cells above, so the current is read
+// there and spread over the run's wetted depth, not from the surface cell (which is empty: deep water drew no current).
+void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out) {
+    const float cs = p.cellSize, unitFlow = 1.0f / (p.dt * p.units); // unitFlow: m^3/s for one unit moved a substep
+    for (int col = 0; col < 256; ++col) {
+        float depth = 0.0f, vx = 0.0f, vy = 0.0f; // m, m/s
+        int bottom = -1;
+        for (int z = 0; z < 16; ++z) {
+            const int gi = slot * 4096 + col + 256 * z;
+            const uint32_t c = g.a[gi];
+            if ((c & 255u) == 0u || (((c >> 8) & 255u) & 1u)) { depth = 0.0f; bottom = -1; continue; }
+            if (bottom < 0) bottom = gi;
+            depth += (float)(c & 255u) / 255.0f * cs;
+            bool top = true;
+            if (z + 1 < 16) { const uint32_t a = g.a[gi + 256]; top = (a & 255u) == 0u || (((a >> 8) & 255u) & 1u); }
+            if (!top) continue;
+            const Vec4 Q = g.faceN[(size_t)2 * bottom], U = g.faceN[(size_t)2 * bottom + 1];
+            const auto sgn = [](float v) { return v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : 0.0f; };
+            const float area = cs * std::max(depth, 0.02f);
+            vx = (sgn(Q.x) * U.x - sgn(Q.z) * U.z) * unitFlow / area;
+            vy = (sgn(Q.y) * U.y - sgn(Q.w) * U.w) * unitFlow / area;
+        }
+        out[2 * col] = (int16_t)std::clamp(std::round(vx * 100.0f), -32000.0f, 32000.0f);
+        out[2 * col + 1] = (int16_t)std::clamp(std::round(vy * 100.0f), -32000.0f, 32000.0f);
+    }
+}
+
 } // namespace FluidKernel
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -943,6 +987,215 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     for (size_t i = 4096; i < g.a.size(); ++i) inLater += g.a[i] & 255u;
     EXPECT_GT(moved, 0) << "the water left the dam";
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
+}
+
+// A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
+static Grid SlopedSheet(int waterUnits) {
+    Grid g = DamBreak(3, true);
+    // Bed falls 5 %: b(X) = 650 - (int)(12.75*X + 0.5) (12.75 units/cell), X = 0..47 (3 bricks)
+    for (int s = 0; s < 3; ++s) {
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 650 - (int)(12.75 * X + 0.5);
+            const int q = b / 255;
+            const int r = b % 255;
+            for (int y = 0; y < 16; ++y) {
+                // rows z=0..q-1 solid
+                for (int z = 0; z < q; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+                // bed cell z=q: r>240 -> solid (snap to a full row), else ground share r
+                if (r > 240) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0, kSolidFlag);
+                } else {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0) | ((uint32_t)r << 24);
+                }
+                // above: Cell(0)
+                for (int z = q + 1; z < 16; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0);
+            }
+        }
+    }
+    // Water columns X=0..31: waterUnits (r>240 -> Cell(waterUnits) at z=q+1, else fill in the bed cell); dry X=32..47: none
+    for (int s = 0; s < 2; ++s) { // X=0..31 covers bricks 0 and 1
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 650 - (int)(12.75 * X + 0.5);
+            const int q = b / 255;
+            const int r = b % 255;
+            for (int y = 0; y < 16; ++y) {
+                if (r > 240) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell((uint32_t)waterUnits);
+                } else {
+                    // Guard for room: keep the ground share r and split waterUnits over the bed cell and the one above it.
+                    const int inBed = (r + waterUnits > 255) ? (255 - r) : waterUnits;
+                    const int remainder = waterUnits - inBed;
+                    g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell((uint32_t)inBed) | ((uint32_t)r << 24);
+                    if (remainder > 0) {
+                        g.a[(size_t)s * 4096 + Idx(x, y, q + 1)] = Cell((uint32_t)remainder);
+                    }
+                }
+            }
+        }
+    }
+    // The wall at x=0 is the domain edge (nbr = -1); add no wall cells.
+    g.b = g.a;
+    return g;
+}
+
+// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
+TEST(FluidKernel, ThinSheetOnASlopeStalls) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = SlopedSheet(18);
+    const std::vector<uint32_t> start = g.a;
+    RunSubsteps(g, p, 600); // 5 s
+    // (1) the fill sum over brick 2 (X>=32, all y, z) of g.a[2*4096+Idx(x,y,z)] & 255u is 0
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    EXPECT_EQ(fillBrick2, 0u) << "water reached brick 2";
+    // (2) every fill (c & 255u) equals its start value (flags may change)
+    for (size_t i = 0; i < g.a.size(); ++i) {
+        EXPECT_EQ(g.a[i] & 255u, start[i] & 255u) << "cell " << i << " changed fill";
+    }
+}
+
+// Control for ThinSheetOnASlopeStalls (#2762): the same 5 % slope with a 60-unit (5.9 cm) sheet plans over 1 unit a substep and drains.
+TEST(FluidKernel, ThickSheetOnTheSameSlopeDrains) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = SlopedSheet(60);
+    const uint64_t before = TotalFill(g);
+    RunSubsteps(g, p, 600); // 5 s
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    EXPECT_GT(fillBrick2, 1000u) << "a 60-unit sheet should run down the slope into brick 2";
+    EXPECT_EQ(TotalFill(g), before) << "and no water is created or lost";
+    printf("thick sheet: units in brick 2 after 5 s: %llu\n", (unsigned long long)fillBrick2);
+}
+
+// #3418: the drawn current of a deep column that moves. The column kernel stores the pair flows in the run's bottom cell, the
+// surface cell's record is empty: reading it drew 0 in water deeper than one cell. A pool held by a dam draws ~0.
+TEST(FluidKernel, DeepMovingColumnPublishesItsCurrent) {
+    Params p = WaterParams();
+    p.columns = true;
+    int16_t cur[512];
+    // The dam taken away: 11 cells of water spread east over the floor.
+    Grid g = DamBreak(3, true);
+    RunSubsteps(g, p, 40);
+    ColumnCurrent(g, p, 0, cur);
+    int fastest = 0;
+    for (int x = 4; x < 8; ++x) {
+        const int east = cur[2 * (x + 16 * 8)];
+        EXPECT_GE(east, 0) << "column " << x << " runs towards +x";
+        fastest = std::max(fastest, east);
+        EXPECT_LT(std::abs(cur[2 * (x + 16 * 8) + 1]), 5) << "and not sideways";
+    }
+    EXPECT_GT(fastest, 10) << "a moving 11-cell column draws over 10 cm/s east";
+    // The same water behind its dam stands still.
+    Grid still = DamBreak(3, false);
+    RunSubsteps(still, p, 40);
+    ColumnCurrent(still, p, 0, cur);
+    int worst = 0;
+    for (int i = 0; i < 512; ++i) worst = std::max(worst, (int)std::abs(cur[i]));
+    EXPECT_LT(worst, 5) << "a pool behind its dam draws under 5 cm/s";
+}
+
+// Measures, does not gate (#2762): a 0.2 % bed's per-pair head difference is 0 or 1 unit, under the dH >= 2 gate, so nothing is planned.
+TEST(FluidKernel, GentleChannelDischarge) {
+    Params p = WaterParams();
+    p.columns = true;
+    Grid g = DamBreak(4, true);
+    // Bed falls 0.2 %: b(X) = 1052 - (int)(0.51*X + 0.5) (0.51 units/cell), X = 0..63 (4 bricks)
+    // b is 1020..1052: q=4, r = b-1020 in 0..32 (no snap)
+    for (int s = 0; s < 4; ++s) {
+        for (int x = 0; x < 16; ++x) {
+            const int X = s * 16 + x;
+            const int b = 1052 - (int)(0.51 * X + 0.5);
+            const int q = b / 255; // always 4
+            const int r = b - 1020; // 0..32
+            for (int y = 0; y < 16; ++y) {
+                // rows z=0..q-1 solid
+                for (int z = 0; z < q; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+                // bed cell z=q with ground share r
+                g.a[(size_t)s * 4096 + Idx(x, y, q)] = Cell(0) | ((uint32_t)r << 24);
+                // Water 1 m = 1,020 units on every column: z=4 fill 255-r, z=5..7 fill 255, z=8 fill r (r=0 -> Cell(0))
+                g.a[(size_t)s * 4096 + Idx(x, y, 4)] = Cell((uint32_t)(255 - r));
+                for (int z = 5; z < 8; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(255);
+                if (r == 0) {
+                    g.a[(size_t)s * 4096 + Idx(x, y, 8)] = Cell(0);
+                } else {
+                    g.a[(size_t)s * 4096 + Idx(x, y, 8)] = Cell((uint32_t)r);
+                }
+                // above: Cell(0)
+                for (int z = 9; z < 16; ++z) g.a[(size_t)s * 4096 + Idx(x, y, z)] = Cell(0);
+            }
+        }
+    }
+    g.b = g.a;
+    const uint64_t before = TotalFill(g);
+    // Save the slot-3 fill sum
+    uint64_t slot3Before = 0;
+    for (size_t i = 3 * 4096; i < 4 * 4096; ++i) slot3Before += g.a[i] & 255u;
+    RunSubsteps(g, p, 1200); // 10 s
+    // units_crossed = slot-3 sum after - before (brick 3's only lateral exchange is the brick-2/3 plane)
+    uint64_t slot3After = 0;
+    for (size_t i = 3 * 4096; i < 4 * 4096; ++i) slot3After += g.a[i] & 255u;
+    const long long units_crossed = (long long)slot3After - (long long)slot3Before;
+    RecordProperty("units_crossed", units_crossed);
+    printf("units crossed brick 2 -> brick 3: %lld\n", units_crossed);
+    // Assert only EXPECT_EQ(TotalFill(g), before); — conservation (closed ends)
+    EXPECT_EQ(TotalFill(g), before);
+}
+
+// #2762: the same 18-unit sheet as ThinSheetOnASlopeStalls, with the carry on, drains: the fraction a pair plans is kept. The 1000 units are a GUESS (the 60-unit control moves 4,272); tune it from the printed number.
+TEST(FluidKernel, ThinSheetOnASlopeDrainsWithCarry) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g = SlopedSheet(18);
+    const uint64_t before = TotalFill(g);
+    RunSubsteps(g, p, 600); // 5 s
+    uint64_t fillBrick2 = 0;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z)
+        fillBrick2 += g.a[2 * 4096 + Idx(x, y, z)] & 255u;
+    printf("thin sheet with carry: units in brick 2 after 5 s: %llu\n", (unsigned long long)fillBrick2);
+    EXPECT_GT(fillBrick2, 1000u) << "a sheet the carry lets run down the slope into brick 2";
+    EXPECT_EQ(TotalFill(g), before) << "and no water is created or lost";
+}
+
+// Every unit kept with the carry on, after every substep, and no carry reaches a whole unit.
+TEST(FluidKernel, CarryKeepsEveryUnit) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g = DamBreak(3, true);
+    const uint64_t before = TotalFill(g);
+    const std::vector<int> list = AllSlots(3);
+    BeginTick(g, list, 3);
+    for (int k = 0; k < 300; ++k) {
+        Substep(g, p, list);
+        ASSERT_EQ(TotalFill(g), before) << "substep " << k;
+    }
+    for (size_t i = 0; i < g.carry.size(); ++i) ASSERT_LT(std::abs((int)g.carry[i]), 16384) << "carry " << i;
+}
+
+// The same state stepped twice with the carry on gives the same bits: cells, face flows and carries.
+TEST(FluidKernel, IsDeterministicWithCarry) {
+    Params p = WaterParams();
+    p.columns = true;
+    p.carry = true;
+    Grid g1 = SlopedSheet(18), g2 = SlopedSheet(18);
+    RunSubsteps(g1, p, 240);
+    RunSubsteps(g2, p, 240);
+    EXPECT_TRUE(g1.a == g2.a) << "cells differ";
+    EXPECT_TRUE(g1.carry == g2.carry) << "carries differ";
+    bool facesSame = g1.faceP.size() == g2.faceP.size();
+    for (size_t i = 0; facesSame && i < g1.faceP.size(); ++i)
+        facesSame = memcmp(&g1.faceP[i], &g2.faceP[i], sizeof(Vec4)) == 0;
+    EXPECT_TRUE(facesSame) << "face momenta differ";
+    bool any = false;
+    for (int16_t v : g1.carry) any = any || v != 0;
+    EXPECT_TRUE(any) << "the sheet should hold some carry (the test would prove nothing otherwise)";
 }
 
 // Water flows by its body's gravity (#1942): the same dam break at Luna's scale (0.98 / 5.9 m/s^2) moves less water past the

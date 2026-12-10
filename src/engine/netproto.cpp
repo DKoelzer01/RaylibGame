@@ -21,6 +21,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
+        case NetMsg::SkillSlot: return "skill slot"; // (#3377)
         default: return "?";
     }
 }
@@ -628,6 +629,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+    case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -838,9 +840,11 @@ bool NetProto_Test() {
             check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
         }
         { // (#1222) a throw or shot from a joined player
-            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f }, b; std::vector<uint8_t> s;
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, 5 }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
-                  fabs(b.draw - 0.75f) < 0.005f, "fire");
+                  fabs(b.draw - 0.75f) < 0.005f && b.cell == 5, "fire");
+            MsgFire nc = a, nb; nc.cell = -1;
+            check(RoundTrip(nc, nb) && nb.cell == -1, "fire: no cell round-trips as -1 (#3397)");
             samples.push_back(s);
             MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
             check(!RoundTrip(z, zb), "fire: no aim is malformed");
@@ -1001,6 +1005,9 @@ bool NetProto_Test() {
         MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
+    { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
+      MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
+      MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
@@ -1485,9 +1492,11 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
 void NetWrite(NetWriter& w, const MsgFire& m) {
     Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
     w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
+    w.varu(m.cell >= 0 && m.cell < 4096 ? (uint64_t)m.cell + 1 : 0); // (#3397) cell + 1; 0 = none
 }
 bool NetRead(NetReader& r, MsgFire& m) {
     m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
+    const uint64_t cell1 = r.varu(); m.cell = cell1 >= 1 && cell1 <= 4096 ? (int)cell1 - 1 : -1; // (#3397) out of range = none
     const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
     if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
     return Done(r);
@@ -1580,6 +1589,8 @@ bool NetRead(NetReader& r, MsgSpellFx& m) {
 }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
+void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
+bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);

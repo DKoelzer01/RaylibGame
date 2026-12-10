@@ -21,7 +21,7 @@ uint32_t gNextId = 1;
 ConjuredFieldSink gSink;
 
 void Apply(Planetoid& body, const TerrainEdit& e) {
-    ApplyTerrainEdit(body, e);
+    ApplyTerrainEdit(body, e, EditCause::Conjure);
     if (gSink) gSink(body, e);
 }
 }

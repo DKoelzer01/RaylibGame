@@ -9,8 +9,10 @@
 3 src/engine/plots.cpp
 1 src/engine/plots.h
 5 src/engine/ring.cpp
-19 src/engine/scene.cpp
+22 src/engine/scene.cpp
 4 src/engine/scene.h
+4 src/engine/taa.cpp
+2 src/engine/taa.h
 2 src/engine/terraintool.cpp
 2 src/engine/trees.cpp
 2 src/engine/wind.cpp
@@ -29,6 +31,7 @@
 1 src/space/claims.cpp
 1 src/space/cliptelemetry.cpp
 1 src/space/combat.cpp
+1 src/space/damagenumbers.cpp
 6 src/space/dungeontraps.cpp
 4 src/space/events.cpp
 1 src/space/farming.cpp

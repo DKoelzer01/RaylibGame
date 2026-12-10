@@ -34,6 +34,8 @@ struct DamageEvent {
     DamageType type = DamageType::Blunt;
     StatusKind status = StatusKind::None; // an explicit effect (None: from the type, the heavy / back flags and a bite)
     float poise = 0.0f;           // poise damage (#1217)
+    float extraAmount = 0.0f;     // (#3368) a second component: added elemental damage (0: none)
+    DamageType extraType = DamageType::Heat; // its type (only read when extraAmount > 0)
     uint8_t faction = 0;          // the attacker's faction (friendly fire, #1223)
     bool parryable = true;        // a hit a parry can turn: melee, bites, projectiles (#1218, #1776)
     float hitWindow = 0.15f;      // (#1776) s the attack was live before contact: a parry whose window overlaps [t - this, t] turns it (GUESS)
@@ -60,6 +62,7 @@ DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const Dam
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);
 void Combat_CurePoison(PlayerSession& s); // (#1215) what bitterroot does (#1374: eating it cures through Survival_UseItemFor)
 inline bool gDoubleTapDodge = true; // (#1218) double-tapping a direction dodges (Settings, on by default)
+void Combat_RefreshArmour(SurvivalState& sv, float weaponKg); // (#1220) resist, armourPoise, loadKg, loadClass, staminaScale from sv.worn
 
 // Hit feel, the local view only (never the simulation): a short camera shake after applyToCamera, and whether the held
 // tool's animation pauses (hit-stop). Reduce motion turns both off.

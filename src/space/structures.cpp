@@ -466,18 +466,18 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
     lastPlaced = 0;
     if (job.fold) { // in once done; folded again from the new snapshot if an edit landed meanwhile (rare)
         if (!async) {
-            if (!PublishTerrainFold(body, *job.fold)) ApplyTerrainEdits(body, job.fold->edits.data(), job.fold->edits.size());
+            if (!PublishTerrainFold(body, *job.fold)) ApplyTerrainEdits(body, job.fold->edits.data(), job.fold->edits.size(), EditCause::Structure);
             job.fold.reset();
         } else if (job.fold->done.load(std::memory_order_acquire)) {
             if (PublishTerrainFold(body, *job.fold)) job.fold.reset();
-            else job.fold = FoldTerrainEditsAsync(body, job.fold->edits);
+            else job.fold = FoldTerrainEditsAsync(body, job.fold->edits, EditCause::Structure);
         }
         if (!job.fold && job.ground == BuildJob::Ground::Folding) job.ground = BuildJob::Ground::In;
     }
     if (job.ground == BuildJob::Ground::Todo) {
         if (job.edits.empty()) job.ground = BuildJob::Ground::In;
-        else if (!async) { ApplyTerrainEdits(body, job.edits.data(), job.edits.size()); job.ground = BuildJob::Ground::In; }
-        else { job.fold = FoldTerrainEditsAsync(body, job.edits); job.ground = BuildJob::Ground::Folding; }
+        else if (!async) { ApplyTerrainEdits(body, job.edits.data(), job.edits.size(), EditCause::Structure); job.ground = BuildJob::Ground::In; }
+        else { job.fold = FoldTerrainEditsAsync(body, job.edits, EditCause::Structure); job.ground = BuildJob::Ground::Folding; }
     }
     if (job.ground != BuildJob::Ground::In) return false; // the parts wait for the ground
     if (async) BuildTool_BeginFoundationBatch();
@@ -494,8 +494,8 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
     }
     if (async) BuildTool_TakeFoundationBatch(job.foundations);
     if (!job.foundations.empty()) {
-        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size()); job.foundations.clear(); }
-        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations)); job.foundations.clear(); }
+        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); job.foundations.clear(); }
+        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); job.foundations.clear(); }
     }
     return job.next >= job.parts.size() && !job.fold && job.foundations.empty();
 }
@@ -1730,7 +1730,7 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         const Vector3 hillAt = Vector3Add(ground, Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(side, s.dir)), 7.0f), Vector3Scale(s.dir, -1.0f)));
         TerrainEdit hill{ hillAt, 4.5f, 0.0f };
         hill.fill = true;
-        ApplyTerrainEdit(body, hill);
+        ApplyTerrainEdit(body, hill, EditCause::Structure);
         StructureInterior r; r.set = sets[i].name;
         if (BuildSite(&world, body, *pf, kRingTile + 300 + (uint64_t)i, s, true) < 0 || !body.plots) { r.cells = -1; r.skip = lastSkip; out.push_back(r); continue; }
         Plot* plot = body.plots->byId(lastSitePlot); // (the plot it was built on)

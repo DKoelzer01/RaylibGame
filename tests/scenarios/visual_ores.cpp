@@ -55,7 +55,7 @@ SCENARIO("visual/ores") {
             cut.push_back({ D[k].centre, 4.0f, -1.0f, true });                                                      // the room
             c.note(TextFormat("%s: %.0f m down, radius %.1f m", kNames[k], top - at, D[k].radius));
         }
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         return true;
     });
     for (int k = 0; k < 6; ++k)

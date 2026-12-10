@@ -28,7 +28,11 @@ multiplayer.
 
 ### One damage path (source: design 1, 5, 10; kb combat-damage)
 - Every hit is a `DamageEvent` (amount, kind Melee/Bite/Projectile/Other, source, knockback, type, status, poise,
-  faction, parryable, hit window 0.15 s (guess), heavy, from behind/front). `Combat_Damage` is the only way a hit lands
+  faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
+  of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
+  `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
+  (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
+  component brings no status of its own. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.
 - Order inside the player path: dodge invulnerability, parry, block, damage types and status, poise, health, knockback.
 - Types: blunt, slash, pierce (physical); heat, cold, energy (elemental). Dealt = amount x (1 - resistance) - flat
@@ -102,6 +106,20 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
 - After your first hit on a species its inspect line shows "weak: blunt, resists: slash"; armour tooltips show flat
   value, per-type percentages and load class.
 
+### Floating damage numbers (#3388; spec Z:\claude-media\notes\ui\2026-12-09-3388-damage-numbers-spec.md)
+- A hit leaves a number that rises and fades (0.8 s, ring of 64, `src/space/damagenumbers.cpp`), coloured by damage type
+  (`resources/data/damage_colours.txt`, Okabe-Ito-leaning; an unknown-type row for a client's taken damage). A hit with a
+  second component (#3368) shows two numbers side by side, the hit's dealt damage split by the components' raw share. A
+  crit (the flag exists, nothing sets it until #3356) is larger and fake-bold (the default font has none). Semi-transparent
+  (peak 0.8) with a black outline; sizes scale with screen height; setting Settings > Gameplay "Damage numbers" (on).
+- Emitted from `MeleeFrame` and `PlayerShotEvent` (the local player's hits on creatures, single player and host) and from
+  `Combat_Damage` (damage taken, shown with a "-", below the centre, not rising). Positions are body-local and rebuilt
+  each frame through the body's pose (a body moves). Not shown: other players' hits, dodged or parried hits, spells.
+- A joined client predicts numbers for its own melee swings and shows damage taken in white from `MsgDamage.amount`
+  (before resistance); its shots and spells show none. Typed numbers there need a protocol byte: #3391.
+- Draw is after the 3D pass and the name plates, before the HUD (main.cpp, next to `Avatar_DrawNameplates`). Scenario
+  `ui/damage-numbers`; numbers GUESS (user to confirm in play).
+
 ### Tier placement (source: design 14, Factory page 7.2)
 The factory ladder supersedes the design's old tier labels: thrown weapons, knives, sling and hide armour at T0-1; bow,
 cast bronze heads and bronze armour at T1; crossbow and forged iron at T2; muskets, steel weapons and armour, shields
@@ -143,7 +161,18 @@ Each step is a PR with an A/B switch and a test (design 11).
 4. Parry and dodge (#1218): open, fixed in open PR, playtest confirmed; parry rework #1776 closed.
 5. Weapons as parts, anvil, gem sockets (#1219): open, needs playtest. Composed weapons fight in game (scenario
    combat/weapons-composed); #1446 and #1449 open.
-6. Armour over the suit and load classes (#1220): open. No armour classes found in composed_classes.txt.
+6. Armour over the suit and load classes (#1220): open, PR #3330 (composed armour; numbers GUESS). Built: classes
+   armour_head/chest/legs/feet in composed_classes.txt; per-material profiles in armour_materials.txt (plate: flat,
+   resist, poise, kg; lining: heat/cold padding; fittings: flat, kg); `ArmourStats(slot, plate, lining, fittings,
+   quality)` (src/space/armour.h) is the one stat function (flat, resist[6], poise, weight, durability) that affixes
+   add to later; `Armour_Totals` sums the worn pieces (cap 0.95); `Combat_RefreshArmour` feeds the one damage path
+   (flat reduction plus resistances, poise 15 + 4.5 x armour + piece poise); load classes cost stamina only (x1,
+   x1.25, x1.6); each landed hit wears every worn piece one point, a worn-out piece protects nothing but stays worn.
+   A full hide set (leather plate) stops 42% of an 8 slash hit (user, 2026-12-09: keep it, leave room for affixes
+   and the Armour skill tree). Pieces are made at the anvil from plates, a lining and fittings (machine_recipes.txt,
+   quality = the anvil's) or assembled by hand (recipes.txt, 100%). Not built: replication to joined players (worn
+   armour is local to the host or single player, like the suit; needs a protocol bump), gems in armour, servo legs,
+   the energy shield and plating suit modules. The flat value comes from the data row, not (1 + 2 x plate hardness).
 7. Projectiles and first ranged weapons (#1221): open on GitHub, but features.md lists step 7 as shipped and the
    COMBAT7 switch exists (throws, sling, bow).
 8. Multiplayer resolution (#1222): open, fixed in open PR.

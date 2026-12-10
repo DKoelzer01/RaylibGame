@@ -1,3 +1,4 @@
+#include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
 #include "llm/llm_quant.h"
 
@@ -18,7 +19,7 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
             std::vector<LlmQ8Block> blocks(nblocks);
             Llm_QuantizeQ8_0(x, w.rowLen, blocks.data());
             for (uint64_t r = 0; r < w.rows; ++r) {
-                y[r] = Llm_DotRowQ(8, w.data + r * w.rowBytes, w.rowLen, blocks.data());
+                y[r] = Llm_DotRowQFast(8, w.data + r * w.rowBytes, w.rowLen, blocks.data());
             }
         } else {
             // quant 12 or 14
@@ -26,7 +27,7 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
             std::vector<LlmQ8KBlock> blocks(nblocks);
             Llm_QuantizeQ8_K(x, w.rowLen, blocks.data());
             for (uint64_t r = 0; r < w.rows; ++r) {
-                y[r] = Llm_DotRowQ(w.quant, w.data + r * w.rowBytes, w.rowLen, blocks.data());
+                y[r] = Llm_DotRowQFast(w.quant, w.data + r * w.rowBytes, w.rowLen, blocks.data());
             }
         }
     } else {
@@ -366,6 +367,8 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
         if (!LoadVec(f, prefix + "attn_k.bias", true, static_cast<uint32_t>(nKvHeads) * headDim, &layer.kBias, err)) return false;
         if (!LoadVec(f, prefix + "attn_v.bias", true, static_cast<uint32_t>(nKvHeads) * headDim, &layer.vBias, err)) return false;
     }
+
+    m.id = Rbm_Fnv1a64(f.buf, static_cast<size_t>(f.dataOffset));
 
     *out = m;
     return true;

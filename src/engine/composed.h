@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "tools.h"
+#include "gear.h"
 
 struct PartMaterial {
     std::string id, name;
@@ -39,6 +40,7 @@ struct ComposedStats {
     int wear = 0;                  // strokes used (w)
     int headTier = 0;              // (#1613) the head material's tier, also for classes with no tool type (a hammer)
     std::string name;              // "Bronze pickaxe"
+    GearMods mods;  // (#3351) the live affixes of the copy (empty when none, or when it is worn out)
 };
 
 // (#1613) The quality range: hand-forging scores 75..130 (Forge_Quality); a record's q is clamped to it.

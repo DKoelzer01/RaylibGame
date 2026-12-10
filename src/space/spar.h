@@ -10,6 +10,7 @@
 #include "defense.h"
 #include "melee.h"
 #include "damage.h"
+#include "armour.h"
 
 #include <raylib.h>
 #include <cstdint>
@@ -109,7 +110,9 @@ enum class SparTier : uint8_t { Novice, Mid, Competent, Expert, Count };
 enum class SparKit : uint8_t { SwordShield, Spear, TwoHander, Unarmed, Count };
 struct SparRosterEntry { SparStyle style = SparStyle::Spammer; SparTier tier = SparTier::Competent; SparKit kit = SparKit::SwordShield; };
 // (#3282) A sparring bot's per-fight kit: weapon class, shield, flat armour, a ranged option. ranged: 0 none, 1 sling, 2 bow (rows "sling" and "bow" of resources/data/ranged_weapons.txt).
-struct GymKit { WeaponClass weapon = WeaponClass::Sword; bool shield = true; float armour = 0.0f; uint8_t ranged = 0; };
+struct GymKit { WeaponClass weapon = WeaponClass::Sword; bool shield = true; float armour = 0.0f; uint8_t ranged = 0;
+    uint8_t armourSet = 0; // (#1220) 1-based index into Armour_Sets(), 0 none
+};
 // One fight step as a trace row (read-only: the trace never changes the sim's results).
 struct GymTraceRow {
     int fight = 0, step = 0;                 // fight number, sim step (60 Hz)

@@ -47,6 +47,8 @@ struct Batch {
 };
 Batch queued, now;
 constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
+// art.vs: layout(std430, binding = 20, row_major) buffer Joints { mat4 joints[]; }: jointPool (a vector of raylib Matrix) is uploaded whole, so one Matrix must be one mat4 (16 floats, 64 B, no padding).
+static_assert(sizeof(Matrix) == 64 && sizeof(Matrix) == 16 * sizeof(float), "art.vs Joints: Matrix is the mat4 stride");
 HotShader lit{ "resources/art.vs", "resources/art.fs" };
 HotShader depth{ "resources/art.vs", "resources/art_depth.fs" };
 bool shadersLoaded = false;

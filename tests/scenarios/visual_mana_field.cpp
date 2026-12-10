@@ -24,7 +24,7 @@ int ShellNodes(const Planetoid& p) {
 void Field(ScenarioCtx& c, Vector3 centre, float radius) {
     TerrainEdit e{};
     e.fill = true; e.center = centre; e.radius = radius; e.paint = (int)VoxelMaterial::ManaField;
-    ApplyTerrainEdit(*c.body, e);
+    ApplyTerrainEdit(*c.body, e, EditCause::Test);
 }
 }
 
@@ -87,7 +87,7 @@ SCENARIO("visual/mana-field") {
             const std::pair<Vector3, float> fields[] = { { floating, 1.2f }, { sunk, 1.6f }, { big, 3.0f } };
             for (const auto& f : fields) {
                 TerrainEdit e{}; e.unfill = true; e.center = f.first; e.radius = f.second;
-                ApplyTerrainEdit(*c.body, e);
+                ApplyTerrainEdit(*c.body, e, EditCause::Test);
             }
         }
         static int peakFading = 0;
