@@ -1,0 +1,9 @@
+# (#3294) Per-difficulty tuning of the mind features: difficulty | key=value ...   (peaceful, easy, normal, hard)
+# cunning_cap: x on the mind level's cunning cap. habit_cap: per-habit shift cap (x). habit_evidence: events for full confidence.
+# habit_tau: s, the habit decay time constant. aim_sigma: deg, 1-sigma ranged aim error. tokens_delta: added to the row's squadtokens.
+# tokens_big_bonus: added when the group has tokens_big_at or more members. tokens_big_at: that group size.
+# Normal keeps today's shipped behaviour: habit cap 1.5, 4 events, tau 20 s.
+peaceful | cunning_cap=1 habit_cap=1.5 habit_evidence=4 habit_tau=20 aim_sigma=0 tokens_delta=0 tokens_big_bonus=0 tokens_big_at=4
+easy | cunning_cap=0.5 habit_cap=1.25 habit_evidence=5 habit_tau=10 aim_sigma=6 tokens_delta=-1 tokens_big_bonus=0 tokens_big_at=4
+normal | cunning_cap=1 habit_cap=1.5 habit_evidence=4 habit_tau=20 aim_sigma=3.5 tokens_delta=0 tokens_big_bonus=0 tokens_big_at=4
+hard | cunning_cap=1 habit_cap=2 habit_evidence=2 habit_tau=30 aim_sigma=2 tokens_delta=0 tokens_big_bonus=1 tokens_big_at=4
