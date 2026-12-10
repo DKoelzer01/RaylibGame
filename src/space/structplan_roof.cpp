@@ -96,7 +96,7 @@ bool RoofIsLow(const BuildingStyle& st, const SpRect& V) {
 
 // Low-pitch gable: rows of SlopeLow (run 4 cells) rise from both eaves over the full length; the gable ends close the
 // free cells under the slopes with wall-material Blocks, as the gable does.
-void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
+void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int trimM = -1) {
     const RoofAxes R(V);
     const int q = R.s / 4;
     const int cFar = R.c0 + 2 * R.s;
@@ -111,7 +111,10 @@ void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
     for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
         for (int j = 0; j < R.s; ++j) {
             const int n = std::min(j / 2, (R.s - 1 - j) / 2);
-            for (int k = 0; k < n; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * j), 0, wallM);
+            for (int k = 0; k < n; ++k) {
+                const bool frame = trimM >= 0 && (k == n - 1 || j == (R.s - 1) / 2 || j == R.s / 2); // (#3244 P4, manual edit: same oak frame as Gable)
+                AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * j), 0, frame ? (uint8_t)trimM : wallM);
+            }
         }
         if (R.aLen == 2) break; // one column: both ends are the same
     }
@@ -152,7 +155,9 @@ void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
 // Slope rows rise from both eaves to the ridge over the full length; an odd span gets a Slab2 ridge row. Each gable
 // end (the first and last 2-cell column along a) is a Block triangle under the slopes, in the wall material.
 // maxRows caps the slope rows (1 << 20 = uncapped): past them a flat Slab2 deck takes over, as the shed does.
-void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int maxRows = 1 << 20) {
+// trimM (-1 = no frame) swaps the gable-infill material of the oak frame: the top Block of each column next to the
+// slope and the middle column(s) as a king post.
+void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int maxRows = 1 << 20, int trimM = -1) {
     const RoofAxes R(V);
     const int rows = std::min(R.s / 2, maxRows);
     const int cFar = R.c0 + 2 * R.s;
@@ -172,7 +177,10 @@ void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint
         for (int r = 0; r < R.s; ++r) {
             int n = std::min(r, R.s - 1 - r);
             if (rows < R.s / 2) n = std::min(n, rows - 1);
-            for (int k = 0; k < n; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
+            for (int k = 0; k < n; ++k) {
+                const bool frame = trimM >= 0 && (k == n - 1 || r == (R.s - 1) / 2 || r == R.s / 2);
+                AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, frame ? (uint8_t)trimM : wallM);
+            }
         }
         if (R.aLen == 2) break; // one column: both ends are the same
     }
@@ -331,6 +339,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     const uint8_t roofM = RoofMaterial(st, false);
     const uint8_t wallM = RoofMaterial(st, true);
     const uint8_t glassM = (uint8_t)std::max(0, BuildMaterialForItem(st.palette.glass.c_str()));
+    const int trimM = st.framePosts > 0 ? std::max(0, BuildMaterialForItem(st.palette.trim.c_str())) : -1; // (#3244 P4) gable-end oak frame
     // Roof bases from the walls, before any roof part is added.
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
@@ -349,10 +358,10 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
             else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM);
             else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM);
             else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM);
-            else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1);
+            else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1, trimM);
             else if (pc.kind == "flat_crenel") Flat(out, seen, pc.r, b, roofM, wallM, true);
-            else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM);
-            else Gable(out, seen, pc.r, b, roofM, wallM); // gable
+            else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM, trimM);
+            else Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM); // gable
         }
     }
 }
@@ -584,6 +593,46 @@ TEST(StructRoof, GableCoversTop) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 16, 12);
+}
+
+// (#3244 P4) The half-timbered gable ends: with frame posts the infill frame (top Blocks + king post) takes the trim
+// material, the rest stays wall; without them (steampunk) every gable Block keeps one material.
+TEST(StructRoof, GableInfillFramed) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    ASSERT_GT(st->framePosts, 0);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    p.roofV2 = "gable";
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    const int trim = BuildMaterialForItem(st->palette.trim.c_str());
+    std::vector<uint8_t> mats;
+    for (size_t i = 0; i < out.parts.size(); ++i)
+        if (out.roles[i] == SpRole::Roof && out.parts[i].type == PartType::Block) mats.push_back(out.parts[i].material);
+    EXPECT_FALSE(mats.empty());
+    EXPECT_TRUE(std::find(mats.begin(), mats.end(), (uint8_t)trim) != mats.end());
+    EXPECT_TRUE(std::any_of(mats.begin(), mats.end(), [trim](uint8_t x) { return x != (uint8_t)trim; }));
+
+    st = StructStyle_Get("steampunk");
+    ASSERT_TRUE(st != nullptr);
+    ASSERT_EQ(st->framePosts, 0);
+    p.culture = st->culture;
+    out = SpBuilt();
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    mats.clear();
+    for (size_t i = 0; i < out.parts.size(); ++i)
+        if (out.roles[i] == SpRole::Roof && out.parts[i].type == PartType::Block) mats.push_back(out.parts[i].material);
+    EXPECT_FALSE(mats.empty());
+    for (uint8_t x : mats) EXPECT_EQ(x, mats.front());
 }
 
 // (#3244 R4) The low pitch: a span of at least roofLow bu, a multiple of 4, gets SlopeLow gables instead of Slope2.

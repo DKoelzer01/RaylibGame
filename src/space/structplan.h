@@ -2,7 +2,9 @@
 // Structure plans (#3159 phase A): a .sp plan text -> StructPlan; checks in structplan_check.cpp,
 // layout/build in structplan_layout.cpp / structplan_build.cpp, validators in structplan_validate.cpp.
 // Sizes in cells (kCellSize 0.5 m); room sizes are outer (include walls).
+#include <array>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -146,6 +148,11 @@ const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if 
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
 void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D4) chimney / smokestack from p.features (role Column)
+// (#3244 P0) Relief infrastructure: the steps, plinths and posts around a building, run between props and wear.
+uint8_t SpOrientXY(Int3 lx, Int3 ly); // first o in 0..23 whose Orientation(o) column 0 equals lx and column 1 equals ly (column k = {m[k], m[3+k], m[6+k]}, as SlopeOrientFacing reads columns 1 and 2); 255 if none
+struct SpOcc { std::set<std::array<int, 3>> cells; };
+bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside); // false and nothing added if any Plot::Footprint cell of part is in occ, or (outside true) any cell's bu (floor(x/2), floor(z/2)) is inside a volume rect of m (SpCellIn(m.volumes[v], bx, bz)); else push_back part and role and insert its cells
+void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out); // relief steps, run between props and wear
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
 struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)
