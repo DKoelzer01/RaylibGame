@@ -166,7 +166,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && (needs.package.result == 'success' || needs.package.result == 'skipped')
-      && needs.plan.outputs.gpu != 'false' }}
+      && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: ${{ needs.plan.outputs.tier == 'affected' && 90 || 150 }}
     outputs:
@@ -175,7 +175,8 @@ jobs:
     env:
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
-      # (#2121) slow scenarios run in the full tier only (the GPU fluid scenarios step below)
+      AFFECTED: ${{ needs.plan.outputs.scenarios }}
+      # (#2121) slow scenarios run in the full tier only (the GPU fluid and drawing scenarios steps below)
       RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
       RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
@@ -212,7 +213,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log"
+          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -292,6 +293,33 @@ jobs:
           grep -E "^scenario: " scenarios-gpufluid.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "GPU fluid scenarios: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Drawing scenarios on the server GPU (a runner that can't draw skips them, #3408)
+        # The PC runner (WSL D3D12) sets RAYLIBGAME_SCENARIO_PICTURES=skip: its cpu job leaves out every scenario that
+        # looks at the screen (they stalled or failed there, #3408 T3/T3b). This step runs exactly those here (=only):
+        # the affected ones on a PR's run, the cpu job's whole selection otherwise. With the cpu job on a server runner
+        # they run twice; that costs a few minutes.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 90
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_TIMING_GATES: "0"
+          RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
+          RAYLIBGAME_SCENARIO_PICTURES: only
+        run: |
+          # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
+          # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
+          if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
+          else src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
+          if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          sel=$("$OUT/bin/game" --scenario-list "$src" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' | paste -sd, - || true)
+          if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
+            > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
+          grep -E "^scenario: " scenarios-gpudraw.log | grep -vE "heartbeat|waiting" | tail -60 || true
+          echo "drawing scenarios ($(echo "$sel" | tr ',' '\n' | wc -l)): exit $rc" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -300,7 +328,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() }}
         run: |
@@ -328,6 +356,7 @@ jobs:
           path: |
             ${{ env.RUN }}/terrain-gpu.log
             ${{ env.RUN }}/scenarios-gpufluid.log
+            ${{ env.RUN }}/scenarios-gpudraw.log
             ${{ env.RUN }}/half.log
             ${{ env.RUN }}/parity*.log
             ${{ env.RUN }}/scenarios/
