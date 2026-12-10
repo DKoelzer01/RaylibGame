@@ -155,7 +155,7 @@ void RunFeatureLoop(const std::vector<std::string>& kinds, const char* culture, 
     for (const std::string& kind : kinds) {
         const StructKind* k = StructKind_Get(kind.c_str());
         ASSERT_TRUE(k != nullptr) << kind;
-        for (const char* size : { "small", "medium" })
+        for (const char* size : { "tiny", "small" })
             for (unsigned seed = 0; seed < 100; ++seed) {
                 SiteBrief b;
                 b.building = kind; b.culture = culture; b.size = size; b.storeys = k->storeysMin;

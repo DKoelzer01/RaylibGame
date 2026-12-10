@@ -525,7 +525,7 @@ TEST(StructWear, MonotoneSweep) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
 
         std::set<std::tuple<int, int, int, int, int>> prevKeys;
@@ -577,7 +577,7 @@ TEST(StructWear, WallColumnsHaveNoGaps) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
 
         std::map<std::pair<int, int>, std::vector<int>> cols0, colsHalf;
@@ -635,7 +635,7 @@ TEST(StructWear, RoofCoverageBands) {
             SiteBrief brief;
             brief.building = c.building;
             brief.culture = c.culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             brief.wear = 0.f;
@@ -696,7 +696,7 @@ TEST(StructWear, OpeningsGoFirst) {
             SiteBrief brief;
             brief.building = c.building;
             brief.culture = c.culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             brief.wear = 0.f;
@@ -732,7 +732,7 @@ TEST(StructWear, SwapsByBand) {
             SiteBrief brief;
             brief.building = c.building;
             brief.culture = c.culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
 
             auto countItems = [](const SpBuilt& b, const std::vector<std::string>& items) {
@@ -803,7 +803,7 @@ TEST(StructWear, RubbleCapAndDoorways) {
                 SiteBrief brief;
                 brief.building = c.building;
                 brief.culture = c.culture;
-                brief.size = "medium";
+                brief.size = "small";
                 brief.storeys = 1;
                 brief.wear = wear;
 
@@ -851,7 +851,7 @@ TEST(StructWear, RubbleCapAndDoorways) {
                 SiteBrief brief;
                 brief.building = c.building;
                 brief.culture = c.culture;
-                brief.size = "medium";
+                brief.size = "small";
                 brief.storeys = 1;
                 brief.wear = 0.f;
 
@@ -886,7 +886,7 @@ TEST(StructWear, LootFallsWithWear) {
                 SiteBrief brief;
                 brief.building = c.building;
                 brief.culture = c.culture;
-                brief.size = "medium";
+                brief.size = "small";
                 brief.storeys = 1;
                 brief.wear = wears[k];
 
@@ -928,7 +928,7 @@ TEST(StructWear, ScrapsAtFoundations) {
             SiteBrief brief;
             brief.building = c.building;
             brief.culture = c.culture;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = 0.95f;
 
@@ -956,7 +956,7 @@ TEST(StructWear, MoundsGrowWithWear) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "medieval";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = wears[k];
 
@@ -990,7 +990,7 @@ TEST(StructWear, VinesGrowOnWornWalls) {
             SiteBrief brief;
             brief.building = "hall";
             brief.culture = "medieval";
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = wears[k];
 

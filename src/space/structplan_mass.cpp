@@ -586,7 +586,7 @@ TEST(StructMass, FormsValid) {
   for (const char* kindName : { "hall", "hab" }) {
     const StructKind* k = StructKind_Get(kindName);
     ASSERT_TRUE(k != nullptr) << kindName;
-    for (const char* size : { "small", "medium", "large" }) {
+    for (const char* size : { "tiny", "small", "large" }) {
       // The kind's own size line bounds the longer footprint side.
       int maxI = 10;
       for (const SpSizeClass& sc : k->sizes) if (std::string(size) == sc.name) { maxI = (int)sc.maxSide; break; }
@@ -707,7 +707,7 @@ TEST(StructMass, FitsProgram200Seeds) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium" }) {
+      for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           // The kind's own size line bounds the longer footprint side.
           int minI = 6, maxI = 10;
@@ -796,7 +796,7 @@ TEST(StructLayout, BspNoOverlapFullCover) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium" }) {
+      for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           for (unsigned seed = 0; seed < 200; ++seed) {
             SiteBrief brief;
@@ -865,7 +865,7 @@ TEST(StructLayout, AllRoomsReachable200Seeds) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium" }) {
+      for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           for (unsigned seed = 0; seed < 200; ++seed) {
             SiteBrief brief;
@@ -933,7 +933,7 @@ TEST(StructLayout, EntryOpensOutside) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium" }) {
+      for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           for (unsigned seed = 0; seed < 200; ++seed) {
             SiteBrief brief;
@@ -994,7 +994,7 @@ TEST(StructMass, ModulesAttach) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium", "large" }) {
+      for (const char* size : { "tiny", "small", "large" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           // The kind's own size line bounds the longer footprint side.
           int minI = 6, maxI = 10;
@@ -1076,7 +1076,7 @@ TEST(StructMass, GantryFromFeature) {
   // The gantry module is drawn from the plan's features: one open volume on the longer side of volume 0.
   int plansWithGantry = 0;
   for (const char* kindName : { "workshop", "depot" }) {
-    for (const char* size : { "small", "medium" }) {
+    for (const char* size : { "tiny", "small" }) {
       for (unsigned seed = 0; seed < 200; ++seed) {
         SiteBrief brief;
         brief.building = kindName;

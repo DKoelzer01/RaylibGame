@@ -4,6 +4,7 @@
 #include <array>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -71,6 +72,95 @@ int SpThinKeepMask(const SpMass& m, const std::set<std::array<int, 3>>& walls, i
     return RowMask(lz) | ColMask(lx);
 }
 
+void StructPlan_ThinWallsV2(const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
+    if (out.wallBus.empty() || out.roles.size() != out.parts.size()) return; // nothing recorded, or roles do not match parts
+    const int N = st.storeyCells; // cells per storey
+    const std::set<std::array<int, 3>> walls(out.wallBus.begin(), out.wallBus.end());
+    std::vector<Part> np;
+    std::vector<SpRole> nr;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        const Part& part = out.parts[i];
+        const SpRole role = out.roles[i];
+        const Int3 o = part.origin;
+        const int bx = o.x >> 1, by = o.z >> 1; // the bu this part's origin cell lies in (1 bu = 2 cells)
+        const int cx = o.x & 1, cz = o.z & 1;   // which cell of that bu
+        const int k = o.y / N;                  // its storey; rules A..C read the bu grid, so only the shell's wall bu
+        // counts (storey 0 only, recorded by the v2 shell) are touched
+        const bool inWallBu = k >= 0 && walls.count({ k, bx, by }) != 0;
+        if (inWallBu && part.type == PartType::Block
+            && (role == SpRole::Wall || role == SpRole::Plinth || role == SpRole::Trim) && cx == 0 && cz == 0) {
+            // A: a 2 x 2 x 2 Block becomes 1-cell Cubes of the kept cell columns, so the wall reads one cell thick.
+            const int mk = SpThinKeepMask(m, walls, k, bx, by);
+            if (mk == 15) {
+                np.push_back(part);
+                nr.push_back(role);
+            } else
+                for (int dy = 0; dy < 2; ++dy)
+                    for (int z2 = 0; z2 < 2; ++z2)
+                        for (int x2 = 0; x2 < 2; ++x2)
+                            if ((mk & (1 << (x2 + 2 * z2))) != 0) {
+                                np.push_back(Part{ PartType::Cube, { o.x + x2, o.y + dy, o.z + z2 }, 0, part.material });
+                                nr.push_back(role);
+                            }
+            continue;
+        }
+        if (inWallBu
+            && ((part.type == PartType::Cube && role == SpRole::Wall) || (part.type == PartType::Slab && role == SpRole::Trim))) {
+            // B: a 1-cell piece of a wall bu stands only in a cell column the mask keeps.
+            const int mk = SpThinKeepMask(m, walls, k, bx, by);
+            if ((mk & (1 << (cx + 2 * cz))) == 0) continue;
+        }
+        if (inWallBu && part.type == PartType::Block && role == SpRole::Roof && cx == 0 && cz == 0) {
+            // C: a roof Block over a wall bu thins with the highest walled storey of that bu.
+            int kt = -1;
+            for (const std::array<int, 3>& w : walls)
+                if (w[1] == bx && w[2] == by && (kt < 0 || w[0] > kt)) kt = w[0];
+            if (kt >= 0 && o.y >= (kt + 1) * N && SpThinExterior(m, walls, kt, bx, by)) {
+                const int mk = SpThinKeepMask(m, walls, kt, bx, by);
+                if (mk == 15) {
+                    np.push_back(part);
+                    nr.push_back(role);
+                } else
+                    for (int dy = 0; dy < 2; ++dy)
+                        for (int z2 = 0; z2 < 2; ++z2)
+                            for (int x2 = 0; x2 < 2; ++x2)
+                                if ((mk & (1 << (x2 + 2 * z2))) != 0) {
+                                    np.push_back(Part{ PartType::Cube, { o.x + x2, o.y + dy, o.z + z2 }, 0, part.material });
+                                    nr.push_back(role);
+                                }
+                continue;
+            }
+        }
+        np.push_back(part); // every other part stands as built
+        nr.push_back(role);
+    }
+    // The floor fillers: a thinned wall bu leaves holes in the upper storey's floor slab, so fill the cells nothing
+    // covers any more (set order: the same cells every run).
+    std::set<std::array<int, 3>> occ;
+    for (const Part& p : np) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(p, fp);
+        for (const auto& c : fp) occ.insert({ c.first.x, c.first.y, c.first.z });
+    }
+    const uint8_t floorM = (uint8_t)std::max(0, BuildMaterialForItem(st.palette.floor.c_str()));
+    for (const std::array<int, 3>& w : walls) {
+        const int k = w[0], bx = w[1], by = w[2];
+        if (k < 1) continue; // the ground storey stands on the plot floor
+        const int mk = SpThinKeepMask(m, walls, k, bx, by);
+        for (int z2 = 0; z2 < 2; ++z2)
+            for (int x2 = 0; x2 < 2; ++x2) {
+                if ((mk & (1 << (x2 + 2 * z2))) != 0) continue; // that cell column keeps its own floor
+                const std::array<int, 3> cell = { 2 * bx + x2, k * N, 2 * by + z2 };
+                if (occ.count(cell) != 0) continue;
+                np.push_back(Part{ PartType::Slab, { cell[0], cell[1], cell[2] }, 0, floorM });
+                nr.push_back(SpRole::Floor);
+                occ.insert(cell);
+            }
+    }
+    out.parts.swap(np);
+    out.roles.swap(nr);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -114,5 +204,37 @@ TEST(StructThin, KeepMask) {
     EXPECT_TRUE(SpThinExterior(m, walls, 0, 2, 0));
     EXPECT_TRUE(SpThinExterior(m, walls, 0, 0, 0));
     EXPECT_FALSE(SpThinExterior(m, walls, 0, 3, 2));
+}
+
+// (#3563) Every building that built a wall bu of the v2 shell ends up with one-cell-thick walls: no two parts share a
+// cell, and the 1-cell wall Cubes outnumber the 2 x 2 x 2 wall Blocks by more than ten to one.
+TEST(StructThin, PassThinsWalls) {
+    for (const char* culture : { "medieval", "colony", "native", "steampunk" })
+        for (const char* building : { "cottage", "hab", "temple", "depot" }) {
+            for (int storeys : { 1, 2 })
+                for (unsigned seed = 1; seed <= 4; ++seed) {
+                    const std::string where = std::string(building) + " " + culture + " seed " + std::to_string(seed);
+                    SiteBrief brief;
+                    brief.building = building; brief.culture = culture; brief.size = "small";
+                    brief.storeys = storeys; brief.wear = 0.f;
+                    SpBuilt out; std::vector<SpIssue> iss;
+                    ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, iss)) << where;
+                    ASSERT_FALSE(out.wallBus.empty()) << where << " the shell built a wall bu to thin";
+                    std::set<std::array<int, 3>> occ;
+                    int wallCubes = 0, blocks = 0;
+                    for (size_t j = 0; j < out.parts.size(); ++j) {
+                        std::vector<std::pair<Int3, CellShape>> fp;
+                        Plot::Footprint(out.parts[j], fp);
+                        for (const auto& c : fp)
+                            EXPECT_TRUE(occ.insert({ c.first.x, c.first.y, c.first.z }).second)
+                                << where << " cell " << c.first.x << "," << c.first.y << "," << c.first.z;
+                        if (out.parts[j].type == PartType::Cube && out.roles[j] == SpRole::Wall) ++wallCubes;
+                        if (out.parts[j].type == PartType::Block
+                            && (out.roles[j] == SpRole::Wall || out.roles[j] == SpRole::Plinth)) ++blocks;
+                    }
+                    EXPECT_GT(wallCubes, 0) << where;
+                    EXPECT_LT(10 * blocks, wallCubes) << where; // fewer than a tenth: the Cubes carry the walls
+                }
+        }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

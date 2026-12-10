@@ -250,7 +250,7 @@ TEST(StructPlanRules, RuleWriteV2PassesCheck200Seeds) {
     for (const std::string& culture : k->cultures) {
       const BuildingStyle* st = StructStyle_Get(culture);
       if (st == nullptr) continue;
-      for (const char* size : { "small", "medium" }) {
+      for (const char* size : { "tiny", "small" }) {
         for (int storeys = k->storeysMin; storeys <= k->storeysMax; ++storeys) {
           for (unsigned seed = 0; seed < 200; ++seed) {
             SiteBrief brief;

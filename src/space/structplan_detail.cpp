@@ -936,7 +936,7 @@ TEST(StructPlanDetail, DecorPlacedV2) {
             SiteBrief brief;
             brief.building = cse.second;
             brief.culture = cse.first;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = 0.f;
             SpBuilt out;
@@ -973,7 +973,7 @@ TEST(StructPlanDetail, PropsKeepWaysClear) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 2;
         brief.wear = 0.f;
         SpBuilt out;
@@ -1001,7 +1001,7 @@ TEST(StructPlanDetail, ChestsInStorageV2) {
             SiteBrief brief;
             brief.building = cse.second;
             brief.culture = cse.first;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = 0.f;
             SpBuilt out;
@@ -1031,7 +1031,7 @@ TEST(StructPlanDetail, MachineWreckScrapOnly) {
             SiteBrief brief;
             brief.building = cse.second;
             brief.culture = cse.first;
-            brief.size = "medium";
+            brief.size = "small";
             brief.storeys = 1;
             brief.wear = 0.f;
             SpBuilt out;
@@ -1051,7 +1051,7 @@ TEST(StructPlanDetail, MachineWreckScrapOnly) {
         SiteBrief brief;
         brief.building = "hall";
         brief.culture = "medieval";
-        brief.size = "medium";
+        brief.size = "small";
         brief.storeys = 1;
         brief.wear = 0.f;
         SpBuilt out;

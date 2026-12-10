@@ -703,6 +703,7 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
         StructPlan_PropsV2(p, L, seed, brief, out); // (#3244 E11 C30) the room props on the built shell
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
         StructPlan_LogTrimToPlanks(out);
+        if (const BuildingStyle* tst = StructStyle_Get(p.culture)) StructPlan_ThinWallsV2(m, *tst, out); // (#3563) walls one cell thick, of 1-cell Cubes
         StructPlan_Wear(out, brief, seed);
         SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
