@@ -1,0 +1,179 @@
+// fluid/film-view-axis, fluid/film-view-diag (#3420): thin water films on a gentle real-planet slope, held in front of the camera so a
+// capture can show how a film draws (the hexagonal-grid look, rough edges near disturbed water). Not a physics test: the only checks
+// are that a film is in view (thin cells, fill 1-63) when each view starts, so a capture cannot silently show dry ground, and that
+// the camera is never inside terrain (expectNoClip).
+// The two sites differ in where on the planet the slope is: "axis" tries the six body axis directions (+-x, +-y, +-z: the chunk lattice,
+// which is body-aligned, is nearly level with the ground there) and "diag" the eight (+-1, +-1, +-1) directions (the lattice is oblique
+// to the local horizontal). The first candidate with a gentle slope (4-12 degrees over 8 m) within 120 m wins; the choice is noted.
+// Views, seconds after the pour starts (the pour ends at 2 s; the first view is cued, so --record-on-cue starts there):
+//   30-38 near, low angle (4 m beside the film, 1.5 m up) | 38-46 near, from above (4 m up) | 46-56 far (45 m beside, 18 m up)
+//   56-72 near, low angle, with the film disturbed at 56 s (0.1 m^3 poured into its upper part) | 72-82 far.
+// Evaporation is off (RAYLIBGAME_FLUID_NOEVAP=1) so the films stand through the whole window; run with RAYLIBGAME_FILM_HOLD=0 for the
+// per-brick `moving` flag's hold to be 1 step instead of 5 s (fluid.cpp FilmHoldSteps).
+#include "scenario.h"
+#include "fluid.h"
+#include "player.h"
+#include "world.h"
+#include "waterfield.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+struct State {
+    Vector3 site{}, top{}, down{}, up{}, side{}, mid{};
+    bool haveMid = false;
+    float grade = 0.0f;
+    bool found = false, cued = false, disturbed = false;
+    double nextPour = 0.0;
+    int view = -1;
+    int siteIndex = 0;
+} S;
+
+Vector3 Ortho(Vector3 me) { return Vector3Normalize(Vector3CrossProduct(me, fabsf(me.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
+
+// A gentle open slope within 120 m of `site`: falling 4-12 degrees (grade 0.07-0.21) each 2 m over 8 m, dry, above the sea. Nearest wins.
+bool FindSlope(ScenarioCtx& c, Vector3 site) {
+    const float R = c.field->radius;
+    const Vector3 me = Vector3Normalize(site);
+    const Vector3 e = Ortho(me), n = Vector3CrossProduct(me, e);
+    auto dirAt = [&](float x, float y) { return Vector3Normalize(Vector3Add(me, Vector3Add(Vector3Scale(e, x / R), Vector3Scale(n, y / R)))); };
+    float bestD = 1e9f;
+    for (float x = -120.0f; x <= 120.0f; x += 6.0f)
+        for (float y = -120.0f; y <= 120.0f; y += 6.0f) {
+            const float dist = sqrtf(x * x + y * y);
+            if (dist >= bestD) continue;
+            for (int a = 0; a < 8; ++a) {
+                const float ang = a * PI / 4.0f, dx = cosf(ang), dy = sinf(ang);
+                const float h0 = c.field->elevation(dirAt(x, y));
+                if (h0 < 2.0f) break;
+                bool ok = true;
+                float prev = h0;
+                for (int k = 1; k <= 4 && ok; ++k) {
+                    const float h = c.field->elevation(dirAt(x + dx * 2.0f * k, y + dy * 2.0f * k));
+                    const float g = (prev - h) / 2.0f;
+                    ok = g > 0.07f && g < 0.21f;
+                    prev = h;
+                }
+                if (!ok) continue;
+                S.top = Vector3Scale(dirAt(x, y), R + h0);
+                const Vector3 low = Vector3Scale(dirAt(x + dx * 8.0f, y + dy * 8.0f), R + prev);
+                S.up = dirAt(x, y);
+                S.down = Vector3Normalize(Vector3Subtract(Vector3Subtract(low, S.top), Vector3Scale(S.up, Vector3DotProduct(Vector3Subtract(low, S.top), S.up))));
+                S.side = Vector3CrossProduct(S.up, S.down);
+                S.grade = (h0 - prev) / 8.0f;
+                bestD = dist;
+                break;
+            }
+        }
+    return bestD < 1e8f;
+}
+
+// An eye point `clear` metres over the ground, never under it: the elevation under the eye is the analytic planet height.
+Vector3 Eye(ScenarioCtx& c, Vector3 p, float clear) {
+    const Vector3 d = Vector3Normalize(p);
+    const float minR = c.field->radius + c.field->elevation(d) + clear;
+    return Vector3Length(p) < minR ? Vector3Scale(d, minR) : p;
+}
+
+// Wet cells around the film (the published cells, 0.25 m apart): thin = fill 1-63 (under the 6 cm sheet rule), deep = 64+.
+void Count(ScenarioCtx& c, int& thin, int& deep) {
+    thin = deep = 0;
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    if (!snap) return;
+    const Vector3 mid = S.haveMid ? S.mid : Vector3Add(S.top, Vector3Scale(S.down, 4.0f));
+    const float hz = 1.0f + 10.0f * S.grade;
+    Vector3 sum{};
+    for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+        for (float v = -8.0f; v <= 8.0f; v += 0.25f)
+            for (float w = -hz; w <= hz; w += 0.25f) {
+                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
+                if (f <= 0) continue;
+                (f < 64 ? thin : deep)++;
+                sum = Vector3Add(sum, p);
+            }
+    if (!S.haveMid && thin + deep > 0) { // the camera aims at where the water lies, not where it was poured
+        S.mid = Vector3Scale(sum, 1.0f / (float)(thin + deep));
+        S.haveMid = true;
+    }
+}
+
+struct View { const char* name; double from; };
+constexpr View kViews[] = { { "near low", 30.0 }, { "near above", 38.0 }, { "far", 46.0 }, { "near low, disturbed", 56.0 }, { "far, after the disturbance", 72.0 } };
+constexpr double kEnd = 82.0;
+
+void Place(ScenarioCtx& c, int view) {
+    const Vector3 mid = S.haveMid ? S.mid : Vector3Add(S.top, Vector3Scale(S.down, 4.0f));
+    Vector3 eye;
+    switch (view) {
+    case 0: case 3: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 4.0f), Vector3Scale(S.up, 1.5f))), 1.5f); break;
+    case 1: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 1.0f), Vector3Scale(S.up, 4.0f))), 3.0f); break;
+    default: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 45.0f), Vector3Scale(S.up, 18.0f))), 6.0f); break;
+    }
+    c.camera(eye, mid, S.up);
+}
+
+void Build(ScenarioDef& s, bool axis) {
+    s.tags = { "fluid", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 300.0;
+    s.expectNoClip = true;
+    s.args = { "--grass-dist", "1" }; // the savanna's grass hides a film: it fades out beyond 1 m of the eye
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.step("find a gentle slope at the site", 60.0, [axis](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle() || !c.field) return false;
+        S = State{};
+        static const float kDirs[14][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
+                                            { 1, 1, 1 }, { -1, 1, 1 }, { 1, -1, 1 }, { 1, 1, -1 }, { -1, -1, 1 }, { -1, 1, -1 }, { 1, -1, -1 }, { -1, -1, -1 } };
+        const int from = axis ? 0 : 6, to = axis ? 6 : 14;
+        for (int i = from; i < to; ++i) {
+            const Vector3 d = Vector3Normalize({ kDirs[i][0], kDirs[i][1], kDirs[i][2] });
+            if (!FindSlope(c, d)) { c.note(TextFormat("site %d (%g %g %g): no gentle slope within 120 m", i, kDirs[i][0], kDirs[i][1], kDirs[i][2])); continue; }
+            S.found = true;
+            S.siteIndex = i;
+            S.site = d;
+            c.note(TextFormat("site %d (%g %g %g): slope grade %.2f (%.0f degrees), top at (%.0f %.0f %.0f), up (%.3f %.3f %.3f)", i, kDirs[i][0], kDirs[i][1], kDirs[i][2],
+                              S.grade, atanf(S.grade) * RAD2DEG, S.top.x, S.top.y, S.top.z, S.up.x, S.up.y, S.up.z));
+            break;
+        }
+        c.check("a gentle slope found at the site", S.found);
+        if (!S.found) c.fail("no site with a gentle slope");
+        return true;
+    });
+    s.step("fly there and let the terrain build", 90.0, [](ScenarioCtx& c) {
+        c.waitingFor("the terrain at the site");
+        Place(c, 0);
+        return c.t > 3.0 && WorldIdle();
+    });
+    s.step("pour, wait, and look at the film from five views", 200.0, [](ScenarioCtx& c) {
+        if (c.t < 0.1) S.nextPour = 0.0;
+        const int view = c.t >= kViews[4].from ? 4 : c.t >= kViews[3].from ? 3 : c.t >= kViews[2].from ? 2 : c.t >= kViews[1].from ? 1 : 0;
+        Place(c, view);
+        if (c.t >= S.nextPour && c.t < 2.0) { // 1 m^3 at the slope's top, 0.05 m^3 each 0.1 s
+            S.nextPour = c.t + 0.1;
+            Fluid::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.05f);
+        }
+        if (!S.haveMid && c.t >= kViews[0].from - 4.0) { int a, b; Count(c, a, b); } // the film's centre, before the first view
+        if (!S.cued && c.t >= kViews[0].from) { S.cued = true; c.cue(); }
+        if (view != S.view && c.t >= kViews[0].from) {
+            S.view = view;
+            int thin = 0, deep = 0;
+            Count(c, thin, deep);
+            c.note(TextFormat("view '%s' at %.0f s: %d thin cells (fill 1-63), %d deeper", kViews[view].name, c.t, thin, deep));
+            c.metric(TextFormat("thin cells at view %d", view), thin, "cells", false);
+            c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
+        }
+        // Disturb the edge: 0.1 m^3 into the film's upper part at the start of view 3.
+        if (c.t >= kViews[3].from && !S.disturbed) {
+            S.disturbed = true;
+            for (int i = 0; i < 5; ++i) Fluid::Pour(*c.body, Vector3Add(Vector3Add(S.top, Vector3Scale(S.down, 2.0f)), Vector3Scale(S.up, 0.3f)), 0.02f);
+        }
+        return c.t >= kEnd;
+    });
+}
+}
+
+SCENARIO("fluid/film-view-axis") { Build(s, true); }
+SCENARIO("fluid/film-view-diag") { Build(s, false); }
