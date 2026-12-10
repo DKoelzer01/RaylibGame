@@ -109,7 +109,7 @@ inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType:
 // The shapes in the build wheel's order (the detail shapes of M21 after the beams).
 constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slope, PartType::Corner, PartType::Beam2, PartType::Beam4, PartType::Beam8,
                                  PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post,
-                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair };
+                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board };
 constexpr int kShapeCount = (int)(sizeof(kShapes) / sizeof(kShapes[0]));
 const char* PartName(PartType t);
 // (#1881) The name a part type is saved by (its enum name, "LandingLeg"): saves and blueprints go by names through a palette,

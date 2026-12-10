@@ -29,10 +29,11 @@ int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V) {
 }
 } // namespace
 
-// (#3244 D4) One stack of 2x2x2 Blocks (role Column) at the given bu end, from cell y 0 to top (cells); false when a cell
-// is taken (inside a volume rect or held by an existing part's footprint): nothing is added then.
+// (#3244 D4) One stack (role Column) at the given bu end, from cell y 0 to top (cells); false when a cell is taken
+// (inside a volume rect or held by an existing part's footprint): nothing is added then. The chimney is a 1 x 2 cell
+// Cube column hugging the end wall (2 cells across the ridge, 1 cell of depth), the smokestack a 2x2x2 Block stack.
 static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uint8_t plinthM, uint8_t accentM, uint8_t trimM,
-                     bool chimney, int plinthCourses) {
+                     bool chimney, bool plusSide, bool alongX, int plinthCourses) {
     // Occupancy: every cell of every existing part (parts added earlier this call are in out.parts too).
     std::set<std::array<int, 3>> occupied;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -41,21 +42,40 @@ static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uin
         Plot::Footprint(part, fp);
         for (const auto& c : fp) occupied.insert({ c.first.x, c.first.y, c.first.z });
     }
-    // The 4 cells (2bx..2bx+1, 2bz..2bz+1) over y in [0, top) must stay clear of volumes and parts.
+    // The cells over y in [0, top) must stay clear of volumes and parts: the chimney's 2 cells (the depth bu nearest
+    // the wall, the 2 along bu), the smokestack's 4 (2bx..2bx+1, 2bz..2bz+1).
+    // Chimney: 1 cell of depth (cell 2*end+1 on the minus side, 2*end on the plus side) x the 2 along cells (manual fix of
+    // the worker's 1 x 1 footprint, which also offset both axes).
+    const int dOff = plusSide ? 0 : 1;
+    const int cx0 = 2 * bx + (chimney && alongX ? dOff : 0);
+    const int cz0 = 2 * bz + (chimney && !alongX ? dOff : 0);
+    const int w = !chimney ? 2 : (alongX ? 1 : 2), d = !chimney ? 2 : (alongX ? 2 : 1);
     for (int y = 0; y < top; ++y)
-        for (int dx = 0; dx < 2; ++dx)
-            for (int dz = 0; dz < 2; ++dz) {
-                const int x = 2 * bx + dx, z = 2 * bz + dz;
+        for (int dx = 0; dx < w; ++dx)
+            for (int dz = 0; dz < d; ++dz) {
+                const int x = cx0 + dx, z = cz0 + dz;
                 for (const SpRect& R : m.volumes)
                     if (x >= 2 * R.x && x < 2 * (R.x + R.w) && z >= 2 * R.y && z < 2 * (R.y + R.h)) return false;
                 if (occupied.count({ x, y, z })) return false;
             }
+    if (chimney) {
+        // One Cube per cell: w x d cells for each y in [0, top); the course is y / 2.
+        for (int y = 0; y < top; ++y) {
+            const int course = y / 2;
+            uint8_t mat = (course < plinthCourses || accentM == 0) ? plinthM : accentM; // accent not a build material: plinth
+            for (int dx = 0; dx < w; ++dx)
+                for (int dz = 0; dz < d; ++dz) {
+                    out.parts.push_back(Part{ PartType::Cube, { cx0 + dx, y, cz0 + dz }, 0, mat });
+                    out.roles.push_back(SpRole::Column);
+                }
+        }
+        return true;
+    }
     // n = (top + 1) / 2 Blocks, origin (2bx, 2c, 2bz), c in 0..n-1.
     const int n = (top + 1) / 2;
     for (int c = 0; c < n; ++c) {
         uint8_t mat = plinthM;
-        if (chimney) mat = (c < plinthCourses || accentM == 0) ? plinthM : accentM; // accent not a build material: plinth
-        else if (c % 4 == 3 && c > 0) mat = trimM;
+        if (c % 4 == 3 && c > 0) mat = trimM;
         out.parts.push_back(Part{ PartType::Block, { 2 * bx, 2 * c, 2 * bz }, 0, mat });
         out.roles.push_back(SpRole::Column);
     }
@@ -103,7 +123,9 @@ void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingS
                 if (c < lo || c > hi) continue;
                 const int bx = alongX ? end : c;
                 const int bz = alongX ? c : end;
-                if (AddStack(out, m, bx, bz, top, plinthM, accentM, trimM, chimney, st.plinthCourses)) done = true;
+                // The chimney's depth bu is the one nearest the wall: 2*end+1 on the minus side, 2*end on the plus side.
+                const bool plusSide = end == plus;
+                if (AddStack(out, m, bx, bz, top, plinthM, accentM, trimM, chimney, plusSide, alongX, st.plinthCourses)) done = true;
             }
         if (done) break;
     }
@@ -112,12 +134,13 @@ void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingS
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
-// (#3244 D4) The feature stacks: Block parts with role Column, only when the plan holds the feature.
+// (#3244 D4) The feature stacks: parts with role Column (Blocks for the smokestack, Cubes for the chimney), only when
+// the plan holds the feature.
 namespace {
 int CountColumnBlocks(const SpBuilt& out) {
     int n = 0;
     for (size_t i = 0; i < out.parts.size() && i < out.roles.size(); ++i)
-        if (out.parts[i].type == PartType::Block && out.roles[i] == SpRole::Column) ++n;
+        if ((out.parts[i].type == PartType::Block || out.parts[i].type == PartType::Cube) && out.roles[i] == SpRole::Column) ++n;
     return n;
 }
 

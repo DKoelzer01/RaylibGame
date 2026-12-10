@@ -66,7 +66,20 @@ SCENARIO("world/building-gallery") {
         if (gPhase >= 1 && gCloseWait > 0 && c.T - gCloseWait >= 0.3) {
             c.grab(TextFormat("gallery-%02d-close%d", gVisit, gPhase)); gCloseWait = -1.0;
         }
-        if (c.T - gVisitT >= 3.0) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
+        // (#3244, window-depth check) four frames from INSIDE: eye height at the building's centre, looking along +-side / +-fwd
+        for (int ph = 2; ph < 6; ++ph)
+            if (gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
+                const StructurePlanResult& r = gGallery[gVisit];
+                const Vector3 up = Vector3Normalize(r.centerLocal);
+                const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+                const Vector3 fwd = Vector3CrossProduct(side, up);
+                const Vector3 dir = ph == 2 ? side : ph == 3 ? Vector3Negate(side) : ph == 4 ? fwd : Vector3Negate(fwd);
+                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Scale(up, 1.4f));
+                c.camera(eye, Vector3Add(eye, Vector3Scale(dir, 3.0f)), up);
+                gPhase = ph + 1;
+                gCloseWait = c.T;
+            }
+        if (c.T - gVisitT >= 6.5) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
         return false;
     });
 }

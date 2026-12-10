@@ -2028,7 +2028,9 @@ TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Brace));
     EXPECT_TRUE(IsShape(PartType::Board));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
-    EXPECT_EQ(kShapeCount, 17);
+    EXPECT_EQ(kShapeCount, 18);
+    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::Board);
+    EXPECT_TRUE(IsShape(kShapes[kShapeCount - 1]));
 }
 
 // (#3244 E1) The new parts' cells: PartCells is file-local, so they are reached through a part's footprint.

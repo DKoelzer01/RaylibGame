@@ -1868,7 +1868,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             if (!StructPlan_BuildV2(brief, ht, tb, ti)) continue;
             int stackN = 0;
             for (size_t bi = 0; bi < tb.parts.size() && bi < tb.roles.size(); ++bi)
-                if (tb.parts[bi].type == PartType::Block && tb.roles[bi] == SpRole::Column) ++stackN;
+                if ((tb.parts[bi].type == PartType::Block || tb.parts[bi].type == PartType::Cube) && tb.roles[bi] == SpRole::Column) ++stackN;
             if (wantStack && stackN == 0 && t + 1 < 60) continue;
             built = tb; iss = ti; h = ht; okBuilt = true;
         }
@@ -1889,7 +1889,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         r.set = std::string(kindName) + "/" + brief.culture + TextFormat(" w%.2f", brief.wear);
         { int low = 0; for (const Part& bp : built.parts) if (bp.type == PartType::SlopeLow) ++low; // (#3244) low-pitch roof wedges in the building
           r.set += TextFormat(" low-roof-wedges=%d", low);
-          int stack = 0; for (size_t bi = 0; bi < built.parts.size() && bi < built.roles.size(); ++bi) if (built.parts[bi].type == PartType::Block && built.roles[bi] == SpRole::Column) ++stack;
+          int stack = 0; for (size_t bi = 0; bi < built.parts.size() && bi < built.roles.size(); ++bi) if ((built.parts[bi].type == PartType::Block || built.parts[bi].type == PartType::Cube) && built.roles[bi] == SpRole::Column) ++stack;
           r.set += TextFormat(" column-blocks=%d", stack); } // (manual edit, gallery log: chimney / smokestack check)
         r.plan = i;
         r.parts = placed;
