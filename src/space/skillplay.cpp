@@ -53,6 +53,23 @@ bool SkillPlay_IsStationPart(PartType t) {
            t == PartType::Furnace || t == PartType::Kiln || t == PartType::Anvil;
 }
 
+// (#3377) m from bodyLocal to the nearest station part on this body; -1 when there is none.
+double SkillPlay_StationDistanceAt(const Planetoid& body, Vector3 bodyLocal) {
+    double best = -1.0;
+    if (!body.plots) return -1.0;
+    for (auto& plot : body.plots->plots) {
+        for (size_t i = 0; i < plot->parts.size(); ++i) {
+            const Part& part = plot->parts[i];
+            if (!SkillPlay_IsStationPart(part.type)) continue;
+            const Int3 c = part.origin;
+            const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
+            const double d = Vector3Distance(at, bodyLocal);
+            if (best < 0.0 || d < best) best = d;
+        }
+    }
+    return best;
+}
+
 // (#3376) m from the local player to the nearest station part on any body they can build on; -1 when there is none.
 double SkillPlay_StationDistance(Scene& world) {
     double best = -1.0;
@@ -60,16 +77,8 @@ double SkillPlay_StationDistance(Scene& world) {
         Planetoid* body = dynamic_cast<Planetoid*>(o.get());
         if (!body || !body->plots) continue;
         const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
-        for (auto& plot : body->plots->plots) {
-            for (size_t i = 0; i < plot->parts.size(); ++i) {
-                const Part& part = plot->parts[i];
-                if (!SkillPlay_IsStationPart(part.type)) continue;
-                const Int3 c = part.origin;
-                const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
-                const double d = Vector3Distance(at, me);
-                if (best < 0.0 || d < best) best = d;
-            }
-        }
+        const double d = SkillPlay_StationDistanceAt(*body, me);
+        if (d >= 0.0 && (best < 0.0 || d < best)) best = d;
     }
     return best;
 }

@@ -83,8 +83,10 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
 - Skill group: `skill <id> "<name>" [combat|work]` (default work). The loadout of a keystone follows its skill's group.
 - Loadouts: slots = 2 + one per skill of that group at 99. A keystone works only while slotted; one keystone per family across
   both loadouts. Capstones are not slot-gated (GUESS: the signature perk at 99 is always on). Saved as `keystone_slot
-  <combat|work> <perk>` lines. Slotting is local only: while joined the Skills tab disables it (the server does not know
-  loadouts yet).
+  <combat|work> <perk>` lines. Joined (#3377): the server's SkillState text already carries the `keystone_slot` lines (the
+  client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 92) and the
+  host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
+  SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
   within `kSkillSwapRange` = 4 m allows a swap). GUESS: no camp/bed/bench helper exists, so the hook is not wired yet and
   swapping is refused until a feature supplies the distance.
