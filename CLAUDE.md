@@ -88,7 +88,9 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. Kind code
   may use delegate, code_worker, CI or the machine slot; kind design uses none. When the pool shrinks, running subagents
   finish their task and nothing new starts. If the MCP is unreachable: at most 1 code + 1 design subagent. Numbers and
-  reasons: slots_status. Coordinators list held leases in their handoff. A subagent opens its PR without `ready`; its
+  reasons: slots_status. Coordinators list held leases in their handoff. **Register yourself at start and each subagent
+  you start (#3608):** session_register(name, session_id), e.g. "pilot 2" and "pilot 2 / #N <task> (subagent)" with the
+  subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its
   coordinator reviews and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
