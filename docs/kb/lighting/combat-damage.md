@@ -37,6 +37,8 @@ status: reviewed
 
 **Hit feel.** `Combat_ShakeCamera`, `Combat_HitStop`: the local view only.
 
+**Damage numbers (#3388, #3473).** `damagenumbers.cpp`: a ring of 64, spawned body-local and drawn through the body's pose. A joined client's melee prediction never rolls a crit (`Crit_RollAuthoritative(e, stats, predicted)`; the server rolls). `DamageNumbers_Taken(bodyNetId, playerLocal, ..)` is body-local (from `Player::bodyLocal`), never a world point. `DamageNumbers_Update` runs every frame in main.cpp; with `settings.damageNumbers` off nothing spawns.
+
 **Switches:** `RAYLIBGAME_COMBAT1=0`, `RAYLIBGAME_COMBAT3=0`, `RAYLIBGAME_COMBAT4=0` (`lighting.switch-combat-steps`).
 
 **Tests:** `combat/damage-types`, `combat/poise`, `combat/parry-dodge`; unit suites `Damage`, `Poise`, `Combat` (`lighting.test-map-unit-tests-combat`).

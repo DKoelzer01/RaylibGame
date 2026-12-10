@@ -220,8 +220,11 @@ TEST(Elites, LoadsTable) {
     EXPECT_FLOAT_EQ(Elites_Mod(1)->Num("windup"), 0.85f);
     EXPECT_EQ(Elites_Mod(8)->r, 200);
     EXPECT_EQ(Elites_Mod(8)->Num("missing", 3.0f), 3.0f);
-    for (int k = 0; k <= 4; ++k)
-        EXPECT_FLOAT_EQ(Elites_ChancePct({ (EliteSource)k, false }), 0.0f) << "no chance row ships yet";
+    const float kPct[5] = { 2, 3, 6, 15, 25 };
+    for (int k = 0; k <= 4; ++k) {
+        EXPECT_FLOAT_EQ(Elites_ChancePct({ (EliteSource)k, false }), kPct[k]);
+        EXPECT_FLOAT_EQ(Elites_ChancePct({ (EliteSource)k, true }), kPct[k] * 1.5f);
+    }
 }
 
 // (#3355) The chance rule: the row's percent, x hard's on hard difficulty, at most 40.
