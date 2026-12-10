@@ -83,9 +83,13 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 
 - Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
-  constraints, escalate when). At most **2 active code subagents per coordinator**, plus one design-only subagent (no code, no
-  delegate or code_worker jobs, no CI, no machine slot). A subagent opens its PR without `ready`; its coordinator reviews
-  and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
+  constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
+  before starting any subagent, call slot_acquire(coordinator, kind, task); start it only on a lease, and call
+  slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. Kind code
+  may use delegate, code_worker, CI or the machine slot; kind design uses none. When the pool shrinks, running subagents
+  finish their task and nothing new starts. If the MCP is unreachable: at most 1 code + 1 design subagent. Numbers and
+  reasons: slots_status. Coordinators list held leases in their handoff. A subagent opens its PR without `ready`; its
+  coordinator reviews and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
   stops; its parent starts a fresh subagent from that handoff.

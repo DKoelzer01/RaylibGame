@@ -36,10 +36,11 @@ through). Every other rule here applies. A local model knows less and guesses mo
 
   - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,
     escalate when) and, for the first subagent in an area, the old topic session's `build/session-handoff.md` to read.
-    At most **2 active code subagents per coordinator**: deweyserver's delegate and code_worker capacity, the one GPU
-    runner and this PC's one machine slot are the limit, not sessions. **Plus one design-only subagent (user,
-    2026-12-09, #3347):** design notes, reviews and research; it writes no code, queues no delegate or code_worker jobs,
-    runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    **Slots:** the shared subagent slot rule in CLAUDE.md ("Sessions, subagents and waiting", one-day test from
+    2026-12-10): slot_acquire before every subagent, slot_release when its result is in, slots_status for the numbers;
+    deweyserver's delegate and code_worker capacity, the GPU runner and this PC's machine slot set the pool. Held leases
+    go in the coordinator's handoff. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
+    research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
     `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
