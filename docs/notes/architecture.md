@@ -58,6 +58,11 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   are infinite carved water with no dry reaches: a dry river bed is a bug (#1438). Shore stripes while a channel fills
   (#1091) are a moving flow pattern held by two deliberate rules (giver-not-resting, minSpread), parked for a spreading
   design.
+- Water surface tiles (#3450, phase 1 of #3449; `RAYLIBGAME_WATER_HF=1`, default off, nothing drawn yet): per brick a tile
+  of 16 x 16 column records (bed, surface, kind, class: `FluidKernel::ColumnRecord`, layout in fluidkernel.h), the last two
+  writes. The GPU's flow pack (`fluid_flowpack.comp`) writes the tiles of the bricks a dispatch lists; the publish computes
+  the same records on the CPU and uploads them for the rest (CPU mode, sleeping bricks, a fresh tile). The two rules must
+  return equal words: `fluid/column-records` (`RAYLIBGAME_WATER_HF_CHECK=1` compares every tile every lockstep tick).
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).

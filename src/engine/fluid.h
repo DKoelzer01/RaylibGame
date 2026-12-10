@@ -168,6 +168,23 @@ namespace Fluid {
     std::string DebugAwake();   // tests (#935): pending and awake bricks by state
     bool SteadyAt(const Planetoid& body, Vector3 local); // tests (#1131): the brick holding that point is in steady flow (#674)
     float DrawnCurrentAt(const Planetoid& body, Vector3 local); // tests (#3417): the solver's current drawn there, m/s; -1: none published
+    // The water surface's tiles (#3450, RAYLIBGAME_WATER_HF=1; all 0 with it off): per-brick column records a later phase
+    // draws from. The check* counts are filled only with RAYLIBGAME_WATER_HF_CHECK=1 in lockstep: every tick the tile buffer is
+    // downloaded and compared with the C++ records ("GPU and C++ column records are equal").
+    struct TileStats {
+        int tiles = 0, capacity = 0;      // tiles held by bricks / the store's size (1024 growing to 4096)
+        bool onGpu = false;               // the tile buffer exists (it needs compute)
+        long long refused = 0;            // tile requests refused at 4096
+        long long syncs = 0;              // ticks the store was synced
+        long long uploadBytes = 0;        // bytes the CPU uploaded for it since the start (records, neighbour words, the flow pack's tile list)
+        long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
+        long long gpuTiles = 0;           // tiles written by the GPU's flow pack
+        long long checks = 0;             // ticks compared
+        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
+        long long mismatches = 0;         // columns whose tile record differs from the C++ record
+    };
+    TileStats GetTileStats();
 }
 
 #endif
