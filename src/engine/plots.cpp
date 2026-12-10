@@ -8,6 +8,7 @@
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
 #include "translucent.h"
+#include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 
 #include <raymath.h>
@@ -1137,11 +1138,22 @@ void Plot::updateMicro(const PlanetField* field) {
     }
 }
 
+PlotStats& Plot_Stats() { static PlotStats s; return s; }
+
+int Plot::sectionCount() const { return (int)sections.size(); }
+
+int Plot::dirtySectionCount() const {
+    int n = 0;
+    for (const auto& kv : sections) if (kv.second.dirty) ++n;
+    return n;
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     std::unordered_map<Int3, std::vector<Int3>> byDirty;
     bool any = false;
     for (auto& kv : sections) if (kv.second.dirty) { byDirty[kv.first]; any = true; }
     if (!any) return;
+    PROFILE_SCOPE("plot remesh");
     for (const auto& kv : cells) {
         auto it = byDirty.find(SectionOf(kv.first));
         if (it != byDirty.end()) it->second.push_back(kv.first);
@@ -1150,6 +1162,15 @@ void Plot::rebuildDirty(const PlanetField* field) {
 }
 
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
+    PROFILE_SCOPE("plot section build");
+    // (#3564) The millisecond cost of this build, added whatever path the function returns by.
+    struct BuildTimer {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~BuildTimer() {
+            Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+    } buildTimer;
+    ++Plot_Stats().sectionBuilds;
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
     if (s.glass.vaoId) UnloadMesh(s.glass);
     s.mesh = Mesh{};
@@ -1481,6 +1502,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
         if (kv.second.mesh.vaoId) {
             DrawMesh(kv.second.mesh, material, model);
+            ++Plot_Stats().litDraws;
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
         if (kv.second.glass.vaoId) {
@@ -1489,6 +1511,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             const Mesh glass = kv.second.glass;
             const std::function<void(Shader&)> bind = ctx.bindSunLighting;
             int* calls = ctx.drawCalls;
+            ++Plot_Stats().litDraws; // (#3564) one glass section submitted, drawn later in the flush
             Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
                 Shader sh = shader;
                 material.shader = sh;
@@ -1513,6 +1536,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
         if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
         DrawMesh(kv.second, material, model);
+        ++Plot_Stats().litDraws;
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
     for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
@@ -1524,6 +1548,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
         if (MicroLodFor(d) != 1) continue;
         DrawMesh(kv.second, material, model);
+        ++Plot_Stats().litDraws;
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
 }
@@ -1532,20 +1557,29 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
-        if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+        if (kv.second.mesh.vaoId) {
+            DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            ++Plot_Stats().depthDraws;
+        }
     }
     // (#3405) The micro meshes at the LOD the last draw used for them (missing: the near mesh).
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 0) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+        if (lod == 0) {
+            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            ++Plot_Stats().depthDraws;
+        }
     }
     for (const auto& kv : microFarMeshes) {
         if (!kv.second.vaoId) continue;
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 1) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+        if (lod == 1) {
+            DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
+            ++Plot_Stats().depthDraws;
+        }
     }
 }
 
@@ -2195,5 +2229,18 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith(shifted, 4), PartType::Count);
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
+}
+
+// (#3564) The dirty-section count a parts-scale scenario reads: every part dirties the sections of the cells it takes and
+// their neighbours' (markDirty), so one part mid-section and one on a section face give two sections, both still to build.
+TEST(PlotStats, DirtySectionsCount) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    EXPECT_EQ(p.sectionCount(), 0);
+    EXPECT_EQ(p.dirtySectionCount(), 0);
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0); // the middle of section (0,0,0)
+    EXPECT_EQ(p.dirtySectionCount(), 1);
+    ASSERT_GE(p.place({ PartType::Cube, { 0, 5, 5 }, 0, 0 }), 0); // on the -x face: section (-1,0,0) too
+    EXPECT_EQ(p.dirtySectionCount(), 2);
+    EXPECT_EQ(p.sectionCount(), 2);
 }
 #endif

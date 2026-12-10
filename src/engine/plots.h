@@ -242,6 +242,8 @@ public:
     bool retype(int partIndex, PartType t);
     int partAt(Int3 cell) const;
     int partCount() const { return livePartCount; }
+    int sectionCount() const;      // (#3564) sections the plot has (built or not)
+    int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
@@ -327,5 +329,9 @@ public:
 private:
     uint32_t nextId = 1;
 };
+
+// (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0; double buildMs = 0.0; };
+PlotStats& Plot_Stats();
 
 #endif
