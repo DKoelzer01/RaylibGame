@@ -61,7 +61,6 @@ int Phases() {
 void CheckSequence(ScenarioCtx& c, const std::string& n, size_t from, int phases) {
     std::set<std::pair<float, float>> seen;
     int bad = 0, outside = 0, hizDiffer = 0, hizCount = 0;
-    const Matrix* ref = nullptr;
     for (size_t i = from; i < obs.size(); ++i) {
         const Obs& o = obs[i];
         float jx, jy;
@@ -71,17 +70,21 @@ void CheckSequence(ScenarioCtx& c, const std::string& n, size_t from, int phases
         seen.insert({ o.jx, o.jy });
         if (o.hiz) {
             ++hizCount;
-            if (!ref) ref = &o.vp;
-            else {
-                const float* a = &ref->m0; const float* b = &o.vp.m0;
-                for (int k = 0; k < 16; ++k) if (fabsf(a[k] - b[k]) > 1e-5f * (1.0f + fabsf(a[k]))) { ++hizDiffer; break; }
+            // vp = P * V (column vectors) and a plain reversed P has m8 = m9 = 0: row 0 is m0 * (view row 0), row 1 is m5 * (view
+            // row 1) and row 3 is -(view row 2), so rows 0 and 1 stay perpendicular to row 3 (right, up against back). A jitter
+            // adds m8 (m9) times row 3 to row 0 (1): a dot of -m8 (-m9), up to 2 * 0.5 / 640. The planet's spin moves the camera,
+            // so the matrices themselves cannot be compared from frame to frame.
+            for (int r = 0; r < 2; ++r) {
+                double d = 0.0;
+                for (int k = 0; k < 3; ++k) d += (double)Taa::MatAt(o.vp, r, k) * Taa::MatAt(o.vp, 3, k);
+                if (fabs(d) > 2e-6) { ++hizDiffer; break; }
             }
         }
     }
     c.eq(n + ": frames whose jitter is not the sequence's value for their index", bad, 0);
     c.eq(n + ": frames with a jitter outside +-0.5 px", outside, 0);
     c.eq(n + ": distinct offsets seen (" + std::to_string(phases) + " phases)", (double)seen.size(), (double)phases);
-    if (hizCount > 1) c.eq(n + ": Hi-Z view-projections that differ from the first (the jitter must not reach them)", hizDiffer, 0);
+    if (hizCount > 1) c.eq(n + ": Hi-Z view-projections carrying a jitter (must be none)", hizDiffer, 0);
     else c.note(n + ": no Hi-Z pyramid to compare (RAYLIBGAME_HIZ=0)");
 }
 
