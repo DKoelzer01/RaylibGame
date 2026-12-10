@@ -48,7 +48,7 @@ const MicroMask& MicroShapeMask(const CellShape& s) {
         }
     std::lock_guard<std::mutex> lock(CacheMutex());
     for (const MaskCacheEntry& e : cache) if (SameShape(e.key, s)) return e.mask; // another thread got here first
-    if (cache.size() >= 256) return mask; // the cache is full: hand back a scratch mask instead of growing it
+    if (cache.size() >= 256) { static thread_local MicroMask scratch; scratch = mask; return scratch; } // the cache is full: a per-thread scratch mask (a reference to the local `mask` dangled)
     cache.push_back({ s, mask });
     return cache.back().mask;
 }
