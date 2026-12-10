@@ -3527,21 +3527,19 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
         if (fscanf(f, " springs %d", &ns) == 1)
             for (int j = 0; j < ns; ++j) {
                 Site::Spring sp{};
-                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &sp.perStep, &sp.head) == 6) {
-                    const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
-                    if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
-                    s->springs.push_back(sp);
-                }
+                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &sp.perStep, &sp.head) != 6) break; // (#3549) a damaged count stops at the first bad line
+                const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
+                if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
+                s->springs.push_back(sp);
             }
         int nr = 0; // released river reaches (#361; older saves have none)
         if (fscanf(f, " releases %d", &nr) == 1)
             for (int j = 0; j < nr; ++j) {
                 Site::Release r{};
-                if (fscanf(f, " %d %d %f %f %f %f %f %f %f", &r.ci, &r.cj, &r.r, &r.centre.x, &r.centre.y, &r.centre.z, &r.down.x, &r.down.y, &r.down.z) == 9) {
-                    if (fscanf(f, " q %f %d %f", &r.natQ, &r.piece, &r.share) != 3) { r.natQ = 0.0f; r.piece = -1; r.share = 1.0f; } // #656 (older saves: none)
-                    else { const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
-                    s->releases.push_back(r);
-                }
+                if (fscanf(f, " %d %d %f %f %f %f %f %f %f", &r.ci, &r.cj, &r.r, &r.centre.x, &r.centre.y, &r.centre.z, &r.down.x, &r.down.y, &r.down.z) != 9) break; // (#3549) a damaged count stops at the first bad line
+                if (fscanf(f, " q %f %d %f", &r.natQ, &r.piece, &r.share) != 3) { r.natQ = 0.0f; r.piece = -1; r.share = 1.0f; } // #656 (older saves: none)
+                else { const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
+                s->releases.push_back(r);
             }
         for (size_t j = 0; j < nb; ++j) {
             int bi, bj, bk;
@@ -4209,5 +4207,23 @@ TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
     BrickRecords(*b); TileAfterRecords(*b);
     EXPECT_EQ(b->tile, -1);
     TilesReset();
+}
+
+#include "unit_helpers.h"
+#include <chrono>
+
+// (#3549) A damaged springs or releases count ends at the first line that is not one.
+TEST(FluidSave, ADamagedSpringCountDoesNotStallTheLoad) {
+  for (const char* text : {
+    "water 1 cell 0.5000\nsite 1 2 3 1 0 0 0 1 0 0 0\nsprings 300000000\n",
+    "water 1 cell 0.5000\nsite 1 2 3 1 0 0 0 1 0 0 0\nsprings 0\nreleases 300000000\n"
+  }) {
+    FILE* f = UnitTest::ScratchFile(); ASSERT_NE(f, nullptr); fputs(text, f); rewind(f);
+    const auto t0 = std::chrono::steady_clock::now();
+    Fluid::Load(f, 999);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    fclose(f);
+    EXPECT_LT(seconds, 2.0);
+  }
 }
 #endif
