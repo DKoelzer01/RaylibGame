@@ -1,6 +1,6 @@
 # Gear rarity and affixes (the loot layer)
 
-State: Slice 1 built (2026-12-09; PR open, numbers GUESS): rarity, affix table, stat block hooks, tooltips. Area: lighting (combat and items); the anvil and stations with progression.
+State: Slice 1 built and slice 2 (loot rolls, #3352) built (2026-12-09 and 2026-12-10; numbers GUESS): rarity, affix table, stat block hooks, tooltips. Area: lighting (combat and items); the anvil and stations with progression.
 Tracking: #3329 (gear rarity and affixes), parent #166 (armour and weapons); #3330 (armour first slice, being reworked to
 composed armour); #1446 (per-item instance data), #1449 (composed items), #1613 (anvil forging).
 
