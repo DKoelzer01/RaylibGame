@@ -1,5 +1,5 @@
 // gear/socket-ui (#3354): the Crafting tab's Gear bench Socket line on a plain iron sword. An anvil 2.5 m east of the
-// player's feet puts the distance inside the range, so the section shows the Socket line. Sockting the sword adds one
+// player's feet puts the distance inside the range, so the section shows the Socket line. Socketing the sword adds one
 // socket at the Common cap (it costs 2 Uncommon shards); a second click is refused and greyed.
 #include "scenario.h"
 #include "composed.h"

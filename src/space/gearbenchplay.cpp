@@ -49,7 +49,7 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
 // class and record.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed, const std::string& item2, const std::string& data2) {
     GearBenchResult result;
-    if (op < 1 || op > 6 || op == 5) { result.error = "unknown bench action"; return result; } // (op 5 is the affix transfer's (#3604) and is refused here)
+    if (op < 1 || op > 6) { result.error = "unknown bench action"; return result; }
     if (item.empty() || item.size() > 64 || Gear_KindsOf(item).empty() || (!data.empty() && (data.size() > 255 || !ItemData::Valid(data)))) { result.error = "bad bench request"; return result; }
     if (op == 5) { if (item2.empty() || item2.size() > 64 || Gear_KindsOf(item2).empty() || (!data2.empty() && (data2.size() > 255 || !ItemData::Valid(data2)))) { result.error = "bad bench request"; return result; } }
     if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
@@ -378,9 +378,9 @@ TEST(GearBenchPlay, SocketOpIsDispatched) {
     EXPECT_EQ(ItemData::GetInt(inv.grid()[cell].data, "k"), 1); // (#3354) the bench writes the record's k= key, one socket
     EXPECT_EQ(inv.count("shard_uncommon"), 2);
 
-    // The refused op 5 leaves the socketed copy (its record, now holding k=) and the shards untouched.
+    // An unknown op 7 leaves the socketed copy and the shards untouched.
     const std::string socketed = inv.grid()[cell].data;
-    r = GearBenchPlay_Apply(inv, 5, "weapon_sword", data, "", 2.5, 7); // (#3604) the affix transfer is not this branch's
+    r = GearBenchPlay_Apply(inv, 7, "weapon_sword", data, "", 2.5, 7);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "unknown bench action");
     EXPECT_EQ(inv.grid()[cell].data, socketed);
@@ -447,7 +447,7 @@ TEST(GearBenchPlay, UnknownItemOrAction) {
     GearBenchResult r = GearBenchPlay_Apply(inv, 1, "weapon_sword", ItemData::Set(data, "r", "1"), "", 2.0, 1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "no such item");
-    r = GearBenchPlay_Apply(inv, 6, "weapon_sword", data, "", 2.0, 1);
+    r = GearBenchPlay_Apply(inv, 7, "weapon_sword", data, "", 2.0, 1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "unknown bench action");
 }
@@ -472,7 +472,7 @@ TEST(GearBenchPlay, RejectsMalformedFields) {
         EXPECT_EQ(inv.count("shard_uncommon"), 5);
     };
     refused(0, "weapon_sword", data, "", "unknown bench action");
-    refused(6, "weapon_sword", data, "", "unknown bench action");
+    refused(7, "weapon_sword", data, "", "unknown bench action");
     refused(3, "weapon_sword", "not a record", "", "bad bench request");
     refused(4, "", data, "", "bad bench request");
     refused(1, "", data, "", "bad bench request");
