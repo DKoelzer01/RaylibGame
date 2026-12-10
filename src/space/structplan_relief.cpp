@@ -299,7 +299,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
-    // (#3244 P0, part 11) Door hood: a plank shelf (upside-down Slabs) on top of the lintel box, the door width + 1 cell each side, with a Post bracket under each end where solid wall is behind it; never in the opening. Log trim becomes oak planks (no end grain).
+    // (#3244 P0, part 11) Door hood: a plank shelf (Slabs, lower half) at the door head, the door width + 1 cell each side, with a Post bracket under each end where solid wall is behind it; never in the opening. Log trim becomes oak planks (no end grain).
+    // (On top of the lintel box it sat right under the eaves of a 3 m storey and did not read as a hood: tuned from frames.)
     if (st.Relief("canopy") >= 0) {
         SpOcc occ = rebuildOcc();
 
@@ -333,24 +334,24 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 int nx = 0, nz = 0;
                 if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
-                // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
+                // Hood cells: the 4 outer-row cells along the wall at lintelY, the course whose bottom is the door head.
                 const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
                 const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
                 Int3 cells[4];
                 if (nx != 0) {
-                    cells[0] = { x0, lintelY + 1, pos.z - 1 };
-                    cells[1] = { x0, lintelY + 1, pos.z };
-                    cells[2] = { x0, lintelY + 1, pos.z + 1 };
-                    cells[3] = { x0, lintelY + 1, pos.z + 2 };
+                    cells[0] = { x0, lintelY, pos.z - 1 };
+                    cells[1] = { x0, lintelY, pos.z };
+                    cells[2] = { x0, lintelY, pos.z + 1 };
+                    cells[3] = { x0, lintelY, pos.z + 2 };
                 } else {
-                    cells[0] = { pos.x - 1, lintelY + 1, z0 };
-                    cells[1] = { pos.x, lintelY + 1, z0 };
-                    cells[2] = { pos.x + 1, lintelY + 1, z0 };
-                    cells[3] = { pos.x + 2, lintelY + 1, z0 };
+                    cells[0] = { pos.x - 1, lintelY, z0 };
+                    cells[1] = { pos.x, lintelY, z0 };
+                    cells[2] = { pos.x + 1, lintelY, z0 };
+                    cells[3] = { pos.x + 2, lintelY, z0 };
                 }
 
-                // The shelf: the same 4 cells, each an upside-down Slab on top of the lintel box.
-                const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
+                // The shelf: the same 4 cells, each a Slab in the lower half, its underside level with the door head.
+                const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, 1, 0 });
                 if (so != 255) {
                     for (const Int3& cell : cells)
                         SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true);
@@ -359,7 +360,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 // The brackets: a Post under each shelf end where the wall cell behind it is solid.
                 for (int k = 0; k < 2; ++k) {
                     const Int3& cell = cells[k == 0 ? 0 : 3];
-                    const Int3 bcell = { cell.x, lintelY, cell.z };
+                    const Int3 bcell = { cell.x, lintelY - 1, cell.z };
                     if (!occ.cells.count({ bcell.x - nx, bcell.y, bcell.z - nz })) continue;
                     const uint8_t po = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
                     if (po == 255) continue;
