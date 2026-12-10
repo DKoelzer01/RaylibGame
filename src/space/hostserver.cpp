@@ -3732,9 +3732,9 @@ TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
     for (auto& c : r.inventory.grid()) c = InvSlot{ "stone", 100 };
     InvSlot g; g.id = "sword"; g.centi = 100; g.data = "x=1";
     CreditKill(id, 1, {}, { g });
+    EXPECT_TRUE(Combat_GraveList().empty());
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
-    EXPECT_TRUE(Combat_GraveList().empty());
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
