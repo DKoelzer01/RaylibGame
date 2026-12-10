@@ -43,11 +43,12 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
     return body ? GearBenchPlay_AnvilDistanceAt(*body, feet.local.toFloat()) : -1.0;
 }
 
-// (#3353) One bench action on the copy `item`/`data` holds: op 1 salvages it, op 2 adds `affix` to it. The range check comes
-// first (the bench is the anvil), then the copy is found by its class and record.
+// (#3353) One bench action on the copy `item`/`data` holds: op 1 salvages it, op 2 adds `affix` to it, op 3 rerolls the
+// affixes, op 4 raises the rarity by one. The range check comes first (the bench is the anvil), then the copy is found by its
+// class and record.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed) {
     GearBenchResult result;
-    if (op != 1 && op != 2) { result.error = "unknown bench action"; return result; }
+    if (op < 1 || op > 4) { result.error = "unknown bench action"; return result; }
     if (item.empty() || item.size() > 64 || Gear_KindsOf(item).empty() || (!data.empty() && (data.size() > 255 || !ItemData::Valid(data)))) { result.error = "bad bench request"; return result; }
     if (op == 2) { bool ok = !affix.empty() && affix.size() <= 24; for (char c : affix) if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) ok = false; if (!ok) { result.error = "bad bench request"; return result; } }
     if (anvilDist < 0.0 || anvilDist > kGearBenchRange) { result.error = "Needs an anvil within 4 m"; return result; }
@@ -55,6 +56,8 @@ GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& i
     if (cell < 0) { result.error = "no such item"; return result; }
     if (op == 1) return GearBench_Salvage(inv, cell);
     if (op == 2) return GearBench_AddAffix(inv, cell, affix, seed);
+    if (op == 3) return GearBench_Reroll(inv, cell, seed);
+    if (op == 4) return GearBench_Raise(inv, cell, seed);
     result.error = "unknown bench action";
     return result;
 }
@@ -76,16 +79,21 @@ void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::
         const ItemDef* def = itemDB.find(res.shard);
         const char* shardName = def ? def->name.c_str() : res.shard.c_str();
         GameUI_Toast(TextFormat("Salvaged into %d %s", res.shards, shardName));
-    } else {
+    } else if (op == 2) {
         const GearRow* row = Gear_Row(res.affix);
         if (row) GameUI_Toast(TextFormat("Added %s", Gear_FormatValue(*row, res.milli).c_str()));
         else GameUI_Toast(TextFormat("Added %s", res.affix.c_str()));
+    } else if (op == 3) {
+        GameUI_Toast(TextFormat("Rerolled the affixes (%s)", Gear_RarityName(res.rarity)));
+    } else if (op == 4) {
+        GameUI_Toast(TextFormat("Raised to %s", Gear_RarityName(res.rarity)));
     }
     Audio_Play(Sfx::Craft, 0.5f);
 }
 
 // (#3353) The gear bench section of the Crafting tab: the shards held, then each gear copy in the bag. A copy above Common
-// offers Salvage (what it yields); a plain one lists the affixes it may take with their tier range and the shard cost.
+// offers Salvage (what it yields), Reroll (a new roll of its affixes) and Raise (one rarity up, while the rarity below Ancient
+// is priced); a plain one lists the affixes it may take with their tier range and the shard cost.
 // Shown near an anvil, or when the bag holds something to salvage (then it says to go to one). The buttons ask the bench
 // (GearBenchPlay_Do): the local inventory offline, the server when joined. `Row` copies the record before the click, because
 // the click changes the slot it was read from.
@@ -108,7 +116,7 @@ void GearBenchPlay_DrawUI(Scene& world) {
     // A bordered child of at most 45% of the column, so the recipes stay in reach; its lists scroll. A click is acted on after
     // the child ends (the action changes the inventory the lists were built from).
     struct Act { int op = 0; Row row; std::string affix; } act;
-    ImGui::BeginChild("gearbench", ImVec2(0.0f, std::min(ImGui::GetContentRegionAvail().y * 0.45f, 16.0f * ImGui::GetTextLineHeightWithSpacing())), true);
+    ImGui::BeginChild("gearbench", ImVec2(0.0f, std::min(ImGui::GetContentRegionAvail().y * 0.45f, 22.0f * ImGui::GetTextLineHeightWithSpacing())), true);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted("Gear bench (anvil)");
     bool anyShard = false;
@@ -133,6 +141,32 @@ void GearBenchPlay_DrawUI(Scene& world) {
             ImGui::SameLine();
             ImGui::TextColored(colour(rarity), "%s (%s)", name.c_str(), Gear_RarityName(rarity));
             ImGui::TextDisabled("    gives %d %s shard%s", n, Gear_RarityName(rarity), n == 1 ? "" : "s");
+            // Reroll and Raise are offered only where the bench table prices them (a 0 cost means "not offered").
+            const int rr = GearBench_RerollCost(rarity);
+            if (rr > 0) {
+                const bool canRr = inventory.count(GearBench_ShardId(rarity)) >= rr;
+                ImGui::BeginDisabled(!near || !canRr);
+                const bool rerollGo = ImGui::SmallButton("Reroll");
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::TextDisabled("%d %s shard%s: new roll of the affixes", rr, Gear_RarityName(rarity), rr == 1 ? "" : "s");
+                if (rerollGo) act = { 3, row, "" };
+            }
+            if (rarity >= 1 && rarity <= 3) {
+                const int up = GearBench_RaiseCost(rarity + 1);
+                if (up > 0) {
+                    const bool canUp = inventory.count(GearBench_ShardId(rarity + 1)) >= up;
+                    ImGui::BeginDisabled(!near || !canUp);
+                    const bool raiseGo = ImGui::SmallButton("Raise");
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%d %s shard%s: raise to %s", up, Gear_RarityName(rarity + 1), up == 1 ? "" : "s", Gear_RarityName(rarity + 1));
+                    if (raiseGo) act = { 4, row, "" };
+                }
+            } else if (rarity == 4) {
+                // Mythic stops here: the step above is priced in a currency the bench does not spend.
+                ImGui::TextDisabled("    Ancient needs Ancient essence");
+            }
             if (go) act = { 1, row, "" };
         } else {
             const int tier = Gear_TierOf(row.id, row.data), cost = GearBench_AffixCost(tier);
@@ -235,6 +269,59 @@ TEST(GearBenchPlay, AddAffixWithinRange) {
     EXPECT_EQ(inv.findInstance("weapon_sword", plain), -1);
 }
 
+TEST(GearBenchPlay, ReforgeWithinRange) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    const std::string copy = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 2, 7);
+    const int cell = inv.addInstance("weapon_sword", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_rare", 2);
+
+    GearBenchResult r = GearBenchPlay_Apply(inv, 3, "weapon_sword", copy, "", 2.0, 5);
+    ASSERT_TRUE(r.ok) << r.error.c_str();
+    EXPECT_EQ(inv.count("shard_rare"), 0);
+    const std::string rerolled = inv.grid()[cell].data;
+    EXPECT_EQ(Gear_RarityOf(rerolled), 2);
+
+    inv.add("shard_epic", 4);
+    r = GearBenchPlay_Apply(inv, 4, "weapon_sword", rerolled, "", 2.0, 5);
+    ASSERT_TRUE(r.ok) << r.error.c_str();
+    EXPECT_EQ(Gear_RarityOf(inv.grid()[cell].data), 3);
+}
+
+TEST(GearBenchPlay, ReforgeNeedsAnvilAndShards) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    const std::string copy = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 2, 7);
+    const int cell = inv.addInstance("weapon_sword", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("shard_rare", 2);
+
+    GearBenchResult r = GearBenchPlay_Apply(inv, 3, "weapon_sword", copy, "", 10.0, 5);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Needs an anvil within 4 m");
+    EXPECT_EQ(inv.grid()[cell].data, copy);
+    EXPECT_EQ(inv.count("shard_rare"), 2);
+
+    r = GearBenchPlay_Apply(inv, 3, "weapon_sword", copy, "", -1.0, 5);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Needs an anvil within 4 m");
+    EXPECT_EQ(inv.grid()[cell].data, copy);
+    EXPECT_EQ(inv.count("shard_rare"), 2);
+
+    r = GearBenchPlay_Apply(inv, 4, "weapon_sword", copy, "", 2.0, 5);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(inv.grid()[cell].data, copy);
+}
+
 TEST(GearBenchPlay, UnknownItemOrAction) {
     ASSERT_TRUE(Composed_Load());
     ASSERT_TRUE(Gear_Load());
@@ -249,7 +336,7 @@ TEST(GearBenchPlay, UnknownItemOrAction) {
     GearBenchResult r = GearBenchPlay_Apply(inv, 1, "weapon_sword", ItemData::Set(data, "r", "1"), "", 2.0, 1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "no such item");
-    r = GearBenchPlay_Apply(inv, 3, "weapon_sword", data, "", 2.0, 1);
+    r = GearBenchPlay_Apply(inv, 9, "weapon_sword", data, "", 2.0, 1);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "unknown bench action");
 }
@@ -274,7 +361,9 @@ TEST(GearBenchPlay, RejectsMalformedFields) {
         EXPECT_EQ(inv.count("shard_uncommon"), 5);
     };
     refused(0, "weapon_sword", data, "", "unknown bench action");
-    refused(3, "weapon_sword", ItemData::Set(data, "r", "1"), "", "unknown bench action");
+    refused(5, "weapon_sword", ItemData::Set(data, "r", "1"), "", "unknown bench action");
+    refused(3, "weapon_sword", "not a record", "", "bad bench request");
+    refused(4, "", data, "", "bad bench request");
     refused(1, "", data, "", "bad bench request");
     refused(1, "weapon_sword", "not a record", "", "bad bench request");
     refused(1, "stone", data, "", "bad bench request");
