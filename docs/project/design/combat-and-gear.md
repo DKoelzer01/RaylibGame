@@ -31,8 +31,10 @@ multiplayer.
   faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
   of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
   `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
-  (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
-  component brings no status of its own. `Combat_Damage` is the only way a hit lands
+  (`Damage_ApplyEvent`), the resisted components are summed, flat armour is subtracted once from the sum and the 10%
+  floor applies to the total (user, 2026-12-10, #3475); that total is the health lost and `DamageResult::dealt`, and the poise damage is the raw
+  sum; the second component brings no status of its own. A block stops the same share of both components and its
+  stamina cost covers the whole hit. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.
 - Order inside the player path: dodge invulnerability, parry, block, damage types and status, poise, health, knockback.
 - Types: blunt, slash, pierce (physical); heat, cold, energy (elemental). Dealt = amount x (1 - resistance) - flat

@@ -6,7 +6,7 @@ Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-2
 - Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
   changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
   check; real defects found there come back here to adjust the path.
-- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Session restart threshold: ~180K context for topic sessions (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`); subagents hand off near 120K, coordinators restart at 250K, `--autocompact 300000` is the safety net (#3584).
 - Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
 
 Player and building (2026-11-14)
@@ -813,3 +813,9 @@ question with options; GUESS numbers in the designs are not rulings.
 4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
    step (B4) is built.
 5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
+
+## Combat: armour once on a two-part hit (user, 2026-12-10, #3475)
+- A hit with a second component (added elemental damage, #3368): each component is resisted on its own type's
+  resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
+  total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
+  its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.
