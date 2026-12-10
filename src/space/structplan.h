@@ -131,6 +131,8 @@ struct BuildingStyle {
     bool windowShutters = false;
     bool windowSillOut = false; // (#3244 D3) a projecting Slab sill outside under each window
     bool windowRecess = false; // (#3244 P1) glass is a Pane2 set into the wall (the outer cell layer is a reveal), not a solid WindowFrame cube
+    std::vector<std::pair<std::string, int>> relief; // (#3244 P0) relief steps: name:param, e.g. plinth:1,posts:3
+    int Relief(const char* name) const { for (const auto& r : relief) if (r.first == name) return r.second; return -1; } // -1: absent
     int doorW = 2, doorH = 3;
     std::string doorTop = "flat", doorTrim; // doorTop flat|arched|round
     int columns = 0;

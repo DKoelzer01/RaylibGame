@@ -113,6 +113,16 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "win_shutters") s.windowShutters = (val == "1");
                 else if (key == "win_sill_out") s.windowSillOut = (val == "yes" || val == "1");
                 else if (key == "win_recess") s.windowRecess = (val == "yes" || val == "1"); // (#3244 P1)
+                else if (key == "relief") { // (#3244 P0) name:int,name:int
+                    size_t pos = 0;
+                    while (pos <= val.size()) {
+                        size_t comma = val.find(',', pos); if (comma == std::string::npos) comma = val.size();
+                        const std::string tok = val.substr(pos, comma - pos);
+                        const size_t colon = tok.find(':');
+                        if (!tok.empty()) s.relief.emplace_back(tok.substr(0, colon), colon == std::string::npos ? 1 : std::atoi(tok.c_str() + colon + 1));
+                        pos = comma + 1;
+                    }
+                }
                 else if (key == "door_w") s.doorW = std::atoi(val.c_str());
                 else if (key == "door_h") s.doorH = std::atoi(val.c_str());
                 else if (key == "door_top") s.doorTop = val;
