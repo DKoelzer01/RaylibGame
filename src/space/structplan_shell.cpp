@@ -153,6 +153,63 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         const SpRect& V = m.volumes[v];
         const std::string& kindV = m.kinds[v];
         if (SpIsFormKind(kindV)) continue; // form volumes build their walls through the room rules
+        if (kindV == "gantry") { // open structure: columns at far edge, runway blocks top/bottom, bridge across depth
+            int side = 0, slo = 0, shi = 0;
+            if (!FindSharedSide(m, V, side, slo, shi)) side = 0;
+            int ax[2], ay[2];
+            if (side <= 1) { const int yf = side == 0 ? V.y + V.h - 1 : V.y;
+                ax[0] = V.x; ay[0] = yf; ax[1] = V.x + V.w - 1; ay[1] = yf;
+            } else { const int xf = side == 2 ? V.x + V.w - 1 : V.x;
+                ax[0] = xf; ay[0] = V.y; ax[1] = xf; ay[1] = V.y + V.h - 1; }
+            // Columns at far corners and every 4 bu between along the far edge
+            if (side <= 1) {
+                for (int s = 0; ax[0] + s * 4 <= ax[1]; ++s) {
+                    const int bx = ax[0] + s * 4;
+                    const int by = ay[0];
+                    for (int lv = 0; lv < levels - 1; ++lv)
+                        add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                }
+            } else {
+                for (int s = 0; ay[0] + s * 4 <= ay[1]; ++s) {
+                    const int bx = ax[0];
+                    const int by = ay[0] + s * 4;
+                    for (int lv = 0; lv < levels - 1; ++lv)
+                        add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                }
+            }
+            if (side <= 1 ? ((ax[1] - ax[0]) % 4 != 0) : ((ay[1] - ay[0]) % 4 != 0)) // the second far corner when it is not on the 4 bu grid
+                for (int lv = 0; lv < levels - 1; ++lv)
+                    add(Part{ PartType::Column, { 2 * ax[1], 2 * lv, 2 * ay[1] }, 0, trimM }, SpRole::Column);
+            // Runway Blocks on every bu of the far edge row (top level)
+            for (int bx = V.x; bx < V.x + V.w; ++bx)
+                for (int by = V.y; by < V.y + V.h; ++by) {
+                    // far row
+                    const bool isFarRow = (side <= 1) ? (by == ay[0]) : (bx == ax[0]);
+                    if (isFarRow)
+                        add(Part{ PartType::Block, { 2 * bx, 2 * (levels - 1), 2 * by }, 0, trimM }, SpRole::Trim);
+                    // near row (adjacent to shared side)
+                    const bool isNearRow = (side <= 1) ? (side == 0 ? by == V.y : by == V.y + V.h - 1)
+                                                       : (side == 2 ? bx == V.x : bx == V.x + V.w - 1);
+                    if (isNearRow)
+                        add(Part{ PartType::Block, { 2 * bx, 2 * (levels - 1), 2 * by }, 0, trimM }, SpRole::Trim);
+                }
+            // Bridge: one row of Blocks across depth at the bu nearest the middle of the width
+            int bridgeBx, bridgeBy;
+            if (side <= 1) {
+                bridgeBx = V.x + (V.w - 1) / 2;
+                const int nearBy = side == 0 ? V.y : V.y + V.h - 1;
+                const int farBy = ay[0];
+                for (int by = nearBy + (farBy > nearBy ? 1 : -1); by != farBy; by += (farBy > nearBy ? 1 : -1))
+                    add(Part{ PartType::Block, { 2 * bridgeBx, 2 * (levels - 1), 2 * by }, 0, trimM }, SpRole::Trim);
+            } else {
+                bridgeBy = V.y + (V.h - 1) / 2;
+                const int nearBx = side == 2 ? V.x : V.x + V.w - 1;
+                const int farBx = ax[0];
+                for (int bx = nearBx + (farBx > nearBx ? 1 : -1); bx != farBx; bx += (farBx > nearBx ? 1 : -1))
+                    add(Part{ PartType::Block, { 2 * bx, 2 * (levels - 1), 2 * bridgeBy }, 0, trimM }, SpRole::Trim);
+            }
+            continue;
+        }
         if (kindV == "porch") { // no walls: Column stacks at the two far corners from the shared side
             int side = 0, slo = 0, shi = 0;
             if (!FindSharedSide(m, V, side, slo, shi)) side = 0;
@@ -1410,5 +1467,46 @@ TEST(StructShell, RecessedPaneOuterLayer) {
                 }
             }
     EXPECT_GT(panes, 0);
+}
+TEST(StructShell, GantryBuilt) {
+    int gantries = 0;
+    for (const char* kindName : { "workshop", "depot" }) {
+        const BuildingStyle* st = StructStyle_Get("steampunk");
+        ASSERT_TRUE(st != nullptr);
+        for (const char* size : { "small", "medium" })
+            for (unsigned seed = 0; seed < 200; ++seed) {
+                SiteBrief brief;
+                brief.building = kindName; brief.culture = "steampunk"; brief.size = size; brief.storeys = 1;
+                StructPlan p; std::string err;
+                if (!StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) continue;
+                const SpMass m = StructPlan_Mass(p, seed);
+                const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+                std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+                StructPlan_DoorsV2(p, m, L, doors, issues);
+                SpBuilt out;
+                if (!StructPlan_BuildShellV2(p, m, L, doors, out)) continue;
+                for (size_t v = 0; v < m.volumes.size(); ++v) {
+                    if (m.kinds[v] != "gantry") continue;
+                    ++gantries;
+                    const SpRect& V = m.volumes[v];
+                    int cols = 0, trims = 0, roofs = 0;
+                    const int maxCellY = st->storeyCells; // gantry is 1 storey: cells 0..storeyCells-1
+                    for (size_t j = 0; j < out.parts.size(); ++j) {
+                        const Int3 o = out.parts[j].origin;
+                        const int bx = o.x / 2, by = o.z / 2;
+                        if (!SpCellIn(V, bx, by)) continue;
+                        if (o.y >= maxCellY) continue; // only parts within the gantry's storey height
+                        if (out.roles[j] == SpRole::Column) ++cols;
+                        if (out.roles[j] == SpRole::Trim) ++trims;
+                        if (out.roles[j] == SpRole::Roof) ++roofs;
+                    }
+                    const std::string where = std::string(kindName) + " " + size + " seed " + std::to_string(seed);
+                    EXPECT_GE(cols, 4) << where;
+                    EXPECT_GE(trims, 6) << where;
+                    EXPECT_EQ(roofs, 0) << where;
+                }
+            }
+    }
+    EXPECT_GE(gantries, 3);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
