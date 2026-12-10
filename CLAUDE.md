@@ -165,21 +165,27 @@ test; add a line when something goes wrong).
     code_worker job it starts, reviews every diff, and puts its results in the PR, the issue or
     `Z:\claude-media\notes\` (its final message is lost when it ends); delegate results it did not review go back to its
     coordinator, listed in its report.
-  - **A coordinator restarts only when none of its own subagents is running.** Its handoff lists running subagents,
-    delegates and code_worker jobs, and says to re-create its self-check timer (CronCreate) after the restart.
+  - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage`
+    continuation of the old one (every call re-reads the whole context). A subagent near 120K context writes a handoff (done,
+    pending job ids, next) and stops; its parent starts a fresh subagent from that handoff.
+  - **Coordinators restart at 250K context, between tasks only (user, 2026-12-10, #3584).** Its handoff lists done, PRs,
+    next, blocked, its running subagents (what each is doing, its pause or handoff file), delegates and code_worker jobs,
+    and says to re-create its self-check timer (CronCreate) after the restart.
 - Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
   tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
   scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
   #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
   Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), **Art** (the art pass and asset pipeline, tracking #2450; started 2026-11-29: small PRs into staging, no long-lived art branch; the editor #2455 belongs to Tools and CI), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
   the coordinator.
-- **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
+- **Restarts (#1897, user 2026-11-26; cost per call scales with context). Thresholds (#3584): subagent 120K handoff, topic
+  session 180K self-restart, coordinator 250K restart (also the backstop for topic sessions); `--autocompact 300000` is only
+  the safety net above all of them.** The coordinator restarts a topic session above ~180K context at a task boundary:
   `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
   then `restart <id|name>`. **A topic session restarts itself (user, 2026-11-30):** at a task boundary above ~180K
   (`cycle_session.sh check <your name>`), write your handoff (done, PRs, next, blocked), run `tools/coord/cycle_session.sh self`
   (detached restart; needs a handoff written in the last 60 min), and end the turn with no further tool calls. The coordinator
   stays the backstop above 250K. (The coordinator's own form: `restart <id|name>` or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
-  lets the Stop guard end the session's turn, and waits for two idle reads; #2469). 180K is the only threshold. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
+  lets the Stop guard end the session's turn, and waits for two idle reads; #2469). Keep your handoff file current. A SessionStart(compact) hook loads that file after an
   auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
   `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
 - **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
