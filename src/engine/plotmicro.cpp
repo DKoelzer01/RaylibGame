@@ -430,4 +430,114 @@ TEST(PlotMicroNet, TwoPlotsConverge) {
         EXPECT_TRUE(SameMicro(kv.second, it->second)) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
     }
 }
+
+// ---- (#3405) PlotSet::save / PlotSet::load: the microblock cells of the plots9 text ----
+
+// One plot at (0, 100, 0) m with a Cube at cell (5,5,5) and three micro edits: a 20 x 3 x 2 bit box of material 2 from
+// bit -4 of x, a single bit of material 7 at (40,40,40), and a 16 x 16 x 2 board of material 3 at (100,0,0).
+void FillMicroPlot(PlotSet& set) {
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    EXPECT_TRUE(p->microApply(MicroEdit{ { -4, 0, 0 }, { 16, 3, 2 }, 2 }).ok);
+    EXPECT_TRUE(p->microApply(MicroEdit{ { 40, 40, 40 }, { 41, 41, 41 }, 7 }).ok);
+    EXPECT_TRUE(p->microApply(MicroEdit{ { 100, 0, 0 }, { 116, 16, 2 }, 3 }).ok);
+}
+
+// The bits and the part of a plot survive a save and a load: the same micro cells, the same layers, the same box, the
+// same parts.
+TEST(PlotMicroSave, SaveLoadRoundTrip) {
+    PlotSet set;
+    FillMicroPlot(set);
+    ASSERT_EQ(set.plots.size(), 1u);
+    const Plot& want = *set.plots[0];
+    ASSERT_FALSE(want.micro.empty());
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    const Plot& got = *back.plots[0];
+    EXPECT_EQ(got.micro.size(), want.micro.size()) << "the cells holding bits came back";
+    for (const auto& kv : want.micro) {
+        const auto it = got.micro.find(kv.first);
+        ASSERT_TRUE(it != got.micro.end()) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+        EXPECT_TRUE(SameMicro(it->second, kv.second)) << "cell (" << kv.first.x << ", " << kv.first.y << ", " << kv.first.z << ")";
+    }
+    EXPECT_TRUE(got.microMin == want.microMin) << "the micro box came back";
+    EXPECT_TRUE(got.microMax == want.microMax);
+    ASSERT_EQ(got.parts.size(), want.parts.size());
+    for (size_t i = 0; i < want.parts.size(); ++i) {
+        EXPECT_EQ((int)got.parts[i].type, (int)want.parts[i].type) << "part " << i;
+        EXPECT_TRUE(got.parts[i].origin == want.parts[i].origin) << "part " << i;
+        EXPECT_EQ(got.parts[i].orient, want.parts[i].orient) << "part " << i;
+        EXPECT_EQ(got.parts[i].material, want.parts[i].material) << "part " << i;
+    }
+    EXPECT_EQ(got.partAt({ 5, 5, 5 }), want.partAt({ 5, 5, 5 })) << "the Cube's cell";
+}
+
+// A plot without microblocks still saves as plots7: the tag older builds read.
+TEST(PlotMicroSave, OldTagStaysPlots7) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_TRUE(p->micro.empty());
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    char line[256] = {};
+    ASSERT_NE(fgets(line, sizeof line, f), nullptr) << "the tag line";
+    fclose(f);
+    EXPECT_STREQ(line, "plots7 1\n");
+}
+
+// An old plots7 text (no micro line) still loads: one plot, no bits.
+TEST(PlotMicroSave, OldTagLoads) {
+    const char* text = "plots7 1\nplot 1 0.0000 100.0000 0.0000 0 0.0\nwear 0 0.00\nformed 0\nbelts 0\n";
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    ASSERT_GT(fputs(text, f), 0);
+    rewind(f);
+    PlotSet set;
+    EXPECT_TRUE(set.load(f));
+    fclose(f);
+    ASSERT_EQ(set.plots.size(), 1u);
+    EXPECT_TRUE(set.plots[0]->micro.empty()) << "a plots7 text holds no micro line";
+    EXPECT_EQ(set.plots[0]->partCount(), 0);
+}
+
+// A cell line whose text is not a MicroCell refuses the whole load.
+TEST(PlotMicroSave, CorruptMicroLineFails) {
+    PlotSet set;
+    FillMicroPlot(set);
+    ASSERT_EQ(set.plots.size(), 1u);
+    ASSERT_FALSE(set.plots[0]->micro.empty());
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    std::string text;
+    char line[16384];
+    while (fgets(line, sizeof line, f)) text += line;
+    fclose(f);
+    const size_t at = text.find("micro ");
+    ASSERT_NE(at, std::string::npos) << "the cells are in the text";
+    const size_t first = text.find('\n', at) + 1; // the first cell's line, after "micro <n>"
+    ASSERT_LT(first, text.size());
+    const size_t end = text.find(' ', first); // past the cell's x y z
+    ASSERT_NE(end, std::string::npos);
+    text.replace(end + 1, std::string::npos, "zz\n"); // the encoded text, corrupted
+    f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    ASSERT_GT(fputs(text.c_str(), f), 0);
+    rewind(f);
+    PlotSet back;
+    EXPECT_FALSE(back.load(f));
+    fclose(f);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
