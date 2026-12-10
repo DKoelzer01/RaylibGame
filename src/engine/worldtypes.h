@@ -17,6 +17,7 @@
 #include "farsphere.h"
 #include "plots.h"
 #include "terrainarena.h"
+#include "terrainjournal.h"
 
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
@@ -115,7 +116,8 @@ public:
     float minHeight = 0.0f, maxHeight = 0.0f;
     std::shared_ptr<const TerrainDeltas> edits;          // player edits as density deltas; immutable snapshot, shared with workers
     std::unordered_set<TerrainDeltas::Key> dirtyRegions; // regions changed since the last save (incremental saves)
-    bool allRegionsDirty = true;                         // a fresh body: the first save writes every region
+    TerrainEditLog editLog;                              // (#3343) numbered records of resolved edits (main thread only); nothing reads it yet
+    bool allRegionsDirty = true;                       // a fresh body: the first save writes every region
     std::string regionsSavedTo;                          // the region directory it was last saved to / loaded from
 
     // LOD state (main thread only).

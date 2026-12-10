@@ -2199,12 +2199,35 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
     return found;
 }
 
-void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit) { ApplyTerrainEdits(p, &edit, 1); }
+void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { ApplyTerrainEdits(p, &edit, 1, cause); }
+
+uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
 
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
 static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
 
-void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
+// (#3343) One record in the body's edit log per resolved batch. Records only: nothing reads the log yet.
+static void NoteTerrainEdits(Planetoid& p, EditCause cause, const TerrainEdit* edits, size_t count,
+                             const std::unordered_set<TerrainDeltas::Key>& chunks) {
+    PROFILE_SCOPE("edits: log");
+    EditRecord r;
+    r.cause = cause;
+    r.strokes = (uint32_t)count;
+    r.bodyId = p.id;
+    r.worldTime = WorldTime();
+    if (count > 0) {
+        r.lo = r.hi = edits[0].center;
+        for (size_t i = 0; i < count; ++i) {
+            const Vector3 reach = { edits[i].radius, edits[i].radius, edits[i].radius };
+            r.lo = Vector3Min(r.lo, Vector3Subtract(edits[i].center, reach));
+            r.hi = Vector3Max(r.hi, Vector3Add(edits[i].center, reach));
+        }
+    }
+    r.setChunks(chunks);
+    p.editLog.append(std::move(r));
+}
+
+void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause) {
     if (count == 0) return;
     // Fold the strokes into the delta lattice: a new snapshot sharing every untouched chunk (the
     // old one may still be in use by worker builds).
@@ -2215,13 +2238,15 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
         for (size_t i = 0; i < count; ++i) b.apply(edits[i], *p.field, &touchedChunks);
         p.edits = b.finish();
         for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+        NoteTerrainEdits(p, cause, edits, count, touchedChunks);
     }
     AfterTerrainEdits(p, edits, count);
 }
 
-std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits) {
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits, EditCause cause) {
     auto fold = std::make_shared<TerrainFold>();
     fold->edits = std::move(edits);
+    fold->cause = cause;
     fold->base = p.edits;
     // The worker holds the field and the base snapshot (both immutable), so the body may go (a world change) meanwhile.
     std::shared_ptr<const DensityField> field = p.field;
@@ -2239,7 +2264,10 @@ bool PublishTerrainFold(Planetoid& p, TerrainFold& fold) {
     PROFILE_SCOPE("edits: publish");
     p.edits = fold.result;
     for (TerrainDeltas::Key k : fold.touched) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
-    if (!fold.edits.empty()) AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+    if (!fold.edits.empty()) {
+        NoteTerrainEdits(p, fold.cause, fold.edits.data(), fold.edits.size(), fold.touched);
+        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+    }
     return true;
 }
 
@@ -2925,6 +2953,15 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
     const float side = kRegionChunks * kDeltaChunk * kVoxelSize; // metres
     const Vector3 centre{ (rx + 0.5f) * side, (ry + 0.5f) * side, (rz + 0.5f) * side };
     const float reach = side * 0.8661f + 2.0f;
+    { // (#3343) one record for the whole region: its box, no chunk list
+        EditRecord r;
+        r.cause = EditCause::RegionInstall;
+        r.bodyId = p.id;
+        r.worldTime = WorldTime();
+        r.lo = { rx * side, ry * side, rz * side };
+        r.hi = { (rx + 1) * side, (ry + 1) * side, (rz + 1) * side };
+        p.editLog.append(std::move(r));
+    }
     RequestRemesh(p, centre, reach);
     if (p.trees) p.trees->onEdit(centre, reach, p.edits);
     return true;

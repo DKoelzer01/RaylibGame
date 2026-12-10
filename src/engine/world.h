@@ -192,8 +192,11 @@ void World_TraceNode(uint64_t body, const NodeKey& key);
 NodeTrace World_NodeTrace();
 
 bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit);
-void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit); // local-space brush
-void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count); // many strokes, one snapshot
+// The cause is only recorded in the body's edit log (#3343, terrainjournal.h); it changes nothing else.
+void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause cause = EditCause::Unknown); // local-space brush
+void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
+// Last revision in a body's edit log (0: none yet).
+uint64_t World_EditRevision(const Planetoid& planetoid);
 // (#1791) A big batch folded off the main thread (a structure site's cuts took 150-420 ms): FoldTerrainEditsAsync folds
 // the strokes from the body's current snapshot on a worker; once `done`, PublishTerrainFold (main thread) swaps the
 // result in and rebuilds what it reaches, exactly as ApplyTerrainEdits would. It returns false, changing nothing, when
@@ -202,9 +205,10 @@ struct TerrainFold {
     std::vector<TerrainEdit> edits;
     std::shared_ptr<const TerrainDeltas> base, result;
     std::unordered_set<TerrainDeltas::Key> touched;
+    EditCause cause = EditCause::Unknown; // for the edit log (#3343)
     std::atomic<bool> done{ false };
 };
-std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& planetoid, std::vector<TerrainEdit> edits);
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& planetoid, std::vector<TerrainEdit> edits, EditCause cause = EditCause::Unknown);
 bool PublishTerrainFold(Planetoid& planetoid, TerrainFold& fold);
 // Rebuild the chunks (every level) around a body-local point: water claimed by the simulation (fluid.h).
 // strideReach: extra reach in strides of each level's nodes (their own features reach that far, e.g. static water: #251).
