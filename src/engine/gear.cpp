@@ -398,24 +398,18 @@ std::string Gear_Roll(const std::string& cls, const std::string& data, int rarit
     return result;
 }
 
-namespace {
 // SplitMix64 PRNG for deterministic test rolls.
-struct SplitMix64 : GearRng {
-    uint64_t state;
-    explicit SplitMix64(uint64_t seed) : state(seed) {}
-    double next() override {
-        state += 0x9E3779B97F4A7C15ULL;
-        uint64_t z = state;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-        z ^= z >> 31;
-        return (double)(z >> 11) * (1.0 / 9007199254740992.0);
-    }
-};
-} // namespace
+double GearSplitMix::next() {
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    return (double)(z >> 11) * (1.0 / 9007199254740992.0);
+}
 
 std::string Gear_RollForTest(const std::string& cls, const std::string& data, int rarity, uint64_t seed) {
-    SplitMix64 rng(seed);
+    GearSplitMix rng(seed);
     return Gear_Roll(cls, data, rarity, rng);
 }
 

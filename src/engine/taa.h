@@ -64,6 +64,21 @@ Matrix Reprojection(const Pose& prev, const Pose& cur);
 // (teleport, respawn, load, warp), or the frame gap is over 0.25 s (alt-tab, a hitch). GUESS thresholds (design 3.3).
 bool IsCut(const Pose& prev, const Pose& cur, double dtSeconds);
 
+// (#3430, B2) The resolve's maths on the CPU, the same expressions as resources/post/taa.fs, so a unit test can pin the
+// conventions the shader relies on.
+// The previous frame's NDC (px, py) of a pixel with this frame's un-jittered NDC and reverse-Z depth (near / w; 0 = at infinity:
+// the lookup is then by direction only). Homogeneous (ndc.x, ndc.y, depth, 1) is the clip position divided by w. False: the point
+// is behind the previous camera.
+bool ReprojectNdc(const Matrix& reproj, float ndcX, float ndcY, float depth, float& px, float& py);
+// Weight of the render pixel at offset (dx, dy) (render pixels, +y up) from the pixel being resolved when this frame's image is
+// shifted by (jx, jy): the pixel's sample sits at (dx - jx, dy - jy) from the target pixel's centre. A Gaussian that
+// approximates Blackman-Harris (Karis, "High Quality Temporal Supersampling", 2014): it un-jitters the current frame.
+float SampleWeight(float dx, float dy, float jx, float jy);
+// The weight of the current frame in the blend: kCurrentWeight with a valid history, 1 without (a reset, or a reprojection
+// that left the screen: nothing to blend with).
+constexpr float kCurrentWeight = 0.07f; // GUESS (the published scene value, design 3.4): ~14 frames to converge
+float BlendWeight(bool historyUsable);
+
 } // namespace Taa
 
 #endif

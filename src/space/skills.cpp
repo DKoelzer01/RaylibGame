@@ -1,4 +1,5 @@
 #include "skills.h"
+#include "melee.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -138,6 +139,57 @@ int Skills_Event(SkillState& s, const std::string& event, double n, double rate,
         up += k;
     }
     return up;
+}
+
+// (#3358) Combat XP: the creature's max-health band, the hit taken, the held weapon's light-hit damage.
+int Skills_CreatureTier(float maxHealth) {
+    if (maxHealth <= 15.0f) return 1;
+    if (maxHealth <= 30.0f) return 2;
+    if (maxHealth <= 50.0f) return 3;
+    if (maxHealth <= 80.0f) return 4;
+    return 5;
+}
+
+int Skills_DamageTier(float amount) {
+    if (amount <= 8.0f) return 1;
+    if (amount <= 14.0f) return 2;
+    if (amount <= 24.0f) return 3;
+    if (amount <= 40.0f) return 4;
+    return 5;
+}
+
+int Skills_WeaponTier(float baseDamage) {
+    if (baseDamage < 5.0f) return 1;
+    if (baseDamage < 8.0f) return 2;
+    if (baseDamage < 12.0f) return 3;
+    if (baseDamage < 18.0f) return 4;
+    return 5;
+}
+
+double Skills_CombatXpScale(int targetTier, int gearTier, bool elite) {
+    double s = std::pow(1.8, std::max(1, targetTier) - 1);
+    if (elite) s *= 3.0;
+    if (gearTier > 0 && targetTier + 2 < gearTier) s *= 0.1;
+    return s;
+}
+
+std::string Skills_WeaponSkill(const std::string& itemId) {
+    if (itemId.empty()) return "knives_unarmed";
+    switch (Weapon_ClassOf(itemId)) {
+        case WeaponClass::Sword:
+        case WeaponClass::Axe:
+            return "blades";
+        case WeaponClass::Mace:
+            return "blunt";
+        case WeaponClass::Spear:
+            return "polearms";
+        case WeaponClass::Knife:
+            return "knives_unarmed";
+        case WeaponClass::TwoHanded:
+            return itemId.find("maul") != std::string::npos ? "blunt" : "blades";
+        default: // Tools
+            return "";
+    }
 }
 
 namespace { constexpr double kFillWindow = 600.0; } // s: ground the player filled stays "theirs" this long
@@ -566,7 +618,13 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // be a perk that does nothing.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold" };
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
+        "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
+        "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
+        "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
+        "knives_unarmed_speed", "knives_unarmed_damage", "knives_unarmed_poise",
+        "shields_block", "shields_parry_window",
+        "armour_load", "armour_light_load", "armour_heavy_flat" };
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
@@ -574,6 +632,87 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
     }
     for (const SkillDef& s : Skills_All()) EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+}
+
+TEST(SkillsCombatData, SixTreesLoad) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour" };
+    for (const char* id : ids) {
+        const SkillDef* d = Skills_Find(id);
+        ASSERT_NE(d, nullptr) << id;
+        EXPECT_EQ(d->group, "combat") << id;
+        int count = 0;
+        for (const PerkDef& p : Skills_Perks()) if (p.skill == id) ++count;
+        EXPECT_GE(count, 2) << id << " has fewer than 2 perks";
+    }
+}
+
+TEST(SkillsCombatData, CombatLevelSumsThem) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    EXPECT_EQ(Skills_CombatLevel(s), 6) << "unstarted counts 1 per skill";
+    s.xp["blades"] = Skills_XpForLevel(2);
+    EXPECT_EQ(Skills_CombatLevel(s), 7);
+    s.xp["shields"] = Skills_XpForLevel(2) + Skills_XpForLevel(3);
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour" };
+    int expected = 0;
+    for (const char* id : ids) expected += Skills_Level(s, id);
+    EXPECT_EQ(Skills_CombatLevel(s), expected);
+}
+
+TEST(SkillsCombatData, EventsPayTheirSkill) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    Skills_Event(s, "hit_blades", 3.24);
+    EXPECT_NEAR(s.xp["blades"], 12.96, 1e-9);
+    EXPECT_EQ(s.xp.count("shields"), 0u);
+    Skills_Event(s, "block", 1.8);
+    EXPECT_NEAR(s.xp["shields"], 5.4, 1e-9);
+    Skills_Event(s, "parry", 1.0);
+    EXPECT_NEAR(s.xp["shields"], 11.4, 1e-9);
+    Skills_Event(s, "armour_hit_heavy", 1.8);
+    EXPECT_NEAR(s.xp["armour"], 10.8, 1e-9);
+    Skills_Event(s, "armour_hit_light", 1.0);
+    EXPECT_NEAR(s.xp["armour"], 14.8, 1e-9);
+    Skills_Event(s, "hit_blunt", 1.0);
+    EXPECT_NEAR(s.xp["blunt"], 4.0, 1e-9);
+    SkillState s2;
+    Skills_Event(s2, "hit_blunt", 1.0, 2.0);
+    EXPECT_NEAR(s2.xp["blunt"], 8.0, 1e-9);
+}
+
+TEST(SkillsCombatData, StatsFromRanks) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["keen_edge"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "blades_damage"), 1.10, 1e-9);
+    s.ranks["light_footwork"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "blades_stamina"), 0.85, 1e-9);
+    s.ranks["plated"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "armour_heavy_flat"), 1.15, 1e-9);
+    s.ranks["parry_timing"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "shields_parry_window"), 1.065, 1e-9);
+    EXPECT_DOUBLE_EQ(Skills_Stat(s, "blunt_damage"), 1.0);
+}
+
+TEST(SkillsCombatData, SaveRoundTrip) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState a;
+    a.xp["blades"] = 1234.5;
+    a.xp["armour"] = 77.0;
+    a.ranks["keen_edge"] = 3;
+    a.ranks["plated"] = 2;
+    std::string t = Skills_SaveText(a);
+    SkillState b;
+    std::istringstream in(t);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) EXPECT_TRUE(Skills_LoadLine(b, line.c_str()));
+    }
+    EXPECT_NEAR(b.xp["blades"], 1234.5, 1e-3);
+    EXPECT_NEAR(b.xp["armour"], 77.0, 1e-3);
+    EXPECT_EQ(b.ranks["keen_edge"], 3);
+    EXPECT_EQ(b.ranks["plated"], 2);
 }
 
 TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills are one tree now; old saves pour into it
@@ -585,7 +724,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 7u);
+    EXPECT_EQ(Skills_All().size(), 13u);
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -806,5 +945,50 @@ TEST(TerrainToolPerks, StrokeScaleFollowsTheMaterialAndTool) { // (#1043) shared
     TerrainTool_ScaleYield(y, 2.0f, 1.5f);
     EXPECT_FLOAT_EQ(y.items["granite"], 1.5f);
     EXPECT_FLOAT_EQ(y.items["dirt"], 1.0f);
+}
+
+TEST(SkillsCombat, CreatureTierBands) {
+    EXPECT_EQ(Skills_CreatureTier(6.0f), 1);
+    EXPECT_EQ(Skills_CreatureTier(15.0f), 1);
+    EXPECT_EQ(Skills_CreatureTier(20.0f), 2);
+    EXPECT_EQ(Skills_CreatureTier(40.0f), 3);
+    EXPECT_EQ(Skills_CreatureTier(60.0f), 4);
+    EXPECT_EQ(Skills_CreatureTier(200.0f), 5);
+}
+
+TEST(SkillsCombat, DamageTierBands) {
+    EXPECT_EQ(Skills_DamageTier(8.0f), 1);
+    EXPECT_EQ(Skills_DamageTier(10.0f), 2);
+    EXPECT_EQ(Skills_DamageTier(20.0f), 3);
+    EXPECT_EQ(Skills_DamageTier(30.0f), 4);
+    EXPECT_EQ(Skills_DamageTier(80.0f), 5);
+}
+
+TEST(SkillsCombat, WeaponTierBands) {
+    EXPECT_EQ(Skills_WeaponTier(4.0f), 1);
+    EXPECT_EQ(Skills_WeaponTier(9.0f), 3);
+    EXPECT_EQ(Skills_WeaponTier(12.0f), 4);
+    EXPECT_EQ(Skills_WeaponTier(30.0f), 5);
+}
+
+TEST(SkillsCombat, XpScale) {
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 0), 1.0);
+    EXPECT_NEAR(Skills_CombatXpScale(3, 3), 3.24, 1e-9);
+    EXPECT_NEAR(Skills_CombatXpScale(3, 3, true), 9.72, 1e-9);
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 4), 0.1);
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(2, 4), 1.8) << "exactly 2 below is not capped";
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 0), 1.0) << "gear 0 never capped";
+}
+
+TEST(SkillsCombat, WeaponSkill) {
+    EXPECT_EQ(Skills_WeaponSkill("weapon_sword"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_greatsword"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("stone_axe"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_mace"), "blunt");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_maul"), "blunt");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_spear"), "polearms");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_knife"), "knives_unarmed");
+    EXPECT_EQ(Skills_WeaponSkill(""), "knives_unarmed");
+    EXPECT_EQ(Skills_WeaponSkill("tool_pickaxe"), "");
 }
 #endif

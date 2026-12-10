@@ -100,6 +100,32 @@ int SkillPlay_WearStrokes(const std::string& toolId, int strokes) {
 
 int SkillPlay_LevelUps() { return levelUps; }
 
+// (#3358) Combat skills.
+double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix) {
+    const std::string skill = Skills_WeaponSkill(heldItem);
+    if (skill.empty()) return 1.0;
+    return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
+}
+
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth) {
+    const std::string skill = Skills_WeaponSkill(heldItem);
+    if (skill.empty()) return;
+    const std::string event = "hit_" + skill;
+    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage));
+    if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
+}
+
+void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass) {
+    std::string event;
+    if (!strcmp(kind, "armour_hit")) {
+        event = std::string("armour_hit_") + loadClass;
+    } else {
+        event = kind;
+    }
+    const double n = Skills_CombatXpScale(Skills_DamageTier(damage), 0);
+    if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
+}
+
 // (#919) Athletics and Survival XP from the player's own step: distance walked on the ground (not flying, not in a
 // vehicle: this runs on foot only), and a night lived through.
 void SkillPlay_Step(Scene& world, float dt) {
