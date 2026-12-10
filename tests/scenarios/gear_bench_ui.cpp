@@ -40,7 +40,7 @@ SCENARIO("gear/bench-ui") {
     s.tags = { "gear", "visual" }; // (visual: local-only, for the capture)
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
-    s.args = { "--day" };
+    s.args = { "--day", "--record-hud", "1" }; // (the recorder grabs after the UI: the Crafting tab is what this scenario shows)
 
     s.step("settle", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
