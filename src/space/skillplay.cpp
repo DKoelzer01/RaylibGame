@@ -1,4 +1,5 @@
 #include "skillplay.h"
+#include "creaturetier.h"
 #include "skills.h"
 #include "playersession.h"
 #include "terraintool.h"
@@ -107,11 +108,17 @@ double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix) {
     return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
 }
 
-void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth) {
+// (#3355) The XP n of one melee hit: the species' real tier (Creature_Tier; an empty species id falls back to the
+// health band) and the elite flag, not the max-health stand-in.
+double SkillPlay_MeleeXp(float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
+    return Skills_CombatXpScale(Creature_Tier(speciesId, targetMaxHealth), Skills_WeaponTier(baseDamage), elite);
+}
+
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
     const std::string skill = Skills_WeaponSkill(heldItem);
     if (skill.empty()) return;
     const std::string event = "hit_" + skill;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage));
+    const double n = SkillPlay_MeleeXp(baseDamage, targetMaxHealth, speciesId, elite);
     if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
 }
 
@@ -150,3 +157,34 @@ void SkillPlay_Step(Scene& world, float dt) {
         night = false; nightFor = 0.0;
     }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+struct SkillPlayTierGuard { // the shipped tier table back after a test swaps it through CreatureTiers_LoadText
+    ~SkillPlayTierGuard() { CreatureTiers_Load(); }
+};
+}
+
+// (#3355) Melee kill XP reads the species' real tier (the creature tier file), the elite flag and the held weapon's
+// tier - not the creature's max-health band - and falls back to the band when the species is not listed.
+TEST(SkillPlayXp, RealTierAndElite) {
+    SkillPlayTierGuard guard;
+    ASSERT_TRUE(CreatureTiers_Load());
+    const double weapon = Skills_WeaponTier(8.0f); // the held weapon's tier at a base damage of 8
+    // (a) the species' file tier wins over the health band: cave_scavenger is tier 1 in the file, its 40 max health is
+    // band 3, so the two scales differ (1.8^0 vs 1.8^2) and the file's tier is the one paid.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(1, (int)weapon));
+    EXPECT_NE(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon))
+        << "the file's tier 1 beats the band's tier 3";
+    // (b) another species reads its own row: lost_miner is tier 2.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"), Skills_CombatXpScale(2, (int)weapon));
+    // (c) an unlisted species falls back to the old band formula.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "x_unlisted"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
+    // (d) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner", true), 3.0 * SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"));
+    // (e) an empty species id is no species: the band.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, ""), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
+}
+#endif

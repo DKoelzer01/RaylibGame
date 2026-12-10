@@ -19,8 +19,10 @@ int SkillPlay_WearStrokes(const std::string& toolId, int strokes);
 int SkillPlay_LevelUps();                                           // (tests) level-ups the local player has had since start-up
 // (#3358) Combat. The local player's multiplier for the held item's skill: Skills_Stat(LocalSession().skills, <Skills_WeaponSkill(heldItem)> + "_" + suffix); 1.0 when the item trains no skill. heldItem "" = bare hands.
 double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix);
-// A landed melee hit pays the held weapon's skill: event "hit_<skill>" with n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage)). Nothing when the item trains no skill.
-void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth);
+// (#3355) the XP n of one melee hit: Skills_CombatXpScale(Creature_Tier(speciesId, targetMaxHealth), Skills_WeaponTier(baseDamage), elite). An empty speciesId falls back to the health band.
+double SkillPlay_MeleeXp(float baseDamage, float targetMaxHealth, const std::string& speciesId = "", bool elite = false);
+// A landed melee hit pays the held weapon's skill: event "hit_<skill>" with n = SkillPlay_MeleeXp(baseDamage, targetMaxHealth, speciesId, elite). Nothing when the item trains no skill.
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId = "", bool elite = false);
 // The local player turned or took a hit: kind "block" or "parry" (event "block"/"parry") or "armour_hit" (event "armour_hit_" + loadClass, "light", "medium" or "heavy"); n = Skills_CombatXpScale(Skills_DamageTier(damage), 0).
 void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass);
 // (#919) Once a sim step on foot: Athletics' walk_10m (every 10 m walked on the ground) and Survival's night (a night
