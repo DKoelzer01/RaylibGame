@@ -859,7 +859,15 @@ void Scene::drawScene(int gamestate) {
         // against thin blades); the grounding term in the SSAO pass carries the base-of-object darkening instead.
         const float strength = moonLight <= 0.0f ? 0.4f * te * te * (3.0f - 2.0f * te) * (1.0f - 0.5f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         SceneTarget_SetContact(sunView, strength);
-        SceneTarget_SetHiZView(MatrixMultiply(view, rlGetMatrixProjection())); // #134: the view this frame's depth is drawn with
+        SceneTarget_SetHiZView(MatrixMultiply(view, SceneTarget_PlainProjection())); // #134: the view this frame's depth is drawn with (no TAA jitter, #3410)
+        if (SceneTarget_TaaJitterOn()) {   // (#3410, B1) the previous camera, kept in the ground body's frame (not render space: the origin moves)
+            const Matrix plain = SceneTarget_PlainProjection();
+            const Taa::Pose cur = Taa::PoseFromView(view, camera.position, plain.m0, plain.m5, plain.m14);
+            const Taa::Stored& prev = SceneTarget_TaaPrevious();
+            const bool sameBody = prev.valid && prev.body == (ground ? ground->id : 0ull); // SOI change, landing, leaving: no history
+            const Taa::Pose prevNow = sameBody ? Taa::PoseNow(prev, ground, renderOrigin) : Taa::Pose{};
+            SceneTarget_TaaFrame(cur, sameBody ? &prevNow : nullptr, Taa::Store(ground, renderOrigin, cur), GetFrameTime());
+        }
     }
         GpuTimer_Mark("sky:target");
         rlDisableBackfaceCulling();
@@ -1140,7 +1148,7 @@ void Scene::drawScene(int gamestate) {
             KickGpu();
         }
 
-        const Frustum viewFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+        const Frustum viewFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), SceneTarget_PlainProjection())); // culling: no TAA jitter (#3410)
         ctx.terrainMaterial = &terrainMaterial;
         ctx.depthMaterial = &depthMaterial;
         ctx.frustum = &viewFrustum;
