@@ -614,16 +614,18 @@ TEST(Ranged, ShotCarriesItsLauncher) {
     ASSERT_TRUE(Composed_Load());
     Inventory inv;
     inv.add("arrow_flint", 3);
-    const int cell = inv.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
+    const std::string bowData = ItemData::Set("", "r", "1");
+    const int cell = inv.addInstance("weapon_bow", bowData);
     ASSERT_GE(cell, 0);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, bowData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     EXPECT_EQ(s.launcher, "weapon_bow");
     Inventory thrown; // a spear is thrown itself: the held cell is the launcher
-    const int pc = thrown.addInstance("weapon_spear", Composed_MakeData("bronze"));
+    const std::string spearData = Composed_MakeData("bronze");
+    const int pc = thrown.addInstance("weapon_spear", spearData);
     ASSERT_GE(pc, 0);
     ProjSpawn t;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", thrown, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, t, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", thrown, spearData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, t, why)) << why;
     EXPECT_EQ(t.launcher, "weapon_spear");
 }
 
