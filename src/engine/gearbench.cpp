@@ -937,7 +937,6 @@ TEST(GearBench, ReforgeRefused) {
 }
 
 #include <set>
-#include "armour.h"
 
 TEST(GearBench, Transfer) {
     ASSERT_TRUE(Composed_Load());
@@ -1033,14 +1032,15 @@ TEST(GearBench, TransferRefused) {
     EXPECT_EQ(inv.count("shard_rare"), 5);
 
     inv = Inventory();
-    const std::string chestSrc = Gear_RollForTest("armour_chest", Armour_DefaultData("bronze"), 2, 7);
-    const int chestA = inv.addInstance("armour_chest", chestSrc);
+    const std::string pickSrc = Gear_RollForTest("tool_pickaxe", Composed_MakeData("bronze"), 2, 7); // a tool; the target is a weapon
+    ASSERT_FALSE(Gear_AffixesOf(pickSrc).empty());
+    const int chestA = inv.addInstance("tool_pickaxe", pickSrc);
     const int swordB = inv.addInstance("weapon_sword", Composed_MakeData("iron"));
     inv.add("shard_rare", 5);
     r = GearBench_Transfer(inv, chestA, swordB, 11);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "the items are not the same kind");
-    EXPECT_EQ(inv.grid()[chestA].data, chestSrc);
+    EXPECT_EQ(inv.grid()[chestA].data, pickSrc);
     EXPECT_EQ(inv.grid()[swordB].data, Composed_MakeData("iron"));
     EXPECT_EQ(inv.count("shard_rare"), 5);
 
