@@ -424,7 +424,6 @@ TEST(SkillPlayJoined, MeleePerksScale) {
     EXPECT_DOUBLE_EQ(e.poise, 10.0f * (float)SkillPlay_MeleeStatOf(s, "weapon_sword", "poise"));
 }
 
-<<<<<<< HEAD
 // ---- Unit tests (#3477): how a landed hit's share of the fight is paid ----
 namespace {
 double fight(double dmg, double hp) { return SkillPlay_MeleeXp((float)dmg, (float)hp) * kFightHits; }
@@ -496,7 +495,8 @@ TEST(SkillPlayDamageShare, HostAndRangedFollowTheSameRule) {
     SkillState joined;
     for (const SkillXpEvent& e : ev) Skills_Event(joined, e.event, e.n, 1.0);
     EXPECT_GT(joined.xp["bows"], 0.0);
-=======
+}
+
 // ---- Unit tests (#3433 PR 2): the backstab, crit and shot-launch hooks on a SkillState of their own ----
 TEST(SkillPlayExtras, BackHitOnlyFromBehind) {
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
@@ -559,6 +559,5 @@ TEST(SkillPlayExtras, ShotLaunch) {
     thrown.vel = Vector3{ 0.0f, 0.0f, 10.0f };
     SkillPlay_ApplyShotLaunch(s3, "weapon_spear", thrown);
     EXPECT_NEAR(thrown.recoverBonus, 0.2, 1e-4) << "5 ranks x 4%";
->>>>>>> origin/staging
 }
 #endif

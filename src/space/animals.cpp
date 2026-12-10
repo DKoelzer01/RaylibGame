@@ -2820,13 +2820,10 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
         if (gAnimalsReplicated) {
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
-<<<<<<< HEAD
-            float v1 = 0.0f, v2 = 0.0f; // (#3477) the predicted amounts, kept in scope for the XP call below
-            { const Resistances& rs = ResistOf(a); v1 = Damage_Apply(e.amount, e.type, rs); v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
-            SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, v1 + v2, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
-=======
-            { const float total = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a)); float v1, v2; DamageNumbers_Split(total, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it) (#3475: armour once on the sum)
->>>>>>> origin/staging
+            // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
+            const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
+            { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
