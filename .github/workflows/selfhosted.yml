@@ -175,6 +175,8 @@ jobs:
     env:
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
+      # (#2121) slow scenarios run in the full tier only (the GPU fluid scenarios step below)
+      RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
       RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,7 +212,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -271,6 +273,25 @@ jobs:
             echo "- **[parity $tag]** ${p##*|}: $v" >> "$GITHUB_STEP_SUMMARY"
           done
           exit $rc
+      - name: GPU fluid scenarios (the server GPU path; the cpu job may run fluid on the CPU path on the PC, #3408)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' }}
+        continue-on-error: true
+        timeout-minutes: 60
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
+          RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
+          FLUID_CPU: "0"
+        run: |
+          # The selection sits in a variable on purpose: static check 5 reads the workflow's literal scenario tag
+          # lists in file order as the cpu job's parts; this pass repeats tag:fluid on the GPU path.
+          sel="tag:fluid"
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpufluid" \
+            > scenarios-gpufluid.log 2>&1 && rc=0 || rc=$?
+          grep -E "^scenario: " scenarios-gpufluid.log | grep -vE "heartbeat|waiting" | tail -60 || true
+          echo "GPU fluid scenarios: exit $rc" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -279,7 +300,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() }}
         run: |
@@ -306,6 +327,7 @@ jobs:
           name: selfhosted-gpu-results
           path: |
             ${{ env.RUN }}/terrain-gpu.log
+            ${{ env.RUN }}/scenarios-gpufluid.log
             ${{ env.RUN }}/half.log
             ${{ env.RUN }}/parity*.log
             ${{ env.RUN }}/scenarios/
