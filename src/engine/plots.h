@@ -244,6 +244,7 @@ public:
     int partCount() const { return livePartCount; }
     int sectionCount() const;      // (#3564) sections the plot has (built or not)
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.

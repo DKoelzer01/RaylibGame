@@ -1148,6 +1148,11 @@ int Plot::dirtySectionCount() const {
     return n;
 }
 
+bool Plot::sectionDirtyAt(Int3 cell) const {
+    auto it = sections.find(SectionOf(cell));
+    return it != sections.end() && it->second.dirty;
+}
+
 void Plot::rebuildDirty(const PlanetField* field) {
     std::unordered_map<Int3, std::vector<Int3>> byDirty;
     bool any = false;
@@ -2242,5 +2247,17 @@ TEST(PlotStats, DirtySectionsCount) {
     ASSERT_GE(p.place({ PartType::Cube, { 0, 5, 5 }, 0, 0 }), 0); // on the -x face: section (-1,0,0) too
     EXPECT_EQ(p.dirtySectionCount(), 2);
     EXPECT_EQ(p.sectionCount(), 2);
+}
+
+// (#3564) The one-cell dirty-section query for the parts-scale scenario: a part in section (0,0,0) leaves its face
+// neighbours untouched, and a cell with no section at all reads false rather than creating one.
+TEST(PlotStats, SectionDirtyAt) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    EXPECT_FALSE(p.sectionDirtyAt({ 5, 5, 5 }));
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    EXPECT_TRUE(p.sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_TRUE(p.sectionDirtyAt({ 15, 0, 0 }));   // the same section (0,0,0)
+    EXPECT_FALSE(p.sectionDirtyAt({ 16, 5, 5 }));  // section (1,0,0): untouched
+    EXPECT_FALSE(p.sectionDirtyAt({ -1, 5, 5 }));  // section (-1,0,0): untouched
 }
 #endif
