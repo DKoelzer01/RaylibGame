@@ -1,4 +1,4 @@
-# Self-hosted runner on deweyserver (#1016): GPU checks, headless scenarios, the headless regression and the Linux server package.
+# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact, fluid parity) in their own job, the headless scenarios, the headless regression and the Linux server package.
 # Trusted triggers ONLY: pushes to the integration branches, the nightly schedule and manual runs. Never pull_request or
 # pull_request_target: a PR from anyone must not run code on the home server.
 # Off until the repository variable SELF_HOSTED_ENABLED is "true" (Settings > Secrets and variables > Actions > Variables):
@@ -131,7 +131,7 @@ jobs:
     # (#2706) Not on a PR's run (affected): hosted CI already builds Linux and runs game_tests on every PR, and the package
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
-    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,31 +161,20 @@ jobs:
           if-no-files-found: error
 
   linux-gpu:
-    name: GPU check, headless scenarios, server and join tests
+    name: GPU checks (terrain bit-exact, fluid parity; server GPU)
     needs: [plan, package]
-    # (#2706) A PR's run with no GPU-path change, no affected scenario and no server test has nothing for the runner.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && (needs.package.result == 'success' || needs.package.result == 'skipped')
-      && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.gpu == 'false' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
+      && needs.plan.outputs.gpu != 'false' }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
-    # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
-    # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
-    # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
-    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 270 || 180 }}
-    outputs: # (#2219) the `passed` job: a run red only on known failures still passes
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'affected' && 90 || 150 }}
+    outputs:
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
     env:
-      # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
-      # a PR's run (the affected tier) skips them.
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
-      AFFECTED: ${{ needs.plan.outputs.scenarios }}
-      # (#2121) The slow scenarios and the twins run in the full tier only (tools/ci/nightly_scenarios.txt): the batch and
-      # affected tiers' tag:X and all selections leave them out; a scenario named outright still runs.
-      RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
-      # (#2434) After the warm-up step every scenario starts from a warm erosion bake: a cold one fails it (tag "bakes" opts out).
       RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,21 +242,6 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
-      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
-        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
-        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
-        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 40
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_BAKE_MUST_HIT: '0' # this step is the one that bakes
-        run: |
-          SECONDS=0
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
-            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
-          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
         continue-on-error: true
@@ -297,6 +271,136 @@ jobs:
             echo "- **[parity $tag]** ${p##*|}: $v" >> "$GITHUB_STEP_SUMMARY"
           done
           exit $rc
+      - name: Failures, known or NEW (#1479)
+        id: marks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Each "-> FAIL" line of the run's logs, marked "known (#N)" from tools/ci/known_failures.txt or "NEW", into the job
+        # summary (the runner-check skill's matching). (#2120) The scenario steps above only report: this step fails the job
+        # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
+        # server and join steps still fail it themselves.
+        run: |
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios"
+      - name: GPU state over the job (#1447)
+        if: ${{ always() }}
+        run: |
+          [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
+          f="$RUN/gpu-samples.csv"
+          [ -s "$f" ] || exit 0
+          # time, pstate, clock MHz, max clock MHz, memory clock MHz, utilisation %, memory MiB, temperature, power W, processes
+          {
+            echo ""; echo "### GPU over the job (#1447): $(wc -l < "$f") samples, every 5 s"
+            echo '```'
+            awk -F', *' 'NF >= 9 { n++; p[$2]++; u += $6; c += $3; if ($6 > 90) busy++; if ($10 > m) m = $10 }
+                          END { if (!n) { print "no samples"; exit }
+                                printf "clock %.0f MHz mean (max %s); utilisation %.0f%% mean, >90%% in %d of %d samples; up to %d processes\n", c/n, $4, u/n, busy, n, m
+                                for (s in p) printf "  %s: %d samples\n", s, p[s] }' "$f"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the run summary for the deweyserver MCP tools (ci_summary, scenario_history; #1476)
+        if: ${{ always() }} # (#2416) also after a timeout cancel: the partial run keeps its summary row and logs
+        run: bash tools/ci/save_summary.sh gpu
+      - name: Upload test results
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selfhosted-gpu-results
+          path: |
+            ${{ env.RUN }}/terrain-gpu.log
+            ${{ env.RUN }}/half.log
+            ${{ env.RUN }}/parity*.log
+            ${{ env.RUN }}/scenarios/
+            ${{ env.RUN }}/gpu-samples.csv
+          retention-days: 7
+          if-no-files-found: ignore
+
+  linux-cpu:
+    name: Headless scenarios, server and join tests
+    needs: [plan, package]
+    # (#2706) A PR's run with no affected scenario and no server test has nothing for the runner.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && (needs.package.result == 'success' || needs.package.result == 'skipped')
+      && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
+    # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
+    # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
+    timeout-minutes: ${{ needs.plan.outputs.tier == 'full' && 270 || 180 }}
+    outputs: # (#2219) the `passed` job: a run red only on known failures still passes
+      new: ${{ steps.marks.outputs.new }}
+      known: ${{ steps.marks.outputs.known }}
+    env:
+      # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
+      # a PR's run (the affected tier) skips them.
+      FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
+      TIER: ${{ needs.plan.outputs.tier }}
+      AFFECTED: ${{ needs.plan.outputs.scenarios }}
+      # (#2121) The slow scenarios and the twins run in the full tier only (tools/ci/nightly_scenarios.txt): the batch and
+      # affected tiers' tag:X and all selections leave them out; a scenario named outright still runs.
+      RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
+      # (#2434) After the warm-up step every scenario starts from a warm erosion bake: a cold one fails it (tag "bakes" opts out).
+      RAYLIBGAME_BAKE_MUST_HIT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+          fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Art models from the runner's LFS cache (#2882)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
+      - name: Paths and version
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build (incremental; another branch's run may have used the build folder in between)
+        id: build
+        timeout-minutes: 60
+        run: |
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
+      - name: Run folder
+        run: |
+          # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
+          ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
+          ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          rm -rf "$RUN/scenarios" "$RUN/join-logs"
+          # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
+          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
+          # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
+          rm -f "$RUN"/rc-*.txt
+          mkdir -p "$RUN/join-logs"
+          # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
+          # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
+          if command -v nvidia-smi > /dev/null; then
+            nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
+              > "$RUN/gpu-samples.csv" 2>&1 &
+            echo $! > "$RUN/gpu-sampler.pid"
+          else
+            echo "no nvidia-smi in the container" > "$RUN/gpu-samples.csv"
+          fi
+      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
+        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_BAKE_MUST_HIT: '0' # this step is the one that bakes
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: GL context for the scenarios (EGL; a null GL fails here, not in 60 scenarios)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: ${{ env.RUN }}
+        run: |
+          if grep -q "null GL" prebake.log; then
+            echo "::error::No GL context (null GL) on runner $RUNNER_NAME: the scenarios need EGL"; tail -20 prebake.log; exit 1
+          fi
+          grep -m1 -iE "GL_RENDERER|renderer" prebake.log | tee -a "$GITHUB_STEP_SUMMARY" || true
       # (#1367) The scenarios in two parts, so one slow or frozen scenario (each still has its hard per-scenario cap) can't take
       # the rest down with it. The parts share no scenario (no file carries tags from both lists): fluid, frames and factory
       # (~40 min alone), then the rest. (#1768) The two parts run at the same time (both under the shared GPU lock, each with
@@ -434,38 +538,6 @@ jobs:
           set -e
           echo "extra scenarios end: $(date -u +%H:%M:%S)" | tee -a "$GITHUB_STEP_SUMMARY"
           grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
-      - name: Perf budgets (report-only)
-        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against
-        # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
-        # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
-        # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
-        # (#2353) Full tier only: a batch or bot-dispatched run skips it too (~21 min); the nightly keeps showing regressions.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
-        continue-on-error: true
-        timeout-minutes: 120 # (up to 30 min waiting for the lock per run, then ~2 min per scene)
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_TIMING_GATES: "0"
-          PERF_BUDGETS_ENFORCE: "0"
-        run: |
-          set +e
-          dirs=()
-          locked=1
-          for i in 1 2 3; do
-            bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" exclusive 1800 -- "$OUT/bin/game" --scenario tag:budget --scenario-no-record --scenario-out "$RUN/scenarios/budget$i" \
-              > "perf-budget-$i.log" 2> "perf-budget-lock-$i.log"
-            cat "perf-budget-lock-$i.log" >> "perf-budget-$i.log"
-            grep -q "NOT taken" "perf-budget-lock-$i.log" && locked=0
-            dirs+=("$RUN/scenarios/budget$i")
-          done
-          grep -hE "^scenario: " perf-budget-[0-9].log | grep -vE "heartbeat|waiting" | tail -40 || true
-          if [ $locked = 0 ]; then
-            # the GPU stayed busy: the numbers are not clean, so nothing is judged (they are still listed)
-            PERF_BUDGETS_ENFORCE=0 PERF_BUDGETS_NOTE="Not judged: the GPU lock timed out, so these runs shared the GPU." bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
-            exit 0
-          fi
-          PERF_BUDGETS_NOTE="GPU clocks, utilisation and temperature over the job: see the 'GPU over the job' summary below (gpu-samples.csv in the results)." \
-            bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
         timeout-minutes: 30 # (#2720) up to 8 min waiting for a quieter machine before test_join
@@ -512,8 +584,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/parity.log" "$RUN/parity-pressure.log" \
-            "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/join-logs" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() }}
         run: |
@@ -532,7 +603,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Save the run summary for the deweyserver MCP tools (ci_summary, scenario_history; #1476)
         if: ${{ always() }} # (#2416) also after a timeout cancel: the partial run keeps its summary row and logs
-        run: bash tools/ci/save_summary.sh gpu
+        run: bash tools/ci/save_summary.sh cpu
       - name: Upload test results
         if: ${{ always() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -540,10 +611,135 @@ jobs:
           name: selfhosted-test-results
           path: |
             ${{ env.RUN }}/scenarios/
-            ${{ env.RUN }}/terrain-gpu.log
             ${{ env.RUN }}/scenarios-*.log
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  perf:
+    name: Perf budgets (report-only, server GPU)
+    needs: [plan, package, linux-cpu]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.tier == 'full'
+      && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    timeout-minutes: 240
+    env:
+      TIER: ${{ needs.plan.outputs.tier }}
+      RAYLIBGAME_SCENARIO_SKIP_FILE: ''
+      RAYLIBGAME_BAKE_MUST_HIT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+          fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Art models from the runner's LFS cache (#2882)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
+      - name: Paths and version
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build (incremental; another branch's run may have used the build folder in between)
+        id: build
+        timeout-minutes: 60
+        run: |
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
+      - name: Run folder
+        run: |
+          # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
+          ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
+          ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          rm -rf "$RUN/scenarios" "$RUN/join-logs"
+          # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
+          rm -f "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log"
+          # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
+          # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
+          rm -f "$RUN"/rc-*.txt
+          mkdir -p "$RUN/join-logs"
+          # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
+          # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
+          if command -v nvidia-smi > /dev/null; then
+            nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
+              > "$RUN/gpu-samples.csv" 2>&1 &
+            echo $! > "$RUN/gpu-sampler.pid"
+          else
+            echo "no nvidia-smi in the container" > "$RUN/gpu-samples.csv"
+          fi
+      - name: Warm the erosion bake (one planet scenario before the parallel parts, #2294)
+        # The planet scenarios and test_join borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made each parallel part bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is part 2's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_BAKE_MUST_HIT: '0' # this step is the one that bakes
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Perf budgets (report-only)
+        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against
+        # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
+        # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
+        # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
+        # (#2353) Full tier only: a batch or bot-dispatched run skips it too (~21 min); the nightly keeps showing regressions.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
+        continue-on-error: true
+        timeout-minutes: 120 # (up to 30 min waiting for the lock per run, then ~2 min per scene)
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_TIMING_GATES: "0"
+          PERF_BUDGETS_ENFORCE: "0"
+        run: |
+          set +e
+          dirs=()
+          locked=1
+          for i in 1 2 3; do
+            bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" exclusive 1800 -- "$OUT/bin/game" --scenario tag:budget --scenario-no-record --scenario-out "$RUN/scenarios/budget$i" \
+              > "perf-budget-$i.log" 2> "perf-budget-lock-$i.log"
+            cat "perf-budget-lock-$i.log" >> "perf-budget-$i.log"
+            grep -q "NOT taken" "perf-budget-lock-$i.log" && locked=0
+            dirs+=("$RUN/scenarios/budget$i")
+          done
+          grep -hE "^scenario: " perf-budget-[0-9].log | grep -vE "heartbeat|waiting" | tail -40 || true
+          if [ $locked = 0 ]; then
+            # the GPU stayed busy: the numbers are not clean, so nothing is judged (they are still listed)
+            PERF_BUDGETS_ENFORCE=0 PERF_BUDGETS_NOTE="Not judged: the GPU lock timed out, so these runs shared the GPU." bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
+            exit 0
+          fi
+          PERF_BUDGETS_NOTE="GPU clocks, utilisation and temperature over the job: see the 'GPU over the job' summary below (gpu-samples.csv in the results)." \
+            bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
+      - name: GPU state over the job (#1447)
+        if: ${{ always() }}
+        run: |
+          [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
+          f="$RUN/gpu-samples.csv"
+          [ -s "$f" ] || exit 0
+          # time, pstate, clock MHz, max clock MHz, memory clock MHz, utilisation %, memory MiB, temperature, power W, processes
+          {
+            echo ""; echo "### GPU over the job (#1447): $(wc -l < "$f") samples, every 5 s"
+            echo '```'
+            awk -F', *' 'NF >= 9 { n++; p[$2]++; u += $6; c += $3; if ($6 > 90) busy++; if ($10 > m) m = $10 }
+                          END { if (!n) { print "no samples"; exit }
+                                printf "clock %.0f MHz mean (max %s); utilisation %.0f%% mean, >90%% in %d of %d samples; up to %d processes\n", c/n, $4, u/n, busy, n, m
+                                for (s in p) printf "  %s: %d samples\n", s, p[s] }' "$f"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload test results
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selfhosted-perf-results
+          path: |
+            ${{ env.RUN }}/perf-budget-*.log
+            ${{ env.RUN }}/scenarios/budget*/
+            ${{ env.RUN }}/gpu-samples.csv
           retention-days: 7
           if-no-files-found: ignore
 
@@ -556,9 +752,9 @@ jobs:
   # on 11-30 its four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
   regression:
     name: Regression (--only headless, shard ${{ matrix.shard }}/4)
-    needs: [plan, package, linux-gpu]
+    needs: [plan, package, linux-cpu]
     if: ${{ !cancelled() && needs.package.result == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871: the nightly, or regression=headless)
-    runs-on: [self-hosted, linux, raylibgame-linux, gpu]
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -650,16 +846,17 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the GPU job's marks) covers
+  # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the CPU and GPU jobs' marks) covers
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
   passed:
     name: Mark the commit as passed (the timed batch's skip)
-    needs: [plan, package, linux-gpu, regression]
+    needs: [plan, package, linux-cpu, linux-gpu, regression]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
       && needs.package.result == 'success'
-      && (needs.linux-gpu.result == 'success' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
+      && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
+      && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
       && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -671,8 +868,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
           TIER: ${{ needs.plan.outputs.tier }}
-          KNOWN: ${{ needs.linux-gpu.outputs.known }}
+          KNOWN_CPU: ${{ needs.linux-cpu.outputs.known }}
+          KNOWN_GPU: ${{ needs.linux-gpu.outputs.known }}
         run: |
+          KNOWN=$(( ${KNOWN_CPU:-0} + ${KNOWN_GPU:-0} ))
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=self-hosted/passed \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
