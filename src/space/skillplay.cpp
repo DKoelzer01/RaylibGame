@@ -126,20 +126,25 @@ void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem,
     e.poise *= (float)SkillPlay_MeleeStatOf(s, heldItem, "poise");
 }
 
-// (#3433) The XP events of one landed hit, in order: melee pays its hit once (no kill bonus: the table pays none), ranged
-// pays the hit and, when it took the last health, the kill. Nothing when the item trains no skill.
-std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
+// (#3433) (#3477) The XP events of one landed hit, in order: melee and ranged both pay the hit; both pay the kill too when it took
+// the last health. A whole fight pays SkillPlay_MeleeXp x kFightHits: kHitShare of it in hits (the hit's damage share of the
+// creature's max health, capped by `paid` across the fight's hits), the rest in the kill. Nothing when the item trains no skill.
+std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
     std::vector<SkillXpEvent> out;
     const std::string skill = ranged ? Skills_RangedSkill(item) : Skills_WeaponSkill(item);
     if (skill.empty()) return out;
-    const double n = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite); // (#3355) melee and ranged share the XP formula
-    out.push_back({ "hit_" + skill, n });
-    if (ranged && killed) out.push_back({ "kill_" + skill, n });
+    const double fight = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite) * kFightHits; // (#3355) melee and ranged share the XP formula
+    double frac = 1.0;
+    if (dealt >= 0.0f && healthBefore >= 0.0f && targetMaxHealth > 0.0f) frac = std::clamp((double)std::min(dealt, healthBefore) / targetMaxHealth, 0.0, 1.0); // overkill does not count
+    double share = frac * kHitShare;
+    if (paid) { share = std::min(share, std::max(0.0, kHitShare - *paid)); *paid += share; } // a healer cannot be farmed past the hit share
+    if (share > 0.0) out.push_back({ "hit_" + skill, fight * share });
+    if (killed) out.push_back({ "kill_" + skill, fight * (1.0 - kHitShare) }); // melee too now
     return out;
 }
 
-void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
-    for (const SkillXpEvent& ev : SkillPlay_HitEvents(false, heldItem, baseDamage, targetMaxHealth, false, speciesId, elite))
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite, bool killed, float dealt, float healthBefore, double* paid) {
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(false, heldItem, baseDamage, targetMaxHealth, killed, speciesId, elite, dealt, healthBefore, paid))
         if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
 }
 
@@ -163,8 +168,8 @@ void SkillPlay_ApplyShotPerks(const SkillState& s, const std::string& launcherIt
     e.poise *= (float)SkillPlay_RangedStatOf(s, launcherItem, "poise");
 }
 
-void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
-    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcherItem, shotDamage, targetMaxHealth, killed, speciesId, elite))
+void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcherItem, shotDamage, targetMaxHealth, killed, speciesId, elite, dealt, healthBefore, paid))
         if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
 }
 
@@ -227,7 +232,7 @@ TEST(SkillPlayRanged, HitPaysTheLaunchersSkill) {
     SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false);
     ASSERT_EQ(rec.events.size(), 1u);
     EXPECT_EQ(rec.events[0].first, "hit_bows");
-    EXPECT_NEAR(rec.events[0].second, 3.24, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2";
+    EXPECT_NEAR(rec.events[0].second, 9.72, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2, x kFightHits x kHitShare";
 }
 
 TEST(SkillPlayRanged, KillPaysABonus) {
@@ -236,9 +241,9 @@ TEST(SkillPlayRanged, KillPaysABonus) {
     SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, true);
     ASSERT_EQ(rec.events.size(), 2u);
     EXPECT_EQ(rec.events[0].first, "hit_bows");
-    EXPECT_NEAR(rec.events[0].second, 3.24, 1e-9);
+    EXPECT_NEAR(rec.events[0].second, 9.72, 1e-9);
     EXPECT_EQ(rec.events[1].first, "kill_bows");
-    EXPECT_NEAR(rec.events[1].second, 3.24, 1e-9);
+    EXPECT_NEAR(rec.events[1].second, 6.48, 1e-9) << "3.24 x kFightHits x (1 - kHitShare)";
 }
 
 TEST(SkillPlayRanged, LowTierCap) {
@@ -247,7 +252,7 @@ TEST(SkillPlayRanged, LowTierCap) {
     SkillPlay_RangedHitXp("weapon_sling", 30.0f, 10.0f, false);
     ASSERT_EQ(rec.events.size(), 1u);
     EXPECT_EQ(rec.events[0].first, "hit_thrown");
-    EXPECT_NEAR(rec.events[0].second, 0.1, 1e-9) << "creature tier 1, weapon tier 5: the 10% cap";
+    EXPECT_NEAR(rec.events[0].second, 0.3, 1e-9) << "creature tier 1, weapon tier 5: the 10% cap, x kFightHits x kHitShare";
 }
 
 TEST(SkillPlayRanged, ThrownSpearIsThrown) {
@@ -256,7 +261,7 @@ TEST(SkillPlayRanged, ThrownSpearIsThrown) {
     SkillPlay_RangedHitXp("weapon_spear", 5.0f, 20.0f, false);
     ASSERT_EQ(rec.events.size(), 1u);
     EXPECT_EQ(rec.events[0].first, "hit_thrown") << "a thrown spear is Thrown, not Polearms";
-    EXPECT_NEAR(rec.events[0].second, 1.8, 1e-9) << "tier 2 target, weapon tier 2";
+    EXPECT_NEAR(rec.events[0].second, 5.4, 1e-9) << "tier 2 target, weapon tier 2, x kFightHits x kHitShare";
 }
 
 TEST(SkillPlayRanged, NoSkillNoXp) {
@@ -277,15 +282,15 @@ TEST(SkillPlayRanged, RealTierAndElite) {
     SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide");
     ASSERT_EQ(rec.events.size(), 1u);
     EXPECT_EQ(rec.events[0].first, "hit_bows");
-    EXPECT_DOUBLE_EQ(rec.events[0].second, Skills_CombatXpScale(2, (int)w));
+    EXPECT_DOUBLE_EQ(rec.events[0].second, Skills_CombatXpScale(2, (int)w) * kFightHits * kHitShare);
     // (b) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
     SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide", true);
     ASSERT_EQ(rec.events.size(), 2u);
-    EXPECT_DOUBLE_EQ(rec.events[1].second, 3.0 * Skills_CombatXpScale(2, (int)w));
+    EXPECT_DOUBLE_EQ(rec.events[1].second, 3.0 * Skills_CombatXpScale(2, (int)w) * kFightHits * kHitShare);
     // (c) no species id: the health band.
     SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "");
     ASSERT_EQ(rec.events.size(), 3u);
-    EXPECT_NEAR(rec.events[2].second, 3.24, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2";
+    EXPECT_NEAR(rec.events[2].second, 9.72, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2, x kFightHits x kHitShare";
 }
 
 TEST(SkillPlayRanged, StatReadsLocalRanks) {
@@ -328,9 +333,11 @@ TEST(SkillPlayXp, RealTierAndElite) {
 TEST(SkillPlayJoined, HitEventsMelee) {
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, true, "", false);
-    ASSERT_EQ(ev.size(), 1u);
+    ASSERT_EQ(ev.size(), 2u) << "melee pays the kill too (#3477)";
     EXPECT_EQ(ev[0].event, "hit_" + Skills_WeaponSkill("weapon_sword"));
-    EXPECT_DOUBLE_EQ(ev[0].n, SkillPlay_MeleeXp(8.0f, 40.0f)) << "melee pays no kill bonus: killed is ignored";
+    EXPECT_DOUBLE_EQ(ev[0].n, SkillPlay_MeleeXp(8.0f, 40.0f) * kFightHits * kHitShare);
+    EXPECT_EQ(ev[1].event, "kill_" + Skills_WeaponSkill("weapon_sword"));
+    EXPECT_DOUBLE_EQ(ev[1].n, SkillPlay_MeleeXp(8.0f, 40.0f) * kFightHits * (1.0 - kHitShare));
 }
 
 TEST(SkillPlayJoined, HitEventsRanged) {
@@ -338,9 +345,9 @@ TEST(SkillPlayJoined, HitEventsRanged) {
     const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, true, "", false);
     ASSERT_EQ(ev.size(), 2u);
     EXPECT_EQ(ev[0].event, "hit_bows");
-    EXPECT_NEAR(ev[0].n, 3.24, 1e-9);
+    EXPECT_NEAR(ev[0].n, 9.72, 1e-9);
     EXPECT_EQ(ev[1].event, "kill_bows");
-    EXPECT_NEAR(ev[1].n, 3.24, 1e-9);
+    EXPECT_NEAR(ev[1].n, 6.48, 1e-9);
     EXPECT_EQ(SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, false, "", false).size(), 1u) << "no kill, no kill event";
     EXPECT_TRUE(SkillPlay_HitEvents(true, "weapon_sword", 9.0f, 40.0f, true, "", false).empty()) << "a sword trains no ranged skill";
 }
