@@ -38,6 +38,8 @@ void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv);
+// A cache of exactly `cap` positions per layer; the scheduler sizes each request to prompt+maxNew.
+void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap);
 // cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);

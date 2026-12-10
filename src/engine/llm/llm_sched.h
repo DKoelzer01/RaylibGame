@@ -25,7 +25,12 @@ struct LlmSchedRequest {
 struct LlmSchedResult { uint64_t id = 0; LlmSchedStatus status = kSchedOk; std::vector<int32_t> tokens; };
 
 // Scheduler tuning: prompt chunk size, concurrent request cap, worker heartbeat period.
-struct LlmSchedOptions { uint32_t promptChunk = 64; uint32_t maxActive = 4; double heartbeatSec = 10.0; };
+struct LlmSchedOptions {
+    uint32_t promptChunk = 64;
+    uint32_t maxActive = 4;
+    double heartbeatSec = 10.0;
+    size_t kvBudgetBytes = 512u << 20;  // total own-KV bytes of all active requests; 512 MiB default
+};
 
 // Counters of the most recent scheduler step.
 struct LlmSchedStats { uint32_t lastPromptTokens = 0; uint32_t lastDecodeTokens = 0; uint64_t steps = 0; };
@@ -39,7 +44,7 @@ public:
     LlmSched(const LlmSched&) = delete;
     LlmSched& operator=(const LlmSched&) = delete;
     void Start();                      // spawn the worker thread
-    void Stop();                       // join it (idempotent)
+    void Stop();                       // join it; detach a worker that missed its heartbeat (idempotent)
     uint64_t Submit(const LlmSchedRequest& r);  // ids start at 1; thread-safe
     void Cancel(uint64_t id);          // thread-safe; unknown ids ignored
     bool Drain(std::vector<LlmSchedResult>* out);  // appends finished results; true if any
@@ -50,5 +55,5 @@ public:
     void SetStallMsForTest(int ms);    // the worker sleeps ms once at its next loop iteration
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
