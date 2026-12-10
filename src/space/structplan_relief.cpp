@@ -338,20 +338,20 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             }
             if (outsideCount != 1) continue;
 
-            // Hood cells: the 4 outer-row cells along the wall at height lintelY.
+            // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
             const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
             const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
             Int3 cells[4];
             if (nx != 0) {
-                cells[0] = { x0, lintelY, pos.z - 1 };
-                cells[1] = { x0, lintelY, pos.z };
-                cells[2] = { x0, lintelY, pos.z + 1 };
-                cells[3] = { x0, lintelY, pos.z + 2 };
+                cells[0] = { x0, lintelY + 1, pos.z - 1 };
+                cells[1] = { x0, lintelY + 1, pos.z };
+                cells[2] = { x0, lintelY + 1, pos.z + 1 };
+                cells[3] = { x0, lintelY + 1, pos.z + 2 };
             } else {
-                cells[0] = { pos.x - 1, lintelY, z0 };
-                cells[1] = { pos.x, lintelY, z0 };
-                cells[2] = { pos.x + 1, lintelY, z0 };
-                cells[3] = { pos.x + 2, lintelY, z0 };
+                cells[0] = { pos.x - 1, lintelY + 1, z0 };
+                cells[1] = { pos.x, lintelY + 1, z0 };
+                cells[2] = { pos.x + 1, lintelY + 1, z0 };
+                cells[3] = { pos.x + 2, lintelY + 1, z0 };
             }
 
             // Per cell, by culture: medieval = Slope, steampunk = upside-down Slab, other = Slab.
