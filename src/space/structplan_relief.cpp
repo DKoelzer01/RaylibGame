@@ -67,7 +67,6 @@ static Int3 placeInBox(PartType t, uint8_t o, Int3 box) {
 
 // (#3244 P0) The relief steps around the building; the steps themselves come later.
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out) {
-    (void)p;
     (void)brief;
 
     // Rebuild the occupancy set from every part currently in `out`.
@@ -80,6 +79,61 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
         return o;
     };
+
+    // (#3244 P0) Jetty: Panel2 cladding on the outer face of wall blocks at even storey lines, with corbels underneath.
+    if (st.Relief("jetty") >= 0 && std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end()) {
+        SpOcc occ = rebuildOcc();
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            if (pos.y < st.storeyCells || (pos.y & 1)) continue;
+            const int bx = pos.x / 2, bz = pos.z / 2;
+
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const Int3 lx = { nz, 0, -nx };
+            const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
+            if (o == 255) continue;
+
+            const Part panelPart{ PartType::Panel2, placeInBox(PartType::Panel2, o, { x0, pos.y, z0 }), o, out.parts[i].material };
+            const bool panelAdded = SpTryAdd(out, occ, m, panelPart, SpRole::Wall, true);
+
+            if (panelAdded && pos.y == st.storeyCells) {
+                const int buIndex = (nx != 0) ? pos.z : pos.x;
+                if ((buIndex / 2) % 2 == 0) {
+                    const int corbelM = BuildMaterialForItem(st.palette.floor.c_str());
+                    if (corbelM >= 0) {
+                        const Int3 cell = (nx != 0) ? Int3{ x0, pos.y - 1, pos.z } : Int3{ pos.x, pos.y - 1, z0 };
+                        const uint8_t oCorbel = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                        if (oCorbel != 255) {
+                            const Part corbelPart{ PartType::Slab, placeInBox(PartType::Slab, oCorbel, cell), oCorbel, (uint8_t)corbelM };
+                            SpTryAdd(out, occ, m, corbelPart, SpRole::Trim, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // (#3244 P0) Plinth course: a Panel2 band against the outer face of every Plinth Block under the top course.
     if (st.Relief("plinth") >= 0) {
@@ -1148,5 +1202,69 @@ TEST(StructRelief, DoorCanopy) {
         }
         EXPECT_GT(added, 8);
     }
+}
+
+TEST(StructRelief, Jetty) {
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief = { { "jetty", 1 } };
+
+    int cladWith = 0, corbelsWith = 0;
+
+    for (unsigned seed = 0; seed < 200; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "medium";
+        brief.storeys = 2;
+
+        std::string text = StructPlan_RuleWriteV2(brief, seed);
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+        SpMass m = StructPlan_Mass(p, seed);
+        SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+        SpBuilt out;
+        ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+        StructPlan_ReliefV2(p, m, st, brief, out);
+
+        const bool hasJetty = std::find(p.features.begin(), p.features.end(), std::string("jetty")) != p.features.end();
+        int clad = 0, corbels = 0;
+
+        std::set<std::array<int, 3>> seen;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                seen.insert(cell);
+            }
+
+            if (out.parts[i].type == PartType::Panel2 && out.roles[i] == SpRole::Wall) {
+                ++clad;
+                int minY = fp[0].first.y;
+                for (const auto& c : fp) minY = std::min(minY, c.first.y);
+                EXPECT_GE(minY, st.storeyCells) << "seed " << seed << " clad panel below storey line";
+            }
+            if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) {
+                ++corbels;
+            }
+        }
+
+        if (hasJetty) {
+            cladWith += clad;
+            corbelsWith += corbels;
+        } else {
+            EXPECT_EQ(clad, 0) << "seed " << seed << " clad without jetty feature";
+        }
+    }
+
+    EXPECT_GT(cladWith, 0);
+    EXPECT_GT(corbelsWith, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
