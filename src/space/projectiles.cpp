@@ -609,6 +609,15 @@ TEST(Projectiles, KindsComeFromTheDataFileWithTheCreatureShotsFirst) {
     EXPECT_FALSE(Proj_KindNamed("no_such_kind", k));
 }
 
+TEST(Projectiles, ThrownSpearsAndArrowsLiveThirtySeconds) {
+    for (const char* id : { "thrown_spear", "arrow_flint", "arrow_bronze", "arrow_iron" }) {
+        ProjKind k;
+        ASSERT_TRUE(Proj_KindNamed(id, k)) << id;
+        EXPECT_FLOAT_EQ(Proj_Kind(k).life, 30.0f) << id;
+        EXPECT_EQ(Proj_Kind(k).recover, "self") << id;
+    }
+}
+
 TEST(Projectiles, SpellBoltRowsHaveTheBoltLook) { // (#2711)
     ProjKind k;
     for (const char* id : { "spell_bolt", "spell_bolt_fire", "spell_bolt_frost", "spell_bolt_life", "spell_bolt_storm", "spell_bolt_shard", "spell_bolt_rot" }) {
