@@ -32,7 +32,9 @@ namespace WaterHF {
     // class simple (else nothing is drawn for it). Heights in metres above the tile's brick floor; slope: rise per cell
     // along +x, +y; deep: mean depth; flow: mean current (m/s).
     struct Corner { bool drawn = false; float top = 0.0f, deep = 0.0f; Vector2 slope{}, flow{}; };
-    Corner CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule = false);
+    // Phase 3 (#3452): with alpha < 1 the corner is the mix, by alpha, of the corner in the snapshot of a tick before (the
+    // previous words of the tiles written in `tickNow`, the current ones of the others) and the current one.
+    Corner CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule = false, uint32_t tickNow = 0, float alpha = 1.0f);
 
     // The water pass, before the body's chunk water (under the pass's stencil the first water fragment claims a pixel, so
     // the grid shows where both draw): the body's tiles within range, nearest first. Needs ctx.waterSurfaceShader.
@@ -65,8 +67,16 @@ namespace WaterHF {
         // over `centre` (m), and the largest tilt of a corner normal from the site's up (degrees).
         int regionColumns = 0;
         float regionMin = 0.0f, regionMax = 0.0f, regionMean = 0.0f, regionMaxTilt = 0.0f;
+        // Phase 3 (#3452): with keepTops, every drawn corner's height by tile * 1024 + column * 4 + ky * 2 + kx (NaN: not
+        // drawn); `tick` is the tick the tiles were read in (Fluid::SurfaceBlend). At a blend alpha under 1 only the twin
+        // comparison (maxTwinDiff, maxTwinSlopeDiff, drawnDiffers) and the tops are filled: the shape checks are of the
+        // current snapshot.
+        std::vector<float> tops;
+        uint32_t tick = 0;
     };
-    Probe RunProbe(const Planetoid& body, Vector3 centre, float radius);
+    // alpha: the blend the corners are drawn at (1: the current snapshot, whatever the switch says; the drawing's own alpha is
+    // Fluid::SurfaceBlend's); keepTops: fill Probe::tops.
+    Probe RunProbe(const Planetoid& body, Vector3 centre, float radius, float alpha = 1.0f, bool keepTops = false);
 }
 
 #endif

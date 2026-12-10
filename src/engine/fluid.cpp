@@ -1245,6 +1245,8 @@ struct TileStore {
     int bufTiles = 0;                 // tiles the buffer holds (0: not made)
     long long dispatchSeq = 0;        // GpuTick calls: Brick::recDispatch equal to it = the last dispatch wrote the brick's tile
     uint32_t tick = 0;                // stamped on the tiles written this tick
+    double syncTime = 0.0;            // SimTime() of the last sync, and the seconds since the one before (phase 3's blend, Fluid::SurfaceBlend)
+    double syncSeconds = 0.0;
     // Fluid::GetTileStats
     long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0, gpuTiles = 0;
     long long checks = 0, checkedTiles = 0, checkedGpu = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
@@ -1308,6 +1310,12 @@ void TileAfterRecords(Brick& b) {
 // words and CPU records go up. Without compute (a headless server) there is no buffer: the records stay on the bricks.
 void TilesSync() {
     T.tick = (uint32_t)diagTicks.load();
+    const double now = SimTime();
+    if (T.syncTime > 0.0) { // a running mean of the interval (frames land ticks 17 and 33 ms apart at 60 FPS); a pause or a hitch is not a long blend
+        const double dt = std::clamp(now - T.syncTime, 0.5 * kTickSeconds, 0.25);
+        T.syncSeconds = T.syncSeconds > 0.0 ? 0.75 * T.syncSeconds + 0.25 * dt : dt;
+    }
+    T.syncTime = now;
     if (T.owner.empty()) return;
     ++T.syncs;
     if (!Compute_Available()) {
@@ -2686,6 +2694,17 @@ Fluid::TileStats Fluid::GetTileStats() {
 }
 
 bool Fluid::SurfaceDrawOn() { static const bool on = TilesOn() && EnvFlag("RAYLIBGAME_WATER_HF_DRAW"); return on; }
+
+bool Fluid::SurfaceBlendOn() { static const bool on = SurfaceDrawOn() && EnvFlag("RAYLIBGAME_WATER_HF_BLEND"); return on; }
+
+// The simulation clock against the last two syncs: the data a sync made current is drawn from the previous records at its
+// own time and reaches the current ones when the next sync is due (the interval between the last two stands for it).
+Fluid::SurfaceBlendState Fluid::SurfaceBlend() {
+    SurfaceBlendState s;
+    s.tick = T.tick;
+    if (SurfaceBlendOn() && T.syncSeconds > 0.0) s.alpha = (float)std::clamp((SimTime() - T.syncTime) / T.syncSeconds, 0.0, 1.0);
+    return s;
+}
 
 // No lock: the buffer and the draw list change only in TilesSync and TilesReset, on the main thread like the caller.
 Fluid::SurfaceTiles Fluid::GetSurfaceTiles() {

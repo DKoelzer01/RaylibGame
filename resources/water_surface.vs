@@ -67,6 +67,18 @@ const float BRICK_UNITS = 4080.0; // 16 rows of 255 fill units: a brick's height
 const float HAND_OVER = 0.25;
 
 uint word(uint t, int i) { return texelFetch(tiles, int(t) * TILE_WORDS + i).r; }
+// Phase 3 (#3452, RAYLIBGAME_WATER_HF_BLEND=1): the surface is drawn as the mix of two snapshots of the records, the world
+// as the tiles last wrote it (snapshot 1, the current words) and as it was a tick before (snapshot 0): the previous words
+// of a tile written in this tick, the current ones of a tile not written (nothing changed there since). A corner is worked
+// out in each and the two heights mixed by blendAlpha, so every column round a corner still sees one height.
+const int TILE_TICK = 1024;
+uniform int blendOn;      // 0: the current snapshot only
+uniform int tickNow;      // the tick whose writes snapshot 0 holds the previous words of (Fluid::SurfaceBlend)
+uniform float blendAlpha; // 0: snapshot 0, 1: snapshot 1
+bool previous = false;    // the snapshot being read
+// The first word of tile t's records of the snapshot being read.
+int recAt(uint t) { return (previous && word(t, TILE_TICK) == uint(tickNow)) ? 0 : TILE_CUR; }
+uint rec(uint t, int c) { return word(t, recAt(t) + 2 * c); }
 uint stepTile(uint t, int face) { return t == NO_TILE ? NO_TILE : word(t, TILE_NBR + face); } // faces: -x +x -y +y -z +z
 // The tile dx, dy bricks beside tile t (each -1, 0 or 1). A diagonal goes through either side tile.
 uint lateral(uint t, int dx, int dy) {
@@ -93,16 +105,16 @@ const int IS_OTHER = 3;  // water the marched mesh draws (complex, generated), o
 struct Col { int is; float bed; float top; vec2 flow; uint kind; };
 
 Col colOf(uint t, int c, float lift, int is) {
-    uint r = word(t, TILE_CUR + 2 * c);
+    uint r = rec(t, c);
     float bed = float((r >> 12) & 0xFFFu);
     if (((r >> 29) & 1u) != 0u) {
         // The run goes on into the brick below: its bed is that tile's, or (no tile there: a brick takes one only with a
         // simple column of its own) taken as a whole brick down, so every lower surface beside it reaches it.
         uint td = stepTile(t, 4);
-        uint rd = td != NO_TILE ? word(td, TILE_CUR + 2 * c) : 0u;
+        uint rd = td != NO_TILE ? rec(td, c) : 0u;
         bed = rd != 0u ? float((rd >> 12) & 0xFFFu) - BRICK_UNITS : -BRICK_UNITS;
     }
-    uint f = word(t, TILE_CUR + 2 * c + 1);
+    uint f = word(t, recAt(t) + 2 * c + 1);
     vec2 cm = vec2(float(int(f << 16) >> 16), float(int(f) >> 16)); // int16 east, north: cm/s
     float m = cellSize / 255.0;
     return Col(is, (bed + lift) * m, (float(r & 0xFFFu) + lift) * m, cm * 0.01, (r >> 24) & 7u);
@@ -120,16 +132,16 @@ Col columnAt(int x, int y) {
     int c = (x - 16 * dx) + 16 * (y - 16 * dy);
     uint base = uint(tile);
     uint t0 = lateral(base, dx, dy);
-    uint r = t0 != NO_TILE ? word(t0, TILE_CUR + 2 * c) : 0u;
+    uint r = t0 != NO_TILE ? rec(t0, c) : 0u;
     uint cls = (r >> 27) & 3u;
     if (cls == COL_SIMPLE) return colOf(t0, c, 0.0, IS_SIMPLE);
     if (cls != 0u) return Col(IS_OTHER, 0.0, 0.0, vec2(0.0), 0u);
     uint tu = tileAt(base, dx, dy, 1), td = NO_TILE;
-    uint ru = tu != NO_TILE ? word(tu, TILE_CUR + 2 * c) : 0u, rd = 0u;
+    uint ru = tu != NO_TILE ? rec(tu, c) : 0u, rd = 0u;
     if (((ru >> 27) & 3u) == COL_SIMPLE) return colOf(tu, c, BRICK_UNITS, IS_SIMPLE);
     if (((r >> 30) & 1u) == 0u) {
         td = tileAt(base, dx, dy, -1);
-        rd = td != NO_TILE ? word(td, TILE_CUR + 2 * c) : 0u;
+        rd = td != NO_TILE ? rec(td, c) : 0u;
         if (((rd >> 27) & 3u) == COL_SIMPLE) return colOf(td, c, -BRICK_UNITS, IS_SIMPLE);
     }
     if (filmRecord(r)) return colOf(t0, c, 0.0, IS_FILM);
@@ -260,7 +272,8 @@ void sheetCorner(int cx, int cy, Col own, out float top, out vec2 slope, out flo
             float under = cols[n].top >= cols[m].top ? cols[n].bed - cols[m].top : cols[m].bed - cols[n].top;
             drop = max(drop, smoothstep(DROP_FROM * cellSize, DROP_FULL * cellSize, under));
         }
-    float level = mix(sumTop / count, lip, drop); // count >= 1: own is one of the four
+    if (count < 0.5) { top = -1e9; slope = vec2(0.0); deep = 0.0; flow = vec2(0.0); return; } // only in the previous snapshot: no water round the corner then
+    float level = mix(sumTop / count, lip, drop); // count >= 1 in the current snapshot: own is one of the four
     float meanDeep = sumDeep / count;
     float ground = level - meanDeep;
     float taper = 1.0 - smoothstep(TAPER_FROM * cellSize, TAPER_FULL * cellSize, meanDeep);
@@ -291,7 +304,7 @@ void main()
 {
     int col = int(vertexPosition.z + 0.5);
     int x = col & 15, y = col >> 4;
-    uint r = word(uint(tile), TILE_CUR + 2 * col);
+    uint r = rec(uint(tile), col); // the current snapshot: what is drawn is what the tiles last held
     fragGen = 0.0;
     if (((r >> 27) & 3u) != COL_SIMPLE) {
         // Not a height-surface column: its six vertices fall on one point outside the view.
@@ -306,6 +319,21 @@ void main()
     vec2 slope, flow;
     if (joinRule != 0) aroundCorner(cx, cy, own, top, slope, deep, flow);
     else sheetCorner(cx, cy, own, top, slope, deep, flow);
+    if (blendOn != 0 && blendAlpha < 1.0) {
+        // The same corner a tick earlier, mixed in: where no water was round it then, the corner is drawn as it is now.
+        previous = true;
+        float topP = -1e9, deepP = 0.0;
+        vec2 slopeP = vec2(0.0), flowP = vec2(0.0);
+        if (joinRule != 0) {
+            uint rp = rec(uint(tile), col); // aroundCorner compares with the column's own bed and surface: its previous ones
+            if (((rp >> 27) & 3u) == COL_SIMPLE) aroundCorner(cx, cy, colOf(uint(tile), col, 0.0, IS_SIMPLE), topP, slopeP, deepP, flowP);
+        } else sheetCorner(cx, cy, own, topP, slopeP, deepP, flowP);
+        previous = false;
+        if (topP > -1e8) {
+            top = mix(topP, top, blendAlpha); slope = mix(slopeP, slope, blendAlpha);
+            deep = mix(deepP, deep, blendAlpha); flow = mix(flowP, flow, blendAlpha);
+        }
+    }
 
     vec3 local = siteE * (float(cx) * cellSize) + siteN * (float(cy) * cellSize) + siteU * top; // from the brick's low corner
     vec3 pos = tileOrigin + local;

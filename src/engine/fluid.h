@@ -201,6 +201,13 @@ namespace Fluid {
     // hold a brick, as of the last tick's sync. `tiles` stays valid until the next Update or Reset; null with the switch off.
     struct SurfaceTiles { unsigned buffer = 0; int capacity = 0; const std::vector<SurfaceTile>* tiles = nullptr; };
     SurfaceTiles GetSurfaceTiles();
+    // Phase 3 of #3449 (#3452; RAYLIBGAME_WATER_HF_BLEND=1 with the two switches above, default off): the height surface is
+    // drawn blended from each tile's previous records to its current ones, over the time between two ticks (one tick, 25 ms,
+    // behind the simulation). A tile written in tick `tick` blends by `alpha` (0: its previous records, 1: its current
+    // ones); a tile not written in that tick draws its current ones. Without the switch alpha is 1 for every tile.
+    bool SurfaceBlendOn();
+    struct SurfaceBlendState { uint32_t tick = 0; float alpha = 1.0f; };
+    SurfaceBlendState SurfaceBlend(); // main thread: the last synced tick and how far the clock is into the interval to the next
     constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
     constexpr uint32_t kNoTile = 0xFFFFFFFFu;
 }
