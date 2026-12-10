@@ -18,6 +18,8 @@ int GearBench_SalvageYield(int rarity, int tier); // 0 for rarity outside 1..5; 
 int GearBench_AffixCost(int tier);                // Uncommon shards; same interpolation of the `affix` row
 int GearBench_RerollCost(int rarity);   // shards of `rarity` a reroll costs; 0 when rarity is outside 1..5 or has no row
 int GearBench_RaiseCost(int toRarity);  // shards of toRarity a raise to it costs; 0 when outside 2..4 or no row
+int GearBench_SocketCap(int rarity);  // NEW: sockets a copy of this rarity may hold; 0 outside 0..5
+int GearBench_SocketCost(int rarity); // NEW: shards for one socket; 0 when the table has no row
 int GearBench_TransferCost(int rarity);  // shards of rarity an affix transfer from a copy of that rarity costs; 0 when outside 1..5 or no row
 std::string GearBench_TransferError(const std::string& srcCls, const std::string& srcData, const std::string& dstCls, const std::string& dstData); // "" when dst may take src's affixes (shards not checked)
 GearBenchResult GearBench_Transfer(Inventory& inv, int srcCell, int dstCell, uint64_t seed);
@@ -27,5 +29,6 @@ GearBenchResult GearBench_Salvage(Inventory& inv, int cell);
 GearBenchResult GearBench_AddAffix(Inventory& inv, int cell, const std::string& affixId, uint64_t seed);
 GearBenchResult GearBench_Reroll(Inventory& inv, int cell, uint64_t seed);
 GearBenchResult GearBench_Raise(Inventory& inv, int cell, uint64_t seed);
+GearBenchResult GearBench_Socket(Inventory& inv, int cell); // NEW (#3354): one socket added at the bench
 
 #endif
