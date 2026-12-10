@@ -345,8 +345,8 @@ TEST(MicroMesh, TwoMaterialsNoHiddenFaces) {
     MicroMesh_Build(c, n, out);
     EXPECT_EQ(out.size(), 10u); // 10 faces: the shared plane hides nothing, the two outer x faces cull
     for (const MicroQuad& q : out) {
-        if (q.material == 1) EXPECT_NE(q.face, 0); // the +x side is taken by material 2
-        if (q.material == 2) EXPECT_NE(q.face, 1); // the -x side is taken by material 1
+        if (q.material == 1) { EXPECT_NE(q.face, 0); } // the +x side is taken by material 2
+        if (q.material == 2) { EXPECT_NE(q.face, 1); } // the -x side is taken by material 1
     }
 }
 

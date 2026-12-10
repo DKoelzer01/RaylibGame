@@ -393,7 +393,7 @@ struct NetPart { uint8_t type = 0; int32_t x = 0, y = 0, z = 0; uint8_t orient =
 // (#2054) BeltAdd: a belt run laid in the plot (the request's id is 0; the PlotEdit carries the id the server gave it);
 // BeltRemove: the belt with that id taken up.
 enum class NetPartOp : uint8_t { Place = 0, Remove = 1, NewPlot = 2, Form = 3, BeltAdd = 4, BeltRemove = 5, Micro = 6, Count };
-// (#3405) Micro: bits of 1/16 cell. mode 0 Add, 1 Remove (both of `material`, 0..255 = the build material index), 2 Stamp
+// (#3405) Micro: bits of 1/16 cell. mode 0 Add (of `material`, the build material index), 1 Remove (every material in the boxes; `material` is ignored), 2 Stamp
 // (a request only: the host expands `stamp` itself). Boxes are [off, off + size) in plot bits from the origin (x, y, z, plot
 // bits = cell * 16 + bit); a request carries 1..kNetMicroBoxesMax boxes (or a stamp name), a PlotEdit the expanded boxes.
 struct NetMicroBox { uint8_t ox = 0, oy = 0, oz = 0, sx = 1, sy = 1, sz = 1; }; // off 0..255, size 1..64
