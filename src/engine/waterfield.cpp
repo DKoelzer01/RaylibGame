@@ -177,7 +177,7 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     const int f = CellKind(flags) == kind ? fill : 0;
     if (f > 0) {
         if (f < kShallow && FilmOnGround(si, ci, cj, ck, sh, kind)) {
-            // A film (#649, #3420): one rule per cell, awake or asleep. From FilmMinFill() (~1 cm) up it is drawn, at least
+            // A film (#649, #3420): one rule per cell, awake or asleep. From FilmMinFill() (~0.5 cm) up it is drawn, at least
             // kFilmLift over its ground share; thinner is not drawn. (Before, a moving brick drew 1 mm as a 5 cm sheet and a
             // sleeping one drew nothing under 15 cm: straight brick edges with bare ground over wet cells, and a drained
             // pond's resting films were hidden: the user ruled they show, 2026-12-09.)

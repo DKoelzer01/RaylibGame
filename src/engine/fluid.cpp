@@ -1416,7 +1416,7 @@ void RunJob() {
             for (int o = 0; o < 8; ++o) { c0[o][0] = c0[o][1] = c0[o][2] = B; c1[o][0] = c1[o][1] = c1[o][2] = -1; }
             const int filmMin = WaterField::FilmMinFill();
             for (int i = 0; i < B3; ++i) {
-                // A cell crossing the film rule (wet <-> dry, ~1 cm, #3420) redraws even when it moved under 6 units: a film cell
+                // A cell crossing the film rule (wet <-> dry, ~0.5 cm, #3420) redraws even when it moved under 6 units: a film cell
                 // draining to 0 or gaining 1-5 units left a hole or a patch until a neighbour's change rebuilt the chunk.
                 const bool v = !b.drawnSet || abs((int)b.disp[i] - (int)b.drawn[i]) >= 6 || ((b.disp[i] >= filmMin) != (b.drawn[i] >= filmMin)) || ((b.flags[i] ^ b.drawnFlags[i]) & kSolid) ||
                                (b.disp[i] && ((b.flags[i] ^ b.drawnFlags[i]) & kKindMask)) || (movedFlip && b.disp[i] > 0 && b.disp[i] < 64) ||
