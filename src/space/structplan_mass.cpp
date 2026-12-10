@@ -1023,7 +1023,7 @@ TEST(StructMass, ModulesAttach) {
               const std::string& kind = m.kinds[v];
               const SpRect& R = m.volumes[v];
               EXPECT_TRUE(kind == "main" || kind == "wing" || kind == "bay" || kind == "annex" || kind == "porch"
-                          || kind == "tower") << at;
+                          || kind == "tower" || kind == "gantry") << at;
               if (SpIsFormKind(kind)) continue;
               ++modules;
               if (kind == "bay") sawBay = true;
