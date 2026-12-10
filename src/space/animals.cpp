@@ -619,6 +619,28 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
         }
 }
 
+// (#3355) The spawn kind an elite rolls at. Depth stands in for the POI tier until POIs carry one.
+EliteSource EliteSourceForSite(const SpawnSite* site) {
+    if (!site) return EliteSource::Cave;
+    if (site->depth >= 40.0f) return EliteSource::PoiT3;
+    if (!site->nearMouth && site->depth >= 15.0f) return EliteSource::PoiT1;
+    return EliteSource::Cave;
+}
+
+// (#3355) Roll this spawn's elite from the body's foliage seed and its net id (ruincache.cpp keys gear the same way).
+void RollElite(Animal& a, const Planetoid& body, EliteSource source) {
+    if (!Creature_CanBeElite(Creature_Spec(species[a.species].id))) return;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    const uint64_t seed = pf ? (uint64_t)pf->foliageSeed : 0;
+    a.elite = Elite_Roll(seed, a.netId, EliteSite{ source, worldDifficulty == 2 }); // worldDifficulty 2 = Hard
+}
+
+// (#3355) The name the HUD and toasts show: the elite mod's name ahead of the species' when it is an elite.
+std::string DisplayName(const Animal& a) {
+    if (a.elite == 0) return species[a.species].name;
+    return std::string(Elites_Label(a.elite)) + " " + species[a.species].name;
+}
+
 // toGround (#1223): killed by another creature, its drops lie where it fell (a pile anyone picks up), no quest counts.
 void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bool toGround = false, uint32_t player = 0, int combatLevel = -1, std::vector<InvSlot>* gearTo = nullptr) { // dropsTo (#334): a server's, for the hitting player
     const Animal& a = animals[i];
@@ -666,7 +688,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
         inventory.add(st.id, n); got += TextFormat("  +%d %s", n, st.id.c_str());
     }
-    if (!dropsTo && !toGround) GameUI_Toast(TextFormat("The %s fell.%s", s.name.c_str(), got.c_str()));
+    if (!dropsTo && !toGround) GameUI_Toast(TextFormat("The %s fell.%s", DisplayName(a).c_str(), got.c_str())); // (#3355)
     animals.erase(animals.begin() + i); gAiGridDirty = true; // (#1650) indices shifted
     AimAfterErase(i);
 }
@@ -821,6 +843,7 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 
         a.settleIn = Rand01(h); // first ground check spread over a second: a herd spawned together doesn't all probe in one update (#476)
         a.productReady = WorldTime();
         a.netId = NetId_Allocate(NetKind::Animal);
+        RollElite(a, body, EliteSource::Surface); // (#3355)
         animals.push_back(a);
         ++made;
     }
@@ -1232,7 +1255,7 @@ template <class F> void AiParallelFor(int n, F f) {
 }
 
 // An animal placed at a body-local point as it is (a cave floor), not dropped from above as Animals_Spawn does.
-uint64_t SpawnAt(Planetoid& body, int si, Vector3 at, uint32_t seed) {
+uint64_t SpawnAt(Planetoid& body, int si, Vector3 at, uint32_t seed, const SpawnSite* site = nullptr) {
     Animal a;
     a.species = si;
     a.body = body.name;
@@ -1246,6 +1269,7 @@ uint64_t SpawnAt(Planetoid& body, int si, Vector3 at, uint32_t seed) {
     a.settleIn = 1.0f;
     a.productReady = WorldTime();
     a.netId = NetId_Allocate(NetKind::Animal);
+    RollElite(a, body, EliteSourceForSite(site)); // (#3355)
     animals.push_back(a);
     return a.netId;
 }
@@ -1371,7 +1395,7 @@ void SpawnCaveCreatures(Planetoid& body, const PlanetField& f, Vector3 centre, V
                 const int n = std::max(1, std::min(c.group, due - k));
                 uint64_t first = 0;
                 for (int m = 0; m < n; ++m) {
-                    const uint64_t id = SpawnAt(body, si, s->floor, h);
+                    const uint64_t id = SpawnAt(body, si, s->floor, h, s);
                     if (const int j = IndexOfNet(id); j >= 0 && c.group > 1) {
                         if (!first) first = id;
                         animals[j].group = first;
@@ -2598,7 +2622,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
         survival.lastDealtAt = now;
         ++gMeleeHits;
-        SkillPlay_MeleeHitXp(HeldSkillItem(), base, species[a.species].health); // (#3358) the held weapon's skill pays for the hit
+        SkillPlay_MeleeHitXp(HeldSkillItem(), base, species[a.species].health, species[a.species].id, a.elite != 0); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
         if (gAnimalsReplicated) {
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0)); // (#334) a client: the server decides
@@ -3168,7 +3192,7 @@ void Animals_DrawHUD() {
     const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
     DrawRectangle(x - 8, y - 6, 380, 74, Fade(BLACK, 0.55f));
     const char* state = Combat3_On() && a.poise.max > 0.0f && Poise_Staggered(a.poise) ? "staggered" : a.state == State::Hunt ? "hunting you" : a.state == State::Flee ? "fleeing" : a.state == State::Follow ? "follows you" : a.state == State::Rest ? "resting" : a.state == State::Walk ? "wandering" : "grazing";
-    DrawText(TextFormat("%s%s  (%s%s)", a.age < 1.0f ? "young " : "", s.name.c_str(), state, a.fed ? ", fed" : ""), x, y, 20, Color{ 240, 220, 160, 255 });
+    DrawText(TextFormat("%s%s  (%s%s)", a.age < 1.0f ? "young " : "", DisplayName(a).c_str(), state, a.fed ? ", fed" : ""), x, y, 20, Color{ 240, 220, 160, 255 }); // (#3355)
     DrawRectangle(x, y + 26, 200, 6, Fade(RAYWHITE, 0.2f));
     DrawRectangle(x, y + 26, (int)(200 * std::max(0.0f, a.health) / s.health), 6, RED);
     std::string diet;
@@ -3441,6 +3465,40 @@ TEST(AnimalElite, SaveRoundTrip) {
     fclose(f);
     animals.clear();
 }
+
+// (#3355) The spawn kind a site rolls at: depth stands in for the POI tier.
+TEST(AnimalElite, SourceForSite) {
+    EXPECT_EQ(EliteSourceForSite(nullptr), EliteSource::Cave);
+    SpawnSite deep; deep.depth = 50.0f;
+    EXPECT_EQ(EliteSourceForSite(&deep), EliteSource::PoiT3);
+    SpawnSite shallow; shallow.depth = 20.0f;
+    EXPECT_EQ(EliteSourceForSite(&shallow), EliteSource::PoiT1);
+    shallow.nearMouth = true;
+    EXPECT_EQ(EliteSourceForSite(&shallow), EliteSource::Cave);
+    SpawnSite top; top.depth = 10.0f;
+    EXPECT_EQ(EliteSourceForSite(&top), EliteSource::Cave);
+}
+
+// (#3355) The name and the test hook: an elite's name is the mod's name ahead of the species'.
+TEST(AnimalElite, NameAndMake) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    Animal a;
+    a.species = thorn;
+    animals.push_back(a);
+    const int idx = 0;
+    EXPECT_EQ(DisplayName(animals[idx]), std::string("Thornback"));
+    EXPECT_EQ((int)animals[idx].elite, 0);
+    Animals_TestMakeElite(idx, 1);
+    EXPECT_EQ((int)animals[idx].elite, 1);
+    EXPECT_EQ(DisplayName(animals[idx]), std::string("Frenzied Thornback"));
+    Animals_TestMakeElite(idx, 99);
+    EXPECT_EQ((int)animals[idx].elite, Elites_Count());
+    ASSERT_EQ(Elites_Count(), 8);
+    animals.clear();
+}
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
@@ -3456,4 +3514,9 @@ void Animals_TestFlee(int i, Vector3 from, float seconds) {
     if (i < 0 || i >= (int)animals.size()) return;
     Animal& a = animals[i];
     a.fleeTimer = seconds; a.fleeFrom = from; a.fleeFromPlayer = false; a.state = State::Flee;
+}
+// (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
+void Animals_TestMakeElite(int index, int modifierId) {
+    if (index < 0 || index >= (int)animals.size()) return;
+    animals[index].elite = (uint8_t)std::clamp(modifierId, 0, Elites_Count());
 }
