@@ -362,7 +362,7 @@ TEST(GearLoot, OddsScaleAndCaps) {
     ASSERT_TRUE(GearLoot_LoadText("source e | chance 100 | weights 0 0 0 0 0 50 | endgame 1\n", error)) << error;
     GearLoot_Weights(*GearLoot_Source("e"), LootOdds{}, w);
     EXPECT_EQ(w[5], 50.0) << "an endgame source drops Ancient at level 0";
-    ASSERT_TRUE(GearLoot_LoadText(Tiny("floor 3\n"), error)) << error;
+    ASSERT_TRUE(GearLoot_LoadText("source s | chance 100 | weights 1000 400 120 30 6 50 | floor 3\n", error)) << error;
     GearLoot_Weights(*GearLoot_Source("s"), LootOdds{}, w);
     EXPECT_EQ(w[0], 0.0) << "the floor zeroes every weight below it";
     EXPECT_EQ(w[1], 0.0);
