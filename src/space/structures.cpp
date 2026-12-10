@@ -320,7 +320,8 @@ std::vector<SiteRect> SiteInteriorRects(const std::vector<uint8_t>& wall, int w,
 }
 
 // (#3244 part 12) Where a hill stands over a building's level floor it is cut back as a batter, not a pit wall: within
-// 1 m of the walls the ground may stand 0.25 m over the floor, then 0.5 m higher per metre further out. Columns are
+// 1 m of the walls the ground may stand 0.25 m over the floor, then 0.5 m higher per metre further out. Wall columns
+// are cut too (their own parts clear their cells): the grid also marks trim at a wall's foot. Columns are
 // cells (0.5 m) in the wall grid's frame (x and z may be negative or past w, h: the margin). ground(x, z): the natural
 // ground's height over the floor at that column, metres.
 struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; }; // columns x0..x1 of row z: cut from yTo up to yTop (metres over the floor)
@@ -340,9 +341,7 @@ std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int
     for (int z = -margin; z <= h + margin - 1; ++z) {
         last = nullptr;
         for (int x = -margin; x <= w + margin - 1; ++x) {
-            bool isWall = false;
-            for (const Int3& c : wallCols) if (c.x == x && c.z == z) { isWall = true; break; }
-            if (isWall || isInside(x, z)) continue;
+            if (isInside(x, z)) continue;
             const float g = ground(x, z);
             if (g <= 0.375f) continue; // at or below the floor's allowance: no batter
             float best = 1e30f;
@@ -2463,8 +2462,7 @@ TEST(StructuresSite, BatterCuts) {
         for (int x = x0; x <= x1; ++x) { wall[x + z0 * w] = 1; wall[x + z1 * w] = 1; }
         for (int z = z0; z <= z1; ++z) { wall[x0 + z * w] = 1; wall[x1 + z * w] = 1; }
     };
-    // A cut column that falls outside the grid may not be read back out of it (wall[x + z * w] would leave the buffer).
-    auto inGrid = [&](int w, int h, int x, int z) { return x >= 0 && x < w && z >= 0 && z < h; };
+    // The cut that covers column (x, z) of row z, or null if none does.
     auto coversCut = [&](const std::vector<SiteCut>& cuts, int x, int z) {
         for (const SiteCut& c : cuts) if (c.z == z && x >= c.x0 && x <= c.x1) return &c;
         return (const SiteCut*)nullptr;
@@ -2484,17 +2482,19 @@ TEST(StructuresSite, BatterCuts) {
             EXPECT_GE(c.x0, -margin); EXPECT_LE(c.x1, w + margin - 1);
             EXPECT_GE(c.z, -margin); EXPECT_LE(c.z, h + margin - 1);
             for (int x = c.x0; x <= c.x1; ++x) {
-                if (inGrid(w, h, x, c.z))
-                    EXPECT_EQ(wall[x + c.z * w], 0) << "a cut covers wall column " << x << ", " << c.z;
                 EXPECT_FALSE(std::any_of(inside.begin(), inside.end(), [&](const SiteRect& r) {
                     return x >= r.x0 && x <= r.x1 && c.z >= r.z0 && c.z <= r.z1;
                 })) << "a cut covers an inside column " << x << ", " << c.z;
                 EXPECT_GE(x, 12) << "a cut covers a column inside the site";
             }
         }
+        const SiteCut* c19 = coversCut(cuts, 19, 15); // a wall column with trim at its foot: d = 0, T = 0.25 m
+        ASSERT_NE(c19, nullptr) << "no cut covers the wall column (19, 15)";
+        EXPECT_NEAR(c19->yTo, 0.25f, 0.01f);
+        EXPECT_EQ(coversCut(cuts, 10, 15), nullptr) << "the wall column (10, 15) at ground level is not cut";
         const SiteCut* c21 = coversCut(cuts, 21, 15); // one column past the wall: d = 1 m, T = 0.25 m
         ASSERT_NE(c21, nullptr) << "no cut covers (21, 15)";
-        EXPECT_EQ(c21->x0, 20);
+        EXPECT_EQ(c21->x0, 19);
         EXPECT_NEAR(c21->yTo, 0.25f, 0.01f);
         EXPECT_NEAR(c21->yTop, 2.7f, 0.01f); // g = 2.2 m at x = 21, cut to half a metre over it
         const SiteCut* c27 = coversCut(cuts, 27, 15); // d = 4 m: T = 1.75 m
