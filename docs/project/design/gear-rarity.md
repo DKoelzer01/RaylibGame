@@ -101,8 +101,9 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
      not redone on load.
    - Drops: `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor at least Uncommon (`odds` keys `elite_chance_mult`,
      `elite_rare_mult`, percent). XP: `SkillPlay_MeleeXp` reads `Creature_Tier` and the elite flag (x3).
-   - Not yet: `Kill` does not pass the elite id to `GearLoot_Roll`, nor use the creature_t1/t2 fallback for species with no loot row
-     (PR B, with the modifier effects); PR C adds the tell and the net bits in `AnimalNet.flags`.
+   - `Kill` passes the elite id to `GearLoot_Roll`, falls back to creature_t1/t2 for a species with no loot row
+     (`Creature_LootTier`) and drops its normal loot x1.5 (GUESS). Not yet: the modifier effects (PR B); the tell and the net
+     bits in `AnimalNet.flags` (PR C).
 6. DONE in the slice-6 PR (#3356): `crit_chance` and `crit_dmg` are live rows (weapon and ranged kinds; the ranges were already in the table, all GUESS). One roll per hit where the hit event is built (`Crit_Roll`, combat.cpp: the local melee sweep, the host's `Weapon_HitEvent`, `ShotDamage`), from a shared LCG reseeded by `Animals_Reset` (`Crit_Seed`), so a server's crits repeat for a world and hit sequence; a 0% weapon never advances it. A crit multiplies `amount` and `extraAmount` by x1.5 + `crit_dmg` (GUESS base), sets `DamageEvent::crit` and leaves poise alone; knives and daggers have a base 5% chance (`kKnifeBaseCrit`, GUESS) on top of the affix. The floating numbers draw a crit bold and large from that flag; a heavy hit is not drawn differently (it never was). A joined client predicts its own number without the crit: the server rolls it (typed numbers over the net: #3391).
 7. Later: uniques and sets.
 7. Later: uniques and sets.

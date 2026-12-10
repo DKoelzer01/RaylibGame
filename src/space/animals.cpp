@@ -27,6 +27,7 @@
 #include "skillplay.h" // (#3358) the held item's skill multipliers on the swing
 #include "claims.h"
 #include "gearloot.h" // (#3352) creature gear drops
+#include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
 #include "headless.h"
 #include "net.h"
@@ -655,7 +656,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs && cs->split) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
     std::string got;
     for (const auto& d : all) {
-        const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age)));
+        const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
@@ -663,11 +664,11 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     }
     // (#3352) gear drop roll
     std::string gsrc;
-    const int gtier = GearLoot_CreatureTier(s.id, gsrc);
+    const int gtier = Creature_LootTier(s.id, s.health, a.elite != 0, gsrc); // (#3355) an elite with no loot row still drops
     if (gtier >= 0) {
         if (combatLevel < 0) combatLevel = dropsTo || toGround ? 0 : Skills_CombatLevel(LocalSession().skills);
         const std::string key = "kill:" + std::to_string(a.netId);
-        GearDrop drop = GearLoot_Roll(gsrc, gtier, (uint64_t)a.rng, key, player, LootOdds{ combatLevel, worldDifficulty });
+        GearDrop drop = GearLoot_Roll(gsrc, gtier, (uint64_t)a.rng, key, player, LootOdds{ combatLevel, worldDifficulty, (int)a.elite });
         if (!drop.cls.empty()) {
             InvSlot st; st.id = drop.cls; st.centi = 100; st.data = drop.data;
             if (toGround) {

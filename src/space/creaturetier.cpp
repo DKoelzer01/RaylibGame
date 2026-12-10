@@ -1,6 +1,8 @@
 #include "creaturetier.h"
 #include "skills.h"
+#include "gearloot.h" // (#3355) the species' loot row: its source and pool tier
 
+#include <algorithm> // std::clamp: the elite loot fallback caps its source at creature_t2
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -82,6 +84,15 @@ int Creature_Tier(const std::string& speciesId, float maxHealth) {
     return Skills_CreatureTier(maxHealth); // not listed: the creature's own health band
 }
 
+int Creature_LootTier(const std::string& speciesId, float maxHealth, bool elite, std::string& sourceId) {
+    const int lootTier = GearLoot_CreatureTier(speciesId, sourceId);
+    if (lootTier >= 0) return lootTier; // the species' loot row wins
+    if (!elite) return -1; // a plain creature with no loot row drops no gear
+    const int tier = Creature_Tier(speciesId, maxHealth);
+    sourceId = "creature_t" + std::to_string(std::clamp(tier, 1, 2)); // an elite always drops: only creature_t1/t2 exist
+    return tier; // its own tier picks the pool, so a tier 3 elite rolls out of creature_t2's pool tier 3
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -131,5 +142,25 @@ TEST(CreatureTier, BadLinesFail) {
     EXPECT_NE(error.find("creature_tiers.txt:1"), std::string::npos) << error;
     EXPECT_EQ(Creature_Tier("shade", 12.0f), 1) << "the refused loads left the shipped table alone";
     EXPECT_TRUE(CreatureTiers_Has("lost_miner"));
+}
+
+// (#3355) An elite of a species with no loot row falls back to creature_t1/t2; a species with a row keeps its own.
+TEST(CreatureTier, LootTierFallback) {
+    ASSERT_TRUE(GearLoot_Load());
+    std::string src;
+    EXPECT_EQ(Creature_LootTier("thornback", 30.0f, false, src), -1);
+    EXPECT_TRUE(src.empty());
+    EXPECT_EQ(Creature_LootTier("thornback", 30.0f, true, src), 2); // tier 2: creature_t2
+    EXPECT_EQ(src, "creature_t2");
+    EXPECT_EQ(Creature_LootTier("woolback", 30.0f, true, src), 1); // tier 1: creature_t1
+    EXPECT_EQ(src, "creature_t1");
+    EXPECT_EQ(Creature_LootTier("dusk_stalker", 30.0f, true, src), 3); // tier 3 out of creature_t2's pool
+    EXPECT_EQ(src, "creature_t2");
+    EXPECT_EQ(Creature_LootTier("lost_miner", 30.0f, true, src), 2); // its loot row wins over the fallback
+    EXPECT_EQ(src, "creature_t2");
+    EXPECT_EQ(Creature_LootTier("cave_scavenger", 30.0f, false, src), 1);
+    EXPECT_EQ(src, "creature_t1");
+    EXPECT_EQ(Creature_LootTier("cave_scavenger", 30.0f, true, src), 1);
+    EXPECT_EQ(src, "creature_t1");
 }
 #endif
