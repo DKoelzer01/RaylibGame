@@ -1219,6 +1219,11 @@ void Scene::drawScene(int gamestate) {
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
             SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
+            // (#3447) The carried pattern restarts every 1.2 s and measures its crests from a nearby point (water.fs).
+            // RAYLIBGAME_WATER_CARRY=0: the 4 s / 2 s restarts and the phase from the wrap origin, as before (A/B).
+            static const bool carryAllowed = !(getenv("RAYLIBGAME_WATER_CARRY") && getenv("RAYLIBGAME_WATER_CARRY")[0] == '0');
+            const int carryLocal = carryAllowed ? 1 : 0;
+            SetShaderValue(ws, GetShaderLocation(ws, "carryLocal"), &carryLocal, SHADER_UNIFORM_INT);
             if (ssr) {
                 rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
                 rlActiveTextureSlot(17); rlEnableTexture(sd);

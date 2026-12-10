@@ -105,6 +105,30 @@ float waveHeight(vec3 p, vec3 nb, float t) {
     return 0.025 * a + 0.01 * b;
 }
 
+// (#3447) The carried pattern is kept short and local, as in miplands: restarts every 1.2 s (the copies advect at most ~2.6 m,
+// were 8.8 m) and the crest phase is measured from a point at most ~1 m away, not from the origin of a chunk's 20 m wrap.
+// A direction error d between the vertices times the distance from the point it is measured from is the phase error: 80 rad per
+// unit of d at 20 m, ~5 at 1 m. Phases from one pivot per cell jump where the cell changes, so four grids offset by half a cell
+// are blended with tent weights that are 0 at each grid's own cell borders (the weights of the four sum to 1).
+// RAYLIBGAME_WATER_CARRY=0: the 4 s / 2 s restarts and the phase from the wrap origin, as before (A/B).
+uniform int carryLocal;
+float crestLocal(vec3 p, vec3 fd, vec3 pn, float shift) {
+    vec3 an = abs(pn);
+    vec2 uv  = an.x > an.y && an.x > an.z ? p.yz  : (an.y > an.z ? p.zx  : p.xy);    // the plane of the surface, as waveHeight
+    vec2 fdu = an.x > an.y && an.x > an.z ? fd.yz : (an.y > an.z ? fd.zx : fd.xy);
+    const float G = 1.5;
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 off = vec2(float(i & 1), float(i >> 1)) * (0.5 * G);
+        vec2 q = (uv - off) / G;
+        vec2 f = fract(q);
+        vec2 pivot = (floor(q) + 0.5) * G + off;
+        vec2 t = 1.0 - abs(2.0 * f - 1.0);
+        sum += t.x * t.y * cos(dot(uv - pivot, fdu) * 4.0 - shift);
+    }
+    return sum;
+}
+
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
@@ -129,7 +153,7 @@ void main()
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.
     float vspeed = speed > 0.01 ? min(2.2, 0.3 + 0.8 * sqrt(speed)) : 0.0;
-    const float T = 4.0;
+    float T = carryLocal != 0 ? 1.2 : 4.0; // GUESS (#3447) s
     float ph0 = fract(time / T), ph1 = fract(time / T + 0.5);
     vec3 p0 = p - fdir * vspeed * ph0 * T, p1 = p - fdir * vspeed * ph1 * T;
     vec3 b0 = vec3(sin(p0.x * k * 7.0 + time * 1.3) + sin(p0.z * k * 5.0 - time * 1.1), 0.0,
@@ -145,13 +169,14 @@ void main()
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    vec3 pn = cross(dFdx(p), dFdy(p)); // (#3447) the surface's normal in body space picks the plane of the local grid (outside the branch: derivatives)
     if (speed > 0.01) {
         vec3 fd = normalize(fdir);
         vec3 fw = fragFlowW - n * dot(fragFlowW, n);
         fw = dot(fw, fw) > 1e-6 ? normalize(fw) : vec3(0.0);
         vec3 side = cross(n, fw);
         flowAmt = clamp(log2(1.0 + speed / 0.05) / log2(41.0), 0.0, 1.0) * smoothstep(0.01, 0.05, speed);
-        const float TF = 2.0;
+        float TF = carryLocal != 0 ? 1.2 : 2.0; // GUESS (#3447) s
         float q0 = fract(time / TF), q1 = fract(time / TF + 0.5);
         float s0 = streaks(p - fd * vspeed * q0 * TF, fd), s1 = streaks(p - fd * vspeed * q1 * TF + vec3(7.31, 3.17, 5.53), fd);
         streak = mix(s0, s1, abs(q0 * 2.0 - 1.0)) - 0.5;       // ~ +-0.25
@@ -161,6 +186,9 @@ void main()
         // difference stays under vspeed * TF * 4 rad however long the water has been drawn.
         float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
         float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
+        if (carryLocal != 0) {
+            crest = mix(crestLocal(p, fd, pn, vspeed * q0 * TF * 4.0), crestLocal(p, fd, pn, vspeed * q1 * TF * 4.0 - 2.1), abs(q0 * 2.0 - 1.0));
+        }
         bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
