@@ -50,6 +50,11 @@ on:
         required: false
         default: ""
         type: string
+      perf:
+        description: "Also run the report-only perf budgets (full tier; the nightly always does, user 2026-12-10 #3568)"
+        required: false
+        default: false
+        type: boolean
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -705,6 +710,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && needs.plan.outputs.tier == 'full'
+      && (github.event_name == 'schedule' || inputs.perf) # (#3568) the nightly or on demand: it held the GPU 50+ min per full run
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240
