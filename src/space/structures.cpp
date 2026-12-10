@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -316,6 +317,51 @@ std::vector<SiteRect> SiteInteriorRects(const std::vector<uint8_t>& wall, int w,
         }
     }
     return out;
+}
+
+// (#3244 part 12) Where a hill stands over a building's level floor it is cut back as a batter, not a pit wall: within
+// 1 m of the walls the ground may stand 0.25 m over the floor, then 0.5 m higher per metre further out. Columns are
+// cells (0.5 m) in the wall grid's frame (x and z may be negative or past w, h: the margin). ground(x, z): the natural
+// ground's height over the floor at that column, metres.
+struct SiteCut { int x0 = 0, x1 = 0, z = 0; float yTo = 0.0f, yTop = 0.0f; }; // columns x0..x1 of row z: cut from yTo up to yTop (metres over the floor)
+std::vector<SiteCut> SiteBatterCuts(const std::vector<uint8_t>& wall, int w, int h, const std::vector<SiteRect>& inside, int margin, const std::function<float(int, int)>& ground) {
+    std::vector<SiteCut> cuts;
+    std::vector<Int3> wallCols;
+    for (int z = 0; z < h; ++z)
+        for (int x = 0; x < w; ++x)
+            if (wall[x + z * w] != 0) wallCols.push_back({ x, 0, z });
+    if (wallCols.empty()) return cuts;
+    auto isInside = [&](int x, int z) {
+        for (const SiteRect& r : inside)
+            if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) return true;
+        return false;
+    };
+    SiteCut* last = nullptr; // the previous cut column of the row being scanned, for merging
+    for (int z = -margin; z <= h + margin - 1; ++z) {
+        last = nullptr;
+        for (int x = -margin; x <= w + margin - 1; ++x) {
+            bool isWall = false;
+            for (const Int3& c : wallCols) if (c.x == x && c.z == z) { isWall = true; break; }
+            if (isWall || isInside(x, z)) continue;
+            const float g = ground(x, z);
+            if (g <= 0.375f) continue; // at or below the floor's allowance: no batter
+            float best = 1e30f;
+            for (const Int3& c : wallCols) best = std::min(best, sqrtf((float)((x - c.x) * (x - c.x) + (z - c.z) * (z - c.z))));
+            const float d = 0.5f * best; // metres from the column to the nearest wall
+            float t = 0.25f + 0.5f * std::max(0.0f, d - 1.0f);
+            t = floorf(t * 4.0f) / 4.0f;
+            if (g <= t + 0.125f) continue;
+            const float yTop = g + 0.5f;
+            if (last != nullptr && last->z == z && x == last->x1 + 1 && last->yTo == t) {
+                last->x1 = x;
+                last->yTop = std::max(last->yTop, yTop);
+            } else {
+                cuts.push_back({ x, x, z, t, yTop });
+                last = &cuts.back();
+            }
+        }
+    }
+    return cuts;
 }
 
 // The biome's stone (#164: biome materials): sandstone in the dry south, granite in the cold, limestone in the wet.
@@ -1108,7 +1154,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         pad.half = { 0.5f * (x1 - x0), 0.75f, 0.5f * (z1 - z0) };
         pad.ax = plot->east; pad.ay = plot->up; pad.az = plot->north;
         pad.radius = Vector3Length(pad.half);
-        siteEdits.push_back(pad);
+        if (S.pool.empty()) siteEdits.push_back(pad); // (pool builds: the batter below)
         // (#1637, the user: structures kept terrain inside their rooms) The pad stops 2 m up: on a slope the hill stood inside
         // taller rooms. The whole interior is air - the footprint inset a cell from its walls, from the floor row to the top -
         // and each doorway (a gap at the foot of a wall with wall beside it) is cut 2 m out, so the way in is open. The
@@ -1138,6 +1184,38 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             box((mn.x + 1 + shift.x) * cs, (mx.x + shift.x) * cs, yb, yt, (mn.z + 1 + shift.z) * cs, (mx.z + shift.z) * cs);
         for (const SiteRect& r : insideRects)
             if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, yb, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
+        // (#3244 part 12) pool builds: the hill over the floor is cut back as a batter (SiteBatterCuts) and turfed, in place of the pad's pit walls
+        if (!S.pool.empty() && !wallGrid.empty()) {
+            const int margin = 16, step = 4; // cells: 8 m round the walls; the ground sampled every 2 m
+            const int gw = (gridW + 2 * margin) / step + 2, gh = (gridH + 2 * margin) / step + 2;
+            std::vector<float> gnd((size_t)gw * (size_t)gh);
+            for (int j = 0; j < gh; ++j)
+                for (int i = 0; i < gw; ++i) {
+                    const Vector3 P = plot->toBody({ (mn.x - margin + i * step + shift.x + 0.5f) * cs, floorY, (mn.z - margin + j * step + shift.z + 0.5f) * cs });
+                    gnd[(size_t)i + (size_t)j * gw] = pf.radius + pf.elevation(Vector3Normalize(P)) - Vector3Length(P);
+                }
+            auto groundAt = [&](int x, int z) { // bilinear in the 2 m samples
+                const float fx = (float)(x + margin) / step, fz = (float)(z + margin) / step;
+                const int i = std::clamp((int)fx, 0, gw - 2), j = std::clamp((int)fz, 0, gh - 2);
+                const float u = fx - i, v = fz - j;
+                auto G = [&](int a, int b) { return gnd[(size_t)a + (size_t)b * gw]; };
+                return (G(i, j) * (1 - u) + G(i + 1, j) * u) * (1 - v) + (G(i, j + 1) * (1 - u) + G(i + 1, j + 1) * u) * v;
+            };
+            const bool turf = biome == Biome::Forest || biome == Biome::Meadow; // GUESS: the biomes whose ground is grass
+            for (const SiteCut& c : SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt)) {
+                const float bx0 = (mn.x + c.x0 + shift.x) * cs, bx1 = (mn.x + c.x1 + 1 + shift.x) * cs, bz0 = (mn.z + c.z + shift.z) * cs, bz1 = bz0 + cs;
+                const float sod = turf ? 0.25f : 0.0f;
+                box(bx0, bx1, floorY + c.yTo - sod, floorY + c.yTop, bz0, bz1);
+                if (!turf) continue;
+                TerrainEdit t{}; // the sod relaid on the cut: placed grass
+                t.fill = true; t.box = true; t.paint = (int)VoxelMaterial::Grass;
+                t.center = plot->toBody({ 0.5f * (bx0 + bx1), floorY + c.yTo - 0.5f * sod, 0.5f * (bz0 + bz1) });
+                t.half = { 0.5f * (bx1 - bx0), 0.5f * sod, 0.5f * (bz1 - bz0) };
+                t.ax = plot->east; t.ay = plot->up; t.az = plot->north;
+                t.radius = Vector3Length(t.half);
+                siteEdits.push_back(t);
+            }
+        }
         // Doorways: an empty cell at the foot of the boundary (set cells, before turning's shift) with wall on both sides of it.
         auto solid = [&](int x, int y, int z) { return solidCell.count({ x, y, z }) > 0; };
         const float out = 2.0f;
@@ -2344,6 +2422,67 @@ TEST(StructuresSite, InteriorRects) {
     { // Case 3: no walls, no inside
         std::vector<uint8_t> wall((size_t)4 * 4, 0);
         EXPECT_TRUE(SiteInteriorRects(wall, 4, 4).empty());
+    }
+}
+
+TEST(StructuresSite, BatterCuts) {
+    auto mark = [&](std::vector<uint8_t>& wall, int w, int x0, int x1, int z0, int z1) {
+        for (int x = x0; x <= x1; ++x) { wall[x + z0 * w] = 1; wall[x + z1 * w] = 1; }
+        for (int z = z0; z <= z1; ++z) { wall[x0 + z * w] = 1; wall[x1 + z * w] = 1; }
+    };
+    // A cut column that falls outside the grid may not be read back out of it (wall[x + z * w] would leave the buffer).
+    auto inGrid = [&](int w, int h, int x, int z) { return x >= 0 && x < w && z >= 0 && z < h; };
+    auto coversCut = [&](const std::vector<SiteCut>& cuts, int x, int z) {
+        for (const SiteCut& c : cuts) if (c.z == z && x >= c.x0 && x <= c.x1) return &c;
+        return (const SiteCut*)nullptr;
+    };
+    { // Case 1: the border of x 10..19, z 10..19; the ground rises 0.2 m per column east of x 10
+        const int w = 30, h = 30, margin = 4;
+        std::vector<uint8_t> wall((size_t)w * h, 0);
+        mark(wall, w, 10, 19, 10, 19);
+        const std::vector<SiteRect> inside = SiteInteriorRects(wall, w, h);
+        auto ground = [](int x, int z) { return 0.2f * (float)(x - 10); };
+        const std::vector<SiteCut> cuts = SiteBatterCuts(wall, w, h, inside, margin, ground);
+        EXPECT_GT(cuts.size(), 0u) << "a hill over the floor must be cut back";
+        for (const SiteCut& c : cuts) {
+            EXPECT_LE(c.x0, c.x1);
+            EXPECT_GT(c.yTop, c.yTo);
+            EXPECT_NEAR((double)c.yTo * 4.0, std::floor((double)c.yTo * 4.0), 1e-4) << "yTo must be a quarter metre";
+            EXPECT_GE(c.x0, -margin); EXPECT_LE(c.x1, w + margin - 1);
+            EXPECT_GE(c.z, -margin); EXPECT_LE(c.z, h + margin - 1);
+            for (int x = c.x0; x <= c.x1; ++x) {
+                if (inGrid(w, h, x, c.z))
+                    EXPECT_EQ(wall[x + c.z * w], 0) << "a cut covers wall column " << x << ", " << c.z;
+                EXPECT_FALSE(std::any_of(inside.begin(), inside.end(), [&](const SiteRect& r) {
+                    return x >= r.x0 && x <= r.x1 && c.z >= r.z0 && c.z <= r.z1;
+                })) << "a cut covers an inside column " << x << ", " << c.z;
+                EXPECT_GE(x, 12) << "a cut covers a column inside the site";
+            }
+        }
+        const SiteCut* c21 = coversCut(cuts, 21, 15); // one column past the wall: d = 1 m, T = 0.25 m
+        ASSERT_NE(c21, nullptr) << "no cut covers (21, 15)";
+        EXPECT_EQ(c21->x0, 20);
+        EXPECT_NEAR(c21->yTo, 0.25f, 0.01f);
+        EXPECT_NEAR(c21->yTop, 2.7f, 0.01f); // g = 2.2 m at x = 21, cut to half a metre over it
+        const SiteCut* c27 = coversCut(cuts, 27, 15); // d = 4 m: T = 1.75 m
+        ASSERT_NE(c27, nullptr) << "no cut covers (27, 15)";
+        EXPECT_NEAR(c27->yTo, 1.75f, 0.01f);
+        const SiteCut* c33 = coversCut(cuts, 33, 15); // d = 7 m: T = 3.25 m, g = 4.6 m
+        ASSERT_NE(c33, nullptr) << "no cut covers (33, 15)";
+        EXPECT_NEAR(c33->yTo, 3.25f, 0.01f);
+    }
+    { // Case 2: flat ground over the floor cuts nothing
+        const int w = 30, h = 30, margin = 4;
+        std::vector<uint8_t> wall((size_t)w * h, 0);
+        mark(wall, w, 10, 19, 10, 19);
+        const std::vector<SiteRect> inside = SiteInteriorRects(wall, w, h);
+        auto ground = [](int x, int z) { (void)x; (void)z; return 0.0f; };
+        EXPECT_TRUE(SiteBatterCuts(wall, w, h, inside, margin, ground).empty());
+    }
+    { // Case 3: an all-zero wall grid has no walls to batter from
+        std::vector<uint8_t> wall((size_t)30 * 30, 0);
+        auto ground = [](int x, int z) { return 0.2f * (float)(x - 10); };
+        EXPECT_TRUE(SiteBatterCuts(wall, 30, 30, {}, 4, ground).empty());
     }
 }
 
