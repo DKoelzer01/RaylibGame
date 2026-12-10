@@ -83,10 +83,10 @@ SCENARIO("ui/map-live") {
         return true;
     });
     s.step("the minimap shows the plot", 20.0, [](ScenarioCtx& c) {
-        c.waitingFor("the furnace on the minimap");
+        c.waitingForWall("the furnace on the minimap"); // (#3534) the minimap re-sample is a background job: wall time
         if (MapKindAt(false, AtCell(3.0f, 3.0f)) != MapKind::Machine) return false;
         c.metric("minimap shows the plot after", c.T - tBuilt, "s");
-        c.lt("minimap refresh after the build (s)", c.T - tBuilt, 10.0);
+        c.lt("minimap refresh after the build (s)", c.clock, 10.0); // (#3534) the step began at the build; its clock leaves out sim time ahead of the wall
         c.eq("minimap: the conveyor row is transport", (double)MapKindAt(false, AtCell(13.5f, 6.5f)), (double)MapKind::Transport);
         return true;
     });
