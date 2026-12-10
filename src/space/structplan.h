@@ -153,6 +153,7 @@ uint8_t SpOrientXY(Int3 lx, Int3 ly); // first o in 0..23 whose Orientation(o) c
 struct SpOcc { std::set<std::array<int, 3>> cells; };
 bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside); // false and nothing added if any Plot::Footprint cell of part is in occ, or (outside true) any cell's bu (floor(x/2), floor(z/2)) is inside a volume rect of m (SpCellIn(m.volumes[v], bx, bz)); else push_back part and role and insert its cells
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out); // relief steps, run between props and wear
+void StructPlan_LogTrimToPlanks(SpBuilt& out); // (#3244 part 11) small trim shapes of oak_log become oak_planks (no end grain)
 
 // Building kinds (#3244 E2 C5); loaded by structstyle.cpp.
 struct SpSizeClass { std::string name; float minSide = 0.f, maxSide = 0.f; }; // footprint side length in metres (longer side)

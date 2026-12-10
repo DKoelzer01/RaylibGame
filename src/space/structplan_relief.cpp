@@ -706,6 +706,23 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
     }
 }
 
+// (#3244 part 11) A slab, board, arch or post cut from a log shows its end-grain rings on the cut face: small trim
+// shapes of oak_log become oak_planks. Blocks and Columns (posts, frame members) keep the log.
+void StructPlan_LogTrimToPlanks(SpBuilt& out) {
+    const int logM = BuildMaterialForItem("oak_log"), plankM = BuildMaterialForItem("oak_planks");
+    if (logM < 0 || plankM < 0) return;
+    for (Part& part : out.parts) {
+        if (part.material != (uint8_t)logM) continue;
+        switch (part.type) {
+            case PartType::Slab: case PartType::Slab2: case PartType::Board: case PartType::Arch: case PartType::Post:
+            case PartType::Panel: case PartType::Panel2: case PartType::Brace: case PartType::Slope: case PartType::Corner:
+            case PartType::Stair: case PartType::WindowFrame:
+                part.material = (uint8_t)plankM; break;
+            default: break;
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -1266,5 +1283,27 @@ TEST(StructRelief, Jetty) {
 
     EXPECT_GT(cladWith, 0);
     EXPECT_GT(corbelsWith, 0);
+}
+
+TEST(StructRelief, LogTrimToPlanks) {
+    const int logM = BuildMaterialForItem("oak_log"), plankM = BuildMaterialForItem("oak_planks");
+    ASSERT_GE(logM, 0);
+    ASSERT_GE(plankM, 0);
+
+    SpBuilt out;
+    out.parts = {
+        Part{ PartType::Slab, { 0, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Arch, { 2, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Board, { 4, 0, 0 }, 0, (uint8_t)logM },
+        Part{ PartType::Block, { 6, 0, 0 }, 0, (uint8_t)logM },
+    };
+    out.roles = { SpRole::Trim, SpRole::Trim, SpRole::Trim, SpRole::Trim };
+
+    StructPlan_LogTrimToPlanks(out);
+
+    EXPECT_EQ(out.parts[0].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[1].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[2].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[3].material, (uint8_t)logM);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
