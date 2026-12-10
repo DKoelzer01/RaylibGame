@@ -58,6 +58,9 @@ void Build(ScenarioDef& s, bool cpu) {
         if (c.t < 20.0) return false;
         const Fluid::TileStats st = Fluid::GetTileStats();
         const float inPit = Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -3.0f, 0.0f }), 2.2f, 0);
+        c.note(TextFormat("DIAG volume %.3f, within 5 m of the centre %.3f, pit lower %.3f, pit mid %.3f, groove top %.3f, dropped %.3f", Fluid::GetStats().volume,
+                          Fluid::FluidAt(*c.body, S.centre, 5.0f, 0), inPit, Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -2.0f, 0.0f }), 2.5f, 0),
+                          Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 7.0f, -0.5f, 0.0f }), 2.0f, 0), Fluid::PourDropped()));
         c.note(TextFormat("%lld ticks compared: %lld tiles (%lld written by the GPU's flow pack), %lld columns (%lld simple, %lld complex), %lld differ; %d tiles held of %d; after 3 s: %lld ticks, %lld columns",
                           st.checks, st.checkedTiles, st.checkedGpuTiles, st.checkedColumns, st.checkedSimple, st.checkedComplex, st.mismatches, st.tiles, st.capacity, S.mid.checks, S.mid.checkedColumns));
         c.check("the step runs on the GPU (or on the CPU in the -cpu twin)", Fluid::GpuMode() == !cpu);
