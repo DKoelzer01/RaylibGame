@@ -1008,6 +1008,17 @@ TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
 
 // Known: seeds 1 and 2 with RAYLIBGAME_FUZZ_ITERS=20000 reach `slot 4 stone_pickaxe 4294967295`, which takes a minute (#3551).
 TEST_F(SaveTest, FuzzedPlayerRecordsNeverBreakTheRead) {
+    // ReadRecord (the local player's read) sets process-wide state (the wiki's "discovered only" flag, from `wiki_discovered`):
+    // put it back at the end, or a later test in the same process (HelpManual.TextApi) sees the fuzzed value.
+    struct RestoreWiki {
+        std::string saved;
+        RestoreWiki() { FILE* f = tmpfile(); if (!f) return; HelpManual_Save(f); rewind(f); char buf[64] = {}; if (fgets(buf, sizeof buf, f)) saved = buf; fclose(f); }
+        ~RestoreWiki() {
+            FILE* f = tmpfile(); if (!f) return;
+            const char* v = strchr(saved.c_str(), ' '); fprintf(f, "%s", v ? v : " 0"); rewind(f);
+            HelpManual_LoadLine("wiki_discovered", f); fclose(f);
+        }
+    } restoreWiki;
     Fuzz::RunFile("PlayerRecord_Read", dir, 2000, 35262, (size_t)64 << 20,
         [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzRecord, rng); },
         [&](const std::string& path) {
