@@ -52,7 +52,7 @@ SCENARIO("light/pit-sun") {
             e.radius = 0.8f; e.carve = true;
             cut.push_back(e);
         }
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.camera(S.pt(6.0f, -6.0f, 5.0f), S.pt(0.0f, 0.0f, -5.5f), S.home);
         c.note("a 6 x 6 x 6 m box carved at the start, the sun 80 degrees up");
         return true;

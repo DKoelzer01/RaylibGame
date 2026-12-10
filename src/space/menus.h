@@ -44,6 +44,7 @@ struct GameSettings {
     bool holdToCast = false;        // (#2923) holding the cast key casts again each time the wait ends (accessibility; off: one cast a press)
     bool aimPreview = false;        // (#2918) a dotted arc shows where the held spell's first bolt will fly (off: nothing drawn)
     bool doubleTapDodge = true;     // (#1218) double-tapping a direction dodges
+    bool damageNumbers = true;      // (#3388) floating damage numbers
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
@@ -59,6 +60,7 @@ struct GameSettings {
     bool invertSlotWheel = false;     // (#862) the inventory's scroll wheel: false = down sends one to the other side, up pulls one in
     int tonemap = 1;                // #131: the HDR curve, as the Graphics tab lists them: 0 Clip, 1 Knee (the default: today's look), 2 ACES
     int antiAliasing = 2;           // (#1610) 0 Off, 1 FXAA, 2 MSAA 2x (the default, user 2026-11-23), 3 MSAA 4x (the scene; Low turns it off, #302)
+    int renderScale = 100;          // (#3383) the 3D scene's size, percent per side (50..100; settings.txt "renderscale"); the HUD stays native
     float brightness = 0.0f;        // (#1166) an exposure offset in stops, -1..+1 (0: as tuned): nights darker or brighter
     int difficulty = 1;             // new worlds: 0 peaceful (no threats, slower hunger, extra food), 1 normal, 2 hard (no Map, hungrier, fiercer nights), 3 easy (hostiles on, threat x0.6, hunger x0.8)
     std::string logLevel;           // settings.txt "log_level trace|debug|info|warn|error|fatal|off" (#514; --log-level wins); empty: the build default

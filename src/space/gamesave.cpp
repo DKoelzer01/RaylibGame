@@ -150,7 +150,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fscanf(f, " %63s %u %d %d %d", b, &pl, &x, &y, &z) == 5) { t.sv.hasBed = true; t.sv.bedBody = b; t.sv.bedPlot = pl; t.sv.bedCell[0] = x; t.sv.bedCell[1] = y; t.sv.bedCell[2] = z; }
         return true;
     }
-    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0)) { // (#920) a remote player's skills, not kept as text
+    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0)) { // (#920) a remote player's skills, not kept as text
         char rest[256] = {};
         if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(*t.skills, (std::string(tok) + rest).c_str());
         return true;
@@ -169,7 +169,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220)
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
-        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0) { // (#883) the rest of the line is the skill's or perk's
+        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
             return true;
@@ -302,6 +302,8 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
         if (!t.local) t.kept += std::string(tok) + rest; // another game's line (hotbar, pins, ...): kept as it was
     }
     fclose(f);
+    // A slot line loads unchecked (Skills_LoadLine): drop the ones that are no longer valid once the whole record is read.
+    if (t.local) Skills_ValidateSlots(LocalSession().skills); else if (t.skills) Skills_ValidateSlots(*t.skills);
     // (#1449) old per-material tools become composed ones (a remote player's per-id wear stays in its kept lines: lost here).
     // An item conversion, not a format step: it runs on every read (converting again does nothing), so no version bump.
     Composed_ConvertInventory(t.inv, t.local ? &LocalSession().toolWear.used : nullptr);
@@ -789,21 +791,23 @@ TEST_F(SaveTest, PlayerRecordSkillsRoundTrip) {
     Player p; p.forward = { 0, 0, 1 };
     Inventory inv; SurvivalState sv;
     PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("skilled"); meta.name = "skilled"; meta.kept = "hotbar 0 45\n";
-    SkillState sk; sk.xp["mining"] = 2478.5; sk.xp["digging"] = 12.25; sk.ranks["quick_pick"] = 2;
+    SkillState sk; sk.xp["excavation"] = 2478.5; sk.ranks["quick_pick"] = 2; sk.slotted[1] = { "vein_miner" };
     const std::string path = PlayerRecord_Path(meta.uuid);
     ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0, &sk));
     Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2; SkillState sk2;
     ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2, &sk2));
-    EXPECT_NEAR(sk2.xp["mining"], 2478.5, 1e-3);
-    EXPECT_NEAR(sk2.xp["digging"], 12.25, 1e-3);
+    EXPECT_NEAR(sk2.xp["excavation"], 2478.5, 1e-3);
     EXPECT_EQ(sk2.ranks["quick_pick"], 2);
     EXPECT_EQ(m2.kept.find("skill_xp"), std::string::npos) << "the skills are not kept as text as well: " << m2.kept;
     EXPECT_EQ(m2.kept.find("perk"), std::string::npos) << m2.kept;
+    EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
+    EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
+    EXPECT_TRUE(sk2.slotted[1].empty()) << "an unknown slot is dropped on load";
     // Written again (the server's autosave) without losing or doubling them.
     ASSERT_TRUE(PlayerRecord_Write(path, p2, inv2, sv2, m2, 0.0, &sk2));
     SkillState sk3; PlayerRecordMeta m3; Player p3; Inventory inv3; SurvivalState sv3;
     ASSERT_TRUE(PlayerRecord_Read(path, p3, inv3, sv3, m3, &sk3));
-    EXPECT_NEAR(sk3.xp["mining"], 2478.5, 1e-3);
+    EXPECT_NEAR(sk3.xp["excavation"], 2478.5, 1e-3);
     EXPECT_EQ(sk3.ranks["quick_pick"], 2);
 }
 

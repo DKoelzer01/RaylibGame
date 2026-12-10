@@ -33,7 +33,7 @@ SCENARIO("fluid/lava-bucket") {
         S.up = Vector3Normalize(feet); S.ax = Vector3Normalize(Vector3CrossProduct(S.up, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.up);
         S.centre = At(feet, 0.0f, 0.0f, 6.0f);
         TerrainEdit cut{ At(S.centre, 0.0f, -1.6f, 0.0f), 2.2f, -1.0f, true };
-        ApplyTerrainEdits(*c.body, &cut, 1);
+        ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
         c.cue();
         return true;
     });

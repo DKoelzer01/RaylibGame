@@ -34,6 +34,8 @@ struct DamageEvent {
     DamageType type = DamageType::Blunt;
     StatusKind status = StatusKind::None; // an explicit effect (None: from the type, the heavy / back flags and a bite)
     float poise = 0.0f;           // poise damage (#1217)
+    float extraAmount = 0.0f;     // (#3368) a second component: added elemental damage (0: none)
+    DamageType extraType = DamageType::Heat; // its type (only read when extraAmount > 0)
     uint8_t faction = 0;          // the attacker's faction (friendly fire, #1223)
     bool parryable = true;        // a hit a parry can turn: melee, bites, projectiles (#1218, #1776)
     float hitWindow = 0.15f;      // (#1776) s the attack was live before contact: a parry whose window overlaps [t - this, t] turns it (GUESS)

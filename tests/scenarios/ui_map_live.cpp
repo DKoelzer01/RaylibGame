@@ -139,7 +139,7 @@ SCENARIO("ui/map-live") {
         e.center = Vector3Scale(pitDir, R + 0.5f * (lo + hi));
         e.radius = 2.5f;
         e.carve = true;
-        ApplyTerrainEdit(*c.body, e);
+        ApplyTerrainEdit(*c.body, e, EditCause::Test);
         pitCentre = e.center;
         tDug = c.T;
         return true;

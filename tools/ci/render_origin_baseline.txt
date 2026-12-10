@@ -29,6 +29,7 @@
 1 src/space/claims.cpp
 1 src/space/cliptelemetry.cpp
 1 src/space/combat.cpp
+1 src/space/damagenumbers.cpp
 6 src/space/dungeontraps.cpp
 4 src/space/events.cpp
 1 src/space/farming.cpp
