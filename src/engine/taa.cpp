@@ -97,9 +97,8 @@ Matrix Reprojection(const Pose& p, const Pose& c) {
     const M4 pp = {{ { p.m0, 0, 0, 0 }, { 0, p.m5, 0, 0 }, { 0, 0, 0, p.nearZ }, { 0, 0, -1.0, 0 } }};
     const M4 m = Mul(pp, Mul(v, Mul(w, pinv)));
     Matrix out;
-    float* f = &out.m0; // raylib's Matrix is 16 floats, column by column: m0 m1 m2 m3 is column 0
     for (int col = 0; col < 4; ++col)
-        for (int row = 0; row < 4; ++row) f[col * 4 + row] = (float)m.a[row][col];
+        for (int row = 0; row < 4; ++row) MatAt(out, row, col) = (float)m.a[row][col];
     return out;
 }
 
@@ -114,6 +113,7 @@ bool IsCut(const Pose& p, const Pose& c, double dt) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3410): the jitter sequence and the reprojection; no GL ----
 #include <gtest/gtest.h>
+#include <raymath.h>
 #include <set>
 #include <utility>
 
@@ -121,11 +121,10 @@ namespace {
 using namespace Taa;
 
 struct H4 { double v[4]; };
-// A column-vector product with a raylib Matrix (m[col * 4 + row]).
+// A column-vector product with a raylib Matrix (field mN: column N / 4, row N % 4).
 H4 Apply(const Matrix& m, const H4& x) {
-    const float* f = &m.m0;
     H4 r;
-    for (int row = 0; row < 4; ++row) r.v[row] = f[0 * 4 + row] * x.v[0] + f[1 * 4 + row] * x.v[1] + f[2 * 4 + row] * x.v[2] + f[3 * 4 + row] * x.v[3];
+    for (int row = 0; row < 4; ++row) r.v[row] = MatAt(m, row, 0) * x.v[0] + MatAt(m, row, 1) * x.v[1] + MatAt(m, row, 2) * x.v[2] + MatAt(m, row, 3) * x.v[3];
     return r;
 }
 // A world point (render space) -> this camera's un-jittered clip coordinates.
@@ -283,6 +282,20 @@ TEST(Taa, AStaticBodyLocalPointKeepsItsUvAcrossARenderOriginShiftAndOneFrameOfSp
     const H4 smear = Apply(naive, Clip(cur2, p2));
     EXPECT_GT(std::fabs(smear.v[0] / smear.v[3] - clip1.v[0] / clip1.v[3]) + std::fabs(smear.v[1] / smear.v[3] - clip1.v[1] / clip1.v[3]), 0.01)
         << "a camera kept in render space would smear (the control: the test can fail)";
+}
+
+TEST(Taa, PoseFromViewReadsRaylibsLookAtAxes) {
+    const Vector3 eye = { 3.0f, 2.0f, 1.0f }, target = { 4.0f, 2.0f, 0.0f }, up = { 0, 1, 0 };
+    const Pose p = PoseFromView(MatrixLookAt(eye, target, up), eye, 0.75f, 1.3f, 0.05f);
+    const Vector3 vz = Vector3Normalize(Vector3Subtract(eye, target)), vx = Vector3Normalize(Vector3CrossProduct(up, vz)), vy = Vector3CrossProduct(vz, vx);
+    EXPECT_NEAR(p.back[0], vz.x, 1e-6); EXPECT_NEAR(p.back[1], vz.y, 1e-6); EXPECT_NEAR(p.back[2], vz.z, 1e-6);
+    EXPECT_NEAR(p.right[0], vx.x, 1e-6); EXPECT_NEAR(p.right[1], vx.y, 1e-6); EXPECT_NEAR(p.right[2], vx.z, 1e-6);
+    EXPECT_NEAR(p.up[0], vy.x, 1e-6); EXPECT_NEAR(p.up[1], vy.y, 1e-6); EXPECT_NEAR(p.up[2], vy.z, 1e-6);
+    // And the clip position of a point in front of it, through the same two cameras' reprojection, is the identity map.
+    const Matrix id = Reprojection(p, p);
+    const H4 c = { { 0.3, -0.2, 0.05, 7.0 } };
+    const H4 r = Apply(id, c);
+    for (int k = 0; k < 4; ++k) EXPECT_NEAR(r.v[k], c.v[k], 1e-5);
 }
 
 TEST(Taa, CutsAreTeleportsTurnsAndLongGaps) {

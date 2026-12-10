@@ -31,6 +31,15 @@ struct Pose {
     float right[3] = { 1, 0, 0 }, up[3] = { 0, 1, 0 }, back[3] = { 0, 0, 1 };
     float m0 = 1.0f, m5 = 1.0f, nearZ = 0.1f;
 };
+// raylib's Matrix names its fields mN with N = column * 4 + row (m12, m13, m14 the translation) but DECLARES them row by
+// row (m0, m4, m8, m12, m1, ...): so a pointer walk over it is not column-major. These read and write by name.
+inline float& MatAt(Matrix& m, int row, int col) {
+    static float Matrix::* const f[16] = { &Matrix::m0, &Matrix::m1, &Matrix::m2, &Matrix::m3, &Matrix::m4, &Matrix::m5, &Matrix::m6, &Matrix::m7,
+                                           &Matrix::m8, &Matrix::m9, &Matrix::m10, &Matrix::m11, &Matrix::m12, &Matrix::m13, &Matrix::m14, &Matrix::m15 };
+    return m.*f[col * 4 + row];
+}
+inline float MatAt(const Matrix& m, int row, int col) { return MatAt(const_cast<Matrix&>(m), row, col); }
+
 // The camera of this frame from raylib's view matrix (rotation rows are right, up, back) and the eye in render space.
 Pose PoseFromView(const Matrix& view, const Vector3& eyeRender, float m0, float m5, float nearZ);
 
