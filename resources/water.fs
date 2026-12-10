@@ -128,11 +128,13 @@ float crestLocal(vec3 p, vec3 fd, vec3 pn, float shift) {
     }
     return sum;
 }
+uniform int farCalm;          // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     vec3 n = normalize(fragNormal);
+    vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
     // 20 m wrap period, so neighbouring chunks line up.
     const float k = 6.2831853 / 20.0;
@@ -231,7 +233,12 @@ void main()
     // blue-green, deeper water the dark body; the clarity (how much the bed shows, the alpha) follows the light left.
     vec3 Tr = exp(-max(fragDepth, 0.0) * vec3(0.7, 0.28, 0.2));
     float clarity = dot(Tr, vec3(0.2, 0.5, 0.3));
-    vec3 rdir = reflect(-v, n);
+    // (#3448) Far, the ripples are finer than a pixel (more so at grazing angles, where a pixel spans metres of water), so a
+    // reflection along each one's own normal only shimmers: the reflection (sky and SSR) takes the calmer normal from 15 m,
+    // all of it from 60 m (GUESS). The tilt of the surface itself (the mesh normal n0) stays.
+    // RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: the rippled normal everywhere and the fixed glint, as before (A/B).
+    vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, smoothstep(15.0, 60.0, dist))) : n;
+    vec3 rdir = reflect(-v, nRefl);
     vec3 refl = SkyPhysToward(rdir, skyColor);
     if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
         vec4 hit = ssrTrace(fragPosition, rdir);
@@ -239,7 +246,18 @@ void main()
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, fresnel);
     vec3 h = normalize(sunDir + v);
-    float glint = pow(max(dot(n, h), 0.0), 800.0) * 1.2 * sunVis;
+    // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
+    // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,
+    // and the peak falls with (s' + 2) / (s + 2), so far or grazing water gets a wide dim highlight instead of sparkle. Near
+    // water, whose normal hardly changes across a pixel, keeps the exponent 800.
+    float glintExp = 800.0, glintPeak = 1.0;
+    if (farCalm != 0) {
+        vec3 dnx = dFdx(n), dny = dFdy(n);
+        float spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.3);
+        glintExp = 1.0 / (1.0 / 800.0 + spread);
+        glintPeak = (glintExp + 2.0) / 802.0;
+    }
+    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil

@@ -9,16 +9,20 @@
 
 class Inventory;
 
-struct GearBenchResult { bool ok = false; std::string error; std::string shard; int shards = 0; std::string affix; int milli = 0; };
+struct GearBenchResult { bool ok = false; std::string error; std::string shard; int shards = 0; std::string affix; int milli = 0; int rarity = 0; };
 
 bool GearBench_Load(const char* path = "resources/data/gear_bench.txt");
 bool GearBench_LoadText(const std::string& text); // false (tables unchanged) on a bad line
 const char* GearBench_ShardId(int rarity);        // "shard_uncommon","shard_rare","shard_epic","shard_mythic","shard_ancient" for 1..5, else ""
 int GearBench_SalvageYield(int rarity, int tier); // 0 for rarity outside 1..5; tier clamped 0..7; lround(y0 + (y7-y0)*tier/7)
 int GearBench_AffixCost(int tier);                // Uncommon shards; same interpolation of the `affix` row
+int GearBench_RerollCost(int rarity);   // shards of `rarity` a reroll costs; 0 when rarity is outside 1..5 or has no row
+int GearBench_RaiseCost(int toRarity);  // shards of toRarity a raise to it costs; 0 when outside 2..4 or no row
 bool GearBench_IsPlain(const std::string& cls, const std::string& data); // cls is a gear class (Gear_KindsOf non-empty), Gear_RarityOf==0 and Gear_AffixesOf empty
 std::vector<std::string> GearBench_Eligible(const std::string& cls, const std::string& data); // {} unless plain; else Gear_EligibleIds(cls, data, 1)
 GearBenchResult GearBench_Salvage(Inventory& inv, int cell);
 GearBenchResult GearBench_AddAffix(Inventory& inv, int cell, const std::string& affixId, uint64_t seed);
+GearBenchResult GearBench_Reroll(Inventory& inv, int cell, uint64_t seed);
+GearBenchResult GearBench_Raise(Inventory& inv, int cell, uint64_t seed);
 
 #endif

@@ -28,6 +28,7 @@
 // from it and the generated water at every level of detail, and the chunks the changes touch redraw their water.
 
 #include <raylib.h>
+#include "dvec3.h"
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -168,6 +169,40 @@ namespace Fluid {
     std::string DebugAwake();   // tests (#935): pending and awake bricks by state
     bool SteadyAt(const Planetoid& body, Vector3 local); // tests (#1131): the brick holding that point is in steady flow (#674)
     float DrawnCurrentAt(const Planetoid& body, Vector3 local); // tests (#3417): the solver's current drawn there, m/s; -1: none published
+    // The water surface's tiles (#3450, RAYLIBGAME_WATER_HF=1; all 0 with it off): per-brick column records a later phase
+    // draws from. The check* counts are filled only with RAYLIBGAME_WATER_HF_CHECK=1 in lockstep: every tick the tile buffer is
+    // downloaded and compared with the C++ records ("GPU and C++ column records are equal").
+    struct TileStats {
+        int tiles = 0, capacity = 0;      // tiles held by bricks / the store's size (1024 growing to 4096)
+        bool onGpu = false;               // the tile buffer exists (it needs compute)
+        long long refused = 0;            // tile requests refused at 4096
+        long long syncs = 0;              // ticks the store was synced
+        long long uploadBytes = 0;        // bytes the CPU uploaded for it since the start (records, neighbour words, the flow pack's tile list)
+        long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
+        long long gpuTiles = 0;           // tiles written by the GPU's flow pack
+        long long checks = 0;             // ticks compared
+        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
+        long long mismatches = 0;         // columns whose tile record differs from the C++ record
+    };
+    TileStats GetTileStats();
+    // The height surface drawn from the tiles (#3451, phase 2 of #3449; waterhf.cpp): on with RAYLIBGAME_WATER_HF=1 and
+    // RAYLIBGAME_WATER_HF_DRAW=1 (both off by default).
+    bool SurfaceDrawOn();
+    // One tile to draw: its place in the tile buffer and its brick. The brick's +x, +y, +z are its site's east, north and
+    // up: "up" is the direction from the body's centre at the SITE's origin, not at the brick (a site reaches 256 m).
+    struct SurfaceTile {
+        int tile = 0;
+        uint64_t body = 0;
+        DVec3 origin{};          // the brick's low corner, body-local (doubles: tens of km from the body's centre)
+        Vector3 e{}, n{}, u{};   // the site's unit axes, body-local
+    };
+    // Main thread, for the draw: the tile buffer (a GL buffer of uint32, kTileWords a tile; 0: none) and the tiles that
+    // hold a brick, as of the last tick's sync. `tiles` stays valid until the next Update or Reset; null with the switch off.
+    struct SurfaceTiles { unsigned buffer = 0; int capacity = 0; const std::vector<SurfaceTile>* tiles = nullptr; };
+    SurfaceTiles GetSurfaceTiles();
+    constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
+    constexpr uint32_t kNoTile = 0xFFFFFFFFu;
 }
 
 #endif

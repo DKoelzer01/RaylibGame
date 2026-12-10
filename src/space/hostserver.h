@@ -58,6 +58,9 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+// (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
+// the hit, their shot perks and the XP events of the hit.
+void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage);
 // (#2596) A joined player as the spell host needs it (spellworld.cpp). The pointers are into the server's copy of the player
 // and stay valid until the session list changes. held: Host_HeldItem; heldData: the record of the held copy when one copy of
 // that item in the inventory carries a record (an inscribed focus, a composed tool), else "". feet: body-local on `body`.

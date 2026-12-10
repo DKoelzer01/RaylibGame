@@ -230,6 +230,8 @@ namespace {
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
+                } else if (e.op == NetPartOp::Micro) {
+                    plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
                 return;
             }
@@ -342,7 +344,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
-                { Player& pl = LocalSession().player; DVec3 src{}; if (dm.hasSource) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = sb->toWorldD(dm.local); } DamageNumbers_Taken(pl.position, pl.up, dm.hasSource && src.length() > 0.0, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -888,6 +890,15 @@ uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& 
     return q.seq;
 }
 
+uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot& plot, const NetMicro& m) {
+    if (c.state != NetClient::State::Joined) return 0;
+    if (m.mode > 2 || (m.boxes.empty() && m.stamp.empty())) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
+    SendMsg(c, q);
+    return q.seq;
+}
+
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
@@ -1077,9 +1088,9 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;

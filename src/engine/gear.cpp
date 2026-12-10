@@ -3,6 +3,7 @@
 #include "itemdata.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -54,9 +55,11 @@ std::vector<GearAffix> Gear_AffixesOf(const std::string& data) {
             for (const std::string& old : seen) if (old == id) duplicate = true;
             if (!id.empty() && !number.empty() && !duplicate) {
                 char* end = nullptr;
-                const long milli = strtol(number.c_str(), &end, 10);
+                // 64-bit on purpose: `long` is 32-bit on Windows, 64-bit on Linux, so a value past 2^31 must not depend on it
+                const long long milli = strtoll(number.c_str(), &end, 10);
                 if (end && *end == '\0' && milli >= 0) {
-                    out.push_back({ id, (int)milli });
+                    // clamp instead of rejecting, so a huge roll still reads as the biggest sane value
+                    out.push_back({ id, (int)std::min<long long>(milli, INT_MAX) });
                     seen.push_back(id);
                 }
             }
@@ -435,6 +438,18 @@ TEST(Gear, AffixesReadSafely) {
     EXPECT_EQ(affixes[1].milli, 5);
     EXPECT_TRUE(Gear_AffixesOf("").empty());
     EXPECT_TRUE(Gear_AffixesOf("a=:5,x:,y:-3,z").empty());
+}
+
+TEST(Gear, AffixValueClamps) {
+    const std::vector<GearAffix> huge = Gear_AffixesOf("a=dmg_pct:99999999999");
+    ASSERT_EQ(huge.size(), 1u);
+    EXPECT_EQ(huge[0].id, "dmg_pct");
+    EXPECT_EQ(huge[0].milli, 2147483647);
+    EXPECT_TRUE(Gear_AffixesOf("a=dmg_pct:-5").empty());
+    EXPECT_TRUE(Gear_AffixesOf("a=dmg_pct:12x").empty());
+    const std::vector<GearAffix> maxInt = Gear_AffixesOf("a=dmg_pct:2147483647");
+    ASSERT_EQ(maxInt.size(), 1u);
+    EXPECT_EQ(maxInt[0].milli, 2147483647);
 }
 
 TEST(Gear, RarityNamesAndColours) {

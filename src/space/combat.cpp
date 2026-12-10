@@ -100,8 +100,8 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     const bool wasBlocking = sv.blocking;
     sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
-    // Stamina comes back a second after the last spend.
-    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt);
+    // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
+    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(s.skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
     if (Combat1_On() && !sv.dead) {
         if (sv.status.interrupted) ++sv.shocks; // (#1216) seen by the melee wind-up before Status_Step clears it
@@ -159,6 +159,7 @@ bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
     return true;
 }
 bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted) { return predicted ? false : Crit_Roll(e, c); }
 
 DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
@@ -166,7 +167,8 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
         float p1 = 0.0f, p2 = 0.0f;
         DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
-        DamageNumbers_Taken(s.player.position, s.player.up, e.hasSource, e.source, p1, e.type, p2, e.extraType);
+        DVec3 local{}; const Planetoid* pb = s.player.bodyLocal(local); // (#3473) the player's body-local spot, as netState reads it: the number turns with the planet
+        if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
     }
     // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
     if (&s == &LocalSession()) {
@@ -214,11 +216,12 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // A block stops part of a hit it faces while stamina lasts.
     if (sv.blocking && facing()) {
         {
-            const float stopped = amount * (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
+            const float share = Combat4_On() ? sv.shieldStops : kShieldBlockFraction; // (#3475) the block covers the whole hit, added part included
+            const float stopped = (amount + extra) * share;
             const float cost = stopped * kBlockCostPerDamage * sv.staminaScale;
             if (sv.stamina >= cost) {
-                amount -= stopped;
-                extra *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction); // the shield stops the same share of the added part
+                amount *= 1.0f - share;
+                extra *= 1.0f - share;
                 push *= kBlockedKnockback;
                 r.blocked = true;
             } else {
@@ -1108,11 +1111,33 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
     e.extraAmount = 4.0f; e.extraType = DamageType::Heat;
     const DamageResult r = Combat_DamageFor(sv, p, e);
-    const float expect = Damage_Apply(10.0f, DamageType::Slash, sv.resist) + Damage_Apply(4.0f, DamageType::Heat, sv.resist);
+    const float rs = 10.0f * (1.0f - sv.resist.r[(int)DamageType::Slash]) + 4.0f * (1.0f - sv.resist.r[(int)DamageType::Heat]);
+    const float expect = std::max(14.0f * 0.1f, rs - sv.resist.armour);
     EXPECT_NEAR(r.dealt, expect, 0.01f);
     EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
     DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
+}
+
+// (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.
+TEST(Combat, BlockedTwoPartHitCostsWholeDamage) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    sv.blocking = true;
+    sv.stamina = 100.0f;
+    sv.staminaScale = 1.0f;
+    p.position = DVec3{ 0, 0, 0 };
+    p.up = Vector3{ 0, 1, 0 };
+    p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee;
+    e.extraAmount = 4.0f; e.extraType = DamageType::Heat; e.parryable = false;
+    e.hasSource = true; e.source = DVec3{ 0, 0, 5 }; // the source is in front of the player, so the block faces it
+    const float share = Combat4_On() ? sv.shieldStops : kShieldBlockFraction;
+    const DamageResult r = Combat_DamageFor(sv, p, e);
+    EXPECT_TRUE(r.blocked);
+    EXPECT_NEAR(sv.stamina, 100.0f - 14.0f * share * kBlockCostPerDamage * sv.staminaScale, 1e-3f);
+    EXPECT_NEAR(r.dealt, Damage_ApplyEvent(10.0f * (1.0f - share), DamageType::Slash, 4.0f * (1.0f - share), DamageType::Heat, sv.resist), 1e-3f);
 }
 
 // (#3356) A 25% chance rolls about a quarter of the time; a crit event says so.
@@ -1178,6 +1203,24 @@ TEST(Combat, CritIsDeterministic) {
         if (pass == 0) shared1 = flags; else shared2 = flags;
     }
     EXPECT_EQ(shared1, shared2);
+}
+
+// (#3473) A joined client's prediction never rolls its own crit: the server rolls it and sends the real hit.
+TEST(Combat, CritPredictedNeverRolls) {
+    Crit_Seed(7);
+    const CritStats c{ 1.0f, 0.5f }; // chance 1.0 = always crit
+    for (int i = 0; i < 50; ++i) {
+        DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+        DamageEvent copy = e;
+        EXPECT_FALSE(Crit_RollAuthoritative(copy, c, true));
+        EXPECT_FALSE(copy.crit);
+        EXPECT_EQ(copy.amount, 10.0f);
+        EXPECT_EQ(copy.extraAmount, 4.0f);
+        DamageEvent copy2 = e;
+        EXPECT_TRUE(Crit_RollAuthoritative(copy2, c, false));
+        EXPECT_TRUE(copy2.crit);
+        EXPECT_GT(copy2.amount, 10.0f);
+    }
 }
 
 TEST(Combat, RareArmourReducesAHit) {

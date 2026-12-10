@@ -1,4 +1,7 @@
 #include "skillplay.h"
+#include "combat.h"
+#include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
+#include "creaturetier.h"
 #include "skills.h"
 #include "playersession.h"
 #include "terraintool.h"
@@ -101,33 +104,90 @@ int SkillPlay_WearStrokes(const std::string& toolId, int strokes) {
 int SkillPlay_LevelUps() { return levelUps; }
 
 // (#3358) Combat skills.
-double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix) {
+// (#3433) The held item's melee stat in any player's SkillState: the local one is only the default the host calls for its own player.
+double SkillPlay_MeleeStatOf(const SkillState& s, const std::string& heldItem, const char* suffix) {
     const std::string skill = Skills_WeaponSkill(heldItem);
     if (skill.empty()) return 1.0;
-    return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
+    return Skills_Stat(s, skill + "_" + suffix);
 }
 
-void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth) {
-    const std::string skill = Skills_WeaponSkill(heldItem);
-    if (skill.empty()) return;
-    const std::string event = "hit_" + skill;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage));
-    if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
+double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix) {
+    return SkillPlay_MeleeStatOf(LocalSession().skills, heldItem, suffix);
+}
+
+// (#3355) The XP n of one melee hit: the species' real tier (Creature_Tier; an empty species id falls back to the
+// health band) and the elite flag, not the max-health stand-in.
+double SkillPlay_MeleeXp(float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
+    return Skills_CombatXpScale(Creature_Tier(speciesId, targetMaxHealth), Skills_WeaponTier(baseDamage), elite);
+}
+
+// (#3433) The perks of a landed melee hit on its event: the held item's damage stat on the health, its poise stat on the
+// poise, and the backstab stat on the health only when the hit landed on the target's back.
+void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem, DamageEvent& e) {
+    e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "damage");
+    e.poise *= (float)SkillPlay_MeleeStatOf(s, heldItem, "poise");
+    if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "backhit");
+}
+
+// (#3433) The XP events of one landed hit, in order: melee pays its hit once (no kill bonus: the table pays none), ranged
+// pays the hit and, when it took the last health, the kill. Nothing when the item trains no skill.
+std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
+    std::vector<SkillXpEvent> out;
+    const std::string skill = ranged ? Skills_RangedSkill(item) : Skills_WeaponSkill(item);
+    if (skill.empty()) return out;
+    const double n = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite); // (#3355) melee and ranged share the XP formula
+    out.push_back({ "hit_" + skill, n });
+    if (ranged && killed) out.push_back({ "kill_" + skill, n });
+    return out;
+}
+
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(false, heldItem, baseDamage, targetMaxHealth, false, speciesId, elite))
+        if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
 }
 
 // (#3359) Ranged combat.
-double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix) {
+// (#3433) The launcher's stat in any player's SkillState, the same way as the melee one.
+double SkillPlay_RangedStatOf(const SkillState& s, const std::string& launcherItem, const char* suffix) {
     const std::string skill = Skills_RangedSkill(launcherItem);
     if (skill.empty()) return 1.0;
-    return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
+    return Skills_Stat(s, skill + "_" + suffix);
 }
 
-void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed) {
-    const std::string skill = Skills_RangedSkill(launcherItem);
-    if (skill.empty()) return;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(shotDamage));
-    if (gSkillEvent) gSkillEvent(("hit_" + skill).c_str(), n, Vector3{});
-    if (killed && gSkillEvent) gSkillEvent(("kill_" + skill).c_str(), n, Vector3{});
+double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix) {
+    return SkillPlay_RangedStatOf(LocalSession().skills, launcherItem, suffix);
+}
+
+// (#3433) The perks of a landed shot on its event: the launcher's damage stat on both components, its poise stat on the poise.
+void SkillPlay_ApplyShotPerks(const SkillState& s, const std::string& launcherItem, DamageEvent& e) {
+    const float d = (float)SkillPlay_RangedStatOf(s, launcherItem, "damage");
+    e.amount *= d;
+    e.extraAmount *= d;
+    e.poise *= (float)SkillPlay_RangedStatOf(s, launcherItem, "poise");
+}
+
+// (#3433) The item's skill crit perks on the weapon's own crit: the stat is a multiplier of the base (1: no ranks), so only
+// its part above 1 is added. ranged: the launcher's ranged skill (a bow is Bows); else the held item's melee skill.
+CritStats SkillPlay_CritStatsOf(const SkillState& s, const std::string& item, bool ranged, CritStats base) {
+    const double chance = ranged ? SkillPlay_RangedStatOf(s, item, "crit_chance") : SkillPlay_MeleeStatOf(s, item, "crit_chance");
+    const double bonus = ranged ? SkillPlay_RangedStatOf(s, item, "crit_dmg") : SkillPlay_MeleeStatOf(s, item, "crit_dmg");
+    return CritStats{ base.chance + (float)(chance - 1.0), base.bonus + (float)(bonus - 1.0) };
+}
+
+// (#3433) The launcher's perks as the shot leaves the hand: the "speed" stat on its velocity (m/s), the crit stats as
+// SkillPlay_CritStatsOf adds them, and the "recover" stat on the chance the shot is recovered (arrow_saver, recovery).
+void SkillPlay_ApplyShotLaunch(const SkillState& s, const std::string& launcherItem, ProjSpawn& out) {
+    const float speed = (float)SkillPlay_RangedStatOf(s, launcherItem, "speed");
+    out.vel = Vector3Scale(out.vel, speed);
+    const CritStats crit = SkillPlay_CritStatsOf(s, launcherItem, true, CritStats{ out.critChance, out.critBonus });
+    out.critChance = crit.chance;
+    out.critBonus = crit.bonus;
+    out.recoverBonus += (float)(SkillPlay_RangedStatOf(s, launcherItem, "recover") - 1.0);
+}
+
+void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcherItem, shotDamage, targetMaxHealth, killed, speciesId, elite))
+        if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
 }
 
 void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass) {
@@ -229,6 +289,27 @@ TEST(SkillPlayRanged, NoSkillNoXp) {
     EXPECT_TRUE(rec.events.empty());
 }
 
+// (#3355) A ranged hit pays the species' real tier (the creature tier file) and the elite flag - not the max-health
+// band - the same way the melee hit does.
+TEST(SkillPlayRanged, RealTierAndElite) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillEventRecorder rec;
+    const double w = Skills_WeaponTier(9.0f); // the shot's weapon tier at a damage of 9
+    // (a) hornhide is tier 2 in creature_tiers.txt; its 40 max health is band 3, so the two scales differ.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide");
+    ASSERT_EQ(rec.events.size(), 1u);
+    EXPECT_EQ(rec.events[0].first, "hit_bows");
+    EXPECT_DOUBLE_EQ(rec.events[0].second, Skills_CombatXpScale(2, (int)w));
+    // (b) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide", true);
+    ASSERT_EQ(rec.events.size(), 2u);
+    EXPECT_DOUBLE_EQ(rec.events[1].second, 3.0 * Skills_CombatXpScale(2, (int)w));
+    // (c) no species id: the health band.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "");
+    ASSERT_EQ(rec.events.size(), 3u);
+    EXPECT_NEAR(rec.events[2].second, 3.24, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2";
+}
+
 TEST(SkillPlayRanged, StatReadsLocalRanks) {
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     LocalSession().skills.ranks["steady_aim"] = 10;
@@ -236,5 +317,167 @@ TEST(SkillPlayRanged, StatReadsLocalRanks) {
     EXPECT_DOUBLE_EQ(SkillPlay_RangedStat("weapon_sling", "damage"), 1.0);
     EXPECT_DOUBLE_EQ(SkillPlay_RangedStat("weapon_sword", "damage"), 1.0);
     LocalSession().skills.ranks.erase("steady_aim");
+}
+
+namespace {
+struct SkillPlayTierGuard { // the shipped tier table back after a test swaps it through CreatureTiers_LoadText
+    ~SkillPlayTierGuard() { CreatureTiers_Load(); }
+};
+}
+
+// (#3355) Melee kill XP reads the species' real tier (the creature tier file), the elite flag and the held weapon's
+// tier - not the creature's max-health band - and falls back to the band when the species is not listed.
+TEST(SkillPlayXp, RealTierAndElite) {
+    SkillPlayTierGuard guard;
+    ASSERT_TRUE(CreatureTiers_Load());
+    const double weapon = Skills_WeaponTier(8.0f); // the held weapon's tier at a base damage of 8
+    // (a) the species' file tier wins over the health band: cave_scavenger is tier 1 in the file, its 40 max health is
+    // band 3, so the two scales differ (1.8^0 vs 1.8^2) and the file's tier is the one paid.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(1, (int)weapon));
+    EXPECT_NE(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon))
+        << "the file's tier 1 beats the band's tier 3";
+    // (b) another species reads its own row: lost_miner is tier 2.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"), Skills_CombatXpScale(2, (int)weapon));
+    // (c) an unlisted species falls back to the old band formula.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "x_unlisted"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
+    // (d) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner", true), 3.0 * SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"));
+    // (e) an empty species id is no species: the band.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, ""), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
+}
+
+// ---- Unit tests (#3433): the pure helpers, on a SkillState of their own (the host's joined players) ----
+TEST(SkillPlayJoined, HitEventsMelee) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(false, "weapon_sword", 8.0f, 40.0f, true, "", false);
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].event, "hit_" + Skills_WeaponSkill("weapon_sword"));
+    EXPECT_DOUBLE_EQ(ev[0].n, SkillPlay_MeleeXp(8.0f, 40.0f)) << "melee pays no kill bonus: killed is ignored";
+}
+
+TEST(SkillPlayJoined, HitEventsRanged) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const std::vector<SkillXpEvent> ev = SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, true, "", false);
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0].event, "hit_bows");
+    EXPECT_NEAR(ev[0].n, 3.24, 1e-9);
+    EXPECT_EQ(ev[1].event, "kill_bows");
+    EXPECT_NEAR(ev[1].n, 3.24, 1e-9);
+    EXPECT_EQ(SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, false, "", false).size(), 1u) << "no kill, no kill event";
+    EXPECT_TRUE(SkillPlay_HitEvents(true, "weapon_sword", 9.0f, 40.0f, true, "", false).empty()) << "a sword trains no ranged skill";
+}
+
+TEST(SkillPlayJoined, JoinedGetsOnlyTheirXp) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    LocalSession().skills = SkillState{}; // the host keeps a joined player's skills of its own: not here
+    SkillState joined, host;
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, "weapon_bow", 9.0f, 40.0f, false, "", false))
+        Skills_Event(joined, ev.event, ev.n, 1.0);
+    const std::string skill = Skills_RangedSkill("weapon_bow");
+    EXPECT_GT(joined.xp[skill], 0.0) << "the joined player earned the bows XP on its own state";
+    EXPECT_TRUE(host.xp.empty());
+    EXPECT_TRUE(LocalSession().skills.xp.empty());
+}
+
+TEST(SkillPlayJoined, PerksScaleTheirHit) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["steady_aim"] = 10;
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.extraAmount = 5.0f;
+    e.poise = 10.0f;
+    SkillPlay_ApplyShotPerks(s, "weapon_bow", e);
+    EXPECT_NEAR(e.amount, 12.0, 1e-6) << "damage +2% a rank x 10 ranks";
+    EXPECT_NEAR(e.extraAmount, 6.0, 1e-6);
+    EXPECT_DOUBLE_EQ(e.poise, 10.0f * (float)SkillPlay_RangedStatOf(s, "weapon_bow", "poise"));
+    DamageEvent plain; // no ranks: the stat is 1 and the event is unchanged
+    plain.amount = 10.0f;
+    plain.extraAmount = 5.0f;
+    plain.poise = 10.0f;
+    SkillState none;
+    SkillPlay_ApplyShotPerks(none, "weapon_bow", plain);
+    EXPECT_DOUBLE_EQ(plain.amount, 10.0f);
+    EXPECT_DOUBLE_EQ(plain.extraAmount, 5.0f);
+    EXPECT_DOUBLE_EQ(plain.poise, 10.0f);
+    EXPECT_DOUBLE_EQ(SkillPlay_RangedStat("weapon_bow", "damage"), 1.0) << "the helper never touches the local player's state";
+}
+
+TEST(SkillPlayJoined, MeleePerksScale) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["keen_edge"] = 10; // slice A: Blades' damage, +2% a rank
+    const float dmg = (float)SkillPlay_MeleeStatOf(s, "weapon_sword", "damage");
+    EXPECT_GT(dmg, 1.0f);
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.poise = 10.0f;
+    SkillPlay_ApplyMeleePerks(s, "weapon_sword", e);
+    EXPECT_DOUBLE_EQ(e.amount, 10.0f * dmg);
+    EXPECT_DOUBLE_EQ(e.poise, 10.0f * (float)SkillPlay_MeleeStatOf(s, "weapon_sword", "poise"));
+}
+
+// ---- Unit tests (#3433 PR 2): the backstab, crit and shot-launch hooks on a SkillState of their own ----
+TEST(SkillPlayExtras, BackHitOnlyFromBehind) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["backstab"] = 10; // Knives and Unarmed: back-hit damage +4% a rank
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.fromBehind = true;
+    SkillPlay_ApplyMeleePerks(s, "weapon_knife", e);
+    EXPECT_NEAR(e.amount, 14.0, 1e-5) << "damage 10 x backhit 1.4 (+4% x 10 ranks)";
+    DamageEvent front;
+    front.amount = 10.0f;
+    front.fromBehind = false;
+    SkillPlay_ApplyMeleePerks(s, "weapon_knife", front);
+    EXPECT_NEAR(front.amount, 10.0, 1e-5) << "no back, no backstab";
+    DamageEvent sword;
+    sword.amount = 10.0f;
+    sword.fromBehind = true;
+    SkillPlay_ApplyMeleePerks(s, "weapon_sword", sword);
+    EXPECT_NEAR(sword.amount, 10.0, 1e-5) << "Blades has no backstab";
+}
+
+TEST(SkillPlayExtras, CritStatsAdd) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["vital_points"] = 5; // crit chance +1% a rank
+    s.ranks["ambush"] = 5;       // crit damage +6% a rank
+    const CritStats r = SkillPlay_CritStatsOf(s, "weapon_knife", false, CritStats{ 0.1f, 0.5f });
+    EXPECT_NEAR(r.chance, 0.15, 1e-5) << "0.1 + 5 x 0.01";
+    EXPECT_NEAR(r.bonus, 0.8, 1e-5) << "0.5 + 5 x 0.06";
+    const CritStats plain = SkillPlay_CritStatsOf(s, "weapon_sword", false, CritStats{ 0.1f, 0.5f });
+    EXPECT_FLOAT_EQ(plain.chance, 0.1f) << "Blades has no crit perk";
+    EXPECT_FLOAT_EQ(plain.bonus, 0.5f);
+    SkillState s2;
+    s2.ranks["shot_placement"] = 10; // Firearms crit chance +0.5% a rank
+    const CritStats bow = SkillPlay_CritStatsOf(s2, "weapon_bow", true, CritStats{});
+    EXPECT_FLOAT_EQ(bow.chance, 0.0f) << "a bow is Bows, not Firearms";
+    EXPECT_FLOAT_EQ(bow.bonus, 0.0f);
+}
+
+TEST(SkillPlayExtras, ShotLaunch) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["light_shafts"] = 4; // bows: arrows fly 4% faster a rank
+    s.ranks["arrow_saver"] = 5;  // bows: arrows are recovered 3% more often a rank
+    ProjSpawn p;
+    p.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(s, "weapon_bow", p);
+    EXPECT_NEAR(p.vel.z, 11.6, 1e-4) << "10 m/s x 1.16 (4 ranks x 4%)";
+    EXPECT_NEAR(p.recoverBonus, 0.15, 1e-4) << "5 ranks x 3%";
+    EXPECT_FLOAT_EQ(p.critChance, 0.0f) << "Bows has no crit perk";
+    ProjSpawn plain;
+    plain.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(SkillState{}, "weapon_bow", plain);
+    EXPECT_FLOAT_EQ(plain.vel.z, 10.0f);
+    EXPECT_FLOAT_EQ(plain.recoverBonus, 0.0f);
+    SkillState s3;
+    s3.ranks["recovery"] = 5; // thrown: thrown weapons are recovered 4% more often a rank
+    ProjSpawn thrown;
+    thrown.vel = Vector3{ 0.0f, 0.0f, 10.0f };
+    SkillPlay_ApplyShotLaunch(s3, "weapon_spear", thrown);
+    EXPECT_NEAR(thrown.recoverBonus, 0.2, 1e-4) << "5 ranks x 4%";
 }
 #endif
