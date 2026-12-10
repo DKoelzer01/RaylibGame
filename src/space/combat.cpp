@@ -43,7 +43,7 @@ static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
 
 // (#1218) Bucklers, round and tower shields (defense.h); RAYLIBGAME_COMBAT4=0: the wooden shield only, as before.
-static bool IsShield(const std::string& id) { return Combat4_On() ? Shield_Of(id) != nullptr : id == "wooden_shield"; }
+bool Combat_IsShield(const std::string& id) { return Combat4_On() ? Shield_Of(id) != nullptr : id == "wooden_shield"; }
 static const ShieldSpec& ShieldFor(const std::string& id) { static const ShieldSpec* round = Shield_Of("wooden_shield"); const ShieldSpec* s = Shield_Of(id); return s ? *s : *round; }
 
 void Combat_RefreshArmour(SurvivalState& sv, float weaponKg) {
@@ -69,30 +69,23 @@ static bool RmbUsedByHand(const PlayerSession& s) {
     return t == ToolType::Hoe; // (its RMB tills; #1085: a shovel no longer does)
 }
 
-void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
-    SurvivalState& sv = s.survival;
-    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
-    float weaponKg = 0.0f;
-    if (const ComposedClass* cc = Composed_Class(h.id)) {
-        if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
-    }
-    Combat_RefreshArmour(sv, weaponKg);
-    // (#3358: Armour perks, by the worn set's load class)
-    { const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(s.skills, "armour_load") * Skills_Stat(s.skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(s.skills, "armour_" + cls + "_flat"); }
-    // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
-    s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
-    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(s.skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(s.skills, "shields_parry_window"); }
+void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
+    const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
+}
+
+void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
+    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(offHandId); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
     // the block. After each tap a short recovery before the next can parry (no spamming the window).
     const double now = SimTime();
-    const bool held = s.terrainTool.rmbBlocks && (in.down(Act::Secondary) || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
+    const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
     if (held && !sv.rmbHeld) {
         sv.rmbDownAt = now;
         if (Combat4_On() && now >= sv.parryReadyAt) {
             sv.parryStartedAt = now; sv.parryLanded = false;
             sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
-            if (&s == &LocalSession()) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
+            if (announceParry) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
         }
     }
     sv.rmbHeld = held;
@@ -101,7 +94,47 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
-    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(s.skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
+    if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
+}
+
+void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in) {
+    if (!Combat4_On() || sv.dead) return;
+    const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
+    if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
+    if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
+    sv.staminaEmpty = sv.stamina <= 0.0f;
+    if (sv.windedLeft > 0.0f) { sv.windedLeft = std::max(0.0f, sv.windedLeft - dt); p.statusSpeed *= DefenseTune::kWindedWalk; }
+    if (sv.blocking) p.statusSpeed *= ShieldFor(offHandId).raisedWalk;
+    sv.dodgeInvuln = std::max(0.0f, sv.dodgeInvuln - dt);
+    // A dodge: double-tap a direction (Settings, on by default), or the dodge key toward the held direction (back if none).
+    static const Act kDirs[4] = { Act::Forward, Act::Back, Act::Left, Act::Right };
+    int dir = -1;
+    if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
+    if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
+    if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) {
+        const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
+        const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
+        const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
+        p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime;
+        sv.dodgeInvuln = DefenseTune::kDodgeInvuln;
+        sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale; sv.staminaUsedAt = SimTime();
+        ++sv.dodges;
+    }
+}
+
+void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
+    SurvivalState& sv = s.survival;
+    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
+    float weaponKg = 0.0f;
+    if (const ComposedClass* cc = Composed_Class(h.id)) {
+        if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
+    }
+    Combat_RefreshArmour(sv, weaponKg);
+    Combat_ApplyArmourPerks(sv, s.skills);
+    // (#3358: Armour perks, by the worn set's load class)
+    // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
+    s.terrainTool.rmbBlocks = Combat_IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
+    Combat_BlockStepFor(sv, s.skills, s.inventory.offHand().id, s.terrainTool.rmbBlocks, in.down(Act::Secondary), dt, &s == &LocalSession());
     // (#1215) Status effects: their damage over time, and chill's slow (frozen: no moving) on the walk speed.
     if (Combat1_On() && !sv.dead) {
         if (sv.status.interrupted) ++sv.shocks; // (#1216) seen by the melee wind-up before Status_Step clears it
@@ -117,31 +150,7 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         Poise_Step(sv.poise, dt);
         if (Poise_Staggered(sv.poise)) s.player.statusSpeed *= PoiseTune::kPlayerStaggerSlow;
     }
-    // (#1218) Sprinting spends stamina; run dry, the player is winded; a raised tower shield slows; the dodge.
-    if (Combat4_On() && !sv.dead) {
-        Player& p = s.player;
-        const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
-        if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
-        if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
-        sv.staminaEmpty = sv.stamina <= 0.0f;
-        if (sv.windedLeft > 0.0f) { sv.windedLeft = std::max(0.0f, sv.windedLeft - dt); p.statusSpeed *= DefenseTune::kWindedWalk; }
-        if (sv.blocking) p.statusSpeed *= ShieldFor(s.inventory.offHand().id).raisedWalk;
-        sv.dodgeInvuln = std::max(0.0f, sv.dodgeInvuln - dt);
-        // A dodge: double-tap a direction (Settings, on by default), or the dodge key toward the held direction (back if none).
-        static const Act kDirs[4] = { Act::Forward, Act::Back, Act::Left, Act::Right };
-        int dir = -1;
-        if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
-        if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
-        if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) {
-            const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
-            const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
-            const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
-            p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime;
-            sv.dodgeInvuln = DefenseTune::kDodgeInvuln;
-            sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale; sv.staminaUsedAt = SimTime();
-            ++sv.dodges;
-        }
-    }
+    Combat_MoveStepFor(sv, s.player, s.skills, s.inventory.offHand().id, dt, in);
     PickUpGraves(s);
 }
 
@@ -161,6 +170,17 @@ bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
 bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
 bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted) { return predicted ? false : Crit_Roll(e, c); }
 
+// (#3433) The defence XP one hit pays, in order: a parry, a block, or a blow the armour stopped.
+std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r) {
+    const double n = Skills_CombatXpScale(Skills_DamageTier(e.amount), 0);
+    std::vector<SkillXpEvent> evs;
+    if (r.parried) evs.push_back({ "parry", n });
+    else if (r.blocked) evs.push_back({ "block", n });
+    if (r.dealt > 0.0f && !r.dodged && !r.parried && e.kind != DamageKind::Other && sv.resist.armour > 0.0f)
+        evs.push_back({ std::string("armour_hit_") + LoadClass_Name(sv.loadClass), n });
+    return evs;
+}
+
 DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
     // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
@@ -171,18 +191,14 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
         if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
     }
     // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
-    if (&s == &LocalSession()) {
-        if (r.parried) SkillPlay_DefendXp("parry", e.amount, nullptr);
-        else if (r.blocked) SkillPlay_DefendXp("block", e.amount, nullptr);
-        if (r.dealt > 0.0f && !r.dodged && !r.parried && e.kind != DamageKind::Other && s.survival.resist.armour > 0.0f) SkillPlay_DefendXp("armour_hit", e.amount, LoadClass_Name(s.survival.loadClass));
-    }
+    if (&s == &LocalSession()) { for (const SkillXpEvent& ev : Combat_DefendEvents(s.survival, e, r)) if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{}); }
     return r;
 }
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e) {
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
-    if (&sv != &LocalSession().survival) Combat_RefreshArmour(sv, 0.0f); // (#1220) a server's remote player never runs Combat_Step
+    if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
     // (#1218) A dodge's invulnerability: the hit passes through.
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
@@ -1221,6 +1237,109 @@ TEST(Combat, CritPredictedNeverRolls) {
         EXPECT_TRUE(copy2.crit);
         EXPECT_GT(copy2.amount, 10.0f);
     }
+}
+
+// (#3433) The defence XP one hit pays, in order; nothing when a dodge let it pass.
+TEST(Combat, DefenceEvents) {
+    SurvivalState sv;
+    Player p;
+    DamageEvent e; e.amount = 12.0f; // tier 2 -> n 1.8
+    DamageResult r; r.parried = true;
+    const std::vector<SkillXpEvent> parried = Combat_DefendEvents(sv, e, r);
+    ASSERT_EQ(parried.size(), 1u);
+    EXPECT_EQ(parried[0].event, "parry");
+    EXPECT_NEAR(parried[0].n, 1.8, 1e-9);
+
+    DamageResult b; b.blocked = true; b.dealt = 4.0f;
+    sv.resist.armour = 2.0f;
+    const std::vector<SkillXpEvent> both = Combat_DefendEvents(sv, e, b);
+    ASSERT_EQ(both.size(), 2u);
+    EXPECT_EQ(both[0].event, "block");
+    EXPECT_NEAR(both[0].n, 1.8, 1e-9);
+    EXPECT_EQ(both[1].event, "armour_hit_light");
+    EXPECT_NEAR(both[1].n, 1.8, 1e-9);
+
+    DamageEvent small; small.amount = 5.0f; // tier 1 -> n 1.0
+    DamageResult light; light.dealt = 5.0f;
+    sv.resist.armour = 1.0f;
+    const std::vector<SkillXpEvent> armourOnly = Combat_DefendEvents(sv, small, light);
+    ASSERT_EQ(armourOnly.size(), 1u);
+    EXPECT_EQ(armourOnly[0].event, "armour_hit_light");
+    EXPECT_NEAR(armourOnly[0].n, 1.0, 1e-9);
+    sv.loadClass = LoadClass::Heavy;
+    const std::vector<SkillXpEvent> heavy = Combat_DefendEvents(sv, small, light);
+    ASSERT_EQ(heavy.size(), 1u);
+    EXPECT_EQ(heavy[0].event, "armour_hit_heavy");
+    EXPECT_NEAR(heavy[0].n, 1.0, 1e-9);
+
+    DamageResult dodge; dodge.dodged = true; dodge.dealt = 3.0f;
+    EXPECT_TRUE(Combat_DefendEvents(sv, small, dodge).empty());
+}
+
+// (#3433) A non-local player's hit re-applies the armour perks the refresh overwrote.
+TEST(Combat, DefenceArmourPerks) {
+    ASSERT_TRUE(Armour_Load());
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    Player p;
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee; // no source: it lands
+    const float base = Armour_StaminaScale(Armour_LoadClassOf(0.0f));
+    SurvivalState sv;
+    SkillState sk;
+    sk.ranks["conditioning"] = 5; // armour_load -0.02 a rank -> x0.9
+    const DamageResult r = Combat_DamageFor(sv, p, e, &sk);
+    EXPECT_NEAR(sv.staminaScale, base * 0.9f, 1e-4f);
+    EXPECT_GT(r.dealt, 0.0f);
+    SurvivalState sv2;
+    Combat_DamageFor(sv2, p, e); // the 3-arg form: no perks
+    EXPECT_NEAR(sv2.staminaScale, base, 1e-4f);
+}
+
+TEST(Combat, DefenceBlockStep) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    sk.ranks["firm_stance"] = 5;
+    sk.ranks["parry_timing"] = 3;
+    SurvivalState sv;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_FLOAT_EQ(sv.shieldStops, 0.80f);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.34287f, 1e-5f);
+    EXPECT_FLOAT_EQ(sv.parryStartedAt, 0.0);
+    EXPECT_NEAR(sv.parryReadyAt, 0.74287, 1e-5);
+    EXPECT_TRUE(sv.parrying);
+    EXPECT_FALSE(sv.blocking);
+
+    const double ready = sv.parryReadyAt;
+    sv.rmbDownAt = -1.0;
+    sv.parryStartedAt = -1e9;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.blocking);
+    EXPECT_FALSE(sv.parrying);
+    EXPECT_DOUBLE_EQ(sv.parryReadyAt, ready);
+}
+
+TEST(Combat, DefenceMoveStep) {
+    SkillState sk;
+    Player p;
+    p.grounded = true;
+    SurvivalState sv;
+    sv.stamina = 0.0f;
+    PlayerInput in;
+    Combat_MoveStepFor(sv, p, sk, "", SimDt(), in);
+    EXPECT_NEAR(sv.windedLeft, 1.5f - SimDt(), 1e-5f);
+    EXPECT_FLOAT_EQ(p.statusSpeed, 0.7f);
+
+    Player p2;
+    p2.grounded = true;
+    SurvivalState sv2;
+    PlayerInput in2;
+    in2.press(Act::Dodge);
+    Combat_MoveStepFor(sv2, p2, sk, "", SimDt(), in2);
+    EXPECT_FLOAT_EQ(sv2.dodgeInvuln, 0.2f);
+    EXPECT_FLOAT_EQ(sv2.stamina, 80.0f);
+    EXPECT_FLOAT_EQ(p2.dodgeLeft, 0.45f);
+    EXPECT_FLOAT_EQ(p2.dodgeDir.x, 0.0f);
+    EXPECT_FLOAT_EQ(p2.dodgeDir.y, 0.0f);
+    EXPECT_FLOAT_EQ(p2.dodgeDir.z, -1.0f);
 }
 
 TEST(Combat, RareArmourReducesAHit) {
