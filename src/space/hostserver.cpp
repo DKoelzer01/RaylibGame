@@ -315,7 +315,7 @@ namespace {
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
-    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = "", const std::string& data = ""); // (below, #3472)
+    std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = std::string(), const std::string& data = std::string()); // (below, #3472)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     template <class M> void SendToJoined(const M& m); // (below)
     // ---- #334 animals ----
@@ -1296,7 +1296,7 @@ namespace {
                 Combat_DropFor(rm.player.nearest->name, rm.player.nearest->toLocalD(rm.player.position), s, "");
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
     }
-    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0) { // flags (#1509): 1 heavy, 2 from behind
+    void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
         const int i = Animals_FindNet(netId);
@@ -1323,7 +1323,7 @@ namespace {
             return;
         }
         const std::string held = HeldItem(session); // (#1868) only if the player has it
-        const std::string heldData = RemoteHeldData(session, held);
+        const std::string heldData = RemoteHeldData(session, held, item, data);
         // (#1509) The hit as the client's game makes it (animals.cpp MeleeFrame): its weapon's damage, type, poise and set
         // gems, through the typed path (resistances, poise, status). A light hit: heavy and from-behind don't come with the
         // request yet (a protocol change).
@@ -1972,15 +1972,18 @@ namespace {
     // (#1446) Each remote player's journal of items with their own data (added, taken, record changed) as InventoryDeltas,
     // in order, once a tick; an offline player's journal is dropped (their client gets their record on the next join).
     // (#1449) A remote player's tool by its loadout id: a composed class takes its parts from that player's own copy (the
-    // first held: the loadout names only the id), never from gToolDataOf (the server's local player).
-    // (#3472) The record of that player's held composed copy: the client names the one it swung (item, data); a record it
-    // doesn't hold takes the first held copy with a record.
+    // held copy, named by id), never from gToolDataOf (the server's local player).
+    // (#3472) The record of that player's held composed copy: the client names the one it swung (item, data). The fallback to
+    // the first held copy with a record is safe: the id is still checked against the player's own inventory, so the worst case
+    // is the copy chosen before #3472, never an item the player does not own.
     std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item, const std::string& data) { // (#1219) the record of that player's held composed copy
         if (!Composed_Is(held)) return {};
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return {};
         const Inventory& inv = rit->second.inventory;
-        if (item == held && !data.empty() && inv.findInstance(held, data) >= 0) return data;
+        // (#3472) The client's copy by its record: findInstance looks the record up among the player's own cells, so a record
+        // the player does not hold takes no data here.
+        if (Composed_Is(held) && item == held && !data.empty()) { const int cell = inv.findInstance(held, data); if (cell >= 0) return data; }
         for (const InvSlot& c : inv.grid()) if (c.id == held && c.hasData()) return c.data;
         return {};
     }
@@ -2989,7 +2992,7 @@ namespace {
             case NetMsg::AnimalHit: { // (#334) a swing at an animal: checked and applied here
                 MsgAnimalHit h;
                 if (!it->second.joined || !NetRead(r, h)) return;
-                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags);
+                OnAnimalHit(world, it->second.session, h.netId, h.action, h.flags, h.item, h.data);
                 return;
             }
             case NetMsg::Fire: { // (#1222) a throw or shot: made, paid and flown here
