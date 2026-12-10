@@ -4296,8 +4296,10 @@ static ChunkWaterGen GeneratedWaterOf(const DensityField& field, Vector3 origin,
 // the terrain (the chunk's own density) are dropped, so the water meets the shore at the chunk's resolution; the
 // generated water also stays out of caves under it (only over the original bed), the simulated water does not
 // (cave water, dug channels). The vertex's second texcoord carries the fluid kind (water.fs colours it).
-static constexpr float kSkin = 0.15f; // m: water shallower than this over the ground is not drawn (MeshChunkWater)
-static constexpr float kSkinMoving = 0.02f; // m: the same for moving water (#649: films are lifted ~5 cm, waterfield.cpp)
+// m: water within this of the ground is not drawn (MeshChunkWater). One value for awake and sleeping water (#3420, user 2026-12-09: resting
+// water under 15 cm shows; the old 15 cm skin for sleeping bricks hid it and cut the film's edge in straight lines at brick borders).
+// Which cells are films at all is decided per cell in waterfield.cpp (kFilmMin); films are lifted ~5 cm there.
+static constexpr float kSkin = 0.02f;
 static std::atomic<long long> gWaterPhaseNs[4];
 static std::atomic<long long> gWaterSamples[2]; // exact water density samples, all samples (#381)
 void ChunkWaterPhases(long long out[6]) { for (int i = 0; i < 4; ++i) out[i] = gWaterPhaseNs[i].load(); out[4] = gWaterSamples[0].load(); out[5] = gWaterSamples[1].load(); }
@@ -4647,12 +4649,10 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
             const Vector3 wc = Vector3Add(origin, Vector3Scale(c, stride));
             const bool covered = simKind && sim.covered(wc);
             if (covered) {
-                // Simulated water as a skin over the ground (under ~15 cm deep): not drawn. Its plane at the ground's own
-                // height broke up over every ripple of the bed into a grid of spikes (the films a drained pond leaves).
-                // Generated shores keep their shallow band (#382 review). Moving water keeps a thinner skin (#649): a film running
-                // over the ground is drawn (it was hidden, so the water seemed to skip to where it pooled).
-                const float skin = sim.moving(wc) ? kSkinMoving : kSkin;
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -skin / stride);
+                // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
+                // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
+                // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
+                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
                 if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
             } else {
                 if (!genKind) continue;
