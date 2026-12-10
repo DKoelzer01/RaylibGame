@@ -222,6 +222,33 @@ SCENARIO("perf/parts-scale") {
         c.metric(p + "lit part draws a frame", st.litDraws / (double)sorted.size());
         c.metric(p + "shadow part draws a frame", st.depthDraws / (double)sorted.size());
         c.metric(p + "draw calls a frame", calls / (double)sorted.size());
+        if (getenv("RAYLIBGAME_PARTS_SCALE_PROFILE")) { printf("parts-scale: profile of view %s\n", kViews[v]); Profiler_PrintSummary(); fflush(stdout); } // the zones of this view's 120-frame window
+        return true;
+    });
+
+    s.step("save and load", 100000.0, [](ScenarioCtx& c) { // write the whole set out and read it back: round-trip cost at scale
+        PlotSet& ps = *c.body->plots;
+        const int before = ps.partCount();
+        FILE* f = tmpfile();
+        if (!f) { c.note("parts-scale: tmpfile failed"); return true; }
+        double saveMs = 0.0, loadMs = 0.0;
+        Clock::time_point t = Clock::now(); // wall-clock: a timing metric
+        ps.save(f);
+        saveMs = MsSince(t);
+        long bytes = ftell(f);
+        rewind(f);
+        PlotSet loaded;
+        t = Clock::now(); // wall-clock: a timing metric
+        bool ok = loaded.load(f);
+        loadMs = MsSince(t);
+        fclose(f);
+        c.eq("save/load ok", ok ? 1 : 0, 1);
+        c.eq("save/load parts", loaded.partCount(), before);
+        c.metric("save: wall", saveMs, "ms");
+        c.metric("load: wall", loadMs, "ms");
+        c.metric("save: bytes", bytes / 1048576.0, "MB");
+        c.metric("save: per part", 1000.0 * saveMs / std::max(1, before), "us");
+        c.metric("load: per part", 1000.0 * loadMs / std::max(1, before), "us");
         return true;
     });
 }
