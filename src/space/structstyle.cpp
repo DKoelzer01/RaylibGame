@@ -112,6 +112,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "win_spacing") s.windowSpacing = std::atoi(val.c_str());
                 else if (key == "win_shutters") s.windowShutters = (val == "1");
                 else if (key == "win_sill_out") s.windowSillOut = (val == "yes" || val == "1");
+                else if (key == "win_recess") s.windowRecess = (val == "yes" || val == "1"); // (#3244 P1)
                 else if (key == "door_w") s.doorW = std::atoi(val.c_str());
                 else if (key == "door_h") s.doorH = std::atoi(val.c_str());
                 else if (key == "door_top") s.doorTop = val;
