@@ -153,6 +153,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "waterfield.h"
 #include "waterworks.h"
 #include "avatar.h"
+#include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
 #include "soundscape.h"
 #include "watercaves.h"
@@ -440,6 +441,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         DungeonTraps_Reset();
         CaveGas_Reset();
         Combat_Reset();
+        DamageNumbers_Reset(); // (#3388)
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
         Events_Reset();
@@ -14903,6 +14905,7 @@ int main(int argc, char** argv)
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
                 if (!noHud && !gHeadless && !gNoRender) { // --no-hud: clean shots (the menu slides, #386); --headless: nothing (#311); no-render (#2130)
                 Avatar_DrawNameplates(world, gAvatars);
+                if (settings.damageNumbers && !GameUI_InventoryOpen()) { DamageNumbers_Update(GetFrameTime()); DamageNumbers_Draw(world); } // (#3388) real time: a hit-stop does not freeze them
                 // (#889 follow-up) While the game window is open the HUD is not drawn: its toasts, pickup lines and
                 // readouts showed through the window's panels. (The window draws its own toasts over it: GameUI_Draw.)
                 if (!GameUI_InventoryOpen()) {
