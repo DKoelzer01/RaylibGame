@@ -48,6 +48,7 @@
 #include "craftplan.h"
 #include "skills.h"
 #include "skillplay.h" // (#3377) the swap range: a camp, bed or bench at the player's feet
+#include "gearbenchplay.h" // (#3353) the anvil's reach and the bench action on the server's copy
 #include "magicsight.h"
 #include "magic.h"
 #include "potions.h"
@@ -1125,6 +1126,7 @@ namespace {
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
+    int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
         for (const auto& [conn, p] : peers) {
@@ -2820,6 +2822,22 @@ namespace {
                 ++skillSlots;
                 return;
             }
+            case NetMsg::GearBench: { // (#3353) salvage a gear copy or add a chosen affix to a plain one at an anvil: the server's inventory and shards decide
+                MsgGearBench q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Player::NetState feet; const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                const double d = body ? GearBenchPlay_AnvilDistanceAt(*body, feet.local.toFloat()) : -1.0;
+                Inventory& inv = rit->second.inventory;
+                const auto before = AllAmounts(inv);
+                const uint64_t seed = ((uint64_t)(uint32_t)GetRandomValue(0, 0x7FFFFFFF) << 32) | (uint32_t)GetRandomValue(0, 0x7FFFFFFF);
+                const GearBenchResult res = GearBenchPlay_Apply(inv, q.op, q.item, q.data, q.affix, d, seed);
+                if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
+                ++gearBenchActs;
+                SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
+                return;
+            }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
                 MsgSetGem q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3472,6 +3490,8 @@ int Host_SkillSpendsRefused() { return skillSpendsRefused; }
 // (#3377 tests)
 int Host_SkillSlots() { return skillSlots; }
 int Host_SkillSlotsRefused() { return skillSlotsRefused; }
+int Host_GearBenchActs() { return gearBenchActs; }
+int Host_GearBenchRefused() { return gearBenchRefused; }
 double Host_TestSkillStat(uint32_t session, const std::string& stat) { // the remote's multiplier for that stat; -1: no such player
     auto it = remotes.find(session);
     return it == remotes.end() ? -1.0 : Skills_Stat(it->second.skills, stat);
