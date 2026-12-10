@@ -836,6 +836,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     // Aboard.
     Plot* plot = CurrentPlot();
     if (!plot) { state = RocketState::None; return; }
+    bool launched = false; // (#3504) Launch ran in this tick: its com/vel come from the pad body at the step's end already, so no flight step
     if (input) {
         if (in.down(Act::Sprint)) throttle = std::min(1.0f, throttle + dt * 0.6f);
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
@@ -852,13 +853,12 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         }
         if (in.hit(Act::WarpUp)) Rocket_SetWarp(warpLevel + 1);
         if (in.hit(Act::WarpDown)) Rocket_SetWarp(warpLevel - 1);
-        // Stations: K deploys the core (in orbit) or docks (near one); docked, T / Shift+T move fuel, U undocks.
-        if (in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
+        // Stations: docked, T / Shift+T move fuel, U undocks (K is handled after the flight step, below).
         if (in.hit(Act::Transfer) && Rocket_DockedAtStation()) {
             const float kg = Rocket_TransferFuel(in.down(Act::Sprint) ? -500.0f : 500.0f);
             GameUI_Toast(kg > 0.0f ? TextFormat("Took %.0f kg of fuel from the station", kg) : kg < 0.0f ? TextFormat("Gave the station %.0f kg of fuel", -kg) : "No fuel to move (or no room)");
         }
-        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) Rocket_Undock();
+        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) launched = Rocket_Undock();
         if (state == RocketState::OnPad && in.hit(Act::Use)) { Rocket_Exit(world); return; }
     }
     if (state == RocketState::OnPad) {
@@ -871,13 +871,16 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
+            launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
     if (state == RocketState::Flying) {
         SyncVehicle(world); // the simulated pose again (Rocket_View drew it between steps)
-        int steps = std::max(1, (int)ceil(dt / kMaxStep));
-        const float h = dt / steps;
-        for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        if (!launched) { // (#3504) not in the tick Launch ran
+            int steps = std::max(1, (int)ceil(dt / kMaxStep));
+            const float h = dt / steps;
+            for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        }
         if (state == RocketState::Flying) {
             SyncVehicle(world);
             if (Planetoid* b = FlightBody(world)) { // render interpolation (#315)
@@ -894,6 +897,9 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             player.velocity = vel;
         }
     }
+    // Stations: K docks (near one) or deploys the core (in orbit). (#3504) After the flight step: com/vel are at the step's
+    // end here, the instant advanceBodies and Station_Update already put the stations at (before it, a step of orbital motion apart).
+    if (input && in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
     // Warp only while coasting above the air: any burn, the air or leaving flight drops it to 1x.
     if (warpLevel > 0) {
         bool ok = state == RocketState::Flying && throttle <= 0.0f;
