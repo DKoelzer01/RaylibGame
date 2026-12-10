@@ -2797,8 +2797,9 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
           e.poise *= ge.poiseScale; }
         { const AddedDamage ad = Weapon_AddedDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#3368) the held copy's added elemental damage
           if (ad.amount > 0.0f) { e.extraAmount = Melee_Damage(ad.amount, gMelee); e.extraType = ad.type; } } // Melee_Damage applies the heavy factor as it does for the primary
-        Crit_RollAuthoritative(e, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()), gAnimalsReplicated); // (#3356) one roll per hit, both components (#3473) a replicated client's prediction never rolls
+        Crit_RollAuthoritative(e, SkillPlay_CritStatsOf(LocalSession().skills, HeldSkillItem(), false, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string())), gAnimalsReplicated); // (#3356) one roll per hit, both components (#3473) a replicated client's prediction never rolls
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
+        if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "backhit"); // (#3433) Backstab: a hit on its back
         { const CreatureSpec* fs = Creature_Spec(species[a.species].id); // (#1227) at its face: within its shield's arc of its facing
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
         survival.lastDealtAt = now;
