@@ -200,13 +200,14 @@ test; add a line when something goes wrong).
     (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
   - **Delegates first (user, 2026-12-08, #3184):** prefer a Qwen4 delegate (`delegate_request`, `tools/delegate.sh`) for
     writes; call code_worker directly only for what a delegate can't take.
-  - **Always wait (user, 2026-12-08, #3184):** every direct code_worker call is followed by `code_worker_wait` (minutes=1,
-    repeated until the job finishes). Never end a turn while a code_worker job is pending (a coordinator sat idle from
-    02:55 to 06:46 on 2026-12-08 after ending a turn with one queued).
-  - **Wait on delegates too (user, 2026-12-08, #3221):** never end a turn while waiting on a delegate. Nothing wakes a
-    session when a delegate finishes: keep checking `delegate_status` (with a background timer between checks) until it
-    reports done, then pick up its result (`delegate_report`, and `code_worker_wait` on the jobs it queued). A coordinator
-    idled from 08:37 to 10:29 on 2026-12-08 on a delegate that had finished at 08:34.
+  - **Waiting (user 2026-12-08 #3184, #3221; reworked 2026-12-10 #3584):** after submitting code_worker jobs or a delegate,
+    start ONE background wait: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/coord/wait-jobs.ps1 -Jobs
+    <id>,<id> -Delegates <name>` via the Bash tool with `run_in_background: true`, then do other work or end the turn; the
+    session wakes when it exits (exit 0 all done, 2 still pending after `-MaxMinutes` (default 180): start it again, 3 MCP
+    unreachable). Subagents (whose turn ending ends them) run it in the foreground with `-MaxMinutes 9` and a 600000 ms
+    tool timeout, repeating until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling calls. Then pick up the
+    result (`delegate_report`, the job output). (Two coordinators idled for hours on 2026-12-08 after ending a turn with a
+    job or delegate pending and nothing to wake them.)
   - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
     spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
     role that reads every diff before `ready`).
