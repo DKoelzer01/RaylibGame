@@ -519,6 +519,15 @@ the earlier playtest batches is in git history and the closed issues.
 - Verbatim (18:45 CST): "All fluids displace". Ground placed into lava (or any other fluid kind) displaces it the same way as
   water; kinds still never mix (a cell holding another fluid is skipped).
 
+## Water: how thin and how far a film is drawn (user, 2026-12-09 21:05 CST, #3420; causes note `Z:\claude-media\notes\water\2026-12-09-film-artefacts-causes-3420.md`)
+- How thin: a film is drawn from about 1 cm, PER CELL, not per brick ("Go with suggested"). One rule for awake and sleeping bricks
+  (`WaterField::FilmMinFill()`, 10 fill units at the 0.25 m cell); thinner water is not drawn in either state. The per-brick
+  `moving` split of the film lift and of the skin cull is gone; a drawn film is still lifted ~5 cm over its ground share (the
+  fluid's bed is stepped) until the film is draped on the terrain (a later task).
+- How far: films show to about 150 m, fading ("Go with suggested"). Not done yet (needs the film on the terrain at every level).
+- Resting water under 15 cm SHOWS. Verbatim: "yes it should show (likely causing the jagged edges as suddenly the thin water meshing
+  with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
+
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.

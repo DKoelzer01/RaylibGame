@@ -163,6 +163,7 @@ namespace Fluid {
     std::string DebugCell(const Planetoid& body, Vector3 local); // tests: "fill N flags SRTD"
     std::string DebugAwake();   // tests (#935): pending and awake bricks by state
     bool SteadyAt(const Planetoid& body, Vector3 local); // tests (#1131): the brick holding that point is in steady flow (#674)
+    float DrawnCurrentAt(const Planetoid& body, Vector3 local); // tests (#3417): the solver's current drawn there, m/s; -1: none published
 }
 
 #endif

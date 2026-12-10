@@ -220,6 +220,11 @@ bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  /
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
 int Host_SkillSpends();                                                        // (#920 tests) allowed
 int Host_SkillSpendsRefused();                                                 // (#920 tests) refused
+int Host_SkillSlots();                                                         // (#3377 tests) allowed
+int Host_SkillSlotsRefused();                                                  // (#3377 tests) refused
+double Host_TestSkillStat(uint32_t session, const std::string& stat);           // (#3377 tests) a stat's multiplier from the remote's skills; -1: no such player
+std::string Host_TestSlotted(uint32_t session);                                // (#3377 tests) its "keystone_slot" save lines
+bool Host_TestStationBeside(class Scene& world, uint32_t session);             // (#3377 tests) a campfire part at that remote player's feet
 bool Host_TestGive(uint32_t session, const std::string& item, int count); // (tests) into a remote player's inventory; count < 0 takes
 bool Host_TestGiveInstance(uint32_t session, const std::string& item, const std::string& data); // (#1219 tests) one item with its record (journalled)
 bool Host_HasInstance(uint32_t session, const std::string& item, const std::string& data);      // (#1219 tests) that copy is in its inventory
