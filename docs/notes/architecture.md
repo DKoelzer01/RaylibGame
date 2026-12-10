@@ -18,6 +18,14 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   now unclamped. The composite decodes, applies auto-exposure (log-average of a 64x36 sample grid, never brightens:
   nights stay as tuned), tonemaps (default "knee": today's look up to 0.8, highlights roll off; RAYLIBGAME_TONEMAP=aces|clip)
   and re-encodes. RAYLIBGAME_HDR=0 = the old RGBA8 target; RAYLIBGAME_EXPOSURE_LOG=1 prints exposure/luminance.
+- TAA (#1924, B1 #3410, B2 #3430; taa.h/.cpp, scenetarget.cpp, resources/post/taa.fs): `--aa taa` (settings value 4, file only until
+  B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
+  the composite (tonemapped, render size) against two R11F_G11F_B10F history textures: 3x3 un-jitter (Gaussian), camera-only
+  reprojection with `SceneTarget_TaaReprojection()` and the nearest depth, Catmull-Rom history, YCoCg variance clip (`RAYLIBGAME_TAA_CLIP`,
+  1.25), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
+  faintly. `RAYLIBGAME_TAA_JITTER=1` = jitter and bookkeeping without a resolve (B1), `=0` in the mode = the jitter held at zero,
+  `RAYLIBGAME_TAA_DEBUG=1` = red where history was clipped, magenta where rejected (feeds back into the history: a view only).
+  Frames differ by design under the jitter: compare TAA captures with the jitter held or not at all. Tests: `render/taa-resolve`.
 - Physical sky (#142, skyphys.*): Hillaire LUTs over an Earth-sized air shell (terra's 25 km of air is too short a path for red
   sunsets); the sky and the haze colour (not its amount: ~35 km visibility) come from it, 35% toward the old palette. On by
   default (user, 2026-11-18); RAYLIBGAME_SKY_PHYS=0 = the old analytic sky and haze. Tint/exposure: RAYLIBGAME_SKY_PHYS_TINT / _EXPOSURE.

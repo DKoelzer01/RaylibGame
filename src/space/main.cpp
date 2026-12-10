@@ -1378,9 +1378,9 @@ int main(int argc, char** argv)
     bool msaa = true;
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--no-msaa") msaa = false;
     if (!msaa) SceneTarget_ForceAntiAliasing(0, false); // (#1610) the scene too, whatever the settings say
-    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--aa") { // (#1610) --aa off|fxaa|2x|4x: the scene's anti-aliasing (captures, A/Bs)
+    for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--aa") { // (#1610) --aa off|fxaa|2x|4x|taa: the scene's anti-aliasing (captures, A/Bs)
         const std::string a = argv[i + 1];
-        SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa");
+        SceneTarget_ForceAntiAliasing(a == "4x" ? 4 : a == "2x" ? 2 : 0, a == "fxaa", a == "taa"); // (#3430) taa: the temporal resolve, one sample
     }
     for (int i = 1; i + 1 < argc; ++i) if (std::string(argv[i]) == "--render-scale") { // (#3383) --render-scale 67 (or 0.67): the 3D scene's size, per side (captures, A/Bs)
         const float v = (float)atof(argv[i + 1]);
@@ -14776,6 +14776,7 @@ int main(int argc, char** argv)
                     Animals_Reset();
                     Particles_Clear();
                     SpellFx_Clear(); // (#2703)
+                    Nav_ReleaseMaps(); // (#3439)
                     worldFresh = false;
                     toMenu();
                     if (cancel && wasJoined) Menu_MultiplayerFailed(wasHosting, wasHosting ? "Hosting cancelled: the server stopped" : "Joining cancelled"); // back where the join started

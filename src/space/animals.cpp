@@ -23,7 +23,10 @@
 #include "locallights.h"
 #include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
+#include "skillplay.h" // (#3358) the held item's skill multipliers on the swing
 #include "claims.h"
+#include "gearloot.h" // (#3352) creature gear drops
+#include "skills.h"   // (#3352) Skills_CombatLevel
 #include "headless.h"
 #include "net.h"
 #include "netproto.h" // (#1343, #1364) creature shots and events to clients
@@ -615,7 +618,7 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
 }
 
 // toGround (#1223): killed by another creature, its drops lie where it fell (a pile anyone picks up), no quest counts.
-void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bool toGround = false) { // dropsTo (#334): a server's, for the hitting player
+void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bool toGround = false, uint32_t player = 0, int combatLevel = -1, std::vector<InvSlot>* gearTo = nullptr) { // dropsTo (#334): a server's, for the hitting player
     const Animal& a = animals[i];
     const Species& s = species[a.species];
     const CreatureSpec* cs = Creature_Spec(s.id);
@@ -633,6 +636,27 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
         inventory.add(d.first, n); got += TextFormat("  +%d %s", n, d.first.c_str());
+    }
+    // (#3352) gear drop roll
+    std::string gsrc;
+    const int gtier = GearLoot_CreatureTier(s.id, gsrc);
+    if (gtier >= 0) {
+        if (combatLevel < 0) combatLevel = dropsTo || toGround ? 0 : Skills_CombatLevel(LocalSession().skills);
+        const std::string key = "kill:" + std::to_string(a.netId);
+        GearDrop drop = GearLoot_Roll(gsrc, gtier, (uint64_t)a.rng, key, player, LootOdds{ combatLevel, worldDifficulty });
+        if (!drop.cls.empty()) {
+            InvSlot st; st.id = drop.cls; st.centi = 100; st.data = drop.data;
+            if (toGround) {
+                Combat_DropFor(a.body, a.pos, st, "");
+            } else if (gearTo) {
+                gearTo->push_back(st);
+            } else if (dropsTo) {
+                // a server's kill with no gear list: nothing
+            } else {
+                if (inventory.addInstance(st.id, st.data) < 0) Combat_Drop(LocalSession(), st);
+                got += TextFormat("  +%s", GearLoot_Text(drop).c_str());
+            }
+        }
     }
     for (const InvSlot& st : a.carried) { // (#1225) what a thief took comes back
         const int n = std::max(1, (int)((st.centi + 50) / 100));
@@ -725,7 +749,7 @@ void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from)
 
 // ---------------------------------------------------------------------------------------------
 
-void Animals_Reset() { Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; } // (#902: the search held the old world's body)
+void Animals_Reset() { Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; } // (#902: the search held the old world's body)
 int Animals_Count() { return (int)animals.size(); }
 Vector3 Animals_Position(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].pos.toFloat() : Vector3{ 0, 0, 0 }; }
 double Animals_LastUpdateMs() { return lastUpdateMs; }
@@ -2460,6 +2484,8 @@ bool Shielded(Scene& world, Planetoid& here, Vector3 eye, Vector3 at) {
     return false;
 }
 
+std::string HeldSkillItem() { const std::string& h = terrainTool.heldTool; return Weapon_ClassOf(h) == WeaponClass::Tools && ToolOf(h).type == ToolType::Hands ? std::string() : h; } // (#3358) "" = a fist: a composed weapon is ToolType::Hands too, so only a non-weapon in hand counts
+
 void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 dirW) {
     const double now = SimTime();
     const float dt = gMeleeClock < 0.0 ? 0.0f : (float)std::clamp(now - gMeleeClock, 0.0, 0.1);
@@ -2467,6 +2493,13 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     if (gMelee.phase == MeleePhase::Idle) { // (#1219) the held copy's own timing: its weight against its class's iron one
         gMeleeClass = Weapon_ClassOf(terrainTool.heldTool);
         gMeleeSpec = Weapon_SpecOf(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string());
+        const std::string si = HeldSkillItem(); // (#3358) skill perks scale the held copy's timing and reach for this swing
+        const float sp = (float)SkillPlay_MeleeStat(si, "speed");
+        gMeleeSpec.windUp /= sp;
+        gMeleeSpec.hit /= sp;
+        gMeleeSpec.recovery /= sp;
+        gMeleeSpec.reach *= (float)SkillPlay_MeleeStat(si, "reach");
+        gMeleeSpec.arcDeg *= (float)SkillPlay_MeleeStat(si, "arc");
     }
     const WeaponSpec& w = gMeleeSpec;
     const bool live = here && !player.flyMode && in.enabled && !buildTool.active && !survival.dead;
@@ -2522,7 +2555,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     mi.stamina = survival.stamina;
     const MeleeStep o = Melee_Step(gMelee, w, mi, dt);
     survival.hyperArmour = Combat3_On() && Melee_HyperArmour(gMelee, w); // (#1217) hits don't stagger this wind-up
-    if (o.cost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - o.cost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string())); survival.staminaUsedAt = now; }
+    if (o.cost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - o.cost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
     if (o.tired) GameUI_Toast("Too tired to swing");
     if (o.started) { hitLatch = true; ++terrainTool.swings; Audio_Play(Sfx::Dig, 0.25f, 1.9f); }
     if (!o.sweeping) return;
@@ -2551,26 +2584,30 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         e.type = Weapon_TypeOf(terrainTool.heldTool);
         e.heavy = gMelee.heavy;
         e.poise = Melee_Poise(gMelee, w);
+        e.amount *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "damage"); // (#3358) the held item's skill perks the blow
+        e.poise *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "poise");
         { const GemEffect ge = Weapon_GemEffect(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) set gems
           if (ge.status != StatusKind::None) e.status = ge.status;
           e.poise *= ge.poiseScale; }
         { const AddedDamage ad = Weapon_AddedDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#3368) the held copy's added elemental damage
           if (ad.amount > 0.0f) { e.extraAmount = Melee_Damage(ad.amount, gMelee); e.extraType = ad.type; } } // Melee_Damage applies the heavy factor as it does for the primary
+        Crit_Roll(e, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string())); // (#3356) one roll per hit, both components
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
         { const CreatureSpec* fs = Creature_Spec(species[a.species].id); // (#1227) at its face: within its shield's arc of its facing
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
         survival.lastDealtAt = now;
         ++gMeleeHits;
+        SkillPlay_MeleeHitXp(HeldSkillItem(), base, species[a.species].health); // (#3358) the held weapon's skill pays for the hit
         Noise_Emit(here->id, eye, NoiseTune::kHit, simClock, kPlayerPercept); // (#1224) combat is loud
         if (gAnimalsReplicated) {
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0)); // (#334) a client: the server decides
-            { const Resistances& rs = ResistOf(a); const float v1 = Damage_Apply(e.amount, e.type, rs); const float v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); }
+            { const Resistances& rs = ResistOf(a); const float v1 = Damage_Apply(e.amount, e.type, rs); const float v2 = e.extraAmount > 0.0f ? Damage_Apply(e.extraAmount, e.extraType, rs) : 0.0f; DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
             float dealt = 0.0f;
             Animals_HitEvent(h.i, e, &dealt);
-            DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, false, false);
+            DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
         }
     }
 }
@@ -3265,7 +3302,7 @@ bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::str
     DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
     return Animals_HitNetEvent(netId, e, drops, true);
 }
-bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut) {
+bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut, uint32_t player, int combatLevel, std::vector<InvSlot>* gear) {
     const int i = Animals_FindNet(netId);
     if (i < 0) return false;
     Animal& a = animals[i];
@@ -3276,7 +3313,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
     a.state = State::Flee;
-    if (a.health <= 0.0f) { Kill(i, &drops); return true; }
+    if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
     return false;
 }
 float Animals_HealthOf(int index) { return index >= 0 && index < (int)animals.size() ? animals[index].health : 0.0f; }

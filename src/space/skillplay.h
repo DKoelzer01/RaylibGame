@@ -17,6 +17,12 @@ void SkillPlay_Init();                                              // once at s
 // axe_wear for axes): the strokes that wear it.
 int SkillPlay_WearStrokes(const std::string& toolId, int strokes);
 int SkillPlay_LevelUps();                                           // (tests) level-ups the local player has had since start-up
+// (#3358) Combat. The local player's multiplier for the held item's skill: Skills_Stat(LocalSession().skills, <Skills_WeaponSkill(heldItem)> + "_" + suffix); 1.0 when the item trains no skill. heldItem "" = bare hands.
+double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix);
+// A landed melee hit pays the held weapon's skill: event "hit_<skill>" with n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage)). Nothing when the item trains no skill.
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth);
+// The local player turned or took a hit: kind "block" or "parry" (event "block"/"parry") or "armour_hit" (event "armour_hit_" + loadClass, "light", "medium" or "heavy"); n = Skills_CombatXpScale(Skills_DamageTier(damage), 0).
+void SkillPlay_DefendXp(const char* kind, float damage, const char* loadClass);
 // (#919) Once a sim step on foot: Athletics' walk_10m (every 10 m walked on the ground) and Survival's night (a night
 // lived through: the sun was down a minute or more and came up again with the player alive).
 class Scene;

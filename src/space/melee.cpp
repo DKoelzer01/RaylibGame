@@ -90,6 +90,17 @@ AddedDamage Weapon_AddedDamage(const std::string& id, const std::string& data) {
     return {};
 }
 
+// (#3356) The copy's crit stats: its crit_chance affix plus the knife's base crit; crit_dmg is the bonus on the x1.5 base.
+CritStats Weapon_CritStats(const std::string& id, const std::string& data) {
+    GearMods mods;
+    if (Composed_Is(id)) { const ComposedStats s = Composed_Stats(id, data); if (s.valid) mods = s.mods; }
+    else if (Launcher_ForItem(id)) mods = Gear_ModsOf("ranged", data); // (#3386) a launcher copy: the `ranged` affix rows
+    CritStats c;
+    c.chance = mods.get("crit_chance") + (Weapon_ClassOf(id) == WeaponClass::Knife ? kKnifeBaseCrit : 0.0f);
+    c.bonus = mods.get("crit_dmg");
+    return c;
+}
+
 // (#3351) A light swing's stamina cost scaled by the copy's stamina_cost affix.
 float Weapon_StaminaScale(const std::string& id, const std::string& data) {
     if (!Composed_Is(id)) return 1.0f;
@@ -114,6 +125,7 @@ DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool
         e.extraAmount = ad.amount * (heavy ? MeleeTune::kHeavyDamage : 1.0f);
         e.extraType = ad.type;
     } // (#3368) a heavy swing scales it like the primary (GUESS)
+    Crit_Roll(e, Weapon_CritStats(id, data)); // (#3356) both components, heavy already included
     return e;
 }
 
@@ -545,5 +557,57 @@ TEST(Melee, DamageAffixReachesTheHitEvent) { // (#3351)
     EXPECT_NEAR(Weapon_BaseDamage(id, r), 9.0f * 1.1f, 1e-3f);
     EXPECT_NEAR(Weapon_HitEvent(id, r).amount, 9.9f, 1e-3f);
     EXPECT_NEAR(Weapon_HitEvent(id, ItemData::Set(r, "w", "99999")).amount, 9.0f, 1e-3f) << "worn out: the affixes switch off";
+}
+
+TEST(Melee, CritKnifeHasABaseChance) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_NEAR(Weapon_CritStats("weapon_knife", Composed_MakeData("flint")).chance, kKnifeBaseCrit, 1e-6f);
+    EXPECT_FLOAT_EQ(Weapon_CritStats("weapon_sword", Composed_MakeData("flint")).chance, 0.0f) << "only knives have the base crit";
+}
+
+TEST(Melee, CritAffixesAddToTheChanceAndDamage) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string crit = ItemData::Set(sword, "a", "crit_chance:50000,crit_dmg:50000"); // both clamp at their tier max
+    const CritStats s = Weapon_CritStats("weapon_sword", crit);
+    EXPECT_GT(s.chance, 0.05f);
+    EXPECT_GT(s.bonus, 0.2f);
+}
+
+TEST(Melee, CritHitEventMultipliesBothComponents) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string crit = ItemData::Set(sword, "a", "crit_chance:50000,crit_dmg:50000,add_heat:2000");
+    const std::string plain = ItemData::Set(sword, "a", "add_heat:2000");
+    const CritStats s = Weapon_CritStats(id, crit);
+    Crit_Seed(1);
+    DamageEvent hit; bool found = false;
+    for (int i = 0; i < 400 && !found; ++i) { hit = Weapon_HitEvent(id, crit); found = hit.crit; }
+    ASSERT_TRUE(found) << "no crit in 400 hits";
+    const DamageEvent base = Weapon_HitEvent(id, plain);
+    EXPECT_NEAR(hit.amount / base.amount, kCritBaseMultiplier + s.bonus, 1e-3f);
+    EXPECT_NEAR(hit.extraAmount / base.extraAmount, kCritBaseMultiplier + s.bonus, 1e-3f);
+}
+
+TEST(Melee, CritNoneWithoutChance) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    bool any = false;
+    for (int i = 0; i < 200; ++i) any |= Weapon_HitEvent(id, sword).crit;
+    EXPECT_FALSE(any) << "no crit_chance: nothing rolls";
+    EXPECT_FLOAT_EQ(Weapon_HitEvent(id, sword).amount, Weapon_BaseDamage(id, sword));
+}
+
+TEST(Melee, CritSameSeedSameHits) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string id = "weapon_knife", data = Composed_MakeData("flint");
+    std::vector<bool> a, b;
+    Crit_Seed(9);
+    for (int i = 0; i < 100; ++i) a.push_back(Weapon_HitEvent(id, data).crit);
+    Crit_Seed(9);
+    for (int i = 0; i < 100; ++i) b.push_back(Weapon_HitEvent(id, data).crit);
+    EXPECT_EQ(a, b) << "the shared generator repeats for a given seed";
 }
 #endif
