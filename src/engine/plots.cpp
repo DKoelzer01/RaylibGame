@@ -2196,4 +2196,24 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
+
+// ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+TEST(FuzzSaves, PlotSetLoad) {
+    const std::string seeds[2] = {
+        "plots7 2\nplot 1 -51872.7500 28941.1387 -8817.6279 3 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\n4 0 2 0 1 1\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+        "plot 2 10.0 60000.0 5.0 2 0.5\n-1\n0 1 1 1 0 0\nwear 0 0.00\nformed 0\nbelts 0\n",
+        "plots5 1\nplot 1 -51872.7500 28941.1387 -8817.6279 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 0 0.00\n" };
+    const std::string dir = UnitTest::ScratchDir();
+    Fuzz::RunFile("PlotSet::load", dir, 3000, 35263, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(seeds[rng() % 2], rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            PlotSet set;
+            if (!set.load(f)) return;
+            if (FILE* out = fopen((dir + "/out.txt").c_str(), "w")) { Close c2{ out }; set.save(out); } // what loaded can be written
+        });
+}
 #endif

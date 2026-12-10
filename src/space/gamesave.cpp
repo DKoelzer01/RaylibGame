@@ -952,4 +952,89 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
 }
+
+// ---- Fuzz (#3526): damaged save text is skipped or refused; a read never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+namespace {
+// One line of every kind the extras hook's readers know (formats as their Save functions write them).
+const char* const kFuzzExtras =
+    "netid_next 5\ngame_rng 9764936759624929227\n"
+    "crop terra 1 2 3 wheat 0.5 1\n"
+    "animal sheep terra 10.5 60000.0 -4.25 1.5 20 300 1 0 0\nanimal_id 216172782113783809\nanimal_home 1 2 3\nanimal_elite 1\n"
+    "animal_tiles terra 3 281480076984542 281480060207326 281480060207329\n"
+    "structure_tiles terra 2 281480076984542 281480060207326\nstructure_site terra 281480076984542 0.5 0.5 0.7 ruin Old Watchtower\n"
+    "structure_kinds 2 ruin camp\nstructure_found terra 1 281480076984542\nstructure_break terra 3 0 1 2 3 9 ruin_chest 77\nstructure_loot terra 3 1 ruin_chest 77\n"
+    "snare terra 1 2 3 0 0.5\n"
+    "grave_counter 2\ngrave terra 1.5 60000.25 -3.5 0 2 iron_ingot 700 stone_pickaxe|h=3 100 Dewey the bold\n"
+    "grave_mp 7 1795740722 1795740722 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\ndropped terra 1.5 60000.25 -3.5 1 1 coal 300\ndropped_mp 9 1795740722 -\n"
+    "ghost terra 1 9 0 0 0 0 0\n"
+    "claim 1 1 terra 10 60000 5 24 1795740722 1795740722 3 0\nclaim_ally 1 2\n"
+    "events_meteor 0 -1.000 -1.000 0 0\nevents_meteor_next 120.5\n"
+    "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+    "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
+    "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
+    "difficulty 1\nxp_rate 1\nladder 1\n"
+    "owner b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam 1 000000 player\nteam_member 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam_owner 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\n"
+    "team_quests 1\nquest 0\ntier_time 0 12\nquest_done 0 1\nplaced furnace\nobtained map 1.00\nquest_flags 0 0 0\nquest_count explored 16.00\nside_done first_steps\nteam_tiles terra 2 1f 2f\nteam_quests_end\n"
+    "team_tome 1\npages a b c\nteam_tome_end\nteam_research 1\ndone smelting\nqueue alloys\nprogress alloys 3\nteam_research_end\nteam_store 1 2 iron_ingot 500 coal 100\n"
+    "player_tiles b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nterra 2 1f 2f\nplayer_tiles_end\n"
+    "focus_books 1\n"
+    "end_extras\n";
+const char* const kFuzzRecord =
+    "RAYLIBGAME_PLAYER 1\nuuid b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nname player\nteam 1\nfirst_seen 1795740722\nlast_seen 1795740722\nplay_time 7\n"
+    "player -51873.503637 28942.537485 -8828.385034 0.863786 -0.482012 0.146759 1 0.000000\nplayer_body 72057594037927936 -51873.246808 28942.537485 -8829.893970\n"
+    "player_frame 72057594037927936 F 1 2 3 4 5 6\nplayer_up -0.863816 0.481943 -0.146811\nplayer_vel -15.386826 0.000000 90.534271\n"
+    "inv_cols 10\nslot 50 telescope 100\nslot 51 map 100\nslot 3 iron_ingot 700\nslot_heat 3 0.5\nslot 4 stone_pickaxe 100\nslot_data 4 h=3\nitem coal 5\n"
+    "creative 0\nhotbar 0 45\nhotbar 1 iron_ingot\nwiki_discovered 2 furnace kiln\n"
+    "nav_explored terra 3 281480076984542 281480060207326 281480060207329\nnav_waypoint terra 0.5 0.5 0.7 home\nnav_start terra -0.863812 0.481943 -0.146836\n"
+    "suit basic_suit 2 - -\narmour_worn - iron_chest@h=3 - -\ntool_wear stone_pickaxe 12\nmap_pin 1 2 3 home\n"
+    "skill_xp mining 2478.5\nperk mining 1\nkeystone_slot 0 mining\nmagic_sight 0 1 0 0\nmagic_pool 10 20\nmagic_potion speed 30 1\n"
+    "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
+}
+
+// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
+TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+    Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            loadExtrasHook(f);
+        });
+    ReadExtras("end_extras\n"); // an empty load: what the hook resets (animals, graves, claims...) is empty again for later tests
+    Teams_Reset();
+}
+
+// Known: seeds 1 and 2 with RAYLIBGAME_FUZZ_ITERS=20000 reach `slot 4 stone_pickaxe 4294967295`, which takes a minute (#3551).
+TEST_F(SaveTest, FuzzedPlayerRecordsNeverBreakTheRead) {
+    // ReadRecord (the local player's read) sets process-wide state (the wiki's "discovered only" flag, from `wiki_discovered`):
+    // put it back at the end, or a later test in the same process (HelpManual.TextApi) sees the fuzzed value.
+    struct RestoreWiki {
+        std::string saved;
+        RestoreWiki() { FILE* f = tmpfile(); if (!f) return; HelpManual_Save(f); rewind(f); char buf[64] = {}; if (fgets(buf, sizeof buf, f)) saved = buf; fclose(f); }
+        ~RestoreWiki() {
+            FILE* f = tmpfile(); if (!f) return;
+            const char* v = strchr(saved.c_str(), ' '); fprintf(f, "%s", v ? v : " 0"); rewind(f);
+            HelpManual_LoadLine("wiki_discovered", f); fclose(f);
+        }
+    } restoreWiki;
+    Fuzz::RunFile("PlayerRecord_Read", dir, 2000, 35262, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzRecord, rng); },
+        [&](const std::string& path) {
+            { Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m; SkillState sk; MagicPlayerState mg; PotionState po; PlayerRecord_Read(path, p, inv, sv, m, &sk, &mg, &po); } // a server's read of a client's record
+            ReadRecord(path); // this game's own
+        });
+}
+
+TEST_F(SaveTest, FuzzedWorldFilesNeverBreakTheMigration) {
+    const std::string golden = Slurp("tests/saves/v13/world.sav");
+    ASSERT_FALSE(golden.empty()) << "run from the repo root";
+    Fuzz::RunFile("Save_Migrate", dir, 1500, 35265, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(golden, rng); },
+        [&](const std::string& path) {
+            std::vector<std::string> lines; MigrateContext ctx; std::string error;
+            if (Save_ReadLines(path, lines)) Save_Migrate(13, lines, ctx, error);
+        });
+}
 #endif
