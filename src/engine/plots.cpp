@@ -3,6 +3,7 @@
 #include "gpumem.h"
 #include "worldtypes.h"
 #include "machinetiers.h"
+#include "microtext.h"
 #include "multiblock.h"
 #include "translucent.h"
 
@@ -1519,7 +1520,9 @@ int PlotSet::partCount() const {
 
 void PlotSet::save(FILE* f) const {
     int live = 0;
-    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty()) ++live;
+    bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
+    for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
+    for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1527,9 +1530,11 @@ void PlotSet::save(FILE* f) const {
     // plots6 (#1429 PR 3): plots5 plus a "formed <n> <part index>..." line after the wear line (the multiblock controllers whose structure is formed).
     // plots7 (#1735 PR 3): plots6 plus a "belts <n>" line after the formed line and n belt runs, one per line, in the conduit
     // save format ("run <id> belt <material> <size> <points> x y z ...").
-    fprintf(f, "plots7 %d\n", live);
+    // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
+    // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
+    fprintf(f, "%s %d\n", anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
-        if (p->partCount() == 0 && p->belts.empty()) continue;
+        if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
@@ -1545,6 +1550,13 @@ void PlotSet::save(FILE* f) const {
         fprintf(f, "\n");
         fprintf(f, "belts %d\n", (int)p->belts.size());
         fputs(Conduit_SaveRuns(p->belts).c_str(), f);
+        if (anyMicro) {
+            std::vector<Int3> keys;
+            for (const auto& kv : p->micro) keys.push_back(kv.first);
+            std::sort(keys.begin(), keys.end(), [](const Int3& a, const Int3& b) { return a.z != b.z ? a.z < b.z : a.y != b.y ? a.y < b.y : a.x < b.x; });
+            fprintf(f, "micro %d\n", (int)keys.size());
+            for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
+        }
     }
 }
 
@@ -1552,8 +1564,9 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0)) return false;
-    const bool hasBelts = strcmp(tag, "plots7") == 0;               // (#1735 PR 3)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0)) return false;
+    const bool hasMicro = strcmp(tag, "plots9") == 0;                // (#3405)
+    const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
     const bool wear = strcmp(tag, "plots5") == 0 || hasFormed;
     const bool materials = strcmp(tag, "plots") != 0, hasFuel = strcmp(tag, "plots3") == 0 || strcmp(tag, "plots4") == 0 || wear;
@@ -1620,6 +1633,26 @@ bool PlotSet::load(FILE* f) {
             for (ConduitRun& r : runs)
                 if (r.kind == ConduitKind::Belt && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+        }
+        if (hasMicro) { // (#3405) a cell a line; the parts are placed already, so no bit meets a part's shape here
+            int nm = 0;
+            static char mline[16384];
+            if (fscanf(f, " micro %d", &nm) != 1 || nm < 0 || !fgets(mline, sizeof mline, f)) return false;
+            for (int k = 0; k < nm; ++k) {
+                int cx = 0, cy = 0, cz = 0, off = 0;
+                if (!fgets(mline, sizeof mline, f) || sscanf(mline, " %d %d %d %n", &cx, &cy, &cz, &off) < 3) return false;
+                std::string text(mline + off);
+                while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+                MicroCell cell;
+                if (!MicroCell_Decode(text, cell) || cell.empty()) return false;
+                const Int3 key{ cx, cy, cz };
+                if (p->microMin.x > p->microMax.x) p->microMin = p->microMax = key;
+                else {
+                    p->microMin = { std::min(p->microMin.x, cx), std::min(p->microMin.y, cy), std::min(p->microMin.z, cz) };
+                    p->microMax = { std::max(p->microMax.x, cx), std::max(p->microMax.y, cy), std::max(p->microMax.z, cz) };
+                }
+                p->micro[key] = std::move(cell);
+            }
         }
         Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
