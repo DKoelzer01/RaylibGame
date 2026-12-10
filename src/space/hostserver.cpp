@@ -1345,16 +1345,19 @@ namespace {
         // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
         const std::string speciesId = Animals_SpeciesOf(i).first;
         const bool elite = Animals_EliteOf(i) != 0;
+        const float hpBefore = Animals_HealthOf(i); double paid = Animals_XpPaidOf(i); // (#3477) XP by the share of its health the hit takes
         float maxHp = 0.0f, w = 0.0f, r = 0.0f;
         Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
         std::vector<std::pair<std::string, int>> drops;
         std::vector<InvSlot> gear;
         ++animalHits;
-        const bool fell = Animals_HitNetEvent(netId, ev, drops, false, nullptr, session, Skills_CombatLevel(rit->second.skills), &gear);
+        float dealt = 0.0f;
+        const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
         if (fell) CreditKill(session, netId, drops, gear);
-        // (#3433) the hit pays the held weapon's skill into this player's SkillState (killed: false - a kill lands nothing extra here)
-        for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, false, speciesId, elite))
+        // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
+        for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
             RemoteXp(session, xp.event.c_str(), xp.n);
+        if (!fell) Animals_SetXpPaid(i, paid);
         (void)world;
     }
     // (#1222) A joined player's throw or shot: the server's copy of them must be on that body, alive, rested, past the
@@ -3270,13 +3273,16 @@ void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, co
     // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
     const std::string speciesId = Animals_SpeciesOf(creature).first;
     const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature); double paid = Animals_XpPaidOf(creature);
     float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
     Animals_SpeciesStats(speciesId, maxHp, walk, run); // (#3359) the XP tier's health
     DamageEvent hit = e;
     auto rit = remotes.find(session);
     if (rit != remotes.end()) SkillPlay_ApplyShotPerks(rit->second.skills, launcher, hit); // (#3433) the launcher's ranged perks
-    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit);
-    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite)) RemoteXp(session, ev.event.c_str(), ev.n);
+    float dealt = 0.0f;
+    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
+    if (!killed) Animals_SetXpPaid(creature, paid);
 }
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem) { return ((heldBits >> (int)Act::Secondary) & 1ull) != 0 && Foci_Find(heldItem) < 0; }
 bool Host_SpellCaster(uint32_t session, HostSpellCaster& out) {

@@ -1,11 +1,13 @@
 // skills/ranged-xp (#3359): a ranged hit pays only the skill the launcher trains, through the real input path (RMB held
 // aims, an LMB tap shoots) at a hornhide pinned side-on 20 m ahead.
-//   bow:   a full draw (1.0 s, 60 m/s) pays Bows; Thrown, Polearms and every other skill stay flat.
+//   bow:   a full draw (1.0 s, 60 m/s) pays Bows by the share of the dummy's health the hit took (#3477); Thrown, Polearms
+//          and every other skill stay flat.
 //   spear: the same dummy, a thrown spear pays Thrown; Bows and Polearms stay flat (a thrown spear is Thrown, not
 //          Polearms).
 #include "scenario.h"
 #include "animals.h"
 #include "combat.h"
+#include "creaturetier.h" // Creature_Tier: the XP scale reads the species' tier, not its health band
 #include "creatures.h"   // Throw_Aim
 #include "fluid.h"
 #include "hotbar.h"
@@ -21,6 +23,7 @@
 #include "survival.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm> // std::min: the hit's damage share, capped at 1
 #include <cmath>
 #include <map>
 #include <memory>
@@ -30,7 +33,7 @@ namespace {
 constexpr uint64_t kLmb = 1ull << (int)Act::Primary, kRmb = 1ull << (int)Act::Secondary;
 struct St {
     uint64_t net = 0; Vector3 at{}, face{};
-    float hp0 = 0.0f; int throws0 = 0, hits0 = 0, piles0 = 0, parts0 = 0;
+    float hp0 = 0.0f, shotDamage = 0.0f; int throws0 = 0, hits0 = 0, piles0 = 0, parts0 = 0;
     long pressFrame = -1;
 } S;
 
@@ -75,6 +78,7 @@ bool AimAndThrow(ScenarioCtx& c, double from, double hold = 0.4) {
     if (c.t < from + hold) return false;
     if (S.pressFrame < 0) { gFakeHeld |= kLmb; S.pressFrame = c.frame; c.cue(); return false; }
     if (c.frame > S.pressFrame) gFakeHeld &= ~kLmb;
+    S.shotDamage = 9.0f; // the shot's damage (arrow_flint's row in projectiles.txt): the scenario flies only that arrow
     return Ranged_Throws() > S.throws0;
 }
 
@@ -133,7 +137,10 @@ SCENARIO("skills/ranged-xp") {
         if (Ranged_Hits() == S.hits0 && Projectiles_Count() > 0) { c.waitingFor("the arrow to land"); return false; }
         gFakeHeld = 0;
         c.eq("one hit", Ranged_Hits() - S.hits0, 1);
+        const float dealt = Idx() >= 0 ? S.hp0 - Animals_HealthOf(Idx()) : S.hp0; // the health the hit took (a fallen dummy: all of it)
         c.gt("Bows XP rose", Xp("bows"), before["bows"]);
+        if (dealt < 40.0f) // the dummy still stands: the hit pays by its damage share only (a kill adds the rest of the fight)
+            c.near("Bows XP: 4 x scale x kFightHits x kHitShare x (damage dealt / max health 40)", Xp("bows") - before["bows"], 4.0 * Skills_CombatXpScale(Creature_Tier("hornhide", 40.0f), Skills_WeaponTier(S.shotDamage)) * kFightHits * kHitShare * std::min(1.0, dealt / 40.0) * (double)worldXpRate, 0.15);
         for (const auto& [id, xp0] : before)
             if (id != "bows") c.eq("no " + id + " XP", Xp(id.c_str()), xp0);
         return true;

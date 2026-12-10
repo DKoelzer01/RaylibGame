@@ -127,11 +127,13 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
             const bool elite = Animals_EliteOf(h.creature) != 0;
             float maxHp = 0.0f, w = 0.0f, r = 0.0f;
             Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
+            const float hpBefore = Animals_HealthOf(h.creature); double paid = Animals_XpPaidOf(h.creature); // (#3477) the XP is paid by the share of its health the shot took
             DamageEvent se = ShotDamage(h, body);
             ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.creature, se, &dealt);
-            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite); // (#3359) the shot pays the launcher's skill
+            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite, dealt, hpBefore, &paid); // (#3359) the shot pays the launcher's skill
+            if (!fell) Animals_SetXpPaid(h.creature, paid); // (a kill removed it)
             if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
         }
     }

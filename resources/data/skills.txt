@@ -143,9 +143,13 @@ skill knives_unarmed "Knives and Unarmed" combat
 skill shields "Shields" combat
 skill armour "Armour" combat
 xp blades hit_blades 4
+xp blades kill_blades 6
 xp blunt hit_blunt 4
+xp blunt kill_blunt 6
 xp polearms hit_polearms 4
+xp polearms kill_polearms 6
 xp knives_unarmed hit_knives_unarmed 4
+xp knives_unarmed kill_knives_unarmed 6
 xp shields block 3
 xp shields parry 6
 xp armour armour_hit_light 4
