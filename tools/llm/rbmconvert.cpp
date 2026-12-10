@@ -1,3 +1,4 @@
+#include "llm/llm_adapter.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gguf.h"
@@ -13,6 +14,8 @@ namespace {
 void Usage() {
     std::fprintf(stderr, "usage: rbmconvert in.gguf out.rbm\n");
     std::fprintf(stderr, "       rbmconvert --synthetic [--seed N] out.rbm [--gguf out.gguf]\n");
+    std::fprintf(stderr, "       rbmconvert --lora in.gguf --base base.rbm out.rba\n");
+    std::fprintf(stderr, "       rbmconvert --synthetic-lora <rank> [--seed N] out.rba\n");
 }
 
 bool ParseU64(const char* s, uint64_t* out) {
@@ -27,6 +30,10 @@ bool ParseU64(const char* s, uint64_t* out) {
 
 int main(int argc, char** argv) {
     bool synthetic = false;
+    bool lora = false;
+    bool syntheticLora = false;
+    uint32_t loraRank = 0;
+    std::string basePath;
     uint64_t seed = 1;
     std::string inPath;
     std::string outPath;
@@ -36,6 +43,26 @@ int main(int argc, char** argv) {
         const char* a = argv[i];
         if (std::strcmp(a, "--synthetic") == 0) {
             synthetic = true;
+        } else if (std::strcmp(a, "--lora") == 0) {
+            lora = true;
+        } else if (std::strcmp(a, "--synthetic-lora") == 0) {
+            syntheticLora = true;
+            if (++i >= argc) {
+                Usage();
+                return 2;
+            }
+            uint64_t rank = 0;
+            if (!ParseU64(argv[i], &rank) || rank < 1 || rank > 256) {
+                Usage();
+                return 2;
+            }
+            loraRank = static_cast<uint32_t>(rank);
+        } else if (std::strcmp(a, "--base") == 0) {
+            if (++i >= argc) {
+                Usage();
+                return 2;
+            }
+            basePath = argv[i];
         } else if (std::strcmp(a, "--seed") == 0) {
             if (++i >= argc) {
                 Usage();
@@ -65,6 +92,63 @@ int main(int argc, char** argv) {
     }
 
     std::string err;
+    if (syntheticLora) {
+        if (outPath.empty()) outPath = inPath;   // the only positional is the output
+        else {
+            Usage();
+            return 2;
+        }
+        if (outPath.empty()) {
+            Usage();
+            return 2;
+        }
+        std::vector<uint8_t> rba;
+        if (!Synth_Rba(seed, loraRank, &rba, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        if (!Rbm_WriteFile(outPath.c_str(), rba, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("wrote %s: adapter, %zu bytes\n", outPath.c_str(), rba.size());
+        return 0;
+    }
+
+    if (lora) {
+        if (inPath.empty() || outPath.empty() || basePath.empty()) {
+            Usage();
+            return 2;
+        }
+        std::vector<uint8_t> base;
+        if (!Rbm_ReadFile(basePath.c_str(), &base, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        RbmFile parsed;
+        if (!Rbm_Parse(base.data(), base.size(), false, &parsed, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        const uint64_t baseHash = Llm_ModelHash(parsed);
+        std::vector<uint8_t> gguf;
+        if (!Rbm_ReadFile(inPath.c_str(), &gguf, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        std::vector<uint8_t> rba;
+        if (!Rba_ConvertGgufLora(gguf.data(), gguf.size(), baseHash, &rba, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        if (!Rbm_WriteFile(outPath.c_str(), rba, &err)) {
+            std::fprintf(stderr, "rbmconvert: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("wrote %s: adapter, %zu bytes\n", outPath.c_str(), rba.size());
+        return 0;
+    }
+
     if (synthetic) {
         if (outPath.empty()) outPath = inPath;   // the only positional is the output
         else {

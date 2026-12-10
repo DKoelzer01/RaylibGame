@@ -421,7 +421,7 @@ static void CheckOreVein(Planetoid& p, Vector3 local) {
     if (left.empty()) return;
     std::vector<TerrainEdit> edits;
     for (const Vector3& q : left) { TerrainEdit e{}; e.center = q; e.radius = 1.3f; e.carve = true; edits.push_back(e); } // 1.3 m: the whole 1.5 m cell (its diagonal), no ore left between
-    ApplyTerrainEdits(p, edits.data(), edits.size());
+    ApplyTerrainEdits(p, edits.data(), edits.size(), EditCause::Player);
     const char* item = PlanetField::OreKindName(kind);
     const float amount = (float)left.size() * kStep * kStep * kStep * 2.0f * p.scale * p.scale * p.scale; // 2 items a m^3, as digging
     if (item) {
@@ -454,7 +454,7 @@ bool TerrainTool_TestVein(Planetoid& p, Vector3 home) {
                 if (v.pts.size() < 40) continue;
                 std::vector<TerrainEdit> mine;
                 for (size_t i = 0; i < v.pts.size() * 93 / 100; ++i) { TerrainEdit e{}; e.center = v.pts[i]; e.radius = 0.8f; e.carve = true; mine.push_back(e); }
-                ApplyTerrainEdits(p, mine.data(), mine.size());
+                ApplyTerrainEdits(p, mine.data(), mine.size(), EditCause::Test);
                 const char* item = PlanetField::OreKindName(kind);
                 const double before = inventory.amount(item);
                 CheckOreVein(p, c);
@@ -490,7 +490,7 @@ static bool BrushStroke(bool digging) {
     // Centre the brush slightly into (dig) or out of (add) the surface so strokes bite immediately.
     const Vector3 localNormal = Vector3Normalize(Vector3Subtract(p.toLocal(Vector3Add(hit.point, hit.normal)), hit.local));
     e.center = Vector3Add(hit.local, Vector3Scale(localNormal, (digging ? -0.35f : 0.35f) * e.radius));
-    ApplyTerrainEdit(p, e);
+    ApplyTerrainEdit(p, e, EditCause::Player);
     return true;
 }
 
@@ -677,7 +677,7 @@ static bool FillStroke(Planetoid& p) {
     TerrainEdit e{};
     e.center = c; e.radius = r; e.fill = true; e.paint = paint;
     StrokeParticles(p, hit.local, hit.material, false);
-    ApplyTerrainEdit(p, e);
+    ApplyTerrainEdit(p, e, EditCause::Player);
     if (gSkillEvent) gSkillEvent("fill", 0.0, e.center); // (#883) ground we placed: dug out again soon, it pays little XP
     Audio_Play(Sfx::Build, 0.6f, 0.8f);
     return true;
@@ -729,7 +729,7 @@ bool TerrainTool_Stroke(bool dig) {
         if (!PayFiller(paint, cost)) return false;
         e.paint = paint;
         StrokeParticles(p, hit.local, hit.material, false);
-        ApplyTerrainEdit(p, e);
+        ApplyTerrainEdit(p, e, EditCause::Player);
         if (gSkillEvent) gSkillEvent("fill", 0.0, e.center); // (#883) ground we placed: dug out again soon, it pays little XP
         Audio_Play(Sfx::Build, 0.6f);
         return true;
@@ -766,7 +766,7 @@ bool TerrainTool_Stroke(bool dig) {
     e.carve = true;
     e.softOnly = softOnly;
     StrokeParticles(p, hit.local, hit.material, true);
-    ApplyTerrainEdit(p, e);
+    ApplyTerrainEdit(p, e, EditCause::Player);
     if (got.ore) CheckOreVein(p, hit.local); // a stroke that took ore: the vein may be nearly done (#207)
     Audio_Play(Sfx::Dig, 0.5f, 0.85f + 0.3f * (float)GetRandomValue(0, 100) / 100.0f);
     ++terrainTool.swings;
@@ -1022,7 +1022,7 @@ bool TerrainTool_DigAt(Planetoid& p, Vector3 local) {
         const char* k = pfk->stoneKind(local);
         if (strcmp(k, "stone") != 0) inventory.addFractional(k, 0.4f);
     }
-    ApplyTerrainEdit(p, TerrainEdit{ local, 1.2f, -0.6f });
+    ApplyTerrainEdit(p, TerrainEdit{ local, 1.2f, -0.6f }, EditCause::Test);
     return true;
 }
 

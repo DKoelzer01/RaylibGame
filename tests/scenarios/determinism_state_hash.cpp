@@ -43,7 +43,7 @@ SCENARIO("determinism/state-hash") {
         std::vector<TerrainEdit> cut;
         for (float x = -8.0f; x <= 4.0f; x += 0.8f) { cut.push_back({ At(x, -1.0f), 1.4f, -1.0f, true }); cut.push_back({ At(x, 0.2f), 1.4f, -1.0f, true }); }
         for (int k = 0; k < 3; ++k) cut.push_back({ At(8.0f, -3.0f - 2.5f * k), 4.0f, -1.0f, true });
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         // Millstone (cells 0..1 high), a vertical shaft over it, a gearbox, and the crank on the gearbox's side (axis x).
         const int up = RotationPlot_OrientFor({ 0, 1, 0 }), alongX = RotationPlot_OrientFor({ 1, 0, 0 });
         const bool ok = Place(c, PartType::Millstone, { 0, 0, 8 }) && Place(c, PartType::Shaft, { 0, 2, 8 }, up)

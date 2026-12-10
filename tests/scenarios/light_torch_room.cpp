@@ -50,7 +50,7 @@ SCENARIO("light/torch-room") {
         S.ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 })); S.ay = Vector3CrossProduct(S.ax, S.home);
         S.r0 = c.field->radius + c.field->elevation(S.home);
         TerrainEdit room = S.box(-12.0f, 12.0f, -12.0f, 12.0f, kFloor, kCeil);
-        ApplyTerrainEdits(*c.body, &room, 1);
+        ApplyTerrainEdits(*c.body, &room, 1, EditCause::Test);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->plotFor(S.pt(0.0f, 0.0f, kFloor + 0.25f), 0.0f, true);
         for (int i = -10; i <= 10; i += 4)          // plot cells are 0.5 m: torches every 4 m (8 cells), x and z from -10 m to 10 m
@@ -102,7 +102,7 @@ SCENARIO("light/torch-room") {
             dug = true;
             c.check("the tunnel's rock is dark first", Level(S.pt(14.0f, 2.0f, kFloor + 1.0f)) == 0);
             TerrainEdit t = S.box(11.0f, 34.0f, 1.0f, 3.0f, kFloor, kFloor + 2.5f); // 22 m past the room: its far end is out of every torch's reach
-            ApplyTerrainEdits(*c.body, &t, 1);
+            ApplyTerrainEdits(*c.body, &t, 1, EditCause::Test);
         }
         c.camera(S.pt(6.0f, 2.0f, kFloor + 1.7f), S.pt(20.0f, 2.0f, kFloor + 1.0f), S.home);
         c.waitingFor("the grid relit after the dig");

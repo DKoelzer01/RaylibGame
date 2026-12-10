@@ -80,7 +80,7 @@ static void Build(ScenarioDef& s) {
             S.box(-8.0f, 8.0f, -1.0f, 1.0f, kFloor, kTunnelTop),   // the tunnel under 3 m of roof
             S.box(8.0f, 12.0f, -1.0f, 1.0f, kFloor, 1.0f),         // the far pit
         };
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.note("two pits joined under 3 m of roof (cells " + std::to_string(WaterField::CellSize()) + " m); expected common level " + std::to_string(kExpected) + " m");
         S.camera(c);
         return true;

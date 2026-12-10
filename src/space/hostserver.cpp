@@ -2176,7 +2176,7 @@ namespace {
             out.strength = e.strength; out.paint = (int8_t)paint;
         }
         rm.editTokens -= 1.0;
-        ApplyTerrainEdit(*p, e);
+        ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;

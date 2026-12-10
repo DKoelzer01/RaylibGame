@@ -48,5 +48,14 @@ void SceneTarget_SetAntiAliasing(int samples, bool fxaa);
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa);
 int SceneTarget_Samples();
 bool SceneTarget_Fxaa();
+// (#3383, #1924) Render scale: the 3D scene is drawn at round(output x scale) per side (0.25..1) and the last pass upscales it
+// to the window (Catmull-Rom, or the FXAA pass when FXAA is on); hands, HUD and screenshots stay at the window's size. 1: the
+// old path, bit for bit. Settings sets it (live: the target is re-created at the next frame); RAYLIBGAME_RENDER_SCALE
+// (0.5 or 50 = half) and --render-scale (SceneTarget_ForceRenderScale) win. RAYLIBGAME_UPSCALE=bilinear: the A/B filter.
+void SceneTarget_SetRenderScale(float scale);
+void SceneTarget_ForceRenderScale(float scale);
+float SceneTarget_RenderScale();                 // the scale in effect
+void SceneTarget_RenderSize(int& w, int& h);     // the scene target's size now (0, 0 before the first frame)
+void SceneTarget_OutputSize(int& w, int& h);     // the window size the last frame was upscaled to
 
 #endif

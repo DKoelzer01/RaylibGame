@@ -46,7 +46,7 @@ SCENARIO("fluid/flow-meter") {
         std::vector<TerrainEdit> cut;
         for (float x = -10.0f; x <= 10.0f; x += 0.8f) { cut.push_back({ S.at(x, -1.0f), 1.4f, -1.0f, true }); cut.push_back({ S.at(x, 0.2f), 1.4f, -1.0f, true }); }
         for (int k = 0; k < 4; ++k) cut.push_back({ S.at(14.0f, -3.0f - 2.5f * k), 4.0f, -1.0f, true }); // the pit: ~600 m^3
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         Fluid::AddSource(*c.body, S.at(-9.5f, -2.2f), 0, 1.0f, 1.5f);
         c.note("trench and pit dug, a 1 m^3/s spring at the trench's head");
         return true;

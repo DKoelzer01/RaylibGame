@@ -187,7 +187,7 @@ namespace {
                     e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
                     e.az = Vector3CrossProduct(e.ax, e.ay);
                 }
-                ApplyTerrainEdit(*p, e);
+                ApplyTerrainEdit(*p, e, EditCause::Remote);
                 return;
             }
             case NetMsg::EditRefused: {
@@ -1072,7 +1072,7 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
         TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(next() % 100) / 100.0f; e.carve = true;
         edits.push_back(e);
     }
-    ApplyTerrainEdits(*p, edits.data(), edits.size());
+    ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
     return (int)edits.size();
 }
 

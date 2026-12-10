@@ -29,7 +29,8 @@ multiplayer.
 ### One damage path (source: design 1, 5, 10; kb combat-damage)
 - Every hit is a `DamageEvent` (amount, kind Melee/Bite/Projectile/Other, source, knockback, type, status, poise,
   faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
-  of `extraType`, the weapon's added elemental damage, #3368). Each component is resisted on its own type
+  of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
+  `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
   (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
   component brings no status of its own. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.

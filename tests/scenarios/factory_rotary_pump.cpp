@@ -54,7 +54,7 @@ SCENARIO("factory/rotary-pump") {
         // The pit first (as factory/rotation-sources digs its trench): a 2.2 m ball carved 1.6 m under the pump's floor (its
         // intake reaches 0.7 m down, then 2.5 m round).
         pit = plot->toBody({ 1.5f, -1.6f, 0.5f });
-        ApplyTerrainEdit(*c.body, TerrainEdit{ pit, 2.2f, -1.0f, true });
+        ApplyTerrainEdit(*c.body, TerrainEdit{ pit, 2.2f, -1.0f, true }, EditCause::Test);
         const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
         // The pump's cells are x 2-3, z 0-1; the boiler's x 2-3, z 2-3: it touches the pump face to face.
         const bool ok = Place(c, PartType::HandCrank, { 0, 0, 0 }, xAxis) && Place(c, PartType::Shaft, { 1, 0, 0 }, xAxis) &&
