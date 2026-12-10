@@ -1760,6 +1760,11 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
     for (auto& pl : plots) {
         if (pl->cells.empty()) continue;
         const Int3 c = pl->cellAt(pl->toPlot(b));
+        // (#3564) Box lower bound: the Chebyshev cell distance from c to the occupied box is <= the distance to the
+        // nearest occupied cell, so lb * kCellSize >= bestD means the plot cannot win (monotone with `d *= kCellSize`).
+        const Int3 bmin = pl->cellMin(), bmax = pl->cellMax();
+        const int lb = std::max({ bmin.x - c.x, 0, c.x - bmax.x, bmin.y - c.y, 0, c.y - bmax.y, bmin.z - c.z, 0, c.z - bmax.z });
+        if ((float)lb * kCellSize >= bestD) continue;
         // Distance (cells) to the nearest occupied cell, checked coarsely over a small box.
         const int R = (int)ceilf(reach / kCellSize);
         float d = 1e30f;
@@ -2105,6 +2110,25 @@ TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
     EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
     EXPECT_TRUE(pl.touchesPart({ (float)at(-0.2, 0.5, 0.5).x, (float)at(-0.2, 0.5, 0.5).y, (float)at(-0.2, 0.5, 0.5).z }, r, PartType::Cube));
     EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
+}
+
+// (#3564) The box lower-bound skip keeps plotFor's results identical.
+TEST(PlotFor, BoxBoundKeepsResultsAndSkipsFarPlots) {
+    PlotSet set;
+    Plot* a = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    Plot* b = set.createAt(2, Vector3{ 100.0f, 100.0f, 0.0f });
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_GE(a->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(a->place({ PartType::Cube, { 2, 1, 0 }, 0, 0 }), 0);
+    ASSERT_GE(b->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(b->place({ PartType::Cube, { 0, 0, 2 }, 0, 0 }), 0);
+    const Vector3 nextToA = a->toBody({ -0.25f, 0.25f, 0.25f }); // cell (-1,0,0), beside A's cube
+    EXPECT_EQ(set.plotFor(nextToA, 3.0f, false), a);
+    EXPECT_EQ(set.plotFor(a->toBody({ 50.0f, 0.0f, 0.0f }), 3.0f, false), nullptr); // 50 m from both
+    EXPECT_EQ(set.plotFor(b->toBody({ 0.25f, 0.25f, 0.25f }), 1.0f, false), b); // inside B's cell (0,0,0)
+    for (int i = 0; i < (int)a->parts.size(); ++i) ASSERT_TRUE(a->remove(i));
+    EXPECT_EQ(set.plotFor(nextToA, 3.0f, false), nullptr); // A empty now
 }
 
 // (#2733) The cost the box saves: sphere and ray queries against 200 plots 1-5 km away cost about what they cost against none.
