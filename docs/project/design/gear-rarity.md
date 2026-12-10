@@ -92,8 +92,12 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
      `CreditKill`, rolled at that player's combat level), as a swing's do. A Volatile blast carries the volatile's hitter, so
      the neighbours it fells credit that player (host's own player: the plain local kill; no hitter: a ground pile, as before).
      Gear that does not fit a joined player's bag becomes a pile owned by them at their anchored feet (`netState`, as
-     DropItems does), or a chat line when there is no body to set it on. A death with no hitter at all still pays the host's
-     own player (unchanged; on a dedicated server that copy is lost: follow-up).
+     DropItems does), or a chat line when there is no body to set it on. A death with no hitter at all pays the host's
+     own player on a listen server; on a dedicated server (`Headless()`, no local player) it is a ground pile at the creature
+     (#3515). `gAnimalKillCredit` returns false when the hitter has left (`CreditKill`: session not in `remotes`); `KillBy` then
+     lays the drops and rolled gear as a pile at the creature's body-local spot, owned by the departed player's name
+     (`gAnimalSessionName`) when the host still knows it, else unowned. The rolls keep their seeds (`kill:<netId>`, the same
+     player id and combat level as for a credited kill).
 3. DONE in the slice-3 PR (#3353): salvage + crafting-bench affix. The bench is the anvil (a station within 4 m; the Gear bench section of the Crafting tab, `gearbenchplay.cpp`); engine `gearbench.cpp`, data `resources/data/gear_bench.txt`, shard items `shard_uncommon`..`shard_ancient`. Salvage destroys a copy above Common and gives shards of its rarity: yield lerps by item tier 0..7 (GUESS: Uncommon 1-3, Rare 2-5, Epic 3-8, Mythic 5-12, Ancient 8-20; Common gives nothing and cannot be salvaged). The bench works on a PLAIN copy (Common, no affixes) only: the player picks one affix eligible for its kind and Uncommon roll rules (`Gear_EligibleIds` at rarity 1), pays Uncommon shards (GUESS: 2 at tier 0 to 6 at tier 7), the value rolls inside the tier range at the Uncommon floor/cap from a seed, and the copy becomes Uncommon (r=1, one `a=` entry; GUESS). A joined player sends NetMsg GearBench (66, protocol 99); the server checks the anvil, the shards and the copy.
 4. Reforging station, affix transfer, socketing station.
 5. Elite creatures (#3355), built in three PRs. PR A DONE (numbers GUESS, every spawn chance ships at 0 so play does not change):
