@@ -1205,7 +1205,7 @@ namespace {
     int animalBites = 0;
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1277,17 +1277,18 @@ namespace {
             ++animalBites;
             return rh;
         };
-        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
+        if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
     bool DropOverflowGear(const std::string& body, const DVec3& at, const std::string& who, const InvSlot& s) { return Combat_DropFor(body, at, s, who); } // (#3474) a pile owned by the player
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         TeamEvent(session, "count", "slain");
         auto rit = remotes.find(session);
-        if (rit == remotes.end()) return;
+        if (rit == remotes.end()) return false; // (#3515) the hitter left: nothing was credited, the loot falls where it died
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
@@ -1304,6 +1305,7 @@ namespace {
                     if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
             }
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
+        return true;
     }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
@@ -3735,6 +3737,23 @@ TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
     EXPECT_TRUE(Combat_GraveList().empty());
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
+}
+
+// (#3515) A session that is gone: nothing is credited (its drops fall where the animal died).
+TEST(HostLoot, UnknownSessionIsNotCredited) {
+    const uint32_t id = 0xF3516;
+    remotes.erase(id);
+    EXPECT_FALSE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+}
+
+// (#3515) A joined session: the drops go into the bag the server keeps.
+TEST(HostLoot, KnownSessionIsCredited) {
+    const uint32_t id = 0xF3517;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    EXPECT_TRUE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
