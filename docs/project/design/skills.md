@@ -108,7 +108,7 @@ does not exist are slice B. All numbers GUESS.
 - XP events through the existing `gSkillEvent` -> `Skills_Event` path (`SkillPlay_MeleeHitXp`, `SkillPlay_DefendXp`): a landed
   melee hit pays `hit_<skill>` (4); a block `block` (3) and a parry `parry` (6) pay Shields; a hit taken while the flat armour
   is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
-  branches are one skill. Local player only: a joined client's combat XP is not counted by the server yet.
+  branches are one skill. Melee and ranged hits of a joined player are paid and perked by the host (see "Joined players" below); a joined player's blocks, parries and armour hits are not counted yet.
 - Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
   tiers below the gear. The creature tier is `Creature_Tier(species, maxHealth)` (`creature_tiers.txt`, #3355; an unlisted
   species falls back to its max-health band `Skills_CreatureTier`: <=15, 30, 50, 80, above) and `Animal::elite` passes the
@@ -128,8 +128,8 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   the weapon that fired, not the item in hand when the shot lands.
 - XP (`PlayerShotEvent`, `SkillPlay_RangedHitXp`): a landed creature hit pays `hit_<skill>` (4), a killing hit also
   `kill_<skill>` (6), each x `Skills_CombatXpScale(Skills_CreatureTier(target max health), Skills_WeaponTier(shot damage))`
-  (health-band stand-in, no `Creature_Tier` yet). Local player and a host's own player only; a joined player's ranged XP
-  and perks are slice B (#3433).
+  (the species' real tier since #3486; #3355). A joined player's ranged XP
+  and perks are paid by the host (#3433, "Joined players" below).
 - Stat hooks: `<skill>_damage` on both damage parts of the hit (`ApplyShotPerks`), `firearms_poise` on its poise, `bows_draw`
   shortens the draw (`DrawAmount`, Ranged_Frame). Perks: Steady Aim, Quick Draw, Quiver Discipline (Bows); Powder Care, Ball
   Weight (Firearms); Strong Arm, Precision (Thrown).
@@ -141,3 +141,17 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.
+
+## Built: joined players' melee and ranged XP and perks (#3433, PR 1)
+- The host keeps each joined player's `SkillState` (`Remote::skills`); `RemoteXp` adds XP and marks it dirty, so it reaches
+  their client in the next `MsgSkillState` (a level-up at once). No protocol change.
+- Pure helpers over any `SkillState` (skillplay.cpp): `SkillPlay_MeleeStatOf`, `SkillPlay_RangedStatOf`,
+  `SkillPlay_ApplyMeleePerks` (damage, poise), `SkillPlay_ApplyShotPerks` (damage on both parts, poise) and
+  `SkillPlay_HitEvents` (the `hit_<skill>` and, for a kill by a shot, `kill_<skill>` events); the local hooks use the same ones.
+- Melee: `OnAnimalHit` (hostserver.cpp) applies the perks to the server-built `Weapon_HitEvent` and pays the held weapon's skill
+  with the species' real tier and the elite flag. Ranged: `RemoteShotEvent` passes the shot's launcher and base damage through
+  `gRemoteShotHit` to `Host_RemoteShotHit`, which applies the launcher's perks, lands the hit and pays hit and kill XP. The
+  combat level (loot odds, #3425) now grows for a joined player, since `Host_HitCreature` reads their skills.
+- Not yet for a joined player: block, parry and armour-hit XP and the shield and armour perks (`Combat_Step` does not run on the
+  server), and Quick Draw (the draw is the client's).
+- Test: unit `SkillPlayJoined.*`. The net path itself needs GNS (the runner).

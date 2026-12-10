@@ -11,6 +11,9 @@
 #include "melee.h"
 #include "creatures.h" // (#1223)
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
+#include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
+#include "eliteshield.h" // (#3355) EliteShield_Absorb
+#include "particles.h"  // (#3355 PR C) Particles_Emit: the elite's rising tell puff
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
 #include "profiler.h" // (#1649) zones in the update
@@ -64,6 +67,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -183,6 +187,11 @@ struct Animal {
     bool fleeFromPlayer = false; // (#1850) the threat is the player: fleeFrom follows them each step (else it stays put: a predator, a fire)
     uint32_t rng = 1;
     uint8_t elite = 0;                 // (#3355) 0 = plain, else the elite mod's id (1..Elites_Count())
+    float leeched = 0.0f;              // (#3355) Vampiric: health healed this fight, capped per fight
+    float dmgScale = 1.0f;             // (#3355) Splitting pieces hit at 0.6; plain creatures at 1
+    float shieldHp = -1.0f;            // (#3355) Shielded: -1 = full barrier
+    double shieldHitAt = -1e9; // (#3355) Shielded: when the barrier was last hit (simClock); not saved, a load refills it
+    bool noDrops = false;              // (#3355) Splitting piece: drops nothing
     double angryUntil = -1.0, lastBite = -1.0; // hostile: charging until (world time); the last bite
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
@@ -193,6 +202,7 @@ struct Animal {
     PoiseState poise;            // (#1217) worn down by hits; broken, it staggers (set up on its first hit)
     BrainState brain;            // (#1223) a creature's mind (creatures.txt rows only)
     bool hurtPending = false;    // (#1223) hit since its last update: by hurtBy (a player: kPlayerPercept | session), from hurtFrom
+    uint32_t hitSession = 0; bool hitLocal = false; // (#3474) who hit it last: a joined player's session, or the host's own player
     uint64_t hurtBy = 0;
     Vector3 hurtFrom{};
     double heardPlayerAt = -1e9; // (#1224) sim time it last heard a player (a blind hunter tracks by this)
@@ -642,6 +652,56 @@ std::string DisplayName(const Animal& a) {
     return std::string(Elites_Label(a.elite)) + " " + species[a.species].name;
 }
 
+struct EliteTag { Vector2 at; std::string text; Color colour; float shield; };
+static std::vector<EliteTag> gEliteTags; // (#3355) this frame's tags, built in Animals_Draw3D (it has the camera), drawn in Animals_DrawHUD
+static std::unordered_map<uint64_t, double> gEliteFx; // (#3355 PR C) by netId: when each elite's next puff is due
+
+// (#3355 PR C) The tell's colour: the elite mod's row colour; plain white when its row is missing.
+static Color EliteTell(const Animal& a) {
+    const EliteMod* m = a.elite ? Elites_Mod(a.elite) : nullptr;
+    return m ? Color{ m->r, m->g, m->b, 255 } : WHITE;
+}
+
+// (#3355 PR C) The tell's pulse: a 0.5-1.0 sine at ~3 rad/s.
+static float ElitePulse(float t) { return 0.5f + 0.5f * sinf(t * 3.0f); }
+
+// (#3355) Shade `c` 35% toward the tell colour `tell`.
+static Color EliteShadeToward(Color c, Color tell) {
+    auto mix = [](unsigned char a, unsigned char b) { return (unsigned char)(a + (b - a) * 0.35f); };
+    return Color{ mix(c.r, tell.r), mix(c.g, tell.g), mix(c.b, tell.b), c.a };
+}
+
+// (#3355 PR C) The elite's pulsing wire aura: two boxes in the tell colour, drawn at the current matrix.
+static void DrawEliteAura(const Species& s, const Animal& a, bool humanoid) {
+    if (!a.elite) return;
+    const Color tc = EliteTell(a);
+    const unsigned char al = (unsigned char)(120 + 135 * ElitePulse((float)GameClock()));
+    for (float g : { 1.18f, 1.30f }) {
+        if (humanoid)
+            DrawCubeWires({ 0, 1.0f, 0 }, 0.9f * g, 1.9f * g, 0.9f * g, Color{ tc.r, tc.g, tc.b, al });
+        else
+            DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * g, s.size.y * (g + 0.05f), s.size.x * g, Color{ tc.r, tc.g, tc.b, al });
+    }
+}
+
+// (#3355 PR C) The name tag's shield bar fraction: the barrier's share of 0.40 x its species' health; 2.0 = no bar.
+float EliteShieldFull(const Animal& a) {
+    if (!(Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "shielded")) return 2.0f;
+    if (a.shieldHp < 0.0f) return 1.0f;
+    return std::clamp(a.shieldHp / (0.4f * species[a.species].health), 0.0f, 1.0f);
+}
+
+// (#3355 PR B) Volatile: an instant blast queued on death (no fuse). Kill can run inside other loops, so the blast waits
+// here; ResolveBlasts applies it after them.
+struct Blast {
+    std::string body;
+    DVec3 pos;
+    float radius = 0.0f, damage = 0.0f, burnS = 0.0f;
+    uint64_t source = 0;
+    uint32_t hitSession = 0; bool hitLocal = false;
+};
+std::vector<Blast> pendingBlasts;
+
 // toGround (#1223): killed by another creature, its drops lie where it fell (a pile anyone picks up), no quest counts.
 void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bool toGround = false, uint32_t player = 0, int combatLevel = -1, std::vector<InvSlot>* gearTo = nullptr) { // dropsTo (#334): a server's, for the hitting player
     const Animal& a = animals[i];
@@ -651,9 +711,10 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
     std::vector<std::pair<std::string, int>> all = s.drops;
-    if (cs) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
-    if (cs) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
-    if (cs && cs->split) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
+    if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
+    if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
+    if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
+    if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
     std::string got;
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
@@ -665,7 +726,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     // (#3352) gear drop roll
     std::string gsrc;
     const int gtier = Creature_LootTier(s.id, s.health, a.elite != 0, gsrc); // (#3355) an elite with no loot row still drops
-    if (gtier >= 0) {
+    if (gtier >= 0 && !a.noDrops) {
         if (combatLevel < 0) combatLevel = dropsTo || toGround ? 0 : Skills_CombatLevel(LocalSession().skills);
         const std::string key = "kill:" + std::to_string(a.netId);
         GearDrop drop = GearLoot_Roll(gsrc, gtier, (uint64_t)a.rng, key, player, LootOdds{ combatLevel, worldDifficulty, (int)a.elite });
@@ -690,7 +751,40 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         inventory.add(st.id, n); got += TextFormat("  +%d %s", n, st.id.c_str());
     }
     if (!dropsTo && !toGround) GameUI_Toast(TextFormat("The %s fell.%s", DisplayName(a).c_str(), got.c_str())); // (#3355)
+    // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
+    std::vector<Animal> pieces;
+    if (a.elite && Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "splitting" && !(cs && cs->split) && a.generation == 0) {
+        const int count = std::max(1, (int)lroundf(Elites_Mod(a.elite)->Num("pieces", 2.0f)));
+        const Vector3 up = Vector3Normalize(a.pos.toFloat());
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        for (int k = 0; k < count; ++k) {
+            Animal b = a;
+            b.elite = 0;
+            b.generation = 1;
+            b.health = Elites_Mod(a.elite)->Num("piece_health", 0.35f) * species[a.species].health;
+            b.dmgScale = Elites_Mod(a.elite)->Num("piece_dmg", 0.6f);
+            b.noDrops = true;
+            b.shieldHp = -1.0f;
+            b.leeched = 0.0f;
+            b.status = StatusState{};
+            b.windUpAt = -1.0;
+            const float ang = (float)k * 2.0f * (float)M_PI / (float)count;
+            const Vector3 dir = Vector3Add(Vector3Scale(side, cosf(ang)), Vector3Scale(Vector3Normalize(Vector3CrossProduct(up, side)), sinf(ang)));
+            b.pos = a.pos + DVec3(dir) * 1.0; // 1 m from the death spot
+            b.prevPos = b.pos;
+            b.netId = NetId_Allocate(NetKind::Animal);
+            b.brain = BrainState{}; b.poise = PoiseState{}; b.hurtPending = false; b.carried.clear();
+            pieces.push_back(b);
+        }
+    }
+    // (#3355 PR B) Volatile: the blast on its own body, at its death spot; it hurts no other creature itself.
+    if (a.elite && Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "volatile") {
+        const EliteMod* m = Elites_Mod(a.elite);
+        pendingBlasts.push_back({ a.body, a.pos, m->Num("blast_radius", 3.5f), m->Num("blast_dmg", 0.9f) * (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale(), m->Num("burn_s", 4.0f), a.netId, a.hitSession, a.hitLocal });
+    }
     animals.erase(animals.begin() + i); gAiGridDirty = true; // (#1650) indices shifted
+    for (const Animal& b : pieces) animals.push_back(b); // (#3355) after the erase, indices are stable again
+    gAiGridDirty = true;
     AimAfterErase(i);
 }
 
@@ -723,12 +817,14 @@ float TypedAmount(Animal& a, const DamageEvent& e) {
     }
     if (Combat1_On()) {
         amount = Damage_ApplyEvent(amount, e.type, extra, e.extraType, ResistOf(a)); // (#3368) the added part is resisted like the primary
+        amount *= Elite_TakenMul(a.elite); // (#3355) Armoured takes 30% less, after the species' resists
         Status_Apply(a.status, Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite));
         if (const CreatureSpec* im = Creature_Spec(species[a.species].id)) { // (#1228) a construct neither bleeds nor is poisoned
             if (im->immuneBleed) { a.status.bleed = 0.0f; a.status.bleedStacks = 0; }
             if (im->immunePoison) a.status.poison = 0.0f;
         }
     } else amount += extra; // (#3368) combat 1 off: the added part lands unresisted
+    amount = EliteShield_Absorb(a.elite, species[a.species].health, a.shieldHp, a.shieldHitAt, simClock, amount); // (#3355) Shielded: the barrier takes damage first
     return amount;
 }
 
@@ -754,6 +850,27 @@ void MaybeSplit(int i, DamageType type) {
     ++oozeSplits;
 }
 
+// (#3515) The departed hitter's loot lies where it fell: one pile per drop count and the gear, owned by `who`.
+void DropPileAt(const std::string& body, const DVec3& pos, const std::string& who, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+    for (const auto& [item, n] : drops) { InvSlot st; st.id = item; st.centi = (int64_t)n * 100; Combat_DropFor(body, pos, st, who); }
+    for (const InvSlot& g : gear) Combat_DropFor(body, pos, g, who);
+}
+
+// (#3474) A death by effect (burn, bleed, poison) or a blast: the last hitter gets the drops. A joined player's go through
+// gAnimalKillCredit; no hitter (or the host's own) is the plain Kill.
+void KillBy(int i, uint32_t session) {
+    if (session != 0 && gAnimalKillCredit) {
+        std::vector<std::pair<std::string, int>> drops; std::vector<InvSlot> gear;
+        const uint64_t id = animals[i].netId;
+        const std::string body = animals[i].body; // (#3515) a credit refused (the hitter left) leaves the loot where the animal fell
+        const DVec3 pos = animals[i].pos;
+        Kill(i, &drops, false, session, gAnimalSessionLevel ? gAnimalSessionLevel(session) : 0, &gear);
+        if (!gAnimalKillCredit(session, id, drops, gear))
+            DropPileAt(body, pos, gAnimalSessionName ? gAnimalSessionName(session) : std::string(), drops, gear);
+    } else if (session == 0 && Headless() && !animals[i].hitLocal) Kill(i, nullptr, true); // (#3515) a dedicated server: no host player to credit
+    else Kill(i);
+}
+
 // (#1223) One creature's strike on another: typed damage; the struck one learns who hit it (a creature turns on it, a plain
 // animal runs); a kill leaves its loot on the ground.
 void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from) {
@@ -770,11 +887,59 @@ void HitByCreature(int i, const DamageEvent& e, uint64_t attacker, Vector3 from)
     else MaybeSplit(i, e.type); // (#1226)
 }
 
+// (#3355 PR B) The blast's share: every animal on b.body within b.radius of it but its source takes a heat hit that burns.
+// The deaths found here are killed after the loop, looked up by net id (each Kill shifts the indices).
+int ApplyBlastToAnimals(const Blast& b) {
+    int hurt = 0;
+    std::vector<uint64_t> dead;
+    for (size_t j = 0; j < animals.size(); ++j) {
+        Animal& a = animals[j];
+        if (a.body != b.body || a.netId == b.source) continue;
+        if ((a.pos - b.pos).length() > (double)b.radius) continue;
+        DamageEvent e;
+        e.amount = b.damage;
+        e.type = DamageType::Heat;
+        e.status = StatusKind::Burn;
+        a.health -= TypedAmount(a, e);
+        a.status.burn = std::max(a.status.burn, b.burnS);
+        ++hurt;
+        if (a.health <= 0.0f) dead.push_back(a.netId);
+    }
+    for (uint64_t id : dead)
+        for (size_t j = 0; j < animals.size(); ++j)
+            if (animals[j].netId == id) { if (b.hitSession != 0 && gAnimalKillCredit) KillBy((int)j, b.hitSession); else if (b.hitLocal) Kill((int)j); else Kill((int)j, nullptr, true); break; }
+    return hurt;
+}
+
+// (#3355 PR B) Resolve the queued blasts: creatures first, then players - the local one where here matches, every joined
+// one through its client (gAnimalDamageRemote). Drained with std::move: a Kill inside adds to a fresh list, not this one.
+void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
+    while (!pendingBlasts.empty()) {
+        auto list = std::move(pendingBlasts);
+        pendingBlasts.clear();
+        for (const Blast& b : list) {
+            ApplyBlastToAnimals(b);
+            DamageEvent e;
+            e.amount = b.damage;
+            e.type = DamageType::Heat;
+            e.status = StatusKind::Burn;
+            e.sourceId = b.source;
+            // The local player is not in gAnimalTargets (that lists the joined players only): its place is playerLocal.
+            if (here && here->name == b.body && Vector3Distance(playerLocal, b.pos.toFloat()) < b.radius) Combat_Damage(LocalSession(), e);
+            for (const AnimalTarget& t : gAnimalTargets) {
+                Planetoid* body = Planetoid::findNet(t.body);
+                if (t.session == 0 || !body || body->name != b.body || Vector3Distance(t.local, b.pos.toFloat()) >= b.radius) continue;
+                if (gAnimalDamageRemote) gAnimalDamageRemote(t.session, e);
+            }
+        }
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
 
-void Animals_Reset() { Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; } // (#902: the search held the old world's body)
+void Animals_Reset() { Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; pendingBlasts.clear(); } // (#902: the search held the old world's body)
 int Animals_Count() { return (int)animals.size(); }
 Vector3 Animals_Position(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].pos.toFloat() : Vector3{ 0, 0, 0 }; }
 double Animals_LastUpdateMs() { return lastUpdateMs; }
@@ -916,6 +1081,7 @@ int Animals_Nearest(Vector3 local, float range) {
 bool Animals_Hit(int i, float damage) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
+    a.hitLocal = true; a.hitSession = 0;
     a.health -= damage;
     if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
         // (#1223) A creature: its brain hears who hit it (the local player) and decides (turn on them, retreat, run).
@@ -1495,6 +1661,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     const PlanetField* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
     Vector3 playerLocal{};
     if (here) playerLocal = here->toLocalOf(player.position, world.renderOrigin);
+    ResolveBlasts(here, playerLocal); // (#3355 PR B) the volatile blasts queued by deaths, now resolved
     // (#1223) Players' noise, for creatures' hearing. Footsteps and landings come from the footsteps module (#1240: each step's
     // loudness by surface, pace and posture - crouched and prone are quiet); 1 there (walking on stone) is 0.4 here (a walk is
     // heard within 0.4 x a creature's hearing). Each dig or swing stroke of the local player is loud (melee hits: MeleeFrame).
@@ -1713,7 +1880,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
             a.health -= Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
-            if (a.health <= 0.0f) { Kill((int)i); --i; continue; }
+            if (a.health <= 0.0f) { const uint32_t hitSession = a.hitSession; KillBy((int)i, hitSession); --i; continue; }
         }
         if ((a.settleIn -= step) <= 0.0f && !a.clinging) { AccTimer accSettleT{ accSettle }; // (#1224: not while on a ceiling)
             a.settleIn = 1.0f;
@@ -1766,6 +1933,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // RAYLIBGAME_CREATURES=0: the code below it (the brain's thornback and stalker rows reproduce that code).
         const CreatureSpec* cs = Creature_Spec(s.id);
         if (cs && cs->split) OozeOre(a); // (#1226) an ooze takes the colour of the ore where it lives
+        std::optional<CreatureSpec> eliteView; if (cs && a.elite) { eliteView = Elite_Spec(a.elite, *cs); cs = &*eliteView; } // (#3355) Frenzied cooldown and wind-up, Tracker senses: the brain and the strike read this view
         BrainOut bo;
         int preyIdx = -1;                      // another creature it goes for (infighting)
         Vector3 huntAt = tgLocal; float huntDist = pdist;
@@ -1971,7 +2139,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             else if (s.night) hunting = dark && pdist < 70.0f && !playerSafe;
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
-        if (!hunting) a.windUpAt = -1.0; // a wind-up broken off (the prey gone or safe) never lands later
+        if (!hunting) {
+            a.windUpAt = -1.0; // a wind-up broken off (the prey gone or safe) never lands later
+            if (a.elite && a.windUpAt < 0.0f && a.health >= s.health) a.leeched = 0.0f; // (#3355) lost target, fight over, back to full: reset Vampiric cap
+        }
         if (!ranged) a.throwWindAt = -1.0; // (#3304) a throw wind-up broken off (fled, lost the prey, went for a pile) frees the squad attack token; the busy tests (Animals_SquadBusy, the token count) read throwWindAt >= 0
         const Vector3 curPos = a.pos.toFloat(); // where it stands for the rest of the step (a.pos changes only when it moves, at the end)
         if (hunting) {
@@ -2083,8 +2254,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (Vector3Length(toT) > 0.3f) inFront = Vector3DotProduct(Vector3Normalize(toT), fwdA) >= cosf(75.0f * DEG2RAD);
                 }
                 if (huntDist < reach + 0.4f && inFront) {
+                    float leechDealt = 0.0f;
                     DamageEvent e;
-                    e.amount = (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale();
+                    e.amount = (cs ? cs->damage : 8.0f) * Difficulty_ThreatScale() * a.dmgScale;
                     e.poise = cs && cs->poise > 0.0f ? cs->poise : e.amount * PoiseTune::kAttackPoisePerDamage; // (#1217) a strong bite or ram: 20
                     e.kind = (cs ? cs->bite : s.night) ? DamageKind::Bite : DamageKind::Melee;
                     if (cs) e.type = cs->type;
@@ -2093,12 +2265,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
                     e.sourceId = a.netId;
+                    e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop
                     else if (tg->session != 0) { // (#334) a remote player: its client applies the hit (shield, health), the server the shove
-                        if (gAnimalDamageRemote) { const RemoteHit rh = gAnimalDamageRemote(tg->session, e); if (rh.known && cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, e.amount); } // (#3290) the same strike and efficacy memory as against the local player
+                        if (gAnimalDamageRemote) { const RemoteHit rh = gAnimalDamageRemote(tg->session, e); if (rh.known) leechDealt = rh.dealt; if (rh.known && cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, e.amount); } // (#3290) the same strike and efficacy memory as against the local player
                     } else {
                         const DamageResult r = Combat_Damage(LocalSession(), e);
+                        leechDealt = r.dealt;
                         if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, r.parried, r.dodged, r.blocked, r.dealt, e.amount); // (#3092, #3280, #3290) what it met and its own-hit efficacy
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
@@ -2116,6 +2290,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Subtitles_Event(s.name + " " + (cs && !cs->sayHit.empty() ? cs->sayHit : std::string(s.night ? "bites you" : "hits you")), true, &at, Audio_GetListener());
                         }
                     }
+                    if (a.elite && leechDealt > 0.0f) a.health = std::min(s.health, a.health + Elite_Leech(a.elite, leechDealt, s.health, a.leeched)); // (#3355) Vampiric heals half of what it dealt, at most 25% of max health a fight
                 } else if (atPlayer && tg->session == 0) { const DVec3 at = body->toWorldD(DVec3(a.pos)); Subtitles_Event(s.name + " misses", false, &at, Audio_GetListener()); } // (#1635)
             }
         } else if (a.fleeTimer > 0.0f) {
@@ -2235,6 +2410,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             }
         }
         if (Combat1_On()) speed *= Status_SpeedFactor(a.status); // (#1215) chilled 0.7, frozen 0
+        speed *= Elite_SpeedMul(a.elite); // (#3355) Frenzied x1.25, Armoured x0.9
         if (speed <= 0.0f) { a.moveSpeed = 0.0f; continue; }
         // Move along the surface; turn away from water, cliffs and build parts.
         const float stepLen = speed * step * (0.6f + 0.4f * a.age);
@@ -2621,7 +2797,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
           e.poise *= ge.poiseScale; }
         { const AddedDamage ad = Weapon_AddedDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#3368) the held copy's added elemental damage
           if (ad.amount > 0.0f) { e.extraAmount = Melee_Damage(ad.amount, gMelee); e.extraType = ad.type; } } // Melee_Damage applies the heavy factor as it does for the primary
-        Crit_Roll(e, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string())); // (#3356) one roll per hit, both components
+        Crit_RollAuthoritative(e, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()), gAnimalsReplicated); // (#3356) one roll per hit, both components (#3473) a replicated client's prediction never rolls
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
         { const CreatureSpec* fs = Creature_Spec(species[a.species].id); // (#1227) at its face: within its shield's arc of its facing
           e.fromFront = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(eye, a.pos.toFloat()))) > cosf((fs ? fs->shieldArcDeg : 60.0f) * DEG2RAD); }
@@ -3130,6 +3306,13 @@ void Animals_SubmitArt(Scene& world) {
             tint.add(m.materialIndex("slime"), lin((unsigned char)((s.body.r + oc.r) / 2)), lin((unsigned char)((s.body.g + oc.g) / 2)), lin((unsigned char)((s.body.b + oc.b) / 2)));
             tint.add(m.materialIndex("ore"), lin(oc.r), lin(oc.g), lin(oc.b));
         }
+        if (a.elite && !s.blob) {
+            const Color tc = EliteTell(a);
+            auto lin = [](unsigned char c) { return powf(c / 255.0f, 2.2f); };
+            const float k = 0.5f;
+            for (int mi = 0; mi < (int)m.materials.size() && mi < 4; ++mi)
+                tint.add(mi, 1.0f + (lin(tc.r) - 1.0f) * k, 1.0f + (lin(tc.g) - 1.0f) * k, 1.0f + (lin(tc.b) - 1.0f) * k);
+        }
         ArtDraw_Submit(model, MatrixMultiply(local, obj), tint, &loco);
     }
     Avatar_SubmitArt(world, humanoids);
@@ -3141,6 +3324,8 @@ void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
     Ranged_Draw3D(world);   // (#1221) the aimed throw's arc
     drawnLast = 0;
+    gEliteTags.clear(); // (#3355 PR C) rebuilt from this frame's draw pass
+    if (gEliteFx.size() > 256) gEliteFx.clear(); // (#3355 PR C) the puff clocks of creatures long gone
     if (animals.empty()) return;
     static std::vector<AvatarState> humanoids; humanoids.clear(); // (#1225) drawn after the loop, through the avatar rig
     static std::vector<Matrix> shieldMats; shieldMats.clear(); // (#1227) plank shields, drawn after the avatars
@@ -3154,9 +3339,41 @@ void Animals_Draw3D(Scene& world) {
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
         ++drawnLast;
+        if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
+            const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
+            const Vector3 toA = Vector3Subtract(head, world.camera.position);
+            const float d = Vector3Length(toA);
+            if (d < 40.0f && Vector3DotProduct(toA, Vector3Subtract(world.camera.target, world.camera.position)) > 0.0f) {
+                const float full = EliteShieldFull(a);
+                gEliteTags.push_back({ GetWorldToScreen(head, world.camera), DisplayName(a), EliteTell(a), full });
+            }
+            double& nx = gEliteFx[a.netId];
+            const double now = GameClock();
+            if (now >= nx && GameFrameTime() > 0.0f) {
+                nx = now + 0.4; // s between puffs
+                if (d < 25.0f) { // m: close enough to see the puff
+                    ParticleBurst pb;
+                    pb.kind = ParticleKind::Firefly;
+                    pb.color = EliteTell(a);
+                    pb.count = 2;
+                    pb.size = 0.14f;
+                    pb.life = 1.4f;
+                    pb.speed = 0.7f;
+                    pb.spread = 0.5f;
+                    Particles_Emit(*body, Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 0.5f)), pb); // (dir left zero: away from the body centre, "up")
+                }
+            }
+        }
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
-        auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
+        auto shade = [&](Color c, float m) { Color out{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; return a.elite ? EliteShadeToward(out, EliteTell(a)) : out; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
+            Matrix m2 = { r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 };
+            if (a.elite) {
+                rlPushMatrix();
+                rlMultMatrixf(MatrixToFloat(m2));
+                DrawEliteAura(s, a, true);
+                rlPopMatrix();
+            }
             humanoids.push_back(HumanoidOf(a, s, *body, v));
             if (s.plankShield) shieldMats.push_back(Matrix{ r.x, u.x, f.x, base.x, r.y, u.y, f.y, base.y, r.z, u.z, f.z, base.z, 0, 0, 0, 1 }); // (#1227)
             continue;
@@ -3173,6 +3390,7 @@ void Animals_Draw3D(Scene& world) {
         }
         else if (s.turret) SentinelEye(s, a);             // (#2672) the charge glow over the sentinel's .glb
         if ((int)i == aimed) DrawCubeWires({ 0, s.size.y * 0.5f, 0 }, s.size.z * 1.15f, s.size.y * 1.1f, s.size.x * 1.15f, YELLOW);
+        DrawEliteAura(s, a, false);
         rlPopMatrix();
     }
     if (!humanoids.empty()) Avatar_Draw3D(world, humanoids); // (#1225)
@@ -3186,6 +3404,16 @@ void Animals_Draw3D(Scene& world) {
 }
 
 void Animals_DrawHUD() {
+    for (const EliteTag& t : gEliteTags) { // (#3355 PR C) the elite's name tag, and its shield bar when it has one
+        const int w = MeasureText(t.text.c_str(), 16);
+        DrawText(t.text.c_str(), (int)t.at.x - w / 2 + 1, (int)t.at.y + 1, 16, Color{ 0, 0, 0, 200 });
+        DrawText(t.text.c_str(), (int)t.at.x - w / 2, (int)t.at.y, 16, t.colour);
+        if (t.shield <= 1.0f) {
+            const int x = (int)t.at.x - 30, y = (int)t.at.y + 18;
+            DrawRectangle(x, y, 60, 4, Fade(BLACK, 0.6f));
+            DrawRectangle(x, y, (int)(60 * t.shield), 4, t.colour);
+        }
+    }
     if (gLockNet && gLockScreen.x >= 0.0f) { // (#1216) the soft lock-on's marker: a diamond around the creature's centre
         const Vector2 p = gLockScreen; const float r = 14.0f; const Color c = Color{ 255, 200, 90, 230 };
         DrawLineEx({ p.x, p.y - r }, { p.x + r, p.y }, 2.0f, c); DrawLineEx({ p.x + r, p.y }, { p.x, p.y + r }, 2.0f, c);
@@ -3300,7 +3528,7 @@ void Animals_CollectNet(Scene& world, std::vector<AnimalNet>& out) {
         AnimalNet n;
         n.netId = a.netId; n.species = (uint8_t)a.species; n.body = it->second; n.pos = a.pos.toFloat(); n.heading = a.heading;
         n.state = (uint8_t)a.state; n.health = a.health; n.age = a.age;
-        n.flags = (uint8_t)((s.hostile ? 1 : 0) | (a.angryUntil > WorldTime() ? 2 : 0) | (a.windUpAt >= 0.0 ? 4 : 0));
+        n.flags = (uint8_t)((s.hostile ? 1 : 0) | (a.angryUntil > WorldTime() ? 2 : 0) | (a.windUpAt >= 0.0 ? 4 : 0) | Elite_NetBits(a.elite));
         out.push_back(n);
     }
 }
@@ -3331,6 +3559,7 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
         a.state = (State)std::min<uint8_t>(n.state, (uint8_t)State::Hunt); a.health = n.health; a.age = n.age;
         a.angryUntil = (n.flags & 2) ? WorldTime() + 1.0 : -1.0;
         a.windUpAt = (n.flags & 4) ? simClock : -1.0;
+        { const int id = Elite_FromNetBits(n.flags); a.elite = (uint8_t)(id <= Elites_Count() ? id : 0); } // (#3355) the tell and the name; a client never rolls
     }
 }
 
@@ -3342,6 +3571,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     const int i = Animals_FindNet(netId);
     if (i < 0) return false;
     Animal& a = animals[i];
+    a.hitSession = player; a.hitLocal = false;
     const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
     if (dealtOut) *dealtOut = damage;
     a.health -= damage;
@@ -3471,6 +3701,39 @@ TEST(AnimalElite, SaveRoundTrip) {
     animals.clear();
 }
 
+// (#3355 PR C) A client copies the server's elite id from the net flags, and never rolls one itself.
+TEST(AnimalElite, ApplyNetCopiesElite) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Count(), 8);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 7001;
+        animals.push_back(a);
+    }
+    AnimalNet n{};
+    n.netId = 7001;
+    n.species = (uint8_t)thorn;
+    n.health = 45.0f;
+    for (int id = 1; id <= 8; ++id) {
+        n.flags = (uint8_t)(1 | Elite_NetBits(id));
+        Animals_ApplyNet({ n }, {});
+        ASSERT_EQ((int)animals.size(), 1);
+        EXPECT_EQ((int)animals[0].elite, id);
+    }
+    n.flags = 1;
+    Animals_ApplyNet({ n }, {});
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ((int)animals[0].elite, 0);
+    animals.clear();
+}
+
 // (#3355) The spawn kind a site rolls at: depth stands in for the POI tier.
 TEST(AnimalElite, SourceForSite) {
     EXPECT_EQ(EliteSourceForSite(nullptr), EliteSource::Cave);
@@ -3503,6 +3766,527 @@ TEST(AnimalElite, NameAndMake) {
     EXPECT_EQ((int)animals[idx].elite, Elites_Count());
     ASSERT_EQ(Elites_Count(), 8);
     animals.clear();
+}
+
+// (#3355) Elite wiring helpers (Venomous/Vampiric) names.
+TEST(AnimalElite, VenomousAndVampiricWiring) {
+    ASSERT_TRUE(Elites_Load());
+    int venomous = 0, vampiric = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (!m) continue;
+        if (m->key == "venomous") venomous = id;
+        if (m->key == "vampiric") vampiric = id;
+    }
+    ASSERT_GT(venomous, 0);
+    ASSERT_GT(vampiric, 0);
+    EXPECT_EQ(Elite_StrikeStatus(venomous, StatusKind::None), StatusKind::Poison);
+    float l = 0.0f;
+    EXPECT_FLOAT_EQ(Elite_Leech(vampiric, 8.0f, 45.0f, l), 4.0f);
+    EXPECT_FLOAT_EQ(l, 4.0f);
+}
+
+// (#3355 PR B) A Splitting elite drops no loot but leaves pieces behind; each piece drops nothing and never splits again.
+TEST(AnimalElite, SplittingLeavesPieces) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    int splittingId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "splitting") { splittingId = id; break; }
+    }
+    ASSERT_GT(splittingId, 0);
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 8001;
+        animals.push_back(a);
+        Animals_TestMakeElite(0, splittingId);
+    }
+    ASSERT_EQ((int)animals.size(), 1);
+    std::vector<std::pair<std::string, int>> drops;
+    std::vector<InvSlot> gear;
+    Kill(0, &drops, false, 0, 0, &gear);
+    ASSERT_EQ((int)animals.size(), 2);
+    const uint64_t id0 = animals[0].netId, id1 = animals[1].netId;
+    for (const Animal& p : animals) {
+        EXPECT_EQ(p.species, thorn);
+        EXPECT_EQ((int)p.elite, 0);
+        EXPECT_EQ(p.generation, 1);
+        EXPECT_TRUE(p.noDrops);
+        EXPECT_NEAR(p.health, 0.35f * 45.0f, 1e-3f);
+        EXPECT_NEAR(p.dmgScale, 0.6f, 1e-3f);
+        EXPECT_NE(p.netId, 8001u);
+    }
+    EXPECT_NE(id0, id1);
+
+    std::vector<std::pair<std::string, int>> drops2;
+    std::vector<InvSlot> gear2;
+    Kill(0, &drops2, false, 0, 0, &gear2);
+    EXPECT_EQ((int)animals.size(), 1);
+    EXPECT_TRUE(drops2.empty());
+    EXPECT_TRUE(gear2.empty());
+
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 8002;
+        animals.push_back(a);
+    }
+    std::vector<std::pair<std::string, int>> drops3;
+    std::vector<InvSlot> gear3;
+    Kill(0, &drops3, false, 0, 0, &gear3);
+    EXPECT_EQ((int)animals.size(), 0);
+    animals.clear();
+}
+
+// (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
+TEST(AnimalLoot, HitNetEventRemembersTheHitter) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.health = 100.0f;
+        a.netId = 8001;
+        animals.push_back(a);
+    }
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8001, e, drops, false, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ(animals[0].hitSession, 9u);
+    EXPECT_FALSE(animals[0].hitLocal);
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#3474) A joined player's hit that fells a creature by effect credits the drops to their session.
+TEST(AnimalLoot, EffectKillCreditsTheAttacker) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    uint32_t gotSession = 0;
+    uint64_t gotNetId = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+        gotSession = session; gotNetId = netId;
+        return true;
+    };
+    KillBy(0, 5);
+    EXPECT_EQ(gotSession, 5u);
+    EXPECT_EQ(gotNetId, 8002u);
+    EXPECT_EQ((int)animals.size(), 0);
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#3474) A Volatile blast fells the neighbour: its drops go to the volatile's attacker (the hitSession it carried).
+TEST(AnimalLoot, VolatileBlastCreditsTheAttacker) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    int volatileId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "volatile") { volatileId = id; break; }
+    }
+    ASSERT_GT(volatileId, 0);
+    animals.clear();
+    pendingBlasts.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 0.5f;
+        a.netId = 8003;
+        a.hitSession = 7;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.pos = DVec3(11, 20, 30);
+        b.health = 0.001f;
+        b.netId = 8004;
+        animals.push_back(b);
+        Animals_TestMakeElite(0, volatileId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    uint32_t gotSession = 0;
+    uint64_t gotNetId = 0;
+    int gotCalls = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+        ++gotCalls; gotSession = session; gotNetId = netId;
+        return true;
+    };
+    std::vector<std::pair<std::string, int>> drops;
+    std::vector<InvSlot> gear;
+    Kill(0, &drops, false, 7, 0, &gear);
+    ResolveBlasts(nullptr, Vector3{});
+    EXPECT_EQ(gotCalls, 1);
+    EXPECT_EQ(gotSession, 7u);
+    EXPECT_EQ(gotNetId, 8004u);
+    EXPECT_EQ((int)animals.size(), 0);
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#3515) The hitter left before the death settled: its loot lies in a pile owned by its name.
+TEST(AnimalLoot, DepartedHitterMakesAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return false; };
+    gAnimalSessionName = [](uint32_t session) { return std::string("unit-gone"); };
+    KillBy(0, 5);
+    EXPECT_EQ((int)animals.size(), 0);
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_FALSE(list.empty());
+    EXPECT_EQ(list[0].owner, "unit-gone");
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) The departed hitter's name is unknown: the pile has no owner.
+TEST(AnimalLoot, DepartedHitterUnknownNameMakesAnUnownedPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        a.hitSession = 5;
+        animals.push_back(a);
+    }
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return false; };
+    gAnimalSessionName = nullptr;
+    KillBy(0, 5);
+    EXPECT_EQ((int)animals.size(), 0);
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_FALSE(list.empty());
+    EXPECT_EQ(list[0].owner, "");
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) A dedicated server, no hitter: the loot lies where the animal fell; the credit hook is never asked.
+TEST(AnimalLoot, DedicatedServerNoHitterMakesAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        animals.push_back(a);
+    }
+    int gotCalls = 0;
+    gAnimalKillCredit = [&](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { ++gotCalls; return true; };
+    const bool wasHeadless = gHeadless;
+    gHeadless = true;
+    KillBy(0, 0);
+    gHeadless = wasHeadless;
+    EXPECT_EQ(gotCalls, 0);
+    EXPECT_EQ((int)animals.size(), 0);
+    EXPECT_FALSE(Combat_GraveList().empty());
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3515) A listen server, no hitter: the host player gets the drops, no pile is left.
+TEST(AnimalLoot, ListenServerNoHitterPaysTheHost) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_TRUE(Elites_Load());
+    animals.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 1.0f;
+        a.netId = 8002;
+        animals.push_back(a);
+    }
+    const bool wasHeadless = gHeadless;
+    gHeadless = false;
+    KillBy(0, 0);
+    gHeadless = wasHeadless;
+    EXPECT_EQ((int)animals.size(), 0);
+    EXPECT_TRUE(Combat_GraveList().empty());
+    gAnimalKillCredit = nullptr;
+    gAnimalSessionName = nullptr;
+    gAnimalSessionLevel = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    Combat_Reset();
+}
+
+// (#3355) Armoured elite takes 30% less damage from any source.
+TEST(AnimalElite, ArmouredTakesLess) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int armouredId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "armoured") { armouredId = id; break; }
+    }
+    ASSERT_GT(armouredId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9001;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9002;
+        animals.push_back(b);
+        Animals_TestMakeElite(1, armouredId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    DamageEvent e;
+    e.amount = 10.0f;
+    e.type = DamageType::Slash;
+    const float p = TypedAmount(animals[0], e);
+    const float q = TypedAmount(animals[1], e);
+    EXPECT_NEAR(q, 0.7f * p, 1e-4f);
+    animals.clear();
+}
+
+// (#3355) Shielded elite's barrier takes damage first; a second hit at once meets the (now empty) barrier.
+TEST(AnimalElite, ShieldedAbsorbsFirst) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int shieldedId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "shielded") { shieldedId = id; break; }
+    }
+    ASSERT_GT(shieldedId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9001;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9002;
+        animals.push_back(b);
+        Animals_TestMakeElite(1, shieldedId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    DamageEvent e;
+    e.amount = 100.0f;
+    e.type = DamageType::Slash;
+    const float p = TypedAmount(animals[0], e);
+    const float q = TypedAmount(animals[1], e);
+    // The barrier is 0.40 x 45 = 18 HP, so it stops 18 of the hit: p - q is that 18.
+    EXPECT_NEAR(p - q, 0.4f * 45.0f, 1e-3f);
+    // A second hit at once meets the barrier empty (its regen delay has not run): nothing more is stopped, so it lands
+    // for what the plain animal's second hit does (both are staggered by the first).
+    const float p2 = TypedAmount(animals[0], e);
+    const float q2 = TypedAmount(animals[1], e);
+    EXPECT_NEAR(q2, p2, 1e-3f);
+    animals.clear();
+}
+
+// (#3355 PR B) A Volatile death blasts only within its radius: the near neighbour is hurt and burns, the far one untouched.
+TEST(AnimalElite, VolatileBlastsNeighbours) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int volatileId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "volatile") { volatileId = id; break; }
+    }
+    ASSERT_GT(volatileId, 0);
+    animals.clear();
+    pendingBlasts.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    for (uint64_t id : { (uint64_t)9101, (uint64_t)9102, (uint64_t)9103 }) {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = id;
+        animals.push_back(a);
+    }
+    animals[0].pos = DVec3(10, 20, 30);
+    animals[1].pos = animals[0].pos + DVec3(2, 0, 0); // 2 m from it
+    animals[2].pos = animals[0].pos + DVec3(5, 0, 0); // 5 m: beyond the 3.5 m blast
+    Animals_TestMakeElite(0, volatileId);
+    std::vector<std::pair<std::string, int>> drops;
+    std::vector<InvSlot> gear;
+    Kill(0, &drops, false, 0, 0, &gear);
+    ASSERT_EQ((int)pendingBlasts.size(), 1);
+    ASSERT_EQ((int)animals.size(), 2);
+    EXPECT_EQ(animals[0].netId, 9102u); // the survivors, in order
+    EXPECT_EQ(animals[1].netId, 9103u);
+    EXPECT_EQ(ApplyBlastToAnimals(pendingBlasts[0]), 1);
+    EXPECT_LT(animals[0].health, 45.0f);
+    EXPECT_GE(animals[0].status.burn, 4.0f);
+    EXPECT_FLOAT_EQ(animals[1].health, 45.0f);
+    animals.clear();
+    pendingBlasts.clear();
+}
+
+// (#3355 PR C) The name tag's shield bar fraction, for the tag's own rules.
+TEST(AnimalElite, ShieldTagFraction) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int shieldedId = 0, armouredId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "shielded" && !shieldedId) shieldedId = id;
+        if (m && m->key == "armoured" && !armouredId) armouredId = id;
+    }
+    ASSERT_GT(shieldedId, 0);
+    ASSERT_GT(armouredId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9201;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9202;
+        animals.push_back(b);
+        Animals_TestMakeElite(0, shieldedId);
+        Animals_TestMakeElite(1, armouredId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    animals[0].shieldHp = -1.0f; // the barrier whole: the bar is full
+    EXPECT_FLOAT_EQ(EliteShieldFull(animals[0]), 1.0f);
+    animals[0].shieldHp = 9.0f; // half of 0.40 x 45 = 18
+    EXPECT_NEAR(EliteShieldFull(animals[0]), 9.0f / (0.4f * 45.0f), 1e-4f);
+    animals[1].shieldHp = 9.0f; // not Shielded: no bar at all
+    EXPECT_FLOAT_EQ(EliteShieldFull(animals[1]), 2.0f);
+    animals.clear();
+}
+
+// (#3355 PR C) The tell's colour and shade helpers.
+TEST(AnimalElite, TellColourAndShade) {
+    ASSERT_TRUE(Elites_Load());
+    int venomous = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "venomous") venomous = id;
+    }
+    ASSERT_GT(venomous, 0);
+    const EliteMod* vm = Elites_Mod(venomous);
+    ASSERT_EQ(vm->r, 120); ASSERT_EQ(vm->g, 220); ASSERT_EQ(vm->b, 60);
+    Animal a; a.elite = 0;
+    Color c0 = EliteTell(a);
+    EXPECT_EQ(c0.r, 255); EXPECT_EQ(c0.g, 255); EXPECT_EQ(c0.b, 255); EXPECT_EQ(c0.a, 255);
+    a.elite = (uint8_t)venomous;
+    Color c1 = EliteTell(a);
+    EXPECT_EQ(c1.r, 120); EXPECT_EQ(c1.g, 220); EXPECT_EQ(c1.b, 60); EXPECT_EQ(c1.a, 255);
+    Color mixed = EliteShadeToward(Color{ 100, 100, 100, 255 }, Color{ 200, 0, 0, 255 });
+    EXPECT_NEAR(mixed.r, 135, 1); EXPECT_NEAR(mixed.g, 65, 1); EXPECT_NEAR(mixed.b, 65, 1); EXPECT_EQ(mixed.a, 255);
+    EXPECT_FLOAT_EQ(ElitePulse(0.0f), 0.5f);
+    EXPECT_NEAR(ElitePulse(PI / 6.0f), 1.0f, 1e-3f);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

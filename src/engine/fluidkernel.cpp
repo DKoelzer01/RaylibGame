@@ -922,6 +922,49 @@ void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out) {
     }
 }
 
+// The column record (#3450; layout and classes in fluidkernel.h). Keep it line for line with columnRecord() in
+// resources/compute/fluid_flowpack.comp: the two must return equal words.
+uint32_t ColumnRecord(const uint32_t col[16], uint32_t above, uint32_t below, int filmMin) {
+    constexpr uint32_t SOLID = 1u, STATIC = 4u, DUG = 8u; // WaterField::kSolid, kStatic, kDug
+    const auto flags = [](uint32_t c) { return (c >> 8) & 255u; };
+    const auto solid = [&](uint32_t c) { return c != kNoCell && (flags(c) & SOLID) != 0u; };
+    const auto wet = [&](uint32_t c) { return c != kNoCell && (c & 255u) != 0u && (flags(c) & SOLID) == 0u; };
+    int runs = 0, zb = -1, zt = -1; // zb, zt: the highest run's bottom and top rows
+    bool inRun = false, mixed = false, held = true, dug = false; // held: every wet cell is generated water at its level
+    uint32_t kind0 = 8u;
+    for (int z = 0; z < 16; ++z) {
+        const uint32_t c = col[z], fl = flags(c);
+        if ((fl & SOLID) == 0u && (fl & DUG) != 0u) dug = true;
+        if (!wet(c)) { inRun = false; continue; }
+        if (!inRun) { ++runs; zb = z; inRun = true; }
+        zt = z;
+        const uint32_t k = fl >> 5;
+        if (kind0 == 8u) kind0 = k; else if (k != kind0) mixed = true;
+        if ((fl & STATIC) == 0u || k != 0u) held = false;
+    }
+    if (runs == 0) return 0u;
+    const uint32_t top = col[zt], bot = col[zb];
+    const uint32_t kind = flags(top) >> 5;
+    const uint32_t surface = (uint32_t)zt * 255u + std::min(255u, (top >> 24) + (top & 255u));
+    const uint32_t bed = (uint32_t)zb * 255u + (bot >> 24);
+    const bool joinsAbove = zt == 15 && wet(above);
+    const bool joinsBelow = zb == 0 && (bot >> 24) == 0u && wet(below);
+    if (joinsAbove && (flags(above) >> 5) != kind) mixed = true;
+    if (joinsBelow && (flags(below) >> 5) != (flags(bot) >> 5)) mixed = true;
+    uint32_t cls;
+    if (held && !dug) cls = kColGenerated;
+    else if (runs > 1 || mixed) cls = kColComplex;
+    else if (joinsAbove) cls = kColNone;
+    else if (zt < 15 ? solid(col[zt + 1]) : solid(above)) cls = kColComplex; // a roof on the run
+    else {
+        const bool supported = (bot >> 24) != 0u || (zb > 0 ? solid(col[zb - 1]) : (below == kNoCell || solid(below) || wet(below)));
+        if (!supported) cls = kColComplex; // hanging: falling water
+        else if (!joinsBelow && (int)(surface - bed) < filmMin) cls = kColNone; // a film too thin to draw
+        else cls = kColSimple;
+    }
+    return surface | (bed << 12) | (kind << 24) | (cls << 27) | ((joinsBelow ? 1u : 0u) << 29) | ((joinsAbove ? 1u : 0u) << 30);
+}
+
 } // namespace FluidKernel
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1098,6 +1141,123 @@ TEST(FluidKernel, DeepMovingColumnPublishesItsCurrent) {
     int worst = 0;
     for (int i = 0; i < 512; ++i) worst = std::max(worst, (int)std::abs(cur[i]));
     EXPECT_LT(worst, 5) << "a pool behind its dam draws under 5 cm/s";
+}
+
+// ---- The water surface's column record (#3450): the C++ rule on hand-made columns ----
+namespace {
+constexpr int kFilmMin = 5; // WaterField::FilmMinFill() at 0.25 m cells
+constexpr uint32_t kStaticFlag = 4u, kDugFlag = 8u;
+inline uint32_t Shut(uint32_t cell, uint32_t share) { return cell | (share << 24); } // with a ground share
+struct Column {
+    uint32_t c[16] = {};
+    uint32_t above = kNoCell, below = kNoCell;
+    Column& floor(int rows) { for (int z = 0; z < rows; ++z) c[z] = Cell(0, kSolidFlag); return *this; }
+    Column& set(int z, uint32_t cell) { c[z] = cell; return *this; }
+    uint32_t rec() const { return ColumnRecord(c, above, below, kFilmMin); }
+};
+}
+
+TEST(FluidColumnRecord, AnEmptyColumnIsZero) {
+    EXPECT_EQ(Column().rec(), 0u);
+    EXPECT_EQ(Column().floor(16).rec(), 0u) << "solid rock";
+    EXPECT_EQ(Column().floor(3).set(8, Cell(200, kSolidFlag)).rec(), 0u) << "a solid cell's fill is not water";
+}
+
+TEST(FluidColumnRecord, OneRunOnAFloorIsSimple) {
+    // Rows 0-1 rock, rows 2-3 full, row 4 holds 100: the surface stands at 4 * 255 + 100, the bed at 2 * 255.
+    const uint32_t r = Column().floor(2).set(2, Cell(255)).set(3, Cell(255)).set(4, Cell(100)).rec();
+    EXPECT_EQ(ColClass(r), kColSimple);
+    EXPECT_EQ(ColSurface(r), 4 * 255 + 100);
+    EXPECT_EQ(ColBed(r), 2 * 255);
+    EXPECT_EQ(ColKind(r), 0);
+    EXPECT_FALSE(ColJoinsBelow(r));
+    EXPECT_FALSE(ColJoinsAbove(r));
+    // A kind rides along (flags bits 5-7), and a ground share lifts bed and surface alike.
+    const uint32_t oil = Column().floor(2).set(2, Shut(Cell(90, 2u << 5), 60)).rec();
+    EXPECT_EQ(ColClass(oil), kColSimple);
+    EXPECT_EQ(ColKind(oil), 2);
+    EXPECT_EQ(ColBed(oil), 2 * 255 + 60);
+    EXPECT_EQ(ColSurface(oil), 2 * 255 + 150);
+    // A cell resting on its own ground share needs no solid cell under it.
+    EXPECT_EQ(ColClass(Column().set(6, Shut(Cell(80), 40)).rec()), kColSimple);
+}
+
+TEST(FluidColumnRecord, TwoRunsOrTwoKindsAreComplex) {
+    // A pool on the floor and a second layer on a ledge above it.
+    const uint32_t two = Column().floor(1).set(1, Cell(255)).set(2, Cell(40)).set(6, Cell(0, kSolidFlag)).set(7, Cell(120)).rec();
+    EXPECT_EQ(ColClass(two), kColComplex);
+    EXPECT_EQ(ColSurface(two), 7 * 255 + 120) << "the record still names the highest run";
+    EXPECT_EQ(ColBed(two), 7 * 255);
+    // Oil resting on water: one run, two kinds.
+    EXPECT_EQ(ColClass(Column().floor(1).set(1, Cell(255)).set(2, Cell(60, 1u << 5)).rec()), kColComplex);
+}
+
+TEST(FluidColumnRecord, RoofedAndHangingWaterAreComplex) {
+    // A full cell under rock, and a part-filled one: both are under a roof.
+    EXPECT_EQ(ColClass(Column().floor(2).set(2, Cell(255)).set(3, Cell(0, kSolidFlag)).rec()), kColComplex);
+    EXPECT_EQ(ColClass(Column().floor(2).set(2, Cell(130)).set(3, Cell(0, kSolidFlag)).rec()), kColComplex);
+    // Water over an open dry cell is falling.
+    EXPECT_EQ(ColClass(Column().floor(2).set(5, Cell(90)).rec()), kColComplex);
+}
+
+TEST(FluidColumnRecord, AFilmUnderFilmMinFillIsNotDrawn) {
+    const uint32_t thin = Column().floor(3).set(3, Cell(kFilmMin - 1)).rec();
+    EXPECT_EQ(ColClass(thin), kColNone);
+    EXPECT_EQ(ColSurface(thin), 3 * 255 + kFilmMin - 1) << "its heights stay in the record";
+    EXPECT_EQ(ColClass(Column().floor(3).set(3, Cell(kFilmMin)).rec()), kColSimple) << "at the limit it is drawn";
+    EXPECT_EQ(ColClass(Column().set(3, Shut(Cell(kFilmMin - 1), 200)).rec()), kColNone) << "the same on a ground share";
+}
+
+TEST(FluidColumnRecord, GeneratedWaterIsGeneratedUnlessDug) {
+    const uint32_t sea = Cell(255, 2u | kStaticFlag); // a source held at the generated level
+    EXPECT_EQ(ColClass(Column().floor(2).set(2, sea).set(3, sea).rec()), kColGenerated);
+    EXPECT_EQ(ColClass(Column().floor(2).set(2, sea).set(3, Cell(0, kDugFlag)).rec()), kColSimple) << "an edit opened the column: the simulation's";
+    EXPECT_EQ(ColClass(Column().floor(2).set(2, sea).set(3, Cell(200)).rec()), kColSimple) << "poured water on top: the simulation's";
+}
+
+TEST(FluidColumnRecord, ARunAtTheBricksBorderReadsTheNeighbourBricks) {
+    Column top = Column().floor(14);
+    top.set(14, Cell(255)).set(15, Cell(255));
+    // No brick above, or a dry open cell there: open, the surface is the brick's top.
+    EXPECT_EQ(ColClass(top.rec()), kColSimple);
+    EXPECT_EQ(ColSurface(top.rec()), 16 * 255);
+    top.above = Cell(0);
+    EXPECT_EQ(ColClass(top.rec()), kColSimple);
+    // Water above: the run goes on up, the surface is the upper brick's.
+    top.above = Cell(30);
+    EXPECT_EQ(ColClass(top.rec()), kColNone);
+    EXPECT_TRUE(ColJoinsAbove(top.rec()));
+    // Rock above: a roof. Another fluid above: two kinds.
+    top.above = Cell(0, kSolidFlag);
+    EXPECT_EQ(ColClass(top.rec()), kColComplex);
+    top.above = Cell(30, 1u << 5);
+    EXPECT_EQ(ColClass(top.rec()), kColComplex);
+
+    Column bottom;
+    bottom.set(0, Cell(255)).set(1, Cell(70));
+    // No brick below: the kernels' wall. Rock below: the bed. Both simple, the bed at the brick's floor.
+    EXPECT_EQ(ColClass(bottom.rec()), kColSimple);
+    bottom.below = Cell(0, kSolidFlag);
+    EXPECT_EQ(ColClass(bottom.rec()), kColSimple);
+    EXPECT_FALSE(ColJoinsBelow(bottom.rec()));
+    // Water below: the run goes on down; even a thin layer here is part of that water, not a film.
+    bottom.below = Cell(255);
+    EXPECT_EQ(ColClass(bottom.rec()), kColSimple);
+    EXPECT_TRUE(ColJoinsBelow(bottom.rec()));
+    EXPECT_EQ(ColBed(bottom.rec()), 0);
+    Column skin;
+    skin.set(0, Cell(2));
+    skin.below = Cell(255);
+    EXPECT_EQ(ColClass(skin.rec()), kColSimple);
+    // An open dry cell below: falling.
+    bottom.below = Cell(0);
+    EXPECT_EQ(ColClass(bottom.rec()), kColComplex);
+    // On its own ground share the bottom cell rests on ground, whatever the brick below holds.
+    Column shelf;
+    shelf.set(0, Shut(Cell(100), 50));
+    shelf.below = Cell(255);
+    EXPECT_EQ(ColClass(shelf.rec()), kColSimple);
+    EXPECT_FALSE(ColJoinsBelow(shelf.rec()));
 }
 
 // Measures, does not gate (#2762): a 0.2 % bed's per-pair head difference is 0 or 1 unit, under the dH >= 2 gate, so nothing is planned.
