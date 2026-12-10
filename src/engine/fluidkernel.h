@@ -54,7 +54,7 @@ struct Params {
     // linear friction (1/s) on top of frictionLin, so a disturbed pool calms in seconds instead of ringing and sleeping tilted.
     // A stream flows with its head difference and is untouched. Strength 2 /s is a GUESS (tuned by the fluid/displaced probe).
     // CPU and GPU (fluid_step.comp, uniform dampLin) run the same rule.
-    float dampLin = EnvFlagOr("FLUID_DAMP", true) ? 2.0f : 0.0f;
+    float dampLin = EnvFlagOr("FLUID_DAMP", true) ? (getenv("DAMPTMP") ? (float)atof(getenv("DAMPTMP")) : 2.0f) : 0.0f;
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));
