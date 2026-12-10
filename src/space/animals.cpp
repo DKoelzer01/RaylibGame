@@ -13,6 +13,7 @@
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
 #include "eliteshield.h" // (#3355) EliteShield_Absorb
+#include "particles.h"  // (#3355 PR C) Particles_Emit: the elite's rising tell puff
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
 #include "profiler.h" // (#1649) zones in the update
@@ -648,6 +649,23 @@ void RollElite(Animal& a, const Planetoid& body, EliteSource source) {
 std::string DisplayName(const Animal& a) {
     if (a.elite == 0) return species[a.species].name;
     return std::string(Elites_Label(a.elite)) + " " + species[a.species].name;
+}
+
+struct EliteTag { Vector2 at; std::string text; Color colour; float shield; };
+static std::vector<EliteTag> gEliteTags; // (#3355) this frame's tags, built in Animals_Draw3D (it has the camera), drawn in Animals_DrawHUD
+static std::unordered_map<uint64_t, double> gEliteFx; // (#3355 PR C) by netId: when each elite's next puff is due
+
+// (#3355 PR C) The tell's colour: the elite mod's row colour; plain white when its row is missing.
+Color EliteTell(const Animal& a) {
+    const EliteMod* m = a.elite ? Elites_Mod(a.elite) : nullptr;
+    return m ? Color{ m->r, m->g, m->b, 255 } : WHITE;
+}
+
+// (#3355 PR C) The name tag's shield bar fraction: the barrier's share of 0.40 x its species' health; 2.0 = no bar.
+float EliteShieldFull(const Animal& a) {
+    if (!(Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "shielded")) return 2.0f;
+    if (a.shieldHp < 0.0f) return 1.0f;
+    return std::clamp(a.shieldHp / (0.4f * species[a.species].health), 0.0f, 1.0f);
 }
 
 // (#3355 PR B) Volatile: an instant blast queued on death (no fuse). Kill can run inside other loops, so the blast waits
@@ -3252,6 +3270,8 @@ void Animals_Draw3D(Scene& world) {
     DrawProjectiles(world); // (#1225) stones and spears in flight
     Ranged_Draw3D(world);   // (#1221) the aimed throw's arc
     drawnLast = 0;
+    gEliteTags.clear(); // (#3355 PR C) rebuilt from this frame's draw pass
+    if (gEliteFx.size() > 256) gEliteFx.clear(); // (#3355 PR C) the puff clocks of creatures long gone
     if (animals.empty()) return;
     static std::vector<AvatarState> humanoids; humanoids.clear(); // (#1225) drawn after the loop, through the avatar rig
     static std::vector<Matrix> shieldMats; shieldMats.clear(); // (#1227) plank shields, drawn after the avatars
@@ -3265,6 +3285,31 @@ void Animals_Draw3D(Scene& world) {
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
         ++drawnLast;
+        if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
+            const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
+            const Vector3 toA = Vector3Subtract(head, world.camera.position);
+            const float d = Vector3Length(toA);
+            if (d < 40.0f && Vector3DotProduct(toA, Vector3Subtract(world.camera.target, world.camera.position)) > 0.0f) {
+                const float full = EliteShieldFull(a);
+                gEliteTags.push_back({ GetWorldToScreen(head, world.camera), DisplayName(a), EliteTell(a), full });
+            }
+            double& nx = gEliteFx[a.netId];
+            const double now = GameClock();
+            if (now >= nx && GameFrameTime() > 0.0f) {
+                nx = now + 0.4; // s between puffs
+                if (d < 25.0f) { // m: close enough to see the puff
+                    ParticleBurst pb;
+                    pb.kind = ParticleKind::Firefly;
+                    pb.color = EliteTell(a);
+                    pb.count = 2;
+                    pb.size = 0.14f;
+                    pb.life = 1.4f;
+                    pb.speed = 0.7f;
+                    pb.spread = 0.5f;
+                    Particles_Emit(*body, Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 0.5f)), pb); // (dir left zero: away from the body centre, "up")
+                }
+            }
+        }
         const float light = 1.0f; // lit by the instance batch shader (sun, shadows, headlamp)
         auto shade = [&](Color c, float m) { return Color{ (unsigned char)(c.r * light * m), (unsigned char)(c.g * light * m), (unsigned char)(c.b * light * m), 255 }; };
         if (s.humanoid) { // (#1225) a cave scavenger: the avatar rig in ragged colours, a torch in hand (the thrower: a stone)
@@ -3297,6 +3342,16 @@ void Animals_Draw3D(Scene& world) {
 }
 
 void Animals_DrawHUD() {
+    for (const EliteTag& t : gEliteTags) { // (#3355 PR C) the elite's name tag, and its shield bar when it has one
+        const int w = MeasureText(t.text.c_str(), 16);
+        DrawText(t.text.c_str(), (int)t.at.x - w / 2 + 1, (int)t.at.y + 1, 16, Color{ 0, 0, 0, 200 });
+        DrawText(t.text.c_str(), (int)t.at.x - w / 2, (int)t.at.y, 16, t.colour);
+        if (t.shield <= 1.0f) {
+            const int x = (int)t.at.x - 30, y = (int)t.at.y + 18;
+            DrawRectangle(x, y, 60, 4, Fade(BLACK, 0.6f));
+            DrawRectangle(x, y, (int)(60 * t.shield), 4, t.colour);
+        }
+    }
     if (gLockNet && gLockScreen.x >= 0.0f) { // (#1216) the soft lock-on's marker: a diamond around the creature's centre
         const Vector2 p = gLockScreen; const float r = 14.0f; const Color c = Color{ 255, 200, 90, 230 };
         DrawLineEx({ p.x, p.y - r }, { p.x + r, p.y }, 2.0f, c); DrawLineEx({ p.x + r, p.y }, { p.x, p.y + r }, 2.0f, c);
@@ -3411,7 +3466,7 @@ void Animals_CollectNet(Scene& world, std::vector<AnimalNet>& out) {
         AnimalNet n;
         n.netId = a.netId; n.species = (uint8_t)a.species; n.body = it->second; n.pos = a.pos.toFloat(); n.heading = a.heading;
         n.state = (uint8_t)a.state; n.health = a.health; n.age = a.age;
-        n.flags = (uint8_t)((s.hostile ? 1 : 0) | (a.angryUntil > WorldTime() ? 2 : 0) | (a.windUpAt >= 0.0 ? 4 : 0));
+        n.flags = (uint8_t)((s.hostile ? 1 : 0) | (a.angryUntil > WorldTime() ? 2 : 0) | (a.windUpAt >= 0.0 ? 4 : 0) | Elite_NetBits(a.elite));
         out.push_back(n);
     }
 }
@@ -3442,6 +3497,7 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
         a.state = (State)std::min<uint8_t>(n.state, (uint8_t)State::Hunt); a.health = n.health; a.age = n.age;
         a.angryUntil = (n.flags & 2) ? WorldTime() + 1.0 : -1.0;
         a.windUpAt = (n.flags & 4) ? simClock : -1.0;
+        { const int id = Elite_FromNetBits(n.flags); a.elite = (uint8_t)(id <= Elites_Count() ? id : 0); } // (#3355) the tell and the name; a client never rolls
     }
 }
 
@@ -3579,6 +3635,39 @@ TEST(AnimalElite, SaveRoundTrip) {
     ASSERT_EQ((int)animals.size(), 1);
     EXPECT_EQ((int)animals[0].elite, 0);
     fclose(f);
+    animals.clear();
+}
+
+// (#3355 PR C) A client copies the server's elite id from the net flags, and never rolls one itself.
+TEST(AnimalElite, ApplyNetCopiesElite) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Count(), 8);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 7001;
+        animals.push_back(a);
+    }
+    AnimalNet n{};
+    n.netId = 7001;
+    n.species = (uint8_t)thorn;
+    n.health = 45.0f;
+    for (int id = 1; id <= 8; ++id) {
+        n.flags = (uint8_t)(1 | Elite_NetBits(id));
+        Animals_ApplyNet({ n }, {});
+        ASSERT_EQ((int)animals.size(), 1);
+        EXPECT_EQ((int)animals[0].elite, id);
+    }
+    n.flags = 1;
+    Animals_ApplyNet({ n }, {});
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_EQ((int)animals[0].elite, 0);
     animals.clear();
 }
 
@@ -3819,6 +3908,47 @@ TEST(AnimalElite, VolatileBlastsNeighbours) {
     EXPECT_FLOAT_EQ(animals[1].health, 45.0f);
     animals.clear();
     pendingBlasts.clear();
+}
+
+// (#3355 PR C) The name tag's shield bar fraction, for the tag's own rules.
+TEST(AnimalElite, ShieldTagFraction) {
+    LoadSpecies();
+    ASSERT_TRUE(Elites_Load());
+    int shieldedId = 0, armouredId = 0;
+    for (int id = 1; id <= Elites_Count(); ++id) {
+        const EliteMod* m = Elites_Mod(id);
+        if (m && m->key == "shielded" && !shieldedId) shieldedId = id;
+        if (m && m->key == "armoured" && !armouredId) armouredId = id;
+    }
+    ASSERT_GT(shieldedId, 0);
+    ASSERT_GT(armouredId, 0);
+    animals.clear();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.health = 45.0f;
+        a.netId = 9201;
+        animals.push_back(a);
+        Animal b;
+        b.species = thorn;
+        b.body = "earth";
+        b.health = 45.0f;
+        b.netId = 9202;
+        animals.push_back(b);
+        Animals_TestMakeElite(0, shieldedId);
+        Animals_TestMakeElite(1, armouredId);
+    }
+    ASSERT_EQ((int)animals.size(), 2);
+    animals[0].shieldHp = -1.0f; // the barrier whole: the bar is full
+    EXPECT_FLOAT_EQ(EliteShieldFull(animals[0]), 1.0f);
+    animals[0].shieldHp = 9.0f; // half of 0.40 x 45 = 18
+    EXPECT_NEAR(EliteShieldFull(animals[0]), 9.0f / (0.4f * 45.0f), 1e-4f);
+    animals[1].shieldHp = 9.0f; // not Shielded: no bar at all
+    EXPECT_FLOAT_EQ(EliteShieldFull(animals[1]), 2.0f);
+    animals.clear();
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
