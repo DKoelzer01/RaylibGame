@@ -162,6 +162,7 @@ struct Run {
     struct StepTime { std::string name; double sim = 0.0, wall = 0.0; bool done = false; };
     std::vector<StepTime> stepTimes;
     int step = 0;
+    long long simStartTick = 0, stepTick = 0; // the sim ticks of simStart and stepSim: c.T and c.t are exact multiples of 1/kSimHz (#3427)
     double simStart = -1.0, stepSim = 0.0, wallStart = 0.0, stepWall = 0.0, lastBeat = 0.0, startedAt = 0.0;
     // (#2119, #2335) Sim seconds of the current step spent held by wall-clock work: a step while the world streams or
     // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
@@ -576,6 +577,8 @@ bool Scenario_Frame(Scene& world) {
     const double now = Wall();
     gLastTouch = now; // (#1422) the watchdog's clock
     if (R.simStart < 0.0) {
+        Fluid::LockstepAnchor(); // (#3427)
+        R.simStartTick = R.stepTick = SimTick();
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
         R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
@@ -607,8 +610,10 @@ bool Scenario_Frame(Scene& world) {
     ScenarioCtx c{ world };
     c.body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     c.field = c.body ? dynamic_cast<const PlanetField*>(c.body->field.get()) : nullptr;
-    c.T = SimTime() - R.simStart;
-    c.t = SimTime() - R.stepSim;
+    // From the tick counts, not SimTime() differences: a step's `c.t >= 0.1` (a pour every 0.1 s) came out one frame apart in
+    // two runs whose steps began at different absolute times, as the subtraction rounds differently there (#3427).
+    c.T = (double)(SimTick() - R.simStartTick) / (double)kSimHz;
+    c.t = (double)(SimTick() - R.stepTick) / (double)kSimHz;
     c.wall = now - R.stepWall;
     c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
@@ -649,7 +654,8 @@ bool Scenario_Frame(Scene& world) {
         printf("scenario: %s: step '%s' done after %.1f s sim\n", R.def.name.c_str(), st.name.c_str(), SimTime() - R.stepSim);
         R.waiting.clear();
         R.wallWait = false;
-        R.stepSim = SimTime(); R.stepWall = now; R.stepHeld = 0.0;
+        R.stepSim = SimTime(); R.stepTick = SimTick(); R.stepWall = now; R.stepHeld = 0.0;
+        Fluid::LockstepAnchor(); // (#3427) the water's ticks at fixed offsets from this step's start, whichever frame that was
         if (++R.step >= (int)R.def.steps.size()) {
             int failed = 0; for (const auto& k : R.checks) failed += k.pass ? 0 : 1;
             Finish(failed || R.checks.empty() ? "FAIL" : "PASS", failed ? FailedChecksReason(R.checks) : R.checks.empty() ? "no checks" : "");
