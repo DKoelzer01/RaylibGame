@@ -178,7 +178,7 @@ SCENARIO("net/team-store") {
             if (c.t - S.t0 > 5.0) c.fail("the removed pin is still in bob's or dave's store 5 s later");
             return false;
         }
-        c.lt("s from carol's removal to bob's and dave's stores (sent at the next tick, not the 5 s resend)", c.t - S.t0, 2.0);
+        c.lt("s from carol's removal to bob's and dave's stores (sent at the next tick, not the 5 s resend)", c.t, 2.0); // (#3539) removed on the last step's last frame: this step's time is the wait
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         for (NetClient* n : { &S.bob, &S.carol, &S.dave }) NetClient_Disconnect(*n);
         return true;
