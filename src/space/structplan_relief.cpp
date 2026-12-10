@@ -123,7 +123,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
-    // (#3244 P0) String course: a Panel trim on each of the two outer-row cells of the first course above every storey line.
+    // (#3244 P0) String course: a thin ledge (Slab) trim on each of the two outer-row cells of the first course above every storey line.
     if (st.Relief("string") >= 0) {
         SpOcc occ = rebuildOcc();
 
@@ -168,7 +168,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 cells[1] = { pos.x + 1, pos.y, z0 };
             }
             for (const Int3& cell : cells)
-                SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
         }
     }
 
@@ -937,9 +937,8 @@ TEST(StructRelief, PlinthAndString) {
                     EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
                     seen.insert(cell);
                 }
-                if (out.parts[i].type == PartType::Panel && out.roles[i] == SpRole::Trim) {
-                    ++total;
-                    EXPECT_EQ(out.parts[i].origin.y % st.storeyCells, 0) << "seed " << seed; // a storey line, not a mid-storey course
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim && out.parts[i].origin.y % st.storeyCells == 0) {
+                    ++total; // a string-course ledge on a storey line, not a mid-storey sill of the shell
                 }
             }
         }
