@@ -194,6 +194,8 @@ uint32_t NetClient_RequestPart(NetClient& c, const class Planetoid& body, const 
 // (#1429 PR 3) Ask the server to form (the wrench) or unform a multiblock controller. Returns its seq (0: not sent). The verdict
 // comes back as a PlotEdit (op Form) to everyone, or a chat line with the problem.
 uint32_t NetClient_RequestForm(NetClient& c, const class Planetoid& body, const class Plot& plot, int partIndex, bool formed);
+// (#3405) a microblock edit request (boxes of bits, or a stamp name); 0 if not joined or empty
+uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct NetMicro& m);
 // (#2054) Ask the server to lay a belt run (removeId 0) or take up belt removeId. Returns its seq (0: not sent). It comes
 // back as a PlotEdit (BeltAdd / BeltRemove) to everyone, or a PartRefused (and a chat line when the run doesn't fit).
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);

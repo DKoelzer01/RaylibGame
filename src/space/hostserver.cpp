@@ -28,6 +28,7 @@
 #include "terraintool.h"
 #include "buildtool.h"
 #include "belttool.h" // (#2054) belt runs laid and taken up for clients
+#include "microledger.h" // (#3405) microblock charges and refunds in centi
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
@@ -2260,6 +2261,49 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    // (#3405) A client's micro tool: boxes of bits in or out of the plot (mode 0 Add, 1 Remove), charged or refunded
+    // through the player's micro credit ledger. Everyone gets the edit, so every client's Plot::micro matches.
+    void OnMicroRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        const NetMicro& m = q.micro;
+        if (m.mode > 1 || m.boxes.empty() || m.boxes.size() > kNetMicroBoxesMax || (m.mode == 0 && m.material >= BuildMaterialCount())) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        for (const NetMicroBox& b : m.boxes) {
+            const Vector3 at = plot->toBody(Vector3{ (m.x + b.ox + b.sx * 0.5f) / 16.0f * kCellSize, (m.y + b.oy + b.sy * 0.5f) / 16.0f * kCellSize, (m.z + b.oz + b.sz * 0.5f) / 16.0f * kCellSize });
+            if (!InBuildReach(world, rm, q.body, at, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
+        }
+        const std::string item = GetBuildMaterial(m.material).item;
+        if (m.mode == 0 && !rm.creative) {
+            int64_t vol = 0; // bits the boxes ask for
+            for (const NetMicroBox& b : m.boxes) vol += (int64_t)b.sx * b.sy * b.sz;
+            MicroLedger tmp = rm.inventory.microCredit;
+            const int need = MicroLedger_Charge(tmp, vol);
+            if (std::llround(rm.inventory.amount(item) * 100.0) < need) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+        }
+        const MicroResult res = plot->microApplyNet(m);
+        if (!res.ok && res.added == 0 && !res.changed) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        if (m.mode == 0 && res.added == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+        if (m.mode == 1 && !res.changed) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+        std::map<std::string, double> before;
+        if (m.mode == 0 && !rm.creative) {
+            before.emplace(item, rm.inventory.amount(item));
+            const int centi = MicroLedger_Charge(rm.inventory.microCredit, res.added);
+            rm.inventory.removeAmount(item, centi / 100.0);
+        } else if (m.mode == 1 && !rm.creative) {
+            for (const auto& [mat, bits] : res.removed) {
+                const std::string it2 = GetBuildMaterial(mat).item;
+                before.emplace(it2, rm.inventory.amount(it2));
+                const int centi = MicroLedger_Refund(rm.inventory.microCredit, bits);
+                if (centi > 0) rm.inventory.addAmount(it2, centi / 100.0);
+            }
+        }
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Micro; out.body = q.body; out.plot = plot->id; out.micro = q.micro;
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -2270,6 +2314,7 @@ namespace {
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
         if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
+        if (q.op == NetPartOp::Micro) { OnMicroRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
