@@ -21,6 +21,8 @@
 #include "headless.h"
 #include "glcaps.h"
 #include "startphases.h"
+#include "picturemetrics.h"
+#include "scenetarget.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -996,6 +998,40 @@ void ScenarioCtx::grab(const std::string& name) {
     const bool ok = ExportImage(im, path.c_str());
     UnloadImage(im);
     note("slide shot " + path + (ok ? "" : " FAILED"));
+}
+namespace {
+struct PictureAcc { std::string view; int n = 0, w = 0, h = 0; std::vector<unsigned char> img[3]; long nonFinite = 0, over = 0, speckles = 0; } gPic;
+}
+bool ScenarioCtx::pictureCheck(const std::string& view, const PictureLimits& lim) {
+    static bool noted = false;
+    if (NoRender() || !SceneTarget_Available()) {
+        if (!noted) { noted = true; note("pictureCheck: skipped (no render, or no HDR scene target)"); }
+        return true;
+    }
+    if (gPic.view != view) { gPic = PictureAcc(); gPic.view = view; }
+    std::vector<float> hdr; int hw = 0, hh = 0;
+    if (SceneTarget_ReadHdr(hdr, hw, hh)) gPic.nonFinite += Picture_NonFinite(hdr.data(), hw, hh);
+    Image im = LoadImageFromScreen();
+    if (im.data && im.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); return false; }
+    gPic.w = im.width; gPic.h = im.height;
+    const unsigned char* px = (const unsigned char*)im.data;
+    gPic.img[gPic.n].assign(px, px + (size_t)im.width * (size_t)im.height * 4);
+    UnloadImage(im);
+    gPic.over = std::max(gPic.over, Picture_OverBright8(gPic.img[gPic.n].data(), gPic.w, gPic.h, 250));
+    gPic.speckles = std::max(gPic.speckles, Picture_Speckles(gPic.img[gPic.n].data(), gPic.w, gPic.h, 100));
+    if (++gPic.n < 3) return false;
+    const double flicker = Picture_FlickerShare(gPic.img[0].data(), gPic.img[1].data(), gPic.img[2].data(), gPic.w, gPic.h, 24);
+    metric(view + ": non-finite pixels", (double)gPic.nonFinite, "px");
+    metric(view + ": over-bright pixels", (double)gPic.over, "px");
+    metric(view + ": speckle pixels", (double)gPic.speckles, "px");
+    metric(view + ": flicker share", flicker, "");
+    eq(view + ": no non-finite pixels in the HDR frame", (double)gPic.nonFinite, 0.0);
+    if (lim.overBright >= 0) between(view + ": over-bright pixels within the limit", (double)gPic.over, 0.0, (double)lim.overBright);
+    if (lim.speckles >= 0) between(view + ": speckle pixels within the limit", (double)gPic.speckles, 0.0, (double)lim.speckles);
+    if (lim.flicker >= 0.0) between(view + ": flicker share within the limit", flicker, 0.0, lim.flicker);
+    gPic = PictureAcc();
+    return true;
 }
 void Scenario_LegacySetup() { if (R.active && R.def.legacyDrives) SnapshotPngs(); }
 void Scenario_LegacyFinish() {

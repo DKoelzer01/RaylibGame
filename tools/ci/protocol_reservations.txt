@@ -66,3 +66,4 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 87 | staging         | #2597 | CastRequest, CastResult and SpellFx: a joined player's spell cast on the server (NetMsg 62-64; spell grammar phase 1, PR F2)
 88 | space-hatch-airlock-1275 | #1275 | Hatch and Airlock part types in NetPart (open/shut bit in the part material)
 89 | ai-3278-easy-difficulty | #3278 | Welcome settings.difficulty may be 3 (Easy, appended after hard; range check only, layout unchanged)
+94 | net-launcher-cell-3397 | #3397 | MsgFire.cell: the held inventory cell, so the host picks the right copy of two same-id launchers (Fire layout gains a varint)
