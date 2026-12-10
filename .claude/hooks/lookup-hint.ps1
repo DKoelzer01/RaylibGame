@@ -96,6 +96,16 @@ function Get-DenyLogText([string]$tool, $in) {
     return $t
 }
 
+# (#3527) the lookups index staging, ladder and develop only, so a feature-branch work tree is told to read its own files
+function Get-DenyReason([string]$branch) {
+    $head = 'LOOKUP REQUIRED (#1958, #2266, the user''s rule: no hand searches of source): this searches or prints source files with a shell command or Grep. '
+    $tail = ' A lookup that finds nothing means try another lookup (a looser code_grep pattern, another branch), not a grep. Allowed without a lookup: files your branch changed or added, and only when every path in the call is such a file written out in full (src/engine/foo.cpp): a directory, a glob (src/**, *.cpp) or a path you did not change is searched like any other source.'
+    if ($branch -in @('staging', 'ladder', 'develop')) {
+        return $head + 'Use the deweyserver lookups: mcp__deweyserver__code_find(symbol), code_refs(symbol), code_outline(path), code_grep(pattern, path_glob, branch) (branch: staging, ladder or develop only, not a feature branch; load once with ToolSearch "select:mcp__deweyserver__code_find,mcp__deweyserver__code_refs,mcp__deweyserver__code_outline,mcp__deweyserver__code_grep"), then Read the lines they point at with offset/limit.' + $tail
+    }
+    return $head + 'The deweyserver lookups (code_find, code_refs, code_outline, code_grep) index staging, ladder and develop only, and code_grep refuses a feature branch, so in this work tree (branch ' + $(if ($branch) { $branch } else { 'unknown' }) + ') read your own checkout: Read with offset/limit, or grep the files your branch changed or added, written out in full (src/engine/foo.cpp). A directory, a glob or a path you did not change is still searched like any other source.'
+}
+
 # the tests dot-source this file for the classifier
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -167,6 +177,7 @@ if (-not $read.whole -and $paths.Count -gt 0 -and $paths -notcontains '#indexed-
 }
 
 Write-GateLog "deny $tool | $(Get-DenyLogText $tool $evt.tool_input)"
-$why = "LOOKUP REQUIRED (#1958, #2266, the user's rule: no hand searches of source): this searches or prints source files with a shell command or Grep. Use the deweyserver lookups: mcp__deweyserver__code_find(symbol), code_refs(symbol), code_outline(path), code_grep(pattern, path_glob, branch) (branch: staging, ladder or develop only, not a feature branch; load once with ToolSearch ""select:mcp__deweyserver__code_find,mcp__deweyserver__code_refs,mcp__deweyserver__code_outline,mcp__deweyserver__code_grep""), then Read the lines they point at with offset/limit. A lookup that finds nothing means try another lookup (a looser code_grep pattern, another branch), not a grep. Allowed without a lookup: files your branch changed or added, and only when every path in the call is such a file written out in full (src/engine/foo.cpp): a directory, a glob (src/**, *.cpp) or a path you did not change is searched like any other source."
+$branch = [string](git -C $cwd rev-parse --abbrev-ref HEAD 2>$null)
+$why = Get-DenyReason $branch
 @{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'deny'; permissionDecisionReason = $why } } | ConvertTo-Json -Compress -Depth 4
 exit 0

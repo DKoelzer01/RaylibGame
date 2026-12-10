@@ -82,6 +82,20 @@ foreach ($k in $logCases) {
     $got = Get-DenyLogText $tool $in
     if ($got -cne $want) { $fail++; Write-Output "FAIL deny log text: want '$want' got '$got'" }
 }
-$total = $cases.Count + $logCases.Count
+# --- (#3527) the deny reason: lookups on staging, ladder and develop; read your own tree on a feature branch
+$reasonCases = @(
+    @('staging', 'code_grep\(pattern', 'refuses a feature branch'),
+    @('develop', 'code_grep\(pattern', 'refuses a feature branch'),
+    @('ladder', 'code_find\(symbol\)', 'refuses a feature branch'),
+    @('fix/some-branch', 'refuses a feature branch', 'code_find\(symbol\)'),
+    @('HEAD', 'refuses a feature branch', 'code_find\(symbol\)'),
+    @('', 'Read with offset/limit', 'select:mcp__deweyserver')
+)
+foreach ($k in $reasonCases) {
+    $b, $must, $mustNot = $k
+    $r = Get-DenyReason $b
+    if ($r -notmatch $must -or $r -match $mustNot) { $fail++; Write-Output "FAIL deny reason for branch '$b'" }
+}
+$total = $cases.Count + $logCases.Count + $reasonCases.Count
 Write-Output "$($total - $fail)/$total passed"
 exit $fail
