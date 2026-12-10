@@ -113,6 +113,17 @@ std::string EncodeLayerRaw(const MicroLayer& layer) {
 
 } // namespace
 
+static bool LayerOverlaps(const MicroCell& c, const MicroLayer& l) {
+    for (const MicroLayer& prev : c.layers) {
+        for (int y = 0; y < kMicroBits; ++y) {
+            for (int z = 0; z < kMicroBits; ++z) {
+                if ((prev.rows[y][z] & l.rows[y][z]) != 0) return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::string MicroCell_Encode(const MicroCell& c) {
     if (c.empty()) return "";
     std::ostringstream os;
@@ -225,6 +236,10 @@ bool MicroCell_Decode(const std::string& text, MicroCell& out) {
                 out = MicroCell{};
                 return false;
             }
+            if (LayerOverlaps(out, layer)) {
+                out = MicroCell{};
+                return false;
+            }
             out.layers.push_back(layer);
         } else if (enc == "r") {
             std::string countToken;
@@ -275,6 +290,10 @@ bool MicroCell_Decode(const std::string& text, MicroCell& out) {
                 for (int z = 0; z < kMicroBits && !hasBits; ++z)
                     if (layer.rows[y][z]) hasBits = true;
             if (!hasBits) {
+                out = MicroCell{};
+                return false;
+            }
+            if (LayerOverlaps(out, layer)) {
                 out = MicroCell{};
                 return false;
             }
@@ -417,6 +436,15 @@ TEST(MicroText, DecodeRejectsGarbage) {
         EXPECT_FALSE(MicroCell_Decode(text, out)) << text;
         EXPECT_TRUE(out.empty()) << text;
     }
+}
+
+TEST(MicroText, DecodeRejectsOverlappingLayers) {
+    MicroCell out;
+    out.setBox(0, 0, 0, 1, 1, 1, 1);
+    EXPECT_FALSE(MicroCell_Decode("2 1 b 1 000111 2 b 1 000111", out));
+    EXPECT_TRUE(out.empty());
+    EXPECT_TRUE(MicroCell_Decode("2 1 b 1 000000 2 b 1 111000", out));
+    EXPECT_EQ(out.layers.size(), 2u);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

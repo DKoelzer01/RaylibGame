@@ -2,6 +2,8 @@
 #include "microledger.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <string>
 
 // Ledger units: 1 bit = 100 units, 1 centi = 4096 units, 1 item = 409600 units.
 static constexpr int64_t kUnitsPerBit = 100;
@@ -23,6 +25,18 @@ int MicroLedger_Refund(MicroLedger& l, int64_t bits) {
     const int64_t centi = l.credit / kUnitsPerCenti; // whole centi go back to the inventory
     l.credit %= kUnitsPerCenti;                      // the sub-centi remainder stays as credit (0..4095 units)
     return (int)centi;
+}
+
+std::string MicroLedger_SaveText(const MicroLedger& l) {
+    if (l.credit == 0) return "";
+    return std::string("micro_credit ") + std::to_string(l.credit) + "\n";
+}
+
+bool MicroLedger_LoadLine(MicroLedger& l, const char* line) {
+    long long v = 0;
+    if (sscanf(line, "micro_credit %lld", &v) != 1) return false;
+    l.credit = std::clamp<long long>(v, 0, 4095);
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -74,5 +88,33 @@ TEST(MicroLedger, RandomEditsNeverLoseResources) {
     ASSERT_EQ((paid - refunded) * 4096, l.credit); // the whole remainder is the credit (0..4095 units)
     ASSERT_TRUE(paid == refunded || l.credit == 0);
     EXPECT_EQ(l.credit, 0); // an empty ledger holds no credit: every unit came back
+}
+
+TEST(MicroLedger, SaveLoadKeepsCredit) {
+    MicroLedger a;
+    MicroLedger_Charge(a, 1); // credit now 3996 units
+    const std::string t = MicroLedger_SaveText(a);
+    EXPECT_FALSE(t.empty());
+    MicroLedger b;
+    EXPECT_TRUE(MicroLedger_LoadLine(b, t.c_str()));
+    EXPECT_EQ(b.credit, a.credit);
+
+    EXPECT_EQ(MicroLedger_Charge(a, 5), MicroLedger_Charge(b, 5));
+    EXPECT_EQ(MicroLedger_Refund(a, 2), MicroLedger_Refund(b, 2));
+    EXPECT_EQ(a.credit, b.credit);
+}
+
+TEST(MicroLedger, LoadClampsAndRejects) {
+    MicroLedger c;
+    EXPECT_TRUE(MicroLedger_LoadLine(c, "micro_credit 99999"));
+    EXPECT_EQ(c.credit, 4095);
+    EXPECT_TRUE(MicroLedger_LoadLine(c, "micro_credit -5"));
+    EXPECT_EQ(c.credit, 0);
+    c.credit = 7;
+    EXPECT_FALSE(MicroLedger_LoadLine(c, "hello 3"));
+    EXPECT_EQ(c.credit, 7);
+
+    MicroLedger z;
+    EXPECT_EQ(MicroLedger_SaveText(z), "");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
