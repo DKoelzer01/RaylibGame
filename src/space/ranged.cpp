@@ -531,4 +531,62 @@ TEST(Ranged, FireNoRecordForAThrownSpear) {
     EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Heat);
 }
+
+// ---- Unit tests (#3472): the copy the record picks is the one thrown; the grid layout of client and server differs ----
+TEST(Ranged, FireTwoSpearsAfterALayoutMismatch) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+    Inventory inv; // rare first: the plain one lands in another cell than the server's grid would say
+    inv.addInstance("weapon_spear", rare);
+    inv.addInstance("weapon_spear", plain);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, plain, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, plain);
+    EXPECT_FLOAT_EQ(s.addedAmount, 0.0f); // the plain copy adds nothing
+    EXPECT_LT(inv.findInstance("weapon_spear", plain), 0) << "the thrown one left";
+    EXPECT_GE(inv.findInstance("weapon_spear", rare), 0) << "the rare one is still carried";
+    Inventory inv2; // the other layout: plain first, rare second; the record still picks the rare one
+    inv2.addInstance("weapon_spear", plain);
+    inv2.addInstance("weapon_spear", rare);
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv2, rare, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, rare);
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    EXPECT_GE(inv2.findInstance("weapon_spear", plain), 0) << "the plain one is still carried";
+    EXPECT_LT(inv2.findInstance("weapon_spear", rare), 0) << "the thrown one left";
+}
+
+TEST(Ranged, FireUnknownRecordTakesTheFirstCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+    Inventory inv;
+    inv.addInstance("weapon_spear", rare);
+    inv.addInstance("weapon_spear", plain);
+    int first = -1; // the first grid cell holding weapon_spear: the record "r=9;a=add_cold:1" no copy carries
+    for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == "weapon_spear") { first = i; break; }
+    ASSERT_GE(first, 0);
+    const std::string firstData = inv.grid()[first].data; // read before the shot: the thrown copy's cell is emptied
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, "r=9;a=add_cold:1", 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, firstData) << "the first copy's record was left in out.itemData";
+    EXPECT_EQ(s.itemData, rare); // rare is added first, so it sits in that cell
+}
+
+TEST(Ranged, FireRecordPicksTheBowCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plainBow = ItemData::Set("", "r", "1");
+    Inventory inv; // a bow pair: rare first, plain second, plus arrows
+    inv.addInstance("weapon_bow", rare);
+    inv.addInstance("weapon_bow", plainBow);
+    inv.add("arrow_flint", 3);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, plainBow, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_FLOAT_EQ(s.addedAmount, 0.0f); // the plain copy adds nothing
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, rare, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+}
 #endif
