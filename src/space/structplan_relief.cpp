@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -168,6 +169,119 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             }
             for (const Int3& cell : cells)
                 SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+        }
+    }
+
+    // (#3244 P0) Cornice: a two-part band on the top course of every wall block.
+    if (st.Relief("cornice") >= 0) {
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        SpOcc occ = rebuildOcc();
+        const size_t n0 = out.parts.size();
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            const Int3 pos = out.parts[i].origin;
+            // TOP course check: no Block with Wall or Plinth role at same x,z and y+2
+            bool isTop = true;
+            for (size_t j = 0; j < n0; ++j) {
+                if (out.parts[j].type != PartType::Block) continue;
+                if (out.roles[j] != SpRole::Wall && out.roles[j] != SpRole::Plinth) continue;
+                if (out.parts[j].origin.x == pos.x && out.parts[j].origin.z == pos.z && out.parts[j].origin.y == pos.y + 2) {
+                    isTop = false;
+                    break;
+                }
+            }
+            if (!isTop) continue;
+
+            const int bx = pos.x / 2, bz = pos.z / 2;
+            int outsideCount = 0;
+            int nx = 0, nz = 0;
+            for (const Int3& d : dirs) {
+                bool outside = true;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                        outside = false;
+                        break;
+                    }
+                if (outside) {
+                    ++outsideCount;
+                    nx = d.x;
+                    nz = d.z;
+                }
+            }
+            if (outsideCount != 1) continue;
+
+            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+
+            // The two outer-row cells along the wall
+            Int3 cells[2];
+            cells[0] = nx != 0 ? Int3{ x0, pos.y, pos.z } : Int3{ pos.x, pos.y, z0 };
+            cells[1] = nx != 0 ? Int3{ x0, pos.y, pos.z + 1 } : Int3{ pos.x + 1, pos.y, z0 };
+
+            for (int k = 0; k < 2; ++k) {
+                const Int3& cell = cells[k];
+                // (a) Panel unless prefab
+                if (st.construction != "prefab") {
+                    const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                    if (o != 255)
+                        SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                }
+                // (b) Slab at cell shifted up one, upside-down
+                const Int3 cellUp = { cell.x, cell.y + 1, cell.z };
+                const uint8_t oS = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
+                if (oS != 255)
+                    SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oS, cellUp), oS, (uint8_t)trimM }, SpRole::Trim, true);
+            }
+        }
+    }
+
+    // (#3244 P0) Corbels: a Slope under each eave cell that touches a wall.
+    if (st.Relief("corbels") >= 0) {
+        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        SpOcc occ = rebuildOcc();
+
+        // Build wall map: cell (bu) -> part index
+        std::map<std::array<int, 3>, size_t> wallMap;
+        const size_t n0 = out.parts.size();
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                const int bx = c.first.x >> 1, bz = c.first.z >> 1;
+                wallMap[{ bx, 0, bz }] = i;
+            }
+        }
+
+        // Collect single-cell Slope parts with role Roof whose bu is outside all volumes
+        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (size_t i = 0; i < n0; ++i) {
+            if (out.parts[i].type != PartType::Slope || out.roles[i] != SpRole::Roof) continue;
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[i], fp);
+            if (fp.size() != 1) continue;
+            const Int3 c = fp[0].first;
+            const int cbx = c.x >> 1, cbz = c.z >> 1;
+            bool inside = false;
+            for (const SpRect& v : m.volumes)
+                if (SpCellIn(v, cbx, cbz)) {
+                    inside = true;
+                    break;
+                }
+            if (inside) continue;
+
+            for (const Int3& d : dirs) {
+                const int nbx = (c.x - d.x) >> 1, nbz = (c.z - d.z) >> 1;
+                if (wallMap.count({ nbx, 0, nbz }) == 0) continue;
+                const int t = d.x != 0 ? c.z : c.x;
+                if ((t & 3) != 0) continue;
+                const Int3 corbelCell = { c.x, c.y - 1, c.z };
+                const uint8_t o = SpOrientXY(Int3{ -d.z, 0, d.x }, Int3{ 0, -1, 0 });
+                if (o == 255) continue;
+                SpTryAdd(out, occ, m, Part{ PartType::Slope, placeInBox(PartType::Slope, o, corbelCell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                break;
+            }
         }
     }
 
@@ -719,6 +833,96 @@ TEST(StructRelief, PlinthAndString) {
             }
         }
         EXPECT_GT(total, 10);
+    }
+}
+TEST(StructRelief, CorniceAndCorbels) {
+    // Case A: cornice on a steampunk hall medium storeys 1
+    {
+        BuildingStyle st = *StructStyle_Get("steampunk");
+        st.relief = { { "cornice", 1 } };
+
+        int slabs = 0, panels = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "hall";
+            brief.culture = "steampunk";
+            brief.size = "medium";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++slabs;
+                if (out.parts[i].type == PartType::Panel && out.roles[i] == SpRole::Trim) ++panels;
+            }
+        }
+        EXPECT_GT(slabs, 20);
+        EXPECT_GT(panels, 20);
+    }
+
+    // Case B: corbels on a medieval cottage small storeys 1
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "corbels", 1 } };
+
+        int total = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "small";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+            StructPlan_EavesV2(p, m, st, out);
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Trim) ++total;
+            }
+        }
+        EXPECT_GT(total, 5);
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
