@@ -955,6 +955,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     std::unordered_map<Int3, int> machineAt;
     for (size_t i = 0; i < ps.machines.size(); ++i) {
         ps.machines[i].itemNet = ps.machines[i].powerNet = -1;
+        ps.machines[i].received = 0; // (#3483) a machine left off every power net (an energy hatch whose cable went) receives nothing
         for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
     }
     auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
