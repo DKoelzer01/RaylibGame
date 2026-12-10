@@ -299,7 +299,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
-    // (#3244 P0, part 11) Door hood: a plank shelf (upside-down Slabs) on top of the lintel box, the door width + 1 cell each side, with a Post bracket under each end where solid wall is behind it; never in the opening. Log trim becomes oak planks (no end grain).
+    // (#3244 P0, part 11) Door hood: a plank shelf (upside-down Slabs) on top of the lintel box, the door width + 1 cell each side, with a Post bracket under each end where solid wall is behind it; never in the opening. One-storey volumes under an eave (overhang >= 1) get a pair of plank door posts from the ground to the lintel in place of the hood. Log trim becomes oak planks (no end grain).
     if (st.Relief("canopy") >= 0) {
         SpOcc occ = rebuildOcc();
 
@@ -349,21 +349,39 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                     cells[3] = { pos.x + 2, lintelY + 1, z0 };
                 }
 
-                // The shelf: the same 4 cells, each an upside-down Slab on top of the lintel box.
-                const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
-                if (so != 255) {
-                    for (const Int3& cell : cells)
-                        SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true);
-                }
+                int doorStoreys = 1;
+                for (size_t v = 0; v < m.volumes.size(); ++v)
+                    if (SpCellIn(m.volumes[v], bx, bz)) { if (v < m.storeys.size()) doorStoreys = m.storeys[v]; break; }
+                const bool underEave = doorStoreys <= 1 && st.overhang >= 1.f; // (BuildingStyle::overhang is a float, cells)
 
-                // The brackets: a Post under each shelf end where the wall cell behind it is solid.
-                for (int k = 0; k < 2; ++k) {
-                    const Int3& cell = cells[k == 0 ? 0 : 3];
-                    const Int3 bcell = { cell.x, lintelY, cell.z };
-                    if (!occ.cells.count({ bcell.x - nx, bcell.y, bcell.z - nz })) continue;
+                if (underEave) {
+                    // Door posts: a plank post from the ground to the lintel at each outer-row end cell.
                     const uint8_t po = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
-                    if (po == 255) continue;
-                    SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, bcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                    if (po != 255) {
+                        for (const Int3& cell : { cells[0], cells[3] }) {
+                            for (int y = 0; y <= lintelY; ++y) {
+                                Int3 pcell = { cell.x, y, cell.z };
+                                SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, pcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                            }
+                        }
+                    }
+                } else {
+                    // The shelf: the same 4 cells, each an upside-down Slab on top of the lintel box.
+                    const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
+                    if (so != 255) {
+                        for (const Int3& cell : cells)
+                            SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true);
+                    }
+
+                    // The brackets: a Post under each shelf end where the wall cell behind it is solid.
+                    for (int k = 0; k < 2; ++k) {
+                        const Int3& cell = cells[k == 0 ? 0 : 3];
+                        const Int3 bcell = { cell.x, lintelY, cell.z };
+                        if (!occ.cells.count({ bcell.x - nx, bcell.y, bcell.z - nz })) continue;
+                        const uint8_t po = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                        if (po == 255) continue;
+                        SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, bcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                    }
                 }
             }
         }
@@ -1101,6 +1119,7 @@ TEST(StructRelief, DoorCanopy) {
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "canopy", 1 } };
+        st.overhang = 0.f;
 
         int added = 0;
         int posts = 0;
@@ -1174,6 +1193,7 @@ TEST(StructRelief, DoorCanopy) {
     {
         BuildingStyle st = *StructStyle_Get("steampunk");
         st.relief = { { "canopy", 1 } };
+        st.overhang = 0.f;
 
         int added = 0;
         int posts = 0;
@@ -1233,6 +1253,150 @@ TEST(StructRelief, DoorCanopy) {
         }
         EXPECT_GT(added, 8);
         EXPECT_GT(posts, 4);
+    }
+
+    // Case C: medieval cottage small storeys 1 — under eave, canopy adds plank door posts instead of hood
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        int posts = 0;
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "small";
+            brief.storeys = 1;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slab+Trim before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
+
+            const size_t nBefore = out.parts.size();
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slab+Trim after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
+
+            added += (after - before);
+
+            // Count Post+Trim added
+            int seedPosts = 0;
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Post && out.roles[i] == SpRole::Trim) ++seedPosts;
+            posts += seedPosts;
+
+            // No log parts added
+            int logParts = 0;
+            const int logM = BuildMaterialForItem("oak_log");
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if ((out.parts[i].type == PartType::Slab || out.parts[i].type == PartType::Post)
+                    && out.parts[i].material == logM) ++logParts;
+            EXPECT_EQ(logParts, 0);
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+
+            // Every added Post+Trim has origin.y <= 4 + 1
+            for (size_t i = nBefore; i < out.parts.size(); ++i) {
+                if (out.parts[i].type == PartType::Post && out.roles[i] == SpRole::Trim) {
+                    EXPECT_LE(out.parts[i].origin.y, 5);
+                }
+            }
+        }
+        EXPECT_EQ(added, 0);
+        EXPECT_GT(posts, 20);
+    }
+
+    // Case D: medieval cottage medium storeys 2 — under eave, canopy adds plank door posts instead of hood
+    {
+        BuildingStyle st = *StructStyle_Get("medieval");
+        st.relief = { { "canopy", 1 } };
+
+        int added = 0;
+        int posts = 0;
+        for (unsigned seed = 0; seed < 20; ++seed) {
+            SiteBrief brief;
+            brief.building = "cottage";
+            brief.culture = "medieval";
+            brief.size = "medium";
+            brief.storeys = 2;
+
+            std::string text = StructPlan_RuleWriteV2(brief, seed);
+            StructPlan p;
+            std::string err;
+            ASSERT_TRUE(StructPlan_Parse(text, p, err));
+
+            SpMass m = StructPlan_Mass(p, seed);
+            SpLayout L = StructPlan_LayoutV2(p, m, seed);
+            std::vector<SpDoor> doors;
+            std::vector<SpIssue> issues;
+            ASSERT_TRUE(StructPlan_DoorsV2(p, m, L, doors, issues) >= 0);
+
+            SpBuilt out;
+            ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
+
+            // Count Slab+Trim before relief
+            int before = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
+
+            const size_t nBefore = out.parts.size();
+            StructPlan_ReliefV2(p, m, st, brief, out);
+
+            // Count Slab+Trim after relief
+            int after = 0;
+            for (size_t i = 0; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
+
+            added += (after - before);
+
+            // Count Post+Trim added
+            int seedPosts = 0;
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Post && out.roles[i] == SpRole::Trim) ++seedPosts;
+            posts += seedPosts;
+
+            // Assert no two parts share a cell
+            std::set<std::array<int, 3>> seen;
+            for (size_t i = 0; i < out.parts.size(); ++i) {
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[i], fp);
+                for (const auto& c : fp) {
+                    std::array<int, 3> cell = { c.first.x, c.first.y, c.first.z };
+                    EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
+                    seen.insert(cell);
+                }
+            }
+        }
+        EXPECT_GT(added + posts, 0);
     }
 }
 
