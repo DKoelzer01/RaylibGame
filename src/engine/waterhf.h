@@ -5,7 +5,7 @@
 // Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md). With RAYLIBGAME_WATER_HF=1 and
 // RAYLIBGAME_WATER_HF_DRAW=1 (both off by default; Fluid::SurfaceDrawOn) every tile of the fluid's tile store (fluid.cpp:
 // one per brick with a simple column) is drawn as a 16 x 16 grid of quads, one per column of class simple, whose corner
-// heights come from the up-to-four columns round each corner (resources/water_surface.vs, read from the tile buffer through
+// heights come from the four columns round each corner (resources/water_surface.vs, read from the tile buffer through
 // a buffer texture), shaded by water.fs in the water pass. Columns of any other class, far water and generated water stay on
 // the marched mesh, which in this phase still draws under the grid as well (the hand-over is phase 4).
 //
@@ -15,17 +15,24 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <vector>
 
 class Planetoid;
 struct RenderContext;
 
 namespace WaterHF {
-    // The corner rule's C++ twin (water_surface.vs aroundCorner; the miplands join rule): the corner (kx, ky: 0 or 1 along
-    // the brick's +x, +y) of column `col` (x + 16 y) of tile `tile`, read from `tiles` (the tile buffer's words, `capacity`
-    // tiles of Fluid::kTileWords). drawn: the column is of class simple (else nothing is drawn for it). Heights in metres
-    // above the tile's brick floor; slope: rise per cell along +x, +y; deep: mean depth; flow: mean current (m/s).
+    // Which corner rule draws (#3531). Default: the sheet rule (water_surface.vs sheetCorner): a corner is one height for
+    // every column round it: the mean of the simple surfaces there (on a slope the sheet follows its bed, a pool is level),
+    // the lip at a real drop (the lower column's quad closes it), run down onto a film or, where shallow, onto the ground
+    // at a dry column. RAYLIBGAME_WATER_HF_JOIN=1: phase 2's rule (aroundCorner, the miplands join rule: two columns share a
+    // corner only when the lower surface reaches the higher bed), kept for the A/B.
+    bool JoinRuleOn();
+    // The corner rule's C++ twin: the corner (kx, ky: 0 or 1 along the brick's +x, +y) of column `col` (x + 16 y) of tile
+    // `tile`, read from `tiles` (the tile buffer's words, `capacity` tiles of Fluid::kTileWords). drawn: the column is of
+    // class simple (else nothing is drawn for it). Heights in metres above the tile's brick floor; slope: rise per cell
+    // along +x, +y; deep: mean depth; flow: mean current (m/s).
     struct Corner { bool drawn = false; float top = 0.0f, deep = 0.0f; Vector2 slope{}, flow{}; };
-    Corner CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize);
+    Corner CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule = false);
 
     // The water pass, before the body's chunk water (under the pass's stencil the first water fragment claims a pixel, so
     // the grid shows where both draw): the body's tiles within range, nearest first. Needs ctx.waterSurfaceShader.
@@ -45,8 +52,15 @@ namespace WaterHF {
         // Adjacent simple columns of one kind (+x and +y neighbours; the neighbour may be in the tile beside, over or under):
         int joinedPairs = 0, joinedBorderPairs = 0; // fully joined (the lower surface reaches the higher bed) / of those, across a brick border
         float maxJoinedStep = 0.0f;        // m: the largest height step at a corner two joined columns share
-        int openPairs = 0;                 // not fully joined (an open drop between them)
-        float maxOpenStep = 0.0f;          // m: the largest step at their shared corners (a drop: reported, not judged)
+        int openPairs = 0, openBorderPairs = 0; // not fully joined by that test (a slope, a shore, a pour, a drop) / across a brick border
+        float maxOpenStep = 0.0f;          // m: the largest step at their shared corners (nothing under the sheet rule; the join rule's terraces)
+        int dropPairs = 0;                 // of the open pairs, real drops: the lower surface over a cell under the higher bed
+        float maxDropStep = 0.0f;          // m: the largest step at a corner the two sides of a drop share (closed: nothing)
+        float maxDrop = 0.0f;              // m: the highest such drop (surface to surface)
+        // Drawn corners of a thin sheet on a slope (body-local): all four columns round the corner simple or a film, at
+        // least two simple and none deeper than 8 cm, their surfaces at least 2 cm apart, no real drop between two of
+        // them. For the caller to hold against the terrain under them.
+        std::vector<Vector3> sheetCorners;
         // The columns whose centre lies within `radius` of `centre` (body-local): their corners' heights along the site's up
         // over `centre` (m), and the largest tilt of a corner normal from the site's up (degrees).
         int regionColumns = 0;
