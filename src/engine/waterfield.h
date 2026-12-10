@@ -46,7 +46,7 @@ struct Brick {
 // The simulation's cell edge (m, Plan 10 W4c #642): every cell <-> metre conversion goes through it. RAYLIBGAME_FLUID_CELL
 // overrides it (A/B). A cell holds 255 fill units: CellSize()^3 m^3.
 float CellSize();
-// The thinnest water drawn as a film (fill units, ~1 cm; #3420): a ground-resting cell holding at least this is drawn, whether its brick is
+// The thinnest water drawn as a film (fill units, ~0.5 cm; #3420): a ground-resting cell holding at least this is drawn, whether its brick is
 // awake or asleep; thinner is not. fluid.cpp redraws a cell that crosses it.
 int FilmMinFill();
 inline float CellVolume() { const float c = CellSize(); return c * c * c; }

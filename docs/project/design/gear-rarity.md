@@ -87,21 +87,24 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
    - Per player today: a cache opens once per world, so the OPENER gets the roll (seeded by their id); a creature's gear goes to
      the player who lands the killing blow (or a pile for a creature-on-creature kill). Gear for every contributor and a chest
      that each player can open once (per-player opened state) are not built; filed as follow-ups.
-3. Salvage + crafting-bench affix.
+3. DONE in the slice-3 PR (#3353): salvage + crafting-bench affix. The bench is the anvil (a station within 4 m; the Gear bench section of the Crafting tab, `gearbenchplay.cpp`); engine `gearbench.cpp`, data `resources/data/gear_bench.txt`, shard items `shard_uncommon`..`shard_ancient`. Salvage destroys a copy above Common and gives shards of its rarity: yield lerps by item tier 0..7 (GUESS: Uncommon 1-3, Rare 2-5, Epic 3-8, Mythic 5-12, Ancient 8-20; Common gives nothing and cannot be salvaged). The bench works on a PLAIN copy (Common, no affixes) only: the player picks one affix eligible for its kind and Uncommon roll rules (`Gear_EligibleIds` at rarity 1), pays Uncommon shards (GUESS: 2 at tier 0 to 6 at tier 7), the value rolls inside the tier range at the Uncommon floor/cap from a seed, and the copy becomes Uncommon (r=1, one `a=` entry; GUESS). A joined player sends NetMsg GearBench (66, protocol 99); the server checks the anvil, the shards and the copy.
 4. Reforging station, affix transfer, socketing station.
 5. Elite creatures (#3355), built in three PRs. PR A DONE (numbers GUESS, every spawn chance ships at 0 so play does not change):
    - Data: `resources/data/elites.txt` (8 modifiers in a fixed order, id 1..8: tell colour and numbers; `elite_chance` rows per
      spawn source surface/cave/poi_t1/poi_t3/trial: percent and the Hard multiplier, at most 40 percent; intended values 2, 3, 6,
      15, 25, x1.5 Hard) and `resources/data/creature_tiers.txt` (the real tier of all 13 species of animals.txt; an unlisted species
      falls back to its health band). Modules: `src/space/elites.*` (`Elite_Roll`), `src/space/creaturetier.*` (`Creature_Tier`).
-   - Roll: once at spawn (`RollElite` in animals.cpp: SpawnHerds with source surface, SpawnAt with cave, or poi_t1/poi_t3 by the
-     site's depth, a stand-in until POIs carry a tier): FNV-1a-64 of "<foliageSeed>|elite|<netId>" into `GearSplitMix`, never the
-     animal's own rng. Only non-Passive creatures.txt species can roll (`Creature_CanBeElite`; `elite=0` opts out: ruin_sentinel,
-     shade); one modifier per elite. Saved as an `animal_elite <id>` line (older builds skip it); the roll is not redone on load.
+   - Roll: once at spawn (`RollElite` in animals.cpp, called from `Animals_Spawn` with source surface and from `SpawnAt` with cave,
+     or poi_t1/poi_t3 by the site's depth, a stand-in until POIs carry a tier): FNV-1a-64 of "<foliageSeed>|elite|<netId>" into
+     `GearSplitMix`, never the animal's own rng. Only non-Passive creatures.txt species can roll (`Creature_CanBeElite`; `elite=0`
+     opts out: ruin_sentinel, shade); one modifier per elite. Saved as an `animal_elite <id>` line (older builds skip it); the roll is
+     not redone on load.
    - Drops: `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor at least Uncommon (`odds` keys `elite_chance_mult`,
      `elite_rare_mult`, percent). XP: `SkillPlay_MeleeXp` reads `Creature_Tier` and the elite flag (x3).
-   - PR B (modifier effects) and PR C (tell, net bits in `AnimalNet.flags`) follow.
-6. Crits.
+   - Not yet: `Kill` does not pass the elite id to `GearLoot_Roll`, nor use the creature_t1/t2 fallback for species with no loot row
+     (PR B, with the modifier effects); PR C adds the tell and the net bits in `AnimalNet.flags`.
+6. DONE in the slice-6 PR (#3356): `crit_chance` and `crit_dmg` are live rows (weapon and ranged kinds; the ranges were already in the table, all GUESS). One roll per hit where the hit event is built (`Crit_Roll`, combat.cpp: the local melee sweep, the host's `Weapon_HitEvent`, `ShotDamage`), from a shared LCG reseeded by `Animals_Reset` (`Crit_Seed`), so a server's crits repeat for a world and hit sequence; a 0% weapon never advances it. A crit multiplies `amount` and `extraAmount` by x1.5 + `crit_dmg` (GUESS base), sets `DamageEvent::crit` and leaves poise alone; knives and daggers have a base 5% chance (`kKnifeBaseCrit`, GUESS) on top of the affix. The floating numbers draw a crit bold and large from that flag; a heavy hit is not drawn differently (it never was). A joined client predicts its own number without the crit: the server rolls it (typed numbers over the net: #3391).
+7. Later: uniques and sets.
 7. Later: uniques and sets.
 
 ## Open questions
