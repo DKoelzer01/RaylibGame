@@ -5,13 +5,44 @@
 #include "animals.h"
 #include "elites.h"
 #include "voxel.h"
+#include "player.h"
 #include "world.h"
 #include <raymath.h>
 #include <vector>
 
 namespace {
 constexpr int kCount = 9;
-struct State { bool found = false; Vector3 at{}, up{}, e1{}, e2{}; Vector3 spot[kCount]{}; } S;
+struct State { bool found = false; Vector3 at{}, up{}, e1{}, e2{}, eye{}; Vector3 spot[kCount]{}; uint64_t net[kCount]{}; } S;
+
+// (#2502) Pillars and boulders stand in the cavern: the planned eye can be inside one. The nearest spot with 2 m of open
+// space around it (rings out to 12 m at four heights); the planned eye if there is none (the no-clip check then says so).
+Vector3 FreeEye(const DensityField& f, Vector3 want, Vector3 up, Vector3 e1, Vector3 e2) {
+    auto open = [&](Vector3 p) { return f.density(p, nullptr) < ISO_LEVEL; };
+    auto clear = [&](Vector3 p) {
+        if (!open(p)) return false;
+        for (int a = -1; a <= 1; ++a)
+            for (int b = -1; b <= 1; ++b)
+                for (int u = -1; u <= 1; ++u) {
+                    if (a == 0 && b == 0 && u == 0) continue;
+                    const int n = (a != 0) + (b != 0) + (u != 0);
+                    if (n == 2) continue; // the 6 axes and the 8 corners: 14 directions
+                    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(e1, (float)a), Vector3Scale(e2, (float)b)), Vector3Scale(up, (float)u)));
+                    if (!open(Vector3Add(p, Vector3Scale(d, 2.0f)))) return false;
+                }
+        return true;
+    };
+    if (clear(want)) return want;
+    const float heights[4] = { 0.0f, 1.5f, -1.0f, 3.0f };
+    for (int r = 1; r <= 12; ++r)
+        for (float h : heights)
+            for (int i = 0; i < 16; ++i) {
+                const float ang = 6.2831853f * (float)i / 16.0f;
+                const Vector3 side = Vector3Add(Vector3Scale(e1, cosf(ang)), Vector3Scale(e2, sinf(ang)));
+                const Vector3 p = Vector3Add(Vector3Add(want, Vector3Scale(up, h)), Vector3Scale(side, (float)r));
+                if (clear(p)) return p;
+            }
+    return want;
+}
 
 // The first solid point along -up within 40 m; the spot is the previous open point plus 0.1 m up.
 bool FindFloor(const PlanetField& f, Vector3 p, Vector3 down, Vector3 up, Vector3& spot) {
@@ -56,8 +87,8 @@ SCENARIO("elites/tell-cave") {
     });
     s.step("built", 90.0, [](ScenarioCtx& c) {
         if (!S.found) return true;
-        const Vector3 eye = Vector3Add(S.at, Vector3Scale(S.up, 3.0f));
-        c.camera(eye, Vector3Add(eye, Vector3Scale(S.e1, 20.0f)), S.up);
+        S.eye = FreeEye(*c.field, Vector3Add(S.at, Vector3Scale(S.up, 3.0f)), S.up, S.e1, S.e2);
+        c.camera(S.eye, Vector3Add(S.eye, Vector3Scale(S.e1, 20.0f)), S.up);
         c.waitingFor("the cavern's terrain built (an idle world)");
         return c.t > 2.0 && WorldIdle();
     });
@@ -71,26 +102,31 @@ SCENARIO("elites/tell-cave") {
             Animals_SetThreats(false);
             const Vector3 down = Vector3Scale(S.up, -1.0f);
             for (int k = 0; k < kCount; ++k) {
-                const Vector3 p = Vector3Add(Vector3Add(S.at, Vector3Scale(S.e1, 12.0f)), Vector3Scale(S.e2, 2.0f * (float)(k - 4)));
-                if (!FindFloor(*c.field, p, down, S.up, S.spot[k])) { c.fail("no floor found for the row"); return true; }
-                Animals_Spawn(c.world, *c.body, "thornback", S.spot[k], 1, false, 0.01f);
-                const int i = Animals_Nearest(S.spot[k], 1.5f);
-                if (i < 0) { c.fail("no thornback spawned"); return true; }
-                Animals_TestMakeElite(i, k < 8 ? k + 1 : 0); // (the ninth is plain: a natural spawn may have rolled one)
+                // the row 9 m off along e1 from the eye, 3.5 m apart; the march down starts a little above the eye (open air)
+                const Vector3 p = Vector3Add(Vector3Add(S.eye, Vector3Scale(S.e1, 9.0f)), Vector3Scale(S.e2, 3.5f * (float)(k - 4)));
+                if (c.field->density(p, nullptr) >= ISO_LEVEL || !FindFloor(*c.field, p, down, S.up, S.spot[k])) { c.fail(TextFormat("no open floor for animal %d", k)); return true; }
+                // Animals_Spawn places on the planet's surface (not in a cave): spawn at the player's feet, then hold each at its
+                // cave spot with Animals_TestPin below.
+                const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+                const int before = Animals_Count();
+                Animals_Spawn(c.world, *c.body, "thornback", feet, 1, false, 3.0f);
+                if (Animals_Count() <= before) { c.fail("no thornback spawned"); return true; }
+                S.net[k] = Animals_NetId(Animals_Count() - 1);
+                Animals_TestMakeElite(Animals_Count() - 1, k < 8 ? k + 1 : 0); // (the ninth is plain: a natural spawn may have rolled one)
             }
         }
         // the eye at the cavern's centre, the row 12 m off along e1, seen broadside
         const Vector3 rowMid = Vector3Add(S.spot[kCount / 2], Vector3Scale(S.up, 0.8f));
-        c.camera(Vector3Add(S.at, Vector3Scale(S.up, 2.0f)), rowMid, S.up);
+        c.camera(S.eye, rowMid, S.up);
         c.waitingFor("3 s for the tells to draw");
         for (int k = 0; k < kCount; ++k) {
-            const int i = Animals_Nearest(S.spot[k], 1.5f);
+            const int i = Animals_FindNet(S.net[k]);
             if (i < 0) { c.fail("thornback is gone"); return true; }
             Animals_TestPin(i, S.spot[k], S.e2);
         }
         if (c.t <= 3.0) return false;
         for (int k = 0; k < kCount; ++k)
-            c.eq("elite id", static_cast<double>(Animals_EliteOf(Animals_Nearest(S.spot[k], 1.5f))), k < 8 ? k + 1 : 0);
+            c.eq("elite id", static_cast<double>(Animals_EliteOf(Animals_FindNet(S.net[k]))), k < 8 ? k + 1 : 0);
         c.shot("elite_tell_cave", 100.0);
         return true;
     });

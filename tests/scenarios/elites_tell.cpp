@@ -76,13 +76,17 @@ SCENARIO("elites/tell") {
         c.shot("elite_tell_day", 100.0);
         return true;
     });
-    s.step("from close", 6.0, [](ScenarioCtx& c) {
-        const Vector3 mid = Vector3Add(spot[2], Vector3Scale(Vector3Add(Vector3Subtract(spot[3], spot[1]), Vector3Scale(up, 0.8f)), 0.5f));
-        c.camera(Vector3Add(Vector3Add(mid, Vector3Scale(away, -5.0f)), Vector3Scale(up, 2.2f)), mid, up);
+    // Three close views, 3 s each, of animals 0-2, 3-5 and 6-8 (the plain one beside Tracker and Volatile): the names do not
+    // overlap here as they do along the whole row.
+    s.step("from close", 12.0, [](ScenarioCtx& c) {
+        const int group = std::min(2, (int)(c.t / 3.0));
+        const Vector3 mid = Vector3Add(spot[3 * group + 1], Vector3Scale(up, 0.8f));
+        c.camera(Vector3Add(Vector3Add(mid, Vector3Scale(away, -6.0f)), Vector3Scale(up, 2.0f)), mid, up);
         if (!Pin(c)) return true;
-        c.waitingFor("2 s for the close view");
-        if (c.t < 2.0) return false;
-        c.shot("elite_tell_close", 100.0);
-        return true;
+        c.waitingFor("three close views");
+        static bool shot[3] = {};
+        const double inGroup = c.t - 3.0 * group;
+        if (inGroup > 2.0 && !shot[group]) { shot[group] = true; c.shot(TextFormat("elite_tell_close%d", group), 100.0); }
+        return c.t > 9.0;
     });
 }
