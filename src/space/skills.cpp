@@ -645,7 +645,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
         "knives_unarmed_speed", "knives_unarmed_damage", "knives_unarmed_poise",
         "shields_block", "shields_parry_window",
-        "armour_load", "armour_light_load", "armour_heavy_flat" };
+        "armour_load", "armour_light_load", "armour_heavy_flat",
+        "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage" };
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
@@ -745,7 +746,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 13u);
+    EXPECT_EQ(Skills_All().size(), 16u);
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
