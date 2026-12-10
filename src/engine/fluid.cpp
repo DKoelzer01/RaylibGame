@@ -632,7 +632,7 @@ void Touch(Brick* b) { if (b->settled) ++wakeTouch; b->active = true; b->idle = 
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
 // The pressure pass (#1168, CPU-only opt-in for now). Read on first use, not at static init: a scenario's s.env is set in main().
 static bool PressureOn() { static const bool on = FluidKernel::Params{}.pressure; return on; }
-bool CarryOn() { static const bool on = EnvFlag("FLUID_CARRY"); return on; } // #2762: the same switch as FluidKernel::Params::carry
+bool CarryOn() { static const bool on = FluidKernel::Params{}.carry; return on; } // #2762: the same switch as FluidKernel::Params::carry (default on)
 // Whether a neighbour (on face fc of a brick whose water moved) needs waking and running (#669): not a brick of solid rock
 // (water never enters it) nor a dry brick above (water rises into it only through sources, pours or levelling, which wake
 // it). Under and over a big pool they were most of every dispatch.
@@ -2378,6 +2378,7 @@ void GpuTick(int n) {
     static const bool advectOn = !EnvFlag("FLUID_NOADVECT");
     G.step.setInt("columns", G.colOn ? 1 : 0); // the column-pair flow (#680): its passes in fluid_step.comp
     G.step.setInt("carryOn", (G.colOn && CarryOn()) ? 1 : 0); // #2762: the sub-unit carry
+    G.step.setFloat("dampLin", FluidKernel::Params{}.dampLin); // #3437: the column pairs' damping
     G.step.setInt("advect", advectOn ? 1 : 0);
     if (G.colOn) G.col.bind(13);
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // tests: specks kept (water accounting, #454)

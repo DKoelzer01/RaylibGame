@@ -45,10 +45,16 @@ struct Params {
     // of a U-bend. CPU and GPU (fluid_step.comp) run the same pass; on by default since #1898, RAYLIBGAME_FLUID_PRESSURE=0
     // turns it off (the fluid/u-bend-off baselines).
     bool pressure = EnvFlagOr("RAYLIBGAME_FLUID_PRESSURE", true);
-    // The sub-unit carry (#2762, FLUID_CARRY=1, default off; EnvFlag style: unset, "", "0", "false", "off" are off): a column pair keeps the
+    // The sub-unit carry (#2762, on by default since 2026-12-10, user ruling; FLUID_CARRY=0 turns it off, EnvFlag style): a column pair keeps the
     // fraction of a unit it planned but did not move (Grid::carry) instead of dropping it every substep, so a thin sheet's slow flow still arrives.
     // CPU and GPU (fluid_step.comp, uniform carryOn) run the same integer rule. Only with columns.
-    bool carry = EnvFlag("FLUID_CARRY");
+    bool carry = EnvFlagOr("FLUID_CARRY", true);
+    // Damping of the column pairs' momentum (#3437, on by default, user 2026-12-09; FLUID_DAMP=0 turns it off): a pair that is not
+    // driven (head difference under 2 units) or whose flow runs against its head difference (a slosh overshooting) gets this extra
+    // linear friction (1/s) on top of frictionLin, so a disturbed pool calms in seconds instead of ringing and sleeping tilted.
+    // A stream flows with its head difference and is untouched. Strength 2 /s is a GUESS (tuned by the fluid/displaced probe).
+    // CPU and GPU (fluid_step.comp, uniform dampLin) run the same rule.
+    float dampLin = EnvFlagOr("FLUID_DAMP", true) ? 2.0f : 0.0f;
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));

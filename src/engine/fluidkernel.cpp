@@ -533,7 +533,8 @@ struct Pass {
             }
         }
         const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
-        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
+        const float damp = (p.dampLin > 0.0f && (dH < 2 || q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
+        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
         int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -1083,10 +1084,12 @@ static Grid SlopedSheet(int waterUnits) {
     return g;
 }
 
-// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
+// Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
+// The carry, on by default since 2026-12-10, drains the same sheet (the twin test below).
 TEST(FluidKernel, ThinSheetOnASlopeStalls) {
     Params p = WaterParams();
     p.columns = true;
+    p.carry = false;
     Grid g = SlopedSheet(18);
     const std::vector<uint32_t> start = g.a;
     RunSubsteps(g, p, 600); // 5 s

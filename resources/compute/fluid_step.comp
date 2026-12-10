@@ -70,7 +70,8 @@ layout(std430, binding = 12) buffer SinkOut { uint sinkOut[]; };     // per slot
 // (16 bits each: aGives | (giver row + 64) << 1 | (taker row - giver row + 110) << 9, rows from the run's bottom).
 uniform int columns;       // 1: the column-pair flow
 uniform int advect;        // 1: momentum is carried with the water
-uniform int carryOn;       // #2762: 1: the sub-unit carry (FLUID_CARRY; fluidkernel.cpp Params::carry)
+uniform int carryOn;       // #2762: 1: the sub-unit carry (FLUID_CARRY, default on; fluidkernel.cpp Params::carry)
+uniform float dampLin;     // #3437: extra 1/s friction on undriven or counter-flowing column pairs (FLUID_DAMP, default on; Params::dampLin)
 struct ColCell { int delta; uint dem; uint cap; uint code01; uint code23; uint carry01; uint carry23; }; // #2762: carry01 / carry23: the four pairs' sub-unit carries, signed 16 bits each (1/16384 unit), pair k in word k / 2, low half for even k
 layout(std430, binding = 13) buffer ColScratch { ColCell col[]; };
 // The pressure pass (#1168, FluidKernel's twin): each cell's head (fill units above its own bottom) as the last substep left
@@ -570,7 +571,8 @@ float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, int car
         }
     }
     precise float speed = divRN(abs(q), cellSize * max(hm, 0.02));
-    precise float fricDiv = 1.0 + dt * (frictionLin[kind] + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
+    precise float damp = (dampLin > 0.0 && (dH < 2 || q * (aUp ? 1.0 : -1.0) < 0.0)) ? dampLin : 0.0; // #3437 (fluidkernel.cpp)
+    precise float fricDiv = 1.0 + dt * (frictionLin[kind] + damp + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
     q = divRN(q, fricDiv);
     precise float plan = abs(q) * dt * UNITS;
     int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
