@@ -12,6 +12,7 @@
 #include "world.h"
 #include <raylib.h>
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -101,6 +102,11 @@ void GearBenchPlay_DrawUI(Scene& world) {
     }
     if (rows.empty() || (!near && !salvageable)) return;
     const auto colour = [](int rarity) { const unsigned c = Gear_RarityColour(rarity); return ImVec4(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, 1.0f); };
+    // A bordered child of at most 45% of the column, so the recipes stay in reach; its lists scroll. A click is acted on after
+    // the child ends (the action changes the inventory the lists were built from).
+    struct Act { int op = 0; Row row; std::string affix; } act;
+    ImGui::BeginChild("gearbench", ImVec2(0.0f, std::min(ImGui::GetContentRegionAvail().y * 0.45f, 16.0f * ImGui::GetTextLineHeightWithSpacing())), true);
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted("Gear bench (anvil)");
     bool anyShard = false;
     for (int r = 1; r <= 5; ++r) {
@@ -123,15 +129,13 @@ void GearBenchPlay_DrawUI(Scene& world) {
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::TextColored(colour(rarity), "%s (%s)", name.c_str(), Gear_RarityName(rarity));
-            ImGui::SameLine();
-            ImGui::TextDisabled("-> %d %s shard%s", n, Gear_RarityName(rarity), n == 1 ? "" : "s");
-            if (go) { ImGui::PopID(); GearBenchPlay_Do(world, 1, row.id, row.data, ""); return; }
+            ImGui::TextDisabled("    gives %d %s shard%s", n, Gear_RarityName(rarity), n == 1 ? "" : "s");
+            if (go) act = { 1, row, "" };
         } else {
             const int tier = Gear_TierOf(row.id, row.data), cost = GearBench_AffixCost(tier);
             const bool afford = inventory.count("shard_uncommon") >= cost;
             ImGui::TextColored(colour(0), "%s (plain)", name.c_str());
-            ImGui::SameLine();
-            ImGui::TextDisabled("one affix: %d Uncommon shards, makes it Uncommon", cost);
+            ImGui::TextDisabled("    one affix for %d Uncommon shards; it becomes Uncommon", cost);
             ImGui::Indent();
             for (const std::string& id : GearBench_Eligible(row.id, row.data)) {
                 const GearRow* gr = Gear_Row(id);
@@ -151,13 +155,15 @@ void GearBenchPlay_DrawUI(Scene& world) {
                 ImGui::SameLine();
                 ImGui::TextUnformatted(text.c_str());
                 ImGui::PopID();
-                if (go) { ImGui::Unindent(); ImGui::PopID(); GearBenchPlay_Do(world, 2, row.id, row.data, id); return; }
+                if (go) act = { 2, row, id };
             }
             ImGui::Unindent();
         }
         ImGui::PopID();
     }
-    ImGui::Separator();
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    if (act.op != 0) GearBenchPlay_Do(world, act.op, act.row.id, act.row.data, act.affix);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
