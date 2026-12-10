@@ -309,7 +309,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const int floorM = BuildMaterialForItem(st.palette.floor.c_str());
         if (floorM < 0) return;
 
-        if (!SpTryAdd(out, occ, m, Part{ PartType::Slab2, { minx, yb - 1, minz }, 0, (uint8_t)floorM }, SpRole::Floor, true))
+        if (!SpTryAdd(out, occ, m, Part{ PartType::Slab2, { minx, yb - 1, minz }, 0, (uint8_t)floorM }, SpRole::Trim, true)) // role Trim: a Floor role is a storey floor to the validators and tests (manual edit)
             return;
 
         // (5) Rails: Board parts at y = yb.
@@ -507,7 +507,7 @@ TEST(StructRelief, Balcony) {
         // Count Slab2 Floor parts before the relief step.
         int before = 0;
         for (size_t i = 0; i < out.parts.size(); ++i) {
-            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Floor) ++before;
+            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim) ++before;
         }
 
         StructPlan_ReliefV2(p, m, st, brief, out);
@@ -515,7 +515,7 @@ TEST(StructRelief, Balcony) {
         // Count Slab2 Floor parts after the relief step.
         int after = 0;
         for (size_t i = 0; i < out.parts.size(); ++i) {
-            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Floor) ++after;
+            if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim) ++after;
         }
 
         total += (after - before);
