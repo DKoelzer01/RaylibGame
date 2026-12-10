@@ -1,6 +1,7 @@
 // (#3405) Micro: the bits (1/16 cell) a part's cell shape fills. See plots.h.
 #include "plots.h"
 
+#include <algorithm>
 #include <deque>
 #include <mutex>
 
@@ -45,6 +46,104 @@ const MicroMask& MicroShapeMask(const CellShape& s) {
     if (cache.size() >= 256) return mask; // the cache is full: hand back a scratch mask instead of growing it
     cache.push_back({ s, mask });
     return cache.back().mask;
+}
+
+// The cells holding bits widen the micro box, which only ever grows (an edit never shrinks it back).
+void Plot::growMicroBox(Int3 c) {
+    if (microMin.x > microMax.x) { microMin = microMax = c; return; }
+    microMin = { std::min(microMin.x, c.x), std::min(microMin.y, c.y), std::min(microMin.z, c.z) };
+    microMax = { std::max(microMax.x, c.x), std::max(microMax.y, c.y), std::max(microMax.z, c.z) };
+}
+
+// (#3405) The cells a box of plot bits overlaps: floor-divide the bit range by 16, negative-safe.
+namespace {
+int BitCell(int bit) { return bit >= 0 ? bit / kMicroBits : -((-bit + kMicroBits - 1) / kMicroBits); }
+// Bits of one axis inside cell `c`, clipped to the cell's 0..15.
+void AxisBits(int lo, int hi, int c, int& b0, int& b1) {
+    b0 = std::max(lo, c * kMicroBits);
+    b1 = std::min(hi, (c + 1) * kMicroBits);
+}
+// The edit's `removed` merged by material, ascending, no zeros.
+std::vector<std::pair<uint8_t,int>> MergeRemoved(const std::vector<std::pair<uint8_t,int>>& a, const std::vector<std::pair<uint8_t,int>>& b) {
+    std::vector<std::pair<uint8_t,int>> out;
+    for (const auto& p : a) {
+        auto it = std::find_if(out.begin(), out.end(), [&](const std::pair<uint8_t,int>& q) { return q.first == p.first; });
+        if (it == out.end()) out.push_back(p); else it->second += p.second;
+    }
+    for (const auto& p : b) {
+        auto it = std::find_if(out.begin(), out.end(), [&](const std::pair<uint8_t,int>& q) { return q.first == p.first; });
+        if (it == out.end()) out.push_back(p); else it->second += p.second;
+    }
+    std::sort(out.begin(), out.end(), [](const std::pair<uint8_t,int>& p, const std::pair<uint8_t,int>& q) { return p.first < q.first; });
+    out.erase(std::remove_if(out.begin(), out.end(), [](const std::pair<uint8_t,int>& p) { return p.second <= 0; }), out.end());
+    return out;
+}
+} // namespace
+
+MicroResult Plot::microApply(const MicroEdit& e) {
+    MicroResult r;
+    const int bits[3][2] = { { e.lo.x * kMicroBits, e.hi.x * kMicroBits }, { e.lo.y * kMicroBits, e.hi.y * kMicroBits }, { e.lo.z * kMicroBits, e.hi.z * kMicroBits } };
+    for (int a = 0; a < 3; ++a) if (bits[a][1] - bits[a][0] < 1 || bits[a][1] - bits[a][0] > kMicroEditMax) { r.ok = false; return r; } // an empty or over-long edit
+    const int c0[3] = { BitCell(bits[0][0]), BitCell(bits[1][0]), BitCell(bits[2][0]) };
+    const int c1[3] = { BitCell(bits[0][1] - 1), BitCell(bits[1][1] - 1), BitCell(bits[2][1] - 1) };
+    // A cell that would need a 9th layer refuses the whole edit before anything changes.
+    if (e.add)
+        for (int z = c0[2]; z <= c1[2]; ++z)
+            for (int y = c0[1]; y <= c1[1]; ++y)
+                for (int x = c0[0]; x <= c1[0]; ++x) {
+                    const Int3 cell{ x, y, z };
+                    auto it = micro.find(cell);
+                    if (it == micro.end()) continue;
+                    const MicroCell& mc = it->second;
+                    bool own = false;
+                    for (const MicroLayer& l : mc.layers) if (l.material == e.material) { own = true; break; }
+                    if (!own && (int)mc.layers.size() >= kMicroLayersMax) { r.ok = false; return r; }
+                }
+    std::vector<std::pair<uint8_t,int>> removed;
+    for (int z = c0[2]; z <= c1[2]; ++z)
+        for (int y = c0[1]; y <= c1[1]; ++y)
+            for (int x = c0[0]; x <= c1[0]; ++x) {
+                const Int3 cell{ x, y, z };
+                int b0[3], b1[3];
+                AxisBits(bits[0][0], bits[0][1], x, b0[0], b1[0]);
+                AxisBits(bits[1][0], bits[1][1], y, b0[1], b1[1]);
+                AxisBits(bits[2][0], bits[2][1], z, b0[2], b1[2]);
+                auto it = micro.find(cell);
+                if (e.add) {
+                    // A part's shape keeps its own bits: a micro box only fills what the cell's shape leaves free.
+                    auto cr = cells.find(cell);
+                    const uint16_t (*blocked)[16] = cr == cells.end() ? nullptr : MicroShapeMask(cr->second.shape).rows;
+                    const MicroChange ch = micro[cell].setBox(b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], e.material, blocked);
+                    r.added += ch.added; r.skipped += ch.skipped;
+                    removed = MergeRemoved(removed, ch.removed);
+                } else if (it != micro.end()) { // a cell without bits takes nothing
+                    const MicroChange ch = it->second.clearBox(b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], e.onlyMaterial);
+                    removed = MergeRemoved(removed, ch.removed);
+                }
+            }
+    // A cell left without bits goes away, and so does one this edit created and filled with nothing.
+    for (auto it = micro.begin(); it != micro.end();) {
+        if (it->second.empty()) it = micro.erase(it);
+        else {
+            growMicroBox(it->first);
+            ++it;
+        }
+    }
+    r.removed = removed;
+    r.changed = r.added > 0 || !removed.empty();
+    if (r.changed) ++microVersion;
+    return r;
+}
+
+bool Plot::microBlocks(Int3 cell, const CellShape& s) const {
+    auto it = micro.find(cell);
+    if (it == micro.end()) return false;
+    const MicroMask& m = MicroShapeMask(s);
+    for (const MicroLayer& l : it->second.layers)
+        for (int y = 0; y < kMicroBits; ++y)
+            for (int z = 0; z < kMicroBits; ++z)
+                if (l.rows[y][z] & m.rows[y][z]) return true;
+    return false;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -111,5 +210,87 @@ TEST(MicroShape, PaneMiddleOnly) {
     const int bits = BitCount(m);
     EXPECT_GT(bits, 0);
     EXPECT_LT(bits, 2048) << "a pane is thinner than half the cell";
+}
+
+// ---- (#3405) Plot::microApply / microBlocks ----
+
+// A box across cell faces spreads its bits over every cell it crosses, and only the micro version moves.
+TEST(PlotMicro, BoxAcrossCells) {
+    Plot p;
+    const uint32_t version = p.version;
+    const MicroEdit e{ { -4, 0, 0 }, { 20, 4, 4 } }; // 20 x 4 x 4 bits, from bit -4 of cell x = -1
+    const MicroResult r = p.microApply(e);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.added, 320) << "20 * 4 * 4 bits, none of them blocked";
+    EXPECT_EQ(r.skipped, 0);
+    EXPECT_TRUE(r.changed);
+    EXPECT_EQ(p.microVersion, 1u);
+    EXPECT_EQ(p.version, version) << "micro edits are not part placements";
+    EXPECT_EQ(p.micro.size(), 2u) << "cells x = -1 and x = 0";
+    EXPECT_TRUE(p.micro.count({ -1, 0, 0 }) == 1);
+    EXPECT_TRUE(p.micro.count({ 0, 0, 0 }) == 1);
+    const MicroCell& full = p.micro.at({ 0, 0, 0 });
+    const MicroCell& edge = p.micro.at({ -1, 0, 0 });
+    EXPECT_EQ(full.bitCount(), 256) << "bits 0 .. 15 of that cell";
+    EXPECT_EQ(edge.bitCount(), 64) << "bits -4 .. 11 of that cell";
+    EXPECT_TRUE(p.microMin == (Int3{ -1, 0, 0 })) << "the box grew over the cells holding bits";
+    EXPECT_TRUE(p.microMax == (Int3{ 0, 0, 0 }));
+}
+
+// A part's shape holds its own bits: a box over a full cell's bits is skipped whole.
+TEST(PlotMicro, MaskedByPartShape) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const MicroEdit e{ { 0, 0, 0 }, { 16, 16, 16 } }; // the whole cell (0,0,0)
+    const MicroResult r = p.microApply(e);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.added, 0);
+    EXPECT_EQ(r.skipped, 4096) << "16 * 16 * 16 bits, all of them the part's";
+    EXPECT_FALSE(r.changed);
+    EXPECT_EQ(p.microVersion, 0u);
+    EXPECT_TRUE(p.micro.empty()) << "a cell with nothing in it holds no entry";
+}
+
+// Adding a box and taking the same box out again leaves the plot as it was, and bumps only the micro version twice.
+TEST(PlotMicro, VersionUntouched) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t version = p.version;
+    const size_t cells = p.cells.size();
+    const MicroEdit e{ { 0, 0, 0 }, { 16, 16, 16 } };
+    const MicroResult add = p.microApply(e);
+    EXPECT_TRUE(add.ok);
+    EXPECT_EQ(add.added, 0); // the Cube's shape blocks every bit of its cell
+    const MicroResult out = p.microApply(MicroEdit{ { 0, 0, 0 }, { 16, 16, 16 } }); // the same box, taken out again
+    EXPECT_TRUE(out.ok);
+    EXPECT_TRUE(p.micro.empty());
+    EXPECT_EQ(p.microVersion, 2u) << "one bump per edit that changed a bit";
+    EXPECT_EQ(p.version, version);
+    EXPECT_EQ(p.cells.size(), cells);
+}
+
+// A cell that already holds 8 materials refuses a 9th, and the refusal changes nothing anywhere in the box.
+TEST(PlotMicro, LayerCapRefusedAtomically) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0); // the cell (0,0,0) takes no bits: it stays clear of the box
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 0); // the neighbour cell, empty for the edit
+    for (int m = 0; m < 8; ++m) { // one bit of each material at bit (16, 1, 1): cell (1,0,0), clear of the part's bits
+        MicroEdit one{ { 16, 1, 1 }, { 17, 2, 2 } };
+        one.material = (uint8_t)m;
+        const MicroResult r = p.microApply(one);
+        EXPECT_TRUE(r.ok) << "material " << m;
+        EXPECT_EQ(r.added, 1) << "material " << m << ": added " << r.added << ", skipped " << r.skipped
+                              << ", micro cells " << p.micro.size() << ", microVersion " << p.microVersion;
+        ASSERT_EQ(p.micro.size(), 1u) << "material " << m << ": the bit landed in cell (1,0,0)";
+    }
+    ASSERT_EQ(p.micro.at({ 1, 0, 0 }).layers.size(), 8u);
+    const MicroResult r = p.microApply(MicroEdit{ { 16, 1, 1 }, { 32, 2, 2 } }); // the 9th material, over that cell and its +x neighbour
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.added, 0);
+    EXPECT_TRUE(r.removed.empty());
+    EXPECT_FALSE(r.changed);
+    EXPECT_EQ(p.microVersion, 8u) << "the refusal changed nothing";
+    EXPECT_EQ(p.micro.size(), 1u) << "the neighbour cell was left without an entry";
+    EXPECT_EQ(p.micro.at({ 1, 0, 0 }).bitCount(), 8);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
