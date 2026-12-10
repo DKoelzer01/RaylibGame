@@ -372,7 +372,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         if (key == "cunning" && scratch.cunning > 0.0f) cunningAnyDifficulty = true;
         if (d == difficulty) overrides.push_back({ key, v });
     }
-    for (const auto& o : overrides) if (!apply(c, o.first, o.second)) return false;
+    for (const auto& o : overrides) {
+        if (!apply(c, o.first, o.second)) return false;
+        if (o.first == "cunning") c.mdCunningOverride = true;       // (#3294) the row's own exception wins over the mind_difficulty.txt table
+        else if (o.first == "squadtokens") c.mdTokensOverride = true;
+    }
     if (!c.mindSet) c.mind = (c.cunning > 0.0f || cunningAnyDifficulty) ? Mind::Cunning2 : Mind::Beast;
     return true;
 }
@@ -439,6 +443,113 @@ void Difficulty_Apply(CreatureSpec& c, int d) {
     c.cooldown *= t.cooldown;
 }
 
+// (#3294) Per-difficulty tuning of the mind features (mind_difficulty.txt).
+MindDiffTable::MindDiffTable() {
+    t[0].aimSigma = 0.0f; // deg: peaceful never errs
+    t[2].habitCap = 2.0f; t[2].habitEvidence = 2.0f; t[2].habitTau = 30.0f; t[2].aimSigma = 2.0f; t[2].tokenBigBonus = 1; // hard
+    t[3].cunningCap = 0.5f; t[3].habitCap = 1.25f; t[3].habitEvidence = 5.0f; t[3].habitTau = 10.0f; t[3].aimSigma = 6.0f; t[3].tokenDelta = -1; // easy
+}
+
+bool MindDiff_ParseTable(const std::string& text, MindDiffTable& out, std::string* error) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const auto parts = SplitOn(line, '|');
+        if (parts.size() != 2) { if (error) *error = "needs 'difficulty | key=value ...'"; return false; }
+        const int d = Difficulty_Index(parts[0]);
+        if (d < 0) { if (error) *error = "unknown difficulty '" + parts[0] + "'"; return false; }
+        std::istringstream ws(parts[1]);
+        std::string tok;
+        while (ws >> tok) {
+            const size_t eq = tok.find('=');
+            if (eq == std::string::npos) { if (error) *error = parts[0] + ": unknown key '" + tok + "'"; return false; }
+            const std::string k = tok.substr(0, eq), v = tok.substr(eq + 1);
+            float f = 0.0f;
+            if (!ToFloat(v, f)) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+            if (k == "cunning_cap" || k == "habit_cap" || k == "habit_evidence" || k == "habit_tau") {
+                if (f <= 0.0f) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+                if (k == "cunning_cap") out.t[d].cunningCap = f;
+                else if (k == "habit_cap") out.t[d].habitCap = f;
+                else if (k == "habit_evidence") out.t[d].habitEvidence = f;
+                else out.t[d].habitTau = f;
+            } else if (k == "aim_sigma") {
+                if (f < 0.0f) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+                out.t[d].aimSigma = f;
+            } else if (k == "tokens_delta" || k == "tokens_big_bonus") {
+                if (k == "tokens_delta") out.t[d].tokenDelta = (int)f; else out.t[d].tokenBigBonus = (int)f;
+            } else if (k == "tokens_big_at") {
+                if (f < 1.0f) { if (error) *error = parts[0] + ": bad value for " + k + ": '" + v + "'"; return false; }
+                out.t[d].tokenBigAt = (int)f;
+            } else { if (error) *error = parts[0] + ": unknown key '" + k + "'"; return false; }
+        }
+    }
+    return true;
+}
+
+const MindDiffTable& MindDiff_Table() {
+    static MindDiffTable t;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        std::string err;
+        if (!MindDiff_ParseTable(ReadFile("resources/data/mind_difficulty.txt"), t, &err)) {
+            fprintf(stderr, "mind_difficulty.txt: %s\n", err.c_str());
+            t = MindDiffTable{}; // a bad line: the defaults, not half a table
+        }
+    }
+    return t;
+}
+
+const MindDiffTune& MindDiff_Tune(int d) { return MindDiff_Table().t[std::clamp(d, 0, kDifficulties - 1)]; }
+
+void MindDiff_Apply(CreatureSpec& c, int d) { c.md = MindDiff_Tune(d); }
+
+bool Creature_ResolveFor(const std::string& id, int d, CreatureSpec& out) {
+    const CreatureSpec* row = Creature_Spec(id);
+    if (row == nullptr) return false;
+    std::string err;
+    if (!Creatures_ParseLine(row->rowLine, out, &err, d)) return false;
+    Difficulty_Apply(out, d);
+    MindDiff_Apply(out, d);
+    out.factionIdx = row->factionIdx;
+    return true;
+}
+
+int Squad_Tokens(const CreatureSpec& c, int members) {
+    if (c.mdTokensOverride) return c.squadTokens;
+    return std::max(1, c.squadTokens + c.md.tokenDelta + (members >= c.md.tokenBigAt ? c.md.tokenBigBonus : 0));
+}
+
+float Mind_EffCunningCap(const CreatureSpec& c) {
+    return Mind_CunningCap(c.mind) * (c.mdCunningOverride ? 1.0f : c.md.cunningCap);
+}
+
+// (#3294) What the mind features of one species amount to at one difficulty: the aim spread the table's sigma gives in
+// practice, the caps and the tokens a group of `members` fights with.
+bool MindDiff_Measure(const std::string& species, int d, int members, MindDiffMeasure& out) {
+    CreatureSpec c;
+    if (!Creature_ResolveFor(species, d, c)) return false;
+    out.tokens = Squad_Tokens(c, members);
+    out.cunningCap = Mind_EffCunningCap(c);
+    out.habitUp = c.md.habitCap - 1.0f;
+    out.habitEvidence = c.md.habitEvidence;
+    out.habitTau = c.md.habitTau;
+    // The spread Aim_Error really gives at this sigma: 4000 draws from a fixed seed, mean-removed sd of yaw in deg.
+    uint32_t rng = 12345u;
+    double sum = 0.0, sumSq = 0.0;
+    for (int i = 0; i < 4000; ++i) {
+        float yaw = 0.0f, pitch = 0.0f;
+        Aim_Error(rng, Aim_SigmaDeg(d), yaw, pitch);
+        const double yd = (double)yaw * (180.0 / PI); // deg
+        sum += yd; sumSq += yd * yd;
+    }
+    const double mean = sum / 4000.0;
+    out.aimSigmaDeg = (float)sqrt(std::max(0.0, sumSq / 4000.0 - mean * mean)); // deg
+    return true;
+}
+
 bool Creatures_On() {
     static const bool on = !(getenv("RAYLIBGAME_CREATURES") && getenv("RAYLIBGAME_CREATURES")[0] == '0');
     return on;
@@ -460,6 +571,7 @@ static std::vector<CreatureSpec>& AllMut() {
             CreatureSpec c; std::string err;
             if (!Creatures_ParseLine(t, c, &err, d)) { fprintf(stderr, "creatures.txt: %s\n", err.c_str()); continue; }
             Difficulty_Apply(c, d);
+            MindDiff_Apply(c, d);
             c.factionIdx = Factions().find(c.faction);
             if (c.factionIdx < 0) fprintf(stderr, "creatures.txt: %s: faction '%s' is not in factions.txt\n", c.id.c_str(), c.faction.c_str());
             all.push_back(c);
@@ -470,6 +582,7 @@ static std::vector<CreatureSpec>& AllMut() {
             CreatureSpec c; std::string err;
             if (o.rowLine.empty() || !Creatures_ParseLine(o.rowLine, c, &err, d)) continue;
             Difficulty_Apply(c, d);
+            MindDiff_Apply(c, d);
             c.factionIdx = o.factionIdx;
             o = c;
         }
@@ -484,6 +597,7 @@ bool Creatures_TestAdd(const std::string& line, std::string* error) {
     CreatureSpec c;
     if (!Creatures_ParseLine(line, c, error, gResolvedFor)) return false;
     Difficulty_Apply(c, gResolvedFor);
+    MindDiff_Apply(c, gResolvedFor);
     c.factionIdx = Factions().find(c.faction);
     for (CreatureSpec& o : all) if (o.id == c.id) { o = c; return true; }
     all.push_back(c);
@@ -586,7 +700,7 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     s.mem.swings *= expf(-dt / c.mt.swingDecay);
     s.mem.avoided *= expf(-dt / c.mt.avoidDecay);
     s.mem.efficacy = 1.0f - (1.0f - s.mem.efficacy) * expf(-dt / c.mt.effDecay); // (#3280) recovers to 1; exactly 1 stays 1
-    Habit_Decay(s.mem, dt); // (#3281) the habit counts fade with tau 20 s; the block window closes on its own
+    Habit_Decay(s.mem, dt, c.md.habitTau); // (#3281) the habit counts fade with the difficulty's tau; the block window closes on its own
     if (in.targetSwinging && !s.mem.swingOn) { s.mem.swings += 1.0f; s.mem.lastSwing = in.now; }
     s.mem.swingOn = in.targetSwinging;
     const bool seen = in.sense.known && (in.sense.phase == 1 || in.sense.phase == 2); // (#3281) a swing was visible this step
@@ -884,14 +998,7 @@ Vector3 Throw_Lead(Vector3 from, Vector3 to, Vector3 targetVel, Vector3 up, floa
     return p;
 }
 
-float Aim_SigmaDeg(int difficulty) {
-    switch (difficulty) {
-        case 3: return 6.0f;  // deg, easy
-        case 1: return 3.5f;  // deg, normal
-        case 2: return 2.0f;  // deg, hard
-        default: return 0.0f; // deg: peaceful and anything else never errs
-    }
-}
+float Aim_SigmaDeg(int difficulty) { return MindDiff_Tune(difficulty).aimSigma; } // deg (#3294): resources/data/mind_difficulty.txt
 
 void Aim_Error(uint32_t& rng, float sigmaDeg, float& yawRad, float& pitchRad) {
     const float rad = sigmaDeg * (PI / 180.0f); // deg to rad
@@ -939,23 +1046,23 @@ bool Throw_AllyInLine(Vector3 from, Vector3 to, const std::vector<Vector3>& alli
     return false;
 }
 
-// (#3281) Habits: a shift never exceeds x1.5 or x0.67.
-static constexpr float kHabitUp = 0.5f, kHabitDown = 0.33f;
+// (#3281) Habits: a shift never exceeds x1.5 or x0.67 at the habit cap (md.habitCap; Normal 1.5).
 
 // (#3281) What the target's habits do to the mix: k is the share of the full shift, 0..1 = cun * conf(n) * share.
 static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Senses& sn, float cun, float out[(int)MoveKind::Count], PickTrace* tr) {
     cun = std::clamp(cun, 0.0f, 1.0f);
+    const float hUp = c.md.habitCap - 1.0f, hDown = 0.66f * (c.md.habitCap - 1.0f); // the full up/down shift at the cap; Normal: 0.5 and 0.33
     // (#3281) Shifts on the same move compound; the cap is per move, so they collect in acc first.
     float acc[(int)MoveKind::Count];
     for (float& a : acc) a = 1.0f;
-    auto conf = [](float n) { return std::min(1.0f, n / 4.0f); }; // 4 answers or swings = full confidence
+    auto conf = [&](float n) { return std::min(1.0f, n / c.md.habitEvidence); }; // md.habitEvidence answers or swings = full confidence
     auto up = [&](MoveKind mv, const char* tag, const char* why, float k) {
-        const float f = 1.0f + kHabitUp * k;
+        const float f = 1.0f + hUp * k;
         acc[(int)mv] *= f;
         if (tr) tr->add(tag, why, mv, f);
     };
     auto dn = [&](MoveKind mv, const char* tag, const char* why, float k) {
-        const float f = 1.0f - kHabitDown * k;
+        const float f = 1.0f - hDown * k;
         acc[(int)mv] *= f;
         if (tr) tr->add(tag, why, mv, f);
     };
@@ -979,7 +1086,7 @@ static void Habit_Shifts(const CreatureSpec& c, const FightMemory& m, const Sens
         else if (m.atkN > 0.0f && m.rangeEma < 0.7f * c.reach) up(MoveKind::BackOff, "habit_near", "target fights up close", kr);
     }
     // (#3281) The cap is per move: scale the compounded shifts once, and remember the correction.
-    const float lo = 1.0f - kHabitDown, hi = 1.0f + kHabitUp;
+    const float lo = 1.0f - hDown, hi = 1.0f + hUp;
     for (int i = 0; i < (int)MoveKind::Count; ++i) {
         const float cl = std::clamp(acc[i], lo, hi);
         if (tr && cl != acc[i]) tr->add("habit_cap", "habit shifts capped", (MoveKind)i, cl / acc[i]);
@@ -1050,7 +1157,7 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
     }
     // (#3248) What it sees of the target and of itself: each gain is the multiplier at cunning 1, blended by c.cunning.
     // (#3249) The cunning knob moves the effective cunning, inside the cap of the creature's mind level (#3280).
-    const float cun = std::clamp(c.cunning + Knob_M(kk.cunning), 0.0f, Mind_CunningCap(c.mind)); // (#3280) the mind level caps cunning; the knob moves it only inside the cap
+    const float cun = std::clamp(c.cunning + Knob_M(kk.cunning), 0.0f, Mind_EffCunningCap(c)); // (#3280) the mind level caps cunning; the knob moves it only inside the cap
     if (cun > 0.0f && sn) {
         auto mix = [&](float g) { return 1.0f + cun * (g - 1.0f); };
         if (sn->known) {
@@ -1215,8 +1322,8 @@ void Move_NoteSwing(FightMemory& m, bool heavy, float dist) { // (#3281) a playe
     if (m.blockWatch > 0.0f) { m.afterBlockS = m.afterBlockS * 0.7f + 0.3f; m.blockWatch = 0.0f; }
 }
 
-void Habit_Decay(FightMemory& m, float dt) { // (#3281) the counts fade with tau 20 s; the block window closes on its own
-    const float k = expf(-dt / 20.0f);
+void Habit_Decay(FightMemory& m, float dt, float tau) { // (#3281) the counts fade with tau s; the block window closes on its own
+    const float k = expf(-dt / tau);
     m.defN *= k; m.atkN *= k; m.blkN *= k;
     if (m.blockWatch > 0.0f) {
         m.blockWatch -= dt;
@@ -1390,6 +1497,107 @@ TEST(Creatures, MindKeyParse) {
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning1), 0.6f);
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Cunning2), 1.0f);
     EXPECT_FLOAT_EQ(Mind_CunningCap(Mind::Intelligent), 1.0f);
+}
+
+// (#3294) The mind_difficulty.txt table: the shipped rows, and what a bad line cannot do.
+TEST(MindDifficulty, TableLoads) {
+    const MindDiffTune& easy = MindDiff_Table().t[3];
+    EXPECT_FLOAT_EQ(easy.cunningCap, 0.5f);
+    EXPECT_FLOAT_EQ(easy.habitCap, 1.25f);
+    EXPECT_FLOAT_EQ(easy.habitEvidence, 5.0f);
+    EXPECT_FLOAT_EQ(easy.habitTau, 10.0f);
+    EXPECT_FLOAT_EQ(easy.aimSigma, 6.0f);
+    EXPECT_EQ(easy.tokenDelta, -1);
+    const MindDiffTune& normal = MindDiff_Table().t[1];
+    EXPECT_FLOAT_EQ(normal.cunningCap, 1.0f);
+    EXPECT_FLOAT_EQ(normal.habitCap, 1.5f);
+    EXPECT_FLOAT_EQ(normal.habitEvidence, 4.0f);
+    EXPECT_FLOAT_EQ(normal.habitTau, 20.0f);
+    EXPECT_FLOAT_EQ(normal.aimSigma, 3.5f);
+    EXPECT_EQ(normal.tokenDelta, 0);
+    const MindDiffTune& hard = MindDiff_Table().t[2];
+    EXPECT_FLOAT_EQ(hard.cunningCap, 1.0f);
+    EXPECT_FLOAT_EQ(hard.habitCap, 2.0f);
+    EXPECT_FLOAT_EQ(hard.habitEvidence, 2.0f);
+    EXPECT_FLOAT_EQ(hard.habitTau, 30.0f);
+    EXPECT_FLOAT_EQ(hard.aimSigma, 2.0f);
+    EXPECT_EQ(hard.tokenBigBonus, 1);
+    EXPECT_FLOAT_EQ(MindDiff_Table().t[0].aimSigma, 0.0f); // peaceful never errs
+
+    std::string err;
+    for (const char* bad : { "easy | bogus=1", "mild | aim_sigma=1", "easy | habit_cap=0" }) {
+        MindDiffTable t;
+        EXPECT_FALSE(MindDiff_ParseTable(bad, t, &err)) << bad;
+    }
+}
+
+// (#3294) The table's multipliers land on the resolved row: the cunning cap, the squad tokens, the aim sigma.
+TEST(MindDifficulty, Multipliers) {
+    std::string err;
+    ASSERT_TRUE(Creatures_TestAdd("md_t | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 cunning=0.9 mind=cunning2 squad=1 squadtokens=2", &err)) << err;
+    const int ds[3] = { 3, 1, 2 }; // easy, normal, hard
+    for (int i = 0; i < 3; ++i) {
+        const int d = ds[i];
+        CreatureSpec c;
+        ASSERT_TRUE(Creature_ResolveFor("md_t", d, c)) << err;
+        EXPECT_FLOAT_EQ(Mind_EffCunningCap(c), d == 3 ? 0.5f : 1.0f) << "difficulty " << d;
+        EXPECT_EQ(Squad_Tokens(c, 3), d == 3 ? 1 : 2) << "difficulty " << d;
+        EXPECT_EQ(Squad_Tokens(c, 5), d == 3 ? 1 : d == 1 ? 2 : 3) << "difficulty " << d;
+        EXPECT_FLOAT_EQ(c.md.aimSigma, Aim_SigmaDeg(d)) << "difficulty " << d;
+    }
+}
+
+// (#3294) A row's own squadtokens@ / cunning@ exception wins over the table for that difficulty only.
+TEST(MindDifficulty, ExceptionWins) {
+    std::string err;
+    ASSERT_TRUE(Creatures_TestAdd("md_x | scavenger | aggro=territorial reach=1.6 mv_light=1 cunning=0.9 mind=cunning2 squad=1 squadtokens=2 squadtokens@easy=4 cunning@hard=0.3", &err)) << err;
+    CreatureSpec easy, hard, normal;
+    ASSERT_TRUE(Creature_ResolveFor("md_x", 3, easy)) << err;
+    EXPECT_EQ(Squad_Tokens(easy, 5), 4);
+    EXPECT_TRUE(easy.mdTokensOverride);
+    ASSERT_TRUE(Creature_ResolveFor("md_x", 2, hard)) << err;
+    EXPECT_TRUE(hard.mdCunningOverride);
+    EXPECT_FLOAT_EQ(Mind_EffCunningCap(hard), 1.0f);
+    EXPECT_FLOAT_EQ(hard.cunning, 0.3f);
+    ASSERT_TRUE(Creature_ResolveFor("md_x", 1, normal)) << err;
+    EXPECT_FALSE(normal.mdCunningOverride);
+    EXPECT_FALSE(normal.mdTokensOverride);
+}
+
+// (#3294) The mind level itself is the same on every difficulty (rule R4).
+TEST(MindDifficulty, MindUnchanged) {
+    std::string err;
+    ASSERT_TRUE(Creatures_TestAdd("md_t | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 cunning=0.9 mind=cunning2 squad=1 squadtokens=2", &err)) << err;
+    for (int d = 0; d < kDifficulties; ++d) {
+        CreatureSpec c;
+        ASSERT_TRUE(Creature_ResolveFor("md_t", d, c));
+        EXPECT_EQ(c.mind, Mind::Cunning2) << "difficulty " << d;
+        EXPECT_FLOAT_EQ(Mind_CunningCap(c.mind), 1.0f) << "difficulty " << d;
+    }
+}
+
+// (#3294) What MindDiff_Measure reports for one species: the aim spread, the cap, the habit shift and the tokens.
+TEST(MindDifficulty, GymOrdering) {
+    std::string err;
+    ASSERT_TRUE(Creatures_TestAdd("md_t | scavenger | aggro=territorial reach=1.6 mv_light=1 mv_circle=1 cunning=0.9 mind=cunning2 squad=1 squadtokens=2", &err)) << err;
+    MindDiffMeasure m[3];
+    ASSERT_TRUE(MindDiff_Measure("md_t", 3, 5, m[0])); // easy
+    ASSERT_TRUE(MindDiff_Measure("md_t", 1, 5, m[1])); // normal
+    ASSERT_TRUE(MindDiff_Measure("md_t", 2, 5, m[2])); // hard
+    EXPECT_GT(m[0].aimSigmaDeg, m[1].aimSigmaDeg);
+    EXPECT_GT(m[1].aimSigmaDeg, m[2].aimSigmaDeg);
+    EXPECT_NEAR(m[0].aimSigmaDeg, 6.0f, 0.6f); // deg: within 10% of the table's sigma
+    EXPECT_NEAR(m[1].aimSigmaDeg, 3.5f, 0.35f);
+    EXPECT_NEAR(m[2].aimSigmaDeg, 2.0f, 0.2f);
+    EXPECT_EQ(m[0].tokens, 1);
+    EXPECT_EQ(m[1].tokens, 2);
+    EXPECT_EQ(m[2].tokens, 3);
+    EXPECT_FLOAT_EQ(m[0].habitUp, 0.25f);
+    EXPECT_FLOAT_EQ(m[1].habitUp, 0.5f);
+    EXPECT_FLOAT_EQ(m[2].habitUp, 1.0f);
+    EXPECT_FLOAT_EQ(m[0].habitTau, 10.0f); // s
+    EXPECT_FLOAT_EQ(m[1].habitTau, 20.0f);
+    EXPECT_FLOAT_EQ(m[2].habitTau, 30.0f);
 }
 
 // (#3280) One row per mind test: the spec's keys before `extra`, so every test of the group reads the same creature.
