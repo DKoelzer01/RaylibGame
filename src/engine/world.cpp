@@ -2787,12 +2787,18 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
     return true;
 }
 
+// (#3532) A chunk's byte counts must fit in what is left of the file.
+static bool RegionSizesFit(int32_t densityBytes, int32_t materialBytes, long long remaining) {
+    return densityBytes > 0 && materialBytes >= 0 && (long long)densityBytes + (long long)materialBytes <= remaining;
+}
+
 static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     char magic[4];
     int32_t n = 0;
     bool ok = fread(magic, 1, 4, f) == 4 && fread(&n, 4, 1, f) == 1;
+    long long fileSize = 0; { const long at = ftell(f); fseek(f, 0, SEEK_END); fileSize = ftell(f); fseek(f, at, SEEK_SET); }
     // RGN3: run-length, deltas in 1/64 steps. RGN2 (run-length) and RGN1 (DEFLATE) stored 1/256
     // steps: scaled down on load.
     // RGN1-4 sit on the old 1 m lattice: their edits would land in the wrong place on the kVoxelSize one
@@ -2807,6 +2813,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
         if (fread(hdr, 4, v4 ? 5 : 4, f) != (size_t)(v4 ? 5 : 4) || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
         if (rle) {
@@ -3670,5 +3677,55 @@ TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
     for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
     EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
+}
+
+// (#3532) A chunk header with byte counts larger than the file is refused.
+TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
+    EXPECT_TRUE(RegionSizesFit(18, 0, 18));
+    EXPECT_TRUE(RegionSizesFit(10, 8, 18));
+    EXPECT_FALSE(RegionSizesFit(19, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(10, 9, 18));
+    EXPECT_FALSE(RegionSizesFit(0x7FFFFFFF, 0x7FFFFFFF, 1000));
+    EXPECT_FALSE(RegionSizesFit(0, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(4, -1, 18));
+
+    const std::string dir = UnitTest::ScratchDir();
+
+    // A good file writes and reads back.
+    DeltaChunk c;
+    c.set(5, 100);
+    ASSERT_TRUE(WriteRegion(dir + "/good.rgn", { { TerrainDeltas::KeyOf(1, 2, 3), &c } }));
+    TerrainDeltasBuilder builderGood(TerrainDeltas{});
+    EXPECT_TRUE(ReadRegion(dir + "/good.rgn", builderGood));
+
+    // A bad file: header claims density bytes > 0x7FFFFFFF (truncated density section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 0x7FFFFFFF, 0 };
+        fwrite(hdr, 4, 5, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad));
+
+    // A bad file: header claims material bytes > 0x7FFFFFFF (truncated material section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 2, 0x7FFFFFFF };
+        fwrite(hdr, 4, 5, f);
+        const int16_t zeros[1] = { 0 };
+        fwrite(zeros, 2, 1, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad2(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
 }
 #endif
