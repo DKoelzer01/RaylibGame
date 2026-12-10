@@ -2002,6 +2002,13 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             built = tb; iss = ti; h = ht; okBuilt = true;
         }
         if (!okBuilt) continue;
+        // (#3244 part 12) RAYLIBGAME_GALLERY_DUMP=<index>: print that building's parts (plan cells, before turning), to name what a frame shows
+        if (const char* dumpEnv = getenv("RAYLIBGAME_GALLERY_DUMP"); dumpEnv && *dumpEnv && atoi(dumpEnv) == i)
+            for (size_t bi = 0; bi < built.parts.size(); ++bi) {
+                const Part& bp = built.parts[bi];
+                printf("gdump %d type=%s at=%d,%d,%d orient=%d material=%d role=%d\n", i, PartName(bp.type), bp.origin.x, bp.origin.y, bp.origin.z,
+                       (int)bp.orient, (int)bp.material, bi < built.roles.size() ? (int)built.roles[bi] : -1);
+            }
         const float ang = 0.9f * (float)k, dist = 40.0f + 30.0f * (float)(k / 7);
         ++k;
         const Vector3 side = Vector3Add(Vector3Scale(t1, cosf(ang)), Vector3Scale(t2, sinf(ang)));
