@@ -151,6 +151,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "sleeps") c.sleepsByDay = v == "day" || v == "1";
         else if (k == "fire") c.fireScares = v == "scares" || v == "1";
         else if (k == "firesafe") c.fireSafe = !(v == "0" || v == "no");
+        else if (k == "elite") c.elite = !(v == "0" || v == "no");
         else if (k == "shield") ok = num(c.frontShield);
         else if (k == "shieldarc") ok = num(c.shieldArcDeg);
         else if (k == "wake") { c.wakeByLight = v == "light"; ok = v == "light" || v == "none"; }
@@ -609,6 +610,8 @@ const CreatureSpec* Creature_Spec(const std::string& id) {
     for (const CreatureSpec& c : Creature_All()) if (c.id == id) return &c;
     return nullptr;
 }
+
+bool Creature_CanBeElite(const CreatureSpec* cs) { return cs && cs->aggro != Aggro::Passive && !cs->nests && cs->elite; }
 
 const char* CreatureEvent_Name(CreatureEvent e) {
     switch (e) {
@@ -3664,5 +3667,46 @@ TEST(Creatures, DifficultyEasyOverridesAndTable) { // (#3278)
     EXPECT_FLOAT_EQ(Difficulty_Tune(3).hearing, 1.0f);
     EXPECT_FLOAT_EQ(Difficulty_Tune(3).cooldown, 1.2f);
     EXPECT_FLOAT_EQ(Difficulty_Tune(1).cooldown, 1.0f);
+}
+
+TEST(Creatures, EliteOptOut) {
+    CreatureSpec c; std::string err;
+    // Parse test cases
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | aggro=territorial range=12", c, &err)) << err;
+    EXPECT_TRUE(Creature_CanBeElite(&c));
+    
+    ASSERT_TRUE(Creatures_ParseLine("y | beast | aggro=passive", c, &err)) << err;
+    EXPECT_FALSE(Creature_CanBeElite(&c));
+    
+    ASSERT_TRUE(Creatures_ParseLine("z | beast | aggro=predator elite=0", c, &err)) << err;
+    EXPECT_FALSE(c.elite);
+    EXPECT_FALSE(Creature_CanBeElite(&c));
+    
+    ASSERT_TRUE(Creatures_ParseLine("w | beast | aggro=predator nests=1", c, &err)) << err;
+    EXPECT_FALSE(Creature_CanBeElite(&c));
+    
+    EXPECT_FALSE(Creature_CanBeElite(nullptr));
+    
+    ASSERT_TRUE(Creatures_ParseLine("x | beast | elite=maybe", c, &err)) << err;
+    EXPECT_TRUE(c.elite);
+    
+    // Parse every non-empty non-# line from creatures.txt
+    std::ifstream file("resources/data/creatures.txt");
+    ASSERT_TRUE(file.is_open());
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        CreatureSpec spec;
+        ASSERT_TRUE(Creatures_ParseLine(line, spec, &err)) << "Failed to parse line: " << line << " error: " << err;
+        
+        // Check specific species
+        if (spec.id == "ruin_sentinel" || spec.id == "shade") {
+            EXPECT_FALSE(spec.elite) << spec.id << " should have elite=0";
+        } else if (spec.id == "thornback" || spec.id == "dusk_stalker" || 
+                   spec.id == "cave_scavenger" || spec.id == "lost_miner" || spec.id == "mineral_ooze") {
+            EXPECT_TRUE(Creature_CanBeElite(&spec)) << spec.id << " should be able to be elite";
+        }
+    }
+    file.close();
 }
 #endif

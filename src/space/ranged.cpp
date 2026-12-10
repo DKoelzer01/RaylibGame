@@ -19,6 +19,7 @@
 #include "projectiles.h"
 #include "rangedweapons.h"
 #include "scene.h"
+#include "skillplay.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "tools.h"
@@ -95,6 +96,11 @@ DamageEvent ShotDamage(const ProjHit& h, Planetoid* body) {
     return e;
 }
 
+// (#3359) The local player's ranged-skill perks on a hit: the launcher's damage stat on both damage components, its poise stat on the poise.
+void ApplyShotPerks(DamageEvent& e, const std::string& launcher) { const float d = (float)SkillPlay_RangedStat(launcher, "damage"); e.amount *= d; e.extraAmount *= d; e.poise *= (float)SkillPlay_RangedStat(launcher, "poise"); }
+// (#3359) The draw fraction after `aimFor` s of RMB: the launcher's draw time shortened by the draw stat (Quick Draw).
+float DrawAmount(const std::string& launcher, float aimFor, float drawTime) { return std::clamp(aimFor * (float)SkillPlay_RangedStat(launcher, "draw") / drawTime, 0.0f, 1.0f); }
+
 void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     if (spec.recover.empty() || h.what == ProjEvent::Expire || !body) return;
@@ -114,7 +120,19 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
         survival.lastDealtAt = SimTime();
         ++gHits;
-        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false); }
+        {
+            // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
+            const std::string speciesId = Animals_SpeciesOf(h.creature).first;
+            const bool elite = Animals_EliteOf(h.creature) != 0;
+            float maxHp = 0.0f, w = 0.0f, r = 0.0f;
+            Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
+            DamageEvent se = ShotDamage(h, body);
+            ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
+            float dealt = 0.0f;
+            const bool fell = Animals_HitEvent(h.creature, se, &dealt);
+            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite); // (#3359) the shot pays the launcher's skill
+            if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
+        }
     }
     Land(h, body);
     Animals_FxEnded(h.id); // (a host's clients fly it too)
@@ -122,7 +140,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
 }
 
 // (#1222) Listener 3, on a host: a joined player's shots (owner: the session). A creature hit goes through the server's
-// kill credit (gRemoteShotHit: Host_HitCreature); what was shot lands the same way.
+// kill credit and XP (gRemoteShotHit: Host_RemoteShotHit, #3433); what was shot lands the same way.
 ProjNext RemoteShotEvent(const ProjHit& h) {
     if (!h.authoritative) return ProjNext::Stop;
     Planetoid* body = Planetoid::findNet(h.body);
@@ -130,7 +148,7 @@ ProjNext RemoteShotEvent(const ProjHit& h) {
         DamageEvent e = ShotDamage(h, body);
         e.sourceId = 0; // (owner is a session here, not a percept id)
         ++gRemoteHits;
-        if (gRemoteShotHit) gRemoteShotHit((uint32_t)h.owner, h.creature, e);
+        if (gRemoteShotHit) gRemoteShotHit((uint32_t)h.owner, h.creature, e, h.launcher, h.damage);
     }
     Land(h, body);
     Animals_FxEnded(h.id);
@@ -147,7 +165,7 @@ void Listen() {
 
 std::function<void(const MsgFire&)> gFireRequest;
 uint32_t gFireSession = 0;
-std::function<void(uint32_t, int, const DamageEvent&)> gRemoteShotHit;
+std::function<void(uint32_t, int, const DamageEvent&, const std::string&, float)> gRemoteShotHit;
 
 uint32_t ShotPredictor::Fire(uint8_t kind, double now) {
     Shot s;
@@ -177,12 +195,15 @@ void ShotPredictor::Expire(double now, std::vector<uint32_t>& end) {
 }
 ShotPredictor& Ranged_Predictor() { static ShotPredictor p; return p; }
 
-bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t body, const DVec3& from, Vector3 dir, float draw,
+bool Ranged_MakeShot(const std::string& held, Inventory& inv, const std::string& data, uint64_t body, const DVec3& from, Vector3 dir, float draw,
                      uint64_t owner, ProjSpawn& out, std::string& why) {
     Shot shot;
     if (!ShotFor(held, inv, shot)) { why = "not a ranged weapon"; return false; }
     if (shot.ammo.empty()) { why = NoAmmoText(shot); return false; }
-    if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) cell = -1; // (#3397) a hint from a client: only a cell holding the held item counts, else the first copy
+    int cell = inv.findInstance(held, data); // (#3472) the client's copy by its record: grid layouts of client and server differ, so a cell number means nothing here
+    // No copy has that record (or data is empty), so cell stays -1 and the fallbacks below take the first copy with the held
+    // id: safe, the id is still checked against what the player carries, so the worst case is the copy the server chose
+    // before #3397, never an item the player does not own.
     draw = shot.draws() ? std::clamp(draw, 0.0f, 1.0f) : 0.0f;
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
     out = ProjSpawn{};
@@ -190,6 +211,7 @@ bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t
     out.owner = owner; out.listener = owner ? kRemoteListener : kListener;
     out.targets = kProjHitsCreatures; // (no friendly fire: other players are never hit; PvP is a server setting, off by default)
     out.item = shot.ammo;
+    out.launcher = held; // (#3359) the shot carries its launcher: the ranged skill's key
     if (shot.fromCell) { // thrown itself: that cell (a composed spear keeps its record)
         if (cell < 0) for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == held) { cell = i; break; }
         if (cell < 0 || cell >= (int)inv.grid().size() || inv.grid()[cell].id != held) { why = "not carried"; return false; }
@@ -261,7 +283,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     gAiming = true;
     terrainTool.aimingThrow = true;
     gAimFor = was ? gAimFor + dt : 0.0f;
-    gDraw = shot.draws() ? std::clamp(gAimFor / shot.launcher->draw, 0.0f, 1.0f) : 0.0f;
+    gDraw = shot.draws() ? DrawAmount(held, gAimFor, shot.launcher->draw) : 0.0f; // (#3359) Quick Draw shortens it
     ease(shot.draws() ? 1.0f - (1.0f - shot.launcher->zoom) * gDraw : 1.0f);
 
     const ProjKindSpec& spec = Proj_Kind(shot.kind);
@@ -296,7 +318,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
         // copy in the creature fx is matched to it (Animals_ApplyFx), and the server's end ends it.
         if (!gFireRequest) return;
         MsgFire f;
-        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw; f.cell = cell;
+        f.body = here->netId; f.pos = from; f.dir = look; f.draw = gDraw; f.item = held; f.data = inventory.grid()[cell].data; // (#3472) the copy fired by its record, which of two same-id copies
         gFireRequest(f);
         ProjSpawn s;
         s.body = here->netId; s.pos = from; s.vel = vel; s.kind = shot.kind; s.owner = gFireSession;
@@ -306,7 +328,7 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     } else {
         ProjSpawn s;
         std::string why;
-        if (!Ranged_MakeShot(held, inventory, cell, here->netId, from, look, gDraw, 0, s, why)) return;
+        if (!Ranged_MakeShot(held, inventory, inventory.grid()[cell].data, here->netId, from, look, gDraw, 0, s, why)) return;
         Ranged_Spawn(s);
     }
     survival.stamina = std::max(0.0f, survival.stamina - shot.launcher->stamina);
@@ -403,7 +425,7 @@ TEST(Ranged, AddedDamageRidesTheShot) { // (#3386)
     ASSERT_GE(cell, 0);
     inv.add("arrow_flint", 3);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, copy, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 3.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Cold);
     ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = s.addedAmount; h.addedType = s.addedType;
@@ -415,7 +437,7 @@ TEST(Ranged, AddedDamageRidesTheShot) { // (#3386)
     plain.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
     plain.add("arrow_flint", 3);
     ProjSpawn p;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, -1, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, std::string(), 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
     EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
     EXPECT_FLOAT_EQ(p.damage, s.damage);
     ProjHit ph; ph.kind = p.kind; ph.damage = p.damage;
@@ -431,14 +453,14 @@ TEST(Ranged, CritStatsRideTheShot) { // (#3356)
     ASSERT_GE(cell, 0);
     inv.add("arrow_flint", 3);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, copy, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     EXPECT_GT(s.critChance, 0.05f);
     EXPECT_GT(s.critBonus, 0.2f);
     Inventory plain; // a bow with no crit affix never crits
     plain.addInstance("weapon_bow", ItemData::Set("", "r", "1"));
     plain.add("arrow_flint", 3);
     ProjSpawn p;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, -1, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", plain, std::string(), 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, p, why)) << why;
     EXPECT_FLOAT_EQ(p.critChance, 0.0f);
     EXPECT_FLOAT_EQ(p.critBonus, 0.0f);
 }
@@ -451,7 +473,7 @@ TEST(Ranged, CritMultipliesAShotsDamage) { // (#3356)
     ASSERT_GE(cell, 0);
     inv.add("arrow_flint", 3);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, copy, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = 2.0f;
     h.critChance = 1.0f; h.critBonus = 0.5f;
     const DamageEvent e = ShotDamage(h, nullptr);
@@ -471,7 +493,7 @@ TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)
     const int cell = inv.addInstance("weapon_spear", copy);
     ASSERT_GE(cell, 0);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, cell, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, copy, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Heat);
     ProjHit h; h.kind = s.kind; h.damage = s.damage; h.addedAmount = s.addedAmount; h.addedType = s.addedType;
@@ -479,53 +501,171 @@ TEST(Ranged, AddedDamageOnAThrownSpear) { // (#3386)
     EXPECT_NEAR(e.extraAmount, 2.0f, 1e-4f);
     EXPECT_EQ(e.extraType, DamageType::Heat);
     Inventory plain; // the same spear without an affix throws exactly what it did before
-    const int pc = plain.addInstance("weapon_spear", Composed_MakeData("bronze"));
+    const std::string plainData = Composed_MakeData("bronze");
+    const int pc = plain.addInstance("weapon_spear", plainData);
     ASSERT_GE(pc, 0);
     ProjSpawn p;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", plain, pc, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, p, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", plain, plainData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, p, why)) << why;
     EXPECT_FLOAT_EQ(p.addedAmount, 0.0f);
     EXPECT_FLOAT_EQ(p.damage, s.damage);
 }
 
-// ---- Unit tests (#3397): the launcher cell the shot is fired from picks the copy whose affix rides on the shot ----
-TEST(Ranged, FireCellPicksTheCopy) {
+// ---- Unit tests (#3472): the record of the launcher copy the shot is fired from picks the copy whose affix rides on it ----
+TEST(Ranged, FireRecordPicksTheCopy) {
     ASSERT_TRUE(Composed_Load());
     Inventory inv;
     inv.add("arrow_flint", 6);
-    const int cold = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:3000"));
-    const int heat = inv.addInstance("weapon_bow", ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_heat:2000"));
+    const std::string coldData = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:3000");
+    const std::string heatData = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_heat:2000");
+    const int cold = inv.addInstance("weapon_bow", coldData);
+    const int heat = inv.addInstance("weapon_bow", heatData);
     ASSERT_GE(cold, 0);
     ASSERT_GE(heat, 0);
     ASSERT_NE(cold, heat);
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, heat, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, heatData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Heat);
-    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, cold, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, coldData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 3.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Cold);
-    // A bad cell is no hint: the first copy with a record (the cold one) fires instead.
-    int ar = -1;
-    for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == "arrow_flint") { ar = i; break; }
-    ASSERT_GE(ar, 0);
-    const int bad[] = { 9999, -1, ar };
+    // No record is no hint: the first copy with a record (the cold one) fires instead.
+    const std::string bad[] = { "", "r=9;a=add_heat:1" }; // (none, and a record no copy carries)
     for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); ++i) {
         ProjSpawn b;
         ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, bad[i], 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, b, why)) << why;
-        EXPECT_NEAR(b.addedAmount, 3.0f, 1e-4f) << "cell " << bad[i];
-        EXPECT_EQ(b.addedType, DamageType::Cold) << "cell " << bad[i];
+        EXPECT_NEAR(b.addedAmount, 3.0f, 1e-4f) << "record '" << bad[i] << "'";
+        EXPECT_EQ(b.addedType, DamageType::Cold) << "record '" << bad[i] << "'";
     }
 }
 
-TEST(Ranged, FireCellBadForAThrownSpear) {
+TEST(Ranged, FireNoRecordForAThrownSpear) {
     ASSERT_TRUE(Composed_Load());
     Inventory inv;
     const int a = inv.addInstance("weapon_spear", ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000"));
     ASSERT_GE(a, 0);
     inv.add("arrow_flint", 1); // another cell exists, so the spear is not the only thing carried
     ProjSpawn s; std::string why;
-    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, 9999, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, std::string(), 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
     EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
     EXPECT_EQ(s.addedType, DamageType::Heat);
+}
+
+// ---- Unit tests (#3472): the copy the record picks is the one thrown; the grid layout of client and server differs ----
+TEST(Ranged, FireTwoSpearsAfterALayoutMismatch) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+    Inventory inv; // rare first: the plain one lands in another cell than the server's grid would say
+    inv.addInstance("weapon_spear", rare);
+    inv.addInstance("weapon_spear", plain);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, plain, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, plain);
+    EXPECT_FLOAT_EQ(s.addedAmount, 0.0f); // the plain copy adds nothing
+    EXPECT_LT(inv.findInstance("weapon_spear", plain), 0) << "the thrown one left";
+    EXPECT_GE(inv.findInstance("weapon_spear", rare), 0) << "the rare one is still carried";
+    Inventory inv2; // the other layout: plain first, rare second; the record still picks the rare one
+    inv2.addInstance("weapon_spear", plain);
+    inv2.addInstance("weapon_spear", rare);
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv2, rare, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, rare);
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+    EXPECT_GE(inv2.findInstance("weapon_spear", plain), 0) << "the plain one is still carried";
+    EXPECT_LT(inv2.findInstance("weapon_spear", rare), 0) << "the thrown one left";
+}
+
+TEST(Ranged, FireUnknownRecordTakesTheFirstCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plain = Composed_MakeData("bronze");
+    Inventory inv;
+    inv.addInstance("weapon_spear", rare);
+    inv.addInstance("weapon_spear", plain);
+    int first = -1; // the first grid cell holding weapon_spear: the record "r=9;a=add_cold:1" no copy carries
+    for (int i = 0; i < (int)inv.grid().size(); ++i) if (inv.grid()[i].id == "weapon_spear") { first = i; break; }
+    ASSERT_GE(first, 0);
+    const std::string firstData = inv.grid()[first].data; // read before the shot: the thrown copy's cell is emptied
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", inv, "r=9;a=add_cold:1", 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.itemData, firstData) << "the first copy's record was left in out.itemData";
+    EXPECT_EQ(s.itemData, rare); // rare is added first, so it sits in that cell
+}
+
+TEST(Ranged, FireRecordPicksTheBowCopy) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+    const std::string plainBow = ItemData::Set("", "r", "1");
+    Inventory inv; // a bow pair: rare first, plain second, plus arrows
+    inv.addInstance("weapon_bow", rare);
+    inv.addInstance("weapon_bow", plainBow);
+    inv.add("arrow_flint", 3);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, plainBow, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_FLOAT_EQ(s.addedAmount, 0.0f); // the plain copy adds nothing
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, rare, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_NEAR(s.addedAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(s.addedType, DamageType::Heat);
+}
+
+// ---- Unit tests (#3359): the shot carries its launcher, and the local player's ranged perks ride on the hit ----
+#include "skills.h"
+#include "playersession.h"
+
+TEST(Ranged, ShotCarriesItsLauncher) {
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.add("arrow_flint", 3);
+    const std::string bowData = ItemData::Set("", "r", "1");
+    const int cell = inv.addInstance("weapon_bow", bowData);
+    ASSERT_GE(cell, 0);
+    ProjSpawn s; std::string why;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_bow", inv, bowData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 1.0f, 0, s, why)) << why;
+    EXPECT_EQ(s.launcher, "weapon_bow");
+    Inventory thrown; // a spear is thrown itself: the held cell is the launcher
+    const std::string spearData = Composed_MakeData("bronze");
+    const int pc = thrown.addInstance("weapon_spear", spearData);
+    ASSERT_GE(pc, 0);
+    ProjSpawn t;
+    ASSERT_TRUE(Ranged_MakeShot("weapon_spear", thrown, spearData, 1, DVec3{}, Vector3{ 0, 0, 1 }, 0.0f, 0, t, why)) << why;
+    EXPECT_EQ(t.launcher, "weapon_spear");
+}
+
+TEST(Ranged, PerksScaleTheHit) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    LocalSession().skills.ranks["steady_aim"] = 10; // a bow's damage +20%
+    ProjHit h; h.kind = ProjKind::Stone; h.damage = 10.0f;
+    DamageEvent e = ShotDamage(h, nullptr);
+    e.extraAmount = 4.0f;
+    ApplyShotPerks(e, "weapon_bow");
+    EXPECT_NEAR(e.amount, 12.0f, 1e-4f);
+    EXPECT_NEAR(e.extraAmount, 4.8f, 1e-4f);
+    DamageEvent plain = ShotDamage(h, nullptr); // a sling's damage: no thrown perk yet, so nothing scales
+    ApplyShotPerks(plain, "weapon_sling");
+    EXPECT_FLOAT_EQ(plain.amount, 10.0f);
+    DamageEvent none = ShotDamage(h, nullptr); // a shot from no launcher at all
+    ApplyShotPerks(none, "");
+    EXPECT_FLOAT_EQ(none.amount, 10.0f);
+    LocalSession().skills.ranks.erase("steady_aim");
+    LocalSession().skills.ranks["strong_arm"] = 10; // a sling's damage +20%
+    DamageEvent thrown = ShotDamage(h, nullptr);
+    ApplyShotPerks(thrown, "weapon_sling");
+    EXPECT_NEAR(thrown.amount, 12.0f, 1e-4f);
+    DamageEvent bow = ShotDamage(h, nullptr); // Ball Weight is a firearms poise stat: a bow's poise stays
+    LocalSession().skills.ranks["ball_weight"] = 5;
+    ApplyShotPerks(bow, "weapon_bow");
+    EXPECT_FLOAT_EQ(bow.poise, h.damage);
+    LocalSession().skills.ranks.erase("strong_arm");
+    LocalSession().skills.ranks.erase("ball_weight");
+}
+
+TEST(Ranged, QuickDrawShortensTheDraw) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_NEAR(DrawAmount("weapon_bow", 0.4f, 0.8f), 0.5f, 1e-4f); // no perk: 0.4 s of an 0.8 s draw
+    LocalSession().skills.ranks["quick_draw"] = 5; // +15% draw
+    EXPECT_NEAR(DrawAmount("weapon_bow", 0.4f, 0.8f), 0.575f, 1e-4f);
+    EXPECT_FLOAT_EQ(DrawAmount("weapon_bow", 2.0f, 0.8f), 1.0f); // (never past full)
+    LocalSession().skills.ranks.erase("quick_draw");
 }
 #endif

@@ -530,6 +530,26 @@ the earlier playtest batches is in git history and the closed issues.
 - Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
   (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
 
+## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
+The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
+and an env switch (#3450 to #3455).
+- Hybrid surface: where a brick column is simple (one supported run with open air above) a height surface built on the GPU
+  draws it; falling water, undersides, roofed water, two layers in one brick, far levels of detail and generated water stay
+  on the marched mesh. The model stays "a sparse 3D cell simulation, not a column height field": this is drawing only.
+- Range: near only, where level-0 chunks are (about 40-56 m, GUESS; from the live level-of-detail factor).
+- One tick (25 ms) of latency from blending between the last two ticks is accepted; no extrapolation.
+- The #366 rise ease is dropped for height-surface columns (the blend replaces it); the slow drain stays for shallow columns
+  only (under about 6 cm). To be judged on the phase 3 capture.
+- Default on after phase 4 and a playtest; phases 1-3 are opt-in (`RAYLIBGAME_WATER_HF=1`).
+- Tile capacity: 1024 tiles growing to 4096 (GUESS); over capacity a brick falls back to the marched mesh, nothing disappears.
+- Films are drawn at their true thickness on the terrain in phase 5 (the ~5 cm lift of the 2026-12-09 film ruling then goes for
+  those columns).
+- The miplands corner rule (`reczkok/miplands`, MIT) is ported with its copyright and permission notice in the shader header
+  and a line in the third-party notices.
+- A new test rule: "GPU and C++ column records are equal". The per-column record the GPU packs (`fluid_flowpack.comp`) and its
+  C++ twin (`FluidKernel::ColumnRecord`) are integer-only and must return the same word for the same cells (scenario
+  `fluid/column-records`). It is a drawing rule: a mismatch is cosmetic, not a parity failure of the simulation.
+
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.

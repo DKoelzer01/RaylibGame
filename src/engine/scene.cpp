@@ -1224,6 +1224,10 @@ void Scene::drawScene(int gamestate) {
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
             SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
+            // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
+            static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
+            const int farCalm = farCalmAllowed ? 1 : 0;
+            SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
             if (ssr) {
                 rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
                 rlActiveTextureSlot(17); rlEnableTexture(sd);

@@ -195,4 +195,28 @@ perk nimble armour 2 1 5 "Nimble (light)" "In light armour, load costs 3% less s
 effect nimble armour_light_load -0.03
 perk plated armour 2 1 5 "Plated (heavy)" "In heavy armour, flat armour +3% a rank"
 effect plated armour_heavy_flat 0.03
+# ---- Combat skills (#3359): ranged. Stats "<skill>_<what>": damage, draw (bows), poise (firearms). ranged.cpp reads them. ----
+skill bows "Bows" combat
+skill firearms "Firearms" combat
+skill thrown "Thrown" combat
+xp bows hit_bows 4
+xp bows kill_bows 6
+xp firearms hit_firearms 4
+xp firearms kill_firearms 6
+xp thrown hit_thrown 4
+xp thrown kill_thrown 6
+perk steady_aim bows 1 1 10 "Steady Aim" "Bow damage +2% a rank"
+effect steady_aim bows_damage 0.02
+perk quick_draw bows 1 1 5 "Quick Draw" "Bows draw 3% faster a rank"
+effect quick_draw bows_draw 0.03
+perk quiver_discipline bows 3 1 10 "Quiver Discipline" "Bows draw 2% faster a rank"
+effect quiver_discipline bows_draw 0.02
+perk powder_care firearms 1 1 5 "Powder Care" "Firearm damage +2% a rank"
+effect powder_care firearms_damage 0.02
+perk ball_weight firearms 2 1 5 "Ball Weight" "Firearm poise damage +4% a rank"
+effect ball_weight firearms_poise 0.04
+perk strong_arm thrown 1 1 10 "Strong Arm" "Thrown damage +2% a rank"
+effect strong_arm thrown_damage 0.02
+perk precision_toss thrown 3 1 9 "Precision" "Thrown damage +2% a rank"
+effect precision_toss thrown_damage 0.02
 

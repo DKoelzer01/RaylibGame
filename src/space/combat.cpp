@@ -159,6 +159,7 @@ bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
     return true;
 }
 bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted) { return predicted ? false : Crit_Roll(e, c); }
 
 DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
@@ -166,7 +167,8 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
         float p1 = 0.0f, p2 = 0.0f;
         DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
-        DamageNumbers_Taken(s.player.position, s.player.up, e.hasSource, e.source, p1, e.type, p2, e.extraType);
+        DVec3 local{}; const Planetoid* pb = s.player.bodyLocal(local); // (#3473) the player's body-local spot, as netState reads it: the number turns with the planet
+        if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
     }
     // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
     if (&s == &LocalSession()) {
@@ -1178,6 +1180,24 @@ TEST(Combat, CritIsDeterministic) {
         if (pass == 0) shared1 = flags; else shared2 = flags;
     }
     EXPECT_EQ(shared1, shared2);
+}
+
+// (#3473) A joined client's prediction never rolls its own crit: the server rolls it and sends the real hit.
+TEST(Combat, CritPredictedNeverRolls) {
+    Crit_Seed(7);
+    const CritStats c{ 1.0f, 0.5f }; // chance 1.0 = always crit
+    for (int i = 0; i < 50; ++i) {
+        DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+        DamageEvent copy = e;
+        EXPECT_FALSE(Crit_RollAuthoritative(copy, c, true));
+        EXPECT_FALSE(copy.crit);
+        EXPECT_EQ(copy.amount, 10.0f);
+        EXPECT_EQ(copy.extraAmount, 4.0f);
+        DamageEvent copy2 = e;
+        EXPECT_TRUE(Crit_RollAuthoritative(copy2, c, false));
+        EXPECT_TRUE(copy2.crit);
+        EXPECT_GT(copy2.amount, 10.0f);
+    }
 }
 
 TEST(Combat, RareArmourReducesAHit) {

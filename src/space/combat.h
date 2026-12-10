@@ -64,6 +64,9 @@ constexpr float kCritBaseMultiplier = 1.5f; // GUESS
 // deterministic for a given seed and hit sequence.
 bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state);
 bool Crit_Roll(DamageEvent& e, const CritStats& c);
+// (#3473) predicted == true is a joined client's prediction (the server rolls the crit and sends the real hit): it never rolls,
+// e stays unchanged and the result is false; otherwise it is Crit_Roll(e, c).
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted);
 void Crit_Seed(uint32_t seed);
 
 DamageResult Combat_Damage(PlayerSession& target, const DamageEvent& e);
