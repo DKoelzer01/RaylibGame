@@ -245,6 +245,7 @@ public:
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
     int microTriangles() const; // (#3405) triangles in the built micro meshes
+    int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
@@ -293,6 +294,7 @@ private:
     struct MicroJobState;
     std::shared_ptr<MicroJobState> microJobs;
     std::unordered_map<Int3, Mesh> microMeshes;
+    std::unordered_map<Int3, Mesh> microFarMeshes; // (#3405) the same sections downsampled, drawn past 48 m
     void updateMicro(const PlanetField* field);
 };
 

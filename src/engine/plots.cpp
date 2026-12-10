@@ -1051,10 +1051,16 @@ void Plot::remeshAll() {
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
 }
 
+// (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).
+struct MicroDone {
+    Int3 key;
+    std::shared_ptr<MicroSectionMesh> near, far;
+};
+
 // (#3405) The micro mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
 struct Plot::MicroJobState {
     std::mutex m;
-    std::vector<std::pair<Int3, std::shared_ptr<MicroSectionMesh>>> done; // finished, not uploaded yet
+    std::vector<MicroDone> done; // finished, not uploaded yet
     std::unordered_set<Int3> inflight;                                    // sections a job is building now
 };
 
@@ -1065,30 +1071,35 @@ void Plot::updateMicro(const PlanetField* field) {
         microAllDirty = false;
         for (const auto& kv : micro) microDirty.insert(SectionOf(kv.first));
     }
-    std::vector<std::pair<Int3, std::shared_ptr<MicroSectionMesh>>> done;
+    std::vector<MicroDone> done;
     {
         std::lock_guard<std::mutex> l(microJobs->m);
         done.swap(microJobs->done);
     }
-    for (const auto& kv : done) {
-        microJobs->inflight.erase(kv.first);
-        auto it = microMeshes.find(kv.first);
-        if (it != microMeshes.end() && it->second.vaoId) { UnloadMesh(it->second); microMeshes.erase(it); }
-        if (kv.second->pos.empty()) continue; // nothing left to draw: the entry stays gone
-        Mesh m{}; // as buildSection's upload: the micro mesh's own vertex buffers
-        m.vertexCount = (int)(kv.second->pos.size() / 3);
-        m.triangleCount = m.vertexCount / 3;
-        m.vertices = (float*)MemAlloc((unsigned int)(kv.second->pos.size() * sizeof(float)));
-        m.normals = (float*)MemAlloc((unsigned int)(kv.second->nrm.size() * sizeof(float)));
-        m.colors = (unsigned char*)MemAlloc((unsigned int)kv.second->col.size());
-        m.texcoords = (float*)MemAlloc((unsigned int)(kv.second->sky.size() * sizeof(float)));
-        memcpy(m.vertices, kv.second->pos.data(), kv.second->pos.size() * sizeof(float));
-        memcpy(m.normals, kv.second->nrm.data(), kv.second->nrm.size() * sizeof(float));
-        memcpy(m.colors, kv.second->col.data(), kv.second->col.size());
-        memcpy(m.texcoords, kv.second->sky.data(), kv.second->sky.size() * sizeof(float));
+    // As buildSection's upload: the micro mesh's own vertex buffers, into `into` under `key`.
+    auto upload = [this](std::unordered_map<Int3, Mesh>& into, Int3 key, const MicroSectionMesh& m) {
+        auto it = into.find(key);
+        if (it != into.end()) { if (it->second.vaoId) UnloadMesh(it->second); into.erase(it); }
+        if (m.pos.empty()) return; // nothing left to draw: the entry stays gone
+        Mesh g{};
+        g.vertexCount = (int)(m.pos.size() / 3);
+        g.triangleCount = g.vertexCount / 3;
+        g.vertices = (float*)MemAlloc((unsigned int)(m.pos.size() * sizeof(float)));
+        g.normals = (float*)MemAlloc((unsigned int)(m.nrm.size() * sizeof(float)));
+        g.colors = (unsigned char*)MemAlloc((unsigned int)m.col.size());
+        g.texcoords = (float*)MemAlloc((unsigned int)(m.sky.size() * sizeof(float)));
+        memcpy(g.vertices, m.pos.data(), m.pos.size() * sizeof(float));
+        memcpy(g.normals, m.nrm.data(), m.nrm.size() * sizeof(float));
+        memcpy(g.colors, m.col.data(), m.col.size());
+        memcpy(g.texcoords, m.sky.data(), m.sky.size() * sizeof(float));
         GpuMemTag tag("parts micro"); // VRAM accounting (#302)
-        UploadMesh(&m, false);
-        microMeshes[kv.first] = m;
+        UploadMesh(&g, false);
+        into[key] = g;
+    };
+    for (const auto& d : done) {
+        microJobs->inflight.erase(d.key);
+        upload(microMeshes, d.key, *d.near);
+        upload(microFarMeshes, d.key, *d.far);
     }
     // A section in flight stays in microDirty (skipped) until its job is done.
     int started = 0;
@@ -1100,6 +1111,8 @@ void Plot::updateMicro(const PlanetField* field) {
         if (!microSnapshot(key, field, *in)) { // the bits went away: drop the mesh, no job
             auto old = microMeshes.find(key);
             if (old != microMeshes.end()) { if (old->second.vaoId) UnloadMesh(old->second); microMeshes.erase(old); }
+            auto oldFar = microFarMeshes.find(key);
+            if (oldFar != microFarMeshes.end()) { if (oldFar->second.vaoId) UnloadMesh(oldFar->second); microFarMeshes.erase(oldFar); }
             continue;
         }
         microJobs->inflight.insert(key);
@@ -1107,8 +1120,13 @@ void Plot::updateMicro(const PlanetField* field) {
         WorldJobs().submit(2.0f, [st = microJobs, key, in] {
             auto r = std::make_shared<MicroSectionMesh>();
             MicroSection_Mesh(*in, *r);
+            auto fin = std::make_shared<MicroSectionInput>(); // the same section, downsampled for the far LOD
+            *fin = *in;
+            fin->far = true;
+            auto rf = std::make_shared<MicroSectionMesh>();
+            MicroSection_Mesh(*fin, *rf);
             std::lock_guard<std::mutex> l(st->m);
-            st->done.push_back({ key, r });
+            st->done.push_back({ key, r, rf });
         }, false, JobTag::ChunkMesh);
     }
 }
@@ -1361,11 +1379,18 @@ Plot::~Plot() {
         if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
     }
     for (auto& kv : microMeshes) if (kv.second.vaoId) UnloadMesh(kv.second);
+    for (auto& kv : microFarMeshes) if (kv.second.vaoId) UnloadMesh(kv.second);
 }
 
 int Plot::microTriangles() const {
     int n = 0;
     for (const auto& kv : microMeshes) if (kv.second.vaoId) n += kv.second.triangleCount;
+    return n;
+}
+
+int Plot::microFarTriangles() const {
+    int n = 0;
+    for (const auto& kv : microFarMeshes) if (kv.second.vaoId) n += kv.second.triangleCount;
     return n;
 }
 
@@ -1463,12 +1488,25 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             });
         }
     }
-    // (#3405) The micro meshes, culled and drawn like the sections'.
+    // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
+    constexpr float kMicroNearM = 48.0f, kMicroFarM = 128.0f; // the near/far LOD switch, in metres of view distance
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         const Vector3 centre = Vector3Transform({ half, half, half }, model);
         if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        if (Vector3Distance(centre, eye) >= kMicroNearM) continue; // the far mesh takes over from here
+        DrawMesh(kv.second, material, model);
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+    }
+    for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
+        if (!kv.second.vaoId) continue;
+        if (microMeshes.count(kv.first)) continue;
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        const float d = Vector3Distance(centre, eye);
+        if (d < kMicroNearM || d >= kMicroFarM) continue;
         DrawMesh(kv.second, material, model);
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
