@@ -1,11 +1,14 @@
 #include "plots.h"
+#include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
 #include "gpumem.h"
 #include "worldtypes.h"
 #include "machinetiers.h"
 #include "microtext.h"
+#include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
 #include "translucent.h"
+#include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -861,6 +864,53 @@ void Plot::markDirty(Int3 cell) {
         if (a == 1) c.x--; else if (a == 2) c.x++; else if (a == 3) c.y--; else if (a == 4) c.y++; else if (a == 5) c.z--; else if (a == 6) c.z++;
         sections[SectionOf(c)].dirty = true;
     }
+    markMicroDirty(cell); // (#3405) a part edit changes the micro mesh's culling too
+}
+
+// (#3405) The micro mesh's own dirty sections: the same rule as markDirty, over the sections holding bits.
+bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const {
+    const int lo = key.x * kSectionCells, hi = lo + kSectionCells; // the section's cells on x
+    bool any = false;
+    for (int x = lo; x < hi && !any; ++x)
+        for (int y = key.y * kSectionCells; y < (key.y + 1) * kSectionCells && !any; ++y)
+            for (int z = key.z * kSectionCells; z < (key.z + 1) * kSectionCells && !any; ++z)
+                any = micro.count({ x, y, z }) > 0;
+    if (!any) return false; // nothing of this section holds bits: the caller leaves the input alone
+    out.key = key;
+    out.cells.clear(); out.masks.clear(); out.sky.clear();
+    // The section's cells plus the ring around them: a face on the section's edge is culled against a neighbour's cell.
+    for (int x = lo - 1; x <= hi; ++x)
+        for (int y = key.y * kSectionCells - 1; y <= (key.y + 1) * kSectionCells; ++y)
+            for (int z = key.z * kSectionCells - 1; z <= (key.z + 1) * kSectionCells; ++z) {
+                const Int3 c{ x, y, z };
+                auto it = micro.find(c);
+                if (it != micro.end()) out.cells[c] = it->second;
+                auto cp = cells.find(c);
+                if (cp != cells.end()) out.masks[c] = MicroShapeMask(cp->second.shape);
+            }
+    out.matColor.clear();
+    for (int i = 0; i < BuildMaterialCount(); ++i) {
+        Color c = GetBuildMaterial(i).color;
+        Part p{}; // a shape, so the pattern comes from the material's item
+        p.type = PartType::Cube;
+        p.material = (uint8_t)i;
+        c.a = PartPatternOf(p);
+        out.matColor.push_back(c);
+    }
+    // Sky exposure of each micro cell (as buildSection probes a part cell): 1 open, 0 buried.
+    for (const auto& kv : out.cells) {
+        const Int3& c = kv.first;
+        if (c.x < lo || c.x >= hi || c.y < key.y * kSectionCells || c.y >= (key.y + 1) * kSectionCells ||
+            c.z < key.z * kSectionCells || c.z >= (key.z + 1) * kSectionCells) continue; // only the section's own cells
+        float s = 1.0f;
+        if (field) {
+            const Vector3 centre = toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+            const float len = Vector3Length(centre);
+            if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
+        }
+        out.sky[c] = s;
+    }
+    return true;
 }
 
 // The shape of the part cell at c (full cube if none / for full parts).
@@ -945,6 +995,69 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
 
 void Plot::remeshAll() {
     for (auto& kv : sections) kv.second.dirty = true;
+    microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
+}
+
+// (#3405) The micro mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
+struct Plot::MicroJobState {
+    std::mutex m;
+    std::vector<std::pair<Int3, std::shared_ptr<MicroSectionMesh>>> done; // finished, not uploaded yet
+    std::unordered_set<Int3> inflight;                                    // sections a job is building now
+};
+
+// (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
+void Plot::updateMicro(const PlanetField* field) {
+    if (!microJobs) microJobs = std::make_shared<MicroJobState>();
+    if (microAllDirty) { // a fresh or loaded plot: every section holding bits is dirty (microAllDirty is cleared once)
+        microAllDirty = false;
+        for (const auto& kv : micro) microDirty.insert(SectionOf(kv.first));
+    }
+    std::vector<std::pair<Int3, std::shared_ptr<MicroSectionMesh>>> done;
+    {
+        std::lock_guard<std::mutex> l(microJobs->m);
+        done.swap(microJobs->done);
+    }
+    for (const auto& kv : done) {
+        microJobs->inflight.erase(kv.first);
+        auto it = microMeshes.find(kv.first);
+        if (it != microMeshes.end() && it->second.vaoId) { UnloadMesh(it->second); microMeshes.erase(it); }
+        if (kv.second->pos.empty()) continue; // nothing left to draw: the entry stays gone
+        Mesh m{}; // as buildSection's upload: the micro mesh's own vertex buffers
+        m.vertexCount = (int)(kv.second->pos.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(kv.second->pos.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(kv.second->nrm.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)kv.second->col.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(kv.second->sky.size() * sizeof(float)));
+        memcpy(m.vertices, kv.second->pos.data(), kv.second->pos.size() * sizeof(float));
+        memcpy(m.normals, kv.second->nrm.data(), kv.second->nrm.size() * sizeof(float));
+        memcpy(m.colors, kv.second->col.data(), kv.second->col.size());
+        memcpy(m.texcoords, kv.second->sky.data(), kv.second->sky.size() * sizeof(float));
+        GpuMemTag tag("parts micro"); // VRAM accounting (#302)
+        UploadMesh(&m, false);
+        microMeshes[kv.first] = m;
+    }
+    // A section in flight stays in microDirty (skipped) until its job is done.
+    int started = 0;
+    for (auto it = microDirty.begin(); it != microDirty.end() && started < 4; ) {
+        if (microJobs->inflight.count(*it)) { ++it; continue; }
+        const Int3 key = *it;
+        it = microDirty.erase(it);
+        auto in = std::make_shared<MicroSectionInput>();
+        if (!microSnapshot(key, field, *in)) { // the bits went away: drop the mesh, no job
+            auto old = microMeshes.find(key);
+            if (old != microMeshes.end()) { if (old->second.vaoId) UnloadMesh(old->second); microMeshes.erase(old); }
+            continue;
+        }
+        microJobs->inflight.insert(key);
+        ++started;
+        WorldJobs().submit(2.0f, [st = microJobs, key, in] {
+            auto r = std::make_shared<MicroSectionMesh>();
+            MicroSection_Mesh(*in, *r);
+            std::lock_guard<std::mutex> l(st->m);
+            st->done.push_back({ key, r });
+        }, false, JobTag::ChunkMesh);
+    }
 }
 
 void Plot::rebuildDirty(const PlanetField* field) {
@@ -1194,6 +1307,13 @@ Plot::~Plot() {
         if (kv.second.mesh.vaoId) UnloadMesh(kv.second.mesh);
         if (kv.second.glass.vaoId) UnloadMesh(kv.second.glass);
     }
+    for (auto& kv : microMeshes) if (kv.second.vaoId) UnloadMesh(kv.second);
+}
+
+int Plot::microTriangles() const {
+    int n = 0;
+    for (const auto& kv : microMeshes) if (kv.second.vaoId) n += kv.second.triangleCount;
+    return n;
 }
 
 int Plot::meshTriangles() const {
@@ -1255,6 +1375,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const Texture2D tiles = PartTiles();
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
+    updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     const float half = kSectionCells * kCellSize * 0.5f;
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
@@ -1289,13 +1410,25 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             });
         }
     }
+    // (#3405) The micro meshes, culled and drawn like the sections'.
+    for (const auto& kv : microMeshes) {
+        if (!kv.second.vaoId) continue;
+        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+        const Vector3 centre = Vector3Transform({ half, half, half }, model);
+        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+        DrawMesh(kv.second, material, model);
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+    }
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
+    updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         if (kv.second.mesh.vaoId) DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
     }
+    for (const auto& kv : microMeshes) // (#3405)
+        if (kv.second.vaoId) DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
 }
 
 // ---------------------------------------------------------------------------------------------

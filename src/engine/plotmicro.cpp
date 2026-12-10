@@ -1,11 +1,14 @@
 // (#3405) Micro: the bits (1/16 cell) a part's cell shape fills. See plots.h.
 #include "plots.h"
+#include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "netproto.h" // (#3405) NetMicro, the wire form of a micro edit
 #include "microstamp.h" // (#3405) MicroStamp_ToBoxes: expand a stamp request into boxes
+#include "voxel.h" // (#3405) PlanetField::materialSky, the sky probe of microSnapshot
 
 #include <algorithm>
 #include <deque>
 #include <mutex>
+#include <raymath.h>
 
 namespace {
 struct MaskCacheEntry { CellShape key; MicroMask mask; };
@@ -60,6 +63,11 @@ void Plot::growMicroBox(Int3 c) {
 // (#3405) The cells a box of plot bits overlaps: floor-divide the bit range by 16, negative-safe.
 namespace {
 int BitCell(int bit) { return bit >= 0 ? bit / kMicroBits : -((-bit + kMicroBits - 1) / kMicroBits); }
+// The section of a cell, the same floor division as plots.cpp's SectionOf, which is not visible here.
+Int3 MicroSectionOf(Int3 c) {
+    auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); };
+    return { fd(c.x), fd(c.y), fd(c.z) };
+}
 // Bits of one axis inside cell `c`, clipped to the cell's 0..15.
 void AxisBits(int lo, int hi, int c, int& b0, int& b1) {
     b0 = std::max(lo, c * kMicroBits);
@@ -140,7 +148,10 @@ MicroResult Plot::microApply(const MicroEdit& e) {
     }
     r.removed = removed;
     r.changed = r.added > 0 || !removed.empty();
-    if (r.changed) ++microVersion;
+    if (r.changed) {
+        ++microVersion;
+        for (const Int3& cell : touched) markMicroDirty(cell); // (#3405) the sections this edit's bits touch
+    }
     return r;
 }
 
@@ -166,6 +177,16 @@ MicroResult Plot::microApplyNet(const NetMicro& m) {
         if (!one.ok) { r.ok = false; return r; } // the layer cap: the boxes applied so far stay, the host refuses the edit
     }
     return r;
+}
+
+// (#3405) The micro mesh's dirty sections of one cell: its own section, and the neighbours' when the cell sits on a
+// section face (the micro mesh culls its faces against the neighbouring section, as the part mesh does).
+void Plot::markMicroDirty(Int3 cell) {
+    for (int a = 0; a < 7; ++a) {
+        Int3 c = cell;
+        if (a == 1) c.x--; else if (a == 2) c.x++; else if (a == 3) c.y--; else if (a == 4) c.y++; else if (a == 5) c.z--; else if (a == 6) c.z++;
+        microDirty.insert(MicroSectionOf(c));
+    }
 }
 
 bool Plot::microBlocks(Int3 cell, const CellShape& s) const {
@@ -602,5 +623,38 @@ TEST(PlotMicroSave, CorruptMicroLineFails) {
     PlotSet back;
     EXPECT_FALSE(back.load(f));
     fclose(f);
+}
+// ---- (#3405) the micro mesh's dirty sections and its snapshot ----
+
+// A bit near a section face marks that section and the one over the face, and only those.
+TEST(PlotMicroMesh, DirtyMarksSectionAndNeighbour) {
+    Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 240, 0, 0 }, { 241, 1, 1 } }).ok); // one bit of cell (15,0,0)
+    EXPECT_TRUE(p.microDirty.count({ 0, 0, 0 }) == 1);
+    EXPECT_TRUE(p.microDirty.count({ 1, 0, 0 }) == 1) << "the cell sits on the x = 15 face of its section";
+    EXPECT_TRUE(p.microDirty.count({ 2, 0, 0 }) == 0);
+}
+
+// Placing a part marks the sections around its cell too: a part edit changes the micro mesh's culling.
+TEST(PlotMicroMesh, PartEditMarksDirty) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 3, 3, 3 }, 0, 0 }), 0);
+    EXPECT_TRUE(p.microDirty.count({ 0, 0, 0 }) == 1);
+}
+
+// A snapshot copies the section's bits, the ring around them and the parts' shape rasters, and refuses an empty section.
+TEST(PlotMicroMesh, SnapshotCopiesRingAndMasks) {
+    Plot p;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 15, 0, 0 }, 0, 0 }), 0);
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 256, 0, 0 }, { 257, 1, 1 } }).ok); // one bit of cell (16,0,0), section {1,0,0}
+    MicroSectionInput in;
+    EXPECT_FALSE(p.microSnapshot({ 0, 0, 0 }, nullptr, in)) << "no cell of that section holds bits";
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 240, 16, 16 }, { 241, 17, 17 } }).ok); // one bit of cell (15,1,1)
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_TRUE(in.key == (Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(in.cells.count({ 15, 1, 1 }) == 1);
+    EXPECT_TRUE(in.cells.count({ 16, 0, 0 }) == 1) << "the ring around the section is copied too";
+    EXPECT_TRUE(in.masks.count({ 15, 0, 0 }) == 1) << "the part in the section";
+    EXPECT_EQ((int)in.matColor.size(), BuildMaterialCount());
 }
 #endif // RAYLIBGAME_UNIT_TESTS

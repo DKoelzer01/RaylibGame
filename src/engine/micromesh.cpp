@@ -31,6 +31,11 @@ bool Beyond(const MicroCell& c, const MicroNeighbors& n, int face, int x, int y,
 }
 } // namespace
 
+namespace {
+// The six face directions: +x,-x,+y,-y,+z,-z.
+const int kDir[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+}
+
 void MicroMesh_Build(const MicroCell& c, const MicroNeighbors& n, std::vector<MicroQuad>& out) {
     for (const MicroLayer& l : c.layers) {
         for (int f = 0; f < 6; ++f) {
@@ -74,6 +79,114 @@ void MicroMesh_Build(const MicroCell& c, const MicroNeighbors& n, std::vector<Mi
                         q.z = (uint8_t)corner[2];
                         out.push_back(q);
                     }
+                }
+            }
+        }
+    }
+}
+
+void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
+    const int base = in.key.x * kSectionCells;
+    const int baseY = in.key.y * kSectionCells;
+    const int baseZ = in.key.z * kSectionCells;
+    const float scale = kCellSize / 16.0f; // metres per bit
+
+    for (int ix = 0; ix < kSectionCells; ++ix) {
+        for (int iy = 0; iy < kSectionCells; ++iy) {
+            for (int iz = 0; iz < kSectionCells; ++iz) {
+                const Int3 key{base + ix, baseY + iy, baseZ + iz};
+                auto it = in.cells.find(key);
+                if (it == in.cells.end()) continue;
+                const MicroCell& c = it->second;
+
+                MicroNeighbors n;
+                for (int f = 0; f < 6; ++f) {
+                    Int3 nb{key.x + kDir[f][0], key.y + kDir[f][1], key.z + kDir[f][2]};
+                    auto cellIt = in.cells.find(nb);
+                    if (cellIt != in.cells.end()) n.cell[f] = &cellIt->second;
+                    auto maskIt = in.masks.find(nb);
+                    if (maskIt != in.masks.end()) n.part[f] = &maskIt->second;
+                }
+
+                std::vector<MicroQuad> quads;
+                MicroMesh_Build(c, n, quads);
+
+                float skyValue = 1.0f;
+                auto skyIt = in.sky.find(key);
+                if (skyIt != in.sky.end()) skyValue = skyIt->second;
+                const float skyPush = 1.0f - skyValue;
+
+                for (const MicroQuad& q : quads) {
+                    Color col{200, 200, 200, 0};
+                    if (q.material < in.matColor.size()) col = in.matColor[q.material];
+
+                    float shade = 0.85f;
+                    if (q.face == 2) shade = 1.0f;
+                    else if (q.face == 3) shade = 0.7f;
+                    else shade = 0.85f + 0.05f * (float)(q.face & 1);
+
+                    const unsigned char r = (unsigned char)(col.r * shade);
+                    const unsigned char g = (unsigned char)(col.g * shade);
+                    const unsigned char b = (unsigned char)(col.b * shade);
+
+                    int p[4][3];
+                    const int du = q.du;
+                    const int dv = q.dv;
+                    int corner[3] = {q.x, q.y, q.z};
+                    int u = 0, v = 0;
+                    UV(q.face, u, v);
+                    // p0 = start, p1 = +du, p2 = +du and +dv, p3 = +dv.
+                    p[0][0] = corner[0]; p[0][1] = corner[1]; p[0][2] = corner[2];
+                    int tmp[3] = {corner[0], corner[1], corner[2]}; tmp[u] += du;
+                    p[1][0] = tmp[0]; p[1][1] = tmp[1]; p[1][2] = tmp[2];
+                    tmp[u] -= du; tmp[v] += dv;
+                    p[2][0] = tmp[0]; p[2][1] = tmp[1]; p[2][2] = tmp[2];
+                    tmp[v] -= dv;
+                    p[3][0] = tmp[0]; p[3][1] = tmp[1]; p[3][2] = tmp[2];
+
+                    const int faceAxis = Axis(q.face);
+                    const float nx = faceAxis == 0 ? (float)Sign(q.face) : 0.0f;
+                    const float ny = faceAxis == 1 ? (float)Sign(q.face) : 0.0f;
+                    const float nz = faceAxis == 2 ? (float)Sign(q.face) : 0.0f;
+
+                    auto emit = [&](int idx) {
+                        const int* pt = p[idx];
+                        out.pos.push_back(((float)ix * 16.0f + pt[0]) * scale);
+                        out.pos.push_back(((float)iy * 16.0f + pt[1]) * scale);
+                        out.pos.push_back(((float)iz * 16.0f + pt[2]) * scale);
+                        out.nrm.push_back(nx);
+                        out.nrm.push_back(ny);
+                        out.nrm.push_back(nz);
+                        out.sky.push_back(skyPush);
+                        out.sky.push_back(skyPush);
+                        out.col.push_back(r);
+                        out.col.push_back(g);
+                        out.col.push_back(b);
+                        out.col.push_back(col.a);
+                    };
+
+                    // Winding: ensure cross product dot normal < 0 for every emitted triangle.
+                    auto checkAndEmit = [&](int i0, int i1, int i2) {
+                        const float ax = (float)(p[i1][0] - p[i0][0]) * scale;
+                        const float ay = (float)(p[i1][1] - p[i0][1]) * scale;
+                        const float az = (float)(p[i1][2] - p[i0][2]) * scale;
+                        const float bx = (float)(p[i2][0] - p[i0][0]) * scale;
+                        const float by = (float)(p[i2][1] - p[i0][1]) * scale;
+                        const float bz = (float)(p[i2][2] - p[i0][2]) * scale;
+                        const float crx = ay * bz - az * by;
+                        const float cry = az * bx - ax * bz;
+                        const float crz = ax * by - ay * bx;
+                        const float dot = crx * nx + cry * ny + crz * nz;
+                        if (dot > 0.0f) {
+                            // Swap i1 and i2 to reverse winding.
+                            emit(i0); emit(i2); emit(i1);
+                        } else {
+                            emit(i0); emit(i1); emit(i2);
+                        }
+                    };
+
+                    checkAndEmit(0, 1, 2);
+                    checkAndEmit(0, 2, 3);
                 }
             }
         }
@@ -182,5 +295,112 @@ TEST(MicroMesh, LShapeMerges) {
         if (q.face == 4) area += (int)q.du * (int)q.dv; // the +z face of bit z = 1 sits at z = 2
     }
     EXPECT_EQ(area, 16 * 2 + 2 * 2); // the L's footprint: 32 + 4 bits
+}
+
+TEST(MicroSectionMesh, OneBitMakesSixQuads) {
+    MicroSectionInput in;
+    in.key = Int3{0, 0, 0};
+    MicroCell c;
+    c.setBox(3, 4, 5, 4, 5, 6, 1);
+    in.cells[Int3{1, 2, 3}] = c;
+    in.matColor = {Color{0,0,0,0}, Color{100, 200, 50, 7}};
+
+    MicroSectionMesh out;
+    MicroSection_Mesh(in, out);
+
+    EXPECT_EQ(out.pos.size(), 108u); // 36 vertices * 3 floats
+    EXPECT_EQ(out.triangles(), 12);
+
+    // Cell x 1 means bits 16..31. Bit 3 is at 16+3 to 16+4.
+    // kCellSize/16 = 0.5/16 = 0.03125.
+    const float min_x = 19.0f * 0.03125f;
+    const float max_x = 20.0f * 0.03125f;
+    for (size_t i = 0; i < out.pos.size(); i += 3) {
+        EXPECT_GE(out.pos[i], min_x);
+        EXPECT_LE(out.pos[i], max_x);
+    }
+
+    for (size_t i = 0; i < out.col.size(); i += 4) {
+        EXPECT_LE(out.col[i], 100); // first colour byte (red)
+        EXPECT_EQ(out.col[i + 3], 7); // alpha
+    }
+
+    for (float s : out.sky) {
+        EXPECT_EQ(s, 0.0f);
+    }
+}
+
+TEST(MicroSectionMesh, WindingFacesAway) {
+    MicroSectionInput in;
+    in.key = Int3{0, 0, 0};
+    MicroCell c;
+    c.setBox(1, 1, 1, 5, 5, 5, 1);
+    in.cells[Int3{0, 0, 0}] = c;
+    in.matColor = {Color{255, 255, 255, 255}};
+
+    MicroSectionMesh out;
+    MicroSection_Mesh(in, out);
+
+    for (size_t t = 0; t < out.pos.size(); t += 9) {
+        const float* p0 = &out.pos[t];
+        const float* p1 = &out.pos[t + 3];
+        const float* p2 = &out.pos[t + 6];
+        const float* nrm = &out.nrm[t];
+
+        float v1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        float v2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+
+        float cr[3] = {
+            v1[1] * v2[2] - v1[2] * v2[1],
+            v1[2] * v2[0] - v1[0] * v2[2],
+            v1[0] * v2[1] - v1[1] * v2[0]
+        };
+
+        float dot = cr[0] * nrm[0] + cr[1] * nrm[1] + cr[2] * nrm[2];
+        EXPECT_LE(dot, 0.0f);
+    }
+}
+
+TEST(MicroSectionMesh, NeighbourCellCulls) {
+    MicroSectionInput in;
+    in.key = Int3{0, 0, 0};
+
+    MicroCell c1;
+    c1.setBox(15, 0, 0, 16, 1, 1, 1); // bit at x=15
+    in.cells[Int3{1, 2, 3}] = c1;
+
+    MicroCell c2;
+    c2.setBox(0, 0, 0, 1, 1, 1, 1); // bit at x=0
+    in.cells[Int3{2, 2, 3}] = c2;
+
+    in.matColor = {Color{255, 255, 255, 255}};
+
+    MicroSectionMesh out;
+    MicroSection_Mesh(in, out);
+
+    // 10 quads = 60 vertices.
+    EXPECT_EQ(out.pos.size(), 180u);
+}
+
+TEST(MicroSectionMesh, OutsideSectionSkipped) {
+    MicroSectionInput in;
+    in.key = Int3{0, 0, 0};
+
+    MicroCell c1;
+    c1.setBox(15, 0, 0, 16, 1, 1, 1);
+    in.cells[Int3{15, 0, 0}] = c1;
+
+    MicroCell c2;
+    c2.setBox(0, 0, 0, 1, 1, 1, 1);
+    in.cells[Int3{16, 0, 0}] = c2; // outside section
+
+    in.matColor = {Color{255, 255, 255, 255}};
+
+    MicroSectionMesh out;
+    MicroSection_Mesh(in, out);
+
+    // Only c1 emits, but its +x face is culled by c2.
+    // 5 quads = 30 vertices.
+    EXPECT_EQ(out.pos.size(), 90u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

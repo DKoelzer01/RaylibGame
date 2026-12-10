@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
@@ -28,6 +29,8 @@ class Planetoid;
 class PlanetField;
 struct RenderContext;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
+struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
+struct MicroSectionMesh; // (#3405) a section's micro mesh result (micromesh.h); only updateMicro's job needs it
 
 constexpr float kCellSize = 0.5f;   // m
 constexpr int kSectionCells = 16;   // cells per section edge (8 m)
@@ -193,6 +196,10 @@ public:
     MicroResult microApply(const MicroEdit& e); // (#3405) bits in or out of the box; the part version and the meshes stay
     MicroResult microApplyNet(const NetMicro& m); // (#3405) the shared apply for a client's PlotEdit and the host: boxes in order
     bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
+    std::unordered_set<Int3> microDirty; // (#3405) sections whose micro mesh must be rebuilt (section keys)
+    bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits
+    void markMicroDirty(Int3 cell); // (#3405) the cell's section, and the neighbours' when it sits on a section face
+    bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
     std::vector<ConduitRun> belts;
@@ -232,6 +239,7 @@ public:
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
+    int microTriangles() const; // (#3405) triangles in the built micro meshes
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
@@ -275,6 +283,12 @@ private:
     // cell its sky exposure (#216: parts underground took full sky light).
     void rebuildDirty(const PlanetField* field = nullptr);
     void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field);
+    // (#3405) The micro meshes: built off the main thread (the job holds the state by shared_ptr, so a destroyed plot just
+    // drops its results), uploaded here at the next draw.
+    struct MicroJobState;
+    std::shared_ptr<MicroJobState> microJobs;
+    std::unordered_map<Int3, Mesh> microMeshes;
+    void updateMicro(const PlanetField* field);
 };
 
 // All plots of one body.
