@@ -16,6 +16,7 @@ struct MicroCell {
     bool get(int x,int y,int z) const;       // any layer; outside 0..15 false
     int materialAt(int x,int y,int z) const; // -1 if empty
     int bitCount() const;  int bitCount(uint8_t material) const;  bool empty() const; // empty = no layers
+    const std::vector<MicroBox>& getBoxes() const; // rebuilds the derived box cache when boxesValid is false; boxes exactly cover the layer bits, no overlap
     MicroChange setBox(int x0,int y0,int z0,int x1,int y1,int z1, uint8_t material, const uint16_t (*blocked)[16] = nullptr);
     MicroChange clearBox(int x0,int y0,int z0,int x1,int y1,int z1, int onlyMaterial = -1);
 };
