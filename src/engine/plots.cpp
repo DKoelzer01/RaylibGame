@@ -779,7 +779,12 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
 bool Plot::canPlace(const Part& p) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
-    for (const auto& c : fp) if (cells.count(c.first)) return false;
+    // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
+    // part, they refuse it. Removing a part never takes the bits with it.
+    for (const auto& c : fp) {
+        if (cells.count(c.first)) return false;
+        if (!micro.empty() && microBlocks(c.first, c.second)) return false;
+    }
     return true;
 }
 

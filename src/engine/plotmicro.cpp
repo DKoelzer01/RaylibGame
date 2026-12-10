@@ -348,6 +348,49 @@ TEST(PlotMicro, TooLongRefusedAtomically) {
     EXPECT_EQ(p.microVersion, microVersion);
 }
 
+// ---- (#3405) canPlace against bits ----
+
+// A part over bits is refused, next to them it is not, and once the bits are gone the part fits.
+TEST(PlotMicro, PartRefusedOverBits) {
+    Plot p;
+    const MicroResult add = p.microApply(MicroEdit{ { 2, 2, 2 }, { 3, 3, 3 } }); // one bit of cell (0,0,0)
+    ASSERT_TRUE(add.ok);
+    EXPECT_EQ(add.added, 1);
+    EXPECT_FALSE(p.canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the bit is inside the cube's shape";
+    EXPECT_TRUE(p.canPlace(Part{ PartType::Cube, { 1, 0, 0 }, 0, 0 })) << "another cell is untouched by the bit";
+    const MicroResult out = p.microApply(MicroEdit{ { 2, 2, 2 }, { 3, 3, 3 }, 0, false }); // the bit back out
+    ASSERT_TRUE(out.ok);
+    EXPECT_TRUE(p.canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }));
+}
+
+// Taking a part out leaves the bits it did not own where they are.
+TEST(PlotMicro, RemovingPartKeepsBits) {
+    Plot p;
+    const int idx = p.place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 });
+    ASSERT_GE(idx, 0);
+    const MicroResult add = p.microApply(MicroEdit{ { 16, 0, 0 }, { 20, 4, 4 } }); // 4 x 4 x 4 bits of the neighbouring cell (1,0,0)
+    ASSERT_TRUE(add.ok);
+    EXPECT_EQ(add.added, 64);
+    ASSERT_TRUE(p.remove(idx));
+    EXPECT_EQ(p.micro.at(Int3{ 1, 0, 0 }).bitCount(), 64) << "the bits stay: removing a part never takes them";
+}
+
+// A slab fills one half of its cell, so a bit in the other half lands; a second slab in that cell is refused by the cell.
+TEST(PlotMicro, SlabAllowsBitsInItsEmptyHalf) {
+    Plot p;
+    const CellShape shape = ShapeOf(PartType::Slab, 0); // the slab's own shape, as Footprint gives it
+    const MicroMask& m = MicroShapeMask(shape);
+    int empty = -1; // a row y the slab's shape leaves free
+    for (int y = 0; y < kMicroBits; ++y) if (m.rows[y][0] == 0) { empty = y; break; }
+    ASSERT_GE(empty, 0) << "the slab's shape leaves a whole row of the cell empty";
+    const MicroResult add = p.microApply(MicroEdit{ { 0, empty, 0 }, { 1, empty + 1, 1 } }); // one bit in that row, cell (0,0,0)
+    EXPECT_TRUE(add.ok);
+    EXPECT_EQ(add.added, 1) << "added " << add.added << ", skipped " << add.skipped;
+    const int idx = p.place(Part{ PartType::Slab, { 0, 0, 0 }, 0, 0 });
+    ASSERT_GE(idx, 0) << "the slab's own half is free, so the slab still fits";
+    EXPECT_FALSE(p.canPlace(Part{ PartType::Slab, { 0, 0, 0 }, 0, 0 })) << "the cell is taken by the first slab";
+}
+
 // ---- (#3405) Plot::microApplyNet ----
 
 // The boxes of a NetMicro land where the same two boxes would land as direct edits: the same bits, the same total.
