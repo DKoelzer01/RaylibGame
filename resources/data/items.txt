@@ -418,3 +418,8 @@ mv_heating_coil  | MV heating coil  | 64  | 200,190,140 | A nickel heating coil.
 hv_motor         | HV motor         | 64  | 170,185,200 | An HV motor: steel rods, an aluminium winding. HV machines that move have one or two.
 hv_pump          | HV pump          | 64  | 150,170,195 | An HV motor driving a valve: refineries, HV chemistry.
 hv_heating_coil  | HV heating coil  | 64  | 210,200,160 | A nickel coil on an aluminium former: the arc furnace and the HV electric furnace.
+shard_uncommon | Uncommon shard | 200 | 90,200,90   | Rarity shard salvaged from an Uncommon item. Pays for a chosen affix at the gear bench (an anvil).
+shard_rare     | Rare shard     | 200 | 80,140,240  | Rarity shard salvaged from a Rare item.
+shard_epic     | Epic shard     | 200 | 170,90,220  | Rarity shard salvaged from an Epic item.
+shard_mythic   | Mythic shard   | 200 | 240,150,40  | Rarity shard salvaged from a Mythic item.
+shard_ancient  | Ancient shard  | 200 | 230,60,60   | Rarity shard salvaged from an Ancient item.
