@@ -66,6 +66,16 @@ float Elite_Leech(int id, float dealt, float maxHealth, float& leeched) {
     return heal;
 }
 
+uint8_t Elite_NetBits(int id) {
+    if (id < 1 || id > 8) return 0;
+    return static_cast<uint8_t>(8 | ((id - 1) << 4));
+}
+
+int Elite_FromNetBits(uint8_t flags) {
+    if ((flags & 8) == 0) return 0;
+    return ((flags >> 4) & 7) + 1;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -174,5 +184,20 @@ TEST(EliteFx, Vampiric) {
     float l0 = 0.0f;
     EXPECT_FLOAT_EQ(Elite_Leech(0, 100.0f, maxHealth, l0), 0.0f);
     EXPECT_FLOAT_EQ(l0, 0.0f);
+}
+
+TEST(EliteFx, NetBits) {
+    for (int id = 0; id <= 8; ++id) {
+        EXPECT_EQ(Elite_FromNetBits(Elite_NetBits(id)), id);
+    }
+    for (int id = 1; id <= 8; ++id) {
+        const uint8_t bits = Elite_NetBits(id);
+        EXPECT_EQ(bits & ~(8 | 16 | 32 | 64), 0);
+        EXPECT_NE(bits & 8, 0);
+    }
+    EXPECT_EQ(Elite_NetBits(0), 0);
+    EXPECT_EQ(Elite_NetBits(9), 0);
+    EXPECT_EQ(Elite_FromNetBits(1 | 2 | 4), 0);
+    EXPECT_EQ(Elite_FromNetBits(static_cast<uint8_t>(1 | 2 | 4 | Elite_NetBits(6))), 6);
 }
 #endif

@@ -1205,6 +1205,7 @@ namespace {
     int animalBites = 0;
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
+    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1276,8 +1277,11 @@ namespace {
             ++animalBites;
             return rh;
         };
+        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
+    bool DropOverflowGear(const std::string& body, const DVec3& at, const std::string& who, const InvSlot& s) { return Combat_DropFor(body, at, s, who); } // (#3474) a pile owned by the player
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
     void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
@@ -1292,8 +1296,13 @@ namespace {
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
         for (const InvSlot& s : gear)
-            if (rm.inventory.addInstance(s.id, s.data) < 0 && rm.player.nearest)
-                Combat_DropFor(rm.player.nearest->name, rm.player.nearest->toLocalD(rm.player.position), s, "");
+            if (rm.inventory.addInstance(s.id, s.data) < 0) {
+                std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
+                Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
+                const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
+                if (!b || !DropOverflowGear(b->name, at.local, who, s))
+                    if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
+            }
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
     }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
@@ -3689,6 +3698,43 @@ TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     EXPECT_FALSE(Host_SpellCaster(id + 1, c)) << "no such session";
     Vector3 at{}; EXPECT_FALSE(Host_SpellTouch(id, 0x123456789ull, Vector3{ 0, 0, 0 }, 3.0f, at)) << "no such creature";
     remotes.erase(id); sessions.pop_back();
+}
+
+// (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
+TEST(HostLoot, AJoinedKillersDropsGoIntoTheirBag) {
+    const uint32_t id = 0xF3474;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    CreditKill(id, 1, { { "stone", 3 } }, {});
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
+}
+
+// (#3474) Gear that does not fit goes into a pile owned by that player, at their anchored feet.
+TEST(HostLoot, OverflowMakesAnOwnedPile) {
+    Combat_Reset();
+    EXPECT_TRUE(DropOverflowGear("terra", DVec3(0, 60000, 0), "unit-bob", InvSlot{ "stone", 100 }));
+    const std::vector<GraveInfo> list = Combat_GraveList();
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_TRUE(list[0].dropped);
+    EXPECT_EQ(list[0].owner, "unit-bob");
+    ASSERT_EQ(list[0].items.size(), 1u);
+    EXPECT_EQ(list[0].items[0], "stone");
+    Combat_Reset();
+}
+
+// (#3474) A full bag and no body to set the gear down on: the credit goes on, and no pile is left.
+TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
+    Combat_Reset();
+    const uint32_t id = 0xF3475;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    for (auto& c : r.inventory.grid()) c = InvSlot{ "stone", 100 };
+    InvSlot g; g.id = "sword"; g.centi = 100; g.data = "x=1";
+    CreditKill(id, 1, {}, { g });
+    EXPECT_TRUE(Combat_GraveList().empty());
+    remotes.erase(id); sessions.pop_back();
+    Combat_Reset();
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
