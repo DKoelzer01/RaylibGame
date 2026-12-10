@@ -143,6 +143,7 @@ namespace Fluid {
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
         double otherVolume = 0.0;             // m^3 of other fluids (oil, ...)
         double stepMs = 0.0, maxStepMs = 0.0, meshMs = 0.0;
+        int classified = 0; double classifyMs = 0.0; // (#3511) the last step job: bricks it classified, and the wall ms that took (inside stepMs)
         long long steps = 0;
         long long dbg[4] = {};     // tests: cell changes in the last tick by kind (down, side, source refill, levelling)
         long long dbgTotal[4] = {}; // the same since the start

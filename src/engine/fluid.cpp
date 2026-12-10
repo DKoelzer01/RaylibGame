@@ -472,12 +472,19 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
             // The column's ground first: generated water reaches a cell only through open cells from the water's surface
             // down (#559: a cave dug under a river, roofed by rock, filled with the river's water when a torch placed in
             // it reclassified its brick). Dug through, the brick is reclassified and the river pours in.
-            float dcCol[B];
+            // (#3511) The unedited density of a cell is the base of the edited one (density() is base + the edit lattice): the
+            // base is sampled once a cell and the three later uses (dug, was-water, the dam) read it. Cells at or above `top`
+            // sample it only when asked (their edited density is taken as 0 here).
+            float dcCol[B], baseCol[B];
             bool solidCol[B];
             for (int z = 0; z < B; ++z) {
                 const Vector3 c = s.cellCentre(ci, cj, b.bk * B + z);
                 const float r = Vector3Length(c);
-                dcCol[z] = r < top ? ref.field->density(c, ref.edits.get()) : 0.0f;
+                baseCol[z] = NAN;
+                if (r < top) {
+                    baseCol[z] = ref.field->baseDensity(c);
+                    dcCol[z] = ref.edits ? baseCol[z] + ref.edits->sample(c) : baseCol[z];
+                } else dcCol[z] = 0.0f;
                 solidCol[z] = (r < top && dcCol[z] >= ISO_LEVEL) || (ref.parts && ref.parts->solidAt(c)); // build parts hold water too (#391)
             }
             int coveredTo = -1; // cells at or below this z have ground between them and the water's surface
@@ -494,6 +501,10 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                     for (int z = B - 1; z >= 0; --z)
                         if (solidCol[z] && Vector3Length(s.cellCentre(ci, cj, b.bk * B + z)) - hc < level) { coveredTo = z - 1; break; }
             }
+            auto baseAt = [&](int z, Vector3 c) { // the unedited density of this column's cell z
+                if (std::isnan(baseCol[z])) baseCol[z] = ref.field->baseDensity(c);
+                return baseCol[z];
+            };
             for (int z = 0; z < B; ++z) {
                 const int i = Idx(x, y, z);
                 const Vector3 c = s.cellCentre(ci, cj, b.bk * B + z);
@@ -503,7 +514,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                 uint8_t fl = solid ? kSolid : 0;
                 // Ground added into the reach's river (#656 follow-up): a solid cell under the natural level that the
                 // natural ground leaves open - the dam. None left: the river runs as generated again (UpdateRiverFlow).
-                if (solid && relIdx >= 0 && r - hc < level && r > bed - hc && ref.field->density(c, nullptr) < ISO_LEVEL) {
+                if (solid && relIdx >= 0 && r - hc < level && r > bed - hc && baseAt(z, c) < ISO_LEVEL) {
                     b.blockRelease = relIdx; ++b.blocked;
                 }
                 // How much of an open cell is ground (#454), in cells near the surface: 16 points (2 x 2 across, 4 heights)
@@ -545,7 +556,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                 b.shut[i] = (uint8_t)sh;
                 // Dug: open only because of an edit. Infinite water feeds only these (the real ground has
                 // crags the height map doesn't: natural dips by a river are not to be flooded).
-                if (!solid && r < bed + 4.0f && r < top && ref.field->density(c, nullptr) >= ISO_LEVEL) fl |= kDug;
+                if (!solid && r < bed + 4.0f && r < top && baseAt(z, c) >= ISO_LEVEL) fl |= kDug;
                 // An open cell in the water's band under a roof (#559) gets no generated water, but the water may reach it
                 // from the side - a tunnel into a bank, a hollow in built rock: fed like a dug cell, and a sealed cave stays dry.
                 if (!solid && kind && kind != 5 && z <= coveredTo && r - hc < level && r > bed - hc) fl |= kDug;
@@ -559,7 +570,7 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                 // sleeps (fluid/flow). Unedited cells are as before.
                 static const bool genOnOriginal = !(getenv("RAYLIBGAME_GEN_ORIGINAL_GROUND") && getenv("RAYLIBGAME_GEN_ORIGINAL_GROUND")[0] == '0'); // A/B: =0 before #1520
                 bool wasWater = true;
-                if (genOnOriginal && kind && ref.edits && r - hc < level && r > bed - hc && fabsf(dc - ref.field->density(c, nullptr)) > 1e-4f)
+                if (genOnOriginal && kind && ref.edits && r - hc < level && r > bed - hc && fabsf(dc - baseAt(z, c)) > 1e-4f)
                     wasWater = level > std::max(r - hc, bed);
                 if (!solid && kind && z > coveredTo && r - hc < level && r > bed - hc && wasWater) {
                     tg = (uint8_t)std::clamp((int)lroundf((level - (r - hc)) / cs * 255.0f), 0, 255);
@@ -1443,8 +1454,10 @@ std::vector<Command> jobCommands;
 bool gInlineGpu = false;  // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
 void GpuTick(int n);       // GPU mode's step (below)
 
+int jobClassified = 0; double jobClassifyMs = 0.0; // (#3511) the last job's classification: bricks, wall ms (the stats)
 void RunJob() {
     const auto t0 = std::chrono::steady_clock::now();
+    jobClassified = 0; jobClassifyMs = 0.0;
     std::lock_guard<std::mutex> lock(simMx);
     std::vector<Command> cmds;
     cmds.swap(jobCommands);
@@ -1465,8 +1478,12 @@ void RunJob() {
         }
     }
     if (!work.empty()) {
+        const auto tc0 = std::chrono::steady_clock::now();
         ParallelParts(WorldJobs(), (int)work.size(), [&work](int k) { Work& w = work[k]; Classify(*w.s, *w.b, *w.ref, w.faces); },
                       -3.0f, JobTag::Fluid); // this thread takes its share; no hang with one worker (#1671)
+        // (#3511) What this job spent classifying (wall time, for the stats: tests judge the step without it; no sim decision).
+        jobClassified = (int)work.size();
+        jobClassifyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
         static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
         for (Work& w : work) CollectLost(*w.s, *w.b);
         // Displaced water goes into neighbouring cells once the site's bricks are all classified (#3394).
@@ -1779,6 +1796,7 @@ void RunJob() {
         st.stepMs = stepMs;
         st.maxStepMs = std::max(pubStats.maxStepMs, stepMs);
         st.meshMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        st.classified = jobClassified; st.classifyMs = jobClassifyMs;
         st.steps = stepCount;
         static long long tot[4] = {}; tot[0] += dbgDown; tot[1] += dbgSide; tot[2] += dbgSrc; tot[3] += dbgLevel;
         for (int k = 0; k < 4; ++k) st.dbgTotal[k] = tot[k];
