@@ -36,7 +36,7 @@ void PlaceAnvil(ScenarioCtx& c, float metresEast) {
 }
 
 SCENARIO("gear/bench-affix") {
-    s.tags = { "gear", "crafting" };
+    s.tags = { "gear", "combat" }; // (combat: the runner step that carries the gear scenarios)
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
 

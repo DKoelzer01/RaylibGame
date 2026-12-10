@@ -37,7 +37,7 @@ void PlaceAnvil(ScenarioCtx& c, float metresEast) {
 }
 
 SCENARIO("gear/bench-ui") {
-    s.tags = { "gear", "crafting", "ui" };
+    s.tags = { "gear", "visual" }; // (visual: local-only, for the capture)
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
     s.args = { "--day" };
