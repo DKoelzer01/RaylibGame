@@ -123,13 +123,20 @@ MicroResult Plot::microApply(const MicroEdit& e) {
                 touched.push_back(cell);
                 auto it = micro.find(cell);
                 if (e.add) {
-                    // A part's shape keeps its own bits: a micro box only fills what the cell's shape leaves free.
+                    // A part's shape keeps its own bits, and so does another material's: an Add skips every bit that is not free.
+                    uint16_t blockedRows[16][16]{};
                     auto cr = cells.find(cell);
-                    const uint16_t (*blocked)[16] = cr == cells.end() ? nullptr : MicroShapeMask(cr->second.shape).rows;
+                    if (cr != cells.end()) {
+                        const MicroMask& m = MicroShapeMask(cr->second.shape);
+                        for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z) blockedRows[y][z] = m.rows[y][z];
+                    }
+                    if (it != micro.end()) // the bits of every layer but the one being added stay theirs
+                        for (const MicroLayer& l : it->second.layers) if (l.material != e.material)
+                            for (int y = 0; y < 16; ++y) for (int z = 0; z < 16; ++z) blockedRows[y][z] |= l.rows[y][z];
                     // setBox takes cell-local 0..16: shift the absolute bit range by the cell's origin.
                     const MicroChange ch = micro[cell].setBox(b0[0] - x * kMicroBits, b0[1] - y * kMicroBits, b0[2] - z * kMicroBits,
                                                               b1[0] - x * kMicroBits, b1[1] - y * kMicroBits, b1[2] - z * kMicroBits,
-                                                              e.material, blocked);
+                                                              e.material, blockedRows);
                     r.added += ch.added; r.skipped += ch.skipped;
                     removed = MergeRemoved(removed, ch.removed);
                 } else if (it != micro.end()) { // a cell without bits takes nothing
@@ -436,6 +443,29 @@ TEST(PlotMicro, TooLongRefusedAtomically) {
     EXPECT_FALSE(r.ok);
     EXPECT_FALSE(r.changed);
     EXPECT_TRUE(p.micro.empty());
+    EXPECT_EQ(p.microVersion, microVersion);
+}
+
+// An Add never takes the bits of another material: those bits are skipped, never moved.
+TEST(PlotMicro, AddDoesNotOverwriteOtherMaterial) {
+    Plot p;
+    const MicroResult a = p.microApply(MicroEdit{ { 0, 0, 0 }, { 4, 4, 4 }, 1 });
+    ASSERT_TRUE(a.ok);
+    EXPECT_EQ(a.added, 64);
+    const MicroResult b = p.microApply(MicroEdit{ { 0, 0, 0 }, { 8, 4, 4 }, 2 }); // x 0..3 holds material 1, x 4..7 is free
+    ASSERT_TRUE(b.ok);
+    EXPECT_EQ(b.added, 64) << "only the free x 4..7 lands";
+    EXPECT_EQ(b.skipped, 64) << "the bits of material 1 are skipped, not moved";
+    EXPECT_TRUE(b.removed.empty());
+    EXPECT_EQ(p.micro.at({ 0, 0, 0 }).bitCount(1), 64);
+    EXPECT_EQ(p.micro.at({ 0, 0, 0 }).bitCount(2), 64);
+    const uint32_t microVersion = p.microVersion;
+    const MicroResult c = p.microApply(MicroEdit{ { 0, 0, 0 }, { 4, 4, 4 }, 2 }); // wholly over material 1
+    ASSERT_TRUE(c.ok);
+    EXPECT_EQ(c.added, 0);
+    EXPECT_FALSE(c.changed);
+    EXPECT_TRUE(c.removed.empty());
+    EXPECT_EQ(p.micro.at({ 0, 0, 0 }).bitCount(1), 64);
     EXPECT_EQ(p.microVersion, microVersion);
 }
 
