@@ -7,8 +7,8 @@
 #     parts with piece_health and piece_dmg as shares of the base, blast_radius m, blast_dmg and burn_s of the fuse's
 #     fire, sense_x/forget_x/hear_x its senses as multiples, no_dark_penalty 1: it sees in the dark)
 #   elite_chance <source> | pct <0-100> | hard <>=1>   the share of that kind's spawns that rolls an elite, x hard's
-#     multiple on hard difficulty (at most 40 percent). The intended pct values are a GUESS and are switched on later:
-#     surface 2, cave 3, poi_t1 6, poi_t3 15, trial 25 - every row ships at pct 0 until then.
+#     multiple on hard difficulty (at most 40 percent). The shipped values are a GUESS: the user has not ruled -
+#     surface 2, cave 3, poi_t1 6, poi_t3 15, trial 25, x1.5 on Hard, at most 40.
 elite frenzied  | Frenzied  | 230 70 50 | speed 1.25 | cooldown 0.7 | windup 0.85
 elite armoured  | Armoured  | 150 160 175 | resist_all 0.30 | slow 0.90
 elite venomous  | Venomous  | 120 220 60 | poison_chance 1.0 | extra_poison_s 6
@@ -17,8 +17,8 @@ elite shielded  | Shielded  | 80 170 255 | shield_hp 0.40 | regen_delay 6 | rege
 elite splitting | Splitting | 220 200 60 | pieces 2 | piece_health 0.35 | piece_dmg 0.6
 elite volatile  | Volatile  | 255 140 20 | blast_radius 3.5 | blast_dmg 0.9 | fuse 1.2 | burn_s 4
 elite tracker   | Tracker   | 200 120 255 | sense_x 2.0 | forget_x 2.0 | hear_x 2.0 | no_dark_penalty 1
-elite_chance surface | pct 0 | hard 1.5
-elite_chance cave | pct 0 | hard 1.5
-elite_chance poi_t1 | pct 0 | hard 1.5
-elite_chance poi_t3 | pct 0 | hard 1.5
-elite_chance trial | pct 0 | hard 1.5
+elite_chance surface | pct 2 | hard 1.5
+elite_chance cave | pct 3 | hard 1.5
+elite_chance poi_t1 | pct 6 | hard 1.5
+elite_chance poi_t3 | pct 15 | hard 1.5
+elite_chance trial | pct 25 | hard 1.5

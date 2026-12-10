@@ -140,7 +140,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
 }
 
 // (#1222) Listener 3, on a host: a joined player's shots (owner: the session). A creature hit goes through the server's
-// kill credit (gRemoteShotHit: Host_HitCreature); what was shot lands the same way.
+// kill credit and XP (gRemoteShotHit: Host_RemoteShotHit, #3433); what was shot lands the same way.
 ProjNext RemoteShotEvent(const ProjHit& h) {
     if (!h.authoritative) return ProjNext::Stop;
     Planetoid* body = Planetoid::findNet(h.body);
@@ -148,7 +148,7 @@ ProjNext RemoteShotEvent(const ProjHit& h) {
         DamageEvent e = ShotDamage(h, body);
         e.sourceId = 0; // (owner is a session here, not a percept id)
         ++gRemoteHits;
-        if (gRemoteShotHit) gRemoteShotHit((uint32_t)h.owner, h.creature, e);
+        if (gRemoteShotHit) gRemoteShotHit((uint32_t)h.owner, h.creature, e, h.launcher, h.damage);
     }
     Land(h, body);
     Animals_FxEnded(h.id);
@@ -165,7 +165,7 @@ void Listen() {
 
 std::function<void(const MsgFire&)> gFireRequest;
 uint32_t gFireSession = 0;
-std::function<void(uint32_t, int, const DamageEvent&)> gRemoteShotHit;
+std::function<void(uint32_t, int, const DamageEvent&, const std::string&, float)> gRemoteShotHit;
 
 uint32_t ShotPredictor::Fire(uint8_t kind, double now) {
     Shot s;
