@@ -393,7 +393,7 @@ std::string GearBench_TransferError(const std::string& srcCls, const std::string
     if (Gear_RarityOf(srcData) < 1 || Gear_AffixesOf(srcData).empty()) return "the source has no affixes to transfer";
     if (Gear_KindsOf(srcCls) != Gear_KindsOf(dstCls)) return "the items are not the same kind";
     if (!GearBench_IsPlain(dstCls, dstData)) return "the target must be a plain item";
-    if (Gear_TierOf(dstCls, dstData) <= Gear_TierOf(srcCls, srcData)) return "the target must be a higher tier";
+    if (Gear_TierOf(dstCls, dstData) < Gear_TierOf(srcCls, srcData)) return "the target must be the same tier or higher"; // (user 2026-12-10: same tier allowed)
     return "";
 }
 
@@ -1013,11 +1013,9 @@ TEST(GearBench, TransferRefused) {
     const int sameTierB = inv.addInstance("weapon_sword", Composed_MakeData("bronze"));
     inv.add("shard_rare", 5);
     GearBenchResult r = GearBench_Transfer(inv, a, sameTierB, 11);
-    EXPECT_FALSE(r.ok);
-    EXPECT_EQ(r.error, "the target must be a higher tier");
-    EXPECT_EQ(inv.grid()[a].data, src);
-    EXPECT_EQ(inv.grid()[sameTierB].data, Composed_MakeData("bronze"));
-    EXPECT_EQ(inv.count("shard_rare"), 5);
+    EXPECT_TRUE(r.ok) << r.error << " (a plain copy of the same tier may take the affixes: user 2026-12-10)";
+    EXPECT_EQ(inv.findInstance("weapon_sword", src), -1) << "the source copy is used up";
+    EXPECT_EQ(inv.count("shard_rare"), 5 - GearBench_TransferCost(2));
 
     const std::string ironSrc = Gear_RollForTest("weapon_sword", Composed_MakeData("iron"), 2, 7);
     inv = Inventory();
@@ -1026,7 +1024,7 @@ TEST(GearBench, TransferRefused) {
     inv.add("shard_rare", 5);
     r = GearBench_Transfer(inv, ironA, lowerTierB, 11);
     EXPECT_FALSE(r.ok);
-    EXPECT_EQ(r.error, "the target must be a higher tier");
+    EXPECT_EQ(r.error, "the target must be the same tier or higher");
     EXPECT_EQ(inv.grid()[ironA].data, ironSrc);
     EXPECT_EQ(inv.grid()[lowerTierB].data, Composed_MakeData("bronze"));
     EXPECT_EQ(inv.count("shard_rare"), 5);

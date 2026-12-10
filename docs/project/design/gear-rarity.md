@@ -57,7 +57,7 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 - Crafted gear starts plain; a crafting bench adds one chosen affix for rarity materials (shards salvaged from loot).
 - Salvage: an item breaks into shards of its rarity. A reforging station (T2-T3) rerolls or raises rarity; raising
   needs shards of the next rarity; stations for higher shards sit at higher factory tiers.
-- Moving up a material tier: a station transfers an item's affixes onto a new higher-tier base for shards; the values
+- Moving up a material tier: a station transfers an item's affixes onto a plain base of the same or a higher tier for shards (same tier allowed: user 2026-12-10); the values
   re-roll inside the new tier's range (keep the affixes, not the numbers).
 - Sockets: Common-Rare 0-1, Epic 1-2, Mythic-Ancient 2-3; a socketing station adds one up to the rarity's cap. Gems as
   in #166 (armour gems give the matching resistance; gem weapons split 80/20).

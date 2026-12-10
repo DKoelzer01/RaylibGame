@@ -1,4 +1,4 @@
-// gear/transfer-ui (#3354): the Crafting tab's Gear bench Transfer line: pick a Rare source, then a plain higher-tier target.
+// gear/transfer-ui (#3354): the Crafting tab's Gear bench Transfer line: pick a Rare source, then a plain target of the same or a higher tier.
 #include "scenario.h"
 #include "composed.h"
 #include "gameui.h"
@@ -53,7 +53,7 @@ SCENARIO("gear/transfer-ui") {
         inventory.clear();
         const std::string src = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 2, 7); // the Rare source
         const std::string target = Composed_MakeData("iron"); // a plain copy one tier above: it may take the affixes
-        const std::string lowTarget = Composed_MakeData("bronze"); // a plain copy of the same tier: no Transfer for it
+        const std::string lowTarget = Composed_MakeData("bronze"); // a plain copy of the same tier: it may take them too (user 2026-12-10)
         inventory.addInstance("weapon_sword", src);
         inventory.addInstance("weapon_sword", target);
         inventory.addInstance("weapon_sword", lowTarget);
@@ -79,7 +79,7 @@ SCENARIO("gear/transfer-ui") {
             GearBenchPlay_SelectTransferSource("weapon_sword", src);
         }
         if (c.t < 1.5) return false;
-        c.keepCapture("source picked: only the iron sword offers Transfer here, the bronze one (same tier) does not (#3354)");
+        c.keepCapture("source picked: both plain swords offer Transfer here, the iron one and the bronze one (same tier) (#3354)");
         return true;
     });
     s.step("transfer", 10.0, [](ScenarioCtx& c) {

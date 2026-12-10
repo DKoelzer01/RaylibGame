@@ -43,7 +43,7 @@ double GearBenchPlay_AnvilDistance(Scene& world) {
     return body ? GearBenchPlay_AnvilDistanceAt(*body, feet.local.toFloat()) : -1.0;
 }
 
-// (#3353) One bench action on the copy `item`/`data` holds (op 5 moves its affixes onto the plain higher-tier copy
+// (#3353) One bench action on the copy `item`/`data` holds (op 5 moves its affixes onto the plain same-or-higher-tier copy
 // `item2`/`data2`): op 1 salvages it, op 2 adds `affix` to it, op 3 rerolls the
 // affixes, op 4 raises the rarity by one. The range check comes first (the bench is the anvil), then the copy is found by its
 // class and record.
@@ -102,7 +102,7 @@ void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::
 
 // (#3353) The gear bench section of the Crafting tab: the shards held, then each gear copy in the bag. A copy above Common
 // offers Salvage (what it yields), Reroll (a new roll of its affixes), Raise (one rarity up, while the rarity below Ancient
-// is priced) and Transfer (its affixes onto a plain copy of the same kind one tier above, the copy used up); a plain one
+// is priced) and Transfer (its affixes onto a plain copy of the same kind and the same or a higher tier, the copy used up); a plain one
 // lists the affixes it may take with their tier range and the shard cost, or takes the selected copy's affixes.
 // Shown near an anvil, or when the bag holds something to salvage (then it says to go to one). The buttons ask the bench
 // (GearBenchPlay_Do): the local inventory offline, the server when joined. `Row` copies the record before the click, because
@@ -191,7 +191,7 @@ void GearBenchPlay_DrawUI(Scene& world) {
                     if (ImGui::SmallButton("Cancel transfer")) GearBenchPlay_SelectTransferSource("", "");
                     ImGui::EndDisabled();
                     ImGui::PopID();
-                    ImGui::TextDisabled("    pick a plain item of the same kind and a higher tier below");
+                    ImGui::TextDisabled("    pick a plain item of the same kind and the same or a higher tier below");
                 } else {
                     const bool canXfer = inventory.count(GearBench_ShardId(rarity)) >= tc;
                     ImGui::PushID("xfer");
@@ -200,7 +200,7 @@ void GearBenchPlay_DrawUI(Scene& world) {
                     ImGui::EndDisabled();
                     ImGui::PopID();
                     ImGui::SameLine();
-                    ImGui::TextDisabled("%d %s shard%s: move the affixes to a plain higher-tier item (this one is used up)", tc, Gear_RarityName(rarity), tc == 1 ? "" : "s");
+                    ImGui::TextDisabled("%d %s shard%s: move the affixes to a plain item of the same or a higher tier (this one is used up)", tc, Gear_RarityName(rarity), tc == 1 ? "" : "s");
                     if (xferGo) GearBenchPlay_SelectTransferSource(row.id, row.data);
                 }
             }

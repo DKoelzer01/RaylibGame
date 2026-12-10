@@ -21,7 +21,7 @@ double GearBenchPlay_AnvilDistanceAt(const Planetoid& body, Vector3 bodyLocal); 
 double GearBenchPlay_AnvilDistance(Scene& world); // m from the local player's feet to the nearest anvil on the body they are on; -1 when none
 
 // op 1 salvages, 2 adds the affix, 3 rerolls the affixes, 4 raises the rarity by one, 5 moves the copy's affixes onto the
-// plain higher-tier copy item2/data2; the copy is found by its class and record; anvilDist < 0 or > kGearBenchRange refuses
+// plain same-or-higher-tier copy item2/data2; the copy is found by its class and record; anvilDist < 0 or > kGearBenchRange refuses
 // with "Needs an anvil within 4 m". Used by an offline or hosting player's UI (the local inventory) and by the host for a
 // joined player's request.
 GearBenchResult GearBenchPlay_Apply(Inventory& inv, int op, const std::string& item, const std::string& data, const std::string& affix, double anvilDist, uint64_t seed, const std::string& item2 = "", const std::string& data2 = "");
