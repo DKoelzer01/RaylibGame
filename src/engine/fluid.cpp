@@ -2546,7 +2546,7 @@ static void UpdatePartSnaps(Scene& world) {
         std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets;
         auto note = [&](const PlotSnap& ps, const Int3& cell, bool added) {
             const Vector3 c = Vector3Add(ps.origin, Vector3Add(Vector3Add(Vector3Scale(ps.east, (cell.x + 0.5f) * kCellSize), Vector3Scale(ps.up, (cell.y + 0.5f) * kCellSize)), Vector3Scale(ps.north, (cell.z + 0.5f) * kCellSize)));
-            const int64_t k = Key((int)floorf(c.x / 2.0f), (int)floorf(c.y / 2.0f), (int)floorf(c.z / 2.0f));
+            const int64_t k = CellKey((int)floorf(c.x / 2.0f), (int)floorf(c.y / 2.0f), (int)floorf(c.z / 2.0f)); // (#3484) 21-bit fields: body-local metres pass Key's +-1024 bricks
             auto it = buckets.find(k);
             if (it == buckets.end()) buckets[k] = { c, added }; else it->second.second = it->second.second || added;
         };
