@@ -8,9 +8,8 @@
 // column differed. The -cpu twin (FLUID_CPU=1) has every tile uploaded from the C++ rule: it checks the upload path.
 // Nothing is drawn from the tiles yet.
 //
-// The sandbox's ground is a flat plane, but a fluid site's "up" is the direction from the body's centre (SiteFor), so away
-// from the point under that centre the plane itself runs downhill, outwards. The groove runs that way, so its dug slope and
-// the plane's add up, and the pit lies at its low end.
+// "Up" is the direction from the body's centre (the sandbox player stands some 60 km from it; body-local +y is not up), as a
+// fluid site takes it (SiteFor). The scene is laid out in that frame.
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
@@ -22,13 +21,13 @@
 
 namespace {
 struct State {
-    Vector3 feet{}, out{ 0, 0, 1 }, side{ 1, 0, 0 }; // out: along the ground, downhill for the fluid (away from the body's axis)
+    Vector3 feet{}, up{ 0, 1, 0 }, out{ 0, 0, 1 }, side{ 1, 0, 0 }; // up: from the body's centre; out, side: along the ground
     Fluid::TileStats mid{}; bool midTaken = false;
-    // A point `along` m out from the player on the ground and `depth` m under it (body-local +y is the plane's normal).
+    // A point `along` m out from the player on the ground and `depth` m under it.
     Vector3 at(float along, float depth, float aside = 0.0f) const {
-        return Vector3Add(Vector3Add(feet, Vector3Scale(out, along)), Vector3Add(Vector3Scale(side, aside), { 0.0f, -depth, 0.0f }));
+        return Vector3Add(Vector3Add(feet, Vector3Scale(out, along)), Vector3Add(Vector3Scale(side, aside), Vector3Scale(up, -depth)));
     }
-    void look(ScenarioCtx& c) const { c.camera(at(7.0f, -8.0f, -7.0f), at(8.0f, 0.5f), { 0, 1, 0 }); }
+    void look(ScenarioCtx& c) const { c.camera(at(7.0f, -8.0f, -7.0f), at(8.0f, 0.5f), up); }
 } S;
 constexpr float kPitAt = 12.0f, kPitDeep = 1.6f, kPitR = 2.2f; // the pit: a ball this far out, centred this deep (as fluid/pour-pit)
 constexpr float kGrooveTop = 4.0f, kGrooveEnd = 10.0f;         // the groove: from 4 m out (0.3 m deep) to the pit's rim (1.1 m deep)
@@ -45,9 +44,9 @@ void Build(ScenarioDef& s, bool cpu) {
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
         S.feet = c.body->toLocalD(player.position).toFloat();
-        const Vector3 flat = { S.feet.x, 0.0f, S.feet.z };
-        if (Vector3Length(flat) > 0.5f) S.out = Vector3Normalize(flat);
-        S.side = Vector3CrossProduct({ 0, 1, 0 }, S.out);
+        S.up = Vector3Normalize(S.feet);
+        S.out = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        S.side = Vector3CrossProduct(S.up, S.out);
         std::vector<TerrainEdit> cuts;
         cuts.push_back({ S.at(kPitAt, kPitDeep), kPitR, -1.0f, true });
         for (int k = 0; k <= 15; ++k) { // 0.7 m balls every 0.4 m
@@ -55,7 +54,7 @@ void Build(ScenarioDef& s, bool cpu) {
             cuts.push_back({ S.at(kGrooveTop + (kGrooveEnd - kGrooveTop) * t, 0.3f + 0.8f * t), 0.7f, -1.0f, true });
         }
         ApplyTerrainEdits(*c.body, cuts.data(), (int)cuts.size(), EditCause::Test);
-        c.note(TextFormat("player at %.1f %.1f %.1f (body-local); the groove runs along %.2f %.2f %.2f", S.feet.x, S.feet.y, S.feet.z, S.out.x, S.out.y, S.out.z));
+        c.note(TextFormat("player at %.1f %.1f %.1f (body-local): up %.2f %.2f %.2f, the groove runs along %.2f %.2f %.2f", S.feet.x, S.feet.y, S.feet.z, S.up.x, S.up.y, S.up.z, S.out.x, S.out.y, S.out.z));
         c.cue();
         return true;
     });
