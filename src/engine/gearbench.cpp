@@ -4,6 +4,7 @@
 #include "inventory.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cctype>
@@ -30,12 +31,13 @@ std::vector<std::string> Split(const std::string& s, char ch) {
     out.push_back(Trim(cur));
     return out;
 }
-bool ToInt(const std::string& v, long& out) {
+bool ToInt(const std::string& v, int& out) {
     char* end = nullptr;
-    const long n = strtol(v.c_str(), &end, 10);
-    if (!end || end == v.c_str() || *end != '\0') return false;
-    if (n < (long)INT_MIN || n > (long)INT_MAX) return false;
-    out = n;
+    errno = 0;
+    const long long n = strtoll(v.c_str(), &end, 10);
+    if (!end || end == v.c_str() || *end != '\0' || errno == ERANGE) return false;
+    if (n < (long long)INT_MIN || n > (long long)INT_MAX) return false;
+    out = (int)n;
     return true;
 }
 void EnsureLoaded() { if (!gLoaded) GearBench_Load(); }
@@ -55,18 +57,19 @@ bool GearBench_LoadText(const std::string& text) {
             if (p.empty()) continue;
             if (p[0] == "salvage") {
                 if (p.size() != 4) return false; // salvage | rarity | y0 | y7
-                long n = 0;
+                int n = 0;
                 if (!ToInt(p[1], n) || n < 1 || n > 5) return false;
-                for (const SalvageRow& s : salvage) if (s.rarity == (int)n) return false;
+                const int rarity = n;
+                for (const SalvageRow& s : salvage) if (s.rarity == rarity) return false;
                 if (!ToInt(p[2], n)) return false;
                 const int y0 = (int)n;
                 if (!ToInt(p[3], n)) return false;
                 const int y7 = (int)n;
                 if (y0 < 0 || y7 < 0) return false;
-                salvage.push_back({ (int)(long)strtol(p[1].c_str(), nullptr, 10), y0, y7 });
+                salvage.push_back({ rarity, y0, y7 });
             } else if (p[0] == "affix") {
                 if (p.size() != 3) return false; // affix | c0 | c7
-                long n = 0;
+                int n = 0;
                 if (!ToInt(p[1], n)) return false;
                 affixC0 = (int)n;
                 if (!ToInt(p[2], n)) return false;
