@@ -1,5 +1,6 @@
 #pragma once
 // LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -40,7 +41,9 @@ void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
-bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr);
+// cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
+// untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);

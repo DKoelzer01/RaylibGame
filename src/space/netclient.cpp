@@ -8,6 +8,7 @@
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
@@ -186,7 +187,7 @@ namespace {
                     e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
                     e.az = Vector3CrossProduct(e.ax, e.ay);
                 }
-                ApplyTerrainEdit(*p, e);
+                ApplyTerrainEdit(*p, e, EditCause::Remote);
                 return;
             }
             case NetMsg::EditRefused: {
@@ -340,6 +341,8 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -392,6 +395,7 @@ namespace {
                     Skills_LoadLine(s, k.text.substr(a, b - a).c_str());
                     a = b + 1;
                 }
+                Skills_ValidateSlots(s); // (#3377) a slot line the table no longer allows is dropped
                 c.skills = s;
                 ++c.skillStates;
                 return;
@@ -1069,13 +1073,13 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
         TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(next() % 100) / 100.0f; e.carve = true;
         edits.push_back(e);
     }
-    ApplyTerrainEdits(*p, edits.data(), edits.size());
+    ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;
@@ -1103,6 +1107,16 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
+    if (c.state != NetClient::State::Joined || perk.empty()) return;
+    MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)

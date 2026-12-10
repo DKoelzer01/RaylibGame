@@ -22,6 +22,7 @@
 enum class EditCause : uint8_t {
     Unknown = 0, Player, Farming, Structure, Crater, Trap, Ambience, Conjure, Fluid, Remote, RegionInstall, Test
 };
+constexpr EditCause kLastEditCause = EditCause::Test; // move to the new last value when appending (a unit test checks the names)
 const char* EditCauseName(EditCause c);
 
 struct EditRecord {

@@ -29,7 +29,8 @@ multiplayer.
 ### One damage path (source: design 1, 5, 10; kb combat-damage)
 - Every hit is a `DamageEvent` (amount, kind Melee/Bite/Projectile/Other, source, knockback, type, status, poise,
   faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
-  of `extraType`, the weapon's added elemental damage, #3368). Each component is resisted on its own type
+  of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
+  `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
   (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
   component brings no status of its own. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.
@@ -104,6 +105,26 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
   resistance (ruby +0.15 heat). Suit modules add an energy shield (MV) and plating.
 - After your first hit on a species its inspect line shows "weak: blunt, resists: slash"; armour tooltips show flat
   value, per-type percentages and load class.
+
+### Floating damage numbers (#3388; spec Z:\claude-media\notes\ui\2026-12-09-3388-damage-numbers-spec.md)
+- A hit leaves a number that rises and fades (0.8 s, ring of 64, `src/space/damagenumbers.cpp`), coloured by damage type
+  (`resources/data/damage_colours.txt`, Okabe-Ito-leaning; an unknown-type row for a client's taken damage). A hit with a
+  second component (#3368) shows two numbers side by side, the hit's dealt damage split by the components' raw share. A
+  crit (the flag exists, nothing sets it until #3356) is larger and fake-bold (the default font has none). Semi-transparent
+  (peak 0.8) with a black outline; sizes scale with screen height; setting Settings > Gameplay "Damage numbers" (on).
+- Emitted from `MeleeFrame` and `PlayerShotEvent` (the local player's hits on creatures, single player and host) and from
+  `Combat_Damage` (damage taken, shown with a "-", below the centre, not rising). Positions are body-local and rebuilt
+  each frame through the body's pose (a body moves). Not shown: other players' hits, dodged or parried hits, spells.
+- A joined client predicts numbers for its own melee swings and shows damage taken in white from `MsgDamage.amount`
+  (before resistance); its shots and spells show none. Typed numbers there need a protocol byte: #3391.
+- (#3473) A joined client's predicted melee number never carries a crit: the crit is rolled only on the authoritative
+  path (`Crit_RollAuthoritative(e, stats, predicted)`, `MeleeFrame`), so the prediction is the plain hit and the server
+  rolls its own. A taken number is spawned body-local on the player's body (`DamageNumbers_Taken(bodyNetId, playerLocal,
+  .. sourceLocal ..)`, doubles, from `Player::bodyLocal`), so it turns with the planet instead of flying off a world
+  point. Numbers age every frame (`DamageNumbers_Update` in main.cpp, also with the HUD hidden or the inventory open); with
+  the setting off nothing spawns (`DamageNumbers_Spawn` returns early), so nothing pops up later when it is turned on.
+- Draw is after the 3D pass and the name plates, before the HUD (main.cpp, next to `Avatar_DrawNameplates`). Scenarios
+  `ui/damage-numbers`, `ui/damage-numbers-taken`; numbers GUESS (user to confirm in play).
 
 ### Tier placement (source: design 14, Factory page 7.2)
 The factory ladder supersedes the design's old tier labels: thrown weapons, knives, sling and hide armour at T0-1; bow,

@@ -83,18 +83,75 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
 - Skill group: `skill <id> "<name>" [combat|work]` (default work). The loadout of a keystone follows its skill's group.
 - Loadouts: slots = 2 + one per skill of that group at 99. A keystone works only while slotted; one keystone per family across
   both loadouts. Capstones are not slot-gated (GUESS: the signature perk at 99 is always on). Saved as `keystone_slot
-  <combat|work> <perk>` lines. Slotting is local only: while joined the Skills tab disables it (the server does not know
-  loadouts yet).
+  <combat|work> <perk>` lines. Joined (#3377): the server's SkillState text already carries the `keystone_slot` lines (the
+  client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 96) and the
+  host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
+  SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
-  within `kSkillSwapRange` = 4 m allows a swap). GUESS: no camp/bed/bench helper exists, so the hook is not wired yet and
-  swapping is refused until a feature supplies the distance.
-- Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). No
-  combat skill exists in the data yet.
+  within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
+  every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
+  `SkillPlay_StationDistance`) and the hook returns that cached distance, -1 when none. GUESS: the part list (the game has no
+  crafting bench part; crafting is by hand), so the set is a design call. Test: scenario `skills/swap-station`.
+- Combat level: `Skills_CombatLevel` = the sum of the levels of the group-combat skills (an unstarted one counts 1). Six
+  combat skills exist since slice 2A (below).
 - Excavation: Mining and Digging are one skill. `legacy_skill <old> <new>` and `legacy_perk <old> <new>` lines in skills.txt
   map old save lines when they are read: XP of the old skills is summed, perk ids did not change so learnt perks carry over.
   No save version bump (the skill lines are read by name).
 - The Skills tab shows six tier rows and a Loadouts section (a list).
 
+## Built: slice 2A, melee and defence skills (#3358)
+Skills `blades`, `blunt`, `polearms`, `knives_unarmed`, `shields`, `armour` (group combat) with the tier 1-3 nodes of the
+draft that a stat hook can carry today; keystones, abilities and capstones (tiers 4-6) and every node needing a hook that
+does not exist are slice B. All numbers GUESS.
+- Weapon family to skill: `Skills_WeaponSkill(itemId)` from `Weapon_ClassOf`: sword, axe, greatsword -> Blades; mace,
+  hammer, club, maul -> Blunt; spear -> Polearms; knife, dagger and bare hands -> Knives and Unarmed; other tools none.
+- XP events through the existing `gSkillEvent` -> `Skills_Event` path (`SkillPlay_MeleeHitXp`, `SkillPlay_DefendXp`): a landed
+  melee hit pays `hit_<skill>` (4); a block `block` (3) and a parry `parry` (6) pay Shields; a hit taken while the flat armour
+  is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
+  branches are one skill. Melee and ranged hits of a joined player are paid and perked by the host (see "Joined players" below); a joined player's blocks, parries and armour hits are not counted yet.
+- Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
+  tiers below the gear. The creature tier is `Creature_Tier(species, maxHealth)` (`creature_tiers.txt`, #3355; an unlisted
+  species falls back to its max-health band `Skills_CreatureTier`: <=15, 30, 50, 80, above) and `Animal::elite` passes the
+  x3 flag (`SkillPlay_MeleeXp`); the gear tier is the held weapon's light-hit damage band
+  (`Skills_WeaponTier`: <5, 8, 12, 18, above), and a hit taken is tiered by its damage (`Skills_DamageTier`, no low-tier cap).
+- Stat hooks (one each): melee `<skill>_<damage|poise|stamina|speed|reach|arc>` (animals.cpp `MeleeFrame`, via
+  `SkillPlay_MeleeStat`); `shields_block` and `shields_parry_window` and `armour_load`, `armour_<class>_load`,
+  `armour_<class>_flat` (combat.cpp `Combat_Step`).
+- Test: unit `SkillsCombat.*`, `SkillsCombatData.*`; scenario `skills/combat-xp`.
+
+## Built: ranged skills (#3359)
+Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum of nine). All numbers GUESS.
+- Launcher to skill: `Skills_RangedSkill(itemId)` from `Launcher_ForItem` and the launcher class (`Skills_LauncherSkill`): Bow,
+  Crossbow -> Bows; Firearm -> Firearms; Thrown (stone, spear) and Sling -> Thrown. A thrown spear pays Thrown, not Polearms.
+  Firearms have no item yet (no `class=firearm` row): the skill and tree exist and train once one does.
+- Shots carry their launcher (`ProjSpawn::launcher`, `ProjHit::launcher`, set in `Ranged_MakeShot`), so the XP and perks follow
+  the weapon that fired, not the item in hand when the shot lands.
+- XP (`PlayerShotEvent`, `SkillPlay_RangedHitXp`): a landed creature hit pays `hit_<skill>` (4), a killing hit also
+  `kill_<skill>` (6), each x `Skills_CombatXpScale(Skills_CreatureTier(target max health), Skills_WeaponTier(shot damage))`
+  (the species' real tier since #3486; #3355). A joined player's ranged XP
+  and perks are paid by the host (#3433, "Joined players" below).
+- Stat hooks: `<skill>_damage` on both damage parts of the hit (`ApplyShotPerks`), `firearms_poise` on its poise, `bows_draw`
+  shortens the draw (`DrawAmount`, Ranged_Frame). Perks: Steady Aim, Quick Draw, Quiver Discipline (Bows); Powder Care, Ball
+  Weight (Firearms); Strong Arm, Precision (Thrown).
+- Skipped for slice B (#3433), no hook yet: weak-spot damage, projectile speed and range, spread and recoil, reload speed,
+  crit chance, bleed and root chances, arrow and thrown recovery, bomb nodes, sling damage, stack size, Power Shot, Javelin Arm
+  (Polearms, thrown-spear damage), every tier 4+ node.
+- Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
+
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.
+
+## Built: joined players' melee and ranged XP and perks (#3433, PR 1)
+- The host keeps each joined player's `SkillState` (`Remote::skills`); `RemoteXp` adds XP and marks it dirty, so it reaches
+  their client in the next `MsgSkillState` (a level-up at once). No protocol change.
+- Pure helpers over any `SkillState` (skillplay.cpp): `SkillPlay_MeleeStatOf`, `SkillPlay_RangedStatOf`,
+  `SkillPlay_ApplyMeleePerks` (damage, poise), `SkillPlay_ApplyShotPerks` (damage on both parts, poise) and
+  `SkillPlay_HitEvents` (the `hit_<skill>` and, for a kill by a shot, `kill_<skill>` events); the local hooks use the same ones.
+- Melee: `OnAnimalHit` (hostserver.cpp) applies the perks to the server-built `Weapon_HitEvent` and pays the held weapon's skill
+  with the species' real tier and the elite flag. Ranged: `RemoteShotEvent` passes the shot's launcher and base damage through
+  `gRemoteShotHit` to `Host_RemoteShotHit`, which applies the launcher's perks, lands the hit and pays hit and kill XP. The
+  combat level (loot odds, #3425) now grows for a joined player, since `Host_HitCreature` reads their skills.
+- Not yet for a joined player: block, parry and armour-hit XP and the shield and armour perks (`Combat_Step` does not run on the
+  server), and Quick Draw (the draw is the client's).
+- Test: unit `SkillPlayJoined.*`. The net path itself needs GNS (the runner).

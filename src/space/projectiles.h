@@ -78,6 +78,12 @@ struct ProjSpawn {
     uint8_t bounces = 0;
     // (#2786) the caller's own tag (a spell's plan node), returned in ProjHit::tag
     uint32_t tag = 0;
+    // (#3386) A launcher copy's added elemental damage (add_heat, add_cold, add_energy): flat points on top of `damage`,
+    // resisted on their own type. 0: none.
+    float addedAmount = 0.0f;
+    DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -100,6 +106,11 @@ struct ProjHit {
     Vector3 normal{};
     // (#2786) ProjSpawn::tag
     uint32_t tag = 0;
+    // (#3386) ProjSpawn::addedAmount / addedType
+    float addedAmount = 0.0f;
+    DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     bool authoritative = true;
     std::string item, itemData;
 };

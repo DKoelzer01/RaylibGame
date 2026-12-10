@@ -46,13 +46,14 @@ struct ShotPredictor {
     void Expire(double now, std::vector<uint32_t>& end);        // unanswered shots to end now
 };
 ShotPredictor& Ranged_Predictor();
-// (#1222) A host: a joined player's shot hit creature `creature` (an index): the server applies it and credits the kill
-// (hostserver.cpp sets it: Host_HitCreature).
-extern std::function<void(uint32_t session, int creature, const DamageEvent& e)> gRemoteShotHit;
+// (#1222) A host: a joined player's shot hit creature `creature` (an index) with `e`: the server applies it and credits the kill
+// (hostserver.cpp sets it: Host_RemoteShotHit -> Host_HitCreature). #3433: `launcher` the shot's item and `shotDamage` its base damage
+// (the hit as the client made it): the server's own XP, perks and tier are read there.
+extern std::function<void(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage)> gRemoteShotHit;
 // (#1222) The shot `held` makes, from `from` along `dir` (body-local) at a bow's `draw` (0..1), paid from `inv` (the ammo,
-// or the held item itself from `cell`; -1: the first cell holding it). owner 0: the local player's; else a joined player's
-// session (its hits go to gRemoteShotHit). False (nothing paid) with why: not a ranged weapon, no ammo.
-bool Ranged_MakeShot(const std::string& held, Inventory& inv, int cell, uint64_t body, const DVec3& from, Vector3 dir, float draw,
+// or the held item itself: `data` (#3472) its copy's record, "" the first copy of it). owner 0: the local player's; else a
+// joined player's session (its hits go to gRemoteShotHit). False (nothing paid) with why: not a ranged weapon, no ammo.
+bool Ranged_MakeShot(const std::string& held, Inventory& inv, const std::string& data, uint64_t body, const DVec3& from, Vector3 dir, float draw,
                      uint64_t owner, ProjSpawn& out, std::string& why);
 uint32_t Ranged_Spawn(const ProjSpawn& s); // flies it (and on a host, to the clients too)
 double Ranged_Cooldown(const std::string& held); // s between shots (held's launcher row; the Launcher{} defaults when it is not a launcher)

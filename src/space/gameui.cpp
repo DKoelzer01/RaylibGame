@@ -13,6 +13,7 @@
 #include "survival.h"
 #include "suit.h"
 #include "toolwear.h"
+#include "gearbenchplay.h"
 #include "composed.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -960,6 +961,7 @@ static void DrawCrafting() {
     const bool creative = terrainTool.creative;
     if (creative) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Creative: crafting costs nothing");
     ToolWear_DrawRepairUI();
+    if (uiWorld) GearBenchPlay_DrawUI(*uiWorld); // (#3353) the gear bench: salvage, and a chosen affix on a plain copy
     static char query[64] = {};
     static CraftCat cat = CraftCat::All;
     static int pending = -1;           // a craft waiting for items pulled from chests
@@ -1749,15 +1751,14 @@ static void DrawSkills() {
             ImGui::Text("  %s", pd ? pd->name.c_str() : id.c_str());
             ImGui::SameLine();
             const std::string swapBlocked = Skills_SwapBlocked();
-            const bool joined = gSkillSpendRequest != nullptr;
-            const bool disabled = !swapBlocked.empty() || joined;
+            const bool disabled = !swapBlocked.empty();
             ImGui::BeginDisabled(disabled);
             if (ImGui::SmallButton(TextFormat("Unslot##%s", id.c_str()))) {
-                Skills_Unslot(st, id);
+                if (gSkillSlotRequest) gSkillSlotRequest(id, false);
+                else Skills_Unslot(st, id);
             }
             if (ImGui::IsItemHovered()) {
                 if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
-                else if (joined) ImGui::SetTooltip("Loadouts are not synced to the server yet");
             }
             ImGui::EndDisabled();
         }
@@ -1771,16 +1772,15 @@ static void DrawSkills() {
         ImGui::SameLine();
         const std::string canSlot = Skills_CanSlot(st, p.id);
         const std::string swapBlocked = Skills_SwapBlocked();
-        const bool joined = gSkillSpendRequest != nullptr;
-        const bool disabled = !canSlot.empty() || !swapBlocked.empty() || joined;
+        const bool disabled = !canSlot.empty() || !swapBlocked.empty();
         ImGui::BeginDisabled(disabled);
         if (ImGui::SmallButton(TextFormat("Slot##%s", p.id.c_str()))) {
-            Skills_Slot(st, p.id);
+            if (gSkillSlotRequest) gSkillSlotRequest(p.id, true);
+            else Skills_Slot(st, p.id);
         }
         if (ImGui::IsItemHovered()) {
             if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
             else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
-            else if (joined) ImGui::SetTooltip("Loadouts are not synced to the server yet");
         }
         ImGui::EndDisabled();
     }

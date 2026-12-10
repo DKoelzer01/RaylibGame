@@ -21,6 +21,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
+        case NetMsg::SkillSlot: return "skill slot"; // (#3377)
+        case NetMsg::GearBench: return "gear bench"; // (#3353)
         default: return "?";
     }
 }
@@ -628,6 +630,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Claims: { MsgClaims m; return NetRead(r, m); }
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
+    case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
+    case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -818,7 +822,11 @@ bool NetProto_Test() {
               fabs(b.entries[0].pos.y - a.entries[0].pos.y) < 0.001 && fabs(b.entries[0].health - 17.5f) < 0.06f && b.entries[0].flags == 3 && b.removed == a.removed, "animals");
         samples.push_back(s);
         MsgAnimalHit h{ 0x2000000000000005ull, 0, 3 }, hb; std::vector<uint8_t> s2; // (#1509) a heavy hit from behind
-        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3, "animal hit (flags)"); samples.push_back(s2);
+        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3 && hb.item.empty() && hb.data.empty(), "animal hit (flags)"); samples.push_back(s2);
+        MsgAnimalHit hr{ 0x2000000000000005ull, 0, 0, "weapon_sword", "r=2;a=add_heat:2000" }, hrb; // (#3472) the held copy's record
+        check(RoundTrip(hr, hrb) && hrb.item == "weapon_sword" && hrb.data == "r=2;a=add_heat:2000", "animal hit (record)");
+        MsgAnimalHit hx = hr, hxb; hx.data = "a b=c";
+        check(!RoundTrip(hx, hxb), "animal hit: a malformed record is a malformed message (#3472)");
         MsgDamage dm{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull }, db; std::vector<uint8_t> s3;
         check(RoundTrip(dm, db, &s3) && db.amount == 8.0f && db.kind == 2 && db.hasSource && db.knockback == 3.0f && db.sourceId == dm.sourceId && fabs(db.local.y - 60000.0) < 0.001, "damage"); samples.push_back(s3);
         { // (#1343, #1364) creature shots and events
@@ -838,9 +846,13 @@ bool NetProto_Test() {
             check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
         }
         { // (#1222) a throw or shot from a joined player
-            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f }, b; std::vector<uint8_t> s;
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, "weapon_spear", "r=2;a=add_heat:2000" }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
-                  fabs(b.draw - 0.75f) < 0.005f, "fire");
+                  fabs(b.draw - 0.75f) < 0.005f && b.item == "weapon_spear" && b.data == "r=2;a=add_heat:2000", "fire");
+            MsgFire nc = a, nb; nc.item.clear(); nc.data.clear();
+            check(RoundTrip(nc, nb) && nb.item.empty() && nb.data.empty(), "fire: no record round-trips empty (#3472)");
+            MsgFire bad = a, badb; bad.data = "a b=c";
+            check(!RoundTrip(bad, badb), "fire: a malformed record is a malformed message (#3472)");
             samples.push_back(s);
             MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
             check(!RoundTrip(z, zb), "fire: no aim is malformed");
@@ -1001,6 +1013,14 @@ bool NetProto_Test() {
         MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
+    { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
+      MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
+      MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
+    { MsgGearBench a{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 2 && b.item == "weapon_sword" && b.data == "h=bronze;g=wood;b=bronze" && b.affix == "dmg_pct", "gear bench (#3353)"); samples.push_back(s);
+      MsgGearBench bad3{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 3 is malformed (#3353)");
+      MsgGearBench bad0{ 0, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b0; check(!RoundTrip(bad0, b0), "gear bench: op 0 is malformed (#3353)");
+      MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
+      MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
@@ -1061,8 +1081,8 @@ bool NetRead(NetReader& r, MsgAnimals& m) {
     for (uint64_t i = 0; i < k && r.ok; ++i) m.removed.push_back(r.varu());
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); } // (#1509) flags
-bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); if (m.action > 2 || m.flags > 3) r.ok = false; return Done(r); } // (#1509)
+void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } // (#1509) flags; (#3472) the held copy's record
+bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); m.item = r.str(64); m.data = r.str(255); if (m.action > 2 || m.flags > 3 || !ItemData::Valid(m.data)) r.ok = false; return Done(r); } // (#1509); (#3472) a malformed record is a malformed message
 // (#1343, #1364) Creature shots and events.
 void NetWrite(NetWriter& w, const MsgCreatureFx& m) {
     Id(w, NetMsg::CreatureFx);
@@ -1485,9 +1505,12 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
 void NetWrite(NetWriter& w, const MsgFire& m) {
     Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
     w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
+    w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); // (#3472) the copy fired as its record (as MsgGearBench)
 }
 bool NetRead(NetReader& r, MsgFire& m) {
     m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
+    m.item = r.str(64); m.data = r.str(255);
+    if (!ItemData::Valid(m.data)) r.ok = false; // (#3472) a malformed record is a malformed message
     const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
     if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
     return Done(r);
@@ -1580,6 +1603,10 @@ bool NetRead(NetReader& r, MsgSpellFx& m) {
 }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
+void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
+bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
+void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); } // (#3353)
+bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r) && (op == 1 || op == 2) && !m.item.empty() && (op == 1 || !m.affix.empty()) && ((m.op = (uint8_t)op), true); } // (#3353)
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1730,6 +1757,17 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(fireBack.item, "packed_coke");
     MsgMachineAction past = fire; past.action = kNetMachineActionMax + 1;
     EXPECT_FALSE(RoundTrip(past, fireBack));
+    MsgGearBench big; big.op = 2; big.item = std::string(64, 'a'); big.data = "h=" + std::string(253, 'a'); big.affix = std::string(24, 'b'); // (#3353) item 64, data 255, affix 24
+    MsgGearBench back;
+    EXPECT_TRUE(RoundTrip(big, back)) << "the largest bench request (#3353) reaches the server";
+    EXPECT_EQ(back.item.size(), 64u);
+    EXPECT_EQ(back.data.size(), 255u);
+    EXPECT_EQ(back.affix.size(), 24u);
+    EXPECT_EQ(back.op, 2);
+    big.op = 1; big.affix.clear();
+    EXPECT_TRUE(RoundTrip(big, back)) << "a salvage needs no affix";
+    big.op = 2;
+    EXPECT_FALSE(RoundTrip(big, back)) << "an affix request names an affix";
     MsgEditRequest q; q.seq = 1; q.kind = NetEditKind::Till; q.body = 1; q.hit = q.center = { 10.0, 60000.0, -2.0 }; q.radius = 0.6f;
     MsgEditRequest qBack;
     EXPECT_TRUE(RoundTrip(q, qBack)) << "the till request (kind Till) reaches the server";

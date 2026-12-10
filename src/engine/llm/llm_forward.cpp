@@ -86,7 +86,8 @@ static inline void LoraAt(const LlmAdapter* ad, uint32_t l, uint32_t slot, LlmPa
 }
 
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
-                      std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad) {
+                      std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad,
+                      const std::atomic<bool>* cancel) {
     const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
     const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
     const uint32_t headsPerKv = nHeads / nKvHeads;
@@ -106,6 +107,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(token) * m.embd.rowBytes, m.embd.rowLen, h.data());
 
     for (uint32_t l = 0; l < m.nLayers; ++l) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;  // logits untouched, kv->len not advanced
         const LlmLayer& layer = m.layers[l];
 
         Llm_RmsNorm(h.data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
@@ -1242,5 +1244,29 @@ TEST_F(LlmForward, KvPrefixKeyIdentity) {
     LlmKvPrefix pOther;
     ASSERT_TRUE(Llm_KvPrefixBuild(other, kLlmPathRef, nullptr, P, &pOther));
     EXPECT_NE(pOther.key, k0);
+}
+
+// A cancel flag set before the call stops the pass at the first layer: no logits, no cache row.
+TEST_F(LlmForward, CancelStopsBetweenLayers) {
+    std::atomic<bool> c(true);
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    EXPECT_FALSE(Llm_ForwardToken(model, kLlmPathRef, &kv, 259, &logits, nullptr, nullptr, &c));
+    EXPECT_EQ(kv.len, 0u);
+    EXPECT_TRUE(logits.empty());
+
+    c = false;
+    EXPECT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, 259, &logits, nullptr, nullptr, &c));
+    EXPECT_EQ(kv.len, 1u);
+    ASSERT_EQ(logits.size(), 512u);
+
+    // The same token with no cancel flag at all: the two results must be bit-equal.
+    LlmKv fresh;
+    Llm_KvInit(model, &fresh);
+    std::vector<float> plain;
+    ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &fresh, 259, &plain, nullptr, nullptr, nullptr));
+    ASSERT_EQ(logits.size(), plain.size());
+    EXPECT_EQ(std::memcmp(logits.data(), plain.data(), logits.size() * sizeof(float)), 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

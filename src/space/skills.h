@@ -61,6 +61,18 @@ int Skills_AddXp(SkillState& s, const std::string& skill, double xp, double rate
 // An event the game counted (rock_stroke, ore_stroke, gem, chop, ...): every skill that pays for it gains its XP x n.
 // Returns the levels gained across skills; levelled (if given) gets each skill that levelled.
 int Skills_Event(SkillState& s, const std::string& event, double n = 1.0, double rate = 1.0, std::vector<std::string>* levelled = nullptr);
+// (#3358) Combat XP. There is no creature tier field: a creature's tier is its max-health band (GUESS).
+int Skills_CreatureTier(float maxHealth);   // <=15 1, <=30 2, <=50 3, <=80 4, else 5
+int Skills_DamageTier(float amount);        // a hit taken: <=8 1, <=14 2, <=24 3, <=40 4, else 5
+int Skills_WeaponTier(float baseDamage);    // a held weapon's light-hit damage: <5 1, <8 2, <12 3, <18 4, else 5
+// x1.8 per tier above 1, x3 more for an elite; targetTier + 2 < gearTier (gearTier > 0) pays 10% of that.
+double Skills_CombatXpScale(int targetTier, int gearTier, bool elite = false);
+// The combat skill a held item trains: sword, axe, greatsword -> "blades"; mace, hammer, club, maul -> "blunt"; spear -> "polearms"; knife, dagger and an EMPTY id (bare hands) -> "knives_unarmed"; any other tool -> "".
+std::string Skills_WeaponSkill(const std::string& itemId);
+// (#3359) The ranged skill a launcher class trains: Thrown and Sling -> "thrown"; Bow and Crossbow -> "bows"; Firearm -> "firearms"; Energy, Turret, Cast -> "".
+std::string Skills_LauncherSkill(int launcherClass); // a LauncherClass cast to int
+// The ranged skill the launcher fired by held item `itemId` trains (Launcher_ForItem); "" when the item is not a launcher. A thrown spear is Thrown (not Polearms).
+std::string Skills_RangedSkill(const std::string& itemId);
 // Cells are any stable key (a 1 m cell's coordinates packed); now in seconds. A fill notes its cell; a dig stroke pays
 // 0.1 of its XP in a cell this player filled within the last 10 minutes, else all of it.
 void Skills_NoteFill(SkillState& s, uint64_t cell, double now);
@@ -90,6 +102,9 @@ bool Skills_Unslot(SkillState& s, const std::string& perk);
 constexpr double kSkillSwapRange = 4.0; // m (GUESS: no camp/bed/bench helper exists yet, so any crafting station within 4 m)
 inline std::function<double()> gSkillNearestStation; // metres to the nearest crafting station, bed or camp; unset or a negative result means none
 std::string Skills_SwapBlocked(); // "" when keystones may be swapped here, else why not
+std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allowed at that distance (m; negative: no station), else why not
+bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
+inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
 
 // A stat's multiplier: 1 + the sum over perks of ranks x per rank (negative for wear: 1 - 0.1 x ranks, never below 0.1).

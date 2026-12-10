@@ -510,6 +510,46 @@ the earlier playtest batches is in git history and the closed issues.
 - Follow-up ideas from the user: express rivers/lakes (and later magma) as sources too; springs show as
   thin films on steep scree (consider a carved channel or a lower film limit for springs).
 
+## Water: ground added into wet cells (user, 2026-12-09 16:45 CST, #3394)
+- Verbatim: "Displaced into neighboring cells". Water that ground (a terrain edit or a part) takes the room of is pushed into
+  neighbouring open cells, not destroyed. Order (up the column, then the side columns by distance, across existing brick
+  borders), reach (64 cells up, 3 columns sideways) and the skipped receivers (sources, sinks, another fluid) are the
+  implementer's guesses (`PlaceOwed`, fluid.cpp); water that fits nowhere in reach is counted as the ledger's `displaced`.
+  Only edits that ADD ground displace (terrain placing, parts): lava cooling to rock (`CrustLava`) still consumes its lava.
+- Verbatim (18:45 CST): "All fluids displace". Ground placed into lava (or any other fluid kind) displaces it the same way as
+  water; kinds still never mix (a cell holding another fluid is skipped).
+
+## Water: how thin and how far a film is drawn (user, 2026-12-09 21:05 CST, #3420; causes note `Z:\claude-media\notes\water\2026-12-09-film-artefacts-causes-3420.md`)
+- How thin: a film is drawn from about 1 cm, PER CELL, not per brick ("Go with suggested"). One rule for awake and sleeping bricks
+  (`WaterField::FilmMinFill()`, 10 fill units at the 0.25 m cell); thinner water is not drawn in either state. The per-brick
+  `moving` split of the film lift and of the skin cull is gone; a drawn film is still lifted ~5 cm over its ground share (the
+  fluid's bed is stepped) until the film is draped on the terrain (a later task).
+- How far: films show to about 150 m, fading ("Go with suggested"). Not done yet (needs the film on the terrain at every level).
+- Resting water under 15 cm SHOWS. Verbatim: "yes it should show (likely causing the jagged edges as suddenly the thin water meshing
+  with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
+- Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
+  (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
+
+## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
+The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
+and an env switch (#3450 to #3455).
+- Hybrid surface: where a brick column is simple (one supported run with open air above) a height surface built on the GPU
+  draws it; falling water, undersides, roofed water, two layers in one brick, far levels of detail and generated water stay
+  on the marched mesh. The model stays "a sparse 3D cell simulation, not a column height field": this is drawing only.
+- Range: near only, where level-0 chunks are (about 40-56 m, GUESS; from the live level-of-detail factor).
+- One tick (25 ms) of latency from blending between the last two ticks is accepted; no extrapolation.
+- The #366 rise ease is dropped for height-surface columns (the blend replaces it); the slow drain stays for shallow columns
+  only (under about 6 cm). To be judged on the phase 3 capture.
+- Default on after phase 4 and a playtest; phases 1-3 are opt-in (`RAYLIBGAME_WATER_HF=1`).
+- Tile capacity: 1024 tiles growing to 4096 (GUESS); over capacity a brick falls back to the marched mesh, nothing disappears.
+- Films are drawn at their true thickness on the terrain in phase 5 (the ~5 cm lift of the 2026-12-09 film ruling then goes for
+  those columns).
+- The miplands corner rule (`reczkok/miplands`, MIT) is ported with its copyright and permission notice in the shader header
+  and a line in the third-party notices.
+- A new test rule: "GPU and C++ column records are equal". The per-column record the GPU packs (`fluid_flowpack.comp`) and its
+  C++ twin (`FluidKernel::ColumnRecord`) are integer-only and must return the same word for the same cells (scenario
+  `fluid/column-records`). It is a drawing rule: a mismatch is cosmetic, not a parity failure of the simulation.
+
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
@@ -761,3 +801,15 @@ question with options; GUESS numbers in the designs are not rulings.
 - **Cheap test ideas:** adopt them (steady-frame and teardown tests #3336, shader checks #3335, picture checks for
   invalid pixels, flicker and speckle under #1016).
 - All of it as reversible work: branches and PRs; pilot 2 merges.
+
+## TAA and render scale (user, 2026-12-09 12:39 CST, "Yes to suggested", #1924; design `Z:\claude-media\notes\lighting\2026-12-09-render-scale-and-taa-design-1924.md`)
+
+1. TAA is a fifth Anti-aliasing value (Off, FXAA, MSAA 2x, MSAA 4x, TAA), appended so saved values keep their meaning. The
+   default stays MSAA 2x; no preset system.
+2. Terrain detail Low forbids only MSAA; FXAA and TAA stay selectable. This changes the #302 rule that Low forces
+   anti-aliasing off.
+3. Default render scale 100 % for everyone, no automatic lowering. A one-click "Low-end" choice (Low + TAA + 67 %) can
+   come later.
+4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
+   step (B4) is built.
+5. No per-object motion vectors now; only if a capture shows creature or avatar trails.

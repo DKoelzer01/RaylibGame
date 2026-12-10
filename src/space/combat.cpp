@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "damagenumbers.h"
 #include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
 #include "simclock.h"
@@ -18,6 +19,8 @@
 #include "magic.h"
 #include "composed.h"
 #include "armour.h"
+#include "skillplay.h"
+#include "skills.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -74,9 +77,11 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
         if (cc->role == "weapon" || cc->role == "both") weaponKg = Composed_Stats(h.id, h.data).weight; // (#1220) only real weapons weigh
     }
     Combat_RefreshArmour(sv, weaponKg);
+    // (#3358: Armour perks, by the worn set's load class)
+    { const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(s.skills, "armour_load") * Skills_Stat(s.skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(s.skills, "armour_" + cls + "_flat"); }
     // The block: RMB with a shield in the off hand (and RMB not taken by the main hand or build mode), while stamina lasts.
     s.terrainTool.rmbBlocks = IsShield(s.inventory.offHand().id) && !s.buildTool.active && !RmbUsedByHand(s);
-    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; }
+    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(s.inventory.offHand().id); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(s.skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(s.skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
     // the block. After each tap a short recovery before the next can parry (no spamming the window).
@@ -142,7 +147,37 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
 
 void Combat_CurePoison(PlayerSession& s) { Status_CurePoison(s.survival.status); } // (#1215) a herb, when it exists
 
-DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) { return Combat_DamageFor(s.survival, s.player, e); }
+static uint32_t gCritState = 0x5eed1234u; // shared crit generator (#3356)
+void Crit_Seed(uint32_t seed) { gCritState = seed ? seed : 0x5eed1234u; }
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state) {
+    if (c.chance <= 0.0f) return false;
+    state = state * 1664525u + 1013904223u; // the same LCG as animals.cpp Rand01
+    const float u = (state >> 8) * (1.0f / 16777216.0f);
+    if (u >= std::min(c.chance, 1.0f)) return false;
+    const float k = kCritBaseMultiplier + std::max(c.bonus, 0.0f);
+    e.amount *= k; e.extraAmount *= k; e.crit = true; // both components; poise is left alone
+    return true;
+}
+bool Crit_Roll(DamageEvent& e, const CritStats& c) { return Crit_Roll(e, c, gCritState); }
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted) { return predicted ? false : Crit_Roll(e, c); }
+
+DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
+    const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
+    // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
+    if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
+        float p1 = 0.0f, p2 = 0.0f;
+        DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
+        DVec3 local{}; const Planetoid* pb = s.player.bodyLocal(local); // (#3473) the player's body-local spot, as netState reads it: the number turns with the planet
+        if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
+    }
+    // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
+    if (&s == &LocalSession()) {
+        if (r.parried) SkillPlay_DefendXp("parry", e.amount, nullptr);
+        else if (r.blocked) SkillPlay_DefendXp("block", e.amount, nullptr);
+        if (r.dealt > 0.0f && !r.dodged && !r.parried && e.kind != DamageKind::Other && s.survival.resist.armour > 0.0f) SkillPlay_DefendXp("armour_hit", e.amount, LoadClass_Name(s.survival.loadClass));
+    }
+    return r;
+}
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
 DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e) {
     DamageResult r;
@@ -1080,6 +1115,89 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
     DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
+}
+
+// (#3356) A 25% chance rolls about a quarter of the time; a crit event says so.
+TEST(Combat, CritChanceRolls) {
+    const CritStats c{ 0.25f, 0.0f };
+    uint32_t state = 1;
+    int crits = 0;
+    for (int i = 0; i < 4000; ++i) {
+        DamageEvent e; e.amount = 10.0f;
+        if (Crit_Roll(e, c, state)) { ++crits; EXPECT_TRUE(e.crit); }
+    }
+    EXPECT_NEAR(crits, 1000, 100);
+}
+
+// (#3356) A crit scales both components: x1.5 base plus the bonus; bonus 0 gives x1.5.
+TEST(Combat, CritScalesBothComponents) {
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+    const CritStats c{ 1.0f, 0.5f };
+    ASSERT_TRUE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 20.0f, 0.001f);
+    EXPECT_NEAR(e.extraAmount, 8.0f, 0.001f);
+    EXPECT_TRUE(e.crit);
+    DamageEvent plain; plain.amount = 10.0f; plain.extraAmount = 4.0f;
+    const CritStats noBonus{ 1.0f, 0.0f };
+    ASSERT_TRUE(Crit_Roll(plain, noBonus, state));
+    EXPECT_NEAR(plain.amount, 15.0f, 0.001f);
+    EXPECT_NEAR(plain.extraAmount, 6.0f, 0.001f);
+    EXPECT_TRUE(plain.crit);
+}
+
+// (#3356) No chance: no roll, no change, and the generator is left alone.
+TEST(Combat, CritNoneAtZeroChance) {
+    const CritStats c{ 0.0f, 0.0f };
+    uint32_t state = 1;
+    DamageEvent e; e.amount = 10.0f;
+    EXPECT_FALSE(Crit_Roll(e, c, state));
+    EXPECT_NEAR(e.amount, 10.0f, 0.001f);
+    EXPECT_FALSE(e.crit);
+    EXPECT_EQ(state, 1u);
+}
+
+// (#3356) The roll is deterministic: equal states give equal flags; Crit_Seed makes the shared generator repeatable.
+TEST(Combat, CritIsDeterministic) {
+    const CritStats c{ 0.5f, 0.0f };
+    uint32_t a = 42, b = 42;
+    std::vector<bool> flagsA, flagsB;
+    for (int i = 0; i < 200; ++i) {
+        DamageEvent ea; ea.amount = 10.0f;
+        DamageEvent eb; eb.amount = 10.0f;
+        flagsA.push_back(Crit_Roll(ea, c, a));
+        flagsB.push_back(Crit_Roll(eb, c, b));
+    }
+    EXPECT_EQ(flagsA, flagsB);
+    std::vector<bool> shared1, shared2;
+    for (int pass = 0; pass < 2; ++pass) {
+        Crit_Seed(7);
+        std::vector<bool> flags;
+        for (int i = 0; i < 50; ++i) {
+            DamageEvent e; e.amount = 10.0f;
+            flags.push_back(Crit_Roll(e, c));
+        }
+        if (pass == 0) shared1 = flags; else shared2 = flags;
+    }
+    EXPECT_EQ(shared1, shared2);
+}
+
+// (#3473) A joined client's prediction never rolls its own crit: the server rolls it and sends the real hit.
+TEST(Combat, CritPredictedNeverRolls) {
+    Crit_Seed(7);
+    const CritStats c{ 1.0f, 0.5f }; // chance 1.0 = always crit
+    for (int i = 0; i < 50; ++i) {
+        DamageEvent e; e.amount = 10.0f; e.extraAmount = 4.0f;
+        DamageEvent copy = e;
+        EXPECT_FALSE(Crit_RollAuthoritative(copy, c, true));
+        EXPECT_FALSE(copy.crit);
+        EXPECT_EQ(copy.amount, 10.0f);
+        EXPECT_EQ(copy.extraAmount, 4.0f);
+        DamageEvent copy2 = e;
+        EXPECT_TRUE(Crit_RollAuthoritative(copy2, c, false));
+        EXPECT_TRUE(copy2.crit);
+        EXPECT_GT(copy2.amount, 10.0f);
+    }
 }
 
 TEST(Combat, RareArmourReducesAHit) {

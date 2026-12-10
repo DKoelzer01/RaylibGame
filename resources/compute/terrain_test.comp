@@ -5,6 +5,10 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer In { vec4 pts[]; };
 layout(std430, binding = 1) writeonly buffer Out { float heights[]; };
 uniform uint count;
+// terrain.glsl's density half (floatingIsland, caveGraphDistance) is not used here but calls these; a strict linker
+// (Mesa) rejects the program when they are only declared (#3403). elevationBase never reaches them.
+vec4 islandData(int i, int k) { return vec4(0.0); }
+vec4 caveSegData(int i, int k) { return vec4(0.0); }
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= count) return;
