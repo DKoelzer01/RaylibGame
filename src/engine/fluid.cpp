@@ -4041,4 +4041,24 @@ TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
     EXPECT_EQ(b->tile, -1);
     TilesReset();
 }
+
+// ---- Fuzz (#3526): a damaged water block is read as far as it parses; the read never crashes or asks for 64 MB at once ----
+// The sites use a cell size that is not the game's, so they are read and dropped: no fluid state is left behind.
+// Known: with RAYLIBGAME_FUZZ_ITERS=20000 this seed reaches `springs 2147483647`, which stalls the read (#3549).
+#include "unit_helpers.h"
+#include "fuzz_util.h"
+TEST(FuzzSaves, FluidLoad) {
+    const std::string seedText =
+        "water 2 cell 0.5000\nsite 1 2 3 1 0 0 0 1 0 2 1\n11 12\nsprings 1\n1 2 3 0 0.5 1.0 r 2\nreleases 1\n1 2 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n0 0 0\n5*100 261*200 0*32768\n"
+        "site 10 20 30 1 0 0 0 1 0 0 1\nsprings 0\nreleases 0\n1 -1 2\n255*40000\nriverflow 1 1\n3 0.5\n4 0.25\n";
+    const std::string dir = UnitTest::ScratchDir();
+    Fuzz::RunFile("Fluid::Load", dir, 2000, 35266, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(seedText, rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            Fluid::Load(f, 999);
+        });
+}
 #endif

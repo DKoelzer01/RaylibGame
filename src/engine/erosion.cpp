@@ -2095,4 +2095,32 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
         EXPECT_EQ(PlanetErosion::valleyDetail(175.0f, 60.0f, s40), 1.0f);
     }
 }
+
+// ---- Fuzz (#3526): a damaged run of deflated pieces (the erosion and river caches) is refused ----
+// DISABLED until #3550 is fixed (raylib's DecompressData crashes on a damaged stream: SIGSEGV in sinfl_decompress within
+// the first 2,000 inputs of seed 35267; and a piece's size from the file is allocated before it is read).
+#include "fuzz_util.h"
+TEST(FuzzSaves, DISABLED_ErosionPieces_3550) {
+    const std::string dir = UnitTest::ScratchDir();
+    std::vector<unsigned char> raw(40000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));
+    std::string seedBytes;
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "wb"); ASSERT_NE(f, nullptr); WritePieces(f, raw); fclose(f); }
+    if (FILE* f = fopen((dir + "/seed.bin").c_str(), "rb")) { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) seedBytes.append(buf, n); fclose(f); }
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "rb"); std::vector<unsigned char> back; EXPECT_TRUE(ReadPieces(f, back, raw.size())); EXPECT_EQ(back, raw); fclose(f); }
+    Fuzz::RunFile("ReadPieces", dir, 2000, 35267, (size_t)64 << 20,
+        [&](std::mt19937& rng) {
+            std::vector<uint8_t> v(seedBytes.begin(), seedBytes.end());
+            v = Fuzz::MutateBytes(v, rng);
+            if (rng() % 4 == 0 && v.size() >= 8) { const uint32_t big[] = { 0x7FFFFFFFu, 0x40000000u, 0x10000000u }; const uint32_t x = big[rng() % 3]; memcpy(&v[(rng() & 1) ? 0 : 4], &x, 4); }
+            return std::string(v.begin(), v.end());
+        },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "rb");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            std::vector<unsigned char> out;
+            ReadPieces(f, out, raw.size());
+        });
+}
 #endif

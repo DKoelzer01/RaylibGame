@@ -279,7 +279,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     message(STATUS "game_tests: ${n_unit} source files carry unit tests")
 
     add_library(game_space STATIC $<TARGET_OBJECTS:game_objs>) # the game's objects as a library (no recompile)
-    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+    add_executable(game_tests ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
     add_dependencies(game_tests game_version) # kGameVersion (menus.cpp)
     target_compile_definitions(game_tests PRIVATE RAYLIBGAME_UNIT_TESTS=1)
     target_include_directories(game_tests PRIVATE src/engine src/space tests/unit)
@@ -296,4 +296,18 @@ if(RAYLIBGAME_UNIT_TESTS)
     include(GoogleTest)
     # One CTest entry per test, found at build time; run from the repo root (resources/ and the data files).
     gtest_discover_tests(game_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 30)
+
+    # (#3526) game_tests_san: the same test sources with AddressSanitizer and UBSan, for the parser fuzz tests
+    # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files
+    # that carry tests are instrumented, the game's libraries are linked as they are.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MINGW)
+        add_executable(game_tests_san EXCLUDE_FROM_ALL ${UNIT_TEST_SOURCES} tests/unit/unit_helpers.cpp tests/unit/fuzz_util.cpp "${CMAKE_BINARY_DIR}/generated/game_version.cpp")
+        add_dependencies(game_tests_san game_version)
+        target_compile_definitions(game_tests_san PRIVATE RAYLIBGAME_UNIT_TESTS=1)
+        target_include_directories(game_tests_san PRIVATE src/engine src/space tests/unit)
+        target_link_libraries(game_tests_san PRIVATE "$<LINK_GROUP:RESCAN,game_space,engine>" GTest::gtest_main)
+        target_compile_options(game_tests_san PRIVATE -Wall -Wno-missing-braces -ffp-contract=off -g -fno-omit-frame-pointer -fsanitize=address,undefined)
+        target_link_options(game_tests_san PRIVATE -fsanitize=address,undefined)
+        set_target_properties(game_tests_san PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+    endif()
 endif()
