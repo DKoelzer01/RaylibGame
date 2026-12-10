@@ -34,8 +34,9 @@ inline std::function<void(int op, const std::string& item, const std::string& da
 // local anvil distance with a random seed, and toasts the result.
 void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = "");
 
+// (#3354) Pick (or with an empty item clear) the copy the Crafting tab's Transfer takes its affixes from; the scenario uses it.
+void GearBenchPlay_SelectTransferSource(const std::string& item, const std::string& data);
+
 // (#3353) The gear bench section of the Crafting tab (ImGui): shards held, Salvage on a copy above Common, the affixes a plain
 // copy may take. Nothing is drawn when the bag has no gear the bench could work on.
-void GearBenchPlay_SelectTransferSource(const std::string& item, const std::string& data); // pick (or with an empty item clear) the Crafting tab's Transfer source; the scenario uses it
-
 void GearBenchPlay_DrawUI(Scene& world);
