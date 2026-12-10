@@ -344,96 +344,88 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
-    // (#3244 P0) Door canopy: a hood over each door lintel that has an open gap below it.
+    // (#3244 P0, part 11) Door hood: a plank shelf (upside-down Slabs) on top of the lintel box, the door width + 1 cell each side, with a Post bracket under each end where solid wall is behind it; never in the opening. Log trim becomes oak planks (no end grain).
     if (st.Relief("canopy") >= 0) {
         SpOcc occ = rebuildOcc();
 
-        const int roofM = BuildMaterialForItem(st.palette.roof.c_str());
-        const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
-        const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
-        const int lintelY = 2 * dl;
-        const size_t n0 = out.parts.size();
-        const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        std::string hoodItem = st.palette.trim;
+        if (hoodItem.find("_log") != std::string::npos) hoodItem = "oak_planks"; // a cut log strip shows end-grain discs
+        const int hoodM = BuildMaterialForItem(hoodItem.c_str());
+        if (hoodM >= 0) {
+            const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
+            const int lintelY = 2 * dl;
+            const size_t n0 = out.parts.size();
+            const Int3 dirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
 
-        for (size_t i = 0; i < n0; ++i) {
-            // Identify door lintels: Block with role Trim or Arch with role Door at lintelY, even x and z.
-            const bool isLintel = (out.parts[i].type == PartType::Block && out.roles[i] == SpRole::Trim)
-                               || (out.parts[i].type == PartType::Arch && out.roles[i] == SpRole::Door);
-            if (!isLintel) continue;
-            const Int3 pos = out.parts[i].origin;
-            if (pos.y != lintelY) continue;
-            if ((pos.x & 1) || (pos.z & 1)) continue;
+            for (size_t i = 0; i < n0; ++i) {
+                // Identify door lintels: Block with role Trim or Arch with role Door at lintelY, even x and z.
+                const bool isLintel = (out.parts[i].type == PartType::Block && out.roles[i] == SpRole::Trim)
+                                   || (out.parts[i].type == PartType::Arch && out.roles[i] == SpRole::Door);
+                if (!isLintel) continue;
+                const Int3 pos = out.parts[i].origin;
+                if (pos.y != lintelY) continue;
+                if ((pos.x & 1) || (pos.z & 1)) continue;
 
-            // Check the 8 cells one course below (y-2 to y-1, x to x+1, z to z+1) are all empty (open door gap).
-            bool openGap = true;
-            for (int a = 0; a < 2 && openGap; ++a)
-                for (int b = 0; b < 2 && openGap; ++b)
-                    for (int c = 0; c < 2 && openGap; ++c)
-                        if (occ.cells.count({ pos.x + a, pos.y - 2 + b, pos.z + c }))
-                            openGap = false;
-            if (!openGap) continue;
+                // Check the 8 cells one course below (y-2 to y-1, x to x+1, z to z+1) are all empty (open door gap).
+                bool openGap = true;
+                for (int a = 0; a < 2 && openGap; ++a)
+                    for (int b = 0; b < 2 && openGap; ++b)
+                        for (int c = 0; c < 2 && openGap; ++c)
+                            if (occ.cells.count({ pos.x + a, pos.y - 2 + b, pos.z + c }))
+                                openGap = false;
+                if (!openGap) continue;
 
-            // Face detection: exactly one of the 4 dirs has its neighbour bu outside all volumes.
-            const int bx = pos.x / 2, bz = pos.z / 2;
-            int outsideCount = 0;
-            int nx = 0, nz = 0;
-            for (const Int3& d : dirs) {
-                bool outside = true;
-                for (const SpRect& v : m.volumes)
-                    if (SpCellIn(v, bx + d.x, bz + d.z)) {
-                        outside = false;
-                        break;
+                // Face detection: exactly one of the 4 dirs has its neighbour bu outside all volumes.
+                const int bx = pos.x / 2, bz = pos.z / 2;
+                int outsideCount = 0;
+                int nx = 0, nz = 0;
+                for (const Int3& d : dirs) {
+                    bool outside = true;
+                    for (const SpRect& v : m.volumes)
+                        if (SpCellIn(v, bx + d.x, bz + d.z)) {
+                            outside = false;
+                            break;
+                        }
+                    if (outside) {
+                        ++outsideCount;
+                        nx = d.x;
+                        nz = d.z;
                     }
-                if (outside) {
-                    ++outsideCount;
-                    nx = d.x;
-                    nz = d.z;
                 }
-            }
-            if (outsideCount != 1) continue;
+                if (outsideCount != 1) continue;
 
-            // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
-            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
-            Int3 cells[4];
-            if (nx != 0) {
-                cells[0] = { x0, lintelY + 1, pos.z - 1 };
-                cells[1] = { x0, lintelY + 1, pos.z };
-                cells[2] = { x0, lintelY + 1, pos.z + 1 };
-                cells[3] = { x0, lintelY + 1, pos.z + 2 };
-            } else {
-                cells[0] = { pos.x - 1, lintelY + 1, z0 };
-                cells[1] = { pos.x, lintelY + 1, z0 };
-                cells[2] = { pos.x + 1, lintelY + 1, z0 };
-                cells[3] = { pos.x + 2, lintelY + 1, z0 };
-            }
-
-            // Per cell, by culture: medieval = Slope, steampunk = upside-down Slab, other = Slab.
-            for (const Int3& cell : cells) {
-                PartType type;
-                uint8_t o;
-                int material;
-                SpRole role;
-
-                if (st.culture == "medieval") {
-                    type = PartType::Slope;
-                    o = SpOrientXY(Int3{ nz, 0, -nx }, Int3{ 0, 1, 0 });
-                    material = roofM;
-                    role = SpRole::Roof;
-                } else if (st.culture == "steampunk") {
-                    type = PartType::Slab;
-                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
-                    material = trimM;
-                    role = SpRole::Trim;
+                // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
+                const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
+                const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+                Int3 cells[4];
+                if (nx != 0) {
+                    cells[0] = { x0, lintelY + 1, pos.z - 1 };
+                    cells[1] = { x0, lintelY + 1, pos.z };
+                    cells[2] = { x0, lintelY + 1, pos.z + 1 };
+                    cells[3] = { x0, lintelY + 1, pos.z + 2 };
                 } else {
-                    type = PartType::Slab;
-                    o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
-                    material = trimM;
-                    role = SpRole::Trim;
+                    cells[0] = { pos.x - 1, lintelY + 1, z0 };
+                    cells[1] = { pos.x, lintelY + 1, z0 };
+                    cells[2] = { pos.x + 1, lintelY + 1, z0 };
+                    cells[3] = { pos.x + 2, lintelY + 1, z0 };
                 }
 
-                if (o == 255 || material < 0) continue;
-                SpTryAdd(out, occ, m, Part{ type, placeInBox(type, o, cell), o, (uint8_t)material }, role, true);
+                // The shelf: the same 4 cells, each an upside-down Slab on top of the lintel box.
+                const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
+                if (so != 255) {
+                    for (const Int3& cell : cells)
+                        SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true);
+                }
+
+                // The brackets: a Post under each shelf end where the wall cell behind it is solid.
+                for (int k = 0; k < 2; ++k) {
+                    const Int3& cell = cells[k == 0 ? 0 : 3];
+                    const Int3 bcell = { cell.x, lintelY, cell.z };
+                    if (!occ.cells.count({ bcell.x - nx, bcell.y, bcell.z - nz })) continue;
+                    const uint8_t po = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
+                    if (po == 255) continue;
+                    SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, bcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                }
             }
         }
     }
@@ -1140,12 +1132,13 @@ TEST(StructRelief, CorniceAndCorbels) {
 }
 
 TEST(StructRelief, DoorCanopy) {
-    // Case A: medieval cottage small storeys 1 — canopy adds Slope+Roof parts
+    // Case A: medieval cottage small storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
     {
         BuildingStyle st = *StructStyle_Get("medieval");
         st.relief = { { "canopy", 1 } };
 
         int added = 0;
+        int posts = 0;
         for (unsigned seed = 0; seed < 10; ++seed) {
             SiteBrief brief;
             brief.building = "cottage";
@@ -1167,19 +1160,34 @@ TEST(StructRelief, DoorCanopy) {
             SpBuilt out;
             ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
 
-            // Count Slope+Roof before relief
+            // Count Slab+Trim before relief
             int before = 0;
             for (size_t i = 0; i < out.parts.size(); ++i)
-                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++before;
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
 
+            const size_t nBefore = out.parts.size();
             StructPlan_ReliefV2(p, m, st, brief, out);
 
-            // Count Slope+Roof after relief
+            // Count Slab+Trim after relief
             int after = 0;
             for (size_t i = 0; i < out.parts.size(); ++i)
-                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Roof) ++after;
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
 
             added += (after - before);
+
+            // Count Post+Trim added
+            int seedPosts = 0;
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Post && out.roles[i] == SpRole::Trim) ++seedPosts;
+            posts += seedPosts;
+
+            // The hood shelf and brackets are planks: no log parts added
+            int logParts = 0;
+            const int logM = BuildMaterialForItem("oak_log");
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if ((out.parts[i].type == PartType::Slab || out.parts[i].type == PartType::Post)
+                    && out.parts[i].material == logM) ++logParts;
+            EXPECT_EQ(logParts, 0);
 
             // Assert no two parts share a cell
             std::set<std::array<int, 3>> seen;
@@ -1194,14 +1202,16 @@ TEST(StructRelief, DoorCanopy) {
             }
         }
         EXPECT_GT(added, 8);
+        EXPECT_GT(posts, 4);
     }
 
-    // Case B: steampunk hall medium storeys 1 — canopy adds Slab+Trim parts
+    // Case B: steampunk hall medium storeys 1 — canopy adds Slab+Trim shelf parts and Post+Trim brackets
     {
         BuildingStyle st = *StructStyle_Get("steampunk");
         st.relief = { { "canopy", 1 } };
 
         int added = 0;
+        int posts = 0;
         for (unsigned seed = 0; seed < 10; ++seed) {
             SiteBrief brief;
             brief.building = "hall";
@@ -1228,6 +1238,7 @@ TEST(StructRelief, DoorCanopy) {
             for (size_t i = 0; i < out.parts.size(); ++i)
                 if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++before;
 
+            const size_t nBefore = out.parts.size();
             StructPlan_ReliefV2(p, m, st, brief, out);
 
             // Count Slab+Trim after relief
@@ -1236,6 +1247,12 @@ TEST(StructRelief, DoorCanopy) {
                 if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++after;
 
             added += (after - before);
+
+            // Count Post+Trim added
+            int seedPosts = 0;
+            for (size_t i = nBefore; i < out.parts.size(); ++i)
+                if (out.parts[i].type == PartType::Post && out.roles[i] == SpRole::Trim) ++seedPosts;
+            posts += seedPosts;
 
             // Assert no two parts share a cell
             std::set<std::array<int, 3>> seen;
@@ -1250,6 +1267,7 @@ TEST(StructRelief, DoorCanopy) {
             }
         }
         EXPECT_GT(added, 8);
+        EXPECT_GT(posts, 4);
     }
 }
 
