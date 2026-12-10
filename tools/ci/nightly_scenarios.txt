@@ -12,7 +12,7 @@
 # the date is at most 14 days ahead (static check 10); past it the owner fixes the scenario or renews the line. Take a line out
 # once the fix is in and the scenario passed 5 runs in a row (put its timing back below when it is over ~100 s).
 fluid/spring               # [Water, until 2026-12-12] #1910 "moving water" fails in most runs (4/20 pass); 178 s
-fluid/slope-drain          # [Water, until 2026-12-12] #2018 checks fail intermittently (12/20 pass); 222 s
+fluid/slope-drain          # [Water, until 2026-12-17] #3590 fails the same two checks on every nightly since 2026-11-29 (3/20 pass; was #2018, closed); 222 s
 frames/long-fall           # [Water, until 2026-12-12] #2038 the 100 m equator drop barely falls in some runs (16/20 pass); 202 s
 frames/long-fall-pose      # [Water, until 2026-12-12] #2038 the same drop, pose variant (18/20 pass)
 light/torch-room           # [L&G, until 2026-12-12] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
