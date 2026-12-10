@@ -76,7 +76,7 @@ SCENARIO("elites/tell-cave") {
                 Animals_Spawn(c.world, *c.body, "thornback", S.spot[k], 1, false, 0.01f);
                 const int i = Animals_Nearest(S.spot[k], 1.5f);
                 if (i < 0) { c.fail("no thornback spawned"); return true; }
-                if (k < 8) Animals_TestMakeElite(i, k + 1);
+                Animals_TestMakeElite(i, k < 8 ? k + 1 : 0); // (the ninth is plain: a natural spawn may have rolled one)
             }
         }
         // the eye at the cavern's centre, the row 12 m off along e1, seen broadside

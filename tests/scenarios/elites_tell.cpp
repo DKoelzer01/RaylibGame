@@ -56,7 +56,7 @@ SCENARIO("elites/tell") {
             const int i = Animals_Nearest(spot[k], 1.0f);
             if (i < 0) { c.fail(TextFormat("no thornback spawned at spot %d", k)); return true; }
             net[k] = Animals_NetId(i);
-            if (k < 8) Animals_TestMakeElite(i, k + 1);
+            Animals_TestMakeElite(i, k < 8 ? k + 1 : 0); // (the ninth is plain: a natural spawn may have rolled one)
         }
         Pin(c);
         Look(c);

@@ -84,6 +84,7 @@ SCENARIO("elites/strike") {
         survival.health = std::max(survival.health, 40.0f); // stay alive: only the bite is measured
         if (survival.health < 100.0f - 0.5f) {
             c.gt("the player is poisoned by the hit", survival.status.poison, 0.0);
+            S.spawned = false;
             return true;
         }
         c.waitingFor("the hit to land");
@@ -108,6 +109,7 @@ SCENARIO("elites/strike") {
         if (survival.health < 100.0f - 0.5f) {
             const float loss = 100.0f - survival.health;
             c.near("it heals half of what it dealt", Animals_HealthOf(Animals_FindNet(S.net)) - S.h0, 0.5 * loss, 0.6);
+            S.spawned = false;
             return true;
         }
         c.waitingFor("the hit to land");
@@ -129,6 +131,7 @@ SCENARIO("elites/strike") {
         if (c.t < 0.5) { c.waitingFor("the blast"); return false; } // (the blast resolves in the next animals update)
         c.between("the blast hurt the player (0.9 x 8 heat, resisted)", 100.0f - survival.health, 2.0, 9.0);
         c.gt("and burns it", survival.status.burn, 0.0);
+        S.spawned = false;
         return true;
     });
 }
