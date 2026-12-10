@@ -395,6 +395,7 @@ namespace {
                     Skills_LoadLine(s, k.text.substr(a, b - a).c_str());
                     a = b + 1;
                 }
+                Skills_ValidateSlots(s); // (#3377) a slot line the table no longer allows is dropped
                 c.skills = s;
                 ++c.skillStates;
                 return;
@@ -1106,6 +1107,11 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
+    if (c.state != NetClient::State::Joined || perk.empty()) return;
+    MsgSkillSlot q; q.perk = perk; q.slot = slot;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)

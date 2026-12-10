@@ -47,6 +47,7 @@
 #include "recipebook.h"
 #include "craftplan.h"
 #include "skills.h"
+#include "skillplay.h" // (#3377) the swap range: a camp, bed or bench at the player's feet
 #include "magicsight.h"
 #include "magic.h"
 #include "potions.h"
@@ -1123,6 +1124,7 @@ namespace {
     uint32_t ConnOf(uint32_t session); // (below)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
+    int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
         for (const auto& [conn, p] : peers) {
@@ -1344,7 +1346,7 @@ namespace {
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
         ProjSpawn s; std::string why;
-        if (!Ranged_MakeShot(held, rm.inventory, -1, b->netId, f.pos, f.dir, f.draw, session, s, why)) {
+        if (!Ranged_MakeShot(held, rm.inventory, f.cell, b->netId, f.pos, f.dir, f.draw, session, s, why)) { // (#3397) f.cell: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
             if (const uint32_t conn = ConnOf(session); conn && why != "not a ranged weapon") SendMsg(conn, MsgChat{ 0, why });
             return;
@@ -2800,6 +2802,24 @@ namespace {
                 rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9; // (the new state at once)
                 return;
             }
+            case NetMsg::SkillSlot: { // (#3377) slot or unslot a keystone: the server's copy decides (learnt, slots, one per family) and the swap range at the player's feet
+                MsgSkillSlot q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Player::NetState feet; // (its body and body-local feet as the last step left them, as DropItems reads it: #856)
+                const Planetoid* body = rit->second.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                const double d = body ? SkillPlay_StationDistanceAt(*body, feet.local.toFloat()) : -1.0; // (m; -1: no body, so no station)
+                std::string why;
+                rit->second.skillsDirty = true; rit->second.skillsSentAt = -1e9; // (answer at once: a refusal re-sends the truth)
+                if (!Skills_ApplySlot(rit->second.skills, q.perk, q.slot, d, &why)) {
+                    ++skillSlotsRefused;
+                    SendMsg(m.conn, MsgChat{ 0, "Can't change that keystone: " + why });
+                    return;
+                }
+                ++skillSlots;
+                return;
+            }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
                 MsgSetGem q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3449,6 +3469,35 @@ bool Host_TestTeamUp(uint32_t a, uint32_t b) {
 int Host_TeamXpGiven() { return teamXpGiven; }
 int Host_SkillSpends() { return skillSpends; }
 int Host_SkillSpendsRefused() { return skillSpendsRefused; }
+// (#3377 tests)
+int Host_SkillSlots() { return skillSlots; }
+int Host_SkillSlotsRefused() { return skillSlotsRefused; }
+double Host_TestSkillStat(uint32_t session, const std::string& stat) { // the remote's multiplier for that stat; -1: no such player
+    auto it = remotes.find(session);
+    return it == remotes.end() ? -1.0 : Skills_Stat(it->second.skills, stat);
+}
+std::string Host_TestSlotted(uint32_t session) { // the remote's keystone slots as its save lines ("keystone_slot <family> <perk>")
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return std::string();
+    std::string out;
+    std::istringstream lines(Skills_SaveText(it->second.skills)); // (only its keystone_slot lines)
+    for (std::string line; std::getline(lines, line);) if (line.compare(0, 14, "keystone_slot ") == 0) out += line + "\n";
+    return out;
+}
+// (#3377 tests) a campfire part right at that remote player's feet, so a swap there is inside the range: false when they are
+// not on a body or the place fails.
+bool Host_TestStationBeside(Scene& world, uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    Player::NetState feet;
+    if (!it->second.player.netState(world, feet)) return false;
+    Planetoid* body = Planetoid::findNet(feet.body); // (mutable: the plot and its parts are made here)
+    if (!body) return false;
+    if (!body->plots) body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->plotFor(feet.local.toFloat(), 0.0f, true);
+    if (!plot) return false;
+    return plot->place(Part{ PartType::Campfire, { 0, 0, 0 }, 0, 0 }) >= 0;
+}
 bool Host_TestGive(uint32_t session, const std::string& item, int count) { // (tests) count < 0 takes
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
