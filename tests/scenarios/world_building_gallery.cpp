@@ -14,6 +14,7 @@
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -25,6 +26,32 @@ static bool gGrabDone = false; // step 2: this visit's grab taken
 static int gPhase = 0;         // step 2: close frames started (0..2)
 static int gDetail = 0;        // step 2: door/window close-ups (0 door due, 1 door shown, 2 window due, 3 window shown, 4 done)
 static double gCloseWait = -1.0; // step 2: c.T when the close camera moved
+static int gShot = 0;           // step 2: the next extra close-up in GalleryShots()
+static double gShotT = -1.0;   // step 2: c.T when that close-up's camera moved (-1: not yet)
+
+// (#3244 part 12) Extra close-ups of one building: eye and target in metres from the building's centre at floor level,
+// along (side, up, fwd) as the walk-by builds them. Grabbed as gallery-NN-<name> after the window frame.
+// RAYLIBGAME_GALLERY_CAM="13:gantry:8,3,0,0,3,0;9:corbel:..." adds shots without a rebuild (camera tuning).
+struct GalleryShot { int idx; std::string name; float e[3]; float t[3]; };
+static const std::vector<GalleryShot>& GalleryShots() {
+    static std::vector<GalleryShot> shots = [] {
+        std::vector<GalleryShot> v = {
+        };
+        const char* e = getenv("RAYLIBGAME_GALLERY_CAM");
+        std::string s = e ? e : "";
+        size_t at = 0;
+        while (at < s.size()) {
+            const size_t end = std::min(s.find(';', at), s.size());
+            const std::string one = s.substr(at, end - at);
+            at = end + 1;
+            GalleryShot g{};
+            char name[32] = "";
+            if (sscanf(one.c_str(), "%d:%31[^:]:%f,%f,%f,%f,%f,%f", &g.idx, name, &g.e[0], &g.e[1], &g.e[2], &g.t[0], &g.t[1], &g.t[2]) == 8) { g.name = name; v.push_back(g); }
+        }
+        return v;
+    }();
+    return shots;
+}
 
 // (#3244) RAYLIBGAME_GALLERY_ONLY="0,9,13": visit only these gallery indices (a quick look at a few buildings); unset: all
 static bool GalleryWanted(int i) {
@@ -38,7 +65,7 @@ SCENARIO("world/building-gallery") {
     s.tags = { "world", "gallery" };
     s.world = ScenarioWorld::Planet; // (the sandbox's plane is at sea level: no site is built there)
     s.args = { "--day" };
-    s.timeout = 460.0;
+    s.timeout = 560.0;
     s.step("14 v2 buildings round the start", 200.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -54,7 +81,7 @@ SCENARIO("world/building-gallery") {
         c.check("at least 12 of the 14 built", gGallery.size() >= 12, TextFormat("%d built", (int)gGallery.size()));
         return true;
     });
-    s.step("walk-by: 2.0 s of sim at each building, one grab each", 200.0, [](ScenarioCtx& c) {
+    s.step("walk-by: 2.0 s of sim at each building, one grab each", 300.0, [](ScenarioCtx& c) {
         while (gVisitT < 0.0 && gVisit < (int)gGallery.size() && !GalleryWanted(gVisit)) ++gVisit;
         if (gVisit >= (int)gGallery.size()) { foliageEnabled = true; return true; }
         if (gVisitT < 0.0) { // arriving: frame the building, start its 2.0 s
@@ -140,9 +167,10 @@ SCENARIO("world/building-gallery") {
             const StructurePlanResult& r = gGallery[gVisit];
             const Vector3 up = Vector3Normalize(r.centerLocal);
             if (r.hasDoor) {
-                // (7 m out, eye level with the door head, looking at the door: under the eaves, so a hood shows)
-                c.camera(Vector3Add(Vector3Add(r.doorLocal, Vector3Scale(r.doorOut, 7.0f)), Vector3Scale(up, -0.5f)),
-                         Vector3Add(r.doorLocal, Vector3Scale(up, -0.9f)), up);
+                // (#3244 part 12) the door with the most clear space in front (Structures_TestGalleryV2), from as far as it is
+                // clear (2..6 m), the eye about 1.6 m over the floor (the door head is 2.25 m), looking at the door's middle
+                c.camera(Vector3Add(Vector3Add(r.doorLocal, Vector3Scale(r.doorOut, r.doorDist)), Vector3Scale(up, -0.65f)),
+                         Vector3Add(r.doorLocal, Vector3Scale(up, -1.0f)), up);
                 foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gDetail = 1;
                 gCloseWait = c.T;
@@ -164,7 +192,30 @@ SCENARIO("world/building-gallery") {
             gCloseWait = -1.0;
             gDetail += 1;
         }
-        if (c.T - gVisitT >= (gVisit >= 12 ? 12.7 : 10.7)) { ++gVisit; gVisitT = -1.0; gPhase = 0; gDetail = 0; gCloseWait = -1.0; }
+        if (c.T - gVisitT >= tWindow + 0.5) {
+            // (#3244 part 12) this building's extra close-ups, one after the other, each grabbed 0.4 s after its camera moved
+            const std::vector<GalleryShot>& shots = GalleryShots();
+            while (gShotT < 0.0 && gShot < (int)shots.size() && shots[gShot].idx != gVisit) ++gShot;
+            if (gShot < (int)shots.size()) {
+                const GalleryShot& g = shots[gShot];
+                if (gShotT < 0.0) {
+                    const StructurePlanResult& r = gGallery[gVisit];
+                    const Vector3 up = Vector3Normalize(r.centerLocal);
+                    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+                    const Vector3 fwd = Vector3CrossProduct(side, up);
+                    auto at = [&](const float* q) { return Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(side, q[0]), Vector3Add(Vector3Scale(up, q[1]), Vector3Scale(fwd, q[2])))); };
+                    c.camera(at(g.e), at(g.t), up);
+                    foliageEnabled = false;
+                    gShotT = c.T;
+                } else if (c.T - gShotT >= 0.4) {
+                    c.grab(TextFormat("gallery-%02d-%s", gVisit, g.name.c_str()));
+                    gShotT = -1.0;
+                    ++gShot;
+                }
+                return false;
+            }
+            ++gVisit; gVisitT = -1.0; gPhase = 0; gDetail = 0; gCloseWait = -1.0; gShot = 0; gShotT = -1.0;
+        }
         return false;
     });
 }
