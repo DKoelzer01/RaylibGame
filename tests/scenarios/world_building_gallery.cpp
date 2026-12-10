@@ -12,7 +12,7 @@
 #include <vector>
 
 static std::vector<StructurePlanResult> gGallery;
-static int gVisit = 0;         // step 2: the building being visited
+static int gVisit = 0;          // step 2: the building being visited
 static double gVisitT = -1.0;  // step 2: c.T when the visit started (-1: not arrived yet)
 static bool gGrabDone = false; // step 2: this visit's grab taken
 static int gPhase = 0;         // step 2: close frames started (0..2)
@@ -22,20 +22,20 @@ SCENARIO("world/building-gallery") {
     s.tags = { "world", "gallery" };
     s.world = ScenarioWorld::Planet; // (the sandbox's plane is at sea level: no site is built there)
     s.args = { "--day" };
-    s.timeout = 400.0;
-    s.step("12 v2 buildings round the start", 200.0, [](ScenarioCtx& c) {
+    s.timeout = 460.0;
+    s.step("14 v2 buildings round the start", 200.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         const Vector3 home = c.spawnDirLocal(); // (round the start: the player may not be placed yet on a slow machine, #1555)
         const Vector3 here = Vector3Scale(home, c.field->radius + c.field->elevation(home));
-        gGallery = Structures_TestGalleryV2(c.world, *c.body, here, 12);
+        gGallery = Structures_TestGalleryV2(c.world, *c.body, here, 14);
         for (const StructurePlanResult& r : gGallery) {
             c.note(TextFormat("gallery %s parts %d ground %d issues %d", r.set.c_str(), r.parts, r.groundInside, (int)r.issues.size()));
             for (const std::string& q : r.issues) c.note("  issue " + q);
         }
         // (#3244) no tree between the camera (12 m up, 22 m to the side) and a building: a 28 m clearing round each one
         if (c.body->trees) for (const StructurePlanResult& r : gGallery) c.body->trees->addClearing(r.centerLocal, 28.0f);
-        c.check("at least 10 of the 12 built", gGallery.size() >= 10, TextFormat("%d built", (int)gGallery.size()));
+        c.check("at least 12 of the 14 built", gGallery.size() >= 12, TextFormat("%d built", (int)gGallery.size()));
         return true;
     });
     s.step("walk-by: 2.0 s of sim at each building, one grab each", 200.0, [](ScenarioCtx& c) {
@@ -87,12 +87,27 @@ SCENARIO("world/building-gallery") {
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
                 const Vector3 fwd = Vector3CrossProduct(side, up);
                 const Vector3 dir = ph == 6 ? side : ph == 7 ? Vector3Negate(side) : ph == 8 ? fwd : Vector3Negate(fwd);
-                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 1.4f), Vector3Scale(dir, -11.0f)));
-                c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.4f)), up);
+                // (eye 3.2 m: the building sits in a dug pit with the grass at its rim, so 1.4 m looked through grass)
+                const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 3.2f), Vector3Scale(dir, -11.0f)));
+                c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.8f)), up);
                 gPhase = ph + 1;
                 gCloseWait = c.T;
             }
-        if (c.T - gVisitT >= 9.5) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
+        // the 2-storey buildings (12, 13): four frames at balcony height (5.5 m up, 9 m out, looking at 4 m) from the four sides
+        if (gVisit >= 12)
+            for (int ph = 10; ph < 14; ++ph)
+                if (gPhase == ph && c.T - gVisitT >= 1.6 + 0.6 * ph) {
+                    const StructurePlanResult& r = gGallery[gVisit];
+                    const Vector3 up = Vector3Normalize(r.centerLocal);
+                    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 1, 0 }));
+                    const Vector3 fwd = Vector3CrossProduct(side, up);
+                    const Vector3 dir = ph == 10 ? side : ph == 11 ? Vector3Negate(side) : ph == 12 ? fwd : Vector3Negate(fwd);
+                    const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 5.5f), Vector3Scale(dir, -9.0f)));
+                    c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 4.0f)), up);
+                    gPhase = ph + 1;
+                    gCloseWait = c.T;
+                }
+        if (c.T - gVisitT >= (gVisit >= 12 ? 11.5 : 9.5)) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
         return false;
     });
 }

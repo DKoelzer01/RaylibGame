@@ -1845,7 +1845,8 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
     static const char* kGalleryKinds[] = { "cottage", "hall", "hab", "depot", "temple", "workshop" };
     int k = 0;
     for (int i = 0; i < n; ++i) {
-        const char* kindName = kGalleryKinds[i % 6];
+        const bool twoStorey = i >= 12; // (#3244, manual edit, gallery) 12: a 2-storey medieval cottage, 13: a 2-storey steampunk hall
+        const char* kindName = twoStorey ? (i == 12 ? "cottage" : "hall") : kGalleryKinds[i % 6];
         const StructKind* kd = StructKind_Get(kindName);
         if (kd == nullptr) continue;
         std::vector<std::string> cultures;
@@ -1853,7 +1854,8 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         if (cultures.empty()) continue;
         SiteBrief brief;
         brief.building = kindName; brief.culture = cultures[(i / 6) % (int)cultures.size()];
-        brief.size = i < 6 ? "small" : "medium"; brief.storeys = kd->storeysMin;
+        if (twoStorey) brief.culture = i == 12 ? "medieval" : "steampunk";
+        brief.size = i < 6 ? "small" : "medium"; brief.storeys = twoStorey ? 2 : kd->storeysMin;
         static const float kGalleryWear[] = { 0.f, 0.4f, 0.85f }; // (#3244 E12) design R6: wear 0 / 0.4 / 0.85, every kind shown at two
         brief.wear = i >= 6 ? 0.f : kGalleryWear[1 + i % 2]; // (#3244 D6) the medium row is unworn so the detail shows; the small row wears 0.4 / 0.85 (manual edit, gallery tuning)
         uint32_t h = Hash((uint64_t)(i + 1));
@@ -1862,13 +1864,16 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         // (of 60) whose plan holds a chimney or smokestack that was built (Column blocks), so one shows on camera.
         const bool wantStack = i >= 6 && (brief.culture == "medieval" || brief.culture == "steampunk");
         bool okBuilt = false;
-        for (int t = 0; t < (wantStack ? 60 : 1) && !okBuilt; ++t) {
+        for (int t = 0; t < (wantStack || twoStorey ? 60 : 1) && !okBuilt; ++t) {
             const uint32_t ht = Hash((uint64_t)(i + 1) + 1000ull * (uint64_t)t);
             SpBuilt tb; std::vector<SpIssue> ti;
             if (!StructPlan_BuildV2(brief, ht, tb, ti)) continue;
-            int stackN = 0;
-            for (size_t bi = 0; bi < tb.parts.size() && bi < tb.roles.size(); ++bi)
+            int stackN = 0, deckN = 0;
+            for (size_t bi = 0; bi < tb.parts.size() && bi < tb.roles.size(); ++bi) {
                 if ((tb.parts[bi].type == PartType::Block || tb.parts[bi].type == PartType::Cube) && tb.roles[bi] == SpRole::Column) ++stackN;
+                if (tb.parts[bi].type == PartType::Slab2 && tb.roles[bi] == SpRole::Trim) ++deckN; // (a balcony deck)
+            }
+            if (twoStorey && deckN == 0 && t + 1 < 60) continue;
             if (wantStack && stackN == 0 && t + 1 < 60) continue;
             built = tb; iss = ti; h = ht; okBuilt = true;
         }
