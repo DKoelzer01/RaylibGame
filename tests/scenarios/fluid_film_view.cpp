@@ -6,8 +6,9 @@
 // which is body-aligned, is nearly level with the ground there) and "diag" the eight (+-1, +-1, +-1) directions (the lattice is oblique
 // to the local horizontal). The first candidate with a gentle slope (4-12 degrees over 8 m) within 120 m wins; the choice is noted.
 // Views, seconds after the pour starts (the pour ends at 2 s; the first view is cued, so --record-on-cue starts there):
-//   30-38 near, low angle (4 m beside the film, 1.5 m up) | 38-46 near, from above (4 m up) | 46-56 far (45 m beside, 18 m up)
-//   56-72 near, low angle, with the film disturbed at 56 s (0.1 m^3 poured into its upper part) | 72-82 far.
+//   30-38 near, low angle (4 m beside the film, 1.5 m up) | 38-46 near, from above (4 m up) | 46-54 far 30 m (12 m up) |
+//   54-62 far 45 m (18 m up) | 62-78 near, low angle, with the film disturbed at 62 s (0.1 m^3 poured into its upper part) |
+//   78-88 far 45 m. Each view start notes which bricks hold water and whether each is moving (draws films) or asleep.
 // Evaporation is off (RAYLIBGAME_FLUID_NOEVAP=1) so the films stand through the whole window; run with RAYLIBGAME_FILM_HOLD=0 for the
 // per-brick `moving` flag's hold to be 1 step instead of 5 s (fluid.cpp FilmHoldSteps).
 #include "scenario.h"
@@ -18,6 +19,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace {
 struct State {
@@ -100,18 +102,52 @@ void Count(ScenarioCtx& c, int& thin, int& deep) {
 }
 
 struct View { const char* name; double from; };
-constexpr View kViews[] = { { "near low", 30.0 }, { "near above", 38.0 }, { "far", 46.0 }, { "near low, disturbed", 56.0 }, { "far, after the disturbance", 72.0 } };
-constexpr double kEnd = 82.0;
+constexpr View kViews[] = { { "near low", 30.0 }, { "near above", 38.0 }, { "far 30 m", 46.0 }, { "far 45 m", 54.0 }, { "near low, disturbed", 62.0 }, { "far 45 m, after the disturbance", 78.0 } };
+constexpr int kViewCount = (int)(sizeof kViews / sizeof kViews[0]);
+constexpr int kDisturbView = 4;
+constexpr double kEnd = 88.0;
 
 void Place(ScenarioCtx& c, int view) {
     const Vector3 mid = S.haveMid ? S.mid : Vector3Add(S.top, Vector3Scale(S.down, 4.0f));
     Vector3 eye;
     switch (view) {
-    case 0: case 3: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 4.0f), Vector3Scale(S.up, 1.5f))), 1.5f); break;
+    case 0: case 4: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 4.0f), Vector3Scale(S.up, 1.5f))), 1.5f); break;
     case 1: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 1.0f), Vector3Scale(S.up, 4.0f))), 3.0f); break;
+    case 2: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 30.0f), Vector3Scale(S.up, 12.0f))), 6.0f); break;
     default: eye = Eye(c, Vector3Add(mid, Vector3Add(Vector3Scale(S.side, 45.0f), Vector3Scale(S.up, 18.0f))), 6.0f); break;
     }
     c.camera(eye, mid, S.up);
+}
+
+// The state of the bricks holding the film: for each brick with water, its place along the slope (u, metres down from the film's centre)
+// and across it (v), the wet and thin cells (fill 1-63) it holds, and whether it is `moving` (awake or easing: it draws films) or asleep.
+void NoteBricks(ScenarioCtx& c, const char* view) {
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    if (!snap) return;
+    std::string out;
+    int shown = 0, wetBricks = 0, movingBricks = 0, thinAsleep = 0;
+    for (const WaterField::Site& site : snap->sites) {
+        if (site.body != c.body->id) continue;
+        for (const auto& kv : site.bricks) {
+            const WaterField::Brick& b = *kv.second;
+            int wet = 0, thin = 0;
+            for (int i = 0; i < WaterField::kBrick3; ++i) {
+                if (b.fill[i] == 0) continue;
+                ++wet;
+                if (b.fill[i] < 64) ++thin;
+            }
+            if (wet == 0) continue;
+            ++wetBricks;
+            if (b.moving) ++movingBricks; else thinAsleep += thin;
+            const int64_t k = kv.first;
+            Vector3 lo, hi;
+            site.brickBounds((int)((k >> 22) & 0x7FF) - 1024, (int)((k >> 11) & 0x7FF) - 1024, (int)(k & 0x7FF) - 1024, lo, hi);
+            const Vector3 d = Vector3Subtract(Vector3Scale(Vector3Add(lo, hi), 0.5f), S.haveMid ? S.mid : S.top);
+            if (shown++ < 14)
+                out += TextFormat(" (u%+.0f v%+.0f: %d wet, %d thin, %s)", Vector3DotProduct(d, S.down), Vector3DotProduct(d, S.side), wet, thin, b.moving ? "MOVING" : "asleep");
+        }
+    }
+    c.note(TextFormat("bricks at view '%s': %d with water, %d moving, %d thin cells in sleeping bricks;%s", view, wetBricks, movingBricks, thinAsleep, out.c_str()));
 }
 
 void Build(ScenarioDef& s, bool axis) {
@@ -149,7 +185,8 @@ void Build(ScenarioDef& s, bool axis) {
     });
     s.step("pour, wait, and look at the film from five views", 200.0, [](ScenarioCtx& c) {
         if (c.t < 0.1) S.nextPour = 0.0;
-        const int view = c.t >= kViews[4].from ? 4 : c.t >= kViews[3].from ? 3 : c.t >= kViews[2].from ? 2 : c.t >= kViews[1].from ? 1 : 0;
+        int view = 0;
+        while (view + 1 < kViewCount && c.t >= kViews[view + 1].from) ++view;
         Place(c, view);
         if (c.t >= S.nextPour && c.t < 2.0) { // 1 m^3 at the slope's top, 0.05 m^3 each 0.1 s
             S.nextPour = c.t + 0.1;
@@ -164,9 +201,10 @@ void Build(ScenarioDef& s, bool axis) {
             c.note(TextFormat("view '%s' at %.0f s: %d thin cells (fill 1-63), %d deeper", kViews[view].name, c.t, thin, deep));
             c.metric(TextFormat("thin cells at view %d", view), thin, "cells", false);
             c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
+            NoteBricks(c, kViews[view].name);
         }
-        // Disturb the edge: 0.1 m^3 into the film's upper part at the start of view 3.
-        if (c.t >= kViews[3].from && !S.disturbed) {
+        // Disturb the edge: 0.1 m^3 into the film's upper part at the start of the disturbed view.
+        if (c.t >= kViews[kDisturbView].from && !S.disturbed) {
             S.disturbed = true;
             for (int i = 0; i < 5; ++i) Fluid::Pour(*c.body, Vector3Add(Vector3Add(S.top, Vector3Scale(S.down, 2.0f)), Vector3Scale(S.up, 0.3f)), 0.02f);
         }
