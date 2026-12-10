@@ -28,6 +28,8 @@
 #include "terraintool.h"
 #include "buildtool.h"
 #include "belttool.h" // (#2054) belt runs laid and taken up for clients
+#include "microledger.h" // (#3405) microblock charges and refunds in centi
+#include "microstamp.h"
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "plots.h"
@@ -1205,7 +1207,7 @@ namespace {
     int animalBites = 0;
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1277,17 +1279,18 @@ namespace {
             ++animalBites;
             return rh;
         };
-        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
+        if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
     bool DropOverflowGear(const std::string& body, const DVec3& at, const std::string& who, const InvSlot& s) { return Combat_DropFor(body, at, s, who); } // (#3474) a pile owned by the player
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
-    void CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
+    bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
         TeamEvent(session, "count", "slain");
         auto rit = remotes.find(session);
-        if (rit == remotes.end()) return;
+        if (rit == remotes.end()) return false; // (#3515) the hitter left: nothing was credited, the loot falls where it died
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
@@ -1304,6 +1307,7 @@ namespace {
                     if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
             }
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
+        return true;
     }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
@@ -2298,6 +2302,60 @@ namespace {
         SendInventoryDeltas(conn, rm.inventory, before);
         ++partsApplied;
     }
+    // (#3405) A client's micro tool: boxes of bits in or out of the plot (mode 0 Add, 1 Remove), charged or refunded
+    // through the player's micro credit ledger. Everyone gets the edit, so every client's Plot::micro matches.
+    void OnMicroRequest(Scene& world, uint32_t conn, uint32_t session, Remote& rm, Planetoid& p, const MsgPartRequest& q) {
+        Plot* plot = p.plots ? p.plots->byId(q.plot) : nullptr;
+        if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
+        static const bool stampsLoaded = MicroStamps_Load(); (void)stampsLoaded;
+        NetMicro expanded;
+        if (q.micro.mode == 2) {
+            if (!MicroStamp_ToBoxes(q.micro, expanded)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        } else expanded = q.micro;
+        const NetMicro& m = expanded;
+        if (m.mode > 1 || m.boxes.empty() || m.boxes.size() > kNetMicroBoxesMax || (m.mode == 0 && m.material >= BuildMaterialCount())) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        for (const NetMicroBox& b : m.boxes) {
+            Vector3 probes[9];
+            plot->microBoxProbes(m, b, probes);
+            if (!InBuildReach(world, rm, q.body, probes[0], p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
+            for (const Vector3& at : probes) if (ClaimBlocks(session, &p, at)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; } // the centre and the corners: no box reaches into a claim
+        }
+        const std::string item = GetBuildMaterial(m.material).item;
+        if (m.mode == 0 && !rm.creative) {
+            int64_t vol = 0; // bits the boxes ask for
+            for (const NetMicroBox& b : m.boxes) vol += (int64_t)b.sx * b.sy * b.sz;
+            MicroLedger tmp = rm.inventory.microCredit;
+            const int need = MicroLedger_Charge(tmp, m.material, vol);
+            if (std::llround(rm.inventory.amount(item) * 100.0) < need) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
+        }
+        const MicroResult res = plot->microApplyNet(m);
+        if (!res.ok && res.added == 0 && !res.changed) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+        if (m.mode == 0 && res.added == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+        if (m.mode == 1 && !res.changed) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+        std::map<std::string, double> before;
+        if (m.mode == 0 && !rm.creative) {
+            before.emplace(item, rm.inventory.amount(item));
+            const int centi = MicroLedger_Charge(rm.inventory.microCredit, m.material, res.added);
+            rm.inventory.removeAmount(item, centi / 100.0);
+        } else if (m.mode == 1 && !rm.creative) {
+            for (const auto& [mat, bits] : res.removed) {
+                const std::string it2 = GetBuildMaterial(mat).item;
+                before.emplace(it2, rm.inventory.amount(it2));
+                const int centi = MicroLedger_Refund(rm.inventory.microCredit, mat, bits);
+                if (centi > 0) {
+                    const double had = rm.inventory.amount(it2);
+                    rm.inventory.addAmount(it2, centi / 100.0);
+                    const int got = (int)std::llround((rm.inventory.amount(it2) - had) * 100.0);
+                    if (got < centi) MicroLedger_PutBack(rm.inventory.microCredit, mat, centi - got); // a full inventory, or an item held in whole units: the rest waits as credit, nothing is lost
+                }
+            }
+        }
+        MsgPlotEdit out; out.session = session; out.seq = q.seq; out.op = NetPartOp::Micro; out.body = q.body; out.plot = plot->id; out.micro = m;
+        SendToJoined(out);
+        rm.partTokens -= 1.0;
+        SendInventoryDeltas(conn, rm.inventory, before);
+        ++partsApplied;
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -2308,6 +2366,7 @@ namespace {
         if (rm.partTokens < 0.999) { RefusePart(conn, q.seq, NetPartRefusal::Rate); return; }
         std::map<std::string, double> before;
         if (q.op == NetPartOp::BeltAdd || q.op == NetPartOp::BeltRemove) { OnBeltRequest(world, conn, session, rm, *p, q); return; }
+        if (q.op == NetPartOp::Micro) { OnMicroRequest(world, conn, session, rm, *p, q); return; }
         if (q.op == NetPartOp::Form) { // (#1429 PR 3) the wrench on a multiblock controller: the server validates and tells everyone
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
@@ -2545,7 +2604,7 @@ namespace {
         for (auto& o : world.objects) {
             Planetoid* p = dynamic_cast<Planetoid*>(o.get());
             if (!p || !p->netId) continue;
-            if (p->plots && p->plots->partCount() > 0) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
+            if (p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
             if (p->edits && !p->edits->empty()) snaps.push_back({ p->netId, p->edits }); // immutable: later edits make a new one
         }
         job.regions = std::async(std::launch::async, [snaps]() {
@@ -3761,6 +3820,23 @@ TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
     EXPECT_TRUE(Combat_GraveList().empty());
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
+}
+
+// (#3515) A session that is gone: nothing is credited (its drops fall where the animal died).
+TEST(HostLoot, UnknownSessionIsNotCredited) {
+    const uint32_t id = 0xF3516;
+    remotes.erase(id);
+    EXPECT_FALSE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+}
+
+// (#3515) A joined session: the drops go into the bag the server keeps.
+TEST(HostLoot, KnownSessionIsCredited) {
+    const uint32_t id = 0xF3517;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    EXPECT_TRUE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
