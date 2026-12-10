@@ -1981,9 +1981,8 @@ namespace {
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return {};
         const Inventory& inv = rit->second.inventory;
-        // (#3472) The client's copy by its record: findInstance looks the record up among the player's own cells, so a record
-        // the player does not hold takes no data here.
-        if (Composed_Is(held) && item == held && !data.empty()) { const int cell = inv.findInstance(held, data); if (cell >= 0) return data; }
+        // (#3472) The client's copy by its record, "" for a copy with none: findInstance looks it up among the player's own cells.
+        if (item == held) { if (inv.findInstance(held, data) >= 0) return data; }
         for (const InvSlot& c : inv.grid()) if (c.id == held && c.hasData()) return c.data;
         return {};
     }
@@ -3767,6 +3766,22 @@ TEST(HostMelee, NoRecordOrAnUnknownOneTakesTheFirstCopy) {
     EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", "r=9;a=add_cold:1"), rare) << "an unknown record";
     EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_axe", plain), rare) << "another item's record is ignored";
     EXPECT_EQ(RemoteHeldData(id, "stone"), "") << "not composed";
+    remotes.erase(id); sessions.pop_back();
+}
+
+// (#3472) A joined player swinging a plain weapon with no record: the copy without one is theirs, not the bag's rare copy.
+TEST(HostMelee, ARecordlessCopyIsNotTheRareOne) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string rare = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+
+    const uint32_t id = 0xF3474u;
+    Session s; s.id = id; s.loadout.session = id; s.loadout.held = "weapon_sword"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    ASSERT_GE(r.inventory.addInstance("weapon_sword", rare), 0);
+    r.inventory.add("weapon_sword", 1);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", ""), "");
+    EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", "").extraAmount, 0.0f);
+    EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
     remotes.erase(id); sessions.pop_back();
 }
 #endif
