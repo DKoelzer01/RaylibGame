@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "damagenumbers.h"
 #include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
 #include "simclock.h"
@@ -142,7 +143,16 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
 
 void Combat_CurePoison(PlayerSession& s) { Status_CurePoison(s.survival.status); } // (#1215) a herb, when it exists
 
-DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) { return Combat_DamageFor(s.survival, s.player, e); }
+DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
+    const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
+    // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
+    if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
+        float p1 = 0.0f, p2 = 0.0f;
+        DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
+        DamageNumbers_Taken(s.player.position, s.player.up, e.hasSource, e.source, p1, e.type, p2, e.extraType);
+    }
+    return r;
+}
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
 DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e) {
     DamageResult r;

@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "buildtool.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "fluid.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -112,7 +113,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
     if (h.what == ProjEvent::Creature && h.creature >= 0 && h.creature < Animals_Count()) {
         survival.lastDealtAt = SimTime();
         ++gHits;
-        Animals_HitEvent(h.creature, ShotDamage(h, body));
+        { const DamageEvent se = ShotDamage(h, body); float dealt = 0.0f; Animals_HitEvent(h.creature, se, &dealt); if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, false, false); }
     }
     Land(h, body);
     Animals_FxEnded(h.id); // (a host's clients fly it too)
