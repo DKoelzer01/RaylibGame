@@ -30,6 +30,20 @@ struct State {
     Vector3 at(float x, float y, float z) const { return plot->toBody({ x, y, z }); } // plot metres -> body-local
     float floorTop() const { return (base.y + 1) * kCellSize; }
     float cell(int c, int b) const { return (b + c + 0.5f) * kCellSize; } // a pen cell's centre (plot metres)
+    // The fastest current the mesher draws over the pen's four corner cells (#3417), m/s: the solver's own, published by CPU and
+    // GPU alike; -1 when a cell has none (the mesher would then estimate it from the slope).
+    float drawnCurrent(const Planetoid& body) const {
+        float worst = 0.0f;
+        for (int a = 0; a < 2; ++a)
+            for (int b = 0; b < 2; ++b) {
+                const int ca = a ? kPen - 1 : 1, cb = b ? kPen - 1 : 1;
+                const float v = Fluid::DrawnCurrentAt(body, at(cell(ca, base.x), floorTop() + 0.1f, cell(cb, base.z)));
+                if (v < 0.0f) return -1.0f;
+                worst = std::max(worst, v);
+            }
+        return worst;
+    }
+    double slosh = 0.0; // the fastest drawn current over the pool while it sloshes after the block (first 3 s)
     // The water surface over the pen's corner cell (1, 1), away from the block: metres over the floor.
     double level(const Planetoid& body) const {
         const float h = Fluid::SurfaceAbove(body, at(cell(1, base.x), floorTop() + 0.1f, cell(1, base.z)), 1.5f);
@@ -85,6 +99,7 @@ void Build(ScenarioDef& s) {
                 for (int z = 2; z <= 3; ++z)
                     S.cubes += S.plot->place(Part{ PartType::Cube, { S.base.x + x, S.base.y + 1, S.base.z + z }, 0, mat }) >= 0;
         }
+        if (c.t < 3.0) S.slosh = std::max(S.slosh, (double)S.drawnCurrent(*c.body));
         return c.t > 12.0;
     });
     s.step("report", 1.0, [](ScenarioCtx& c) {
@@ -100,6 +115,14 @@ void Build(ScenarioDef& s) {
         c.lt("volume after + displaced equals the volume before (0.01 m^3)", std::fabs(S.v1 + displaced - S.v0), 0.01);
         c.lt("nothing was displaced out of the pen (room above)", displaced, 0.01);
         c.gt("the level rose over the block (m)", S.level1 - S.level0, 0.08);
+        // The drawn current (#3417, #3418): the solver's, in CPU and GPU lockstep alike (a slope estimate drew a sloshing
+        // pool as a ~2 m/s river with foam). It is real while the water sloshes and ~0 once it rests.
+        const float rest = S.drawnCurrent(*c.body);
+        c.metric("drawn current while sloshing (first 3 s)", S.slosh, "m/s", false);
+        c.metric("drawn current at rest", rest, "m/s", false);
+        c.gt("the solver's current is published over the pool (-1: none)", rest, -0.5);
+        c.lt("a closed pool draws no river current once it rests (m/s, GUESS bound)", rest, 0.1);
+        c.lt("and a sloshing one stays under water.fs's foam threshold (m/s; measured 0.66 GPU, 0.68 CPU)", S.slosh, 1.0);
         return true;
     });
 }

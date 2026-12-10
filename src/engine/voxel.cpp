@@ -4727,7 +4727,9 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                         auto currentAt = [&](Vector3 q, Vector3& dir, float& speed) {
                             Vector3 down; float grade;
                             if (sim.simFlow(q, dir, speed)) return true;
-                            if (sim.slope(q, kind, down, grade) && grade > 1e-4f) {
+                            // Only where the water is awake (#3417): a steady-state river formula on a slope the solver has put to
+                            // sleep is a frozen tilt (<= 1.6 cm), not a stream - it drew a resting pool as a 1-2 m/s river.
+                            if (sim.moving(q) && sim.slope(q, kind, down, grade) && grade > 1e-4f) {
                                 dir = down;
                                 speed = std::min(4.0f, powf(std::max(0.05f, sim.depthBelow(q, kind)), 2.0f / 3.0f) * sqrtf(grade) / 0.03f);
                                 return true;

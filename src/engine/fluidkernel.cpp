@@ -894,6 +894,34 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
 
 float HalfRound(float f) { return H(f); } // tests (#968): the half rounding the shader's packHalf2x16 must match
 
+// The drawn current (#677, #3418): the CPU twin of fluid_flowpack.comp's column branch. The column kernel stores a run's pair
+// flows (Q, and the units each pair planned) in the run's BOTTOM cell and nothing in the cells above, so the current is read
+// there and spread over the run's wetted depth, not from the surface cell (which is empty: deep water drew no current).
+void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out) {
+    const float cs = p.cellSize, unitFlow = 1.0f / (p.dt * p.units); // unitFlow: m^3/s for one unit moved a substep
+    for (int col = 0; col < 256; ++col) {
+        float depth = 0.0f, vx = 0.0f, vy = 0.0f; // m, m/s
+        int bottom = -1;
+        for (int z = 0; z < 16; ++z) {
+            const int gi = slot * 4096 + col + 256 * z;
+            const uint32_t c = g.a[gi];
+            if ((c & 255u) == 0u || (((c >> 8) & 255u) & 1u)) { depth = 0.0f; bottom = -1; continue; }
+            if (bottom < 0) bottom = gi;
+            depth += (float)(c & 255u) / 255.0f * cs;
+            bool top = true;
+            if (z + 1 < 16) { const uint32_t a = g.a[gi + 256]; top = (a & 255u) == 0u || (((a >> 8) & 255u) & 1u); }
+            if (!top) continue;
+            const Vec4 Q = g.faceN[(size_t)2 * bottom], U = g.faceN[(size_t)2 * bottom + 1];
+            const auto sgn = [](float v) { return v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : 0.0f; };
+            const float area = cs * std::max(depth, 0.02f);
+            vx = (sgn(Q.x) * U.x - sgn(Q.z) * U.z) * unitFlow / area;
+            vy = (sgn(Q.y) * U.y - sgn(Q.w) * U.w) * unitFlow / area;
+        }
+        out[2 * col] = (int16_t)std::clamp(std::round(vx * 100.0f), -32000.0f, 32000.0f);
+        out[2 * col + 1] = (int16_t)std::clamp(std::round(vy * 100.0f), -32000.0f, 32000.0f);
+    }
+}
+
 } // namespace FluidKernel
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1043,6 +1071,33 @@ TEST(FluidKernel, ThickSheetOnTheSameSlopeDrains) {
     EXPECT_GT(fillBrick2, 1000u) << "a 60-unit sheet should run down the slope into brick 2";
     EXPECT_EQ(TotalFill(g), before) << "and no water is created or lost";
     printf("thick sheet: units in brick 2 after 5 s: %llu\n", (unsigned long long)fillBrick2);
+}
+
+// #3418: the drawn current of a deep column that moves. The column kernel stores the pair flows in the run's bottom cell, the
+// surface cell's record is empty: reading it drew 0 in water deeper than one cell. A pool held by a dam draws ~0.
+TEST(FluidKernel, DeepMovingColumnPublishesItsCurrent) {
+    Params p = WaterParams();
+    p.columns = true;
+    int16_t cur[512];
+    // The dam taken away: 11 cells of water spread east over the floor.
+    Grid g = DamBreak(3, true);
+    RunSubsteps(g, p, 40);
+    ColumnCurrent(g, p, 0, cur);
+    int fastest = 0;
+    for (int x = 4; x < 8; ++x) {
+        const int east = cur[2 * (x + 16 * 8)];
+        EXPECT_GE(east, 0) << "column " << x << " runs towards +x";
+        fastest = std::max(fastest, east);
+        EXPECT_LT(std::abs(cur[2 * (x + 16 * 8) + 1]), 5) << "and not sideways";
+    }
+    EXPECT_GT(fastest, 10) << "a moving 11-cell column draws over 10 cm/s east";
+    // The same water behind its dam stands still.
+    Grid still = DamBreak(3, false);
+    RunSubsteps(still, p, 40);
+    ColumnCurrent(still, p, 0, cur);
+    int worst = 0;
+    for (int i = 0; i < 512; ++i) worst = std::max(worst, (int)std::abs(cur[i]));
+    EXPECT_LT(worst, 5) << "a pool behind its dam draws under 5 cm/s";
 }
 
 // Measures, does not gate (#2762): a 0.2 % bed's per-pair head difference is 0 or 1 unit, under the dH >= 2 gate, so nothing is planned.
