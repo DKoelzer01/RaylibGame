@@ -63,6 +63,17 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   writes. The GPU's flow pack (`fluid_flowpack.comp`) writes the tiles of the bricks a dispatch lists; the publish computes
   the same records on the CPU and uploads them for the rest (CPU mode, sleeping bricks, a fresh tile). The two rules must
   return equal words: `fluid/column-records` (`RAYLIBGAME_WATER_HF_CHECK=1` compares every tile every lockstep tick).
+- Water height surface (#3451, phase 2 of #3449; `RAYLIBGAME_WATER_HF=1` and `RAYLIBGAME_WATER_HF_DRAW=1`, both off by
+  default): `WaterHF::Draw` (waterhf.cpp, from `Planetoid::drawTransparent` before the chunk water) draws each tile within
+  56 m (GUESS) as 256 quads, one per simple column; `resources/water_surface.vs` reads the tile buffer through a buffer
+  texture and resolves each corner from the up-to-four columns round it (the miplands join rule, MIT: notice in the shader
+  and THIRD_PARTY_NOTICES.md), across brick borders through the tile's neighbour words and one brick layer up or down;
+  `water.fs` shades it (program `Scene::waterSurface`, which gets every uniform `water` gets). Tiles are placed from one
+  anchor per body under `localModel` (doubles), offsets in floats. A brick's "up" is its site's up (the radial direction
+  at the site's origin), up to 256 m / radius off the local radial at a site's edge. No hand-over yet: the marched mesh
+  still draws everything, and the stencil lets the grid (drawn first) show where both are. Not yet: blending between
+  ticks (phase 3), side quads at open drops, films. C++ twin `WaterHF::CornerAt`; scenario `water/height-surface` reads
+  the drawn vertices back (transform feedback) and compares.
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).

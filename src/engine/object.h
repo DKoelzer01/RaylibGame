@@ -53,6 +53,7 @@ struct RenderContext {
     int sunOccluderLoc = -1;              // lighting shader "sunOccluder" (a planet blocking the sun)
     Material* waterMaterial = nullptr;    // sea surface (water shader); drawn in the transparent pass
     int waterTexOriginLoc = -1, waterClipLoc = -1, waterOccluderLoc = -1;
+    Shader* waterSurfaceShader = nullptr; // the height surface of near simulated water (#3451, waterhf.h); null with its switches off
     int chunkClipLoc = -1;                // lighting shader "chunkClipMax" (chunk-local overlap clipping)
     Shader* grassShader = nullptr;        // foliage: grass tufts (drawn after the opaque terrain)
     int grassModelLoc = -1, grassOccluderLoc = -1;
