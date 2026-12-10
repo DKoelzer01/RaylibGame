@@ -2048,29 +2048,37 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             if (fp[0].first.y - lo.y >= 6) continue; // (ground floor only)
             const Int3 a = axisOf(fp[0].first), c = fp[0].first;
             const bool outside = plot->partAt({ c.x + 4 * a.x, c.y, c.z + 4 * a.z }) < 0 && plot->partAt({ c.x + 5 * a.x, c.y, c.z + 5 * a.z }) < 0; // (nothing 2-2.5 m out: an outside wall)
-            if (p.type == PartType::Arch && outside) {
-                // c is the arch's first cell (the door head row), a the outward step.
-                int clear = 0; // cells of free space straight out, in the band from 1 m under the door head to the head
-                for (int k = 1; k <= 12; ++k) {
-                    bool blocked = false;
-                    for (int dy = -2; dy <= 0 && !blocked; ++dy) {
-                        const Int3 q{ c.x + k * a.x, c.y + dy, c.z + k * a.z };
-                        if (plot->partAt(q) >= 0) blocked = true;
-                        else if (body.densityAt(plot->toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize })) >= ISO_LEVEL) blocked = true; // a bank
+            if (p.type == PartType::Arch) {
+                // c is the arch's first cell (the door head row). Try the four horizontal directions: the way out is the one
+                // with the most free space in front (a lane 5 cells wide) and nothing overhead (inside, the roof and floors are overhead).
+                static const Int3 kDirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                for (const Int3& d : kDirs) {
+                    const Int3 s{ d.z, 0, d.x }; // sideways
+                    auto freeCell = [&](Int3 q) {
+                        if (plot->partAt(q) >= 0) return false;
+                        return body.densityAt(plot->toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize })) < ISO_LEVEL; // (no bank)
+                    };
+                    int clear = 0; // cells of free space straight out, in the band from 1 m under the door head to the head
+                    for (int k = 1; k <= 12; ++k) {
+                        bool blocked = false;
+                        for (int dy = -2; dy <= 0 && !blocked; ++dy)
+                            for (int w = (k >= 3 ? -2 : 0); w <= (k >= 3 ? 2 : 0) && !blocked; ++w) // (the lane widens 1 m out from the wall)
+                                if (!freeCell({ c.x + k * d.x + w * s.x, c.y + dy, c.z + k * d.z + w * s.z })) blocked = true;
+                        if (blocked) break;
+                        clear = k;
                     }
-                    if (blocked) break;
-                    clear = k;
-                }
-                bool overhead = false; // a part over the way out (a gantry, a balcony): the camera would stand under it
-                for (int k = 2; k <= clear && !overhead; ++k)
-                    for (int dy = 1; dy <= 10 && !overhead; ++dy)
-                        if (plot->partAt({ c.x + k * a.x, c.y + dy, c.z + k * a.z }) >= 0) overhead = true;
-                const int score = clear - (overhead ? 8 : 0);
-                if (score > bestDoor) {
-                    bestDoor = score;
-                    auto o = outward(c);
-                    r.hasDoor = true; r.doorLocal = o.first; r.doorOut = o.second;
-                    r.doorDist = std::clamp(0.5f * (float)clear - 0.5f, 2.0f, 6.0f);
+                    bool overhead = false; // a part over the way out (a roof, a gantry, a balcony)
+                    for (int k = 2; k <= clear && !overhead; ++k)
+                        for (int dy = 1; dy <= 14 && !overhead; ++dy)
+                            if (plot->partAt({ c.x + k * d.x, c.y + dy, c.z + k * d.z }) >= 0) overhead = true;
+                    const int score = clear - (overhead ? 20 : 0);
+                    if (score > bestDoor) {
+                        bestDoor = score;
+                        const Vector3 p0 = plot->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+                        const Vector3 p1 = plot->toBody({ (c.x + d.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + d.z + 0.5f) * kCellSize });
+                        r.hasDoor = true; r.doorLocal = p0; r.doorOut = Vector3Normalize(Vector3Subtract(p1, p0));
+                        r.doorDist = std::clamp(0.5f * (float)clear - 0.5f, 2.0f, 6.0f);
+                    }
                 }
             }
             if (!r.hasWindow && p.type == PartType::Pane2 && outside) { auto o = outward(fp[0].first); r.hasWindow = true; r.windowLocal = o.first; r.windowOut = o.second; }
