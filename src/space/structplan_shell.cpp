@@ -57,6 +57,14 @@ int SpOrientX(const Int3& dir) {
     }
     return 0;
 }
+// (#3244 P1) The orientation whose local +z points along (dx, 0, dz) and whose local +y stays up, or 0 when none does.
+static uint8_t SpOrientFacing(int dx, int dz) {
+    for (int o = 0; o < 24; o++) {
+        const int* m = Orientation(o);
+        if (m[2] == dx && m[5] == 0 && m[8] == dz && m[1] == 0 && m[4] == 1 && m[7] == 0) return (uint8_t)o;
+    }
+    return 0;
+}
 // The bu of every door gap (floor, bx, by); with gw >= 2 also the second bu of a wide gap, kept only when it is a
 // non-corner edge bu of the same side, so a window never starts inside a door.
 std::set<std::array<int, 3>> SpDoorGapBUs(const StructPlan& p, const SpLayout& L, const std::vector<SpDoor>& doors, int gw) {
@@ -313,8 +321,33 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         for (int lv = 0; lv < levels; ++lv) {
             if (gaps.count({ k, bx, by, lv })) continue;
             if (windowSet.count({ k, bx, by, lv, oX }) || windowSet.count({ k, bx, by, lv, oZ })) {
-                add(Part{ PartType::WindowFrame, { 2 * bx, base + 2 * lv, 2 * by },
-                         (uint8_t)(windowSet.count({ k, bx, by, lv, oZ }) ? oZ : oX), winM }, SpRole::Window);
+                if (st->windowRecess) { // (#3244 P1) glass set into the wall: the outer cell layer stays empty (a reveal)
+                    const bool lineXw = windowSet.count({ k, bx, by, lv, oX }) != 0;
+                    const int odx = lineXw ? 0 : (ext(k, bx, by, -1, 0) ? -1 : 1);
+                    const int odz = lineXw ? (ext(k, bx, by, 0, -1) ? -1 : 1) : 0;
+                    const int glassM0 = BuildMaterialForItem(st->palette.glass.c_str());
+                    const uint8_t glassM = (uint8_t)(glassM0 > 0 ? glassM0 : winM);
+                    const uint8_t po = SpOrientFacing(odx, odz);
+                    // The pane fills the inner cell layer of the bu: the box's min corner, then the footprint's
+                    // min corner off it (a turned part's footprint cell is not at its origin, as in tryAdd below).
+                    const int cx = lineXw ? 2 * bx : 2 * bx + (odx < 0 ? 1 : 0);
+                    const int cz = lineXw ? 2 * by + (odz < 0 ? 1 : 0) : 2 * by;
+                    const Int3 cell{ cx, base + 2 * lv, cz };
+                    std::vector<std::pair<Int3, CellShape>> pfp;
+                    Plot::Footprint(Part{ PartType::Pane2, { 0, 0, 0 }, po, glassM }, pfp);
+                    Int3 mn = pfp[0].first;
+                    for (const auto& c : pfp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
+                    add(Part{ PartType::Pane2, { cell.x - mn.x, cell.y - mn.y, cell.z - mn.z }, po, glassM }, SpRole::Window);
+                    if (lv == lvLo) // a trim course over the two along cells of the outer layer, at the sill row
+                        for (int a = 0; a < 2; ++a) {
+                            const int sx = lineXw ? 2 * bx + a : 2 * bx + (odx < 0 ? 0 : 1);
+                            const int sz = lineXw ? 2 * by + (odz < 0 ? 0 : 1) : 2 * by + a;
+                            add(Part{ PartType::Slab, { sx, base + 2 * lv, sz }, 0, trimM }, SpRole::Trim);
+                        }
+                } else {
+                    add(Part{ PartType::WindowFrame, { 2 * bx, base + 2 * lv, 2 * by },
+                             (uint8_t)(windowSet.count({ k, bx, by, lv, oZ }) ? oZ : oX), winM }, SpRole::Window);
+                }
                 continue;
             }
             if (jambSet.count({ k, bx, by, lv })) {
@@ -610,6 +643,18 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
+// (#3244 P1) A recessed culture's window glass is a Pane2, not a WindowFrame cube: both count as window glass.
+static bool SpIsGlass(const Part& p) { return p.type == PartType::WindowFrame || p.type == PartType::Pane2; }
+// The lowest cell of a part's footprint: a turned part's origin cell is not its first cell.
+static Int3 SpMinCell(const Part& p) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(p, fp);
+    Int3 mn = fp[0].first;
+    for (const auto& c : fp)
+        mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
+    return mn;
+}
+
 TEST(StructShell, Skeleton) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName);
@@ -848,11 +893,13 @@ TEST(StructShell, WindowsPerFacade) {
                         const int lvHi = std::min(st->storeyCells / 2 - 2, (st->windowSill + st->windowH - 1) / 2);
                         const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
                         static const int d4[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
-                        // (1) every WindowFrame sits on an exterior wall bu of a room on its floor.
+                        // (1) every window glass (frame, or a recessed Pane2) sits on an exterior wall bu of a room
+                        // on its floor; a turned pane's origin is not its bu, so take the bu from its min cell.
                         for (size_t j = 0; j < out.parts.size(); ++j) {
-                            if (out.parts[j].type != PartType::WindowFrame) continue;
-                            const int k = out.parts[j].origin.y / st->storeyCells;
-                            const int bx = out.parts[j].origin.x / 2, by = out.parts[j].origin.z / 2;
+                            if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
+                            const Int3 mn = SpMinCell(out.parts[j]);
+                            const int k = mn.y / st->storeyCells;
+                            const int bx = mn.x / 2, by = mn.z / 2;
                             bool found = false;
                             for (size_t i = 0; i < L.rooms.size(); ++i)
                                 if (p.rooms[i].floor == k && SpExteriorBU(p, m, L, i, k, bx, by)) { found = true; break; }
@@ -881,9 +928,10 @@ TEST(StructShell, WindowsPerFacade) {
                                     if (best < sb + bw) continue;
                                     int wins = 0;
                                     for (size_t j = 0; j < out.parts.size(); ++j) {
-                                        if (out.parts[j].type != PartType::WindowFrame) continue;
-                                        if (out.parts[j].origin.y / st->storeyCells != k) continue;
-                                        const int fx = out.parts[j].origin.x / 2, fy = out.parts[j].origin.z / 2;
+                                        if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
+                                        const Int3 mn = SpMinCell(out.parts[j]);
+                                        if (mn.y / st->storeyCells != k) continue;
+                                        const int fx = mn.x / 2, fy = mn.z / 2;
                                         const bool onSide = lineX ? (fy == fixed && fx >= R.x && fx < R.x + R.w)
                                                                   : (fx == fixed && fy >= R.y && fy < R.y + R.h);
                                         if (onSide) ++wins;
@@ -921,6 +969,9 @@ TEST(StructShell, DoorFrameTrim) {
                         const int gw = std::max(1, (st->doorW + 1) / 2);
                         const int dl = std::min(levels - 1, (st->doorH + 1) / 2);
                         const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
+                        // (#3244 P1) A recessed culture's window sill Slabs (the style's palette trim) sit on the outer
+                        // cell layer, which may be the across bu of a gap: they are trim, not a part in the doorway.
+                        const bool sillSlab = st->windowRecess;
                         for (const SpDoor& d : doors) {
                             const SpRect& R = L.rooms[d.room];
                             const int base = p.rooms[d.room].floor * st->storeyCells;
@@ -936,8 +987,12 @@ TEST(StructShell, DoorFrameTrim) {
                                     const Int3 cell2{ across.x, base + 2 * lv, across.z };
                                     bool occupied = false; // an upper floor's slab under the across bu is the walk surface (E10)
                                     for (size_t q = 0; q < out.parts.size() && !occupied; ++q)
-                                        occupied = out.roles[q] != SpRole::Floor && !(out.parts[q].type == PartType::Slab2 && out.roles[q] == SpRole::Trim) // a door step (D5) lies on the across bu
-                                                   && (out.parts[q].origin == cell || out.parts[q].origin == cell2);
+                                        occupied = out.roles[q] != SpRole::Floor
+                                                   && !(out.parts[q].type == PartType::Slab2 && out.roles[q] == SpRole::Trim) // a door step (D5) lies on the across bu
+                                                   && !(sillSlab && out.parts[q].type == PartType::Slab && out.roles[q] == SpRole::Trim) // a recessed window's sill course (#3244 P1)
+                                                   && (out.parts[q].type == PartType::Pane2 // a turned pane's origin is not its first cell (manual edit, #3244 P1)
+                                                           ? (SpMinCell(out.parts[q]) == cell || SpMinCell(out.parts[q]) == cell2)
+                                                           : (out.parts[q].origin == cell || out.parts[q].origin == cell2));
                                     EXPECT_FALSE(occupied) << " bu " << g[1] << "," << g[2] << " lv " << lv;
                                 }
                                 const Int3 top{ gap.x, base + 2 * dl, gap.z };
@@ -1247,7 +1302,7 @@ TEST(StructShell, ShuttersAndSills) {
         std::vector<SpIssue> issues;
         if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
         for (size_t j = 0; j < out.parts.size(); ++j) {
-            if (out.parts[j].type == PartType::WindowFrame) ++wf;
+            if (SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window) ++wf;
             else if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++pn;
             else if (out.parts[j].type == PartType::Slab && out.roles[j] == SpRole::Trim) ++sl;
         }
@@ -1255,7 +1310,8 @@ TEST(StructShell, ShuttersAndSills) {
     EXPECT_GT(pn, 0);
     EXPECT_GT(sl, 0);
     EXPECT_LE(pn, 4 * wf);
-    EXPECT_LE(sl, 2 * wf);
+    // (#3244 P1) The recessed sill course adds two Slabs per window on top of the projecting sills.
+    EXPECT_LE(sl, 4 * wf);
     int cpn = 0;
     for (unsigned seed = 0; seed < 10; ++seed) {
         SiteBrief brief;
@@ -1268,5 +1324,43 @@ TEST(StructShell, ShuttersAndSills) {
             if (out.parts[j].type == PartType::Panel && out.roles[j] == SpRole::Window) ++cpn;
     }
     EXPECT_EQ(cpn, 0);
+}
+TEST(StructShell, RecessedWindows) {
+    // (#3244 P1) Every culture sets its windows recessed: no WindowFrame cube at all, one Pane2 of glass per
+    // window, and each pane's four cells lie in a single layer (all one z, or all one x).
+    struct Case { const char* building; const char* culture; };
+    const Case cases[] = {
+        { "cottage", "medieval" }, { "hall", "steampunk" }, { "temple", "native" }, { "hab", "colony" },
+    };
+    for (const Case& c : cases) {
+        for (unsigned seed = 0; seed < 20; ++seed) {
+            SiteBrief brief;
+            brief.building = c.building;
+            brief.culture = c.culture;
+            brief.size = "small";
+            SpBuilt out;
+            std::vector<SpIssue> issues;
+            if (!StructPlan_BuildV2(brief, seed, out, issues)) continue;
+            const std::string where = std::string(c.building) + " " + c.culture + " seed " + std::to_string(seed);
+            int frames = 0, panes = 0;
+            for (size_t j = 0; j < out.parts.size(); ++j) {
+                if (out.parts[j].type == PartType::WindowFrame) ++frames;
+                if (!(out.parts[j].type == PartType::Pane2 && out.roles[j] == SpRole::Window)) continue;
+                ++panes;
+                const Int3 mn = SpMinCell(out.parts[j]);
+                std::vector<std::pair<Int3, CellShape>> fp;
+                Plot::Footprint(out.parts[j], fp);
+                ASSERT_EQ(fp.size(), 4u) << where; // a Pane2 is a 2 x 2 board: four cells
+                bool oneZ = true, oneX = true;
+                for (size_t q = 1; q < fp.size(); ++q) {
+                    if (fp[q].first.z != fp[0].first.z) oneZ = false;
+                    if (fp[q].first.x != fp[0].first.x) oneX = false;
+                }
+                EXPECT_TRUE(oneZ || oneX) << where << " pane at " << mn.x << "," << mn.y << "," << mn.z;
+            }
+            EXPECT_EQ(frames, 0) << where;
+            EXPECT_GE(panes, 1) << where;
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
