@@ -39,7 +39,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
     **Slots:** the shared subagent slot rule in CLAUDE.md ("Sessions, subagents and waiting", one-day test from
     2026-12-10): slot_acquire before every subagent, slot_release when its result is in, slots_status for the numbers;
     deweyserver's delegate and code_worker capacity, the GPU runner and this PC's machine slot set the pool. Held leases
-    go in the coordinator's handoff. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
+    go in the coordinator's handoff. **Register (user, 2026-12-10, #3608):** a session calls session_register(name,
+    session_id) for itself at start (and again after a restart: the id changes), and its coordinator registers each
+    subagent it starts ("<coordinator> / #N <task> (subagent)", the agent id as session_id), so the idle check and the
+    queue page can see them. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
     research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, checks the `review` delegate's verdict on every diff (opening the flagged ones), and puts
