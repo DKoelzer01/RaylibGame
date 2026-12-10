@@ -236,9 +236,14 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         }
     }
 
-    // (#3244 P0) Corbels: a Slope under each eave cell that touches a wall.
+    // (#3244 P0) Corbels: a small bracket under each eave cell that touches a wall.
     if (st.Relief("corbels") >= 0) {
         const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+        // Log trim would show as big log-end discs, so use the floor material for the bracket.
+        int corbelM = trimM;
+        if (st.palette.trim.size() >= 4 && st.palette.trim.compare(st.palette.trim.size() - 4, 4, "_log") == 0)
+            corbelM = BuildMaterialForItem(st.palette.floor.c_str());
+        if (corbelM < 0) corbelM = trimM;
         SpOcc occ = rebuildOcc();
 
         // Build wall map: cell (bu) -> part index
@@ -279,7 +284,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 const Int3 corbelCell = { c.x, c.y - 1, c.z };
                 const uint8_t o = SpOrientXY(Int3{ -d.z, 0, d.x }, Int3{ 0, -1, 0 });
                 if (o == 255) continue;
-                SpTryAdd(out, occ, m, Part{ PartType::Slope, placeInBox(PartType::Slope, o, corbelCell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, corbelCell), o, (uint8_t)corbelM }, SpRole::Trim, true);
                 break;
             }
         }
@@ -1025,7 +1030,7 @@ TEST(StructRelief, CorniceAndCorbels) {
                     EXPECT_EQ(seen.count(cell), 0u) << "seed " << seed << " cell overlap";
                     seen.insert(cell);
                 }
-                if (out.parts[i].type == PartType::Slope && out.roles[i] == SpRole::Trim) ++total;
+                if (out.parts[i].type == PartType::Slab && out.roles[i] == SpRole::Trim) ++total;
             }
         }
         EXPECT_GT(total, 5);
