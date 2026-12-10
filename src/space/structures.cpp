@@ -2040,7 +2040,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             const Vector3 p1 = plot->toBody({ (c.x + a.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + a.z + 0.5f) * kCellSize });
             return std::make_pair(p0, Vector3Normalize(Vector3Subtract(p1, p0)));
         };
-        int bestDoor = -1000;
+        int bestDoor = -1000, doorClear = -1, doorArches = 0;
         for (const Part& p : plot->parts) {
             Footprint(p, fp);
             if (fp.empty()) continue;
@@ -2048,6 +2048,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             const Int3 a = axisOf(fp[0].first), c = fp[0].first;
             const bool outside = plot->partAt({ c.x + 4 * a.x, c.y, c.z + 4 * a.z }) < 0 && plot->partAt({ c.x + 5 * a.x, c.y, c.z + 5 * a.z }) < 0; // (nothing 2-2.5 m out: an outside wall)
             if (p.type == PartType::Arch) {
+                ++doorArches;
                 // c is the arch's first cell (the door head row). Try the four horizontal directions: the way out is the one
                 // with the most free space in front (a lane 5 cells wide) and nothing overhead (inside, the roof and floors are overhead).
                 static const Int3 kDirs[4] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
@@ -2060,6 +2061,11 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                         for (int dy = 1; dy <= 14 && !indoors; ++dy)
                             if (plot->partAt({ c.x - k * d.x, c.y + dy, c.z - k * d.z }) >= 0) indoors = true;
                     if (!indoors) continue;
+                    bool through = true; // a doorway is open through the wall's two cell layers (a window has its panes in one of them)
+                    for (int dy = 1; dy <= 2 && through; ++dy)
+                        for (int j = -1; j <= 1 && through; ++j)
+                            if (plot->partAt({ c.x + j * d.x, c.y - dy, c.z + j * d.z }) >= 0) through = false;
+                    if (!through) continue;
                     auto freeCell = [&](Int3 q) {
                         if (plot->partAt(q) >= 0) return false;
                         return body.densityAt(plot->toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize })) < ISO_LEVEL; // (no bank)
@@ -2080,6 +2086,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                     const int score = clear - (overhead ? 20 : 0);
                     if (score > bestDoor) {
                         bestDoor = score;
+                        doorClear = clear;
                         const Vector3 p0 = plot->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
                         const Vector3 p1 = plot->toBody({ (c.x + d.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + d.z + 0.5f) * kCellSize });
                         r.hasDoor = true; r.doorLocal = p0; r.doorOut = Vector3Normalize(Vector3Subtract(p1, p0));
@@ -2089,6 +2096,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
             }
             if (!r.hasWindow && p.type == PartType::Pane2 && outside) { auto o = outward(fp[0].first); r.hasWindow = true; r.windowLocal = o.first; r.windowOut = o.second; }
         }
+        r.set += TextFormat(" door-arches=%d door-clear=%d", doorArches, doorClear); // (gallery log: -1 = no doorway found)
         for (int x = lo.x + 1; x < hi.x; ++x)
             for (int z = lo.z + 1; z < hi.z; ++z)
                 for (int y = lo.y; y <= hi.y; ++y) {
