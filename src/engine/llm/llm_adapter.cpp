@@ -180,6 +180,7 @@ bool Llm_AdapterLoad(const RbmFile& f, const LlmModel& m, uint64_t baseHash, Llm
     // Validate pairs and build adapter
     LlmAdapter adapter;
     adapter.baseHash = baseHash;
+    adapter.id = Rbm_Fnv1a64(f.buf, f.size);
     adapter.rank = rank;
     adapter.scale = scale;
     adapter.layers.resize(m.nLayers);
@@ -494,6 +495,7 @@ TEST(LlmLora, RbaRoundTrip) {
 
     // Check basic properties.
     EXPECT_EQ(adapter.rank, 2u);
+    EXPECT_NE(adapter.id, 0u);
     EXPECT_FLOAT_EQ(adapter.scale, 0.5f);
     EXPECT_EQ(adapter.layers.size(), static_cast<size_t>(model.nLayers));
 
