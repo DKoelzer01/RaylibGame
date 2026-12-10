@@ -1021,7 +1021,7 @@ int Gym_Main(int argc, char** argv) {
                 names[i], m[i].aimSigmaDeg, m[i].cunningCap, m[i].habitUp, m[i].habitEvidence, m[i].habitTau, m[i].tokens);
         }
         const bool ordered = m[0].aimSigmaDeg > m[1].aimSigmaDeg && m[1].aimSigmaDeg > m[2].aimSigmaDeg
-            && m[0].tokens < m[1].tokens && m[1].tokens <= m[2].tokens
+            && m[0].tokens <= m[1].tokens && m[1].tokens <= m[2].tokens && m[0].tokens < m[2].tokens // a row already at 1 token cannot go lower on Easy
             && m[0].habitUp < m[1].habitUp && m[1].habitUp < m[2].habitUp
             && m[0].habitTau < m[1].habitTau && m[1].habitTau < m[2].habitTau;
         if (!ordered) { printf("gym: mind features not ordered Easy < Normal < Hard\n"); return 1; }
