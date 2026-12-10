@@ -1125,9 +1125,9 @@ void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // 
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
     SendMsg(c, q);
 }
-void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
-    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
-    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op < 1 || op > 5) || item.empty()) return;
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)

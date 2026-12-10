@@ -17,3 +17,9 @@ reroll | 5 | 6
 raise | 2 | 3
 raise | 3 | 4
 raise | 4 | 6
+# transfer | rarity 1..5 | shards of the SOURCE copy's rarity an affix transfer costs (GUESS; above a reroll because the source copy is consumed)
+transfer | 1 | 2
+transfer | 2 | 3
+transfer | 3 | 4
+transfer | 4 | 6
+transfer | 5 | 8
