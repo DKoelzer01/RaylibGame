@@ -20,6 +20,17 @@ if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_definitions(RAYLIBGAME_O1_BUILD=1) # (#2433) results.json's stamp and timing metrics say "not valid: -O1"
 endif()
 
+# (#3589) AddressSanitizer + UndefinedBehaviorSanitizer on all C++ (raylib and other C code stay uninstrumented), -O1 -g.
+# For the nightly runner job (tools/ci/sanitizer_run.sh) and a local `cmake -DRAYLIBGAME_SANITIZE=ON` build of game_tests;
+# never for playtests or timing. GCC and clang only. Results do not match a normal build's timing (tests with a wall-clock
+# limit, e.g. ArtModel.RigLoadTime, fail). The per-target game_tests_san of #3526 (fuzz tests) is separate: that one is built
+# on request in an otherwise normal build folder.
+option(RAYLIBGAME_SANITIZE "Build C++ with AddressSanitizer + UBSan (-O1 -g; the nightly sanitizer job)" OFF)
+if(RAYLIBGAME_SANITIZE AND NOT MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-O1;-g;-fsanitize=address,undefined;-fsanitize-recover=address;-fno-omit-frame-pointer>")
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)
 set(RAYLIB_PATH "C:/raylib/raylib" CACHE PATH "raylib source tree containing src/libraylib.a (USE_SYSTEM_RAYLIB only)")
 option(ENABLE_TRACY "Build with the Tracy profiler client (connect with tracy-profiler v0.11.1)" OFF)
