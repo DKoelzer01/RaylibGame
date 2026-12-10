@@ -1,4 +1,5 @@
 #include "skillplay.h"
+#include "creaturetier.h"
 #include "skills.h"
 #include "playersession.h"
 #include "terraintool.h"
@@ -107,11 +108,17 @@ double SkillPlay_MeleeStat(const std::string& heldItem, const char* suffix) {
     return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
 }
 
-void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth) {
+// (#3355) The XP n of one melee hit: the species' real tier (Creature_Tier; an empty species id falls back to the
+// health band) and the elite flag, not the max-health stand-in.
+double SkillPlay_MeleeXp(float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
+    return Skills_CombatXpScale(Creature_Tier(speciesId, targetMaxHealth), Skills_WeaponTier(baseDamage), elite);
+}
+
+void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite) {
     const std::string skill = Skills_WeaponSkill(heldItem);
     if (skill.empty()) return;
     const std::string event = "hit_" + skill;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(baseDamage));
+    const double n = SkillPlay_MeleeXp(baseDamage, targetMaxHealth, speciesId, elite);
     if (gSkillEvent) gSkillEvent(event.c_str(), n, Vector3{});
 }
 
@@ -122,10 +129,10 @@ double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix)
     return Skills_Stat(LocalSession().skills, skill + "_" + suffix);
 }
 
-void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed) {
+void SkillPlay_RangedHitXp(const std::string& launcherItem, float shotDamage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite) {
     const std::string skill = Skills_RangedSkill(launcherItem);
     if (skill.empty()) return;
-    const double n = Skills_CombatXpScale(Skills_CreatureTier(targetMaxHealth), Skills_WeaponTier(shotDamage));
+    const double n = SkillPlay_MeleeXp(shotDamage, targetMaxHealth, speciesId, elite); // (#3355) melee and ranged share the XP formula
     if (gSkillEvent) gSkillEvent(("hit_" + skill).c_str(), n, Vector3{});
     if (killed && gSkillEvent) gSkillEvent(("kill_" + skill).c_str(), n, Vector3{});
 }
@@ -229,6 +236,27 @@ TEST(SkillPlayRanged, NoSkillNoXp) {
     EXPECT_TRUE(rec.events.empty());
 }
 
+// (#3355) A ranged hit pays the species' real tier (the creature tier file) and the elite flag - not the max-health
+// band - the same way the melee hit does.
+TEST(SkillPlayRanged, RealTierAndElite) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillEventRecorder rec;
+    const double w = Skills_WeaponTier(9.0f); // the shot's weapon tier at a damage of 9
+    // (a) hornhide is tier 2 in creature_tiers.txt; its 40 max health is band 3, so the two scales differ.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide");
+    ASSERT_EQ(rec.events.size(), 1u);
+    EXPECT_EQ(rec.events[0].first, "hit_bows");
+    EXPECT_DOUBLE_EQ(rec.events[0].second, Skills_CombatXpScale(2, (int)w));
+    // (b) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "hornhide", true);
+    ASSERT_EQ(rec.events.size(), 2u);
+    EXPECT_DOUBLE_EQ(rec.events[1].second, 3.0 * Skills_CombatXpScale(2, (int)w));
+    // (c) no species id: the health band.
+    SkillPlay_RangedHitXp("weapon_bow", 9.0f, 40.0f, false, "");
+    ASSERT_EQ(rec.events.size(), 3u);
+    EXPECT_NEAR(rec.events[2].second, 3.24, 1e-9) << "creature tier 3 x weapon tier 3: 1.8^2";
+}
+
 TEST(SkillPlayRanged, StatReadsLocalRanks) {
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     LocalSession().skills.ranks["steady_aim"] = 10;
@@ -236,5 +264,32 @@ TEST(SkillPlayRanged, StatReadsLocalRanks) {
     EXPECT_DOUBLE_EQ(SkillPlay_RangedStat("weapon_sling", "damage"), 1.0);
     EXPECT_DOUBLE_EQ(SkillPlay_RangedStat("weapon_sword", "damage"), 1.0);
     LocalSession().skills.ranks.erase("steady_aim");
+}
+
+namespace {
+struct SkillPlayTierGuard { // the shipped tier table back after a test swaps it through CreatureTiers_LoadText
+    ~SkillPlayTierGuard() { CreatureTiers_Load(); }
+};
+}
+
+// (#3355) Melee kill XP reads the species' real tier (the creature tier file), the elite flag and the held weapon's
+// tier - not the creature's max-health band - and falls back to the band when the species is not listed.
+TEST(SkillPlayXp, RealTierAndElite) {
+    SkillPlayTierGuard guard;
+    ASSERT_TRUE(CreatureTiers_Load());
+    const double weapon = Skills_WeaponTier(8.0f); // the held weapon's tier at a base damage of 8
+    // (a) the species' file tier wins over the health band: cave_scavenger is tier 1 in the file, its 40 max health is
+    // band 3, so the two scales differ (1.8^0 vs 1.8^2) and the file's tier is the one paid.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(1, (int)weapon));
+    EXPECT_NE(SkillPlay_MeleeXp(8.0f, 40.0f, "cave_scavenger"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon))
+        << "the file's tier 1 beats the band's tier 3";
+    // (b) another species reads its own row: lost_miner is tier 2.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"), Skills_CombatXpScale(2, (int)weapon));
+    // (c) an unlisted species falls back to the old band formula.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "x_unlisted"), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
+    // (d) an elite pays exactly 3x the plain value (Skills_CombatXpScale's elite factor).
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner", true), 3.0 * SkillPlay_MeleeXp(8.0f, 40.0f, "lost_miner"));
+    // (e) an empty species id is no species: the band.
+    EXPECT_DOUBLE_EQ(SkillPlay_MeleeXp(8.0f, 40.0f, ""), Skills_CombatXpScale(Skills_CreatureTier(40.0f), (int)weapon));
 }
 #endif

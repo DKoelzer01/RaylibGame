@@ -179,6 +179,7 @@ struct CreatureSpec {
     int capPerChunk = 2;       // alive at once per 64 m chunk
     float respawn = 600.0f;    // s for a chunk to refill one, after it was cleared
     bool nests = false;        // larger caves hold a nest: destroyed, the chunk stops respawning
+    bool elite = true;     // (#3355) elite=0 opts a species out of the elite roll (default: a non-passive species may spawn as an elite)
     uint32_t regions = 0;      // (#1740, #1465) region=karst,flooded: a bit per UndergroundRegion it spawns in; 0 any region
     std::vector<std::pair<std::string, int>> loot; // extra drops on top of animals.txt's
     // (#1227) A front shield: shield= of a non-blunt hit from in front (within shieldArc degrees of its facing) is stopped; blunt
@@ -207,6 +208,7 @@ inline bool Creature_HasMoves(const CreatureSpec& c) { return c.mvCircle > 0.0f 
 // difficulty -1: key@peaceful|normal|hard|easy= tokens are checked but not applied; 0/1/2/3: those for that difficulty are applied after all plain tokens
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& out, std::string* error = nullptr, int difficulty = -1);
 const CreatureSpec* Creature_Spec(const std::string& speciesId); // resources/data/creatures.txt; nullptr: a plain animal
+bool Creature_CanBeElite(const CreatureSpec* cs); // (#3355) a creatures.txt species that is not Passive, not a nest species and not opted out (elite=0); nullptr: false
 const std::vector<CreatureSpec>& Creature_All();
 bool Creatures_TestAdd(const std::string& line, std::string* error = nullptr); // tests: add or replace a row
 bool Creatures_On(); // RAYLIBGAME_CREATURES=0: the old hostile/night animal code (A/B)

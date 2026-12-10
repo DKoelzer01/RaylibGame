@@ -110,8 +110,9 @@ does not exist are slice B. All numbers GUESS.
   is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
   branches are one skill. Local player only: a joined client's combat XP is not counted by the server yet.
 - Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
-  tiers below the gear. There is no creature tier or elite flag in the code: the creature tier is its max-health band
-  (`Skills_CreatureTier`: <=15, 30, 50, 80, above), the gear tier is the held weapon's light-hit damage band
+  tiers below the gear. The creature tier is `Creature_Tier(species, maxHealth)` (`creature_tiers.txt`, #3355; an unlisted
+  species falls back to its max-health band `Skills_CreatureTier`: <=15, 30, 50, 80, above) and `Animal::elite` passes the
+  x3 flag (`SkillPlay_MeleeXp`); the gear tier is the held weapon's light-hit damage band
   (`Skills_WeaponTier`: <5, 8, 12, 18, above), and a hit taken is tiered by its damage (`Skills_DamageTier`, no low-tier cap).
 - Stat hooks (one each): melee `<skill>_<damage|poise|stamina|speed|reach|arc>` (animals.cpp `MeleeFrame`, via
   `SkillPlay_MeleeStat`); `shields_block` and `shields_parry_window` and `armour_load`, `armour_<class>_load`,
