@@ -89,23 +89,6 @@ void DamageNumbers_FromHit(uint64_t body, const DVec3& pos, const Vector3& up, c
     DamageNumbers_Spawn(body, pos, up, p1, e.type, p2, e.extraType, crit, taken);
 }
 
-void DamageNumbers_Taken(const DVec3& playerPos, const Vector3& up, bool hasSource, const DVec3& sourceWorld, float value, DamageType type, float extra, DamageType extraType) {
-    DVec3 pos = playerPos + Vector3{up.x, up.y, up.z};
-    if (hasSource) {
-        Vector3 d = (sourceWorld - playerPos).toFloat();
-        const float dot = d.x * up.x + d.y * up.y + d.z * up.z;
-        d.x -= up.x * dot;
-        d.y -= up.y * dot;
-        d.z -= up.z * dot;
-        const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-        if (len > 0.01f) {
-            const float s = 0.8f / len;
-            pos = pos + Vector3{d.x * s, d.y * s, d.z * s};
-        }
-    }
-    DamageNumbers_Spawn(0, pos, up, value, type, extra, extraType, false, true);
-}
-
 void DamageNumbers_Taken(uint64_t body, const DVec3& playerLocal, bool hasSource, const DVec3& sourceLocal, float value, DamageType type, float extra, DamageType extraType) {
     // (#3473) Body-local: up is the local normal (playerLocal is a planet-scale position in metres, so a unit length is tiny next
     // to its components); 1.0 m above the player, then 0.8 m toward the source along the ground.
@@ -420,10 +403,9 @@ TEST(DamageNumbers, SplitSumsToDealt) {
 TEST(DamageNumbers, TakenSitsBetweenPlayerAndSource) {
     DamageNumbers_Reset();
     const DVec3 playerPos{0.0, 0.0, 0.0};
-    const Vector3 up{0.0f, 1.0f, 0.0f};
     const DVec3 sourceWorld{10.0, 5.0, 0.0};
 
-    DamageNumbers_Taken(playerPos, up, true, sourceWorld, 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat);
+    DamageNumbers_Taken(0, playerPos, true, sourceWorld, 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat);
     const DamageNumber* dn = DamageNumbers_At(0);
     ASSERT_NE(dn, nullptr);
     EXPECT_TRUE(dn->used);
@@ -433,7 +415,7 @@ TEST(DamageNumbers, TakenSitsBetweenPlayerAndSource) {
     EXPECT_NEAR(dn->pos.y, 1.0, 1e-6);
     EXPECT_NEAR(dn->pos.z, 0.0, 1e-6);
 
-    DamageNumbers_Taken(playerPos, up, false, sourceWorld, 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat);
+    DamageNumbers_Taken(0, playerPos, false, sourceWorld, 3.0f, DamageType::Pierce, 0.0f, DamageType::Heat);
     const DamageNumber* dn2 = DamageNumbers_At(1);
     ASSERT_NE(dn2, nullptr);
     EXPECT_TRUE(dn2->used);

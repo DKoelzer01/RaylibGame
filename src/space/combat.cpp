@@ -167,7 +167,8 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
         float p1 = 0.0f, p2 = 0.0f;
         DamageNumbers_Split(r.dealt, e.amount, e.extraAmount, p1, p2);
-        DamageNumbers_Taken(s.player.position, s.player.up, e.hasSource, e.source, p1, e.type, p2, e.extraType);
+        DVec3 local{}; const Planetoid* pb = s.player.bodyLocal(local); // (#3473) the player's body-local spot, as netState reads it: the number turns with the planet
+        if (pb) DamageNumbers_Taken(pb->netId, local, e.hasSource, e.hasSource ? pb->toLocalD(e.source) : DVec3{}, p1, e.type, p2, e.extraType);
     }
     // (#3358) The defending skills train on the hits the local player takes: a parry, a block, or a blow the armour stops.
     if (&s == &LocalSession()) {

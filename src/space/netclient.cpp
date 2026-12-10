@@ -342,7 +342,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
-                { Player& pl = LocalSession().player; DVec3 src{}; if (dm.hasSource) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = sb->toWorldD(dm.local); } DamageNumbers_Taken(pl.position, pl.up, dm.hasSource && src.length() > 0.0, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
