@@ -1,14 +1,18 @@
 // world/building-gallery (#3244 E15): 12 v2 buildings (one per kind, cultures cycling) built forced round the start
 // (seed 42, as world/structure-plans) with Structures_TestGalleryV2: at least 10 built, each noted with its set, parts,
 // interior ground and issue count. Then a walk-by: 2.0 s of sim at each building, camera 12 m above it and 22 m to one
-// side looking down at 3 m, one grab 1.0 s after arriving.
+// side looking down at 3 m, one grab 1.0 s after arriving. Close, inside, ground and balcony frames are taken with
+// foliage off (grass hid the facades); RAYLIBGAME_GALLERY_ONLY picks the visited indices.
 #include "scenario.h"
 #include "player.h"
+#include "foliage.h"
 #include "structures.h"
 #include "trees.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 static std::vector<StructurePlanResult> gGallery;
@@ -17,6 +21,14 @@ static double gVisitT = -1.0;  // step 2: c.T when the visit started (-1: not ar
 static bool gGrabDone = false; // step 2: this visit's grab taken
 static int gPhase = 0;         // step 2: close frames started (0..2)
 static double gCloseWait = -1.0; // step 2: c.T when the close camera moved
+
+// (#3244) RAYLIBGAME_GALLERY_ONLY="0,9,13": visit only these gallery indices (a quick look at a few buildings); unset: all
+static bool GalleryWanted(int i) {
+    const char* e = getenv("RAYLIBGAME_GALLERY_ONLY");
+    if (!e || !*e) return true;
+    const std::string s = std::string(",") + e + ",";
+    return s.find("," + std::to_string(i) + ",") != std::string::npos;
+}
 
 SCENARIO("world/building-gallery") {
     s.tags = { "world", "gallery" };
@@ -39,7 +51,8 @@ SCENARIO("world/building-gallery") {
         return true;
     });
     s.step("walk-by: 2.0 s of sim at each building, one grab each", 200.0, [](ScenarioCtx& c) {
-        if (gVisit >= (int)gGallery.size()) return true;
+        while (gVisitT < 0.0 && gVisit < (int)gGallery.size() && !GalleryWanted(gVisit)) ++gVisit;
+        if (gVisit >= (int)gGallery.size()) { foliageEnabled = true; return true; }
         if (gVisitT < 0.0) { // arriving: frame the building, start its 2.0 s
             if (!WorldIdle()) { c.waitingFor("the cleared tree tiles to rebuild"); return false; }
             const StructurePlanResult& r = gGallery[gVisit];
@@ -49,6 +62,7 @@ SCENARIO("world/building-gallery") {
                      Vector3Add(r.centerLocal, Vector3Scale(up, 3.0f)), up);
             gVisitT = c.T;
             gGrabDone = false;
+            foliageEnabled = true; // the overview frame shows the site as played
             return false;
         }
         if (!gGrabDone && c.T - gVisitT >= 1.0) { c.grab(TextFormat("gallery-%02d", gVisit)); gGrabDone = true; }
@@ -61,6 +75,7 @@ SCENARIO("world/building-gallery") {
                 c.camera(Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 7.0f), Vector3Scale(side, 14.0f))),
                          Vector3Add(r.centerLocal, Vector3Scale(up, 2.0f)), up);
                 gPhase = ph + 1;
+                foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gCloseWait = c.T;
             }
         if (gPhase >= 1 && gCloseWait > 0 && c.T - gCloseWait >= 0.3) {
@@ -77,6 +92,7 @@ SCENARIO("world/building-gallery") {
                 const Vector3 eye = Vector3Add(r.centerLocal, Vector3Scale(up, 1.4f));
                 c.camera(eye, Vector3Add(eye, Vector3Scale(dir, 3.0f)), up);
                 gPhase = ph + 1;
+                foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gCloseWait = c.T;
             }
         // four ground-level frames from outside (eye 1.4 m, 6 m out from the centre, looking at it): the facades and their windows
@@ -91,6 +107,7 @@ SCENARIO("world/building-gallery") {
                 const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 3.2f), Vector3Scale(dir, -11.0f)));
                 c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 1.8f)), up);
                 gPhase = ph + 1;
+                foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                 gCloseWait = c.T;
             }
         // the 2-storey buildings (12, 13): four frames at balcony height (5.5 m up, 9 m out, looking at 4 m) from the four sides
@@ -105,6 +122,7 @@ SCENARIO("world/building-gallery") {
                     const Vector3 eye = Vector3Add(r.centerLocal, Vector3Add(Vector3Scale(up, 5.5f), Vector3Scale(dir, -9.0f)));
                     c.camera(eye, Vector3Add(r.centerLocal, Vector3Scale(up, 4.0f)), up);
                     gPhase = ph + 1;
+                    foliageEnabled = false; // (#3244) close frames: no grass or trees in front of the facade
                     gCloseWait = c.T;
                 }
         if (c.T - gVisitT >= (gVisit >= 12 ? 11.5 : 9.5)) { ++gVisit; gVisitT = -1.0; gPhase = 0; gCloseWait = -1.0; }
