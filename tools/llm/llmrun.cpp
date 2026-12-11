@@ -32,6 +32,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>]\n");
+    std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
