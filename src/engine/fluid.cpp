@@ -4590,7 +4590,8 @@ struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f
     ~LodRig() { sites.pop_back(); }
     void Wet(int bi) { for (int i = 0; i < B3; ++i) if (!(bs[bi]->flags[i] & kSolid)) bs[bi]->fill[i] = 255; }
     long long Total() const { long long t = 0; for (const auto& kv : sp->bricks) for (uint8_t f : kv.second->fill) t += f; return t; }
-    void Run(int t) { while (t--) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); } } // the draw clears changed every frame (1720)
+    // The draw clears changed every frame (1720): every brick of the site, the ones the tick asked for beside the rig too.
+    void Run(int t) { while (t--) { for (auto& kv : sp->bricks) kv.second->changed = false; CpuTick(3); } }
 };
 } // namespace
 
