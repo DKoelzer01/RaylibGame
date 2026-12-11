@@ -386,6 +386,12 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     const int glassM0 = BuildMaterialForItem(st->palette.glass.c_str());
                     const uint8_t glassM = (uint8_t)(glassM0 > 0 ? glassM0 : winM);
                     const uint8_t po = SpOrientFacing(odx, odz);
+                    if (u == 1) { // (#3563) a bu is one cell: the 2x2 Pane2 would cover four bus and step
+                        // a whole bu outward, off the wall. One 1-cell glass Pane per window bu, on the
+                        // wall bu itself; no trim course (a 1-cell bu has no inner layer).
+                        add(Part{ PartType::Pane, { u * bx, base + u * lv, u * by }, po, glassM }, SpRole::Window);
+                        continue;
+                    }
                     // The pane fills the outer cell layer of the bu (0.5 cell behind the facade plane): the box's
                     // min corner, then the footprint's min corner off it (a turned part's footprint cell is not at
                     // its origin, as in tryAdd below). The cell one step outward from the bu corner: at u=2 the
@@ -708,7 +714,8 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
 #include <gtest/gtest.h>
 
 // (#3244 P1) A recessed culture's window glass is a Pane2, not a WindowFrame cube: both count as window glass.
-static bool SpIsGlass(const Part& p) { return p.type == PartType::WindowFrame || p.type == PartType::Pane2; }
+// (#3563) At grid 1 the recessed glass is a 1-cell Pane (the 2x2 Pane2 would cover four bus): it counts too.
+static bool SpIsGlass(const Part& p) { return p.type == PartType::WindowFrame || p.type == PartType::Pane2 || p.type == PartType::Pane; }
 // The lowest cell of a part's footprint: a turned part's origin cell is not its first cell.
 static Int3 SpMinCell(const Part& p) {
     std::vector<std::pair<Int3, CellShape>> fp;

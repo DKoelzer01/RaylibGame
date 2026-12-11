@@ -787,7 +787,8 @@ TEST(StructMass, FitsProgram200Seeds) {
             EXPECT_EQ(m.h, maxY) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             EXPECT_GE(std::max(m.w, m.h), minI) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             // A module may push the bounding box past the form's band.
-            EXPECT_LE(std::max(m.w, m.h), maxI + 4) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
+            // (#3563) the +4 margin is 4 metres: in bu it is 4 * 2 / u.
+            EXPECT_LE(std::max(m.w, m.h), (maxI + 4) * 2 / SpUnit(p)) << kindName << " " << culture << " " << size << " " << storeys << " " << seed;
             // The form's own volumes only: the modules added per volume push m.w past the form footprint.
             int area = 0, fwMinX = std::numeric_limits<int>::max(), fwMaxX = 0;
             for (size_t v = 0; v < m.volumes.size(); ++v)
@@ -1092,6 +1093,9 @@ TEST(StructMass, ModulesAttach) {
             }
             EXPECT_EQ(m.w, maxX - minX) << at;
             EXPECT_EQ(m.h, maxY - minY) << at;
+            // (#3563) maxI here is raw metres (sc.maxSide); the generator scales the band to bu
+            // (maxI * 2 / u), so at grid 1 the attached reach is up to ~2 * maxI bu plus the 4 m
+            // margin (4 * 2 / u in bu).
             EXPECT_LE(std::max(m.w, m.h), 2 * maxI + 4 * 2 / SpUnit(p)) << at;
           }
         }
