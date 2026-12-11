@@ -1,0 +1,5 @@
+# Shield classes (#3688): class | parry multiplier on the base parry window.
+# GUESS from Valheim, for the user to confirm: buckler parries best, round balanced, tower cannot parry (block only).
+buckler | 2.5
+round | 1.5
+tower | 0.0
