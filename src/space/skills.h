@@ -69,6 +69,10 @@ int Skills_WeaponTier(float baseDamage);    // a held weapon's light-hit damage:
 double Skills_CombatXpScale(int targetTier, int gearTier, bool elite = false);
 // The combat skill a held item trains: sword, axe, greatsword -> "blades"; mace, hammer, club, maul -> "blunt"; spear -> "polearms"; knife, dagger and an EMPTY id (bare hands) -> "knives_unarmed"; any other tool -> "".
 std::string Skills_WeaponSkill(const std::string& itemId);
+// (#3359) The ranged skill a launcher class trains: Thrown and Sling -> "thrown"; Bow and Crossbow -> "bows"; Firearm -> "firearms"; Energy, Turret, Cast -> "".
+std::string Skills_LauncherSkill(int launcherClass); // a LauncherClass cast to int
+// The ranged skill the launcher fired by held item `itemId` trains (Launcher_ForItem); "" when the item is not a launcher. A thrown spear is Thrown (not Polearms).
+std::string Skills_RangedSkill(const std::string& itemId);
 // Cells are any stable key (a 1 m cell's coordinates packed); now in seconds. A fill notes its cell; a dig stroke pays
 // 0.1 of its XP in a cell this player filled within the last 10 minutes, else all of it.
 void Skills_NoteFill(SkillState& s, uint64_t cell, double now);
@@ -109,6 +113,9 @@ void Skills_Respec(SkillState& s, const std::string& skill); // every point of t
 // (Foraging); crop_yield, seed_yield (Farming); break_speed (Building); walk_speed, fall_safe (Athletics); hunger, cold
 // (Survival). All act for the local player only until the server reads them (#920).
 double Skills_Stat(const SkillState& s, const std::string& stat);
+// (#3433) A keystone drawback flag: true while a slotted keystone carries the stat (a table line
+// "effect <id> <flag> 1" on a slotted keystone). The five flags: no_block, no_parry, no_dodge_roll, no_sprint, no_charge_heavy.
+bool Skills_Flag(const SkillState& s, const std::string& flag);
 // An infinite perk's bonus at `rank`: maxBonus * (1 - 0.97^rank), 0 for rank <= 0 (the table's value is the max bonus).
 double Skills_InfiniteBonus(double maxBonus, int rank);
 

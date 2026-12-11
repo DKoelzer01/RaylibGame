@@ -230,7 +230,8 @@ ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
     // Dig speed against the tier's reference hardness (the tier's own number): flint bites a little faster than stone.
     s.digSpeed = head->tier > 0 ? std::clamp(head->hardness / (float)head->tier, 0.5f, 1.5f) : 1.0f;
     s.weight = 0.4f * head->density + 0.3f * (handle ? handle->density : 0.7f) + 0.05f * (binding ? binding->density : 0.3f);
-    s.sockets = std::max(head->sockets, binding ? binding->sockets : 0);
+    // k (#3354) is the sockets added at the bench; it raises the total, it does not add to them.
+    s.sockets = std::max(std::max(head->sockets, binding ? binding->sockets : 0), ItemData::GetInt(data, "k", 0));
     { // (#1219) gems set in its sockets: "j=ruby,sapphire", no more than it has sockets; an emerald: x1.25 durability (GUESS)
         const std::string j = ItemData::Get(data, "j");
         size_t a = 0;

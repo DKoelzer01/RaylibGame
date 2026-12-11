@@ -64,11 +64,23 @@ constexpr float kCritBaseMultiplier = 1.5f; // GUESS
 // deterministic for a given seed and hit sequence.
 bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state);
 bool Crit_Roll(DamageEvent& e, const CritStats& c);
+// (#3473) predicted == true is a joined client's prediction (the server rolls the crit and sends the real hit): it never rolls,
+// e stays unchanged and the result is false; otherwise it is Crit_Roll(e, c).
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted);
 void Crit_Seed(uint32_t seed);
 
 DamageResult Combat_Damage(PlayerSession& target, const DamageEvent& e);
 struct SurvivalState;
-DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e); // (#337) any player's state (a server's remote players)
+struct SkillState; // defined in skills.h
+struct SkillXpEvent; // defined in skillplay.h
+void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills);
+void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry);
+void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in);
+bool Combat_IsShield(const std::string& id);
+DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr); // (#337) any player's state (a server's remote players)
+// (#3433) The defence XP one hit pays, in order: "parry" or "block", and "armour_hit_" + the load class ("light", "medium" or
+// "heavy") for a blow the armour stopped; n = Skills_CombatXpScale(Skills_DamageTier(e.amount), 0) for each.
+std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r);
 
 // One sim step of a player's combat state: the block (RMB with a shield in the off hand), stamina back at rest.
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);

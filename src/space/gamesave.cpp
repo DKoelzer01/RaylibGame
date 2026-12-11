@@ -126,6 +126,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (!s.empty() && s.heat > 0.0f) fprintf(f, "slot_heat %d %.3f\n", i, s.heat); // still hot (#580)
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
+    fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
     if (t.local) {
         fprintf(f, "creative %d\n", terrainTool.creative ? 1 : 0);
         Hotbar_Save(f);
@@ -249,6 +250,15 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
                 s.centi = 100;
                 ++t.inv.muted; t.inv.addAmount(s.id, extra / 100.0); --t.inv.muted;
             }
+        }
+        return true;
+    }
+    if (strcmp(tok, "micro_credit") == 0) {
+        long long a = 0, b = 0;
+        if (fscanf(f, " %lld %lld", &a, &b) == 2) { // "micro_credit <material> <credit>"; an old one-number line is dropped
+            char line[64];
+            snprintf(line, sizeof line, "micro_credit %lld %lld", a, b);
+            MicroLedger_LoadLine(t.inv.microCredit, line);
         }
         return true;
     }

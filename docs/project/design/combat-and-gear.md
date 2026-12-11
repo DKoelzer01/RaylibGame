@@ -31,8 +31,10 @@ multiplayer.
   faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
   of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
   `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
-  (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
-  component brings no status of its own. `Combat_Damage` is the only way a hit lands
+  (`Damage_ApplyEvent`), the resisted components are summed, flat armour is subtracted once from the sum and the 10%
+  floor applies to the total (user, 2026-12-10, #3475); that total is the health lost and `DamageResult::dealt`, and the poise damage is the raw
+  sum; the second component brings no status of its own. A block stops the same share of both components and its
+  stamina cost covers the whole hit. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.
 - Order inside the player path: dodge invulnerability, parry, block, damage types and status, poise, health, knockback.
 - Types: blunt, slash, pierce (physical); heat, cold, energy (elemental). Dealt = amount x (1 - resistance) - flat
@@ -117,8 +119,14 @@ and bolts are recoverable with a break chance by material. An arrow drops ~1.5 m
   each frame through the body's pose (a body moves). Not shown: other players' hits, dodged or parried hits, spells.
 - A joined client predicts numbers for its own melee swings and shows damage taken in white from `MsgDamage.amount`
   (before resistance); its shots and spells show none. Typed numbers there need a protocol byte: #3391.
-- Draw is after the 3D pass and the name plates, before the HUD (main.cpp, next to `Avatar_DrawNameplates`). Scenario
-  `ui/damage-numbers`; numbers GUESS (user to confirm in play).
+- (#3473) A joined client's predicted melee number never carries a crit: the crit is rolled only on the authoritative
+  path (`Crit_RollAuthoritative(e, stats, predicted)`, `MeleeFrame`), so the prediction is the plain hit and the server
+  rolls its own. A taken number is spawned body-local on the player's body (`DamageNumbers_Taken(bodyNetId, playerLocal,
+  .. sourceLocal ..)`, doubles, from `Player::bodyLocal`), so it turns with the planet instead of flying off a world
+  point. Numbers age every frame (`DamageNumbers_Update` in main.cpp, also with the HUD hidden or the inventory open); with
+  the setting off nothing spawns (`DamageNumbers_Spawn` returns early), so nothing pops up later when it is turned on.
+- Draw is after the 3D pass and the name plates, before the HUD (main.cpp, next to `Avatar_DrawNameplates`). Scenarios
+  `ui/damage-numbers`, `ui/damage-numbers-taken`; numbers GUESS (user to confirm in play).
 
 ### Tier placement (source: design 14, Factory page 7.2)
 The factory ladder supersedes the design's old tier labels: thrown weapons, knives, sling and hide armour at T0-1; bow,

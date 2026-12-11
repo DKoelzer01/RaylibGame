@@ -200,6 +200,16 @@ it byte for byte, eos included (`llmrun maskbench --verify --evals resources/ai/
 steps, 0 mismatches on the real vocab; unit tests cover all 200 cases on the fixture vocab, cold, warm and memo cap 2).
 The mask is no longer a cost worth tuning; the top-k lazy pick (design note option 3) was not needed.
 
+Real decode and game cost (#3567, 2026-12-10, `llmrun decbench`, this PC (Ryzen 7 9800X3D), -O3, quiet slot, 1 thread, 300-token prompt, greedy, 3 runs, medians;
+full table `notes/ai/2026-12-10-llm-runtime-measure-3567.md`). The forward pass has no thread pool (only `llmrun bench` uses it), and prefill is token by
+token. Qwen3-1.7B Q8_0: decode 10.3 tok/s with the DFA mask (92 ms/token p50, 117 p95), 9.6 tok/s unmasked (101, 129); prefill 10-12 tok/s, so a 300-token prompt takes
+26-29 s before the first token (8-token prompt: 0.9-1.1 s). Qwen3-0.6B Q8_0: decode 22.6 / 21.8 tok/s (43.5 / 45.2 ms), prefill 26 tok/s (11.4 s for 300 tokens; 8 tokens: 0.4 s).
+The warm mask is 0.22 ms (0.2-0.5% of a token), 1.8-1.9 ms for the first mask of a grammar. Matvec-only `llmrun bench q8`: 14.5 / 15.8 / 22.3 tok/s at 1 / 2 / 4
+threads, so the whole forward pass is about 1.5x the matvec time and the pool would give at most ~1.5x at 4 threads. Beside `perf/planet-view` (1 runtime thread, 1-2 runs
+a row): game frame p50 4.9 ms alone vs 4.8-5.4, p95 5.6-5.8 vs 5.9-7.3, p99 6.7-6.9 vs 6.6-9.0 with the runtime busy; the runtime itself loses 15-25% of its idle speed.
+Against the 0.3 s p50 / 1 s p95 first-token targets the current path misses by an order of magnitude on any prompt over ~10 tokens; the levers are batched prefill, the
+shared prefix cache (#3123), the pool in the forward pass and the 0.6B tier.
+
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the
   #3087 comment; the #3103 U1 ruling (Qwen4 writes the data) applies meanwhile.

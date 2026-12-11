@@ -18,14 +18,20 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
+#include "microcell.h" // MicroCell (#3405 microblocks)
 #include "voxel.h" // Int3
 
 class Planetoid;
 class PlanetField;
 struct RenderContext;
+struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
+struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
+struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
+struct MicroSectionMesh; // (#3405) a section's micro mesh result (micromesh.h); only updateMicro's job needs it
 
 constexpr float kCellSize = 0.5f;   // m
 constexpr int kSectionCells = 16;   // cells per section edge (8 m)
@@ -162,6 +168,15 @@ struct CellShape {
     float d[2];
 };
 
+// (#3405) The bits (1/16 cell) of a cell that a part's shape fills: bit (x,y,z)'s centre ((x+.5)/16 ...) is solid.
+struct MicroMask { uint16_t rows[16][16]; }; // rows[y][z], bit x
+const MicroMask& MicroShapeMask(const CellShape& s); // cached by the shape's values (full flag, planes, n, d); never invalidated
+
+// (#3405) One micro edit: the plot bits of the box [lo, hi) - floor(lo * 16) .. hi * 16 - get or lose `material`.
+struct MicroEdit { Int3 lo, hi; uint8_t material = 0; bool add = true; int onlyMaterial = -1; }; // plot bits, box [lo, hi); onlyMaterial: Remove only
+struct MicroResult { bool ok = true; int added = 0, skipped = 0; std::vector<std::pair<uint8_t,int>> removed; bool changed = false; };
+constexpr int kMicroEditMax = 64; // bits per axis in one edit
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -178,6 +193,22 @@ public:
     std::vector<Int3> changedCells;     // (#830) cells parts were placed in or removed from, since the grass last looked
     std::vector<int> formed;            // (#1429 PR 3) part indices of the multiblock controllers whose structure is formed (sorted, unique; saved). Members are derived by validation: a part may belong to several structures
     uint32_t refundTo = 0;              // (#854) a server: the player whose removal is next to reach the factory (its machines' contents go to them)
+    std::unordered_map<Int3, MicroCell> micro; uint32_t microVersion = 0; Int3 microMin{1,1,1}, microMax{0,0,0}; // (#3405) microblocks; their own version, bounds (inclusive cells, min > max when none; grow only)
+    MicroResult microApply(const MicroEdit& e); // (#3405) bits in or out of the box; the part version and the meshes stay
+    MicroResult microApplyNet(const NetMicro& m); // (#3405) the shared apply for a client's PlotEdit and the host: boxes in order
+    // (#3405) The body-local points the host checks one box of a micro edit at: out[0] its centre, out[1 + dx + 2*dy + 4*dz]
+    // (dx, dy, dz in 0..1: the low or high end on x, y, z) its corners, each half a bit inside the box.
+    void microBoxProbes(const NetMicro& m, const NetMicroBox& b, Vector3 out[9]) const;
+    bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
+    std::unordered_set<Int3> microDirty; // (#3405) sections whose micro mesh must be rebuilt (section keys)
+    bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits
+    void markMicroDirty(Int3 cell); // (#3405) the cell's section, and the neighbours' when it sits on a section face
+    bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
+    // (#3405 M12) The open share (0..1) of the sky above a micro cell: the same rays buildSection probes a part face with,
+    // from the cell's centre, so bits under a roof read dim. Cached per cell; markDirty drops the entries a part edit shades.
+    mutable std::unordered_map<Int3, float> microSkyCache;
+    mutable int microProbeCount = 0; // probes made since the plot was made: the cache's hit rate, and what the tests read
+    float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
     std::vector<ConduitRun> belts;
@@ -211,12 +242,20 @@ public:
     bool retype(int partIndex, PartType t);
     int partAt(Int3 cell) const;
     int partCount() const { return livePartCount; }
+    int sectionCount() const;      // (#3564) sections the plot has (built or not)
+    int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
+    int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
+    // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
+    static int MicroLodFor(float distM);
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
     int glassTriangles() const; // (#2581) of those, the ones in the glass meshes (drawn in the translucent queue)
+    int microTriangles() const; // (#3405) triangles in the built micro meshes
+    int microFarTriangles() const; // (#3405) triangles in the built far LOD micro meshes
     void remeshAll();          // (#2452) every section rebuilt at its next draw (an art model came or went: gPartArtModel)
     ~Plot();
 
@@ -240,6 +279,8 @@ public:
     // Ray (body-local) against part cells: the nearest hit cell, its face normal (plot space), distance.
     bool raycast(Vector3 o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const;
     bool raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& faceNormal, float& dist) const; // (#1277) aim rays
+    struct FineHit { Int3 cell{0,0,0}, bit{0,0,0}, face{0,0,0}; bool micro = false; int part = -1; float dist = 0.0f; }; // cell: the plot cell; bit: absolute plot bits (cell*16 + 0..15); face: the unit normal (plot space, integers) of the face the ray entered through; micro: the bit is a microblock (else a part's shape); part: part index when it is a part; dist: metres
+    bool raycastFine(const DVec3& o, Vector3 d, float maxDist, FineHit& hit) const; // (#3405) o body-local, d body-local unit; nearest solid bit
     // (#2733) The occupied cells' bounding box (inclusive cell indices; min > max when there are none), kept by place and
     // remove. The queries above return early when they can't reach it: they walked the cell hash for every plot on the
     // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
@@ -249,16 +290,27 @@ public:
 private:
     Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
     void growBox(Int3 c);
+    void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; }; // cells: (#3564) the occupied cells of this section (kept by place / remove)
     std::unordered_map<Int3, Section> sections;
+    std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
+    void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
     int livePartCount = 0;
     void markDirty(Int3 cell);
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
     // cell its sky exposure (#216: parts underground took full sky light).
     void rebuildDirty(const PlanetField* field = nullptr);
     void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field);
+    // (#3405) The micro meshes: built off the main thread (the job holds the state by shared_ptr, so a destroyed plot just
+    // drops its results), uploaded here at the next draw.
+    struct MicroJobState;
+    std::shared_ptr<MicroJobState> microJobs;
+    std::unordered_map<Int3, Mesh> microMeshes;
+    std::unordered_map<Int3, Mesh> microFarMeshes; // (#3405) the same sections downsampled, drawn past 48 m
+    std::unordered_map<Int3, int> microLod; // (#3405) the last draw's micro LOD per section, so drawDepth (no eye) picks the mesh draw used
+    void updateMicro(const PlanetField* field);
 };
 
 // All plots of one body.
@@ -275,10 +327,15 @@ public:
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
+    bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     void save(FILE* f) const;
     bool load(FILE* f);
 private:
     uint32_t nextId = 1;
 };
+
+// (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0; double buildMs = 0.0; };
+PlotStats& Plot_Stats();
 
 #endif

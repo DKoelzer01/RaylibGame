@@ -111,6 +111,7 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     }
     impactSpeed = landingSpeed = 0.0f; // per-frame; cleared before the fly-mode early return too
     jetpackFiring = false;
+    if (!grounded) sinceAirborne = 0.0f; else sinceAirborne += dt; // (#3433) the Dragoon window's clock
     if (flyMode) {
         // (#1555) The body under the player, flying too: this branch returns before the walking path sets it, so a player who
         // started flying (every scenario does) had none - the build tool, /locate and /tp found "no world" and /tp never landed.
@@ -1295,5 +1296,18 @@ TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
     EXPECT_FALSE(p.applyNetState(world, s));
     Player::NetState out;
     EXPECT_FALSE(Player{}.netState(world, out)) << "no body yet";
+}
+
+TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed under 0.5 s ago, or dodging
+    Player p;
+    p.grounded = true;
+    EXPECT_FALSE(p.airborneOrDodged(false)) << "a fresh grounded player";
+    p.sinceAirborne = 0.49f;
+    EXPECT_TRUE(p.airborneOrDodged(false)) << "just landed";
+    p.sinceAirborne = 0.5f;
+    EXPECT_FALSE(p.airborneOrDodged(false)) << "0.5 s after landing is out";
+    EXPECT_TRUE(p.airborneOrDodged(true)) << "the dodge window counts";
+    p.grounded = false; p.sinceAirborne = 0.0f;
+    EXPECT_TRUE(p.airborneOrDodged(false)) << "airborne";
 }
 #endif
