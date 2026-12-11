@@ -246,6 +246,10 @@ namespace Factory {
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();
+    // (#3699) Per-region checksums of the simulated state, sorted by (body, plot): each plot's StateHash (machines,
+    // item networks, shafts, belts, drills) mixed with its power nets' layout state (voltage, machine count). Between
+    // ticks. Slice 1 of #3699 (host-local): the per-region half of the desync table.
+    std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> RegionHashes();
     void SetSpeed(int multiplier);                   // tests: run the 20 Hz clock this many times faster
     // Saves: machine contents per body index (the plots themselves are saved with the body).
     void Save(FILE* f, uint64_t bodyId);

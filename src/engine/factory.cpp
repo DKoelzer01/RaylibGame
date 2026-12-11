@@ -3652,6 +3652,21 @@ uint64_t Factory::StateHash() {
     return h;
 }
 
+std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> Factory::RegionHashes() {
+    std::lock_guard<std::mutex> lock(simMutex); // between ticks
+    std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> out;
+    for (const PlotSim& ps : plots) {
+        uint64_t h = StateHash(ps); // the per-plot hash (#1015): machines, item nets, shafts, belts, drills
+        for (const Net& n : ps.powerNets) { // (#3699) power nets add their layout state only: voltage and membership.
+            h = (h ^ (uint64_t)n.voltage) * 1099511628211ull; // supply, demand and carried are tick-transient and not saved.
+            h = (h ^ (uint64_t)n.machines.size()) * 1099511628211ull;
+        }
+        out.push_back({ { ps.body, ps.plot }, h });
+    }
+    std::sort(out.begin(), out.end()); // the plot list's order depends on when each plot was first seen
+    return out;
+}
+
 void Factory::WaitTicks(int n) {
     const long long target = tickCount.load() + n;
     GrantTicks(n, 0); // tests wait on the main thread, which grants no steps meanwhile
@@ -6304,6 +6319,29 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     std::vector<BeltSyncStep> steps; int64_t first = 0; uint32_t sum = 0;
     EXPECT_FALSE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "a new layout: a new snapshot";
     clearSync();
+    MbReset();
+}
+
+// (#3699) The per-region table: one entry per plot, sorted by (body, plot); the same layout on two plots hashes the
+// same, and a machine change moves only its own plot's entry.
+TEST(Factory, RegionHashesAreSortedPerPlotAndCatchAMachineChange) {
+    LoadRecipes();
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest }, {})); // body 9, plot 7
+    LayoutMsg other = BeltLayout({ PartType::Chest }, {});
+    other.body = 9; other.plot = 8;
+    ApplyLayout(other);
+    auto table = Factory::RegionHashes();
+    ASSERT_EQ(table.size(), 2u);
+    ASSERT_EQ(table[0].first, (std::pair<uint64_t, uint32_t>{ 9, 7 }));
+    ASSERT_EQ(table[1].first, (std::pair<uint64_t, uint32_t>{ 9, 8 }));
+    EXPECT_EQ(table[0].second, table[1].second) << "the same layout hashes the same; the keys differ";
+    const uint64_t h0 = table[0].second, h1 = table[1].second;
+    PlotSim& ps = *FindPlot(9, 7);
+    AddItems(ps.machines[ps.byPart.at(0)].in.data(), kChestSlots, tables.item("stone"), 10);
+    table = Factory::RegionHashes();
+    EXPECT_NE(table[0].second, h0) << "a machine changed moves its plot's checksum";
+    EXPECT_EQ(table[1].second, h1) << "and not another plot's";
     MbReset();
 }
 #endif
