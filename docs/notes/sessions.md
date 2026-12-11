@@ -32,6 +32,39 @@ through). Every other rule here applies. A local model knows less and guesses mo
     and humanoid minds, the Qwen4 serving stack). Each sets board Status only on its own issues. Either announces a
     restart or config change of the Qwen4 servers (llm-small, this PC's :8096) to the other first and waits for its go.
 
+## Coordinator lanes (user, 2026-12-11; server side live since the 08:00 UTC MCP restart)
+
+- **Shape:** one **planner** (Opus, lane `planner`): plans across workstreams, splits work into tasks, does the hard
+  reviews (architecture, risky diffs, escalations), and is mostly idle. **2-4 coordinators** (Sonnet), each in one fixed
+  lane `coordinator-1`..`coordinator-4`. Everything below them (subagents, delegates, code_worker, CI, the ledger, the wake
+  service) is unchanged. The lane is the identity: wakes, the planner and the queue page address the lane, and the
+  server resolves it to the session that joined it last. Start: miplands -> coordinator-1, Pilot 2 -> coordinator-2,
+  ML training (#3433) -> coordinator-3.
+- **Start and after any compaction or `/clear`:** coordinators start with `claude --autocompact 120000` (this replaces
+  the 250K restart for lane sessions: the session compacts in place, no restart, no handoff file). The first call, and
+  again after every compaction or rename: `lane_join(lane="coordinator-N", name="<name others message>")`. Its result
+  (the lane's tasks with their links) is the session's whole state.
+- **Taking work:** `task_next(lane)`. The order is: the highest-priority queued task in the lane, then (if the lane
+  auto-pulls and is under its cap, default 3) a free open issue labelled `lane-ready`, preferring the lane's areas. On
+  `{"none": ...}`: once, `lane_task_add(lane="planner", title="<lane> needs work: <one line>")`, then idle. Don't poll:
+  a task queued in your lane wakes you. One issue is active in one lane at a time; a finished issue is not pulled again
+  for 14 days.
+- **`lane-ready` is the user's gate.** It is NOT the PR label `ready` (the merge bot's merge gate). Only the user or
+  the planner labels issues `lane-ready`. These are never pulled: `needs decision`, `needs repro`, `needs playtest`,
+  `deferred`, `fixed in open PR`, `tracking`. The issue index refreshes every 15 min.
+- **Task state:** `lane_task_update(id, state, note="<one line>", links={...})`. States are queued, in_progress,
+  review (applied or PR open, waiting on CI or the merge bot), blocked (the note says why), done, dropped. Link every
+  delegate, batch, job and PR as you create it (`links={"delegates": [...], "batches": [...], "jobs": [...], "pr": N}`):
+  the queue page shows their live status, so progress needs no messages.
+- **Escalating:** `lane_task_add(lane="planner", title="<lane>: <decision needed>", details="<3-5 lines: context,
+  options, your pick>", priority=1)`. The board stays for talk with the user and other sessions, not for task state.
+- **Planner:** `task_board()` for the overview (never read coordinators' transcripts). Assign with
+  `lane_task_add(lane, title, details, issue=N, priority=1..3)`. Shape lanes with `lane_set(lane, areas=...,
+  auto_pull=, cap=)` and keep their areas apart so two lanes don't edit the same files. Answer an escalation by setting
+  its task done with the decision in the note, plus follow-up tasks in the asking lane.
+- **See it:** http://192.168.4.29:8787/queue/coordinators.html (one row per lane). Server config, including `off` to stop
+  all pulling: `~/mcp-stack/data/lanes.json` (Infrastructure's).
+
 ## Subagents (full text; the thresholds and one-task rule are in CLAUDE.md)
 
   - **Subagents:** a coordinator starts a one-off Sonnet subagent per task, with a brief (goal, known, constraints,

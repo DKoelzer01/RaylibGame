@@ -36,6 +36,13 @@ double SkillPlay_RangedStat(const std::string& launcherItem, const char* suffix)
 double SkillPlay_MeleeStatOf(const SkillState& s, const std::string& heldItem, const char* suffix);   // Skills_Stat(s, Skills_WeaponSkill(heldItem) + "_" + suffix); 1.0 when no skill
 double SkillPlay_RangedStatOf(const SkillState& s, const std::string& launcherItem, const char* suffix); // same with Skills_RangedSkill
 void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem, DamageEvent& e); // e.amount *= "damage" stat; e.poise *= "poise" stat; a fromBehind hit also *= "backhit" stat
+// (#3433) The slotted combat keystones' conditions on one landed hit: `stat` = Skills_Stat(s, <name>) (1.0 unslotted), `flag` = Skills_Flag(s, <name>).
+// In order: flag bleed_on_hit and flag poison_on_knife (heldItem's skill "knives_unarmed") set e.status when it is still StatusKind::None;
+// e.amount *= stat low_health_dmg when targetHealthFrac < 0.30, else stat not_low_health_dmg; stat half_health_dmg when targetHealthFrac < 0.50;
+// stat armoured_dmg when targetFlatArmour > 0; stat 1 + (berserk_dmg - 1) x (1 - playerHealthFrac) x 0.5;
+// stat after_dodge_dmg when airborneOrDodged (airborne, within 0.5 s of leaving the ground, or dodging; call sites compute it); stat grounded_light_dmg when !airborneOrDodged and !e.heavy;
+// stat front_dmg when fromFront; flag backhit_crit and e.fromBehind set e.crit. e.poise, e.extraAmount, e.type and a preset e.status stay.
+void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem, DamageEvent& e, float targetHealthFrac, float targetFlatArmour, float playerHealthFrac, bool airborneOrDodged, bool fromFront);
 void SkillPlay_ApplyShotPerks(const SkillState& s, const std::string& launcherItem, DamageEvent& e); // e.amount *= ranged "damage"; e.extraAmount *= ranged "damage"; e.poise *= ranged "poise"
 // (#3433) base plus the item's skill crit perks: chance += stat "crit_chance" - 1, bonus += stat "crit_dmg" - 1 (ranged: Skills_RangedSkill, else Skills_WeaponSkill).
 CritStats SkillPlay_CritStatsOf(const SkillState& s, const std::string& item, bool ranged, CritStats base);

@@ -26,6 +26,7 @@ struct Player {
     Vector3 forward = { 0, 0, 1 };    // view direction
     Vector3 up = { 0, 1, 0 };
     bool grounded = false;
+    float sinceAirborne = 99.0f;   // (#3433) s since the player was last off the ground; 0 while airborne
     bool flyMode = false;             // F: free-fly dev camera (no gravity/collision)
     bool flyAllowed = true;           // F works (#531: creative mode only; the game sets it each frame); off: leaves fly mode
     bool doubleTapFly = false;        // (#1562) a double-tap of Space toggles flying (creative; the game sets it; benches don't)
@@ -96,6 +97,7 @@ struct Player {
     static constexpr float kCrouchSpeed = 0.5f, kProneSpeed = 0.25f; // of the walk
     float postureHeight(Posture p) const { return p == Posture::Prone ? kProneHeight : p == Posture::Crouch ? kCrouchHeight : standHeight; }
     float postureEye(Posture p) const { return p == Posture::Prone ? kProneEye : p == Posture::Crouch ? kCrouchEye : standEye; }
+    bool airborneOrDodged(bool dodgeWindow) const { return dodgeWindow || !grounded || sinceAirborne < 0.5f; } // (#3433) Dragoon window: airborne, landed under 0.5 s ago, or dodging
     bool roomAbove(Scene& world, float toHeight) const; // nothing solid between the capsule's top now and toHeight
     float walkSpeed = 6.0f;
     float statusSpeed = 1.0f;         // (#1215) status effects on the walk: chilled 0.7, frozen 0 (Combat_Step sets it)
