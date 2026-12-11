@@ -80,5 +80,5 @@ OpenGL 4.3 required (#185); doubles for positions; fixed 60 Hz sim steps.
 
 ## Out of scope (as ruled)
 Story campaign (light framing at the ending is in, 2026-12-11); skills gating tech; peer-to-peer lockstep; nutrition.
-Drawn-glyph magic left this list on 2026-12-11, and so did spoilage: light spoilage (planned), simple food spoilage that
+Drawn-glyph magic left this list on 2026-12-11, and so did spoilage: #3802 (light food spoilage), simple food spoilage that
 settlers' food stock needs too, countered by the stasis and tidy-and-keep wards.

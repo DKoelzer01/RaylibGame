@@ -20,5 +20,5 @@ then Plan 13 tiers 8-15; one cohesive terrain model with the underground below i
 with composed gear; creatures with learned minds; magic as a full route (on by default, drawn glyphs back); multiplayer
 at full parity; real space with body frames; an in-game model stack on our own runtime, voice chat in scope; stylized
 look; exploration; civ building. The AI playtesters are tooling, likely the base of humanoid brain logic later. Out of
-scope: story campaign, skills gating tech, P2P lockstep, nutrition (light spoilage is planned). Rulings stay in
+scope: story campaign, skills gating tech, P2P lockstep, nutrition (light spoilage is planned: #3802 (light food spoilage)). Rulings stay in
 docs/notes/decisions.md; this card only points there.

@@ -989,7 +989,7 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **Magi-tech machines (#3794 (magic-only machines and magi-tech)):** every EU-powered magic machine (distillery,
   transmutation chamber LV/MV, mana mixer, infusion coil, mana dynamo) becomes magi-tech: it stays EU-powered behind
   the both-routes gate. The magic-only route gets new essence and ley machines instead.
-- **Light spoilage (planned):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
+- **Light spoilage, #3802 (light food spoilage):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
   and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
   stays out.
 - **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
