@@ -22,3 +22,4 @@ bool Ability_Start(AbilityRuntime& r, const AbilityDef& d, double now);
 double Ability_CooldownLeft(const AbilityRuntime& r, double now);
 // now < activeUntil, and activeKind == kind when kind is given.
 bool Ability_Active(const AbilityRuntime& r, double now, const char* kind = nullptr);
+std::string Ability_HudText(const SkillState& s, const std::string& family, const AbilityRuntime& r, double now); // "" when no bound def; else "Name" or "Name 3.2 s" (cooldown left, one decimal)

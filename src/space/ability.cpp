@@ -59,6 +59,23 @@ bool Ability_Active(const AbilityRuntime& r, double now, const char* kind) {
     return now < r.activeUntil && (!kind || r.activeKind == kind);
 }
 
+std::string Ability_HudText(const SkillState& s, const std::string& family, const AbilityRuntime& r, double now) {
+    const AbilityDef* d = Ability_DefOf(s, family);
+    if (!d) return ""; // nothing bound: the hotbar draws nothing
+    const std::string* bound = Skills_BoundAbility(s, family); // for the perk's name
+    const PerkDef* p = bound ? Skills_FindPerk(*bound) : nullptr;
+    std::string out = p ? p->name : d->id;
+    const double left = Ability_CooldownLeft(r, now); // s
+    if (left > 0.0 || Ability_Active(r, now)) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "%.1f", left); // s, one decimal
+        out += " ";
+        out += buf;
+        out += " s";
+    }
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3433): the binding lookup, the window and cooldown bookkeeping, and the refusal reasons ----
 #include "unit_helpers.h"
@@ -202,5 +219,27 @@ TEST(Ability, InstantKindsHaveNoWindow) {
     EXPECT_DOUBLE_EQ(r.activeUntil, 50.0) << "an instant kind has no window";
     EXPECT_FALSE(Ability_Active(r, 50.0));
     EXPECT_DOUBLE_EQ(Ability_CooldownLeft(r, 55.0), 5.0);
+}
+
+TEST(Ability, HudTextShowsTheCooldown) { // (#3433) slice B: the hotbar's label
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk whirlwind_ks blades 1 1 1 "Whirlwind" "An ability"
+kind whirlwind_ks ability
+ability whirlwind_ks whirlwind
+family whirlwind_ks blades
+ability_def whirlwind blades 30 8.0 spin 1.2 1.8
+)"));
+    SkillState s;
+    s.ranks["whirlwind_ks"] = 1;
+    ASSERT_TRUE(Skills_BindAbility(s, "blades", "whirlwind_ks"));
+    const AbilityDef* d = Skills_FindAbility("whirlwind");
+    ASSERT_NE(d, nullptr);
+    AbilityRuntime r;
+    ASSERT_TRUE(Ability_Start(r, *d, 0.0)); // cooldown 8.0 s from now = 0
+    EXPECT_EQ(Ability_HudText(s, "blades", r, 0.0), "Whirlwind 8.0 s");
+    EXPECT_EQ(Ability_HudText(s, "blades", r, 8.0), "Whirlwind");
+    EXPECT_EQ(Ability_HudText(s, "mining", r, 0.0), "") << "unbound family";
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt")); // later tests must not see the swap
 }
 #endif
