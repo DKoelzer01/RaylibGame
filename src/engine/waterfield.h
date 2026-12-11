@@ -142,6 +142,12 @@ public:
     // The middle (body-local) of the published cell holding a point, if that cell is open and holds fluid of `kind` (#1773: the
     // mesher draws water near placed blocks only where such middles are).
     bool wetCellMiddle(Vector3 p, int kind, Vector3& mid) const;
+    // (#3420) The film's real depth (m of water over the ground) at a point, blended over the four nearest columns as density() does:
+    // a drawn film column (a ground-resting cell of FilmMinFill()..63 units with nothing wet above it) counts its water, a dry or
+    // undrawn-thin one counts 0. False where nothing of it is a film, where any of the four holds other water (deep water, a layer on
+    // water: not a film, #2760) or lies in no published brick, or where the column is generated water; `depth` is then untouched. The
+    // mesher drapes the film's vertices on the terrain with it (voxel.cpp).
+    bool filmDepth(Vector3 p, int kind, float& depth) const;
 private:
     std::vector<const Site*> sites;
     uint8_t kindMask = 0;

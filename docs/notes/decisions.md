@@ -538,6 +538,8 @@ the earlier playtest batches is in git history and the closed issues.
   with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
 - Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
   (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
+- Drape the films on the terrain (user, 2026-12-09 23:15 CST, "Yes, next"): a film's surface follows the chunk's terrain at its real
+  depth and tapers to the ground at its edge (#3420). The minimum drawn depth, 1.5 cm over the ground, is a GUESS (`kFilmVisMin`, voxel.cpp).
 
 ## Water: thin water keeps a visibility floor (user, 2026-12-10 06:15 CST, #3446)
 - Opacity and tint follow the thickness behind each pixel, but thin water must still SHOW (the first version faded opacity to 0 with

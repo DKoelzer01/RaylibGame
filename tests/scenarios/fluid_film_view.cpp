@@ -20,7 +20,9 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace {
 struct State {
@@ -259,6 +261,61 @@ void ReportFilmRule(ScenarioCtx& c) {
     c.check("isolated cells under 0.5 cm are not water (at most 10%)", gFilm.thin == 0 || gFilm.thinIn * 10 <= gFilm.thin);
 }
 
+// The draped film (#3420), checked on the meshed triangles (WaterTriangleProbe: every triangle the water builds put in a box round the film
+// from the disturbance on, so all the rebuilds of that stretch) against the drawn terrain under each vertex: a film follows the ground
+// at its depth (<= 6.3 cm: a film is under 64 units) and does not end in a lip. Gap = the vertex's height over the ground (m). Run with
+// RAYLIBGAME_FILM_DRAPE=0 for the numbers before (the stepped bed: gaps of -3..+17 cm and lips at every edge).
+bool gProbing = false;
+
+void StartDrapeProbe(ScenarioCtx& c) {
+    const float r = 14.0f; // m: the film's reach (10 m down the slope, 8 across) with a margin
+    const Vector3 lo = Vector3SubtractValue(S.mid, r), hi = Vector3AddValue(S.mid, r);
+    WaterTriangleProbe_Set(c.body->id, lo, hi);
+    gProbing = true;
+}
+
+void ReportDrape(ScenarioCtx& c) {
+    if (!gProbing) return;
+    std::vector<Vector3> tris;
+    WaterTriangleProbe_Take(tris);
+    std::vector<float> gaps;
+    int steep = 0, count = 0;
+    // The ground under a vertex is the drawn terrain (a ray down the radial; the field's elevation sits tens of cm under it), for every
+    // Nth triangle's vertices: ~1500 rays in all.
+    const size_t every = std::max<size_t>(1, tris.size() / 3 / 500);
+    for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const bool sample = (i / 3) % every == 0;
+        float h[3] = {};
+        if (sample)
+            for (int e = 0; e < 3; ++e) {
+                const Vector3 p = tris[i + e], up = Vector3Normalize(p);
+                const Ray ray{ c.body->toWorld(Vector3Add(p, Vector3Scale(up, 1.0f))), Vector3Negate(c.body->dirToWorld(up)) };
+                TerrainHit hit;
+                if (!RaycastTerrain(c.world, ray, 3.0f, hit) || hit.planetoid != c.body) { h[e] = 99.0f; continue; } // no ground within 2 m under it: not a film vertex
+                h[e] = Vector3Length(p) - Vector3Length(hit.local);
+                gaps.push_back(h[e]);
+            }
+        ++count;
+        // A lip: a face tilted over 45 degrees off the radial (the ground here is 4-12 degrees).
+        const Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(tris[i + 1], tris[i]), Vector3Subtract(tris[i + 2], tris[i])));
+        if (fabsf(Vector3DotProduct(n, Vector3Normalize(tris[i]))) < 0.707f) ++steep;
+    }
+    std::sort(gaps.begin(), gaps.end());
+    auto pct = [&](float q) { return gaps.empty() ? 0.0f : gaps[std::min(gaps.size() - 1, (size_t)(q * (float)gaps.size()))]; };
+    c.note(TextFormat("film over the ground (WaterTriangleProbe, %d triangles, %d on the film): vertex gap p2 %.1f, p50 %.1f, p98 %.1f cm (min %.1f, max %.1f); %d tilted over 45 degrees (%.1f%%)",
+                      (int)(tris.size() / 3), count, pct(0.02f) * 100.0f, pct(0.5f) * 100.0f, pct(0.98f) * 100.0f, gaps.empty() ? 0.0f : gaps.front() * 100.0f, gaps.empty() ? 0.0f : gaps.back() * 100.0f,
+                      steep, count ? 100.0f * steep / count : 0.0f));
+    c.metric("film vertex gap p50 (cm)", pct(0.5f) * 100.0f, "cm", false);
+    c.metric("film triangles tilted over 45 degrees (share)", count ? (float)steep / count : 0.0f, "", false);
+    c.gt("film triangles were probed", count, 200.0);
+    const char* drape = getenv("RAYLIBGAME_FILM_DRAPE");
+    if (drape && drape[0] == '0') return; // the old drawing, for the numbers only
+    // (Before: p50 8-9 cm, p98 12.5 cm, 10-14% tilted; after: p50 1.6 cm, p98 3 cm, 0.3-0.4%. A vertex a cm or two under the drawn terrain is one the
+    // shore cut trims, so the low bound is loose.)
+    c.check("the film's vertices follow the ground: 2nd to 98th percentile of the gap within -2 .. +7.5 cm", pct(0.02f) > -0.02f && pct(0.98f) < 0.075f);
+    c.check("no lips: under 3% of the film's triangles tilted over 45 degrees", count > 0 && steep * 33 < count);
+}
+
 void Build(ScenarioDef& s, bool axis) {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Planet;
@@ -312,6 +369,7 @@ void Build(ScenarioDef& s, bool axis) {
             c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
             NoteBricks(c, kViews[view].name);
             CheckFilmRule(c);
+            if (view == kDisturbView) StartDrapeProbe(c);
             if (view == 0 || view == 1 || view == kDisturbView) NoteLine(c, kViews[view].name);
         }
         if (S.builds0 < 0 && c.t >= kViews[0].from) { S.builds0 = GetWorldStats().waterBuilds; S.t0 = c.t; } // water-only chunk redraws from the first view on (#3420)
@@ -322,6 +380,7 @@ void Build(ScenarioDef& s, bool axis) {
         }
         if (c.t < kEnd) return false;
         ReportFilmRule(c);
+        ReportDrape(c);
         const long long builds = GetWorldStats().waterBuilds - S.builds0;
         c.note(TextFormat("water chunk redraws over the %.0f s of views: %lld (%.2f a second)", c.t - S.t0, builds, (double)builds / std::max(1.0, c.t - S.t0)));
         c.metric("water chunk redraws a second", (double)builds / std::max(1.0, c.t - S.t0), "1/s", false);

@@ -37,6 +37,17 @@ water mesh: up to 8 kinds are marched into the same buffers; a vertex carries it
   `WaterField::FilmMinFill()` = 5 units (0.5 cm, was 1 cm until 2026-12-09 23:15) up it is drawn at least `kFilmLift` over its ground share (#649):
   `min(128, round(13 / CellSize))` = 52 units, about 5 cm; thinner is not drawn. Unit tests
   `WaterField.MovingFilmLiftOnlyOnGround`, `WaterField.FilmRuleIsPerCell`.
+- **Draped films (#3420).** After marching, `MeshChunkWater` moves every vertex over film columns
+  (`ChunkSampler::filmDepth`: the four-column blend of the films' real depths, 0 for dry columns; false near deep water or a
+  layer on water) onto the chunk's own terrain: the iso of the terrain density `dens` found by bisection along the grid axis
+  nearest the radial (within `kFilmReach` 45 cm), plus the film's depth, at least `kFilmVisMin` 1.5 cm (GUESS) and fading with
+  the depth under 0.5 cm, so the edge tapers into the ground. A dry or undrawn-thin cell on the ground takes its wettest side
+  neighbour's depth, as `surface()` does for the density. Their normal is the terrain's, and their triangles skip the 2 cm
+  skin cull and the centre-under-land drop (the per-vertex shore cut still trims them; a lift of 4 cm showed plate edges, 1.5
+  cm does not). `kFilmLift` still lifts the density the marching sees, so the draped
+  vertices come from the same triangles as before. `RAYLIBGAME_FILM_DRAPE=0` draws the old stepped-bed film. Check:
+  `fluid/film-view-axis` (vertex gap to the drawn terrain, share of triangles tilted over 45 degrees). Not done: the 150 m fade,
+  LOD 1+ films (#2759).
 - A brick counts as moving for `kFilmHoldSteps` = 300 steps (5 s at 60 steps a second, fluid.cpp) after it was last
   awake or easing (#660). That flag now only decides the drawn current (voxel.cpp), not whether a film is drawn.
 - The mesher's skin cull: `water.mesh-chunk-water`.
