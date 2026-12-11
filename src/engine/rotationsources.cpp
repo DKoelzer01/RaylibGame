@@ -9,9 +9,11 @@
 #include "wind.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -64,6 +66,7 @@ bool windOverride = false;
 float windOverrideSpeed = 0.0f;
 
 void Rebuild(const Plot& plot, PlotSources& ps) {
+    const double probeRS0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     std::unordered_map<int, Source> old;
     for (Source& s : ps.sources) old[s.part] = std::move(s);
     ps.version = plot.version;
@@ -84,6 +87,7 @@ void Rebuild(const Plot& plot, PlotSources& ps) {
         s.up = plot.up;
         ps.sources.push_back(std::move(s));
     }
+    if (probeRS0 > 0.0) Profiler_Sample("probe:rotsrc rebuild", (GetTime() - probeRS0) * 1000.0); // (#3564)
 }
 
 int Sample(Planetoid& body, Source& s, bool near) {
@@ -164,5 +168,43 @@ TEST(RotationSources, AFarWheelUsesTheLowestOfTheLastMinute) {
     EXPECT_EQ(RotationSources::LowestRpm({ 12, 9, 14 }), 9);
     EXPECT_EQ(RotationSources::LowestRpm({ -12, -9, -14 }), -9);
     EXPECT_EQ(RotationSources::LowestRpm({ 12, -3, 14 }), 0) << "it turned both ways: nothing counted on";
+}
+
+#include <stdlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+namespace {
+void SetProbeEnv(bool on) {
+    const std::string name = "RAYLIBGAME_PARTS_PROBE";
+#ifdef _WIN32
+    _putenv(on ? (name + "=1").c_str() : (name + "=").c_str());
+#else
+    if (on) setenv(name.c_str(), "1", 1);
+    else unsetenv(name.c_str());
+#endif
+}
+} // namespace
+
+// (#3564) Rebuild is timed into the probe zone only when RAYLIBGAME_PARTS_PROBE is set.
+TEST(RotationSources, RebuildIsTimedUnderTheProbe) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0, 100, 0 });
+    PlotSources ps;
+
+    SetProbeEnv(false);
+    Profiler_Reset();
+    Rebuild(*plot, ps);
+    EXPECT_LT(Profiler_ZoneMeanMs("probe:rotsrc rebuild"), 0.0) << "env off: not timed";
+
+    SetProbeEnv(true);
+    Profiler_Reset();
+    Rebuild(*plot, ps);
+    EXPECT_GE(Profiler_ZoneMeanMs("probe:rotsrc rebuild"), 0.0) << "env on: timed";
+
+    SetProbeEnv(false);
+    Profiler_Enable(false);
 }
 #endif

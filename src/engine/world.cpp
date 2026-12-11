@@ -730,7 +730,9 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
     else if (plots) for (auto& pl : plots->plots) pl->changedCells.clear(); // (#3564) a body without foliage never syncs: drain the edits instead of piling them up
+    const double probeKids0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
+    if (probeKids0 > 0.0) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
     if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
     if (plots && ctx.partShader) {

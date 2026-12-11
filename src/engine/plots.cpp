@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <sstream>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
@@ -1547,13 +1548,17 @@ bool Plot::bounds(Vector3& centre, float& radius) const {
     return true;
 }
 
+bool PartsProbe_On() { return getenv("RAYLIBGAME_PARTS_PROBE") != nullptr; } // (#3564)
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
     const Texture2D tiles = PartTiles();
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
+    const double probeMicro0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
+    if (probeMicro0 > 0.0) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
@@ -1565,6 +1570,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
+    const double probeSubmit0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     for (auto& kv : sections) {
         if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
         // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
@@ -1609,7 +1615,9 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             });
         }
     }
+    if (probeSubmit0 > 0.0) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
+    const double probeMicroDraw0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
         const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
@@ -1632,6 +1640,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         ++Plot_Stats().litDraws;
         if (ctx.drawCalls) ++*ctx.drawCalls;
     }
+    if (probeMicroDraw0 > 0.0) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
@@ -2442,5 +2451,38 @@ TEST(PlotBox, BoxTracksPlaceAndRemoveExactly) {
     ASSERT_GE(p->place(Part{ PartType::Cube, Int3{ 2, 3, 0 }, 0, 0 }), 0); // growBox after the box went empty
     EXPECT_TRUE((p->cellMin() == (Int3{ 2, 3, 0 })));
     EXPECT_TRUE((p->cellMax() == (Int3{ 2, 3, 0 })));
+}
+
+// (#3564) The probe helper's env writes: same names and platforms as llm.cpp's SetEnv/UnsetEnv.
+#include <stdlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+namespace {
+void SetEnv(const std::string& name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name.c_str(), value.c_str());
+#else
+    setenv(name.c_str(), value.c_str(), 1);
+#endif
+}
+void UnsetEnv(const std::string& name) {
+#ifdef _WIN32
+    _putenv((name + "=").c_str());
+#else
+    unsetenv(name.c_str());
+#endif
+}
+} // namespace
+
+// (#3564) PartsProbe_On() follows RAYLIBGAME_PARTS_PROBE alone: off when it is unset, on once set, off again once unset.
+TEST(PlotPartsProbe, GateFollowsEnv) {
+    const char* const kName = "RAYLIBGAME_PARTS_PROBE";
+    UnsetEnv(kName);
+    EXPECT_FALSE(PartsProbe_On());
+    SetEnv(kName, "1");
+    EXPECT_TRUE(PartsProbe_On());
+    UnsetEnv(kName);
+    EXPECT_FALSE(PartsProbe_On());
 }
 #endif

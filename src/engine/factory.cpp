@@ -22,6 +22,7 @@
 #include "simclock.h"
 #include "scene.h"
 #include "envflag.h"
+#include "profiler.h"
 #include <raymath.h>
 
 #include <raylib.h>
@@ -3071,6 +3072,7 @@ void Factory::Sync(Scene& world) {
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
             if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+                const double probeLayout0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
                 sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
@@ -3158,6 +3160,7 @@ void Factory::Sync(Scene& world) {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentVersions[key] = pl->version;
+                if (probeLayout0 > 0.0) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
                 const Vector3 o = body->toWorld({ (float)pl->origin.x, (float)pl->origin.y, (float)pl->origin.z });

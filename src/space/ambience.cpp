@@ -11,6 +11,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include "fluid.h"
 #include "trees.h"
 #include "menus.h"
@@ -305,6 +306,7 @@ void Ambience_GatherLights(Scene& world) {
         if (c.version != plot->version) {
             c.version = plot->version;
             c.spots.clear();
+            const double probeAmb0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
             for (size_t i = 0; i < plot->parts.size(); ++i) {
                 const Part& p = plot->parts[i];
                 int kind = -1;
@@ -321,6 +323,7 @@ void Ambience_GatherLights(Scene& world) {
                 for (auto& cell : fp) sum = Vector3Add(sum, { (cell.first.x + 0.5f) * kCellSize, (cell.first.y + 0.5f) * kCellSize, (cell.first.z + 0.5f) * kCellSize });
                 c.spots.push_back({ (int)i, Vector3Scale(sum, 1.0f / fp.size()), (uint8_t)kind });
             }
+            if (probeAmb0 > 0.0) Profiler_Sample("probe:ambience lights", (GetTime() - probeAmb0) * 1000.0); // (#3564)
         }
         for (const Spot& s : c.spots) {
             if ((s.kind == 0 || s.kind == 4) && LightLevel_On()) continue; // (#1739) lamps and torches light through the grid

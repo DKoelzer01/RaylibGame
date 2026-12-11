@@ -16,6 +16,7 @@
 #include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -690,6 +691,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     if (pc.version != plot.version) {
         pc.version = plot.version;
         pc.spots.clear();
+        const double probeSpots0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
@@ -708,6 +710,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             }
             pc.spots.push_back(s);
         }
+        if (probeSpots0 > 0.0) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     }
     return pc;
 }
