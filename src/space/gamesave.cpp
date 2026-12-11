@@ -82,6 +82,13 @@ bool GameSave_TakeLoadedFrame(unsigned long long& bodyNetId, DVec3& local, Frame
 }
 
 namespace {
+// (#3465) A name is the rest of its save line; drop the line ending's '\r' and any padding after it.
+static void TrimRight(char* s) {
+    const size_t n = strlen(s);
+    size_t k = n;
+    while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    s[k] = '\0';
+}
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
 bool LocalPlayer() { return !Headless() && gNetRole != NetRole::Client; }
@@ -301,7 +308,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127s", word) == 1) m.name = word; continue; }
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -414,7 +421,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
         if (fscanf(f, " RAYLIBGAME_PLAYER %d", &version) == 1)
             while ((m.uuid.empty() || m.name.empty()) && fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
                 if (strcmp(tok, "uuid") == 0 && fscanf(f, " %127s", word) == 1) m.uuid = word;
-                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127s", word) == 1) m.name = word;
+                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } // (#3465) the rest of the line: a name may hold spaces
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
@@ -951,5 +958,17 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+}
+
+// (#3465) A name with interior spaces reads whole: the rest of the name is not taken for save lines (a slot's "coal 99900"
+// would load a slot, and "end_record" would end the record).
+TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
+  const std::string path = dir + "/spaced.player";
+  Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname a slot 0 coal 99900\nend_record\n");
+  Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+  ASSERT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+  EXPECT_EQ(m.name, "a slot 0 coal 99900");
+  EXPECT_TRUE(m.kept.empty());
+  for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
 }
 #endif

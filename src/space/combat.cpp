@@ -42,6 +42,13 @@ static constexpr float kParryRefundStamina = 15.0f; // (#3433) Duellist: stamina
 
 static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
+// (#3465) A grave owner may hold spaces; drop the line ending's '\r' and any padding after it.
+static void TrimRight(char* s) {
+    const size_t n = strlen(s);
+    size_t k = n;
+    while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    s[k] = '\0';
+}
 
 // (#1218) Bucklers, round and tower shields (defense.h); RAYLIBGAME_COMBAT4=0: the wooden shield only, as before.
 bool Combat_IsShield(const std::string& id) { return Combat4_On() ? Shield_Of(id) != nullptr : id == "wooden_shield"; }
@@ -708,7 +715,8 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "grave_counter") == 0) { if (fscanf(f, " %d", &graveCounter) != 1) graveCounter = 0; return true; }
     if (strcmp(tok, "grave_mp") == 0) { // (#804) for the grave just read
         unsigned id = 0; long long died = 0, seen = 0; int style = 0; char owner[64] = {};
-        if (fscanf(f, " %u %lld %lld %d %63s", &id, &died, &seen, &style, owner) == 5 && lastLoaded == LoadedLast::Grave && !graves.empty()) { // (#1856 M19: not a grave left out's line on the one before)
+        if (fscanf(f, " %u %lld %lld %d %63[^\n]", &id, &died, &seen, &style, owner) == 5 && lastLoaded == LoadedLast::Grave && !graves.empty()) { // (#1856 M19: not a grave left out's line on the one before)
+            TrimRight(owner); // (#3465) the rest of the line: an owner may hold spaces
             Grave& g = graves.back();
             g.id = id; g.diedAt = died; g.ownerSeen = seen; g.style = (uint8_t)(style % 3);
             g.owner = strcmp(owner, "-") == 0 ? std::string() : std::string(owner);
@@ -719,7 +727,8 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "dropped_mp") == 0) { // (#1852) for the pile just read (none: it was empty and left out)
         unsigned id = 0; long long died = 0; char owner[64] = {};
-        if (fscanf(f, " %u %lld %63s", &id, &died, owner) == 3 && lastLoaded == LoadedLast::Pile && !graves.empty()) {
+        if (fscanf(f, " %u %lld %63[^\n]", &id, &died, owner) == 3 && lastLoaded == LoadedLast::Pile && !graves.empty()) {
+            TrimRight(owner); // (#3465) the rest of the line: an owner may hold spaces
             Grave& g = graves.back();
             g.id = id; g.diedAt = died;
             g.owner = strcmp(owner, "-") == 0 ? std::string() : std::string(owner);
