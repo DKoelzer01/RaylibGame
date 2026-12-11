@@ -3989,6 +3989,18 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     Planetoid body("earth", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
     Remote& r = remotes[id]; r.player.nearest = &body;
     r.player.position = DVec3{ 1, 2, 3.5 }; // animals 0.5 m away, health 500
+    // Preconditions: name the gate that refused.
+    const int iA = Animals_FindNet(7134331), iB = Animals_FindNet(7134332);
+    ASSERT_GE(iA, 0) << "the animal lines did not load";
+    ASSERT_GE(iB, 0) << "the animal lines did not load";
+    EXPECT_EQ(Animals_Body(iA), "earth");
+    EXPECT_EQ(Animals_Body(iB), "earth");
+    const Vector3 at = body.toLocalD(r.player.position).toFloat(); // what RemoteLocal returns
+    EXPECT_LE(Vector3Distance(Animals_Position(iA), at), kAnimalReach) << "reach gate";
+    EXPECT_FALSE(ClaimBlocks(id, &body, Animals_Position(iA), false)) << "claim gate";
+    // GetTime()'s epoch differs per platform: seed both creatures as hit 1000 s ago.
+    lastAnimalHit[{ id, 7134331ULL }] = GetTime() - 1000.0;
+    lastAnimalHit[{ id, 7134332ULL }] = GetTime() - 1000.0;
     const int hits0 = animalHits, refused0 = animalHitsRefused;
     OnAnimalHit(UnitTest::FieldOnlyScene(), id, 7134331);
     EXPECT_EQ(animalHits, hits0 + 1) << "first hit lands";
@@ -3999,5 +4011,6 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     EXPECT_EQ(animalHitsRefused, refused0 + 1);
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
+    lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
 }
 #endif
