@@ -16,6 +16,7 @@
 namespace {
 std::unordered_map<std::string, ComposedClass> gClasses;
 std::unordered_map<std::string, PartMaterial> gMaterials;
+std::unordered_map<std::string, GemDef> gGems;
 bool gLoaded = false;
 
 std::string Trim(const std::string& s) {
@@ -49,9 +50,9 @@ std::string DefaultBinding(const std::string& head) {
 }
 }
 
-bool Composed_Load(const char* classesPath, const char* materialsPath) {
+bool Composed_Load(const char* classesPath, const char* materialsPath, const char* gemsPath) {
     gLoaded = true;
-    gClasses.clear(); gMaterials.clear();
+    gClasses.clear(); gMaterials.clear(); gGems.clear();
     bool ok = true;
     {
         std::ifstream f(classesPath);
@@ -84,7 +85,23 @@ bool Composed_Load(const char* classesPath, const char* materialsPath) {
             gMaterials[m.id] = m;
         }
     }
-    return ok && !gClasses.empty() && !gMaterials.empty();
+    {
+        std::ifstream f(gemsPath);
+        if (!f) { LOG_ERROR("Composed", "%s: not found\n", gemsPath); ok = false; }
+        std::string line;
+        while (std::getline(f, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() < 7) continue;
+            GemDef d;
+            d.id = p[0]; d.label = p[1]; d.status = p[2];
+            d.durability = (float)atof(p[3].c_str()); d.damage = (float)atof(p[4].c_str()); d.poise = (float)atof(p[5].c_str());
+            d.mineTier = atoi(p[6].c_str());
+            gGems[d.id] = d;
+        }
+    }
+    return ok && !gClasses.empty() && !gMaterials.empty() && !gGems.empty();
 }
 
 bool Composed_Is(const std::string& id) { EnsureLoaded(); return gClasses.count(id) > 0; }
@@ -133,7 +150,8 @@ AnvilStrike Composed_AnvilStrike(const std::string& heldId, const std::string& h
     return t >= metalTier ? AnvilStrike::Ok : AnvilStrike::TooWeak;
 }
 
-bool Composed_IsGem(const std::string& id) { return id == "ruby" || id == "sapphire" || id == "emerald" || id == "amethyst" || id == "quartz"; }
+const GemDef* Composed_Gem(const std::string& id) { EnsureLoaded(); auto it = gGems.find(id); return it == gGems.end() ? nullptr : &it->second; }
+bool Composed_IsGem(const std::string& id) { return Composed_Gem(id) != nullptr; }
 
 std::string Composed_SetGem(const std::string& cls, const std::string& data, const std::string& gem) {
     if (!Composed_IsGem(gem)) return {};
@@ -145,13 +163,9 @@ std::string Composed_SetGem(const std::string& cls, const std::string& data, con
     return ItemData::Set(data, "j", j);
 }
 
-std::string Composed_GemText(const std::string& id) { // (#1219, combat doc: GUESS effects)
-    if (id == "ruby") return "Ruby (burns)";
-    if (id == "sapphire") return "Sapphire (chills)";
-    if (id == "emerald") return "Emerald (+25% durability)";
-    if (id == "amethyst") return "Amethyst (shocks)";
-    if (id == "quartz") return "Quartz (+50% poise damage)";
-    return id;
+std::string Composed_GemText(const std::string& id) { // (#1219, combat doc: GUESS effects) the labels come from gems.txt (#2232)
+    const GemDef* d = Composed_Gem(id);
+    return d ? d->label : id;
 }
 
 namespace {
@@ -232,7 +246,8 @@ ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
     s.weight = 0.4f * head->density + 0.3f * (handle ? handle->density : 0.7f) + 0.05f * (binding ? binding->density : 0.3f);
     // k (#3354) is the sockets added at the bench; it raises the total, it does not add to them.
     s.sockets = std::max(std::max(head->sockets, binding ? binding->sockets : 0), ItemData::GetInt(data, "k", 0));
-    { // (#1219) gems set in its sockets: "j=ruby,sapphire", no more than it has sockets; an emerald: x1.25 durability (GUESS)
+    { // (#1219, #2232) gems set in its sockets: "j=ruby,sapphire", no more than it has sockets; what a set gem does is
+      // the row of the same gem in resources/data/gems.txt (durability x, damage x, mine tier added to a tool's)
         const std::string j = ItemData::Get(data, "j");
         size_t a = 0;
         while (a < j.size() && (int)s.gems.size() < s.sockets) {
@@ -241,7 +256,13 @@ ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
             if (Composed_IsGem(g)) s.gems.push_back(g);
             a = b + 1;
         }
-        for (const std::string& g : s.gems) if (g == "emerald") s.durability = (int)std::lround(s.durability * 1.25f);
+        for (const std::string& g : s.gems) { // (#2232) the gem's gems.txt row: durability, damage, mining tier
+            const GemDef* d = Composed_Gem(g); // the row of this gem in gems.txt
+            if (!d) continue;
+            if (d->durability != 1.0f) s.durability = (int)std::lround(s.durability * d->durability);
+            if (d->damage != 1.0f) s.damage *= d->damage;
+            if (d->mineTier != 0 && s.tool.type != ToolType::Hands) s.tool.tier = std::clamp(s.tool.tier + d->mineTier, 1, 4);
+        }
     }
     s.mods = Gear_ModsOf(id, data);
     s.durability = (int)std::lround(s.durability * (1.0f + s.mods.get("durability")));
@@ -559,5 +580,38 @@ TEST(Composed, PartsTextShowsQualityOnRarityCopies) {
     EXPECT_NE(t.find("quality 100%"), std::string::npos) << t;
     EXPECT_EQ(t.find("Common"), std::string::npos) << t;
     EXPECT_NE(Composed_PartsText("weapon_sword", ItemData::Set(ItemData::Set(sword, "r", "2"), "q", "110")).find("quality 110%"), std::string::npos);
+}
+
+// (#2232) The gem table (resources/data/gems.txt): the eight gems a socket takes, each with a label of its own.
+TEST(Composed, GemsComeFromTheDataTable) {
+    ASSERT_TRUE(Composed_Load());
+    const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+    for (const char* g : gems) {
+        EXPECT_TRUE(Composed_IsGem(g)) << g << " is in the table";
+        EXPECT_NE(Composed_GemText(g), g) << g << " has a label";
+    }
+    EXPECT_FALSE(Composed_IsGem("stone")) << "a part material is no gem";
+    EXPECT_FALSE(Composed_IsGem("topaz")) << "not in the table";
+    EXPECT_EQ(Composed_GemText("topaz"), "topaz");
+    EXPECT_EQ(ItemData::Get(Composed_SetGem("weapon_sword", Composed_MakeData("steel"), "ruby"), "j"), "ruby") << "a table gem sockets";
+}
+
+// (#2232) The stat columns of gems.txt applied to a copy: emerald x1.25 durability (#1219), diamond x1.5 durability
+// and +1 mining tier on a tool, obsidian x0.85 durability x1.15 damage. A steel sword has two sockets; a bronze pick
+// head is tier 2 with one socket; a steel pick head is tier 3 with two.
+TEST(Composed, GemRowsMoveTheCopyStats) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string steel = Composed_MakeData("steel");
+    const ComposedStats plain = Composed_Stats("weapon_sword", steel);
+    ASSERT_EQ(plain.sockets, 2);
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "emerald")).durability, (int)std::lround(plain.durability * 1.25f));
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).durability, (int)std::lround(plain.durability * 1.5f));
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).tool.tier, 0) << "a weapon has no mining tier";
+    EXPECT_EQ(Composed_Stats("tool_pickaxe", ItemData::Set(Composed_MakeData("bronze"), "j", "diamond")).tool.tier, 3) << "bronze tier 2 + 1";
+    EXPECT_EQ(Composed_Stats("tool_pickaxe", Composed_MakeData("bronze")).tool.tier, 2);
+    EXPECT_EQ(Composed_Stats("tool_pickaxe", ItemData::Set(Composed_MakeData("steel"), "j", "diamond")).tool.tier, 4) << "clamped to titanium";
+    const ComposedStats obs = Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian"));
+    EXPECT_EQ(obs.durability, (int)std::lround(plain.durability * 0.85f));
+    EXPECT_NEAR(obs.damage, plain.damage * 1.15f, 1e-3f);
 }
 #endif

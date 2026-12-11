@@ -58,17 +58,25 @@ WeaponSpec Weapon_SpecOf(const std::string& id, const std::string& data) {
     return w;
 }
 
+// (#2232) A gems.txt status word as the hit's StatusKind; "none" and anything unknown: None.
+static StatusKind GemStatusOf(const std::string& w) {
+    if (w == "burn") return StatusKind::Burn;
+    if (w == "chill") return StatusKind::Chill;
+    if (w == "shock") return StatusKind::Shock;
+    if (w == "bleed") return StatusKind::Bleed;
+    if (w == "poison") return StatusKind::Poison;
+    return StatusKind::None;
+}
+
 GemEffect Weapon_GemEffect(const std::string& id, const std::string& data) {
     GemEffect g;
     if (!Composed_Is(id)) return g;
     const ComposedStats s = Composed_Stats(id, data);
     for (const std::string& gem : s.gems) {
-        if (g.status == StatusKind::None) { // the first elemental gem sets the hit's effect (GUESS)
-            if (gem == "ruby") g.status = StatusKind::Burn;
-            else if (gem == "sapphire") g.status = StatusKind::Chill;
-            else if (gem == "amethyst") g.status = StatusKind::Shock;
-        }
-        if (gem == "quartz") g.poiseScale *= 1.5f; // GUESS
+        const GemDef* d = Composed_Gem(gem); // (#2232) the gem's row in resources/data/gems.txt
+        if (!d) continue;
+        if (g.status == StatusKind::None) g.status = GemStatusOf(d->status); // the first status gem sets the hit's effect (GUESS)
+        if (d->poise != 1.0f) g.poiseScale *= d->poise; // quartz x1.5 (GUESS)
     }
     g.poiseScale *= 1.0f + s.mods.get("poise_dmg");
     return g;
@@ -448,7 +456,7 @@ TEST(Melee, SetGemsAddTheirEffects) { // (#1219)
     const ComposedStats b = Composed_Stats("weapon_sword", ItemData::Set(Composed_MakeData("bronze"), "j", "ruby,sapphire"));
     ASSERT_EQ(b.gems.size(), 1u);
     EXPECT_EQ(b.gems[0], "ruby");
-    EXPECT_TRUE(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).gems.empty());
+    EXPECT_TRUE(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "topaz")).gems.empty());
     // An emerald: +25% durability; the tooltip lists the gems.
     const int plain = Composed_Stats("weapon_sword", steel).durability;
     EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "emerald")).durability, (int)std::lround(plain * 1.25f));
@@ -469,6 +477,40 @@ TEST(Melee, AGemSetsInAFreeSocketOnly) { // (#1219)
     const std::string steel = Composed_SetGem("weapon_sword", Composed_SetGem("weapon_sword", Composed_MakeData("steel"), "quartz"), "emerald");
     EXPECT_EQ(ItemData::Get(steel, "j"), "quartz,emerald") << "two sockets, in order";
     EXPECT_EQ(ItemData::Get(Composed_SetGem("weapon_sword", ItemData::Set(Composed_MakeData("steel"), "j", "junk"), "ruby"), "j"), "ruby") << "junk in j= is dropped";
+}
+
+// (#2232) Every gem in gems.txt sockets and changes its stat; the old five keep their #1219 numbers and labels.
+TEST(Melee, EveryGemSocketsAndChangesAStat) {
+    ASSERT_TRUE(Composed_Load());
+    const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+    const std::string steel = Composed_MakeData("steel"); // two sockets
+    const ComposedStats plain = Composed_Stats("weapon_sword", steel);
+    const GemEffect plainG = Weapon_GemEffect("weapon_sword", steel);
+    for (const char* g : gems) {
+        const std::string s = Composed_SetGem("weapon_sword", steel, g);
+        ASSERT_FALSE(s.empty()) << g << " sockets";
+        EXPECT_EQ(ItemData::Get(s, "j"), g);
+        const ComposedStats w = Composed_Stats("weapon_sword", s);
+        const GemEffect ge = Weapon_GemEffect("weapon_sword", s);
+        EXPECT_TRUE(w.durability != plain.durability || w.damage != plain.damage || ge.status != plainG.status || ge.poiseScale != plainG.poiseScale) << g << " changes no stat";
+    }
+    // The old five: ruby burns, sapphire chills, amethyst shocks, quartz x1.5 poise, emerald x1.25 durability.
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "ruby")).status, StatusKind::Burn);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "sapphire")).status, StatusKind::Chill);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "amethyst")).status, StatusKind::Shock);
+    EXPECT_FLOAT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "quartz")).poiseScale, 1.5f);
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "emerald")).durability, (int)std::lround(plain.durability * 1.25f));
+    EXPECT_EQ(Composed_GemText("ruby"), "Ruby (burns)");
+    EXPECT_EQ(Composed_GemText("sapphire"), "Sapphire (chills)");
+    EXPECT_EQ(Composed_GemText("emerald"), "Emerald (+25% durability)");
+    EXPECT_EQ(Composed_GemText("amethyst"), "Amethyst (shocks)");
+    EXPECT_EQ(Composed_GemText("quartz"), "Quartz (+50% poise damage)");
+    // The new three (GUESS effects): peridot poisons; obsidian bleeds, x1.15 damage, x0.85 durability; diamond x1.5 durability.
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "peridot")).status, StatusKind::Poison);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "obsidian")).status, StatusKind::Bleed);
+    EXPECT_NEAR(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian")).damage, plain.damage * 1.15f, 1e-3f);
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian")).durability, (int)std::lround(plain.durability * 0.85f));
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).durability, (int)std::lround(plain.durability * 1.5f));
 }
 
 TEST(Melee, TheServersHitEventCarriesHeavyAndFromBehind) { // (#1509)
