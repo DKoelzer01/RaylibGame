@@ -129,9 +129,7 @@ tome pages #1251, the hand-drawn transmutation circle #2391 (PRs #2755, #2806), 
 (quests.txt). Gate moves: the first_sight_page loot rows of loot.txt (camp_supplies 0.1, ruin_common, ruin_rare
 0.3, dungeon_rare) gain a guaranteed T1 source - a page or resonant crystal within 200 m of spawn (GUESS). Cache
 draws stay (caches.txt `page 6` small, `page 8` vault, `page 10` deep_vault; first_sight excluded, discovery gives
-it). The tome.txt row `page transmutation` (branch alchemy, cost order 8 crystal 6 earth 4, needs research_table,
-unlocks machine:transmutation_circle) keeps its needs chain: T1 reach comes from found pages (a found page costs
-the team no aspects) and aspect purchase (aspects.txt), never a new gate. research.txt `node resonance_tuning |
+it). The tome.txt row `page transmutation` (branch alchemy, cost order 8 crystal 6 earth 4, unlocks machine:transmutation_circle) says `needs research_table`; PROPOSAL (data change, not made here): change that `needs` to `first_sight`, the smaller fix (three `needs` values in one file, versus new cache/loot rows), so the T1 keystone waits on no T3 content. T1 reach then comes from found pages (costing no aspects) and aspect purchase (aspects.txt); the alchemy branch and the four-branch tome tree stay, and no research.txt row changes. research.txt `node resonance_tuning |
 tier 3 | branch magic | tome first_sight` stays at tier 3 - an optional tech branch node; no core node needs a page
 (magic never gates tech).
 Keystones:
@@ -141,11 +139,7 @@ Keystones:
 
 ### T2 - siphon, jars, shrine and the small ritual (iron age)
 Reachable: the mana siphon and jars #1252 (siphons share a node, #1347), the shrine #2402, crystal attunement, and
-the small ritual without the altar. Gate moves: the tome.txt rows `page siphon` (branch artifice, cost crystal 6
-order 4 earth 2, needs research_table, unlocks machine:mana_siphon recipe:mana_jar) and `page shrine` (branch
-wards, cost earth 6 life 6 order 4, needs research_table, unlocks machine:shrine) reach T2 by the same
-found-page and aspect-purchase route; machines.txt `mana_siphon | 0 | none | 0` and machine_recipes.txt lines
-129-134 (one jar per 600 ticks = 30 s, GUESS) stay unchanged. The small ritual is new data: rituals v1 #1259 waits
+the small ritual without the altar. Gate moves: PROPOSAL (data change, not made here), as in T1: `needs research_table` on the rows `page siphon` (branch artifice, cost crystal 6 order 4 earth 2, unlocks machine:mana_siphon recipe:mana_jar) and `page shrine` (branch wards, cost earth 6 life 6 order 4, unlocks machine:shrine) becomes `needs first_sight`. The unlock key `machine:shrine` is a tome gate key (Tome_MachineAllowed, src/space/tome.cpp), not a machines.txt row: the shrine is a PartType::Shrine part (src/space/shrine.cpp; items.txt) crafted by recipes.txt `shrine 1 = stone 20, fibre 4` (#2402). machines.txt `mana_siphon | 0 | none | 0` and machine_recipes.txt's nine `mana_siphon` jar rows (one mana_jar per 600 ticks = 30 s each, GUESS) stay unchanged. The small ritual is new data: rituals v1 #1259 waits
 on the infusion altar #2397 (P14 open) and rituals.txt does not exist yet; v1 designs a shrine-only ritual, one
 effect line (`effect <kind> <amount>`; model: purification, Aether 8 and Life 8 plus one creature essence, all
 GUESS), no altar. Ownership: rituals are UI/UX and Adventure's (2026-11-23 split); the tier placement is
@@ -159,7 +153,7 @@ Keystones:
 Reachable: aspect research at the research table (tome.txt `page research_table`, branch alchemy, cost order 4
 crystal 2, needs first_sight, unlocks machine:research_table), the transmutation circle fed by a siphon jar, and
 the attunement pages (tome.txt `page wider_sight`, cost air 6 light 4 order 2, needs first_sight, effect
-sight_tier 1, 150 m, GUESS). No gate moves: these rows already hang off first_sight, which T1 now reaches. The
+sight_tier 1, 150 m, GUESS). No row moves in T3: `page research_table` and `page wider_sight` already hang off first_sight, which T1 now reaches; with the T1/T2 re-gate proposal nothing at T1 or T2 needs research_table. research_table stays aspect-purchase only (not in caches.txt draws or loot.txt rows; quests a0-a5 grant no reward), reachable from T1 on (cost order 4 crystal 2). The
 tech cross-links stay: research.txt `node mana_dynamo` tier 4 and `node alchemy` tier 5 are beyond Phase I.
 Keystones:
 - magic_t3_research - trigger: research table built; count: 5 aspect points spent or 3 pages owned (GUESS).
