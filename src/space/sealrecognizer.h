@@ -51,8 +51,9 @@ struct SealAnalysis {
 
 SealAnalysis AnalyzeSeal(const std::vector<Stroke>& strokes);
 
-// Recognise one glyph (one or more strokes) against the templates.
-GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes);
+// Recognise one glyph (one or more strokes) against the templates. With coreOnly the match is
+// restricted to CoreSigns(): a glyph centred in the core zone can only be a core sign.
+GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes, bool coreOnly = false);
 
 // Names of core signs and modifier signs the templates know.
 const std::vector<std::string>& CoreSigns();      // flame, water, wind, light, earth

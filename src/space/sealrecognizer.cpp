@@ -213,11 +213,13 @@ RingFit EvaluateRing(const Stroke& s, int index) {
 const std::vector<std::string>& CoreSigns() { static const std::vector<std::string> v = { "flame", "water", "wind", "light", "earth" }; return v; }
 const std::vector<std::string>& ModifierSigns() { static const std::vector<std::string> v = { "arrow", "orb", "line" }; return v; }
 
-GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes) {
+GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes, bool coreOnly) {
     GlyphMatch g;
     const Cloud c = Normalize(strokes, true); // screen space is y-down; templates are y-up
     float best = 1e30f;
     for (const Template& t : Templates()) {
+        // A core-zone glyph is never a modifier (they sit at 0.66 R): skip modifier templates.
+        if (coreOnly && std::find(CoreSigns().begin(), CoreSigns().end(), t.name) == CoreSigns().end()) continue;
         const float d = GreedyCloudMatch(c, t.cloud);
         if (d < best) { best = d; g.sign = t.name; }
     }
@@ -275,10 +277,16 @@ SealAnalysis AnalyzeSeal(const std::vector<Stroke>& strokes) {
         for (int s : g) { gs.push_back(strokes[s]); b.x0 = std::min(b.x0, boxes[s].x0); b.y0 = std::min(b.y0, boxes[s].y0); b.x1 = std::max(b.x1, boxes[s].x1); b.y1 = std::max(b.y1, boxes[s].y1); }
         const float size = sqrtf((b.x1 - b.x0) * (b.x1 - b.x0) + (b.y1 - b.y0) * (b.y1 - b.y0));
         if (size < 0.07f * R) { a.dots++; continue; }
-        GlyphMatch m = RecognizeGlyph(gs);
-        m.center = { (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f };
+        const Vector2 ctr{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f };
+        const float polarR = Vector2Distance(ctr, a.ring.center) / R;
+        // Modifiers sit at 0.66 R, so a glyph centred well inside the ring (polarR < 0.3, GUESS:
+        // below the 0.3 threshold where step 4 accepts a modifier) can only be a core sign:
+        // match it against the core templates only, or a rough centre can win a modifier
+        // template (orb beat earth at sloppiness 0.6) and the seal loses its core.
+        GlyphMatch m = RecognizeGlyph(gs, polarR < 0.3f);
+        m.center = ctr;
         m.size = size;
-        m.polarR = Vector2Distance(m.center, a.ring.center) / R;
+        m.polarR = polarR;
         m.angleDeg = atan2f(-(m.center.y - a.ring.center.y), m.center.x - a.ring.center.x) * RAD2DEG;
         m.strokes = g;
         a.glyphs.push_back(m);
