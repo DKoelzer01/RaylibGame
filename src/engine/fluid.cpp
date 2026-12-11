@@ -4575,9 +4575,9 @@ TEST(FluidCpuSlots, CpuTickIsBitIdenticalWithAndWithoutPersistentSlots) {
 
 namespace {
 struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f), wired as at 4486-4488
-    std::unique_ptr<Site> site; Brick* bs[3];
+    std::unique_ptr<Site> site; Site* sp = nullptr; Brick* bs[3]; // sp: `site` is moved into the global list below
     LodRig() {
-        site = std::make_unique<Site>(); Site& s = *site;
+        site = std::make_unique<Site>(); sp = site.get(); Site& s = *site;
         s.origin = {0,0,0}; s.e = {1,0,0}; s.n = {0,0,1}; s.u = {0,1,0};
         for (int bi = 0; bi < 3; ++bi) {
             auto up = std::make_unique<Brick>(); up->bi = bi; ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
@@ -4589,7 +4589,7 @@ struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f
     }
     ~LodRig() { sites.pop_back(); }
     void Wet(int bi) { for (int i = 0; i < B3; ++i) if (!(bs[bi]->flags[i] & kSolid)) bs[bi]->fill[i] = 255; }
-    long long Total() const { long long t = 0; for (const auto& kv : site->bricks) for (uint8_t f : kv.second->fill) t += f; return t; }
+    long long Total() const { long long t = 0; for (const auto& kv : sp->bricks) for (uint8_t f : kv.second->fill) t += f; return t; }
     void Run(int t) { while (t--) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); } } // the draw clears changed every frame (1720)
 };
 } // namespace
