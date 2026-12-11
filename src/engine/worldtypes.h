@@ -60,6 +60,7 @@ public:
     // Water (#360): the snapshot its water mesh was meshed from, what a water-only rebuild needs (chunks next to
     // simulated water only), and the redraw state (world.cpp: dirty from published changes, rebuilt while drawn).
     uint64_t waterSeq = 0;
+    uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
     int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
     std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
