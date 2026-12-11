@@ -14,6 +14,7 @@
 #include "simclock.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -77,13 +78,23 @@ SCENARIO("net/parry-stagger") {
             c.waitingFor("bob's player on the scenario body"); return false;
         }
         if (!S.spawned) {
+            if (!S.bob.haveOwn) { c.waitingFor("bob's newest state"); return false; } // his forward comes from it
             // 1.2 m: its 1.0 m reach plus the 0.4 m gate of a strike (creatures.h, animals.cpp), so its ram can land.
-            S.at = Vector3Scale(Vector3Normalize(feet.toFloat()), c.field->radius + c.field->elevation(feet.toFloat()));
+            // In front of bob: his view (yaw, pitch, as netclient.cpp), flattened onto the tangent at his feet; the
+            // surface point 1.2 m along it (net/remote-shot).
+            const Vector3 up = Vector3Normalize(feet.toFloat());
+            const Vector3 view{ sinf(S.bob.own.yaw) * cosf(S.bob.own.pitch), sinf(S.bob.own.pitch),
+                                cosf(S.bob.own.yaw) * cosf(S.bob.own.pitch) };
+            const Vector3 fwd = Vector3Normalize(Vector3Subtract(view, Vector3Scale(up, Vector3DotProduct(view, up))));
+            const Vector3 dir = Vector3Normalize(Vector3Add(up, Vector3Scale(fwd, 1.2f / c.field->radius)));
+            S.at = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
             S.face = Vector3Normalize(Vector3Subtract(feet.toFloat(), S.at)); // facing bob: a strike counts as in front
-            Animals_Spawn(c.world, *c.body, "thornback", S.at, 1, false, 0.01f);
-            S.net = Animals_NetId(Animals_Count() - 1);
+            if (Animals_Spawn(c.world, *c.body, "thornback", S.at, 1, false, 0.01f) <= 0)
+                return false; // none made (Ground failed, terrain not loaded yet): retry next tick
+            S.net = Animals_NetId(Animals_Count() - 1); // the thornback just pushed back
+            if (S.net == 0) return false; // retry next tick
             S.spawned = true;
-            if (!c.check("a thornback spawned", S.net != 0)) { S.spawned = false; return true; }
+            if (!c.check("a thornback spawned", Idx() >= 0)) return true;
         }
         HostSpellCaster h;
         if (!c.check("the host sees bob", Host_SpellCaster(Bob(), h) && h.inventory)) return true;
