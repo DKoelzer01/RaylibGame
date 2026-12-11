@@ -444,6 +444,7 @@ namespace {
     // online keep their graves from decaying (14 days away and a grave goes, with what it holds).
     DeathDrops deathDrops = DeathDrops::Difficulty;
     uint32_t gravesSent = 0;
+    long long lastGraveResend = 0;
     long long lastGravePickup = 0;
     double lastGraveDecay = -1e9;
     std::map<std::string, double> AllAmounts(Inventory& inv) {
@@ -460,6 +461,19 @@ namespace {
         if (!g.dropped && Combat_SameTeam(g.owner, me)) return true;
         if (g.body != myBody) return false;
         return (g.local - myAt).length() <= kGraveSendM;
+    }
+    // (#3700) What SendGravesFor would send this Remote now, against what it last saw: true when the filtered list (its
+    // bytes) changed; the new bytes go to outBytes either way (the test reads them).
+    bool GravesListChanged(const Remote& r, const Scene& world, uint32_t session, std::string& outBytes) {
+        std::string me;
+        for (const Session& s : sessions) if (s.id == session) me = s.name;
+        std::string myBody; DVec3 at{}; Player::NetState ns;
+        if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
+        MsgGraves m;
+        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
+        NetWriter w; NetWrite(w, m);
+        outBytes.assign((const char*)w.bytes.data(), w.bytes.size());
+        return outBytes != r.gravesSeen;
     }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
     void SendGraves(uint32_t conn) {
@@ -501,6 +515,10 @@ namespace {
         if (GetTime() - lastGraveDecay > 10.0) { lastGraveDecay = GetTime(); Combat_UpdateGraveOwners(online, (int64_t)time(nullptr)); }
         if (Combat_GraveVersion() != gravesSent) {
             gravesSent = Combat_GraveVersion();
+            for (const auto& [conn, p] : peers) if (p.joined) SendGravesFor(conn, world, p.session);
+        }
+        if (SimTick() - lastGraveResend >= 30) { // 2 Hz: a client walking into range of an unchanged grave hears of it anyway
+            lastGraveResend = SimTick();
             for (const auto& [conn, p] : peers) if (p.joined) SendGravesFor(conn, world, p.session);
         }
     }
@@ -1513,16 +1531,18 @@ namespace {
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return;
         Remote& r = rit->second;
+        NetWriter w;
+        std::string bytes;
+        if (!GravesListChanged(r, world, session, bytes)) return; // unchanged: nothing to resend
+        r.gravesSeen = bytes;
+        // GravesListChanged left the bytes only for the comparison; rebuild the message to send it (same list, same order).
         std::string me;
         for (const Session& s : sessions) if (s.id == session) me = s.name;
         std::string myBody; DVec3 at{}; Player::NetState ns;
         if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
         MsgGraves m;
         for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
-        NetWriter w; NetWrite(w, m);
-        const std::string bytes((const char*)w.bytes.data(), w.bytes.size());
-        if (bytes == r.gravesSeen) return;
-        r.gravesSeen = bytes;
+        NetWrite(w, m);
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
@@ -3930,7 +3950,35 @@ TEST(HostGraves, TeamAlwaysAndOthersWithinRange) {
     };
     EXPECT_EQ(count("bob", 0), 5) << "alice's three team graves at any distance, carol's at 100 m and 200 m; the 9000 m grave and the pile are not";
     EXPECT_EQ(count("dave", 9000), 3) << "carol's three team graves; the 11 km pile is not";
-    EXPECT_EQ(count("bob", 0), 5) << "erin's mars grave is not visible to bob (same count as above)";
+    EXPECT_EQ(count("dave", 0), 6) << "dave, the other player of carol's team, out of range: carol's three team graves at any distance, the 11 km pile (within 400 m), the 20 km pile and erin's mars grave are not";
+    gSameTeam = prev;
+}
+
+// (#3700) The 2 Hz resend: a client walking into range of an unchanged grave learns of it at the next resend.
+TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
+    const auto prev = gSameTeam;
+    gSameTeam = [](const std::string& a, const std::string& b) { return a == b; };
+    Combat_Reset();
+    Combat_TestAddGrave("terra", DVec3(0, 60000, 0), 0, "alice");
+    ASSERT_EQ(Combat_GraveList().size(), 1u);
+    const uint32_t id = 0xF3700;
+    Session s; s.id = id; s.name = "bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("terra", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f));
+    Planetoid& body = *static_cast<Planetoid*>(world.objects.back().get());
+    body.netId = NetId_Make(NetKind::Body, 1);
+    r.player.nearest = &body;
+    std::string bytes;
+    r.player.position = body.toWorldD(DVec3(0, 60000, 500)); // 500 m away: out of the 400 m send range
+    EXPECT_TRUE(GravesListChanged(r, world, id, bytes)) << "the first call sends the filtered list (empty at 500 m)";
+    r.gravesSeen = bytes;
+    r.player.position = body.toWorldD(DVec3(0, 60000, 300)); // 300 m away: in range now
+    EXPECT_TRUE(GravesListChanged(r, world, id, bytes)) << "walking into range changes the list";
+    r.gravesSeen = bytes;
+    EXPECT_FALSE(GravesListChanged(r, world, id, bytes)) << "nothing changed: gravesSeen suppresses the resend";
+    remotes.erase(id); sessions.pop_back();
+    Combat_Reset();
     gSameTeam = prev;
 }
 
