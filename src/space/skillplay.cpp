@@ -131,7 +131,7 @@ void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem,
 
 // (#3433) The slotted combat keystones' conditions on one landed hit: the stat of each condition, the held item's skill for the
 // knife poison, and the flags. Only e.amount, e.status (when still None) and e.crit change.
-void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem, DamageEvent& e, float targetHealthFrac, float targetFlatArmour, float playerHealthFrac, bool recentlyDodged, bool fromFront) {
+void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem, DamageEvent& e, float targetHealthFrac, float targetFlatArmour, float playerHealthFrac, bool airborneOrDodged, bool fromFront) {
     const auto stat = [&s](const char* name) { return (float)Skills_Stat(s, name); };
     const auto flag = [&s](const char* name) { return Skills_Flag(s, name); };
     // A status the keystones add never replaces one the hit already carries (a preset, a type or the heavy / back flags).
@@ -141,10 +141,12 @@ void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem
     if (targetHealthFrac < 0.50f) e.amount *= stat("half_health_dmg");
     if (targetFlatArmour > 0.0f) e.amount *= stat("armoured_dmg");
     e.amount *= 1.0f + (stat("berserk_dmg") - 1.0f) * (1.0f - playerHealthFrac) * 0.5f; // half of the stat's part above 1, at no health left
-    if (recentlyDodged) e.amount *= stat("after_dodge_dmg");
+    if (airborneOrDodged) e.amount *= stat("after_dodge_dmg");
+    if (!airborneOrDodged && !e.heavy) e.amount *= stat("grounded_light_dmg"); // (#3433) Dragoon: grounded light attacks hit softer
     if (fromFront) e.amount *= stat("front_dmg");
     if (flag("backhit_crit") && e.fromBehind && !e.crit) { // (#3433) Assassin: the hit on its back crits
-        e.amount *= kCritBaseMultiplier + std::max((float)(SkillPlay_MeleeStatOf(s, heldItem, "crit_dmg") - 1.0), 0.0f); // the multiplier a rolled crit uses (Crit_Roll, combat.cpp ~168): the base 1.5 plus the crit_dmg stat's part above 1
+        const float k = kCritBaseMultiplier + std::max((float)(SkillPlay_MeleeStatOf(s, heldItem, "crit_dmg") - 1.0), 0.0f); // the multiplier a rolled crit uses (Crit_Roll, combat.cpp ~168): the base 1.5 plus the crit_dmg stat's part above 1
+        e.amount *= k; e.extraAmount *= k; // both components, as Crit_Roll does; poise is left alone
         e.crit = true;
     }
 }
@@ -691,10 +693,12 @@ TEST(SkillPlayKeystone, BackhitCritAndNoKeystone) {
     SkillState backhit = KeystoneHitState("backhit");
     DamageEvent behind;
     behind.amount = 10.0f;
+    behind.extraAmount = 4.0f;
     behind.fromBehind = true;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", behind, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_TRUE(behind.crit) << "backhit_crit on the target's back";
     EXPECT_NEAR(behind.amount, 15.0, 1e-4) << "10 x 1.5: the back hit crits for the rolled-crit multiplier";
+    EXPECT_NEAR(behind.extraAmount, 6.0, 1e-4) << "the added damage scales with the back-hit crit like a rolled crit";
     DamageEvent front;
     front.amount = 10.0f;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", front, 1.0f, 0.0f, 1.0f, false, false);
@@ -706,5 +710,27 @@ TEST(SkillPlayKeystone, BackhitCritAndNoKeystone) {
     SkillPlay_ApplyKeystoneHit(SkillState{}, "weapon_sword", none, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_FALSE(none.crit) << "no keystone: no crit";
     EXPECT_NEAR(none.amount, 10.0, 1e-4) << "no keystone: nothing changes";
+}
+
+TEST(SkillPlayKeystone, GroundedLightAndAirborne) { // (#3433) Dragoon: the airborne window and the grounded-light drawback
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill polearms "Polearms" combat
+perk dragoon polearms 4 1 1 "Dragoon" "x"
+kind dragoon keystone
+effect dragoon after_dodge_dmg 0.6
+effect dragoon grounded_light_dmg -0.25
+)"));
+    const auto hit = [](bool heavy, bool airborne) {
+        SkillState s = KeystoneHitState("dragoon");
+        DamageEvent e;
+        e.amount = 10.0f;
+        e.heavy = heavy;
+        SkillPlay_ApplyKeystoneHit(s, "weapon_spear", e, 1.0f, 0.0f, 1.0f, airborne, false);
+        return e.amount;
+    };
+    EXPECT_NEAR(hit(false, false), 7.5, 1e-4) << "grounded light: 10 x 0.75";
+    EXPECT_NEAR(hit(true, false), 10.0, 1e-4) << "grounded heavy: unchanged";
+    EXPECT_NEAR(hit(false, true), 16.0, 1e-4) << "airborne light: 10 x 1.6";
+    EXPECT_NEAR(hit(true, true), 16.0, 1e-4) << "airborne heavy: 10 x 1.6";
 }
 #endif
