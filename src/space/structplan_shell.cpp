@@ -272,13 +272,14 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     // C19 windows: per room side, a window starts at t with t % sb == sb / 2 and t..t+bw-1 all eligible
     // (exterior, not a door-gap bu, not adjacent to one); each (bu, lv) replaces the wall Block.
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
-    const int bw = std::max(1, (st->windowW + 1) / 2);
-    const int sb = std::max(bw + 1, st->windowSpacing / 2);
-    const int dl = std::min(levels - 1, (st->doorH + 1) / 2); // reused by C20
-    const int gw = std::max(1, (st->doorW + 1) / 2);          // reused by C20
+    const int u = SpUnit(p); // (#3563) cells per bu
+    const int bw = std::max(1, (st->windowW + 1) / u);
+    const int sb = std::max(bw + 1, st->windowSpacing / u);
+    const int dl = std::min(levels - 1, (st->doorH + 1) / u); // reused by C20
+    const int gw = std::max(1, (st->doorW + 1) / u);          // reused by C20
     const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
-    const int lvLo = std::max(1, st->windowSill / 2);
-    const int lvHi = std::min(levels - 2, (st->windowSill + st->windowH - 1) / 2);
+    const int lvLo = std::max(1, st->windowSill / u);
+    const int lvHi = std::min(levels - 2, (st->windowSill + st->windowH - 1) / u);
     const int oX = SpOrientX(Int3{ 1, 0, 0 }), oZ = SpOrientX(Int3{ 0, 0, 1 });
     static const int d4[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
     std::set<std::array<int, 5>> windowSet; // {k, bx, by, lv, orient}
@@ -366,7 +367,6 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         if (name == "plinth") return plinthM;
         return wallM;
     };
-    const int u = SpUnit(p); // (#3563) cells per bu
     for (const auto& w : wallSet) { // sorted iteration: deterministic emission order
         const int k = w.first, bx = w.second.first, by = w.second.second;
         const int base = k * st->storeyCells;
@@ -388,7 +388,8 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     const uint8_t po = SpOrientFacing(odx, odz);
                     // The pane fills the outer cell layer of the bu (0.5 cell behind the facade plane): the box's
                     // min corner, then the footprint's min corner off it (a turned part's footprint cell is not at
-                    // its origin, as in tryAdd below).
+                    // its origin, as in tryAdd below). The cell one step outward from the bu corner: at u=2 the
+                    // placement is the one built so far.
                     const int cx = lineXw ? u * bx : u * bx + (odx < 0 ? 0 : 1);
                     const int cz = lineXw ? u * by + (odz < 0 ? 0 : 1) : u * by;
                     const Int3 cell{ cx, base + u * lv, cz };
@@ -741,9 +742,9 @@ TEST(StructShell, Skeleton) {
                         ASSERT_EQ(out.roles.size(), out.parts.size());
                         ASSERT_FALSE(out.parts.empty()); // every plan gets at least its walls
                         ASSERT_EQ(out.doors.size(), doors.size());
-                        EXPECT_EQ(out.size.x, 2 * m.w);
+                        EXPECT_EQ(out.size.x, SpUnit(p) * m.w);
                         EXPECT_EQ(out.size.y, p.storeys * st->storeyCells + 2);
-                        EXPECT_EQ(out.size.z, 2 * m.h);
+                        EXPECT_EQ(out.size.z, SpUnit(p) * m.h);
                     }
         }
     }
@@ -943,17 +944,18 @@ TEST(StructShell, WindowsPerFacade) {
                         ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
                         ASSERT_EQ(out.roles.size(), out.parts.size());
                         ASSERT_EQ(out.doors.size(), doors.size());
-                        EXPECT_EQ(out.size.x, 2 * m.w);
+                        EXPECT_EQ(out.size.x, SpUnit(p) * m.w);
                         EXPECT_EQ(out.size.y, p.storeys * st->storeyCells + 2);
-                        EXPECT_EQ(out.size.z, 2 * m.h);
+                        EXPECT_EQ(out.size.z, SpUnit(p) * m.h);
                         // Test scope: the builder's window maths.
-                        const int levels = st->storeyCells / 2;
+                        const int u = SpUnit(p);
+                        const int levels = st->storeyCells / u;
                         (void)levels;
-                        const int bw = std::max(1, (st->windowW + 1) / 2);
-                        const int sb = std::max(bw + 1, st->windowSpacing / 2);
-                        const int gw = std::max(1, (st->doorW + 1) / 2);
-                        const int lvLo = std::max(1, st->windowSill / 2);
-                        const int lvHi = std::min(st->storeyCells / 2 - 2, (st->windowSill + st->windowH - 1) / 2);
+                        const int bw = std::max(1, (st->windowW + 1) / u);
+                        const int sb = std::max(bw + 1, st->windowSpacing / u);
+                        const int gw = std::max(1, (st->doorW + 1) / u);
+                        const int lvLo = std::max(1, st->windowSill / u);
+                        const int lvHi = std::min(levels - 2, (st->windowSill + st->windowH - 1) / u);
                         const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
                         static const int d4[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
                         // (1) every window glass (frame, or a recessed Pane2) sits on an exterior wall bu of a room
@@ -961,8 +963,11 @@ TEST(StructShell, WindowsPerFacade) {
                         for (size_t j = 0; j < out.parts.size(); ++j) {
                             if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
                             const Int3 mn = SpMinCell(out.parts[j]);
+                            // A pane's min cell is offset along the pane axis when the facing is positive (the box's
+                            // min corner is the cell nearest the wall line, not the bu corner): step back to it, then
+                            // divide by u.
                             const int k = mn.y / st->storeyCells;
-                            const int bx = mn.x / 2, by = mn.z / 2;
+                            const int bx = mn.x % u ? mn.x / u - 1 : mn.x / u, by = mn.z % u ? mn.z / u - 1 : mn.z / u;
                             bool found = false;
                             for (size_t i = 0; i < L.rooms.size(); ++i)
                                 if (p.rooms[i].floor == k && SpExteriorBU(p, m, L, i, k, bx, by)) { found = true; break; }
@@ -994,7 +999,8 @@ TEST(StructShell, WindowsPerFacade) {
                                         if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
                                         const Int3 mn = SpMinCell(out.parts[j]);
                                         if (mn.y / st->storeyCells != k) continue;
-                                        const int fx = mn.x / 2, fy = mn.z / 2;
+                                        // Same bu recovery as (1): step back to the bu corner the same way.
+                                        const int fx = mn.x % u ? mn.x / u - 1 : mn.x / u, fy = mn.z % u ? mn.z / u - 1 : mn.z / u;
                                         const bool onSide = lineX ? (fy == fixed && fx >= R.x && fx < R.x + R.w)
                                                                   : (fx == fixed && fy >= R.y && fy < R.y + R.h);
                                         if (onSide) ++wins;
