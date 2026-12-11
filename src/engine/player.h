@@ -174,6 +174,7 @@ struct Player {
     void poisonCollideCache();
     void refreshCollideCache();
     EditCursor editCursor;
+    const void* editCursorBody = nullptr; // the body whose TerrainEditLog editCursor reads (#3438)
 private:
     // Render interpolation (#315): the feet after the last two steps, local to interpBody; interpSpawns detects teleports.
     uint64_t interpBody = 0;

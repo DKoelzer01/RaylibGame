@@ -88,7 +88,8 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     PROFILE_FUNCTION();
     // #768: the collision cache lives for one update only. Carried across updates it made the physics depend on history:
     // a client replaying from a corrected state skipped differently from the server, and predictions drifted.
-    if (EnvFlag("RAYLIBGAME_COLLIDE_CACHE_LOG")) refreshCollideCache();
+    static const bool collideLog = EnvFlag("RAYLIBGAME_COLLIDE_CACHE_LOG"); // read once (getenv each update is waste)
+    if (collideLog) refreshCollideCache();
     else for (bool& v : collideCache.valid) v = false;
     // (F2b, #1146) Moved from outside since the last update (a spawn, placeAt, a respawn, a load): the velocity was set in
     // world terms then, so the frame path converts it again instead of restoring the last flight's stored frame velocity.
@@ -1198,6 +1199,13 @@ void Player::poisonCollideCache() {
 void Player::refreshCollideCache() {
     Planetoid* p = const_cast<Planetoid*>(static_cast<const Planetoid*>(collideCache.body));
     if (!p) return;
+    if (editCursorBody != collideCache.body) { // cursor from another body (or none yet): its revisions mean nothing here
+        for (bool& v : collideCache.valid) v = false;
+        editCursor = p->editLog.head();
+        editCursorBody = collideCache.body;
+        collideCache.edits = p->edits.get();
+        return;
+    }
     const float margin = radius + 0.05f; // m: #768 radius + kClearMargin
     const float inv = 1.0f / p->scale;
     const EditRead rd = p->editLog.read(editCursor, [&](const EditRecord& r) {
@@ -1331,6 +1339,7 @@ struct PlayerCollideCacheTest : ::testing::Test {
 TEST_F(PlayerCollideCacheTest, BoxSelectsEntries) {
     Player::CollideCache& cc = player.cacheForTest();
     cc.body = body.get(); cc.edits = body->edits.get();
+    player.editCursorBody = body.get();
     cc.valid[0] = true; cc.centre[0] = { 10, 0, 0 }; cc.dist[0] = 1.0f;
     cc.valid[1] = true; cc.centre[1] = { 50, 0, 0 }; cc.dist[1] = 1.0f;
     EditRecord r;
@@ -1346,6 +1355,7 @@ TEST_F(PlayerCollideCacheTest, BoxSelectsEntries) {
 TEST_F(PlayerCollideCacheTest, LostCursorResyncsDroppingAll) {
     auto& cc = player.cacheForTest();
     cc.body = body.get();
+    player.editCursorBody = body.get();
     cc.edits = body->edits.get();
     cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
     cc.centre[1] = Vector3{ 50.0f, 0.0f, 0.0f }; cc.dist[1] = 1.0f; cc.valid[1] = true;
@@ -1361,6 +1371,7 @@ TEST_F(PlayerCollideCacheTest, LostCursorResyncsDroppingAll) {
 TEST_F(PlayerCollideCacheTest, UnrecordedPointerChangeDropsAll) {
     auto& cc = player.cacheForTest();
     cc.body = body.get();
+    player.editCursorBody = body.get();
     cc.edits = body->edits.get();
     cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
     body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: no EditRecord is appended
@@ -1375,6 +1386,7 @@ TEST_F(PlayerCollideCacheTest, UnrecordedPointerChangeDropsAll) {
 TEST_F(PlayerCollideCacheTest, BothPathsAgreeOnEveryKeptEntry) {
     auto& cc = player.cacheForTest();
     cc.body = body.get();
+    player.editCursorBody = body.get();
     cc.edits = body->edits.get();
     const Vector3 dirs[4] = { { 0, 72, 0 }, { 72, 0, 0 }, { 0, 0, 72 }, { -72, 0, 0 } };
     auto ok = [&](int i, float& d) { Vector3 n; return TerrainSurfaceDistance(*body, dirs[i], d, n); };
@@ -1402,5 +1414,24 @@ TEST_F(PlayerCollideCacheTest, BothPathsAgreeOnEveryKeptEntry) {
     body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: drop all
     player.refreshCollideCache();
     for (int i = 0; i < 4; ++i) EXPECT_FALSE(cc.valid[i]);
+}
+
+// (#3438) a cursor that followed another body's log keeps only its revisions: the first refresh on this body
+// drops every entry, resyncs the cursor to the log head and records the body.
+TEST_F(PlayerCollideCacheTest, CursorFromAnotherBodyResyncsDroppingAll) {
+    auto& cc = player.cacheForTest();
+    auto other = std::make_unique<Planetoid>("other", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    EditRecord r;
+    r.cause = EditCause::Test; r.lo = { 0, 0, 0 }; r.hi = { 1, 1, 1 };
+    for (int i = 0; i < 3; ++i) body->editLog.append(r);
+    cc.body = body.get();
+    cc.edits = body->edits.get();
+    cc.valid[0] = true; cc.centre[0] = { 50, 0, 0 }; cc.dist[0] = 1.0f;
+    player.editCursorBody = other.get();
+    player.editCursor.next = 2;
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+    EXPECT_EQ(player.editCursorBody, (const void*)body.get());
 }
 #endif
