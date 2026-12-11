@@ -337,7 +337,7 @@ namespace {
     constexpr size_t kAnimalsPerClient = 64;
     long long lastAnimals = 0;
     std::unordered_map<uint32_t, std::unordered_set<uint64_t>> animalsSent; // by connection
-    std::unordered_map<uint32_t, double> lastAnimalHit;                     // by session (the cooldown)
+    std::map<std::pair<uint32_t, uint64_t>, double> lastAnimalHit;          // by (session, creature netId): one hit per creature per cooldown (#3433)
     int animalHits = 0, animalHitsRefused = 0, animalHitsRewound = 0; // (rewound: #1108, allowed only by the rewind)
     // (#1222) Joined players' throws and shots: made here, by session (the cooldown); from within kFireReach of the eye the
     // server has for them (their view runs a round trip ahead of it).
@@ -1331,7 +1331,7 @@ namespace {
         if (rewD > kAnimalReach) { ++animalHitsRefused; return; }
         if (nowD > kAnimalReach) ++animalHitsRewound; // (allowed only by the rewind)
         if (ClaimBlocks(session, b, Animals_Position(i))) { ++animalHitsRefused; if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, ClaimRefusal(b, Animals_Position(i)) + ": its animals are theirs" }); return; } // (#343)
-        double& last = lastAnimalHit[session];
+        double& last = lastAnimalHit[{ session, netId }]; // (#3433) per creature: an area swing hits every creature in range
         if (GetTime() - last < kAnimalHitCooldown) { ++animalHitsRefused; return; }
         last = GetTime();
         if (action != 0) { // (#334 slice 2) feed it, or take its product: from and into that player's inventory as the server keeps it
@@ -1541,6 +1541,8 @@ namespace {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
             SaveRecord(session); remotes.erase(session);
+            for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
+                if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
             SpellHost_Drop(session); // (#2597) its deck and wind-up; its live casts run out, a refund to it is dropped
         }
         if (wasJoined) SendRoster(); // the others see them go
@@ -3969,5 +3971,31 @@ TEST(HostMelee, ARecordlessCopyIsNotTheRareOne) {
     EXPECT_FLOAT_EQ(Weapon_HitEvent("weapon_sword", "").extraAmount, 0.0f);
     EXPECT_EQ(RemoteHeldData(id, "weapon_sword", "weapon_sword", rare), rare);
     remotes.erase(id); sessions.pop_back();
+}
+
+// (#3433) The hit cooldown is per creature: one swing of an area ability lands on each creature it reaches.
+TEST(HostMelee, TheHitCooldownIsPerCreature) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    FILE* f = UnitTest::ScratchFile();
+    fprintf(f, "animal thornback earth 1 2 3 0 500 1 0 0 0\nanimal_id 7134331\nanimal thornback earth 1 2 4 0 500 1 0 0 0\nanimal_id 7134332\n");
+    rewind(f);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) Animals_LoadLine(tok, f);
+    fclose(f);
+    const uint32_t id = 0xF3433;
+    Session s; s.id = id; sessions.push_back(s);
+    Planetoid body("earth", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    Remote& r = remotes[id]; r.player.nearest = &body;
+    r.player.position = DVec3{ 1, 2, 3.5 }; // animals 0.5 m away, health 500
+    const int hits0 = animalHits, refused0 = animalHitsRefused;
+    OnAnimalHit(UnitTest::FieldOnlyScene(), id, 7134331);
+    EXPECT_EQ(animalHits, hits0 + 1) << "first hit lands";
+    OnAnimalHit(UnitTest::FieldOnlyScene(), id, 7134332);
+    EXPECT_EQ(animalHits, hits0 + 2) << "creature B lands too";
+    OnAnimalHit(UnitTest::FieldOnlyScene(), id, 7134331);
+    EXPECT_EQ(animalHits, hits0 + 2) << "second hit on A refused";
+    EXPECT_EQ(animalHitsRefused, refused0 + 1);
+    remotes.erase(id); sessions.pop_back();
+    Animals_Despawn(7134331); Animals_Despawn(7134332);
 }
 #endif
