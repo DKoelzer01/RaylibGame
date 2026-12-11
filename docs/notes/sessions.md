@@ -73,6 +73,13 @@ through). Every other rule here applies. A local model knows less and guesses mo
     anything a delegate failed twice after its coordinator agreed. It does not write or check code_worker chunk specs,
     job splits, line-by-line diff reviews or CI failure triage, and it does not queue code_worker jobs.
     **Undo:** revert the #3623 PR for v2 (Sonnet checks the spec), then #3614 for v1, then #3605 for the old rule.
+  - **Keep the local models fed (user, 2026-12-11, #3627):** the local models are short of work, not capacity (one
+    serial chain per subagent keeps about one request busy). So: (1) **pipeline:** each coordinator keeps 2-3 delegates
+    queued ahead of its subagents, the `build` envelopes for its next steps or issues, so the specs are written and
+    queued while the subagent reviews the current batch; (2) **investigations go to delegates:** "why does X happen"
+    work (a probe, a cost breakdown, a failing case) is a delegate task with the code tools and probe or scenario jobs;
+    the subagent reviews the findings; (3) **split by file:** ask for chunks with disjoint file sets so independent
+    chunks run side by side. Briefs for subagents repeat (2) and (3).
 
 ## Session roster, restarts and models
 
