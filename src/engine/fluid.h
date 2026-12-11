@@ -227,7 +227,7 @@ namespace Fluid {
     // call, honouring RAYLIBGAME_CPU_SLOTS / RAYLIBGAME_CPU_LOD (reported back); mass exact per repeat.
     struct CpuBenchResult {
         std::vector<double> ms;                       // ms per tick, repeats concatenated in order
-        double awakeMean = 0.0, lodSkippedMean = 0.0; // awake / LOD-skipped bricks per tick, mean
+        double awakeMean = 0.0, lodSkippedMean = 0.0, farSkippedMean = 0.0; // awake / LOD- and far-skipped bricks per tick, mean (#3757)
         double volumeStart = 0.0, volumeEnd = 0.0;    // m^3: first repeat's start, last repeat's end
         bool massOk = false;                          // every repeat ended with its own start's water
         bool slots = false, lod = false;              // the two switches as the run saw them

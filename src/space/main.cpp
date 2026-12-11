@@ -1404,7 +1404,7 @@ int main(int argc, char** argv)
         };
         for (int rep = 0; rep < benchFluidCpuRepeats; ++rep) stats(("repeat " + std::to_string(rep + 1)).c_str(), rep * benchFluidCpuTicks, benchFluidCpuTicks);
         stats("total", 0, (int)r.ms.size());
-        printf("bench: cpu-fluid: awake / LOD skipped: %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean);
+        printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
         return r.massOk ? 0 : 1;
     }

@@ -3131,13 +3131,18 @@ std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
 Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
     Fluid::CpuBenchResult res;
     res.slots = gCpuSlots; res.lod = gCpuLod; // the switches as the run saw them (the bench honours them, #3650)
+    // (#3757) Bench focus: RAYLIBGAME_BENCH_FOCUS_OFFSET (metres, 0 = no focus) sits this far +x from the basin centre.
+    const char* foEnv = getenv("RAYLIBGAME_BENCH_FOCUS_OFFSET");
+    const double focusOff = foEnv ? atof(foEnv) : 0.0;
+    if (focusOff > 0.0) { gCpuFocus.body = 0; gCpuFocus.local = DVec3(12.0 + focusOff, 0.0, 0.0); gCpuFocus.set = true; }
+    else gCpuFocus.set = false; // unset or <= 0: no focus, the run is unchanged
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
     bool massOk = true;
-    long long awakeSum = 0, skippedSum = 0;
+    long long awakeSum = 0, skippedSum = 0, farSum = 0;
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
-        CpuSlotTableClear(); cpuLodSkipped = 0; // a fresh slot table and counter per repeat
+        CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
         std::unique_ptr<Site> scene = BenchScene(lake);
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
@@ -3148,11 +3153,12 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
             for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
             cpuEvapTick = 0; // evaporation fires every kEvapEvery = 2400 substeps (2788): the reset keeps repeats identical, mass exact
             const long long skipped0 = cpuLodSkipped;
+            const long long far0 = cpuFarSkipped;
             const auto t0 = std::chrono::steady_clock::now();
             CpuTick(3); // the tick a step job runs (RunJob, 1548)
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
-            awakeSum += awake; awake = 0; skippedSum += cpuLodSkipped - skipped0; ++ticksRun;
+            awakeSum += awake; awake = 0; skippedSum += cpuLodSkipped - skipped0; farSum += cpuFarSkipped - far0; ++ticksRun;
         }
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
@@ -3160,8 +3166,10 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
+    gCpuFocus.set = false;
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
+    res.farSkippedMean = (double)farSum / ticksRun;
     res.massOk = massOk;
     return res;
 }
@@ -4878,6 +4886,25 @@ TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
     const Fluid::CpuBenchResult v = Fluid::RunCpuBench(true, 1, 1);
     EXPECT_DOUBLE_EQ(v.volumeStart, (double)units * WaterField::CellVolume() / 255.0); // m^3, not 255x
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the bench tests above clean up
+}
+
+// (#3757) A focus 200 m out far-skips every brick of the bench scene; the water is conserved.
+TEST(FluidCpuBench, FocusOffsetFarSkipsEveryBrickAndConservesMass) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_FOCUS_OFFSET", "200"); // dam break, every brick 190+ m from the focus
+#else
+    setenv("RAYLIBGAME_BENCH_FOCUS_OFFSET", "200", 1);
+#endif
+    gCpuFar = true;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(false, 50, 1);
+    EXPECT_GT(r.farSkippedMean, 0.0) << "focus 200 m out far-skipped the bricks";
+    EXPECT_TRUE(r.massOk) << "far skipping conserved the water";
+    gCpuFar = false;
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_FOCUS_OFFSET=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_FOCUS_OFFSET");
+#endif
 }
 
 // Ground added into a brick with no room anywhere (every cell full, no neighbour brick): all the displaced water is counted
