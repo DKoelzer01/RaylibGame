@@ -82,6 +82,9 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 
 ## Sessions, subagents and waiting
 
+- **Coordinator lanes (user, 2026-12-11, #3653):** a coordinator or planner session calls deweyserver `lane_join(lane,
+  name)` first and again after every compaction; its state is what that returns. Work comes from `task_next`; lanes pull
+  issues labelled `lane-ready` (not the PR label `ready`). Rules: "Coordinator lanes" in `sessions.md`.
 - Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
   constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
