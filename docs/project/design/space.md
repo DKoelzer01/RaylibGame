@@ -73,6 +73,50 @@ UV):
   travel** (mirror rule); rockets are tech's. Magic: waystones and gates (pending a magic design session). Civ: the
   civ's own tech or magic grows far enough to build rockets or gates; from T9 each civ tier needs an off-world colony.
   Explore+combat: natural gates found in the world and repaired with relics (endgame.md, "Gates and relics").
+- **Ruling later 2026-12-11 (decisions.md "Other planets: waves and tier line-up", "The Vigil, phase V"): the roster
+  table and the tier list above are superseded** from T10 on. See "Planet waves (2026-12-11)" below.
+
+Planet waves (user, 2026-12-11, #1262)
+- **Line-up:** T8 the space tutorial (the ring and Luna); T9 the Belt; T10-T12 the first wave; T13-T14 the late wave;
+  T15 the Vigil; then the fold drive and the first jump as an untiered epilogue opened by resolving the Vigil. T10-T14
+  no longer name a body: they open by planets done.
+- **Choice:** after the space tutorial the player picks which planet to visit first (like Factorio's inner planets).
+  Two bodies are required per wave; the rest are optional, for varied playthroughs, and doing all gives the biggest
+  advantage (exports and milestones).
+- **First wave (six bodies, all open at T10):** Tempest, Ashfall, Glacies, a crystal world (#3820 (crystal world)), a
+  heavy world (#3821 (heavy world)), a precursor ruins world (#3822 (precursor ruins world)). One done opens T11, a
+  second opens T12 and the late wave.
+- **Late wave (four bodies, T13-T14):** Cinder, an ocean world (#3823 (ocean world)), a void world (#3824 (void
+  world)), a bug jungle (#3825 (bug jungle)). One done opens T14, a second opens T15.
+- **Voltage stays on Terra:** EV..UV come from Terra research, one per tier, so any planet order works. Planets add
+  signature machines, resources and tools.
+- **Per body:** rule breaks; a local-only signature machine and intermediate; one export that changes life on Terra;
+  a full ecology whose life uses the world's hazard, plus a lair boss (#3365 (boss lairs on every body)). Hazards
+  degrade (slow down, warn first) on Luna, the Belt and the first wave; late-wave bodies may hard-stop, Aquilo-style.
+- **Design principles** (research note `Z:\claude-media\notes\design\2026-12-11-planets-research.md`, section 4): break
+  one core rule, not the art; a signature machine and a local-only product; the hazard is also the resource; bring home
+  something that changes the home game; don't make every planet repeat the boot-up; teach the wall before it hits and
+  avoid all-or-nothing chains; cross-planet fixes (one body's product eases another's hazard); the body type picks the
+  extraction verb.
+
+| Body | Wave (tier) | Rule breaks | Signatures | Export |
+|---|---|---|---|---|
+| Luna | tutorial (T8) | no air: sealed habitats, burning needs piped oxygen | low-g shipyard, regolith sinter (lunar glass, ceramics), far-side observatory | cheap launches |
+| The Belt | own tier (T9) | no ground: catch, tether and anchor drifting rocks | rock tugs and crusher rig (nickel-iron, platinum, iridium), zero-g foundry (perfect crystals, foam metals) | elevator or mass-driver parts, precious metals, rock drops to Terra |
+| Tempest | first | prevailing wind pushes items, fluids, shots, player; forecastable lightning | lightning capacitor bank (storm cells, fusion fuel), atmospheric scoop, storm-glass kiln | storm cells, fusion fuel |
+| Ashfall | first | lava is the ore; ash falls as voxel layers and buries machines | lava foundry, ash fertiliser works, caldera forge | lava-cast parts, fertile ash soil |
+| Glacies | first | machines need heat (slow, never dead-lock); ice shelves crack and melt | cryo works (superconductors, cryo-fluids), ice-core drill | cold stores (#3802 (light food spoilage)), cryo superconductors |
+| Crystal world | first | sound and vibration carry power and break things | (body pass) | (body pass) |
+| Heavy world | first | high gravity, short jumps, heavy loads, collapses | dense ores, pressure-formed gems | (body pass) |
+| Ruins world | first | the precursors' ruins; exploration, heavy combat | (body pass) | (body pass) |
+| Cinder | late | day side overheats machines; solar flares on a warning timer | star-forge (late alloys and crystals for the Vigil answers), solar collector array | (body pass) |
+| Ocean world | late | no land (submarines, pressure domes); tides drift floating bases | pressure forge, abyssal harvest, tidal generators | (body pass) |
+| Void world | late | no sunlight (light is carried; void magic peaks); warping zones | void condenser, void lens | (body pass) |
+| Bug jungle | late | expanding hives attack by pollution and noise; drop-in missions | bio-tech from bug parts | (body pass) |
+
+Ember and Frost are not in the waves. **The Vigil (T15)** is a Halo-like ring world housing a precursor AI and the
+imprisoned devourer; the relic is on it. The only way in is one precursor gate repaired with relics from both waves;
+every route uses it (endgame.md, "The Vigil, phase V").
 
 Stations (tier 8)
 - Free-floating: any parts in orbit form a station; docking grows it; a docked rocket's plot joins the station body.
@@ -103,6 +147,9 @@ Interstellar (tier 15)
 - Ruling 2026-12-11 (decisions.md, "Win condition: the Vigil crisis"): the Vigil gates the first jump. Resolving the
   Vigil crisis, by any of its four answers (fold, seal, destroy, negotiate), is what opens the first interstellar jump;
   the stars stay a sandbox after it. "The relic teaches a fold drive" is the tech answer's path, not the only one.
+- Ruling later 2026-12-11 (decisions.md "The Vigil, phase V", "Phase V milestones, T15"): interstellar is no longer
+  tier 15. The fold drive and the first jump are an untiered epilogue after the Vigil (T15). The tech answer's fold
+  field is the fold drive's first use and brings the drive first; the other answers reach it later in their postgames.
 
 Technical constraints
 - Each landable body needs its own field at Terra's quality; the erosion bake (~80 s for Terra, measured) runs in the
@@ -134,7 +181,10 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   Terra orbits it, light from its position, eclipses, a year of ~24 game days, seasons later; short transfers (20-60
   game minutes); in multiplayer the server warps only when every player is on rails or asleep; one destination per tier
   (8-15); Vigil's relic teaches a fold drive; generated star systems as the open-ended late game; the first jump ends
-  the main ladder. *(Amended 2026-12-11: resolving the Vigil crisis opens the first jump; see above.)*
+  the main ladder. *(Amended 2026-12-11: resolving the Vigil crisis opens the first jump; see above. Roster and
+  one-destination-per-tier superseded the same day by the planet waves.)*
+- 2026-12-11 (#1262, #3664, #3662): planet waves (above); voltages stay on Terra; the Vigil is a ring world at T15
+  reached by one precursor gate; the jump is an untiered epilogue. See decisions.md.
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one

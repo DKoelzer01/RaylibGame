@@ -29,6 +29,9 @@ Levels of mind (each creature has the layers its sentience allows):
 3. Cunning: squad roles and memory of the current fight.
 4. Sentient: the LLM intent layer with goals, memory and speech (#3074).
 5. Human-like: schedules, jobs, relationships, an economy (#3079), faction memory. Deferred (life sim, step S10).
+   Ruling 2026-12-11 (decisions.md "Cross-route rules, the world, quests"): NPC towns and their economy exist from
+   world start; town v0 (#3818 (NPC town v0 at world start)) runs 5-10 townsfolk on the settler-lite body and schedule
+   (#3776) with a fixed-price stall and a quest board until #3079's market replaces the prices. Natives stay gone.
 
 Far creatures become population numbers per region (food chains, migration), fitting #1740 and #1650.
 

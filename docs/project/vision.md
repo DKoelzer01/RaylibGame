@@ -10,6 +10,9 @@ A sandbox survival and automation game on a whole, round, diggable voxel planet 
 asteroid ring), built on a from-scratch raylib engine. No story campaign; light framing around the ending (2026-12-11).
 A ladder of tiers takes the player from bare hands to orbit and on to the stars, and space is where the large-scale game
 begins. Working title **Ringbound**, everywhere (2026-11-24, confirmed 2026-12-08).
+The world has a society before the player arrives (2026-12-11): NPC towns and their economy exist from world start. The
+player starts on the frontier about a day's travel from the nearest town, works there until they build their own, and
+shapes their own place in it (#3818 (NPC town v0 at world start)). The native civilisation stays gone.
 
 ## Routes, not a spine (2026-12-10/11)
 - Every tier gate has several routes; no style is the required spine. Four tracks from T1: tech, magic,
@@ -25,18 +28,29 @@ begins. Working title **Ringbound**, everywhere (2026-11-24, confirmed 2026-12-0
 40 h, III Leaving (T7-T9) 80 h, IV Worlds (T10-T13) 90 h, V Threshold (T14-T15) 60 h. The first EBF lands at about
 45-50 h. A team sharing progress divides the hours; targets do not scale. "No grind" means the hours come from
 building, mastering and exploring, never from one hand action repeated beyond a stated count once an alternative exists.
+Phases re-cut 2026-12-11: IV Worlds is T10-T14 (two planet waves), V is the Vigil alone (T15, about 30-40 h), then an
+untiered epilogue (the fold drive, the first jump, the infinite postgame). Earlier phases shrink to fit; the hours are
+rebalanced in the phase V pass.
 
 ## Win condition (2026-12-11, #3662 (define what finishes the game))
 Resolve the crisis of the Vigil relic. A player wakes it by reaching and touching it (T14); any one of four answers
 resolves it: fold it away (tech), seal it (magic), destroy it (combat), negotiate (civ). By default it cannot be lost:
 unresolved, it escalates to a ceiling and holds; a world-creation setting adds a fail state. Resolving it opens the
 first interstellar jump. Details are phase V design.
+Later 2026-12-11 (decisions.md "The Vigil, phase V"): the Vigil is a ring world with a precursor AI, holding an
+imprisoned devourer. The relic is on the ring world and is touched at T15; every route reaches it through one precursor
+gate repaired with relics from both planet waves. Four equal answers: seal by tech (a fold field), seal by magic (the
+great glyph circle across the ley grid), reason with it (civ, through the precursor AI), or kill it. Each answer is a
+chain of T15 milestones; in a team the first chain completed wins; each answer leads to a different postgame inside the
+untiered epilogue. With the fail-state setting on, the game keeps a restore point from just before the crisis.
 
 ## Pillars
 1. **Progression ladder.** Tiers 0-7 on Terra (T0 Primitive, T1 Copper and bronze, T2 Iron and rotation, T3 Steam and
    steel, T4 LV, T5 MV, T6 HV, T7 Rocketry), research gating each tier's recipes and machines (#1271, #1030;
    2026-11-19..21; since 2026-12-11 core research is one tech milestone, not the gate). Tiers 8-15 follow Plan 13, one
-   destination per tier (8 Orbit and Luna, 9 Belt, 10 Tempest ... 15 fold drive). Every machine has tiered variants;
+   destination per tier (8 Orbit and Luna, 9 Belt, 10 Tempest ... 15 fold drive). *(Ruling 2026-12-11: T8 Luna and
+   the ring, T9 the Belt, T10-T12 the first planet wave and T13-T14 the late wave, each opened by planets done, T15 the
+   Vigil, then the untiered jump epilogue; voltages stay on Terra research, one per tier.)* Every machine has tiered variants;
    components GregTech-style with a fair cost and no grind (#1427, #1614). Multiblocks formed by hand (#1429). Power
    ladder with fission (#1696). About 45-50 h to the first EBF (2026-12-10; was 7 h, #1694).
 2. **One cohesive terrain.** A 0.25 m voxel lattice; an erosion bake (Plan 7, option B #1964); one surface model with
@@ -54,11 +68,15 @@ first interstellar jump. Details are phase V design.
    machines need no electricity and no tech parts; magi-tech machines are optional extras once both systems progress.
    Crafting, machines and essence belong to progression; spells, rituals and adventure to UI/UX (2026-11-23). A
    Noita-style spell grammar, phases 2-10 including multiplayer parity (#2578). Drawn glyphs are back for rituals, runes
-   and wards (2026-12-11, #3793 (drawn glyphs for rituals and runes)).
+   and wards (2026-12-11, #3793 (drawn glyphs for rituals and runes)). Late magic (2026-12-11, #3808 (late magic)): one
+   shared ley grid of anchors, mastery by practice and trials, waystones and gates, magic tiers by materials and grid
+   size.
 7. **Multiplayer at full parity.** Authoritative server, listen server first, 8-32 players, shared world and progression,
    per-player inventory, teams, claims and PvP (#303). Every feature reaches parity.
 8. **Space for real.** Body-relative frames (Plan 11, #667), rockets from parts, stations, docking, the star as a body,
-   six planets and about ten moons (Plan 13, #1262).
+   six planets and about ten moons (Plan 13, #1262). Since 2026-12-11 each body is a themed challenge that breaks core
+   rules, with a local-only signature machine, a full ecology and an export that changes Terra; the player chooses the
+   order, two bodies required per wave (space.md).
 9. **An in-game model stack on our own runtime.** One small shared base model with adapters (#3103), a bespoke in-engine
    runtime (#3104), text sanitised (#3105); proximity voice chat and talking to NPCs by voice are in scope (#3134,
    #3135, 2026-12-08); everything the game uses ships in the install (2026-12-08).
@@ -72,7 +90,8 @@ first interstellar jump. Details are phase V design.
     or while the player is away; its tier advance is a ceremony (2026-12-11). This replaces "colonists never advance a
     tier". Civ arc T4-T13 (2026-12-11): a civ's tier is capped at the team's but a pushed civ keeps pace with a player;
     the player guides it with work orders; NPC towns and factions on Terra; from T9 each civ tier needs an off-world
-    colony reached by the civ's own rockets or gates (decisions.md "Civ arc T4-T13").
+    colony reached by the civ's own rockets or gates (decisions.md "Civ arc T4-T13"). NPC towns, their economy, quest
+   boards and caravans exist from world start (decisions.md "Cross-route rules, the world, quests").
 
 ## Tooling, not a pillar
 The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic (2026-12-08).

@@ -63,6 +63,12 @@ otherwise describe today's gate.
   ZPM T12, UV T13; the fusion reactor moves from EV to IV (T10). Phase III-IV gates need 4 milestones; up to 2
   persistent milestones per track at T7-T9 and 3 at T10-T13 (30-minute hold). Rockets are tech's off-world travel only;
   the other routes have their own (space.md).
+- Ruling later 2026-12-11 (#1262 (Plan 13 tracking), #3662 (define what finishes the game); decisions.md "Other
+  planets: waves and tier line-up", "The Vigil, phase V"): the tier names above from T10 are superseded. Line-up: T8
+  space tutorial (the ring and Luna), T9 the Belt, T10-T12 the first planet wave (six bodies open at T10; one done opens
+  T11, a second T12), T13-T14 the late wave (one late body done opens T14, a second T15), T15 the Vigil; the fold drive
+  and first jump are an untiered epilogue. **Voltage stays on Terra:** EV..UV come from Terra research, one per tier
+  as above, so progression works in any planet order; planets add signature machines, resources and exports.
 
 ### Tier 0-2 milestones (source: 7.6; resources/data/tiers.txt)
 - T0: stone pick, campfire, a fired clay crucible (tiers.txt: logs, fibre, 4 loose stones, stone pickaxe, 8 stone,
@@ -141,6 +147,8 @@ Core and branch nodes per tier (guess lists, source 7.6):
   are superseded. The game is 300 h in five phases (T0-T3 30 h, T4-T6 40 h, T7-T9 80 h, T10-T13 90 h, T14-T15 60 h);
   per-tier hours (GUESS) T0-T6 3/7/9/11/12/13/15, cumulative 3/10/19/30/42/55/70; the first EBF at about 45-50 h. "No
   fixed time to orbit" (2026-11-19) and "no per-tier time bands" no longer hold. The 300-item grind flag stays.
+  Phases re-cut 2026-12-11: phase IV is T10-T14, phase V the Vigil alone (T15, about 30-40 h); earlier phases shrink
+  to fit, rebalanced in the phase V pass.
 
 ### Save migration (source: 7.7, #1272)
 Once per team on load: map the old tier (old 2 maps to new 3 if steel was made, else new 2 with its milestone granted
@@ -188,6 +196,10 @@ physical logistics first, data-driven tiers.
 - Later 2026-12-11 (#3664, #3665): T8-T13 named after Plan 13's destinations; one voltage per tier (EV T9 ... UV T13),
   fusion at IV (T10); persistent milestones up to 2/3 per track in phases III/IV; each route its own off-world travel.
   Amends the 2026-11-19 to 21 line below ("Space writes them" stands for the destination content).
+- Latest 2026-12-11 (#1262, #3662, #3664): tiers from T10 open by planets done (two waves), T15 the Vigil, the jump
+  an untiered epilogue; voltages stay on Terra; phase IV is T10-T14 and phase V the Vigil (about 30-40 h). Activity
+  insight (kills, magic study, civ deeds) up to 25% of a node, one cap shared by all boosts (#3666); one ruin cache
+  opener per route (#3669); milestone credit to one owning track. See decisions.md.
 - 2026-11-26: progression state (research, blueprints, map) is team-scoped and sent to late joiners; saves get a name
   palette. Blueprints are team plus personal; a team switch keeps the explored map (#1886).
 - 2026-11-28 (#1474): gems come only from natural formations.
