@@ -839,3 +839,8 @@ before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `
   resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
   total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
   its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.
+
+## Skills: a keystone drawback forbids its action (user, 2026-12-10, #3433)
+- A slotted keystone's drawback that names an action (no block, no parry, no dodge roll, no sprint, no charged heavy) stops
+  that action outright, as the combat trees draft words it; it is not a stamina or speed penalty. Flags: `effect <keystone>
+  <flag> 1`, read with Skills_Flag (PR #3636). Unslotted or unlearnt keystones have no effect.
