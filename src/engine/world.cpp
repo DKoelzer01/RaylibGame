@@ -3674,8 +3674,8 @@ TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
 
 // ---- Fuzz (#3526): a damaged region file is refused; it never crashes or asks for 64 MB at once ----
 #include "fuzz_util.h"
-// DISABLED until #3532 is fixed (a chunk header's byte count is trusted: one allocation of 2 GB at seed 35264 iter 8).
-TEST(FuzzSaves, DISABLED_RegionFiles_3532) {
+// (#3532, fixed in #3573: a chunk header's byte count was trusted: one allocation of 2 GB at seed 35264 iter 8.)
+TEST(FuzzSaves, RegionFiles_3532) {
     const std::string dir = UnitTest::ScratchDir();
     DeltaChunk a, b;
     a.set(5, 100); a.set(1000, -200); a.set(DeltaChunk::kN - 1, 7); a.setMat(7, 3);
