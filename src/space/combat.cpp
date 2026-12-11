@@ -101,7 +101,8 @@ void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, 
     if (!Combat4_On() || sv.dead) return;
     const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
     const bool noSprint = Skills_Flag(skills, "no_sprint"); // (#3433) keystone drawback
-    p.runMultiplier = noSprint ? 1.0f : 2.0f; // (#3433) sprint multiplies walk speed (player.cpp); 2.0f = Player default
+    p.runMultiplier = noSprint ? 1.0f : 2.0f * (float)Skills_Stat(skills, "sprint_speed"); // (#3433) 2.0f = Player default; sprint_speed scales it
+    p.jumpSpeed = 5.0f * (float)Skills_Stat(skills, "jump_speed"); // (#3433) 5.0f = Player default (player.h); jump_speed scales it
     if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode && !noSprint) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
     if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
     sv.staminaEmpty = sv.stamina <= 0.0f;
@@ -113,13 +114,13 @@ void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, 
     int dir = -1;
     if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
     if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
-    if (dir >= 0 && p.grounded && !p.flyMode && !Skills_Flag(skills, "no_dodge_roll") && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) { // (#3433) keystone drawback
+    if (dir >= 0 && p.grounded && !p.flyMode && !Skills_Flag(skills, "no_dodge_roll") && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale * (float)Skills_Stat(skills, "dodge_stamina")) { // (#3433) keystone drawback
         const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
         const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
         const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
-        p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance / DefenseTune::kDodgeTime;
+        p.dodgeDir = dirs[dir]; p.dodgeLeft = DefenseTune::kDodgeTime; p.dodgeSpeed = DefenseTune::kDodgeDistance * (float)Skills_Stat(skills, "dodge_distance") / DefenseTune::kDodgeTime;
         sv.dodgeInvuln = DefenseTune::kDodgeInvuln;
-        sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale; sv.staminaUsedAt = SimTime();
+        sv.stamina -= DefenseTune::kDodgeStamina * sv.staminaScale * (float)Skills_Stat(skills, "dodge_stamina"); sv.staminaUsedAt = SimTime();
         ++sv.dodges;
     }
 }
@@ -1370,6 +1371,33 @@ effect drawback no_sprint 1
     in2.hold(Act::Sprint); in2.hold(Act::Forward);
     Combat_MoveStepFor(sv2, p2, sk, "", SimDt(), in2);
     EXPECT_FLOAT_EQ(p2.runMultiplier, 1.0f); EXPECT_FLOAT_EQ(sv2.stamina, 100.0f); // no_sprint
+}
+
+TEST(Combat, MobilityStats) { // (#3433) jump_speed, sprint_speed, dodge_distance, dodge_stamina
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk mobility blades 1 1 1 "Mobility" "x"
+kind mobility passive
+effect mobility jump_speed 0.5
+effect mobility sprint_speed 0.5
+effect mobility dodge_distance 0.5
+effect mobility dodge_stamina 0.5
+)"));
+    SkillState sk; sk.ranks["mobility"] = 1;
+    SurvivalState sv; sv.stamina = 100.0f; Player p; p.grounded = true;
+    PlayerInput in; in.press(Act::Dodge);
+    Combat_MoveStepFor(sv, p, sk, "", SimDt(), in);
+    EXPECT_FLOAT_EQ(p.jumpSpeed, 7.5f);     // 5.0f x 1.5
+    EXPECT_FLOAT_EQ(p.runMultiplier, 3.0f); // 2.0f x 1.5
+    EXPECT_FLOAT_EQ(sv.stamina, 70.0f);     // cost 20 x 1.5
+    EXPECT_FLOAT_EQ(p.dodgeLeft, 0.45f);
+    EXPECT_FLOAT_EQ(p.dodgeSpeed, 10.0f);   // 3.0f x 1.5 / 0.45f
+    // the check scales too: 25 < the 30 cost
+    SurvivalState sv2; sv2.stamina = 25.0f; Player p2; p2.grounded = true;
+    PlayerInput in2; in2.press(Act::Dodge);
+    Combat_MoveStepFor(sv2, p2, sk, "", SimDt(), in2);
+    EXPECT_FLOAT_EQ(p2.dodgeLeft, 0.0f);
+    EXPECT_FLOAT_EQ(sv2.stamina, 25.0f);
 }
 
 TEST(Combat, RareArmourReducesAHit) {
