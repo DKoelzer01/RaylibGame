@@ -1,0 +1,126 @@
+// Settlement_FindRooms (settlementrooms.h) is header-only; this file holds its unit tests (#3775).
+#include "settlementrooms.h"
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+// A hollow box of cubes, `nx` x `ny` x `nz` cells, from cell (0,0,0).
+void BuildShell(Plot& p, int nx, int ny, int nz) {
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+}
+// A 2x2 doorway in the x = 0 wall with a plain (walked-through, open) gate in it.
+void AddGateDoor(Plot& p) {
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) p.remove(p.partAt({ 0, y, z }));
+    p.place(Part{ PartType::Gate, { 0, 2, 2 }, 0, 0 });
+}
+}
+
+TEST(SettlementRooms, SealedBoxWithGateGivesOneRoom) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].cells, 27); // the 3 x 3 x 3 inside
+    EXPECT_EQ(rooms[0].doors, 4);  // the gate's four cells
+    EXPECT_EQ(rooms[0].role, kRoleNone);
+}
+
+TEST(SettlementRooms, OpenBoxLeaksWithAGate) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    ASSERT_TRUE(p.remove(p.partAt({ 2, 4, 2 }))); // a hole in the y = 4 wall: the room vents through it
+    EXPECT_TRUE(Settlement_FindRooms(p).empty());
+}
+
+TEST(SettlementRooms, SealedBoxWithoutDoorIsNotARoom) {
+    Plot p;
+    BuildShell(p, 5, 5, 5); // enclosed, but no door cell on the boundary
+    EXPECT_TRUE(Settlement_FindRooms(p).empty());
+}
+
+TEST(SettlementRooms, OpenHatchIsStillARoom) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) ASSERT_TRUE(p.remove(p.partAt({ 0, y, z })));
+    ASSERT_GE(p.place(Part{ PartType::Hatch, { 0, 2, 2 }, 0, 1 }), 0); // material bit 0 = open: a door counts as a wall
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].cells, 27);
+    EXPECT_EQ(rooms[0].doors, 4);
+}
+
+TEST(SettlementRooms, RooflessBoxIsNotARoom) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    for (int y = 0; y < 5; ++y) for (int x = 0; x < 5; ++x) ASSERT_TRUE(p.remove(p.partAt({ x, y, 4 }))); // no roof
+    EXPECT_TRUE(Settlement_FindRooms(p).empty());
+}
+
+TEST(SettlementRooms, DestroyedWallIsNotARoom) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    p.damage[p.partAt({ 2, 0, 2 })] = 1.0f; // out of action: it no longer encloses
+    EXPECT_TRUE(Settlement_FindRooms(p).empty());
+}
+
+TEST(SettlementRooms, BedMakesABedroom) {
+    Plot p;
+    BuildShell(p, 7, 7, 7); // inside 5 x 5 x 5
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Bed, { 1, 1, 1 }, 0, 0 }), 0); // cells x 1..2, y 1, z 1..4, all inside
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].role, kRoleBedroom);
+    EXPECT_EQ(rooms[0].furniture[kRoleBedroom], 1); // the bed counts once, not per cell
+}
+
+TEST(SettlementRooms, AnvilAndKilnMakeAWorkshop) {
+    Plot p;
+    BuildShell(p, 7, 7, 7);
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Anvil, { 2, 2, 2 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::Kiln, { 4, 4, 4 }, 0, 0 }), 0); // cells x 4..5, y 4..5, z 4..5, all inside
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].role, kRoleWorkshop);
+    EXPECT_EQ(rooms[0].furniture[kRoleWorkshop], 2);
+}
+
+TEST(SettlementRooms, TieGoesToTheEarlierRole) {
+    Plot p;
+    BuildShell(p, 7, 7, 7);
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Bed, { 1, 1, 1 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::Anvil, { 4, 4, 2 }, 0, 0 }), 0);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].furniture[kRoleBedroom], 1);
+    EXPECT_EQ(rooms[0].furniture[kRoleWorkshop], 1);
+    EXPECT_EQ(rooms[0].role, kRoleBedroom); // 1 vs 1: the earlier role in kFurniture's order wins
+}
+
+TEST(SettlementRooms, TwoRoomsSharingAWall) {
+    Plot p;
+    BuildShell(p, 9, 5, 5);
+    for (int z = 1; z <= 3; ++z)
+        for (int y = 1; y <= 3; ++y) p.place(Part{ PartType::Cube, { 4, y, z }, 0, 0 }); // the shared wall at x = 4
+    AddGateDoor(p); // door in the x = 0 wall
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) ASSERT_TRUE(p.remove(p.partAt({ 8, y, z })));
+    ASSERT_GE(p.place(Part{ PartType::Gate, { 8, 2, 2 }, 0, 0 }), 0); // door in the x = 8 wall
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 2u);
+    EXPECT_EQ(rooms[0].cells, 27);
+    EXPECT_EQ(rooms[1].cells, 27);
+    EXPECT_EQ(rooms[0].doors, 4);
+    EXPECT_EQ(rooms[1].doors, 4);
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS
