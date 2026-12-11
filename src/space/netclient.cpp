@@ -319,6 +319,7 @@ namespace {
                 MsgAnimals am;
                 if (c.state != NetClient::State::Joined || !NetRead(r, am)) return;
                 ++c.animalMsgs;
+                for (const MsgAnimals::Entry& e : am.entries) c.animalFlags[e.netId] = e.flags; // (#3622) the flags a joined client decodes (net/elite-tells): recorded even when this process also hosts
                 if (!gAnimalsReplicated) return;
                 static std::vector<AnimalNet> in; in.clear();
                 for (const MsgAnimals::Entry& e : am.entries) in.push_back({ e.netId, e.species, e.body, e.pos.toFloat(), e.heading, e.state, e.health, e.age, e.flags });
