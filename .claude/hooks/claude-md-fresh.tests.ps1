@@ -47,6 +47,10 @@ Remove-Item Env:RAYLIBGAME_HOOK_RUNNER
 $ok = $false; try { $j = $out | ConvertFrom-Json; $ok = ($j.hookSpecificOutput.hookEventName -eq 'SubagentStart' -and $j.hookSpecificOutput.additionalContext -match 'rule three') } catch {}
 Check 'SubagentStart: additionalContext JSON carries staging text' $ok
 
+# 4c. after a compaction (source=compact): a pointer, not the file text
+$out = ('{"cwd":"' + ($tmp -replace '\\', '\\') + '","hook_event_name":"SessionStart","source":"compact"}') | & powershell -NoProfile -ExecutionPolicy Bypass -File $hook | Out-String
+Check 'compact: pointer only, no staging text' ($out -match 'git show origin/staging:CLAUDE.md' -and $out -notmatch 'rule three')
+
 # 5. (#3612) fetch first: the local origin/staging is stale, the remote has a newer CLAUDE.md -> the hook fetches it
 $bare = Join-Path ([IO.Path]::GetTempPath()) ("cmf-bare-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $c1 = "$bare-c1"; $c2 = "$bare-c2"
