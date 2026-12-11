@@ -118,6 +118,9 @@ SCENARIO("net/parry-stagger") {
     });
     s.step("bob parries its ram; the thornback staggers", 60.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
+        // Scenario runs pass --bench 0.1 and main.cpp turns threats off for bench runs (peaceful brain):
+        // back on, else the pinned thornback never hunts bob (no ram, no parry).
+        Animals_SetThreats(true);
         RealTime(); NetClient_Update(S.bob);
         if (S.spawned && Idx() < 0) { c.fail("the thornback is gone"); return true; }
         if (Idx() >= 0) Animals_TestPin(Idx(), S.at, S.face); // held there: the ram keeps coming
@@ -143,7 +146,8 @@ SCENARIO("net/parry-stagger") {
                 NetClient_Disconnect(S.bob);
                 return true;
             }
-        if (c.clock - S.t0 > 45.0) c.fail(TextFormat("no parry in 45 s: bob took %.0f damage", S.bob.damageTaken));
+        if (c.clock - S.t0 > 45.0) c.fail(TextFormat("no parry in 45 s: bob took %d damage (last hit %.1f, blocked %s)",
+            S.bob.damageTaken, S.bob.lastDamage, S.bob.lastDamageBlocked ? "yes" : "no"));
         return false;
     });
 }
