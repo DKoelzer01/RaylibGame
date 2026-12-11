@@ -38,6 +38,7 @@ static constexpr float kShieldBlockFraction = 0.75f;  // share of the damage a s
 static constexpr float kBlockedKnockback = 0.4f;      // share of the push left through a block
 static constexpr float kKnockLift = 2.0f;             // m/s up with a push on the ground: off it, a short hop
 static constexpr double kParryRecovery = 0.4;         // (#1776) s after a parry window before the next tap can parry (GUESS)
+static constexpr float kParryRefundStamina = 15.0f; // (#3433) Duellist: stamina a landed parry pays back
 
 static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
@@ -71,6 +72,8 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
+    const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::min(0.8f, x + ar);
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -183,7 +186,7 @@ std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const Dam
 }
 
 DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
-    const DamageResult r = Combat_DamageFor(s.survival, s.player, e);
+    const DamageResult r = Combat_DamageFor(s.survival, s.player, e, &s.skills); // (#3433) the defender's skills
     // (#3388) our own player's taken damage floats over its head; only the local session's hits, never a turned-aside one.
     if (&s == &LocalSession() && r.dealt > 0.0f && !r.dodged && !r.parried) {
         float p1 = 0.0f, p2 = 0.0f;
@@ -225,6 +228,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const double t = SimTime(), ps = sv.parryStartedAt;
         if (ps <= t + 1e-6 && ps + sv.shieldParryWindow >= t - e.hitWindow - 1e-6) {
             r.parried = true; ++sv.parries;
+            if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
             if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
             return r;
@@ -235,7 +239,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         {
             const float share = Combat4_On() ? sv.shieldStops : kShieldBlockFraction; // (#3475) the block covers the whole hit, added part included
             const float stopped = (amount + extra) * share;
-            const float cost = stopped * kBlockCostPerDamage * sv.staminaScale;
+            const float cost = stopped * kBlockCostPerDamage * sv.staminaScale * (float)(skills ? Skills_Stat(*skills, "block_cost") : 1.0); // (#3433) Counterweight
             if (sv.stamina >= cost) {
                 amount *= 1.0f - share;
                 extra *= 1.0f - share;
@@ -263,6 +267,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
         float pd = e.poise > 0.0f ? e.poise : (e.amount + e.extraAmount) * PoiseTune::kAttackPoisePerDamage;
         if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
+        if (skills && !e.heavy && Skills_Flag(*skills, "light_stagger_immune")) pd = std::min(pd, std::max(0.0f, sv.poise.value - 1e-3f)); // (#3433) Living Fortress: light hits wear poise, never stagger (Poise_Hit staggers at poise <= 0; the clamp leaves a sliver)
         if (Poise_Hit(sv.poise, pd, e.heavy, false, sv.hyperArmour, PoiseTune::kPlayerStaggerTime).staggered) { ++sv.staggers; r.staggered = true; }
     }
     sv.health -= amount;
@@ -1370,6 +1375,78 @@ effect drawback no_sprint 1
     in2.hold(Act::Sprint); in2.hold(Act::Forward);
     Combat_MoveStepFor(sv2, p2, sk, "", SimDt(), in2);
     EXPECT_FLOAT_EQ(p2.runMultiplier, 1.0f); EXPECT_FLOAT_EQ(sv2.stamina, 100.0f); // no_sprint
+}
+
+TEST(Combat, KeystoneParryRefund) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill defence "Defence" combat
+perk duellist defence 4 1 1 "Duellist" "x"
+kind duellist keystone
+effect duellist parry_refund 2.0
+)"));
+    SkillState sk; sk.ranks["duellist"] = 1;
+    ASSERT_TRUE(Skills_Slot(sk, "duellist"));
+    Player p;
+    DamageEvent e; e.amount = 10.0f; e.kind = DamageKind::Melee; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    SurvivalState sv; sv.stamina = 50.0f; sv.parryStartedAt = SimTime();
+    ASSERT_TRUE(Combat_DamageFor(sv, p, e, &sk).parried);
+    EXPECT_FLOAT_EQ(sv.stamina, 65.0f);
+    SurvivalState sv2; sv2.stamina = 95.0f; sv2.parryStartedAt = SimTime();
+    Combat_DamageFor(sv2, p, e, &sk);
+    EXPECT_FLOAT_EQ(sv2.stamina, 100.0f); // capped at DefenseTune::kStaminaMax
+    SkillState sk2; sk2.ranks["duellist"] = 1; // ranks but not slotted: no refund
+    SurvivalState sv3; sv3.stamina = 50.0f; sv3.parryStartedAt = SimTime();
+    Combat_DamageFor(sv3, p, e, &sk2);
+    EXPECT_FLOAT_EQ(sv3.stamina, 50.0f);
+}
+
+TEST(Combat, KeystoneBlockCost) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill defence "Defence" combat
+perk counterweight defence 4 1 1 "Counterweight" "x"
+kind counterweight keystone
+effect counterweight block_cost 0.5
+)"));
+    SkillState sk; sk.ranks["counterweight"] = 1;
+    ASSERT_TRUE(Skills_Slot(sk, "counterweight"));
+    Player p; DamageEvent e; e.amount = 10.0f; e.kind = DamageKind::Melee; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    auto blockCost = [&](const SkillState* s) { SurvivalState sv; sv.stamina = 100.0f; sv.blocking = true; sv.parryStartedAt = -1e9; Combat_DamageFor(sv, p, e, s); return 100.0f - sv.stamina; };
+    const float costA = blockCost(nullptr);
+    ASSERT_GT(costA, 0.0f);
+    EXPECT_NEAR(blockCost(&sk), costA * 1.5f, 1e-3f);
+}
+
+TEST(Combat, KeystoneLightStaggerImmune) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill defence "Defence" combat
+perk fortress defence 4 1 1 "Living Fortress" "x"
+kind fortress keystone
+effect fortress light_stagger_immune 1
+)"));
+    SkillState sk; sk.ranks["fortress"] = 1;
+    ASSERT_TRUE(Skills_Slot(sk, "fortress"));
+    Player p; DamageEvent e; e.amount = 30.0f; e.poise = 50.0f; e.hasSource = true; e.source = DVec3(0, 0, 5); // poise max 15; 50 breaks it unflagged
+    SurvivalState sv1; EXPECT_TRUE(Combat_DamageFor(sv1, p, e).staggered);
+    SurvivalState sv2; DamageResult r2 = Combat_DamageFor(sv2, p, e, &sk);
+    EXPECT_FALSE(r2.staggered); EXPECT_EQ(sv2.staggers, 0); EXPECT_LT(sv2.poise.value, sv2.poise.max);
+    DamageEvent e3 = e; e3.heavy = true; SurvivalState sv3;
+    EXPECT_TRUE(Combat_DamageFor(sv3, p, e3, &sk).staggered); // heavy ignores the flag
+}
+
+TEST(Combat, KeystoneAllResist) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill defence "Defence" combat
+perk sentinel defence 4 1 1 "Sentinel" "x"
+kind sentinel keystone
+effect sentinel all_resist 0.2
+)"));
+    SkillState sk; sk.ranks["sentinel"] = 1;
+    ASSERT_TRUE(Skills_Slot(sk, "sentinel"));
+    const int bl = (int)DamageType::Blunt;
+    SurvivalState sv; for (float& x : sv.resist.r) x = 0.5f; Combat_ApplyArmourPerks(sv, sk);
+    for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
+    SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
+    EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
 }
 
 TEST(Combat, RareArmourReducesAHit) {
