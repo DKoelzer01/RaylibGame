@@ -2835,7 +2835,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
             if (hs && hs->corrode > 0 && ToolOf(terrainTool.heldTool).type != ToolType::Hands) ToolWear_OnStroke(terrainTool.heldTool, std::max(1, hs->corrode / 3)); // (#1226) a tool that strikes an ooze corrodes
-            SkillPlay_ApplyKeystoneHit(LocalSession().skills, HeldSkillItem(), e, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, hs ? hs->resist.armour : 0.0f, survival.health / 100.0f, survival.dodgeInvuln > 0.0f, e.fromFront); // (#3433) the slotted keystones' conditions on the landed hit
+            SkillPlay_ApplyKeystoneHit(LocalSession().skills, HeldSkillItem(), e, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, hs ? hs->resist.armour : 0.0f, survival.health / 100.0f, player.airborneOrDodged(survival.dodgeInvuln > 0.0f), e.fromFront); // (#3433) the slotted keystones' conditions on the landed hit
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.i, e, &dealt);
             DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
