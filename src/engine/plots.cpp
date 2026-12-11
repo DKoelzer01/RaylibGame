@@ -1509,12 +1509,15 @@ static Texture2D PartTiles() {
 
 // (#3405) The micro meshes' near/far LOD switch, in metres of view distance.
 static constexpr float kMicroNearM = 48.0f, kMicroFarM = 128.0f;
+static constexpr float kSectionFarM = 200.0f; // (#3564) GUESS: past this distance a section draws solid-colour
 
 int Plot::MicroLodFor(float distM) {
     if (distM < kMicroNearM) return 0; // the near mesh
     if (distM < kMicroFarM) return 1; // the far mesh takes over
     return 2; // past it the bits are not drawn at all
 }
+
+int Plot::SectionLodFor(float distM) { return distM < kSectionFarM ? 0 : 1; }
 
 Vector3 PlotSectionCentre(Int3 key) {
     const float s = kSectionCells * kCellSize; // 8 m, one section
@@ -1569,8 +1572,20 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
         if (kv.second.mesh.vaoId) {
-            DrawMesh(kv.second.mesh, material, model);
-            ++Plot_Stats().litDraws;
+            // (#3564) Past kSectionFarM: farSolid on, the shader draws the solid vertex colour, no pattern.
+            // Set 1, draw, set 0 back (uniforms go to the bound program; cf. the glass lambda).
+            if (SectionLodFor(Vector3Distance(centre, eye)) != 0) {
+                rlEnableShader(material.shader.id);
+                const int on = 1, off = 0;
+                const int farLoc = GetShaderLocation(material.shader, "farSolid");
+                SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
+                DrawMesh(kv.second.mesh, material, model);
+                SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
+                ++Plot_Stats().farDraws;
+            } else {
+                DrawMesh(kv.second.mesh, material, model);
+            }
+            ++Plot_Stats().litDraws; // a far section is still one lit draw: the existing metric stays comparable
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
         if (kv.second.glass.vaoId) {
@@ -2073,6 +2088,14 @@ TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
     EXPECT_EQ(Plot::MicroLodFor(127.9f), 1);
     EXPECT_EQ(Plot::MicroLodFor(128.0f), 2);
     EXPECT_EQ(Plot::MicroLodFor(500.0f), 2);
+}
+
+// (#3564) The section LOD switch: patterned up to 200 m, solid-colour past it.
+TEST(PlotFarLod, SectionLodForSwitchesAtTheBandEdge) {
+    EXPECT_EQ(Plot::SectionLodFor(0.0f), 0);
+    EXPECT_EQ(Plot::SectionLodFor(199.9f), 0);
+    EXPECT_EQ(Plot::SectionLodFor(200.0f), 1);
+    EXPECT_EQ(Plot::SectionLodFor(1000.0f), 1);
 }
 
 // (#3405) A plot set whose plots hold only microblock bits (no parts) has content, survives a save and a load.

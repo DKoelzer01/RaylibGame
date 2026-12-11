@@ -221,6 +221,7 @@ SCENARIO("perf/parts-scale") {
         for (const char* z : { "Shadow pass", "Main pass", "cpu:parts", "gpu:parts", "gpu:shadow", "plot remesh" }) c.metric(p + z, std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
         const PlotStats st = Plot_Stats();
         c.metric(p + "lit part draws a frame", st.litDraws / (double)sorted.size());
+        c.metric(p + "far: section draws a frame", st.farDraws / (double)sorted.size());
         c.metric(p + "shadow part draws a frame", st.depthDraws / (double)sorted.size());
         c.metric(p + "draw calls a frame", calls / (double)sorted.size());
         if (getenv("RAYLIBGAME_PARTS_SCALE_PROFILE")) { printf("parts-scale: profile of view %s\n", kViews[v]); Profiler_PrintSummary(); fflush(stdout); } // the zones of this view's 120-frame window

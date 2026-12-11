@@ -252,6 +252,8 @@ public:
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
     static int MicroLodFor(float distM);
+    // (#3564) The section LOD for a view distance in metres: 0 the patterned mesh, 1 the shader's solid-colour switch.
+    static int SectionLodFor(float distM);
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
@@ -343,7 +345,7 @@ private:
 };
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0; double buildMs = 0.0; };
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0; double buildMs = 0.0; };
 PlotStats& Plot_Stats();
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both

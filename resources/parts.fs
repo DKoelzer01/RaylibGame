@@ -25,6 +25,7 @@ uniform vec4 fogShell;
 // (#2581) 1 while the translucent queue draws a section's glass (plots.cpp): premultiplied alpha out, back faces lit
 // from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
 uniform int translucent;
+uniform int farSolid; // (#3564) 1: solid vertex colour rgb, no pattern (far sections past 200 m); GL default 0
 uniform float time; // s (the game clock mod 3600): a mana field's drift
 uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
 // (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
@@ -241,10 +242,19 @@ void main()
     }
     float aa = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-5);
     float spec, emit;
-    vec3 albedo = surface(pat, base, uv, ln, aa, spec, emit);
-    // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
-    bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
-    albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
+    vec3 albedo;
+    if (farSolid != 0) {
+        // (#3564) Far sections: the solid vertex colour, no pattern, no tile lookup. surface()'s defaults for an
+        // untextured part (line 100): spec 0.08, emit 0.
+        albedo = base;
+        spec = 0.08;
+        emit = 0.0;
+    } else {
+        albedo = surface(pat, base, uv, ln, aa, spec, emit);
+        // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
+        bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
+        albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
+    }
 
     vec3 n = normalize(fragNormal);
     if (translucent != 0 && !gl_FrontFacing) n = -n; // the far side of a pane or field, seen through its near side
