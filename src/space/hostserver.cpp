@@ -1909,6 +1909,11 @@ namespace {
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
         if (!password.empty() && h.password != password) { Refuse(conn, NetReject::Password, ""); return; }
+        // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
+        // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
+        // compare without case: "ALICE" got alice's op role in a session of its own). It runs before the ban check, whose
+        // refusal writes the name to the audit log (#3468).
+        if (!NameAcceptable(h.name)) { Refuse(conn, NetReject::Malformed, "names are 1-24 characters: no control or invisible characters, no edge spaces, no filtered words"); return; }
         if (joinCheck) { // (#345) bans and the whitelist
             std::string why;
             if (!joinCheck(h.name, Net_RemoteAddress(conn), h.uuid, why)) {
@@ -1918,10 +1923,6 @@ namespace {
             }
         }
         Session* s = nullptr;
-        // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
-        // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
-        // compare without case: "ALICE" got alice's op role in a session of its own).
-        if (!NameAcceptable(h.name)) { Refuse(conn, NetReject::Malformed, "names are 1-24 characters: no control or invisible characters, no edge spaces, no filtered words"); return; }
         // (#346) a player is their id; a name is theirs on this server once they've played under it: another id asking for
         // it is refused (not renamed), while the same id may come back under a new name.
         if (!PlayerId_Valid(h.uuid)) { Refuse(conn, NetReject::Malformed, "no player id"); return; }
