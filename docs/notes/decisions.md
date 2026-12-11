@@ -112,6 +112,10 @@ Water (Plan 4, user answers)
 - Decided (2026-11-11): F2 is a sparse 3D cell simulation, Terraria-style, 1 m voxels (fill amount
   per cell; down, then sideways; a slow levelling pass for U-bends / cave pressure), surface meshed
   with marching cubes on the fill amounts. Replaces the per-column span design.
+  Lifted for deep open water only (user, 2026-12-11, #3650): an opt-in, CPU-only height-field hybrid
+  (`RAYLIBGAME_FLUID_HF=1`) may step deep calm columns as integer shallow-water columns, promoted back to 3D cells on any
+  edit. A census of how much of the CPU tick that water costs gates the kernel work. Design note:
+  `Z:\claude-media\notes\water\3650-height-field-open-water.md`.
 - Fluid cells are 0.25 m by default (user, 2026-11-17, #714); `RAYLIBGAME_FLUID_CELL=1` is the old 1 m grid (opt-in).
   A save records its cell size; sites saved at another size are dropped on load (their simulated water starts over).
 - Fluid damping and the sub-unit carry are on by default (user, 2026-12-09 and 2026-12-10, #3437, #2762): `FLUID_DAMP=0` and
