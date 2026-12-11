@@ -152,6 +152,9 @@ struct ScenarioDef {
     // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
     // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
     bool needsRender = false;
+    // (#3537) checks needing the GPU fluid step: RAYLIBGAME_SCENARIO_GPU_FLUID=skip (the runner's cpu job)
+    // leaves them out of tag:/all selections; the GPU fluid step runs them.
+    bool needsGpuFluid = false;
     // (#2126) Terrain detail (--lod, the default is 2.5): 1.5 builds ~2.6x fewer chunks and runs a settle-heavy scenario
     // 20-38% faster. A coarser world than players see, so only for scenarios that check no terrain shape, lighting or
     // rendering. 0: the game's default. A --lod on the command line still wins.
