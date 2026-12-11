@@ -3096,6 +3096,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
         if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume();
+        CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
     res.awakeMean = (double)awakeSum / ticksRun;
