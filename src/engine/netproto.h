@@ -344,6 +344,14 @@ struct MsgCreatureFx {
     std::vector<uint32_t> ended;
     std::vector<Event> events;
 };
+// (#3773) Replication range (m) of a MsgCreatureFx shot (GUESS): spell carriers - shots of a projectiles.txt row past the
+// three creature rows (kind > 2) with owner 0, because the host launches the shot (spellcarriers.cpp SpellCarriers_Launch) -
+// fly further than creature shots (kind 0..2) and players' shots (owner = the player's session).
+constexpr float kNetFxRangeM = 80.0f;
+constexpr float kNetSpellFxRangeM = 128.0f;
+inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
+    return (kind > 2 && owner == 0) ? kNetSpellFxRangeM : kNetFxRangeM;
+}
 // (#1222) A throw or shot: where it leaves the hand (body-local, the client's eye half a metre out along the aim), the aim
 // (a unit vector, body-local) and a bow's draw (0..1). What flies (the kind, the ammo, its damage) the server decides from
 // what the player holds and carries as the server keeps it. item + data (#3472, replaces the cell of #3397): the copy fired as
