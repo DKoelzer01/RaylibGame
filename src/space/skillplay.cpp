@@ -129,6 +129,23 @@ void SkillPlay_ApplyMeleePerks(const SkillState& s, const std::string& heldItem,
     if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStatOf(s, heldItem, "backhit");
 }
 
+// (#3433) The slotted combat keystones' conditions on one landed hit: the stat of each condition, the held item's skill for the
+// knife poison, and the flags. Only e.amount, e.status (when still None) and e.crit change.
+void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem, DamageEvent& e, float targetHealthFrac, float targetFlatArmour, float playerHealthFrac, bool recentlyDodged, bool fromFront) {
+    const auto stat = [&s](const char* name) { return (float)Skills_Stat(s, name); };
+    const auto flag = [&s](const char* name) { return Skills_Flag(s, name); };
+    // A status the keystones add never replaces one the hit already carries (a preset, a type or the heavy / back flags).
+    if (flag("bleed_on_hit") && e.status == StatusKind::None) e.status = StatusKind::Bleed;
+    if (flag("poison_on_knife") && Skills_WeaponSkill(heldItem) == "knives_unarmed" && e.status == StatusKind::None) e.status = StatusKind::Poison;
+    e.amount *= targetHealthFrac < 0.30f ? stat("low_health_dmg") : stat("not_low_health_dmg");
+    if (targetHealthFrac < 0.50f) e.amount *= stat("half_health_dmg");
+    if (targetFlatArmour > 0.0f) e.amount *= stat("armoured_dmg");
+    e.amount *= 1.0f + (stat("berserk_dmg") - 1.0f) * (1.0f - playerHealthFrac) * 0.5f; // half of the stat's part above 1, at no health left
+    if (recentlyDodged) e.amount *= stat("after_dodge_dmg");
+    if (fromFront) e.amount *= stat("front_dmg");
+    if (flag("backhit_crit") && e.fromBehind) e.crit = true;
+}
+
 // (#3433) (#3477) The XP events of one landed hit, in order: melee and ranged both pay the hit; both pay the kill too when it took
 // the last health. A whole fight pays SkillPlay_MeleeXp x kFightHits: kHitShare of it in hits (the hit's damage share of the
 // creature's max health, capped by `paid` across the fight's hits), the rest in the kill. Nothing when the item trains no skill.
@@ -559,5 +576,129 @@ TEST(SkillPlayExtras, ShotLaunch) {
     thrown.vel = Vector3{ 0.0f, 0.0f, 10.0f };
     SkillPlay_ApplyShotLaunch(s3, "weapon_spear", thrown);
     EXPECT_NEAR(thrown.recoverBonus, 0.2, 1e-4) << "5 ranks x 4%";
+}
+
+// ---- Unit tests (#3433 PR 3): the keystone conditions on a landed hit ----
+namespace {
+// One Blades keystone: ranks["id"] = 1, slotted in the Combat loadout; "weapon_sword" trains Blades. The table (one line per
+// keystone: kind <id> keystone / effect <id> <stat> <value>) is the caller's.
+SkillState KeystoneHitState(const std::string& id) {
+    SkillState s;
+    s.ranks[id] = 1;
+    s.slotted[0].push_back(id);
+    return s;
+}
+// The chunk's keystones, one line each: kind <id> keystone / effect <id> <stat> <value>.
+bool LoadKeystoneTable() {
+    return Skills_LoadText(R"(
+skill blades "Blades" combat
+perk reaver blades 1 1 1 "Reaver" "x"
+kind reaver keystone
+effect reaver bleed_on_hit 1
+perk venom blades 1 1 1 "Venom" "x"
+kind venom keystone
+effect venom poison_on_knife 1
+perk lowhealth blades 1 1 1 "Low Health" "x"
+kind lowhealth keystone
+effect lowhealth low_health_dmg 0.5
+effect lowhealth not_low_health_dmg -0.15
+perk halfhealth blades 1 1 1 "Half Health" "x"
+kind halfhealth keystone
+effect halfhealth half_health_dmg 0.25
+perk armoured blades 1 1 1 "Armoured" "x"
+kind armoured keystone
+effect armoured armoured_dmg 0.3
+perk berserk blades 1 1 1 "Berserk" "x"
+kind berserk keystone
+effect berserk berserk_dmg 1.0
+perk dodger blades 1 1 1 "Dodger" "x"
+kind dodger keystone
+effect dodger after_dodge_dmg 0.4
+perk assassin blades 1 1 1 "Assassin" "x"
+kind assassin keystone
+effect assassin front_dmg -0.3
+perk backhit blades 1 1 1 "Backhit" "x"
+kind backhit keystone
+effect backhit backhit_crit 1
+)");
+}
+}
+
+TEST(SkillPlayKeystone, StatusOnHit) {
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk reaver blades 1 1 1 "Reaver" "x"
+kind reaver keystone
+effect reaver bleed_on_hit 1
+perk venom blades 1 1 1 "Venom" "x"
+kind venom keystone
+effect venom poison_on_knife 1
+)"));
+    SkillState reaver = KeystoneHitState("reaver");
+    SkillState venom = KeystoneHitState("venom");
+    DamageEvent bleed;
+    bleed.amount = 10.0f;
+    SkillPlay_ApplyKeystoneHit(reaver, "weapon_sword", bleed, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_EQ(bleed.status, StatusKind::Bleed) << "bleed_on_hit";
+    DamageEvent poison;
+    poison.amount = 10.0f;
+    SkillPlay_ApplyKeystoneHit(venom, "weapon_knife", poison, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_EQ(poison.status, StatusKind::Poison) << "poison_on_knife on a knife";
+    DamageEvent sword;
+    sword.amount = 10.0f;
+    SkillPlay_ApplyKeystoneHit(venom, "weapon_sword", sword, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_EQ(sword.status, StatusKind::None) << "a sword is Blades: the knife flag stays off";
+    SkillState both = KeystoneHitState("reaver");
+    both.slotted[0].push_back("venom");
+    DamageEvent preset;
+    preset.amount = 10.0f;
+    preset.status = StatusKind::Burn;
+    SkillPlay_ApplyKeystoneHit(both, "weapon_knife", preset, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_EQ(preset.status, StatusKind::Burn) << "a preset status is never replaced";
+}
+
+TEST(SkillPlayKeystone, DamageByCondition) {
+    ASSERT_TRUE(LoadKeystoneTable());
+    const auto hit = [](const char* id, float frac, float armour, float playerFrac, bool dodged, bool front) {
+        SkillState s = KeystoneHitState(id);
+        DamageEvent e;
+        e.amount = 10.0f;
+        SkillPlay_ApplyKeystoneHit(s, "weapon_sword", e, frac, armour, playerFrac, dodged, front);
+        return e.amount;
+    };
+    EXPECT_NEAR(hit("lowhealth", 0.2f, 0.0f, 1.0f, false, false), 15.0, 1e-4) << "10 x (1 + 0.5) below 30% health";
+    EXPECT_NEAR(hit("lowhealth", 0.5f, 0.0f, 1.0f, false, false), 8.5, 1e-4) << "10 x (1 - 0.15) at 30% and above";
+    EXPECT_NEAR(hit("halfhealth", 0.4f, 0.0f, 1.0f, false, false), 12.5, 1e-4) << "10 x 1.25 below half health";
+    EXPECT_NEAR(hit("halfhealth", 0.6f, 0.0f, 1.0f, false, false), 10.0, 1e-4) << "10 at half health and above";
+    EXPECT_NEAR(hit("armoured", 1.0f, 2.0f, 1.0f, false, false), 13.0, 1e-4) << "10 x 1.3 on flat armour";
+    EXPECT_NEAR(hit("armoured", 1.0f, 0.0f, 1.0f, false, false), 10.0, 1e-4) << "no armour, no bonus";
+    EXPECT_NEAR(hit("berserk", 1.0f, 0.0f, 0.0f, false, false), 15.0, 1e-4) << "10 x (1 + 0.5) at no health left";
+    EXPECT_NEAR(hit("berserk", 1.0f, 0.0f, 1.0f, false, false), 10.0, 1e-4) << "full health";
+    EXPECT_NEAR(hit("dodger", 1.0f, 0.0f, 1.0f, true, false), 14.0, 1e-4) << "10 x 1.4 after a dodge";
+    EXPECT_NEAR(hit("assassin", 1.0f, 0.0f, 1.0f, false, true), 7.0, 1e-4) << "10 x (1 - 0.3) from the front";
+    EXPECT_NEAR(hit("assassin", 1.0f, 0.0f, 1.0f, false, false), 10.0, 1e-4) << "not from the front";
+    DamageEvent none;
+    none.amount = 10.0f;
+    SkillPlay_ApplyKeystoneHit(SkillState{}, "weapon_sword", none, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_NEAR(none.amount, 10.0, 1e-4) << "no keystone slotted: nothing changes";
+}
+
+TEST(SkillPlayKeystone, BackhitCritAndNoKeystone) {
+    ASSERT_TRUE(LoadKeystoneTable());
+    SkillState backhit = KeystoneHitState("backhit");
+    DamageEvent behind;
+    behind.amount = 10.0f;
+    behind.fromBehind = true;
+    SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", behind, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_TRUE(behind.crit) << "backhit_crit on the target's back";
+    DamageEvent front;
+    front.amount = 10.0f;
+    SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", front, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_FALSE(front.crit) << "not from behind";
+    DamageEvent none;
+    none.amount = 10.0f;
+    none.fromBehind = true;
+    SkillPlay_ApplyKeystoneHit(SkillState{}, "weapon_sword", none, 1.0f, 0.0f, 1.0f, false, false);
+    EXPECT_FALSE(none.crit) << "no keystone: no crit";
 }
 #endif

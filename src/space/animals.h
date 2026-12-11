@@ -121,6 +121,7 @@ int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radi
 // in the last `window` seconds of sim time, its current place included. A joined player swings at where they saw it
 // (a round trip and their interpolation behind); the rewind is capped (kHitRewind in the server: favour the attacker, a little).
 float Animals_HitDistance(int index, Vector3 from, double window);
+bool Animals_FrontHit(int index, Vector3 from); // (#3433) attacker at body-local 'from' is within the creature's front arc; false: no such animal
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window); // (the rule; tests)
 bool Animals_Hit(int index, float damage);                     // true if it fell
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
