@@ -189,17 +189,21 @@ SCENARIO("water/height-surface-handover-look") {
         }
         return c.t - S.t0 >= 20.0;
     });
-    s.step("a calm pool", 10.0, [](ScenarioCtx& c) { LookPool(c); c.waitingFor("3 s"); return c.t >= 3.0; });
+    // c.grab saves a full-size frame into the folder RAYLIBGAME_SLIDE_SHOTS names (nothing without it): the A/B's still frames.
+    s.step("a calm pool", 10.0, [](ScenarioCtx& c) { LookPool(c); c.waitingFor("3 s"); if (c.t < 3.0) return false; c.grab("pool"); return true; });
     s.step("the stream runs down the groove", 30.0, [](ScenarioCtx& c) {
         LookStream(c);
         c.waitingFor("6 s");
         if (S.mode == 0) { Fluid::Pour(*c.body, S.at(kGrooveTop + 0.4f, 0.0f), 0.6f); S.mode = 1; }
-        return c.t >= 6.0;
+        if (c.t < 6.0) return false;
+        c.grab("stream");
+        return true;
     });
     s.step("the drop into the pool", 30.0, [](ScenarioCtx& c) {
         LookDrop(c);
         c.waitingFor("5 s");
         if (c.t < 5.0) return false;
+        c.grab("drop");
         c.gt("the pool is on the screen (water pixels)", (double)WaterPixels(), 1000.0);
         c.keepCapture("the hand-over's look (#3453): pool, stream, drop");
         return true;
@@ -289,6 +293,7 @@ SCENARIO("water/height-surface-handover-shore") {
         c.note(TextFormat("water pixels (mean of %lld reads): hand-over off %.0f, on %.0f; flagged vertices %lld", SH.n[0], off, on, FlaggedVerts(c)));
         c.gt("the shore and its pits have water on the screen (pixels)", off, 2000.0);
         c.between("water pixels with the hand-over on against off", off > 0.0 ? on / off : 0.0, 0.97, 1.03);
+        c.grab("shore");
         c.keepCapture("the seam between simulated and generated water with the hand-over (#3453)");
         return true;
     });
