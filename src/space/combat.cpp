@@ -82,7 +82,7 @@ void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std:
     const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
     if (held && !sv.rmbHeld) {
         sv.rmbDownAt = now;
-        if (Combat4_On() && now >= sv.parryReadyAt) {
+        if (Combat4_On() && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
             sv.parryStartedAt = now; sv.parryLanded = false;
             sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
             if (announceParry) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
@@ -91,7 +91,7 @@ void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std:
     sv.rmbHeld = held;
     sv.parrying = Combat4_On() && !sv.parryLanded && !sv.dead && now - sv.parryStartedAt <= sv.shieldParryWindow + 1e-6;
     const bool wasBlocking = sv.blocking;
-    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6);
+    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6) && !Skills_Flag(skills, "no_block"); // (#3433) keystone drawback
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
     if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
@@ -100,7 +100,9 @@ void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std:
 void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in) {
     if (!Combat4_On() || sv.dead) return;
     const bool moving = in.down(Act::Forward) || in.down(Act::Back) || in.down(Act::Left) || in.down(Act::Right);
-    if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
+    const bool noSprint = Skills_Flag(skills, "no_sprint"); // (#3433) keystone drawback
+    p.runMultiplier = noSprint ? 1.0f : 2.0f; // (#3433) sprint multiplies walk speed (player.cpp); 2.0f = Player default
+    if (in.down(Act::Sprint) && moving && p.grounded && !p.flyMode && !noSprint) { sv.stamina = std::max(0.0f, sv.stamina - DefenseTune::kSprintStamina * dt * sv.staminaScale); sv.staminaUsedAt = SimTime(); }
     if (sv.stamina <= 0.0f && !sv.staminaEmpty) sv.windedLeft = DefenseTune::kWindedTime;
     sv.staminaEmpty = sv.stamina <= 0.0f;
     if (sv.windedLeft > 0.0f) { sv.windedLeft = std::max(0.0f, sv.windedLeft - dt); p.statusSpeed *= DefenseTune::kWindedWalk; }
@@ -111,7 +113,7 @@ void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, 
     int dir = -1;
     if (gDoubleTapDodge) for (int k = 0; k < 4 && dir < 0; ++k) if (in.hit(kDirs[k])) dir = sv.taps.press(k, SimTime());
     if (dir < 0 && in.hit(Act::Dodge)) { dir = 1; for (int k = 0; k < 4; ++k) if (in.down(kDirs[k])) { dir = k; break; } }
-    if (dir >= 0 && p.grounded && !p.flyMode && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) {
+    if (dir >= 0 && p.grounded && !p.flyMode && !Skills_Flag(skills, "no_dodge_roll") && p.dodgeLeft <= 0.0f && sv.windedLeft <= 0.0f && sv.stamina >= DefenseTune::kDodgeStamina * sv.staminaScale) { // (#3433) keystone drawback
         const Vector3 flat = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
         const Vector3 side = Vector3CrossProduct(flat, p.up); // the walk's right
         const Vector3 dirs[4] = { flat, Vector3Negate(flat), Vector3Negate(side), side };
@@ -1341,6 +1343,33 @@ TEST(Combat, DefenceMoveStep) {
     EXPECT_FLOAT_EQ(p2.dodgeDir.x, 0.0f);
     EXPECT_FLOAT_EQ(p2.dodgeDir.y, 0.0f);
     EXPECT_FLOAT_EQ(p2.dodgeDir.z, -1.0f);
+}
+
+TEST(Combat, KeystoneDrawbacks) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk drawback blades 4 1 1 "Drawback" "x"
+kind drawback keystone
+effect drawback no_block 1
+effect drawback no_parry 1
+effect drawback no_dodge_roll 1
+effect drawback no_sprint 1
+)"));
+    SkillState sk; sk.ranks["drawback"] = 1;
+    ASSERT_TRUE(Skills_Slot(sk, "drawback")); // slotted: all four forbidden
+    SurvivalState sv; sv.parryStartedAt = -1e9; Player p; p.grounded = true;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_DOUBLE_EQ(sv.parryReadyAt, 0.0); // no_parry: window never opens
+    sv.rmbDownAt = -1.0;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_FALSE(sv.blocking); // no_block
+    PlayerInput in; in.press(Act::Dodge);
+    Combat_MoveStepFor(sv, p, sk, "", SimDt(), in);
+    EXPECT_FLOAT_EQ(p.dodgeLeft, 0.0f); EXPECT_FLOAT_EQ(sv.stamina, 100.0f); // no_dodge_roll
+    Player p2; p2.grounded = true; SurvivalState sv2; PlayerInput in2;
+    in2.hold(Act::Sprint); in2.hold(Act::Forward);
+    Combat_MoveStepFor(sv2, p2, sk, "", SimDt(), in2);
+    EXPECT_FLOAT_EQ(p2.runMultiplier, 1.0f); EXPECT_FLOAT_EQ(sv2.stamina, 100.0f); // no_sprint
 }
 
 TEST(Combat, RareArmourReducesAHit) {

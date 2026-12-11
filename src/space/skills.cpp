@@ -386,6 +386,10 @@ double Skills_Stat(const SkillState& s, const std::string& stat) {
     return std::max(0.1, m);
 }
 
+bool Skills_Flag(const SkillState& s, const std::string& flag) {
+    return Skills_Stat(s, flag) > 1.0; // (#3433) a drawback is written as effect <id> <flag> 1; Skills_Stat counts a keystone only while slotted
+}
+
 std::string Skills_SaveText(const SkillState& s) {
     std::string out;
     char buf[160];
@@ -647,7 +651,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "shields_block", "shields_parry_window",
         "armour_load", "armour_light_load", "armour_heavy_flat",
         "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage",
-        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen" };
+        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
+        "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy" };  // (#3433) drawback flags
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
@@ -848,6 +853,24 @@ TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
     Skills_Respec(s3, "blades");
     EXPECT_FALSE(Skills_IsSlotted(s3, "duellist"));
     EXPECT_TRUE(Skills_IsSlotted(s3, "longbow"));
+}
+
+TEST_F(SkillsLoadoutTest, FlagIsTrueOnlyWhileASlottedKeystoneCarriesIt) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk drawback blades 4 1 1 "Drawback" "x"
+kind drawback keystone
+effect drawback no_parry 1
+)"));
+    SkillState s;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // not learnt
+    s.ranks["drawback"] = 1;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // learnt, not slotted
+    ASSERT_TRUE(Skills_Slot(s, "drawback"));
+    EXPECT_TRUE(Skills_Flag(s, "no_parry")); // a slotted keystone carries it
+    EXPECT_FALSE(Skills_Flag(s, "no_block")); // another flag: the keystone does not carry it
+    EXPECT_TRUE(Skills_Unslot(s, "drawback"));
+    EXPECT_FALSE(Skills_Flag(s, "no_parry"));
 }
 
 TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {
