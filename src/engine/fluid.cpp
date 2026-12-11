@@ -209,6 +209,7 @@ struct Brick {
     bool tileNew = false;           // the tile was handed out since the last upload: its previous records are set with its current ones
     bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
     long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
+    uint8_t wakeCause = 0;
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
 inline int Height(const Brick* b, int i) { return b->shut[i] + b->fill[i]; } // where its water stands, in 255ths of the cell
@@ -226,6 +227,13 @@ int SettleDrift(const Brick& b) {
     }
     return maxd > kSettleDiff && over <= kSettleOutliers && maxd <= 4 * kSettleDiff ? kSettleDiff : maxd;
 }
+
+enum { kWakeNone = 0, kWakeEnsureAround, kWakeFaceNew, kWakePondJoin, kWakeMaybeRelease, kWakeOther, kWakeCauses };
+long long wakeCount[kWakeCauses] = {};
+long long wakeWakes = 0;
+inline bool WakeCountOn() { return EnvFlag("RAYLIBGAME_FLUID_WAKECOUNT"); } // read every call: the test toggles it
+inline void TagWake(Brick* b, int cause) { if (WakeCountOn() && cause) b->wakeCause = (uint8_t)cause; }
+inline void WakeCountClassified(const Brick& b) { if (WakeCountOn()) ++wakeCount[b.wakeCause]; }
 
 
 struct Site {
@@ -261,7 +269,7 @@ struct Site {
     bool inRange(int bi, int bj, int bk) const { const int r = SiteBricks(); return abs(bi) <= r && abs(bj) <= r && abs(bk) <= r; }
     Brick* find(int bi, int bj, int bk) const { auto it = bricks.find(Key(bi, bj, bk)); return it == bricks.end() ? nullptr : it->second.get(); }
     // Allocates (unclassified, queued) if missing and in range; nullptr if out of range or full.
-    Brick* ensure(int bi, int bj, int bk) {
+    Brick* ensure(int bi, int bj, int bk, int cause = 0) {
         if (Brick* b = find(bi, bj, bk)) return b;
         if (!inRange(bi, bj, bk) || (int)bricks.size() >= MaxBricks()) return nullptr;
         auto nb = std::make_unique<Brick>();
@@ -272,6 +280,7 @@ struct Site {
         for (int f = 0; f < 6; ++f)
             if (Brick* o = find(bi + d[f][0], bj + d[f][1], bk + d[f][2])) { b->nbr[f] = o; o->nbr[f ^ 1] = b; }
         pending.push_back(b);
+        TagWake(b, cause);
         return b;
     }
     // A cell by site coordinates: its brick (ready) and index; false if missing or unclassified.
@@ -382,7 +391,7 @@ void FlushEnsures() {
         for (const EnsureReq& r : ensureQueue) if (r.s == sp.get()) keys.push_back({ r.bi, r.bj, r.bk });
         std::sort(keys.begin(), keys.end());
         keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        for (const auto& [bi, bj, bk] : keys) sp->ensure(bi, bj, bk);
+        for (const auto& [bi, bj, bk] : keys) sp->ensure(bi, bj, bk, kWakeFaceNew);
     }
     ensureQueue.clear();
 }
@@ -980,9 +989,10 @@ void EnsureAround(Site& s, Vector3 c, float r, bool reclassify = true, bool disp
     for (int bk = FloorDiv(ck - R, B); bk <= FloorDiv(ck + R, B); ++bk)
         for (int bj = FloorDiv(cj - R, B); bj <= FloorDiv(cj + R, B); ++bj)
             for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
-                if (Brick* b = s.ensure(bi, bj, bk)) {
+                if (Brick* b = s.ensure(bi, bj, bk, kWakeEnsureAround)) {
                     if (reclassify && b->ready) { // reclassify (solidity changed); keep the water
                         b->ready = false; b->keepFill = true; b->displace = b->displace || displace;
+                        TagWake(b, kWakeEnsureAround);
                         if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                     }
                 }
@@ -1031,8 +1041,9 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
                 lo = std::min(lo, z); hi = std::max(hi, z);
             }
             for (int bk = FloorDiv((int)floorf(lo - (h.depth + 3.0f) / WaterField::CellSize()), B); bk <= FloorDiv((int)ceilf(hi + 8.0f / WaterField::CellSize()), B); ++bk)
-                if (Brick* b = s.ensure(bi, bj, bk); b && b->ready) {
+                if (Brick* b = s.ensure(bi, bj, bk, kWakeMaybeRelease); b && b->ready) {
                     b->ready = false; b->keepFill = true; b->displace = true; // (MaybeRelease: ground was added)
+                    TagWake(b, kWakeMaybeRelease);
                     if (std::find(s.pending.begin(), s.pending.end(), b) == s.pending.end()) s.pending.push_front(b);
                 }
         }
@@ -1082,7 +1093,7 @@ void ApplyCommand(const Command& c) {
             for (int bk = FloorDiv(ck - R, B); bk <= FloorDiv(ck + R, B); ++bk)
                 for (int bj = FloorDiv(cj - R, B); bj <= FloorDiv(cj + R, B); ++bj)
                     for (int bi = FloorDiv(ci - R, B); bi <= FloorDiv(ci + R, B); ++bi)
-                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { b->ready = false; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
+                        if (Brick* b = s->find(bi, bj, bk); b && b->ready) { TagWake(b, kWakeOther); b->ready = false; b->keepFill = true; b->displace = b->displace || c.m3 > 0.0f; s->pending.push_front(b); }
         }
         return;
     }
@@ -1484,6 +1495,7 @@ void RunJob() {
         // (#3511) What this job spent classifying (wall time, for the stats: tests judge the step without it; no sim decision).
         jobClassified = (int)work.size();
         jobClassifyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+        for (Work& w : work) WakeCountClassified(*w.b);
         static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
         for (Work& w : work) CollectLost(*w.s, *w.b);
         // Displaced water goes into neighbouring cells once the site's bricks are all classified (#3394).
@@ -1492,9 +1504,11 @@ void RunJob() {
             for (Brick* o : w.b->nbr) if (o) Touch(o); // neighbours wake: water may now flow in or out
             // A pond's water at a face: the brick next to it holds more of the pond (#360: it joins whole).
             for (int f = 0; f < 6; ++f)
-                if ((w.faces & (1 << f)) && !w.s->ensure(w.b->bi + d[f][0], w.b->bj + d[f][1], w.b->bk + d[f][2])) PinPondFace(*w.b, f);
+                if ((w.faces & (1 << f)) && !w.s->ensure(w.b->bi + d[f][0], w.b->bj + d[f][1], w.b->bk + d[f][2], kWakePondJoin)) PinPondFace(*w.b, f);
         }
     }
+    if (WakeCountOn()) { static auto last = std::chrono::steady_clock::now(); const auto now = std::chrono::steady_clock::now();
+      if (now - last >= std::chrono::seconds(1)) { last = now; printf("wakecount step %lld: edit %lld faceNew %lld pond %lld release %lld other %lld none %lld wake %lld\n", stepCount, wakeCount[kWakeEnsureAround], wakeCount[kWakeFaceNew], wakeCount[kWakePondJoin], wakeCount[kWakeMaybeRelease], wakeCount[kWakeOther], wakeCount[kWakeNone], wakeWakes); } }
     // CPU steps: kSubsteps per 50 ms on average (spring rates assume it), whatever the tick (#366: ticks every 25 ms).
     static double stepAcc = 0.0;
     stepAcc += kSubsteps * (kTickSeconds / 0.05);
@@ -2256,7 +2270,7 @@ void GpuReadback() {
             for (int face = 0; face < 6; ++face)
                 if (fl & (2u << face)) {
                     TraceRequest(br, face, br->nbr[face] != nullptr);
-                    if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; }
+                    if (Brick* o = br->nbr[face]) { if (WakeCountOn()) ++wakeWakes; o->active = true; o->idle = 0; }
                     else ensureQueue.push_back({ site, br->bi + d[face][0], br->bj + d[face][1], br->bk + d[face][2] });
                 }
         }
@@ -2671,7 +2685,7 @@ void CpuTick(int n) {
         for (int face = 0; face < 6; ++face)
             if (fl & (2u << face)) {
                 TraceRequest(br, face, br->nbr[face] != nullptr);
-                if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; }
+                if (Brick* o = br->nbr[face]) { if (WakeCountOn()) ++wakeWakes; o->active = true; o->idle = 0; }
                 else ensureQueue.push_back({ slotSite[i], br->bi + d[face][0], br->bj + d[face][1], br->bk + d[face][2] });
             }
     }
@@ -2984,6 +2998,7 @@ void UpdateRiverFlow() {
                     if (!br->ready) continue;
                     if (Vector3Distance(s->cellCentre(br->bi * B + B / 2, br->bj * B + B / 2, br->bk * B + B / 2), b.mid) > reach) continue;
                     br->ready = false; br->keepFill = true;
+                    TagWake(br, kWakeOther);
                     if (std::find(s->pending.begin(), s->pending.end(), br) == s->pending.end()) s->pending.push_front(br);
                 }
             }
@@ -3820,6 +3835,23 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_NE(CellKey(0, 0, 1030), CellKey(0, 1, -1018));
     EXPECT_NE(CellKey(-1100, 1100, 0), CellKey(-1100, 1099, 0));
     EXPECT_NE(CellKey(5000, -5000, 2000), CellKey(5000, -5000, -2000));
+}
+
+// #3618 probe: every queued brick carries the cause its path tagged it with, and with the switch off nothing is counted.
+TEST(FluidWakeCount, TheQueuedBricksCarryThePathThatTaggedThem) {
+    Site site; site.origin = Vector3{ 0, 0, 0 }; site.e = Vector3{ 1, 0, 0 }; site.n = Vector3{ 0, 0, 1 }; site.u = Vector3{ 0, 1, 0 };
+    Brick* b0 = site.ensure(0, 0, 0); ASSERT_NE(b0, nullptr); b0->ready = true; site.pending.clear();
+    setenv("RAYLIBGAME_FLUID_WAKECOUNT", "1", 1);
+    long long a0 = wakeCount[kWakeEnsureAround], f0 = wakeCount[kWakeFaceNew];
+    EnsureAround(site, Vector3{ 0, 0, 0 }, 1.0f); // reclassifies b0, makes its 7 missing bricks
+    EXPECT_EQ(b0->wakeCause, kWakeEnsureAround);
+    EXPECT_GE(site.pending.size(), 8u);
+    for (Brick* b : site.pending) EXPECT_EQ(b->wakeCause, kWakeEnsureAround);
+    Brick* nb = site.ensure(5, 5, 5, kWakeFaceNew); ASSERT_NE(nb, nullptr); EXPECT_EQ(nb->wakeCause, kWakeFaceNew);
+    WakeCountClassified(*b0); WakeCountClassified(*nb);
+    EXPECT_EQ(wakeCount[kWakeEnsureAround], a0 + 1); EXPECT_EQ(wakeCount[kWakeFaceNew], f0 + 1);
+    unsetenv("RAYLIBGAME_FLUID_WAKECOUNT"); WakeCountClassified(*b0);
+    EXPECT_EQ(wakeCount[kWakeEnsureAround], a0 + 1) << "switch off counts nothing";
 }
 
 // #3511: the levelling pass's search by brick marks finds each body as the search by cell keys it replaced did: the same
