@@ -113,6 +113,70 @@ Multiplayer and saves (Magic Design section 9; pass 2 sections 3-4)
   `tools/ci/protocol_reservations.txt` in the PR. Magic save lines stay optional until magic is on by default.
 - Weather calling needs a server-owned override list (region, kind, until-time) on top of the pure `Weather_At`.
 
+## Phase I magic tiers (T1-T3)
+
+Phase I = the early game: tech tiers 0-3 of resources/data/tiers.txt (T0 stone tools, T1 bronze, T2 bloomery iron
+and press, T3 research, steel and lab). The term was undefined before; this section defines it for magic. User
+rulings 2026-12-11 (#3663): T0 is a tech-only tutorial and branches start at T1; first contact moves from T3 to T1;
+magic is a full route playable without tech past its tier. Keystones are milestone markers (id, trigger condition,
+measurable count) and give no % numbers (2026-11-20 ruling); implemented they become task lines of tiers.txt. This
+section changes no data. Every count is GUESS.
+
+### T1 - first contact and the hand circle (bronze age)
+Reachable: the mana field #1248 (ley nodes wake near spawn and on the surface), magic sight #1249 (permanent buff
+from First Sight), crystal and First Sight #1250 (MagicRoute::Node and ::Crystal, src/space/magicdiscovery.cpp),
+tome pages #1251, the hand-drawn transmutation circle #2391 (PRs #2755, #2806), Arcane quest steps a0-a5
+(quests.txt). Gate moves: the first_sight_page loot rows of loot.txt (camp_supplies 0.1, ruin_common, ruin_rare
+0.3, dungeon_rare) gain a guaranteed T1 source - a page or resonant crystal within 200 m of spawn (GUESS). Cache
+draws stay (caches.txt `page 6` small, `page 8` vault, `page 10` deep_vault; first_sight excluded, discovery gives
+it). The tome.txt row `page transmutation` (branch alchemy, cost order 8 crystal 6 earth 4, needs research_table,
+unlocks machine:transmutation_circle) keeps its needs chain: T1 reach comes from found pages (a found page costs
+the team no aspects) and aspect purchase (aspects.txt), never a new gate. research.txt `node resonance_tuning |
+tier 3 | branch magic | tome first_sight` stays at tier 3 - an optional tech branch node; no core node needs a page
+(magic never gates tech).
+Keystones:
+- magic_t1_field - trigger: magic sight on; count: 5 distinct ley nodes scanned (GUESS).
+- magic_t1_page - trigger: First Sight read; count: 2 tome pages owned by the team (GUESS).
+- magic_t1_circle - trigger: hand circle built; count: 20 items transmuted (GUESS).
+
+### T2 - siphon, jars, shrine and the small ritual (iron age)
+Reachable: the mana siphon and jars #1252 (siphons share a node, #1347), the shrine #2402, crystal attunement, and
+the small ritual without the altar. Gate moves: the tome.txt rows `page siphon` (branch artifice, cost crystal 6
+order 4 earth 2, needs research_table, unlocks machine:mana_siphon recipe:mana_jar) and `page shrine` (branch
+wards, cost earth 6 life 6 order 4, needs research_table, unlocks machine:shrine) reach T2 by the same
+found-page and aspect-purchase route; machines.txt `mana_siphon | 0 | none | 0` and machine_recipes.txt lines
+129-134 (one jar per 600 ticks = 30 s, GUESS) stay unchanged. The small ritual is new data: rituals v1 #1259 waits
+on the infusion altar #2397 (P14 open) and rituals.txt does not exist yet; v1 designs a shrine-only ritual, one
+effect line (`effect <kind> <amount>`; model: purification, Aether 8 and Life 8 plus one creature essence, all
+GUESS), no altar. Ownership: rituals are UI/UX and Adventure's (2026-11-23 split); the tier placement is
+Progression's.
+Keystones:
+- magic_t2_crystal - trigger: sight held on a resonant crystal; count: one day-night cycle held, 3 aspects found (GUESS).
+- magic_t2_ritual - trigger: small ritual started at a shrine; count: 1 ritual completed, no altar (GUESS).
+- magic_t2_siphon - trigger: siphon placed on a ley node; count: 3 jars filled (GUESS).
+
+### T3 - research table, the fed circle, attuned sight (research age)
+Reachable: aspect research at the research table (tome.txt `page research_table`, branch alchemy, cost order 4
+crystal 2, needs first_sight, unlocks machine:research_table), the transmutation circle fed by a siphon jar, and
+the attunement pages (tome.txt `page wider_sight`, cost air 6 light 4 order 2, needs first_sight, effect
+sight_tier 1, 150 m, GUESS). No gate moves: these rows already hang off first_sight, which T1 now reaches. The
+tech cross-links stay: research.txt `node mana_dynamo` tier 4 and `node alchemy` tier 5 are beyond Phase I.
+Keystones:
+- magic_t3_research - trigger: research table built; count: 5 aspect points spent or 3 pages owned (GUESS).
+- magic_t3_fedcircle - trigger: circle fed by a siphon jar; count: 10 minutes (600 s) of continuous running (GUESS).
+- magic_t3_sight - trigger: wider_sight page read; count: sight_tier 1 held at 150 m (GUESS).
+
+### Conflicts listed, not overridden
+- The keystone draft (2026-12-11, magic rows quoted in #3771) put "first contact complete" in T3; the 2026-12-11
+  #3663 ruling moves first contact to T1 - magic_t1_page and the Arcane steps a0-a5 carry it, and the freed T3
+  slot takes magic_t3_sight. The other eight draft keystones are kept, with the ids above.
+- decisions.md has no entry for the 2026-12-11 #3663 rulings (checked 2026-12-11); recording them is upkeep, not
+  done here.
+- "No fixed gate" (2026-11-19) is unchanged: tier placement says where content is reachable; every discovery route
+  still satisfies first contact.
+- Unchanged: the yield order (2026-11-22 #1614: hybrid 0.35 < tech 0.5 = magic 0.5 < hand 1.0), the four-branch
+  tome tree, aspects per player, pages per team.
+
 ## Decisions
 - 2026-11-19 (Magic Design section 12): natural discovery, no fixed gate; four interchangeable base kinds with derived
   kinds by combination and inversion; strain with a lasting part (burden); tome pages per team, aspects per player;
