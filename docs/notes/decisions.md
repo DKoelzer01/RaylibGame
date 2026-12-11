@@ -874,6 +874,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
   is the Vigil alone (T15, about 30-40 h), then an untiered epilogue; earlier phases shrink to fit; hours rebalanced in
   the phase V pass.)*
   Per-tier hours (GUESS, review r3): T0-T3 3/7/9/11, T4-T6 12/13/15, T7-T9 30/25/25, T10-T13 25/22/22/21, T14-T15 30/30.
+  *(Phase split superseded 2026-12-11 by "Pacing: phase hours, planet pools, length setting": I 30, II 40, III 60,
+  IV 135, V 35 h; the T7-T15 per-tier hours no longer hold.)*
 - **First EBF at about 45-50 h** (inside T5). Supersedes "~7 h to the first EBF" (2026-11-23, #1694 (progression
   walkthrough)) and the walkthrough's cumulative minute budget (T0 10 ... first EBF 420 min).
 - **Multiplayer:** a team sharing progress and so dividing the hours is acceptable; targets do not scale with team size.
@@ -1200,7 +1202,11 @@ item 8, same day)
     magic peaks; creatures hunt by light), zones where gravity and physics warp. Void condenser, void lens. **Bug
     jungle:** expanding hives attack bases drawn by pollution and noise; mission-style drop-ins with extraction. Bio-tech
     from bug parts (chitin armour, acid, bio-ammo).
+  - *(The six new bodies' full passes: "Planet design passes: the six new bodies", below.)*
 - Supersedes the 2026-11-21 Plan 13 roster's tier per body (space.md): Ember and Frost are not in the waves.
+  *(Later 2026-12-11: they become postgame bodies for the star-sandbox epilogue; "Planet design passes" below.)*
+- *(Waves reframed as pools later 2026-12-11, "Pacing: phase hours, planet pools, length setting": "two required, the
+  rest optional" becomes "finish at least X = 2 of the pool"; every planet is sized as a full challenge.)*
 
 ## The Vigil, phase V (user, 2026-12-11, #3662 (define what finishes the game))
 Supersedes parts of "Win condition: the Vigil crisis" (the relic's place, the answers' shapes, the T14 timing).
@@ -1233,6 +1239,53 @@ Supersedes parts of "Win condition: the Vigil crisis" (the relic's place, the an
 4. **Fail state (world setting on):** if escalation sits at its ceiling for a set time (GUESS: 10 h of play), the
    devourer escapes and consumes settled bodies one by one until the player resolves it or the world ends. With the
    setting on, the game makes a save/restore point at the moment before the crisis starts and tells the player.
+
+## Pacing: phase hours, planet pools, length setting (user, 2026-12-11, #3664 (design phases III-IV))
+Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 30, II 40, III 80, IV 90, V 60 h).
+1. **Main path 300 h:** phase I (T0-T3) 30 h, II (T4-T6) 40 h, III (T7-T9: rockets, Luna, the Belt) 60 h, IV
+   (T10-T14: two planet waves plus Terra) 135 h, V (the Vigil, T15) 35 h. All GUESS for tuning.
+2. **Planets are a pool, not "required plus extras":** the player must finish at least X of each wave (X = 2 today) to
+   reach the next set. Every planet is equally a candidate, so each is sized as a full challenge (about 30 h, GUESS);
+   finishing more than X takes longer and gives more benefit.
+3. **Carry-over:** each planet's export shortens later planets by about 10-20% (GUESS), so doing more planets first
+   makes the rest faster.
+4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
+   0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+
+## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
+Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
+Every body's life uses its hazard (ruled for every body). Table: space.md, "Planet waves".
+- **Crystal world** (first wave, #3820): **power through sound** (no wires; tuned vibration between crystal pylons;
+  matching frequencies is the puzzle) and **resonance** (running machines vibrate nearby crystal; too much in one place
+  shatters crystal ground and parts; layout and damping matter more than throughput). A resonance lathe (flawless tuned
+  crystals: lenses, oscillators, focus gems) and a crystal garden (living crystal for order and crystal essence).
+  Exports: tuned crystals that boost Terra's lasers, electronics and spell foci; a crystal seed that grows small
+  resonance fields on Terra.
+- **Heavy world** (first wave, #3821): **load limits** (every structure and stack has one; tall builds and heavy
+  machines need supports or collapse; short jumps, painful falls) and **crushing pressure** (a dense atmosphere; fluids
+  behave differently; hollow parts crush unless reinforced). A compression press (neutronium-dense alloys,
+  pressure-formed gems) and a gravity well generator (power from falling mass). Exports: ultra-dense alloy that makes
+  Terra's machines smaller and stronger; gravity anchors and lifts for Terra.
+- **Precursor ruins world** (first wave, #3822): **live defences** (the precursors' systems still run; building or
+  mining near active ruins draws sentries; disable sectors to settle; Helldivers-style objectives inside) and **salvage
+  only** (no ore; every material is salvaged from ruins and recycled with random outputs, Fulgora-like). A precursor
+  fabricator (restored machines that build parts no one else can: gate components, relic frames) and the archive
+  (decoding the precursors' records). Exports: precursor tech that upgrades Terra machines one quality tier; research
+  leaps and the lore that points to the Vigil.
+- **Ocean world** (late wave, #3823): rule breaks and signatures as set earlier (no land: submarines, pressure domes,
+  trenches; tides and currents; pressure forge, abyssal harvest, tidal generators). Exports: pressure-forged alloys for
+  Terra's late machines; abyssal organisms for alchemy and bio-tech.
+- **Void world** (late wave, #3824): as set earlier (no sunlight, warping zones; void condenser, void lens). Export:
+  dark matter and void essence (late alloys, void magic, light-free power).
+- **Bug jungle** (late wave, #3825): as set earlier (expanding hives drawn by pollution and noise, drop-in missions
+  with extraction; bio-tech from bug parts). Exports: bio-tech (chitin armour, acid processing, bio-ammo) and tamed bug
+  workers.
+- **Ember and Frost** (old Plan 13 roster, Tempest's moons) are in neither wave: they become **postgame bodies for the
+  star-sandbox epilogue** (#1262, #1280, #1282).
+- **Failure exceptions** (user, later 2026-12-11): the crystal world's shattering and the heavy world's collapses are
+  allowed exceptions to the first-wave "degrade, never dead-lock" rule; those two may hard-fail like the late wave.
+- **Cinder's exports** (user, later 2026-12-11): star-forged alloys (the late alloys and crystals the Vigil answers and
+  top-tier Terra machines need) and beamed solar power from the collector array to Terra.
 
 ## Magic on by default (user, 2026-12-11, #3792)
 
