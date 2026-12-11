@@ -24,8 +24,8 @@ is in spells.md and the looks in magic-visuals.md. (source: Magic Design section
 tech; it is a full route that can open every tier through magic milestones (#3663 (tier gates open on N milestones)).
 It is the power of place (ley lines, weather, geology). The magic-only route's machines use no electricity and no tech
 parts; magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional extras that unlock only after both
-systems progress. Late magic (T7-T15) is a planet-wide ley grid plus spell mastery, and the Vigil seal at T14 draws on
-both. Drawn glyphs return for rituals, runes and wards (sigil + rings circles, inks and a wand). "Nothing on the core
+systems progress. Late magic (T7-T15) is a planet-wide ley grid plus spell mastery, and the Vigil seal at T14 (T15
+since the later ruling; "Late magic" below) draws on both. Drawn glyphs return for rituals, runes and wards (sigil + rings circles, inks and a wand). "Nothing on the core
 path needs magic" still holds for tech; magic now needs no tech either. Ruling 2026-12-11 (#3794 (magic-only
 machines and magi-tech)): the EU-powered machines in the table below (distillery, transmutation chamber LV/MV, mana
 mixer, infusion coil, mana dynamo) all become magi-tech: they stay EU-powered behind the both-routes gate. The
@@ -116,6 +116,28 @@ Machines and crafting (pass 2 section 2.1)
   magic; learning a glyph also teaches its spell word.
 - Pending a dedicated magic design session (#3664 (design phases III-IV), before any T7 magic content is built): spell
   mastery, the ley grid, and waystones and gates (magic's own off-world travel; each route has its own, space.md).
+  *(Held 2026-12-11: "Late magic" below.)*
+
+Late magic (user, 2026-12-11 magic session 2, #3808 (late magic); decisions.md "Late magic")
+- **Spell mastery:** a rank per verb and aspect; use (casting, drawing glyphs, rituals) fills the bar and a magic trial
+  (a puzzle or duel at a shrine) confirms each rank. Higher ranks allow more rings, cut strain and unlock advanced
+  forms. One mastery milestone per tier.
+- **Ley grid:** anchor stones on ley nodes, linked along ley lines, carry mana and essence across the planet (magic's
+  power and logistics); rituals attune the regions around anchors. Coverage and aspect balance set its strength.
+  #2864 (mana supply parts)'s extractors and mana links must fit it.
+- **One shared world grid:** players, civs and NPC factions build on and draw from it; others can disrupt its balance
+  and factions can contest nodes.
+- **Travel:** waystones (attuned stones on the grid) for short hops on Terra from T4; gates (big glyph circles) open to
+  another body from T8 when the grid is strong and the body aligns.
+- **Magic-only machines (#3794): both** glyph works (circles on crafted stone, wood or crystal frames, fed by grid
+  mana: a Shape circle crushes or forms, a Draw circle moves items) and familiars or golems for hauling and farming.
+- **Magic tiers** grow by materials (inks, crystals, frames) and grid size (a region, a continent, the planet, other
+  bodies), not voltage.
+- **The seal:** a planet-scale glyph circle across the grid's anchors with the relic's aspect as sigil; needs high
+  mastery in the binding verbs and a grid strong in every aspect. It is magic's answer to the Vigil, now at T15 (was
+  T14); the circle-seal postgame takes the ley grid to the stars. The Vigil's escalation corrupts nodes (void and rot
+  surges); a magic player defends and cleanses the grid.
+- Build order: anchors and links, mastery ranks, waystones, glyph works, familiars, gates, the seal.
 
 Strain and burden (section 6)
 - Strain: from big spells, hand transmutation and rituals; drains over minutes (faster in bed); high strain raises
@@ -234,6 +256,8 @@ Keystones:
 - Later 2026-12-11 (#3793, #3664): glyph vocabulary (17 aspect sigils unlocked by study, 6 verbs, 4 modifiers with a
   ring cap per tier, shared with the spell grammar); magic travels off-world by waystones and gates; spell mastery, the
   ley grid and waystones/gates wait for a dedicated magic design session.
+- Latest 2026-12-11 (#3808): late magic ruled (mastery by practice and trials, a shared anchor grid, waystones and
+  gates, glyph works and familiars, tiers by materials and grid size, the seal at T15; see "Late magic").
 - Superseded by pass 2: Magic Design section 3.2 "mana pipes carry one kind like a fluid" (now jars plus
   jar-into-tank); section 10 steps 6 and 9-12 (now the pass 2 task table).
 

@@ -434,6 +434,7 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
     for a line run down into the caves (amounts: Progression's table in cache_openers.txt, 2000/20000/100000 EU at
     8/32/128 EU/t, confirmed 2026-11-28). Density is confirmed: one small
     cache in most ruin sets, a vault in larger ones, deep vaults only underground.
+    *(Openers widened 2026-12-11, "Cross-route rules": one opener per route, grid power being tech's.)*
   - The flare recipe and light (#2062) and the tunnel lurker's dry-cave regions (#1740) are confirmed.
 - Fluids:
   - Fluids scale by the body's g (#1942).
@@ -869,6 +870,9 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **Length:** 300-500 h to complete; a phase is a few logical tiers of 50-100 h. Five phases, 300 h for now: I Hearth and
   steam (T0-T3) 30 h, II Power (T4-T6) 40 h, III Leaving (T7-T9) 80 h, IV Worlds (T10-T13) 90 h, V Threshold (T14-T15)
   60 h. Phases I-II and phase V's +10 h are the user's; the III-V bands are revisited once T8-T15 has design.
+  *(Re-cut 2026-12-11 by "Other planets: waves and tier line-up" and "The Vigil, phase V": phase IV is T10-T14, phase V
+  is the Vigil alone (T15, about 30-40 h), then an untiered epilogue; earlier phases shrink to fit; hours rebalanced in
+  the phase V pass.)*
   Per-tier hours (GUESS, review r3): T0-T3 3/7/9/11, T4-T6 12/13/15, T7-T9 30/25/25, T10-T13 25/22/22/21, T14-T15 30/30.
 - **First EBF at about 45-50 h** (inside T5). Supersedes "~7 h to the first EBF" (2026-11-23, #1694 (progression
   walkthrough)) and the walkthrough's cumulative minute budget (T0 10 ... first EBF 420 min).
@@ -891,6 +895,9 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
   first interstellar jump. Amends Plan 13's "the first jump ends the main ladder" (space.md).
 - Still to design (phase V, with #3663 and #3664 (design phases III-IV)): what each answer needs per track, escalation
   and its ceiling, the fail-state setting, and how the answers fit endgame.md.
+- *(Partly superseded later 2026-12-11 by "The Vigil, phase V": the relic is on the Vigil ring world and is touched at
+  T15, not T14; the answers are seal by tech (fold field), seal by magic, reason with it (civ, through the precursor
+  AI) and kill it; the jump becomes an untiered epilogue.)*
 
 ## Tier gates: milestones from any track (user, 2026-12-11, #3663 (every tier gate opens on N milestones); drafts `Z:\claude-media\notes\design\2026-12-11-keystones-phase1-draft.md` and `-phase2-draft.md`)
 - **Naming:** tier gates are **milestones**. The drafts and early comments say "keystone"; skills.md keeps "keystone"
@@ -938,7 +945,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
   Supersedes "colonists never advance a tier without the player" (2026-12-08, Colony management above).
 - **Trader v0:** a caravan on an event, a fixed goods table per tier, a barter UI (#3781). It gates no tier. The
   economy (#3079 (village economy)) comes later. *(Timed 2026-12-11 by "Civ arc T4-T13": the economy arrives with NPC
-  towns in phase II, T4-T6.)*
+  towns in phase II, T4-T6. Superseded the same day by "The world: NPC towns from the start": towns and their economy
+  exist from world start; trader v0 stays, its caravans travel between towns and visit the player's base.)*
 - **Civ milestones, phase I** (counts and durations GUESS): T1 Hamlet (3 settlers housed), Workshop (a workshop room
   with a settler working it), Fed and safe (3 settlers' needs met for 2 in-game days); T2 Village (6 housed), Water and
   mill (fed by a mill for 3 days), Harvest (settlers bring in a field harvest; replaced Market day); T3 Council room (a
@@ -967,7 +975,7 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
    Magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional, give extra benefits, and unlock only
    after progressing both systems.
 8. **Late magic (T7-T15):** a ley-grid arc (a planet-wide ley network) combined with spell mastery; the Vigil seal at
-   T14 draws on both.
+   T14 draws on both. *(Detailed later 2026-12-11 in "Late magic"; the Vigil is now T15.)*
 
 ## Glyphs and wards (user, 2026-12-11, #3793 (drawn glyphs for rituals and runes))
 1. Draw a new glyph freehand (mouse or stick) on the ground, a surface or a circle; once learned it can be quick-picked
@@ -1021,15 +1029,19 @@ The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is pl
    repaired with relics (next entry).
 3. **Numbering:** tiers.txt T8-T13 are rewritten to Plan 13's destinations: T7 Rocketry, T8 Orbit and Luna, T9 Belt,
    T10 Tempest and fusion, T11 Ashfall, T12 Frost and Glacies, T13 Cinder; Plan 3 items (anorthite, helium-3,
-   superconductors, fusion reactor) stay where they fit.
+   superconductors, fusion reactor) stay where they fit. *(Superseded later 2026-12-11 by "Other planets: waves and
+   tier line-up": from T10 the tiers no longer name bodies; T10-T12 open by first-wave planets done, T13-T14 by
+   late-wave planets done.)*
 4. **One voltage per tier:** EV T9, IV T10, LuV T11, ZPM T12, UV T13; the fusion reactor moves from EV to IV (T10).
-   Supersedes space.md's list (LuV at T12, ZPM at T13).
+   Supersedes space.md's list (LuV at T12, ZPM at T13). *(Amended later 2026-12-11: the voltages stay on Terra, from
+   Terra research, one per tier; they are no longer tied to destinations, so any planet order works.)*
 5. **Civ colonies required:** from T9 each civ tier needs an off-world colony, reached by the civ's own rockets or gates.
 6. **Trials and bosses:** one trial-rank milestone and one boss milestone per tier; depth, outposts, hunts, bounties and
    the natural-gate relic hunt carry the rest.
-7. **No Vigil preparation at T13:** T13 stays about Cinder.
+7. **No Vigil preparation at T13:** T13 stays about Cinder. *(Later 2026-12-11: T13-T14 are the late wave, Cinder
+   one of four bodies; still no Vigil preparation before T15.)*
 8. **Magic design session first:** spell mastery, the ley grid and waystones/gates get a dedicated design session
-   before any T7 magic content is built (questions.md).
+   before any T7 magic content is built (questions.md). *(Held the same day: "Late magic".)*
 - Found with it: the milestone code accepts milestones only on tiers 3-8; #3770 (milestone system) widens it to 0-15.
 
 ## Explore route: natural gates and relics (user, 2026-12-11, #3804 (explore route natural gates and relics))
@@ -1062,8 +1074,165 @@ The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is pl
 7. **Raids, storyteller paced** (#3080 (event director)): scaled to the civ's wealth and defences; losses hurt
    (buildings, settlers leaving) but one raid never wipes a settlement.
 8. **Economy (#3079 (village economy))** arrives with NPC towns in phase II (T4-T6); trader v0 (#3781) covers T1-T3.
+   *(Superseded the same day by "The world: NPC towns from the start".)*
 - Builds on the civ phase I slice (#3774) and N1 (#3167). A civ's tier advance stays a ceremony; milestones complete
   while the player is present.
+- Confirmed the same day: work orders are the base; talk or text orders (#3191) are an extra way to create the same
+  work orders.
+
+## Late magic (user, 2026-12-11 magic session 2, #3808 (late magic: ley grid, mastery, waystones and gates, the seal))
+Answers the magic design session that "Phases III-IV" item 8 asked for.
+1. **Spell mastery: practice and trials.** Each verb and aspect has a mastery rank; use (casting, drawing glyphs,
+   rituals) fills the rank bar and a magic trial (a puzzle or duel at a shrine) confirms each new rank. Higher ranks
+   allow more rings, cut strain and unlock advanced forms. One mastery milestone per tier.
+2. **Ley grid: anchors plus attunement.** Anchor stones built on ley nodes and linked along ley lines carry mana and
+   essence across the planet (magic's power and logistics). Rituals attune the regions around anchors, boosting local
+   magic. Coverage and aspect balance set the grid's strength. #2864 (mana supply parts)'s ley-line extractors and mana
+   links must fit this grid.
+3. **Travel:** waystones are attuned stones on the grid for short hops on Terra (T4+); gates are big glyph circles that
+   open to another body when the grid is strong and the body aligns (T8+).
+4. **The seal:** a planet-scale glyph circle drawn across the grid's anchors with the relic's aspect as sigil; it needs
+   high mastery in the binding verbs and a grid strong in every aspect. (Ruled for T14; the Vigil is T15 since "The
+   Vigil, phase V".)
+5. **Magic-only machines (#3794 (magic-only machines and magi-tech)): both** glyph-driven works (glyph circles on
+   crafted stone, wood or crystal frames: a Shape circle crushes or forms, a Draw circle moves items; fed by grid mana)
+   and familiars or golems for hauling and farming.
+6. **Magic tiers** grow by materials (better inks, crystals, frames) and grid size (a region, a continent, the planet,
+   other bodies), not by voltage.
+7. **One shared world grid:** players, civs and NPC factions all build on and draw from it; its balance is shared,
+   others can disrupt it, and factions can contest nodes.
+8. **The Vigil corrupts the grid:** as it escalates it corrupts nodes (void and rot surges); a magic player defends and
+   cleanses the grid on the way to the seal.
+- Next: a build plan per piece (anchors and links first, then mastery ranks, waystones, glyph works, familiars, gates,
+  the seal).
+
+## Cross-route rules, the world, quests (user, 2026-12-11 design session, #3664 (design phases III-IV); agenda `Z:\claude-media\notes\design\2026-12-11-design-agenda.md`)
+**Natives and the Vigil**
+1. The native civilisation stays gone (the 2026-12-08 #3146 (civilization and history generation) ruling holds). The
+   civ answer to the Vigil means dealing with the Vigil itself through your civ's scholars and envoys (see "The Vigil,
+   phase V": through the precursor AI).
+
+**Cross-route rules**
+2. **Milestone credit: one owning track.** Each milestone checks only its own track's actions; one act completes one
+   milestone (#3770 (milestone system)).
+3. **Research insight from activity** (#3666 (research insight from activity)): kills, magic study and civ deeds add
+   insight up to 25% of a node's cost (GUESS), one cap shared by all research boosts.
+4. **Ruin cache openers** (#3669 (cache openers one-of-N)): one per route: grid power (tech), a charged Storm jar
+   (magic), a guardian key (explore), a settler crew with tools (civ). Supersedes the grid-power-only cache ruling
+   (2026-11-27, "Ruin caches" above).
+5. **Hazards** (#3668 (hazards need several answers)): each hazard (heat, cold, gas, dark, pressure, vacuum) gets a tech
+   module, a ward or potion (magic) and an armour lining or relic affix (explore); civs supply them through services.
+
+**The world: NPC towns from the start** (supersedes "the economy arrives with NPC towns at T4-T6", "Civ arc T4-T13"
+item 8, same day)
+6. NPC towns and their economy exist from world start, independent of the player ("being present doesn't make society
+   exist; we shape our own place in it"). Until the player builds a town they go to NPC towns to seek work.
+7. **Start:** the frontier, about a day's travel (a few km) from the nearest town, so the T0 tutorial stays solitary
+   and the town is the first trip.
+- **Town v0** (#3818 (NPC town v0 at world start), phase I): a small generated town per region placed by worldgen, 5-10
+  townsfolk on the settler-lite body and schedule (#3776), a market stall with fixed buy/sell prices per region (the
+  deterministic market of #3079 (village economy) replaces them later), a quest board with the templates below, rooms
+  from room detection (#3775). Townsfolk are other settlers, not natives. Generated from the seed; only state deltas are
+  saved.
+- **Trader v0 stays** (#3781 (trader v0)): its caravans travel between NPC towns and also visit the player's base.
+
+**Quests and bounties** (#171 (NPC settlements, traders, quest boards and bounties))
+8. Quest givers: NPC towns from the start (boards, petitions, traders); later the player's own town.
+9. Quest kinds: systemic templates (fetch, craft order, clear a ruin, escort, explore a POI) scaled by tier and region;
+   template text, model-written text optional (#3081 (world-generation text from a local model)).
+10. Rewards: paid in the towns' economy (currency and goods), plus route rewards (relic pieces, aspect study,
+    schematics, recruits).
+11. Milestone credit by quest kind: hunts and clears count for explore+combat, town petitions and deliveries for civ,
+    craft orders for none.
+
+**Other planets** (#1262 (Plan 13 tracking))
+12. Every extra body is a themed challenge with novel goals, resources and techniques, like Factorio's Space Age
+    planets (research: `Z:\claude-media\notes\design\2026-12-11-planets-research.md`). Next entry.
+13. Off-world life: full ecology on each body (herds, predators, plants), plus its lair boss (#3365 (boss lairs on
+    every body)).
+
+## Other planets: waves and tier line-up (user, 2026-12-11, #1262 (Plan 13 tracking); research `Z:\claude-media\notes\design\2026-12-11-planets-research.md`)
+- **Choice, like Factorio's inner planets:** after the space tutorial the player chooses which planet to visit first.
+  Each body breaks core rules to change the feel.
+- **Tier line-up** (final, after two same-day amendments): T8 the space tutorial (the ring and Luna); T9 the Belt;
+  T10-T12 the first wave; T13-T14 the late wave; **T15 the Vigil**; then the fold drive and the first jump as an
+  **untiered epilogue** opened by resolving the Vigil (was T15). Supersedes the one-destination-per-tier names from
+  T10 ("Phases III-IV" item 3) and the Vigil at T14.
+- **Waves:** two bodies required per wave; the rest are optional, for varied playthroughs. Doing all of them takes
+  longer but gives the biggest advantage (exports and milestones).
+  - **First wave, six bodies, all open at T10, any order:** Tempest, Ashfall, Glacies, a crystal world (#3820), a heavy
+    world (#3821), a precursor ruins world (#3822). One first-wave planet done opens T11, a second opens T12. The late
+    wave opens after two first-wave planets.
+  - **Late wave, four bodies (T13-T14):** Cinder, an ocean world (#3823), a void world (#3824), a bug jungle (#3825).
+    One late planet done opens T14, a second opens T15 (confirmed).
+- **Voltage stays on Terra:** EV..UV come from Terra research, so progression works in any planet order; planets add
+  signature machines, resources and tools that draw players by what they want. Supersedes "one voltage per tier tied to
+  destinations" for the planet tiers; Terra's voltage per tier stays.
+- **Local-only signature:** each body has a machine and an intermediate that only work there.
+- **Failure:** hazards degrade (slow down, warn first) on Luna, the Belt and the first wave; late-wave bodies may hard-stop,
+  Aquilo-style (they can cascade; mastering them is the challenge).
+- **Every body exports a tool** that changes life on Terra.
+- **Ecology:** full ecology per body; life uses the world's hazard (storm-riding fliers feeding on lightning,
+  lava-swimmers and ash grazers, heat-seeking ice predators drawn to machines).
+- **Design passes:** one per body, Luna and the Belt first. Bodies designed so far (rule breaks; signatures; exports):
+  - **Luna (T8):** no air (sealed habitats; anything that burns needs piped oxygen). Low-g shipyard, regolith sinter
+    (lunar glass and ceramics), far-side observatory (reveals the outer bodies). Export: cheap launches.
+  - **The Belt (T9):** no ground (catch, tether and anchor drifting rocks in micro-g). Rock tugs and a crusher rig (bulk
+    nickel-iron, platinum, iridium), a zero-g foundry (perfect crystals, foam metals). Exports: space elevator or
+    mass-driver line parts, precious metals, rock drops (rocks towed down as giant ore deposits).
+  - **Tempest:** a prevailing wind pushes belt items, fluids, projectiles and the player; forecastable lightning wrecks
+    ungrounded machines. Lightning capacitor bank (storm cells; fixes gases into fusion fuel), atmospheric scoop (rare
+    gases), storm-glass kiln. Exports: storm cells, fusion fuel.
+  - **Ashfall:** lava is the ore (cast metals from pumped lava; steer flows with channels); ash falls as voxel layers
+    that bury machines and clog intakes. Lava foundry, ash fertiliser works, caldera forge. Exports: cheap lava-cast
+    parts, fertile ash soil.
+  - **Glacies:** machines need heat (a heat network; cold machines slow, never dead-lock); ice shelves crack under load
+    and melt near heat. Cryo works (superconductors, cryo-fluids), ice-core drill (ancient gases, frozen life, lore).
+    Exports: cold stores against spoilage (#3802 (light food spoilage)), cryo superconductors.
+  - **Crystal world:** sound and vibration carry power and break things; strong for crystal and order magic.
+    **Heavy world:** high gravity, short jumps, heavy loads, collapses; dense ores, pressure-formed gems. **Ruins
+    world:** the Vigil's precursors' ruins; exploration and adventure, heavy on combat.
+  - **Cinder** (near the star): the day side overheats machines (bases at the terminator, underground or shaded);
+    solar flares on a warning timer knock out electronics and wards. Star-forge (the late alloys and crystals the Vigil
+    answers need), solar collector array.
+  - **Ocean world:** no land (submarines, pressure domes, trenches); tides and currents drift floating bases. Pressure
+    forge, abyssal harvest, tidal generators. **Void world** (a rogue body): no sunlight (light is a resource; void
+    magic peaks; creatures hunt by light), zones where gravity and physics warp. Void condenser, void lens. **Bug
+    jungle:** expanding hives attack bases drawn by pollution and noise; mission-style drop-ins with extraction. Bio-tech
+    from bug parts (chitin armour, acid, bio-ammo).
+- Supersedes the 2026-11-21 Plan 13 roster's tier per body (space.md): Ember and Frost are not in the waves.
+
+## The Vigil, phase V (user, 2026-12-11, #3662 (define what finishes the game))
+Supersedes parts of "Win condition: the Vigil crisis" (the relic's place, the answers' shapes, the T14 timing).
+1. **Two things share the name:** the Vigil is a destination, a Halo-like **ring world** housing a sentient
+   **precursor AI**, and "The Vigil", an **imprisoned ancient devourer** held there.
+2. **The relic is on the ring world.** Touching it at T15 wakes the crisis.
+3. **One way in: a precursor gate**, repaired with relics gathered across both planet waves (#3804 (natural gates and
+   relics), #3822 (precursor ruins world)). Every route goes through the same great gate.
+4. **Four equal answers:** seal by tech (a fold field, the fold drive's first use, locks the devourer outside space);
+   seal by magic (the great glyph circle across the ley grid, "Late magic"); reason with it (win the precursor AI's
+   trust through civ scholars, envoys and your deeds; the AI lets you speak with the devourer, and a deal ends the
+   crisis peacefully); kill it (fully rewarded, not a fallback).
+5. **Escalation (all answers):** it corrupts the ley grid (void and rot surges), spawns horrors (its creatures and
+   corrupted wildlife attack bases and towns), causes disasters (quakes, storms, eclipses on every settled body) and
+   pulls at the planets (gates and launches fail more as it rises). It still rises to a ceiling and holds; the world
+   setting adds a real fail state.
+6. **Phase V:** the Vigil alone (T15) is its own phase of about **30-40 h**; phase IV becomes T10-T14; earlier phases
+   shrink to fit.
+7. **After:** resolving it opens the untiered epilogue: the fold drive, the first jump, the infinite postgame.
+
+## Phase V milestones, T15 (user, 2026-12-11, #3662 (define what finishes the game))
+1. **T15 milestones are steps of an answer.** Each answer (seal by fold, seal by circle, reason via the AI, kill) has
+   its own chain of 4-5 milestones (GUESS); completing a chain resolves the crisis. Stages: arrive through the
+   precursor gate and explore the ring world, meet the AI, wake the devourer at the relic, then the chosen chain under
+   escalation.
+2. **Multiplayer: answers in parallel, first wins.** Team members can work different chains; the first completed
+   resolves the crisis; progress on the others gives partial rewards and lore.
+3. **Different postgames per answer:** fold seal, the fold drive arrives first; circle seal, the ley grid reaches the
+   stars; reason, the AI becomes an ally and guide; kill, the ring world's power is yours but the AI is lost.
+4. **Fail state (world setting on):** if escalation sits at its ceiling for a set time (GUESS: 10 h of play), the
+   devourer escapes and consumes settled bodies one by one until the player resolves it or the world ends. With the
+   setting on, the game makes a save/restore point at the moment before the crisis starts and tells the player.
 
 ## Magic on by default (user, 2026-12-11, #3792)
 
