@@ -109,13 +109,15 @@ Planet waves (user, 2026-12-11, #1262)
 | Crystal world (#3820) | first | power through sound: no wires, tuned vibration between crystal pylons (matching frequencies is the puzzle); resonance: running machines vibrate nearby crystal, too much in one place shatters crystal ground and parts (layout and damping over throughput) | resonance lathe (flawless tuned crystals: lenses, oscillators, focus gems), crystal garden (living crystal for order and crystal essence) | tuned crystals boosting Terra's lasers, electronics and spell foci; a crystal seed that grows small resonance fields on Terra |
 | Heavy world (#3821) | first | load limits: every structure and stack has one, tall builds and heavy machines need supports or collapse, short jumps, painful falls; crushing pressure: dense air, fluids behave differently, hollow parts crush unless reinforced | compression press (neutronium-dense alloys, pressure-formed gems), gravity well generator (power from falling mass) | ultra-dense alloy (smaller, stronger Terra machines); gravity anchors and lifts for Terra |
 | Ruins world (#3822) | first | live defences: the precursors' systems still run, building or mining near active ruins draws sentries, disable sectors to settle, Helldivers-style objectives inside; salvage only: no ore, every material salvaged from ruins and recycled with random outputs (Fulgora-like) | precursor fabricator (restored machines: gate components, relic frames), the archive (decoding the precursors' records) | precursor tech that upgrades Terra machines one quality tier; research leaps and the lore that points to the Vigil |
-| Cinder | late | day side overheats machines; solar flares on a warning timer | star-forge (late alloys and crystals for the Vigil answers), solar collector array | (body pass) |
+| Cinder | late | day side overheats machines; solar flares on a warning timer | star-forge (late alloys and crystals for the Vigil answers), solar collector array | star-forged alloys (the late alloys and crystals the Vigil answers and top-tier Terra machines need); beamed solar power from the collector array to Terra |
 | Ocean world (#3823) | late | no land (submarines, pressure domes, trenches); tides and currents drift floating bases | pressure forge, abyssal harvest, tidal generators | pressure-forged alloys for Terra's late machines; abyssal organisms for alchemy and bio-tech |
 | Void world (#3824) | late | no sunlight (light is a resource you make and carry; void magic peaks; creatures hunt by light); warping zones | void condenser, void lens | dark matter and void essence (late alloys, void magic, light-free power) |
 | Bug jungle (#3825) | late | expanding hives attack by pollution and noise; drop-in missions with extraction | bio-tech from bug parts | bio-tech (chitin armour, acid processing, bio-ammo); tamed bug workers |
 
 Design passes for the six new bodies: user rulings 2026-12-11 on each issue (decisions.md, "Planet design passes: the
-six new bodies"). Every body's life uses its hazard. Cinder's export is still open.
+six new bodies"). Every body's life uses its hazard. Exceptions to the first wave's "degrade, never dead-lock" rule
+(user, later 2026-12-11): the crystal world's shattering and the heavy world's collapses may hard-fail like the late
+wave.
 
 **Ember and Frost** (the old roster's two Tempest moons) are in neither wave: they become **postgame bodies for the
 star-sandbox epilogue** (user, 2026-12-11, #1262, #1280, #1282). Their roster rows above keep their old themes as a

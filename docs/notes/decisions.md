@@ -1282,7 +1282,10 @@ Every body's life uses its hazard (ruled for every body). Table: space.md, "Plan
   workers.
 - **Ember and Frost** (old Plan 13 roster, Tempest's moons) are in neither wave: they become **postgame bodies for the
   star-sandbox epilogue** (#1262, #1280, #1282).
-- Still open: Cinder's export.
+- **Failure exceptions** (user, later 2026-12-11): the crystal world's shattering and the heavy world's collapses are
+  allowed exceptions to the first-wave "degrade, never dead-lock" rule; those two may hard-fail like the late wave.
+- **Cinder's exports** (user, later 2026-12-11): star-forged alloys (the late alloys and crystals the Vigil answers and
+  top-tier Terra machines need) and beamed solar power from the collector array to Terra.
 
 ## Magic on by default (user, 2026-12-11, #3792)
 
