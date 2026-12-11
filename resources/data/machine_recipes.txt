@@ -22,6 +22,8 @@ coke_oven       | coke 1           | coal 2                    | 600 | 0
 blast_furnace   | steel_ingot 1    | iron_ingot 1              | 600 | 0
 furnace         | iron_ingot 1     | iron_ore 1                | 200 | 8
 furnace         | iron_ingot 1     | iron_dust 1               | 100 | 8
+# GUESS (#3667): scrap is mixed old metal (tools, plates); a furnace recovers one iron ingot from two scrap.
+furnace         | iron_ingot 1     | scrap 2                   | 150 | 8
 furnace         | copper_ingot 1   | copper_dust 1             | 100 | 8
 furnace         | glass 1          | sand 4                    | 160 | 8
 macerator       | sand 2           | stone 1                   | 100 | 4

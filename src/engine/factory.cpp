@@ -5325,6 +5325,19 @@ TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
     }
 }
 
+TEST(Factory, ScrapSmeltsIntoAnIronIngot) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    bool found = false;
+    for (const auto& r : tables.recipes) {
+        int scrap = 0, ingot = 0;
+        for (const Stack& s : r.in) if (s.item >= 0 && tables.name(s.item) == "scrap") scrap += s.count;
+        for (const Stack& o : r.out) if (o.item >= 0 && tables.name(o.item) == "iron_ingot") ingot += o.count;
+        if (scrap > 0 && ingot > 0) { found = true; EXPECT_EQ(scrap, 2); EXPECT_EQ(ingot, 1); }
+    }
+    EXPECT_TRUE(found) << "no machine recipe turns scrap into an iron ingot";
+}
+
 // (#1473) The material column's alloys (#1614): each has a machine recipe, made in a machine of its tier or earlier (the
 // kiln is tier 1, the blast furnace tier 3, the arc furnace HV), and the ore chains give every metal they need.
 // (#1614 PR 1, structure: fails CI, unlike the cost report) Every component shape of every metal (a materials.txt form that
