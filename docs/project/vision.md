@@ -23,14 +23,18 @@ shapes their own place in it (#3818 (NPC town v0 at world start)). The native ci
 - **Mirror rule:** no style's core progression requires another style's machines.
 - Rollout: a tier switches to the milestone count only when all four tracks are designed and playable for it.
 
-## Length (2026-12-10)
-300-500 h to complete, in five phases of a few tiers; 300 h for now: I Hearth and steam (T0-T3) 30 h, II Power (T4-T6)
-40 h, III Leaving (T7-T9) 80 h, IV Worlds (T10-T13) 90 h, V Threshold (T14-T15) 60 h. The first EBF lands at about
-45-50 h. A team sharing progress divides the hours; targets do not scale. "No grind" means the hours come from
+## Length (2026-12-10; pacing 2026-12-11)
+300-500 h to complete, in five phases of a few tiers. Main path 300 h (2026-12-11, #3664, all GUESS for tuning):
+I Hearth and steam (T0-T3) 30 h, II Power (T4-T6) 40 h, III Leaving (T7-T9: rockets, Luna, the Belt) 60 h, IV Worlds
+(T10-T14: two planet waves plus Terra) 135 h, V the Vigil (T15) 35 h; then an untiered epilogue (the fold drive, the
+first jump, the infinite postgame). Supersedes the 2026-12-10 split (III 80, IV 90, V 60 h). The first EBF lands at
+about 45-50 h. A team sharing progress divides the hours; targets do not scale. "No grind" means the hours come from
 building, mastering and exploring, never from one hand action repeated beyond a stated count once an alternative exists.
-Phases re-cut 2026-12-11: IV Worlds is T10-T14 (two planet waves), V is the Vigil alone (T15, about 30-40 h), then an
-untiered epilogue (the fold drive, the first jump, the infinite postgame). Earlier phases shrink to fit; the hours are
-rebalanced in the phase V pass.
+- **Planets are pools:** each wave is a pool; finishing at least X of it (X = 2) opens the next set. Every planet is a
+  full challenge of about 30 h (GUESS); finishing more takes longer and gives more benefit.
+- **Carry-over:** each planet's export shortens later planets by about 10-20% (GUESS).
+- **Length setting at world creation:** short, normal and long presets scale research and milestone costs (about 0.6x,
+  1x, 1.5x, GUESS), so the same content fits about 180-450 h.
 
 ## Win condition (2026-12-11, #3662 (define what finishes the game))
 Resolve the crisis of the Vigil relic. A player wakes it by reaching and touching it (T14); any one of four answers

@@ -106,15 +106,20 @@ Planet waves (user, 2026-12-11, #1262)
 | Tempest | first | prevailing wind pushes items, fluids, shots, player; forecastable lightning | lightning capacitor bank (storm cells, fusion fuel), atmospheric scoop, storm-glass kiln | storm cells, fusion fuel |
 | Ashfall | first | lava is the ore; ash falls as voxel layers and buries machines | lava foundry, ash fertiliser works, caldera forge | lava-cast parts, fertile ash soil |
 | Glacies | first | machines need heat (slow, never dead-lock); ice shelves crack and melt | cryo works (superconductors, cryo-fluids), ice-core drill | cold stores (#3802 (light food spoilage)), cryo superconductors |
-| Crystal world | first | sound and vibration carry power and break things | (body pass) | (body pass) |
-| Heavy world | first | high gravity, short jumps, heavy loads, collapses | dense ores, pressure-formed gems | (body pass) |
-| Ruins world | first | the precursors' ruins; exploration, heavy combat | (body pass) | (body pass) |
+| Crystal world (#3820) | first | power through sound: no wires, tuned vibration between crystal pylons (matching frequencies is the puzzle); resonance: running machines vibrate nearby crystal, too much in one place shatters crystal ground and parts (layout and damping over throughput) | resonance lathe (flawless tuned crystals: lenses, oscillators, focus gems), crystal garden (living crystal for order and crystal essence) | tuned crystals boosting Terra's lasers, electronics and spell foci; a crystal seed that grows small resonance fields on Terra |
+| Heavy world (#3821) | first | load limits: every structure and stack has one, tall builds and heavy machines need supports or collapse, short jumps, painful falls; crushing pressure: dense air, fluids behave differently, hollow parts crush unless reinforced | compression press (neutronium-dense alloys, pressure-formed gems), gravity well generator (power from falling mass) | ultra-dense alloy (smaller, stronger Terra machines); gravity anchors and lifts for Terra |
+| Ruins world (#3822) | first | live defences: the precursors' systems still run, building or mining near active ruins draws sentries, disable sectors to settle, Helldivers-style objectives inside; salvage only: no ore, every material salvaged from ruins and recycled with random outputs (Fulgora-like) | precursor fabricator (restored machines: gate components, relic frames), the archive (decoding the precursors' records) | precursor tech that upgrades Terra machines one quality tier; research leaps and the lore that points to the Vigil |
 | Cinder | late | day side overheats machines; solar flares on a warning timer | star-forge (late alloys and crystals for the Vigil answers), solar collector array | (body pass) |
-| Ocean world | late | no land (submarines, pressure domes); tides drift floating bases | pressure forge, abyssal harvest, tidal generators | (body pass) |
-| Void world | late | no sunlight (light is carried; void magic peaks); warping zones | void condenser, void lens | (body pass) |
-| Bug jungle | late | expanding hives attack by pollution and noise; drop-in missions | bio-tech from bug parts | (body pass) |
+| Ocean world (#3823) | late | no land (submarines, pressure domes, trenches); tides and currents drift floating bases | pressure forge, abyssal harvest, tidal generators | pressure-forged alloys for Terra's late machines; abyssal organisms for alchemy and bio-tech |
+| Void world (#3824) | late | no sunlight (light is a resource you make and carry; void magic peaks; creatures hunt by light); warping zones | void condenser, void lens | dark matter and void essence (late alloys, void magic, light-free power) |
+| Bug jungle (#3825) | late | expanding hives attack by pollution and noise; drop-in missions with extraction | bio-tech from bug parts | bio-tech (chitin armour, acid processing, bio-ammo); tamed bug workers |
 
-Ember and Frost are not in the waves. **The Vigil (T15)** is a Halo-like ring world housing a precursor AI and the
+Design passes for the six new bodies: user rulings 2026-12-11 on each issue (decisions.md, "Planet design passes: the
+six new bodies"). Every body's life uses its hazard. Cinder's export is still open.
+
+**Ember and Frost** (the old roster's two Tempest moons) are in neither wave: they become **postgame bodies for the
+star-sandbox epilogue** (user, 2026-12-11, #1262, #1280, #1282). Their roster rows above keep their old themes as a
+starting point. **The Vigil (T15)** is a Halo-like ring world housing a precursor AI and the
 imprisoned devourer; the relic is on it. The only way in is one precursor gate repaired with relics from both waves;
 every route uses it (endgame.md, "The Vigil, phase V").
 
@@ -185,6 +190,8 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   one-destination-per-tier superseded the same day by the planet waves.)*
 - 2026-12-11 (#1262, #3664, #3662): planet waves (above); voltages stay on Terra; the Vigil is a ring world at T15
   reached by one precursor gate; the jump is an untiered epilogue. See decisions.md.
+- Later 2026-12-11 (#1262, #1280, #1282, #3820-#3825): Ember and Frost become postgame bodies for the star-sandbox
+  epilogue; design passes for the six new bodies (table above); planet waves are pools, each planet about 30 h (#3664).
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one
@@ -200,9 +207,9 @@ Steps run after Plan 11 F3-F5, each a PR with a test and an A/B switch. States f
 | 4 Luna as a destination | #1276 | Building: autopilot lands on Luna (#2661); tier 8 has "visit ring" and "visit moon" tasks; open: lander parts, low-g mining feel, tier 8 milestone (needs a Luna sample find and a station build hook in code) |
 | 5 Per-body bake and region saves | #1278 | open (waits on Plan 11 F7) |
 | 6 The Belt and manoeuvre planner | #1279 | open |
-| 7 Tempest, skimming, fusion; Ember | #1280 | open |
+| 7 Tempest, skimming, fusion; Ember (postgame since 2026-12-11) | #1280 | open |
 | 8 Ashfall (own design pass first) | #1281 | open |
-| 9 Frost, Glacies, Cinder | #1282 | open |
+| 9 Frost (postgame since 2026-12-11), Glacies, Cinder | #1282 | open |
 | 10 Vigil and the relic | #1283 | open |
 | 11 Fold drive and generated systems | #1284 | open |
 features.md: steps 7-11 wait on frames.
