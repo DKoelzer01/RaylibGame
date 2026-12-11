@@ -995,3 +995,7 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
   condition: the Vigil crisis"; space.md amended).
 - The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.
+
+## Magic on by default (user, 2026-12-11, #3792)
+
+Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.

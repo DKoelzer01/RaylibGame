@@ -1,8 +1,8 @@
 # Magic crafting and essence
 
 State: Flagged (features.md, 2026-12-08). Area: progression (spells and the adventure side: ui-ux).
-Flag: RAYLIBGAME_MAGIC=1 turns it on (off by default; `Magic_Enabled()`, src/space/magic.cpp). Ruling 2026-12-11:
-magic goes on by default now and the gate is dropped; problems are fixed from playtests (decisions.md, "Magic as a full
+Flag: on by default (#3792); RAYLIBGAME_MAGIC=0 turns it off (`Magic_Enabled()`, src/space/magic.cpp). Ruling 2026-12-11:
+magic goes on by default now; problems are fixed from playtests (decisions.md, "Magic as a full
 route"). Tracking: #1001 (magic design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409
 (wards), #3771 (magic route through phase I), #3793 (drawn glyphs for rituals and runes).
 
@@ -259,9 +259,8 @@ evidence):
 | U10 Arcane skill tree | #2407 | open |
 | U12 wards | #2409 | open |
 | U13 weather calling | #2410 | open, held by Q4 |
-U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: still off by default on
-staging (code_grep 2026-12-08); Q5 kept it off until Dewey playtested the first slice, superseded 2026-12-11: turn
-it on now. P15 is held until the tubes (#1695) are built (2026-12-11).
+U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: on by default since #3792 (user ruling 2026-12-11; Q5 kept it off until Dewey playtested the first slice,
+superseded); RAYLIBGAME_MAGIC=0 turns it off. P15 is held until the tubes (#1695) are built (2026-12-11).
 
 ## Open questions
 - The 2026-12-01 pass 2 ruling is recorded: decisions.md "Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)"; features.md says "pass 2 answered 2026-12-01, recorded" (checked 2026-12-11).
