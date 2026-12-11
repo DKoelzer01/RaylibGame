@@ -97,6 +97,10 @@ void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::
         GameUI_Toast(TextFormat("Raised to %s", Gear_RarityName(res.rarity)));
     } else if (op == 5) {
         GameUI_Toast(TextFormat("Transferred the affixes (%s)", Gear_RarityName(res.rarity)));
+    } else if (op == 6) {
+        // (#3354) GearBench_Socket set the record's k to the sockets this copy held plus one: one more socket than before.
+        const int n = Composed_Stats(item, data).sockets + 1;
+        GameUI_Toast(TextFormat("Added a socket (%d of %d)", n, GearBench_SocketCap(res.rarity)));
     }
     Audio_Play(Sfx::Craft, 0.5f);
 }
