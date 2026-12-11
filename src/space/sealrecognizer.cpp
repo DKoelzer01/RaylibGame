@@ -342,3 +342,83 @@ std::vector<Stroke> SynthesizeSeal(const std::string& core, const std::vector<st
     }
     return out;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+// A seal drawn by SynthesizeSeal (a fixed seed, so the recogniser sees the same hand every run) read back.
+SealAnalysis Run(const std::string& core, const std::vector<std::string>& mods, int dots, float sloppy, int seed) {
+    std::mt19937 rng(seed);
+    const Vector2 center{ 250.0f, 250.0f };
+    const float radius = 100.0f;
+    return AnalyzeSeal(SynthesizeSeal(core, mods, dots, sloppy, center, radius, rng));
+}
+
+} // namespace
+
+TEST(SealRecognizer, Vocabulary) {
+    EXPECT_EQ(CoreSigns(), (std::vector<std::string>{ "flame", "water", "wind", "light", "earth" }));
+    EXPECT_EQ(ModifierSigns(), (std::vector<std::string>{ "arrow", "orb", "line" }));
+}
+
+TEST(SealRecognizer, RecognizesEachCoreSign) {
+    for (const std::string& s : CoreSigns())
+        for (int seed = 1; seed <= 4; ++seed) {
+            const SealAnalysis a = ::Run(s, {}, 0, 0.15f, seed);
+            EXPECT_EQ(a.problem, "");
+            ASSERT_GE(a.core, 0);
+            EXPECT_EQ(a.glyphs[a.core].sign, s);
+        }
+}
+
+TEST(SealRecognizer, RecognizesEachModifier) {
+    for (const std::string& m : ModifierSigns())
+        for (int seed = 1; seed <= 4; ++seed) {
+            const SealAnalysis a = ::Run("flame", { m }, 0, 0.15f, seed);
+            EXPECT_EQ(a.problem, "");
+            ASSERT_EQ(a.modifiers.size(), 1u);
+            EXPECT_EQ(a.glyphs[a.modifiers[0]].sign, m);
+        }
+}
+
+TEST(SealRecognizer, RoughDrawingStillPasses) {
+    for (const std::string& s : CoreSigns())
+        for (int seed = 5; seed <= 8; ++seed) {
+            const SealAnalysis a = ::Run(s, {}, 0, 0.6f, seed);
+            EXPECT_EQ(a.problem, "") << "sign " << s << " seed " << seed;
+            ASSERT_GE(a.core, 0) << "sign " << s << " seed " << seed << " glyphs " << a.glyphs.size();
+            EXPECT_EQ(a.glyphs[a.core].sign, s) << "sign " << s << " seed " << seed << " recognised as " << a.glyphs[a.core].sign;
+        }
+}
+
+TEST(SealRecognizer, DotsCountedAsPower) {
+    const SealAnalysis a = ::Run("water", {}, 3, 0.1f, 9);
+    EXPECT_EQ(a.dots, 3);
+    EXPECT_EQ(a.glyphs.size(), 1u);
+}
+
+TEST(SealRecognizer, QualityRewardsCleanDrawing) {
+    float sumClean = 0.0f, sumSloppy = 0.0f;
+    for (int seed = 1; seed <= 8; ++seed) {
+        const float qc = ::Run("flame", {}, 0, 0.02f, seed).quality;
+        const float qs = ::Run("flame", {}, 0, 0.7f, seed).quality;
+        EXPECT_GE(qc, 0.0f) << "seed " << seed;
+        EXPECT_LE(qc, 1.0f) << "seed " << seed;
+        EXPECT_GE(qs, 0.0f) << "seed " << seed;
+        EXPECT_LE(qs, 1.0f) << "seed " << seed;
+        sumClean += qc;
+        sumSloppy += qs;
+    }
+    EXPECT_GT(sumClean, sumSloppy) << "a rougher hand scores lower in total";
+}
+
+TEST(SealRecognizer, InvalidInputReportsProblem) {
+    EXPECT_EQ(AnalyzeSeal({}).problem, "No seal ring: draw a closed circle around your signs");
+    Stroke straight;
+    for (int i = 0; i < 12; ++i) straight.push_back({ i * 5.0f, 250.0f });
+    EXPECT_NE(AnalyzeSeal({ straight }).problem, "");
+    EXPECT_EQ(::Run("", {}, 0, 0.1f, 1).problem, "The seal has no core sign at its centre");
+}
+#endif
