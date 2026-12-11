@@ -2785,6 +2785,21 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (Ability_Start(gAbility, *d, now)) {
                 gMelee = MeleeState{}; // the window starts its swing now
                 if (d->kind == "heavy") gAbility.activeUntil = now + w.windUp + w.hit + w.recovery; // (#3433) heavy: this swing's length is its window
+                if (d->kind == "wave" && d->params.size() >= 2) { // (#3433) seismic_slam: a stagger wave around you
+                    const std::string data = gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string();
+                    const float radius = (float)d->params[0]; // 4.0 m (GUESS)
+                    for (size_t i = animals.size(); i-- > 0;) { // high first: a kill removes its animal (the swing loop sorts the same way, line 2792)
+                        const Animal& a = animals[i];
+                        if (a.body != here->name || Vector3Distance(a.pos.toFloat(), eye) > radius) continue;
+                        if (gAnimalsReplicated) gAnimalHitRequest(a.netId, 1, terrainTool.heldTool, data); // (#334) the host decides; flags 1 = heavy
+                        else {
+                            DamageEvent e = Weapon_HitEvent(terrainTool.heldTool, data, true); // melee.h:74 heavy: x1.8 damage, x2 poise
+                            e.poise *= (float)d->params[1] / MeleeTune::kHeavyPoise; // (#3433) the wave's poise mult (2.0, GUESS) instead of the heavy's x2
+                            float dealt = 0.0f;
+                            Animals_HitEvent((int)i, e, &dealt); // the host path, like the swing's (lines 2828-2835)
+                        }
+                    }
+                }
             }
         }
     }
