@@ -179,6 +179,13 @@ struct MicroEdit { Int3 lo, hi; uint8_t material = 0; bool add = true; int onlyM
 struct MicroResult { bool ok = true; int added = 0, skipped = 0; std::vector<std::pair<uint8_t,int>> removed; bool changed = false; };
 constexpr int kMicroEditMax = 64; // bits per axis in one edit
 
+// (#3652) Section change ring: readers (fluid sync now; far tiles and grass later) follow which sections changed since
+// their own cursor. Runtime only: never saved, never sent. Main thread only.
+constexpr size_t kSectionRingCapacity = 1024; // entries held; the oldest is overwritten
+struct SectionChange { uint32_t plotVersion = 0; Int3 key{ 0, 0, 0 }; };
+struct SectionCursor { uint32_t seen = 0; }; // plot version the reader last saw; 0 = fresh reader: everything (reads lost)
+struct SectionRead { size_t delivered = 0; bool lost = false; };
+
 class Plot {
 public:
     uint32_t id = 0;
@@ -249,6 +256,24 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
 
+    // (#3652) Calls visit(Int3 key) once per distinct section changed since c.seen (entries with plotVersion > c.seen),
+    // then sets c.seen = version. lost = true, nothing visited, when c.seen is 0, below ringFloor, or older than the
+    // oldest entry the ring still holds: the reader must treat everything as changed once.
+    template <class F>
+    SectionRead readSections(SectionCursor& c, F&& visit) const {
+        SectionRead out;
+        if (c.seen == 0 || c.seen < ringFloor) { out.lost = true; c.seen = version; return out; }
+        if (ringCount > kSectionRingCapacity) { // wrapped: a cursor older than the oldest entry held lost everything
+            const SectionChange& oldest = sectionRing[(size_t)((ringCount - kSectionRingCapacity) % kSectionRingCapacity)];
+            if (c.seen < oldest.plotVersion) { out.lost = true; c.seen = version; return out; }
+        }
+        std::unordered_set<Int3> done;
+        for (const SectionChange& e : sectionRing)
+            if (e.plotVersion > c.seen && done.insert(e.key).second) { visit(e.key); ++out.delivered; }
+        c.seen = version;
+        return out;
+    }
+
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
     static int MicroLodFor(float distM);
@@ -295,9 +320,13 @@ private:
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; }; // cells: (#3564) the occupied cells of this section (kept by place / remove)
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; uint32_t version = 0; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
     std::unordered_map<Int3, Section> sections;
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
+    std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
+    uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
+    uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
     int livePartCount = 0;
     void markDirty(Int3 cell);

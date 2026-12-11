@@ -802,10 +802,10 @@ int Plot::place(const Part& p) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     const int idx = (int)parts.size();
+    ++version; // (#3652) before the touches: ring entries carry the new version
     parts.push_back(p);
     for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
-    ++version;
     return idx;
 }
 
@@ -813,6 +813,7 @@ bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
+    ++version; // (#3652) before the touches: ring entries carry the new version
     for (const auto& c : fp) {
         cells.erase(c.first); markDirty(c.first);
         std::vector<Int3>& sec = sections[SectionOf(c.first)].cells; // (#3564) the section index follows the cells: swap out the last one
@@ -823,7 +824,6 @@ bool Plot::remove(int idx) {
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
-    ++version;
     return true;
 }
 
@@ -837,8 +837,8 @@ bool Plot::retype(int idx, PartType t) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) if (!(a[i].first == b[i].first)) return false;
     parts[idx] = np;
+    ++version; // (#3652) before the touches: ring entries carry the new version
     for (const auto& c : b) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
-    ++version;
     return true;
 }
 
@@ -868,7 +868,17 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
-void Plot::touchSection(Int3 key) { Section& s = sections[key]; if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); } }
+void Plot::touchSection(Int3 key) {
+    Section& s = sections[key];
+    if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
+    if (s.version != version) { // (#3652) one ring entry per section per version bump
+        s.version = version;
+        const SectionChange e{ version, key };
+        if (sectionRing.size() < kSectionRingCapacity) sectionRing.push_back(e);
+        else sectionRing[(size_t)(ringCount % kSectionRingCapacity)] = e;
+        ++ringCount;
+    }
+}
 
 void Plot::markDirty(Int3 cell) {
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
@@ -1807,6 +1817,7 @@ int Plot::addBelt(ConduitRun run) {
     run.id = id;
     belts.push_back(std::move(run));
     ++version;
+    ringFloor = version; // (#3652) a belt touches no section: older cursors read lost
     return id;
 }
 
@@ -1815,6 +1826,7 @@ bool Plot::removeBelt(int id) {
     if (it == belts.end()) return false;
     belts.erase(it);
     ++version;
+    ringFloor = version; // (#3652) a belt touches no section: older cursors read lost
     return true;
 }
 
@@ -1980,6 +1992,7 @@ bool PlotSet::load(FILE* f) {
 Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
     plot->id = nextId++;
     plot->version++;
+    plot->ringFloor = plot->version; // (#3652)
     plots.push_back(std::move(plot));
     return plots.back().get();
 }
@@ -2286,5 +2299,25 @@ TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
     EXPECT_EQ(p.sectionCellCount({ 1, 0, 0 }), 1);
     p.remeshAll();
     EXPECT_EQ(p.dirtySectionCount(), p.sectionCount());
+}
+
+// (#3652) A fresh cursor (seen 0) reads lost without visiting; a place after it delivers the cell's section and the six
+// face neighbours markDirty touches, each once.
+TEST(PlotSectionRing, FreshCursorReadsLost) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    SectionCursor c;
+    std::vector<Int3> keys;
+    auto read = [&]() { keys.clear(); return p.readSections(c, [&](Int3 k) { keys.push_back(k); }); };
+    SectionRead r = read();
+    EXPECT_TRUE(r.lost);
+    EXPECT_EQ(r.delivered, 0u);
+    EXPECT_EQ(keys.size(), 0u);
+    EXPECT_EQ(c.seen, p.version);
+    ASSERT_GE(p.place({ PartType::Cube, { 7, 5, 5 }, 0, 0 }), 0);
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 7u); // the cell's section and its six face neighbours, each once
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
 }
 #endif
