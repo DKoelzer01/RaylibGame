@@ -20,12 +20,17 @@
 
 namespace {
 
+static const std::string kDefaultCtx =
+    "{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134},"
+    "{\"id\":\"shears\",\"side\":\"buy\",\"qty\":4,\"lo\":148,\"hi\":229}]}";
+
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
+    std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
@@ -171,6 +176,154 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
     for (int32_t id : gen) std::printf(" %d", id);
     std::printf("\n");
     std::printf("text: %s\n", Tok_Decode(tok, gen).c_str());
+    return 0;
+}
+
+int DecBench(const std::string& path, const std::string& schemaId, size_t tokens,
+             size_t promptTokens, const std::string& mask, size_t runs, const std::string& ctxJson) {
+    // Model load, same as Gen().
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile f;
+    if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTokenizer tok;
+    if (!Tok_Load(f, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmModel model;
+    if (!Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    const LlmPath lp = kLlmPathTwin;
+
+    // Prompt: the fixed sentence repeated until the encoded text reaches at least promptTokens ids; the trailing
+    // partial repetition is cut off by the resize (a fresh encode each round keeps it exact).
+    std::vector<int32_t> ids;
+    std::string text;
+    const std::string sentence = "The trader at the crossing sells eggs and buys shears at a fair price today. ";
+    for (;;) {
+        Tok_Encode(tok, text, false, &ids);
+        if (ids.size() >= promptTokens) break;
+        text += sentence;
+    }
+    ids.resize(promptTokens);
+
+    // Grammar and flat trie, built once before the runs (not timed).
+    GTrie trie;
+    GFlatTrie flat;
+    GDfa dfa;
+    LlmGrammar g;  // dfa.g points at it for every run, so it outlives the runs
+    if (mask == "dfa") {
+        AiSchema schema;
+        if (!AiSchema_Load(schemaId, &schema, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        AiJson ctx;
+        if (!AiJson_Parse(ctxJson, &ctx, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        GMask_BuildTrie(tok, &trie);
+        GMask_Flatten(trie, &flat);
+        GDfa_Init(g, &dfa);
+    }
+
+    // Percentile of a sorted sample, maskbench's indexing: sorted[(size_t)(p*(size-1))]; 0 when nothing was measured.
+    auto percentile = [](const std::vector<double>& sorted, double p) -> double {
+        return sorted.empty() ? 0.0 : sorted[static_cast<size_t>(p * (sorted.size() - 1))];
+    };
+
+    for (size_t r = 1; r <= runs; ++r) {
+        LlmKv kv;
+        Llm_KvInit(model, &kv);
+        std::vector<float> logits;
+
+        // Timed prefill of the whole prompt; one forward per prompt token.
+        const auto prefillBegin = std::chrono::steady_clock::now();
+        for (int32_t id : ids) {
+            if (!Llm_ForwardToken(model, lp, &kv, id, &logits, nullptr)) {
+                std::fprintf(stderr, "llmrun: forward failed\n");
+                return 1;
+            }
+        }
+        const auto prefillEnd = std::chrono::steady_clock::now();
+        const double prefillMs = std::chrono::duration<double, std::milli>(prefillEnd - prefillBegin).count();
+
+        std::vector<double> stepMs, maskMs;
+        stepMs.reserve(tokens);
+        maskMs.reserve(tokens);
+        double firstTokenMs = 0.0;
+        int32_t st = dfa.start;  // reset each run; the DFA itself stays warm across runs
+        LlmSampler sampler;
+        if (mask == "dfa") Samp_Seed(&sampler, 0);  // greedy
+        for (size_t i = 0; i < tokens; ++i) {
+            // One step, timed as a whole: mask + pick + advance + forward.
+            const auto stepBegin = std::chrono::steady_clock::now();
+            // The mask part is timed on its own, like Llm_GenerateMaskedDfa's maskMs: from the mask lookup to the
+            // token being chosen.
+            const auto maskBegin = std::chrono::steady_clock::now();
+            int32_t next;
+            if (mask == "dfa") {
+                const uint8_t* m = GDfa_Mask(&dfa, flat, st, logits.size());
+                if (m == nullptr) {
+                    std::fprintf(stderr, "llmrun: dfa fell back\n");
+                    return 1;
+                }
+                next = Samp_Pick(&sampler, logits.data(), static_cast<int>(logits.size()), m);
+                if (next == tok.eos) break;
+                int32_t nxt = -1;
+                if (GDfa_Advance(&dfa, tok, st, next, &nxt) != 1) {
+                    std::fprintf(stderr, "llmrun: dfa advance failed\n");
+                    return 1;
+                }
+                st = nxt;
+            } else {
+                next = Llm_Argmax(logits.data(), logits.size());
+            }
+            const auto pickEnd = std::chrono::steady_clock::now();
+            // Time until the first token is chosen, prefill included.
+            if (i == 0) {
+                firstTokenMs = prefillMs + std::chrono::duration<double, std::milli>(pickEnd - stepBegin).count();
+            }
+            maskMs.push_back(std::chrono::duration<double, std::milli>(pickEnd - maskBegin).count());
+            if (!Llm_ForwardToken(model, lp, &kv, next, &logits, nullptr)) {
+                std::fprintf(stderr, "llmrun: forward failed\n");
+                return 1;
+            }
+            stepMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepBegin).count());
+        }
+
+        const size_t decoded = stepMs.size();
+        std::sort(stepMs.begin(), stepMs.end());
+        std::sort(maskMs.begin(), maskMs.end());
+        double decodeSec = 0.0;
+        for (double t : stepMs) decodeSec += t / 1000.0;
+        // Every rate is 0 when there is nothing to divide by (an empty prompt, no decoded step).
+        std::printf("decbench run=%zu mask=%s prompt_tokens=%zu prefill_ms=%.1f prefill_tok_s=%.2f first_token_ms=%.1f decoded=%zu decode_tok_s=%.2f step_ms_p50=%.2f step_ms_p95=%.2f mask_ms_p50=%.3f mask_ms_p95=%.3f\n",
+                    r, mask.c_str(), ids.size(), prefillMs,
+                    prefillMs <= 0.0 ? 0.0 : static_cast<double>(ids.size()) / (prefillMs / 1000.0),
+                    firstTokenMs, decoded,
+                    decodeSec <= 0.0 ? 0.0 : static_cast<double>(decoded) / decodeSec,
+                    percentile(stepMs, 0.50), percentile(stepMs, 0.95),
+                    percentile(maskMs, 0.50), percentile(maskMs, 0.95));
+        if (r == 1 && mask == "dfa") {
+            std::fprintf(stderr, "llmrun: dfa warm after run 1\n");
+        }
+    }
     return 0;
 }
 
@@ -1065,6 +1218,52 @@ int main(int argc, char** argv) {
         }
 
         return MaskBench(argv[2], argv[3], steps, ctxJson, impl, walk, verify, evalsPath, cases);
+    }
+    if (cmd == "decbench") {
+        if (argc < 4) {
+            Usage();
+            return 2;
+        }
+        size_t tokens = 128;
+        size_t promptTokens = 300;
+        std::string mask = "dfa";
+        size_t runs = 3;
+        std::string ctxJson = kDefaultCtx;
+
+        int i = 4;
+        while (i < argc) {
+            std::string arg = argv[i];
+            if (arg == "--tokens") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &tokens)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--prompt-tokens") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &promptTokens)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--mask") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                mask = argv[i + 1];
+                if (mask != "dfa" && mask != "off") { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--runs") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &runs)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--ctx") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                ctxJson = argv[i + 1];
+                i += 2;
+            } else if (arg.find("--") == 0) {
+                Usage();
+                return 2;
+            } else {
+                Usage();
+                return 2;
+            }
+        }
+
+        return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson);
     }
     Usage();
     return 2;

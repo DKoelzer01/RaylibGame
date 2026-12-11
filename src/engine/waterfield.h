@@ -38,6 +38,7 @@ struct Brick {
     std::array<uint8_t, kBrick3> fill{}, flags{}; // fill: the simulated water (queries, buckets, pumps: volume is exact)
     std::array<uint8_t, kBrick3> drawn{};         // the drawn water: easing toward fill (#366), read only by the chunk mesher
     std::array<uint8_t, kBrick3> shut{}; // the share of an open cell that is ground, at its bottom (#454): holds 255 - shut, water stands at shut + fill
+    uint32_t hand[8] = {}; // (#3453) a bit a column (x + 16 y): the height surface draws it (a simple column in a brick with a tile); the mesher flags its top surface
     uint8_t kinds = 0; // bit k: some cell holds fluid of kind k
     bool moving = false; // its water is moving (awake, or for a hold after): its drawn current is forced, not only estimated (#649, #677)
     std::vector<int16_t> flow; // the drawn current (#677, #695): per column (x + 16 y) the solver's flow at its surface along the site's east, north (cm/s); empty: none
@@ -124,6 +125,9 @@ public:
     bool density(Vector3 p, int kind, float& wd);
     bool covered(Vector3 p) const;
     bool moving(Vector3 p) const;                 // a covered point's water is moving (its brick is awake, #649)
+    // (#3453) The height surface draws the column under a point at the water's surface (Brick::hand; the brick holding the point
+    // or the one under it, a surface can lie on a border).
+    bool handedOver(Vector3 p) const;
     // Metres of fluid in the column under a covered point (up to 8), for the shader's depth tint.
     float depthBelow(Vector3 p, int kind);
     // The surface's downhill direction (body-local, along the surface, unit) and slope (rise over run) at a point, from the

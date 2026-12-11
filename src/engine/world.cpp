@@ -21,6 +21,7 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "waterhf.h"
 #include "translucent.h"
 #include <array>
 #include <chrono>
@@ -596,6 +597,7 @@ static void SyncGrassBlockers(Planetoid& p) {
     bool changed = false;
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
     if (!changed) return;
+    PROFILE_SCOPE("grass blockers");
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         if (pl->cells.empty()) continue;
@@ -748,14 +750,24 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // was simulated but never drawn). Chunks without water add nothing.
     if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
-    ChunkBatch batch(*ctx.waterMaterial);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
+    // The height surface of near simulated water (#3451; off by default): before the chunks, so under the scene's stencil
+    // it claims its pixels and the marched surface it stands in for shows only round it.
+    // Hand-over (#3453, RAYLIBGAME_WATER_HF_HANDOVER=1): the tiles are not drawn first but among the chunks, nearest first, so a
+    // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
+    // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
+    const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    int tiles = 0;
+    if (handOver) tiles = WaterHF::Prepare(*this, ctx);
+    else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
+    ChunkBatch batch(*ctx.waterMaterial);
     batch.setUniform(ctx.waterOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
     if (ctx.bindSunLighting) ctx.bindSunLighting(ctx.waterMaterial->shader); // cliffs and builds shade the water (slots 6-7)
     Fluid::BindKindUniforms(ctx.waterMaterial->shader); // per-vertex fluid kinds (oil, ...): their colours
     RenderContext c2 = ctx;
     c2.batch = &batch;
+    c2.waterHandOver = tiles > 0;
     // Nearest first: with the stencil set up by the scene (one water layer per pixel), the closest
     // surface claims the pixel and overlapping LOD copies of the sea behind it are skipped.
     std::vector<std::pair<float, Chunk*>> order;
@@ -766,7 +778,25 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
         order.push_back({ Vector3DistanceSqr(Vector3Transform({ h, h, h }, m), ctx.cameraPos), ch });
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+    if (!c2.waterHandOver) {
+        for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+        return;
+    }
+    int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
+    std::vector<Chunk*> late; // chunks that held their flagged top surface back
+    for (auto& o : order) {
+        int to = next;
+        while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
+        if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+        if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
+    }
+    if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
+    // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
+    // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
+    for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
+    WaterHF::NoteHandOver((int)late.size(), tiles);
+    const int all = 0;
+    batch.setUniform(ctx.waterHandLoc, &all, SHADER_UNIFORM_INT);
 }
 
 void Planetoid::drawFoliage(const RenderContext& ctx) {

@@ -23,9 +23,5 @@ status: reviewed
 
 The guard is not in `CI ok`: such a PR merges with the check red.
 
-**What to do:** no ruling yet (asked on #2986, 2026-12-04). `Fixes #N`: red check, issue closed early, labelled.
-`Refs #N`: green, issue stays open, label it `fixed in open PR` by hand. Say which you chose; change neither file nor
-CLAUDE.md without the user.
+**What to do (ruled by the user 2026-12-04, #2986; decisions.md "Knowledge-card review rulings"):** a PR that completes an issue says `Completes #N` in its body, never Fixes/Closes/Resolves. GitHub does not close on `Completes`; the merge bot (`CLOSES_RE` matches complete(s/d)) labels the issue `fixed in open PR`; close it by hand once the fix reaches develop.
 
-**Area recommendation (Tools and CI, not a ruling):** keep the guard, since it protects the rule that issues close in
-develop; teach `CLOSES_RE` a word GitHub does not act on (`Completes #N`); correct the CLAUDE.md line to that word.

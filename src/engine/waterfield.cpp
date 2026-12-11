@@ -394,6 +394,22 @@ bool ChunkSampler::moving(Vector3 p) const {
     return false;
 }
 
+bool ChunkSampler::handedOver(Vector3 p) const {
+    for (int si = 0; si < (int)sites.size(); ++si) {
+        float fx, fy, fz;
+        sites[si]->frame(p, fx, fy, fz);
+        const int ci = (int)floorf(fx), cj = (int)floorf(fy), ck = (int)floorf(fz);
+        const int col = (ci & 15) + 16 * (cj & 15);
+        const Brick* b = brickPtr(si, ci >> 4, cj >> 4, ck >> 4);
+        if (b && ((b->hand[col >> 5] >> (col & 31)) & 1u)) return true;
+        if (((ck - 1) >> 4) != (ck >> 4)) { // a surface at the top of a full cell reads the empty cell over it
+            b = brickPtr(si, ci >> 4, cj >> 4, (ck - 1) >> 4);
+            if (b && ((b->hand[col >> 5] >> (col & 31)) & 1u)) return true;
+        }
+    }
+    return false;
+}
+
 bool ChunkSampler::covered(Vector3 p) const {
     for (int si = 0; si < (int)sites.size(); ++si) {
         float fx, fy, fz;

@@ -13,7 +13,7 @@
 
 struct LootSource { std::string id; int chance = 0; double w[6] = {}; int floor = 0; bool endgame = false; }; // chance: percent of a source's rolls that carry gear; w: rarity weights Common..Ancient
 struct LootPoolItem { std::string cls, head, handle, binding; };
-struct LootOdds { int combatLevel = 0; int difficulty = 1; }; // difficulty as survival.h worldDifficulty: 2 = hard
+struct LootOdds { int combatLevel = 0; int difficulty = 1; int elite = 0; }; // difficulty as survival.h worldDifficulty: 2 = hard; elite: 0 = none, otherwise the elite modifier id
 struct GearDrop { std::string cls, data; int rarity = 0; }; // cls empty = no gear
 bool GearLoot_LoadText(const std::string& text, std::string& error);
 bool GearLoot_Load(const char* path = "resources/data/loot_rarity.txt");
