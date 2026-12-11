@@ -149,6 +149,12 @@ Core and branch nodes per tier (guess lists, source 7.6):
   fixed time to orbit" (2026-11-19) and "no per-tier time bands" no longer hold. The 300-item grind flag stays.
   Phases re-cut 2026-12-11: phase IV is T10-T14, phase V the Vigil alone (T15, about 30-40 h); earlier phases shrink
   to fit, rebalanced in the phase V pass.
+- Pacing ruling 2026-12-11 (decisions.md, "Pacing: phase hours, planet pools, length setting", #3664; all GUESS):
+  main path 300 h: phase I (T0-T3) 30 h, II (T4-T6) 40 h, III (T7-T9) 60 h, IV (T10-T14, two planet waves plus Terra)
+  135 h, V (the Vigil, T15) 35 h. Supersedes the 2026-12-10 split above (III 80, IV 90, V 60 h) and its T7-T15 per-tier
+  hours; T0-T6 per tier stand. Each wave is a pool (finish at least 2 to open the next set; each planet about 30 h);
+  each planet's export shortens later planets by about 10-20%; a world-creation length setting (short/normal/long,
+  about 0.6x/1x/1.5x research and milestone costs) fits the same content into about 180-450 h.
 
 ### Save migration (source: 7.7, #1272)
 Once per team on load: map the old tier (old 2 maps to new 3 if steel was made, else new 2 with its milestone granted
@@ -200,6 +206,9 @@ physical logistics first, data-driven tiers.
   an untiered epilogue; voltages stay on Terra; phase IV is T10-T14 and phase V the Vigil (about 30-40 h). Activity
   insight (kills, magic study, civ deeds) up to 25% of a node, one cap shared by all boosts (#3666); one ruin cache
   opener per route (#3669); milestone credit to one owning track. See decisions.md.
+- Pacing, 2026-12-11 (#3664): 300 h main path as I 30 / II 40 / III 60 / IV 135 / V 35 h; planet waves are pools
+  (finish 2, about 30 h each); exports shorten later planets 10-20%; a short/normal/long length setting. All GUESS.
+  See decisions.md.
 - 2026-11-26: progression state (research, blueprints, map) is team-scoped and sent to late joiners; saves get a name
   palette. Blueprints are team plus personal; a team switch keeps the explored map (#1886).
 - 2026-11-28 (#1474): gems come only from natural formations.
@@ -220,7 +229,7 @@ physical logistics first, data-driven tiers.
 - #2869 (open): --test-progression fails at the kiln step.
 
 ## Open questions
-- Per-tier time bands: answered 2026-12-10 (phase hours above; per-tier split GUESS).
+- Per-tier time bands: answered 2026-12-10, phase hours re-cut 2026-12-11 (above; per-tier split GUESS).
 - Factory page 7.4 guesses: needs a loading-time counter beside play_time so loads do not read as stalls; not decided.
 - Space tiers 8-10 (7.8) are an outline; Plan 13 owns them.
 

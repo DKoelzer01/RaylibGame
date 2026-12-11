@@ -247,12 +247,16 @@ struct Animal {
 constexpr double kTrailSeconds = 0.3;
 std::vector<Animal> animals;
 
-// (#1650 slice 2) AI tiers: how often a creature's brain decides, by its distance to the nearest player (GUESS ranges and
-// rates, from the #1650 design: engaged every update, near 5 Hz, far 1 Hz). RAYLIBGAME_AI_TIERS=0: every update (A/B).
-namespace AiTier {
-    constexpr float kEngagedRange = 15.0f, kNearRange = 60.0f; // m
-    constexpr double kNearPeriod = 0.2, kFarPeriod = 1.0;      // s between decisions
-    inline bool On() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
+// (#3689) The mind scheduler's world side: which creatures are engaged, and where the round-robin cursor is. The #1650
+// slice 2 distance tiers (15 / 60 / 96 m) are gone: over budget a mind decides later, so the frame stays inside
+// MindSched::kBudgetMs and the cost shows as reaction delay, never as frame time.
+inline bool AiTiersOn() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
+int gMindCursor = 0;       // (#3689) where the next update's round-robin starts
+double gMindMeanMs = 0.0;  // (#3689) ms one mind cost last update: this plan's price per mind
+// (#3689) Engaged: chasing or attacking something, winding up, hit since its last update, or never decided yet. No world
+// query, so the plan can be made before the loop; these are the minds the budget keeps.
+bool Mind_Engaged(const Animal& a) {
+    return a.brain.target != 0 || a.brain.mood == Mood::Attack || Motor_Winding(a.brain.motor) || a.hurtPending || a.lastDecideAt < 0.0;
 }
 long long gAiReused = 0; // decisions reused (tests)
 // (#1650) Who is near whom: the creatures in 40 m cells (body-local), so perceiving others looks at the 27 cells around a
@@ -1880,6 +1884,25 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     double accSettle = 0.0, accBrain = 0.0; // (#1650) the loop's settle searches and brain time (the slow-update report)
     double worstBrain = 0.0; std::string worstBrainWho; // (#1650) the slowest single brain block this update, and whose
     struct AccTimer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~AccTimer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } };
+    // (#3689) This frame's mind plan: engaged first, then the rest, round-robin from last frame's cursor, cut when the
+    // budget MindSched::kBudgetMs of AI time is spent, priced at what a mind cost last update.
+    std::vector<uint8_t> mindDecide(animals.size(), 1); // RAYLIBGAME_AI_TIERS=0: every mind every update, as before #1650
+    int mindsPlanned = (int)animals.size(), mindsEngaged = 0, mindsRan = 0;
+    if (AiTiersOn() && !animals.empty()) {
+        std::vector<uint8_t> eng(animals.size(), 0);
+        for (size_t k = 0; k < animals.size(); ++k) { eng[k] = Mind_Engaged(animals[k]) ? 1 : 0; if (eng[k]) ++mindsEngaged; }
+        MindPlanIn pin;
+        pin.count = (int)animals.size();
+        pin.engaged = eng.data();
+        pin.cursor = gMindCursor;
+        pin.perMindMs = gMindMeanMs > 0.0 ? gMindMeanMs : MindSched::kDefaultMindMs;
+        MindPlanOut pout;
+        Mind_Plan(pin, &pout);
+        gMindCursor = pout.nextCursor;
+        mindsPlanned = (int)pout.order.size();
+        std::fill(mindDecide.begin(), mindDecide.end(), 0);
+        for (int m : pout.order) mindDecide[m] = 1;
+    }
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
         const Species& s = species[a.species];
@@ -1978,19 +2001,13 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 ~WorstT() { const double d = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); if (d > w) { w = d; who = std::string(sp) + " mood " + Mood_Name(a.brain.mood) + (a.clinging ? " clinging" : ""); } } } worstT{ worstBrain, worstBrainWho, a, s.id.c_str() };
             const Mood before = a.brain.mood;
             const Vector3 selfPos = a.pos.toFloat(); // (#1698) where it stands, in floats for the senses
-            // (#1650 slice 2) AI tiers: engaged (near a player, winding up, attacking, just hit) decide every update as before;
-            // near ones every kNearPeriod, far ones every kFarPeriod, reusing the last decision between (its one-shot events
-            // cleared). The motor below still runs at the creature's step rate.
-            const bool engaged = a.lastDecideAt < 0.0 || pdist < AiTier::kEngagedRange || Motor_Winding(a.brain.motor) || a.hurtPending ||
-                                 a.brain.mood == Mood::Attack || !AiTier::On();
-            const double period = engaged ? 0.0 : pdist < AiTier::kNearRange ? AiTier::kNearPeriod : AiTier::kFarPeriod;
-            // (#1650) Each creature on its own phase (0.75-1.25 of the period, from its id): a crowd made together decided
-            // together, all in one update (4-7 ms spikes) and nothing between.
-            const double phase = 0.75 + 0.5 * (double)((a.netId * 0x9E3779B97F4A7C15ull) >> 40) / (double)(1ull << 24);
-            const bool decide = simClock - a.lastDecideAt >= period * phase;
+            // (#3689) The scheduler gave this mind its turn (mindDecide, planned above); between turns the last decision
+            // is reused with its one-shot events cleared, below. The motor still runs at the creature's step rate.
+            const bool decide = mindDecide[i] != 0;
             BrainInput bi; // (empty between decisions: a hit makes it engaged, so bi.hurt is always fresh)
             if (decide) {
-            const float brainDt = engaged ? step : (float)std::min(simClock - a.lastDecideAt, 2.0);
+            const float brainDt = step; // a mind that runs decides at its own step rate: the budget cuts turns, not sim time
+            ++mindsRan;
             bi.now = simClock;
             bi.health01 = s.health > 0.0f ? a.health / s.health : 1.0f;
             bi.daylight = !dark;
@@ -2633,6 +2650,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (drop) a.trail.erase(a.trail.begin(), a.trail.begin() + (long)drop);
         }
     }
+    if (mindsRan > 0) gMindMeanMs = accBrain / mindsRan; // (#3689) the measured ms one mind cost this update
     lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     { // (#1650) RAYLIBGAME_CREATURE_SLOW=<ms>: an update slower than that prints where its time went
         static const double slowMs = getenv("RAYLIBGAME_CREATURE_SLOW") ? atof(getenv("RAYLIBGAME_CREATURE_SLOW")) : 0.0;
@@ -2640,7 +2658,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             printf("creatures: slow update %.2f ms: before the loop %.2f, loop %.2f (settle %.2f, brain %.2f; %zu movers), probes %.2f, apply %.2f, pens %.2f, removals+hits %.2f, projectiles %.2f, breeding %.2f, trails %.2f\n",
                    lastUpdateMs, ms(t0, tLoop0), ms(tLoop0, tProbe0), accSettle, accBrain, moveReqs.size(), ms(tProbe0, tApply0), ms(tApply0, tAfter0),
                    ms(tAfter0, tGone0), ms(tGone0, tProj0), ms(tProj0, tBreed0), ms(tBreed0, tTrail0), ms(tTrail0, std::chrono::steady_clock::now()));
-            printf("creatures:   slowest brain %.2f ms: %s\n", worstBrain, worstBrainWho.c_str()); }
+            printf("creatures:   slowest brain %.2f ms: %s\n", worstBrain, worstBrainWho.c_str());
+            printf("creatures:   minds planned %d of %zu, ran %d, engaged %d, %.3f ms each, budget %.1f ms\n",
+                   mindsPlanned, animals.size(), mindsRan, mindsEngaged, gMindMeanMs, MindSched::kBudgetMs); }
     }
 }
 
@@ -4540,6 +4560,22 @@ TEST(AnimalThief, ServerKillCarriesTheRecordToGear) {
     animals.clear();
     inventory.clear();
     Combat_Reset();
+}
+TEST(AnimalMind, EngagedIsATargetOrCombat) { // (#3689)
+    Animal a;
+    a.lastDecideAt = 0.0; // decided once
+    EXPECT_FALSE(Mind_Engaged(a)) << "idle, no target, decided: not engaged";
+    a.brain.target = kPlayerPercept;
+    EXPECT_TRUE(Mind_Engaged(a)) << "has a target: engaged";
+    a.brain.target = 0;
+    a.brain.mood = Mood::Attack;
+    EXPECT_TRUE(Mind_Engaged(a)) << "attacking: engaged";
+    a.brain.mood = Mood::Idle;
+    a.hurtPending = true;
+    EXPECT_TRUE(Mind_Engaged(a)) << "hurt since last update: engaged";
+    a.hurtPending = false;
+    a.lastDecideAt = -1.0; // never decided
+    EXPECT_TRUE(Mind_Engaged(a)) << "never decided: engaged";
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

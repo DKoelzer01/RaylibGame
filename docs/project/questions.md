@@ -25,11 +25,13 @@ The 2026-12-08 answers to items 1-18 are in docs/notes/decisions.md, "Answers to
 - **Cross-route rules, towns from the start, quests** (#3664): entry "Cross-route rules, the world, quests".
 - **Planets: choice, waves, tier line-up, voltage on Terra, first designs** (#1262 (Plan 13 tracking)): entry "Other
   planets: waves and tier line-up".
+- **Pacing** (#3664): 300 h main path (I 30, II 40, III 60, IV 135, V 35 h), planet waves as pools (finish 2, about
+  30 h each), export carry-over, a short/normal/long length setting. Entry "Pacing: phase hours, planet pools, length
+  setting". The numbers are GUESS values to tune in playtests, not an open question.
+- **Design passes of the six new bodies** (#3820 (crystal world), #3821 (heavy world), #3822 (precursor ruins world),
+  #3823 (ocean world), #3824 (void world), #3825 (bug jungle)); Ember and Frost become postgame bodies. Entry "Planet
+  design passes: the six new bodies".
 
 ## Design still to do (not questions for Dewey yet)
-- Per-body design passes for the six new bodies: #3820 (crystal world), #3821 (heavy world), #3822 (precursor ruins
-  world), #3823 (ocean world), #3824 (void world), #3825 (bug jungle); Luna and the Belt first among the passes.
-- Pacing rebalance: phase V (the Vigil, T15) takes about 30-40 h and phase IV becomes T10-T14; the per-phase and
-  per-tier hours need re-cutting (earlier phases shrink).
 - Phases III-IV: the milestone list per track and tier from the draft, and widening the milestone code from tiers 3-8
   to 0-15 (#3770 (milestone system)).

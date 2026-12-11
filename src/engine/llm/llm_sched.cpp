@@ -362,6 +362,44 @@ LlmSchedStats LlmSched::Stats() const {
 
 void LlmSched::SetStallMsForTest(int ms) { impl_->stallMs.store(ms); }
 
+std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
+                                             uint32_t requestsPerClass, uint32_t maxNew, uint32_t promptLen) {
+    std::vector<LlmServeBenchRow> rows(4);
+    LlmSched sched(m, path);
+    for (uint32_t p = 0; p < 4; ++p) {
+        rows[p].priority = static_cast<int>(p);
+        rows[p].submitted = requestsPerClass;
+        for (uint32_t i = 0; i < requestsPerClass; ++i) {
+            LlmSchedRequest r;
+            r.priority = static_cast<int>(p);
+            r.prompt.resize(promptLen);
+            for (uint32_t t = 0; t < promptLen; ++t)
+                r.prompt[t] = 10 + static_cast<int32_t>(t);
+            r.maxNew = maxNew;
+            sched.Submit(r);
+        }
+    }
+    size_t got = 0;
+    const size_t total = 4 * static_cast<size_t>(requestsPerClass);
+    while (got < total) {
+        const bool worked = sched.StepOnce();
+        std::vector<LlmSchedResult> tmp;
+        if (!sched.Drain(&tmp)) {
+            if (!worked) break;
+            continue;
+        }
+        for (const auto& res : tmp) {
+            ++got;
+            LlmServeBenchRow& row = rows[(res.id - 1) / requestsPerClass];
+            if (res.status == kSchedOk) {
+                ++row.done;
+                row.tokens += static_cast<uint32_t>(res.tokens.size());
+            }
+        }
+    }
+    return rows;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "llm/llm_convert.h"
@@ -427,6 +465,17 @@ TEST_F(LlmSchedTest, PriorityOrder) {
     for (auto& r2 : results) {
         EXPECT_EQ(r2.status, kSchedOk);
         EXPECT_EQ(r2.tokens.size(), 2u);
+    }
+}
+
+TEST_F(LlmSchedTest, ServeBenchRows) {
+    const std::vector<LlmServeBenchRow> rows = Llm_ServeBench(model, kLlmPathRef, 2, 2, 8);
+    ASSERT_EQ(rows.size(), 4u);
+    for (size_t p = 0; p < 4; ++p) {
+        EXPECT_EQ(rows[p].priority, static_cast<int>(p));
+        EXPECT_EQ(rows[p].submitted, 2u);
+        EXPECT_EQ(rows[p].done, 2u);
+        EXPECT_GT(rows[p].tokens, 0u);
     }
 }
 

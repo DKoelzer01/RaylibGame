@@ -39,6 +39,8 @@ void Build(ScenarioDef& s, bool cpu) {
     s.timeout = 180.0;
     s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" } };
     if (cpu) s.env.push_back({ "FLUID_CPU", "1" });
+    // (#3537) needs the GPU fluid step: the cpu job skips it, the GPU fluid step runs it.
+    if (!cpu) s.needsGpuFluid = true;
     s.step("carve a pit and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
