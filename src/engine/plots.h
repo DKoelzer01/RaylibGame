@@ -246,6 +246,7 @@ public:
     int sectionCount() const;      // (#3564) sections the plot has (built or not)
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
+    int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
@@ -295,8 +296,10 @@ private:
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; }; // cells: (#3564) the occupied cells of this section (kept by place / remove)
     std::unordered_map<Int3, Section> sections;
+    std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
+    void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
     int livePartCount = 0;
     void markDirty(Int3 cell);
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
