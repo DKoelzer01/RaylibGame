@@ -16,6 +16,7 @@
 namespace {
 std::unordered_map<std::string, ComposedClass> gClasses;
 std::unordered_map<std::string, PartMaterial> gMaterials;
+std::unordered_map<std::string, GemDef> gGems;
 bool gLoaded = false;
 
 std::string Trim(const std::string& s) {
@@ -49,9 +50,9 @@ std::string DefaultBinding(const std::string& head) {
 }
 }
 
-bool Composed_Load(const char* classesPath, const char* materialsPath) {
+bool Composed_Load(const char* classesPath, const char* materialsPath, const char* gemsPath) {
     gLoaded = true;
-    gClasses.clear(); gMaterials.clear();
+    gClasses.clear(); gMaterials.clear(); gGems.clear();
     bool ok = true;
     {
         std::ifstream f(classesPath);
@@ -84,7 +85,23 @@ bool Composed_Load(const char* classesPath, const char* materialsPath) {
             gMaterials[m.id] = m;
         }
     }
-    return ok && !gClasses.empty() && !gMaterials.empty();
+    {
+        std::ifstream f(gemsPath);
+        if (!f) { LOG_ERROR("Composed", "%s: not found\n", gemsPath); ok = false; }
+        std::string line;
+        while (std::getline(f, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto p = Split(line, '|');
+            if (p.size() < 7) continue;
+            GemDef d;
+            d.id = p[0]; d.label = p[1]; d.status = p[2];
+            d.durability = (float)atof(p[3].c_str()); d.damage = (float)atof(p[4].c_str()); d.poise = (float)atof(p[5].c_str());
+            d.mineTier = atoi(p[6].c_str());
+            gGems[d.id] = d;
+        }
+    }
+    return ok && !gClasses.empty() && !gMaterials.empty() && !gGems.empty();
 }
 
 bool Composed_Is(const std::string& id) { EnsureLoaded(); return gClasses.count(id) > 0; }
@@ -133,7 +150,8 @@ AnvilStrike Composed_AnvilStrike(const std::string& heldId, const std::string& h
     return t >= metalTier ? AnvilStrike::Ok : AnvilStrike::TooWeak;
 }
 
-bool Composed_IsGem(const std::string& id) { return id == "ruby" || id == "sapphire" || id == "emerald" || id == "amethyst" || id == "quartz"; }
+const GemDef* Composed_Gem(const std::string& id) { EnsureLoaded(); auto it = gGems.find(id); return it == gGems.end() ? nullptr : &it->second; }
+bool Composed_IsGem(const std::string& id) { return Composed_Gem(id) != nullptr; }
 
 std::string Composed_SetGem(const std::string& cls, const std::string& data, const std::string& gem) {
     if (!Composed_IsGem(gem)) return {};
@@ -145,13 +163,9 @@ std::string Composed_SetGem(const std::string& cls, const std::string& data, con
     return ItemData::Set(data, "j", j);
 }
 
-std::string Composed_GemText(const std::string& id) { // (#1219, combat doc: GUESS effects)
-    if (id == "ruby") return "Ruby (burns)";
-    if (id == "sapphire") return "Sapphire (chills)";
-    if (id == "emerald") return "Emerald (+25% durability)";
-    if (id == "amethyst") return "Amethyst (shocks)";
-    if (id == "quartz") return "Quartz (+50% poise damage)";
-    return id;
+std::string Composed_GemText(const std::string& id) { // (#1219, combat doc: GUESS effects) the labels come from gems.txt (#2232)
+    const GemDef* d = Composed_Gem(id);
+    return d ? d->label : id;
 }
 
 namespace {
@@ -559,5 +573,19 @@ TEST(Composed, PartsTextShowsQualityOnRarityCopies) {
     EXPECT_NE(t.find("quality 100%"), std::string::npos) << t;
     EXPECT_EQ(t.find("Common"), std::string::npos) << t;
     EXPECT_NE(Composed_PartsText("weapon_sword", ItemData::Set(ItemData::Set(sword, "r", "2"), "q", "110")).find("quality 110%"), std::string::npos);
+}
+
+// (#2232) The gem table (resources/data/gems.txt): the eight gems a socket takes, each with a label of its own.
+TEST(Composed, GemsComeFromTheDataTable) {
+    ASSERT_TRUE(Composed_Load());
+    const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+    for (const char* g : gems) {
+        EXPECT_TRUE(Composed_IsGem(g)) << g << " is in the table";
+        EXPECT_NE(Composed_GemText(g), g) << g << " has a label";
+    }
+    EXPECT_FALSE(Composed_IsGem("stone")) << "a part material is no gem";
+    EXPECT_FALSE(Composed_IsGem("topaz")) << "not in the table";
+    EXPECT_EQ(Composed_GemText("topaz"), "topaz");
+    EXPECT_EQ(ItemData::Get(Composed_SetGem("weapon_sword", Composed_MakeData("steel"), "ruby"), "j"), "ruby") << "a table gem sockets";
 }
 #endif
