@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-04 b86e3ffe ui-ux-session
 status: reviewed
 ---
-A focus item (wand, staff, scepter) does not carry its programs. An item record is too short (511 characters in a save slot and a grave token, 255 on the wire), so an inscribed focus carries only `b=<book id in base 36>` (at most 9 characters) and the program texts sit in the focus book table (`src/space/focusbooks.h`), owned by the server and saved with the world.
+A focus item (wand, staff, scepter) does not carry its programs. An item record is too short (511 characters in a save slot and a grave token, 255 on the wire), so an inscribed focus carries only `b=<book id in base 36>` (at most 9 characters) and the program texts sit in the focus book table (`src/space/focusbooks.h`), owned by the server and saved in each PLAYER RECORD (`FocusBooks_Save` is called from playerrecord.cpp, `FocusBooks_LoadLine` reads it back), not the main world file.
 
 **API:** `FocusBooks_New()` (id never 0, never reused), `FocusBooks_Has`, `FocusBooks_Get(book, slot)`, `FocusBooks_Set(book, slot, canonical)` (false for an unknown book, a bad slot, or text that is too long or holds white space or control characters), `FocusBooks_Mirror` (a client's copy: creates the book id the server named), `FocusBooks_Clear`, `FocusBooks_Count`. `Focus_BookId(record)`, `Focus_Record(book)`, `Focus_Program(focusType, book, slot)`.
 
