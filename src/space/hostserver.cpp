@@ -2448,6 +2448,8 @@ namespace {
                 plot = p->plots ? p->plots->byId(q.plot) : nullptr;
                 if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
                 if (!plot->canPlace(part)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
+            } else if (part.origin.x != 0 || part.origin.y != 0 || part.origin.z != 0) { // (#3466) a new plot's part sits on its anchor: reach and claims are checked there
+                RefusePart(conn, q.seq, NetPartRefusal::Blocked); return;
             }
             // Reach: the part's origin cell (in the plot, or from the new plot's anchor).
             const Vector3 cellCentre{ (part.origin.x + 0.5f) * kCellSize, (part.origin.y + 0.5f) * kCellSize, (part.origin.z + 0.5f) * kCellSize };
