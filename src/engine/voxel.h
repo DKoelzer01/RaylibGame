@@ -601,6 +601,7 @@ struct ChunkMeshData {
     float buildMs = 0.0f;
     float sampleMs = 0.0f;                 // part of buildMs spent sampling the density field
     float priority = 0.0f;                 // as requested: < 0 edits (urgent), else distance / (1 + level) (#258 upload order)
+    uint64_t editRev = 0; // (#3679) edit-log revision when the build was requested
     // Water (#360): the snapshot the water was meshed from (newer water wins), a water-only rebuild, and the cache
     // a water-only rebuild needs (set when the chunk touches simulated water).
     uint64_t waterSeq = 0;

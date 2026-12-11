@@ -864,6 +864,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     }
     std::shared_ptr<const DensityField> field = p.field;
     std::shared_ptr<const TerrainDeltas> edits = p.edits;
+    const uint64_t rev = p.editLog.revision();
     const uint64_t id = p.id;
     Chunk& node = *p.nodes.at(key);
     node.background = priority >= kBackgroundPriority;
@@ -877,7 +878,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
     JobSystem::tagNext(JobTag::ChunkPrep);
-    Jobs().submit(priority, [field, edits, id, key, version, wanted, gpu, priority, token] {
+    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
         TraceMark(id, key, &NodeTrace::prep);
@@ -886,6 +887,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         data.key = key;
         data.version = version;
         data.priority = priority;
+        data.editRev = rev;
         const auto* pf = gpu ? dynamic_cast<const PlanetField*>(field.get()) : nullptr;
         if (pf) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -1639,6 +1641,7 @@ static void IntegrateResult(const ChunkMeshData& r) {
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
     it->second->setMesh(r);
+    if (!r.waterOnly) it->second->builtEditRev = r.editRev; // water-only results don't rebuild ground
     TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
         if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready; // (#294 progress)
@@ -2232,6 +2235,19 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
 void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { ApplyTerrainEdits(p, &edit, 1, cause); }
 
 uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
+
+DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
+    DrawnOver d;
+    for (Chunk* c : p.drawList) {
+        const Vector3 o = c->key.origin();
+        const Vector3 hi = Vector3AddValue(o, c->key.size());
+        if (local.x < o.x || local.x > hi.x || local.y < o.y || local.y > hi.y || local.z < o.z || local.z > hi.z) continue;
+        ++d.nodes;
+        if (c->key.level < d.finestLevel) d.finestLevel = c->key.level;
+        if (!c->ready) ++d.notReady; else if (c->builtEditRev < minRev) ++d.stale;
+    }
+    return d;
+}
 
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
 static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
