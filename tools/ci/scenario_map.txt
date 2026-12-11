@@ -47,6 +47,8 @@ DEFAULT | tag:world
 ^src/(engine|space)/(net[a-z]*|hostserver|hostprocess|serveradmin|claims|mpbots|gamesave)\.(h|cpp)$|^tools/test_(server|join)\.sh$ | SERVER,tag:world
 # The HUD and the maps.
 ^src/space/(navigation|mapfeatures|gameui|hotbar|statusbar|uipalette|itemicons)\.(h|cpp)$|^resources/data/map_colours | ui/map-live,ui/status-bar
+# (#3699) The save/reload region checksum gate.
+^tests/scenarios/net_region_checksum\.cpp$ | net/region-checksum-reload
 # Inventory and saves.
 ^src/(engine|space)/(inventory|itemdata|gamesave|survival)\.(h|cpp)$ | tag:craft,tag:world
 # Farming, food and the magic side of crafting.
