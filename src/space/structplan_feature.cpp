@@ -13,8 +13,11 @@
 namespace {
 uint8_t FeatureMaterial(const std::string& item) { return (uint8_t)std::max(0, BuildMaterialForItem(item.c_str())); }
 
+// (#3563) cell -> bu index, floor.
+static int SpBuIdx(int c, int u) { return c >= 0 ? c / u : -((-c + u - 1) / u); }
+
 // 1 + the highest footprint cell y of the role's parts inside V's cell rect; -1 if there are none.
-int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V) {
+int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V, int u) {
     int top = -1;
     std::vector<std::pair<Int3, CellShape>> fp;
     for (size_t i = 0; i < out.parts.size() && i < out.roles.size(); ++i) {
@@ -22,7 +25,7 @@ int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V) {
         fp.clear();
         Plot::Footprint(out.parts[i], fp);
         for (const auto& c : fp)
-            if (c.first.x >= 2 * V.x && c.first.x < 2 * (V.x + V.w) && c.first.z >= 2 * V.y && c.first.z < 2 * (V.y + V.h))
+            if (c.first.x >= u * V.x && c.first.x < u * (V.x + V.w) && c.first.z >= u * V.y && c.first.z < u * (V.y + V.h))
                 top = std::max(top, c.first.y);
     }
     return top < 0 ? -1 : top + 1;
@@ -33,7 +36,7 @@ int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V) {
 // (inside a volume rect or held by an existing part's footprint): nothing is added then. The chimney is a 1 x 2 cell
 // Cube column hugging the end wall (2 cells across the ridge, 1 cell of depth), the smokestack a 2x2x2 Block stack.
 static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uint8_t plinthM, uint8_t accentM, uint8_t trimM,
-                     bool chimney, bool plusSide, bool alongX, int plinthCourses) {
+                     bool chimney, bool plusSide, bool alongX, int plinthCourses, int u) {
     // Occupancy: every cell of every existing part (parts added earlier this call are in out.parts too).
     std::set<std::array<int, 3>> occupied;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -42,26 +45,26 @@ static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uin
         Plot::Footprint(part, fp);
         for (const auto& c : fp) occupied.insert({ c.first.x, c.first.y, c.first.z });
     }
-    // The cells over y in [0, top) must stay clear of volumes and parts: the chimney's 2 cells (the depth bu nearest
-    // the wall, the 2 along bu), the smokestack's 4 (2bx..2bx+1, 2bz..2bz+1).
-    // Chimney: 1 cell of depth (cell 2*end+1 on the minus side, 2*end on the plus side) x the 2 along cells (manual fix of
+    // The cells over y in [0, top) must stay clear of volumes and parts: the chimney's u cells (the depth bu nearest
+    // the wall, the u along bu), the smokestack's u*u cells (u*bx..u*bx+u-1, u*bz..u*bz+u-1).
+    // Chimney: 1 cell of depth (cell u*end+u-1 on the minus side, u*end on the plus side) x the u along cells (manual fix of
     // the worker's 1 x 1 footprint, which also offset both axes).
-    const int dOff = plusSide ? 0 : 1;
-    const int cx0 = 2 * bx + (chimney && alongX ? dOff : 0);
-    const int cz0 = 2 * bz + (chimney && !alongX ? dOff : 0);
-    const int w = !chimney ? 2 : (alongX ? 1 : 2), d = !chimney ? 2 : (alongX ? 2 : 1);
+    const int dOff = plusSide ? 0 : u - 1;
+    const int cx0 = u * bx + (chimney && alongX ? dOff : 0);
+    const int cz0 = u * bz + (chimney && !alongX ? dOff : 0);
+    const int w = !chimney ? u : (alongX ? 1 : 2), d = !chimney ? u : (alongX ? 2 : 1);
     for (int y = 0; y < top; ++y)
         for (int dx = 0; dx < w; ++dx)
             for (int dz = 0; dz < d; ++dz) {
                 const int x = cx0 + dx, z = cz0 + dz;
                 for (const SpRect& R : m.volumes)
-                    if (x >= 2 * R.x && x < 2 * (R.x + R.w) && z >= 2 * R.y && z < 2 * (R.y + R.h)) return false;
+                    if (x >= u * R.x && x < u * (R.x + R.w) && z >= u * R.y && z < u * (R.y + R.h)) return false;
                 if (occupied.count({ x, y, z })) return false;
             }
     if (chimney) {
-        // One Cube per cell: w x d cells for each y in [0, top); the course is y / 2.
+        // One Cube per cell: w x d cells for each y in [0, top); the course is y / u.
         for (int y = 0; y < top; ++y) {
-            const int course = y / 2;
+            const int course = y / u;
             uint8_t mat = (course < plinthCourses || accentM == 0) ? plinthM : accentM; // accent not a build material: plinth
             for (int dx = 0; dx < w; ++dx)
                 for (int dz = 0; dz < d; ++dz) {
@@ -71,12 +74,12 @@ static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uin
         }
         return true;
     }
-    // n = (top + 1) / 2 Blocks, origin (2bx, 2c, 2bz), c in 0..n-1.
-    const int n = (top + 1) / 2;
+    // n = (top + u - 1) / u Blocks, origin (u*bx, u*c, u*bz), c in 0..n-1.
+    const int n = (top + u - 1) / u;
     for (int c = 0; c < n; ++c) {
         uint8_t mat = plinthM;
         if (c % 4 == 3 && c > 0) mat = trimM;
-        out.parts.push_back(Part{ PartType::Block, { 2 * bx, 2 * c, 2 * bz }, 0, mat });
+        out.parts.push_back(Part{ PartType::Block, { u * bx, u * c, u * bz }, 0, mat });
         out.roles.push_back(SpRole::Column);
     }
     return true;
@@ -84,6 +87,7 @@ static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uin
 
 void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
     if (m.volumes.empty()) return;
+    const int u = SpUnit(p); // (#3563) cells per bu
     const bool chimney = std::find(p.features.begin(), p.features.end(), "chimney") != p.features.end();
     const bool smokestack = std::find(p.features.begin(), p.features.end(), "smokestack") != p.features.end();
     if (!chimney && !smokestack) return;
@@ -97,14 +101,14 @@ void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingS
     const uint8_t accentM = FeatureMaterial(st.palette.accent);
     const uint8_t trimM = FeatureMaterial(st.palette.trim);
     // wallTop (cells): 1 + the highest Wall footprint y inside V's cell rect, else one storey.
-    const int wb = RoleTopBase(out, SpRole::Wall, V);
+    const int wb = RoleTopBase(out, SpRole::Wall, V, u);
     const int wallTop = wb >= 0 ? wb : st.storeyCells;
     // The ends to try, in the feature's order: chimney minus first, smokestack plus first.
     const int order[2] = { chimney ? minus : plus, chimney ? plus : minus };
     // The stack's height (cells), from the walls and the roofs over volume 0.
     int top;
     if (chimney) {
-        const int rb = RoleTopBase(out, SpRole::Roof, V);
+        const int rb = RoleTopBase(out, SpRole::Roof, V, u);
         const int roofTop = rb >= 0 ? rb : wallTop;
         top = roofTop + 2; // cells: the stack rises 1 m over the roof
     } else {
@@ -123,9 +127,9 @@ void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingS
                 if (c < lo || c > hi) continue;
                 const int bx = alongX ? end : c;
                 const int bz = alongX ? c : end;
-                // The chimney's depth bu is the one nearest the wall: 2*end+1 on the minus side, 2*end on the plus side.
+                // The chimney's depth bu is the one nearest the wall: u*end+u-1 on the minus side, u*end on the plus side.
                 const bool plusSide = end == plus;
-                if (AddStack(out, m, bx, bz, top, plinthM, accentM, trimM, chimney, plusSide, alongX, st.plinthCourses)) done = true;
+                if (AddStack(out, m, bx, bz, top, plinthM, accentM, trimM, chimney, plusSide, alongX, st.plinthCourses, u)) done = true;
             }
         if (done) break;
     }
@@ -182,5 +186,66 @@ TEST(StructShell, ChimneyFromFeature) {
     RunFeatureLoop({ "hall", "depot", "workshop" }, "steampunk", "smokestack", builtSteampunk);
     EXPECT_GE(builtMedieval, 30);
     EXPECT_GE(builtSteampunk, 30);
+}
+
+TEST(StructShell, AddStackGridUnit) {
+    // Smokestack: one Block per u cells tall, at u*bx, u*c, u*bz.
+    SpMass m;
+    {
+        SpBuilt out;
+        EXPECT_TRUE(AddStack(out, m, 1, 0, 4, 0, 0, 0, false, true, true, 0, 2));
+        ASSERT_EQ(out.parts.size(), 2u);
+        EXPECT_EQ(out.parts[0].type, PartType::Block);
+        EXPECT_EQ(out.parts[1].type, PartType::Block);
+        EXPECT_EQ(out.parts[0].origin, (Int3{ 2, 0, 0 }));
+        EXPECT_EQ(out.parts[1].origin, (Int3{ 2, 2, 0 }));
+        ASSERT_EQ(out.roles.size(), 2u);
+        EXPECT_EQ(out.roles[0], SpRole::Column);
+        EXPECT_EQ(out.roles[1], SpRole::Column);
+    }
+    {
+        SpBuilt out;
+        EXPECT_TRUE(AddStack(out, m, 1, 0, 4, 0, 0, 0, false, true, true, 0, 1));
+        ASSERT_EQ(out.parts.size(), 4u);
+        EXPECT_EQ(out.parts[0].origin, (Int3{ 1, 0, 0 }));
+        EXPECT_EQ(out.parts[1].origin, (Int3{ 1, 1, 0 }));
+        EXPECT_EQ(out.parts[2].origin, (Int3{ 1, 2, 0 }));
+        EXPECT_EQ(out.parts[3].origin, (Int3{ 1, 3, 0 }));
+    }
+
+    // RoleTopBase: the bu-space V rect scaled by u.
+    {
+        SpBuilt out;
+        out.parts.push_back(Part{ PartType::Block, { 2, 0, 0 }, 0, 0 });
+        out.roles.push_back(SpRole::Wall);
+        EXPECT_GT(RoleTopBase(out, SpRole::Wall, SpRect{ 1, 0, 1, 1 }, 2), 0);
+        EXPECT_EQ(RoleTopBase(out, SpRole::Wall, SpRect{ 0, 0, 1, 1 }, 2), -1);
+        EXPECT_GT(RoleTopBase(out, SpRole::Wall, SpRect{ 2, 0, 1, 1 }, 1), 0);
+        EXPECT_EQ(RoleTopBase(out, SpRole::Wall, SpRect{ 2, 0, 1, 1 }, 2), -1);
+    }
+
+    // Determinism: the same brief and seed build the same parts in the same order.
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        SiteBrief b;
+        b.building = "hall";
+        b.culture = "medieval";
+        b.size = "small";
+        b.storeys = 2;
+        SpBuilt out0, out1;
+        std::vector<SpIssue> is0, is1;
+        ASSERT_TRUE(StructPlan_BuildV2(b, seed, out0, is0));
+        ASSERT_TRUE(StructPlan_BuildV2(b, seed, out1, is1));
+        ASSERT_EQ(out0.parts.size(), out1.parts.size());
+        ASSERT_EQ(out0.roles.size(), out1.roles.size());
+        for (size_t i = 0; i < out0.parts.size(); ++i) {
+            EXPECT_EQ(out0.parts[i].type, out1.parts[i].type) << " part " << i;
+            EXPECT_EQ(out0.parts[i].origin.x, out1.parts[i].origin.x) << " part " << i;
+            EXPECT_EQ(out0.parts[i].origin.y, out1.parts[i].origin.y) << " part " << i;
+            EXPECT_EQ(out0.parts[i].origin.z, out1.parts[i].origin.z) << " part " << i;
+            EXPECT_EQ(out0.parts[i].orient, out1.parts[i].orient) << " part " << i;
+            EXPECT_EQ(out0.parts[i].material, out1.parts[i].material) << " part " << i;
+            EXPECT_EQ(out0.roles[i], out1.roles[i]) << " part " << i;
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

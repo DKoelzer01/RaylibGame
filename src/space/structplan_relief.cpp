@@ -33,15 +33,18 @@ static uint8_t SpOrientX(Int3 dir) {
 // A volume rect in bu, as SpCellIn reads it (the shell's own SpCellIn is file-local).
 static bool SpCellIn(const SpRect& r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
 
+// (#3563) cell -> bu index, floor.
+static int SpBuIdx(int c, int u) { return c >= 0 ? c / u : -((-c + u - 1) / u); }
+
 // One part, or nothing: false and nothing added when a cell is taken (in occ, or, for a part outside, under a volume
 // rect of m), else the part and its role go in and its cells become taken.
-bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside) {
+bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside, int u) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(part, fp);
     for (const auto& c : fp) {
         if (occ.cells.count({ c.first.x, c.first.y, c.first.z })) return false;
         if (outside) {
-            const int bx = c.first.x >> 1, bz = c.first.z >> 1; // floor(x/2), floor(z/2) (a cell at -1 is in bu -1): 1 bu = 2 cells (manual edit: truncating division was wrong below 0)
+            const int bx = SpBuIdx(c.first.x, u), bz = SpBuIdx(c.first.z, u); // (#3563) floor(x/u), floor(z/u): a cell below 0 is in a negative bu
             for (const SpRect& v : m.volumes)
                 if (SpCellIn(v, bx, bz)) return false;
         }
@@ -82,6 +85,7 @@ static bool SpOuterFace(const SpMass& m, int bx, int bz, int& nx, int& nz) {
 // (#3244 P0) The relief steps around the building; the steps themselves come later.
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out) {
     (void)brief;
+    const int u = SpUnit(p); // (#3563) cells per bu
 
     // Rebuild the occupancy set from every part currently in `out`.
     auto rebuildOcc = [&out]() {
@@ -102,31 +106,31 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
             const Int3 pos = out.parts[i].origin;
-            if (pos.y < st.storeyCells || (pos.y & 1)) continue;
-            const int bx = pos.x / 2, bz = pos.z / 2;
+            if (pos.y < st.storeyCells || pos.y % u != 0) continue;
+            const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
 
             int nx = 0, nz = 0;
             if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
-            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
             const Int3 lx = { nz, 0, -nx };
             const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
             if (o == 255) continue;
 
             const Part panelPart{ PartType::Panel2, placeInBox(PartType::Panel2, o, { x0, pos.y, z0 }), o, out.parts[i].material };
-            const bool panelAdded = SpTryAdd(out, occ, m, panelPart, SpRole::Wall, true);
+            const bool panelAdded = SpTryAdd(out, occ, m, panelPart, SpRole::Wall, true, u);
 
             if (panelAdded && pos.y == st.storeyCells) {
                 const int buIndex = (nx != 0) ? pos.z : pos.x;
-                if ((buIndex / 2) % 2 == 0) {
+                if (SpBuIdx(buIndex, u) % 2 == 0) {
                     const int corbelM = BuildMaterialForItem(st.palette.floor.c_str());
                     if (corbelM >= 0) {
                         const Int3 cell = (nx != 0) ? Int3{ x0, pos.y - 1, pos.z } : Int3{ pos.x, pos.y - 1, z0 };
                         const uint8_t oCorbel = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
                         if (oCorbel != 255) {
                             const Part corbelPart{ PartType::Slab, placeInBox(PartType::Slab, oCorbel, cell), oCorbel, (uint8_t)corbelM };
-                            SpTryAdd(out, occ, m, corbelPart, SpRole::Trim, true);
+                            SpTryAdd(out, occ, m, corbelPart, SpRole::Trim, true, u);
                         }
                     }
                 }
@@ -144,20 +148,20 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         for (size_t i = 0; i < n0; ++i) {
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Plinth) continue;
             const Int3 pos = out.parts[i].origin;
-            if (pos.y >= 2 * P || (pos.y & 1)) continue;
-            const int bx = pos.x / 2, bz = pos.z / 2;
+            if (pos.y >= u * P || pos.y % u != 0) continue;
+            const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
 
             int nx = 0, nz = 0;
             if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
-            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
             const Int3 lx = { nz, 0, -nx }; // Panel2's 2 cells run across the face, its thickness (local +z) outward
             const uint8_t o = SpOrientXY(lx, Int3{ 0, 1, 0 });
             if (o == 255) continue;
 
             const Int3 origin = placeInBox(PartType::Panel2, o, { x0, pos.y, z0 });
-            SpTryAdd(out, occ, m, Part{ PartType::Panel2, origin, o, (uint8_t)plM }, SpRole::Plinth, true);
+            SpTryAdd(out, occ, m, Part{ PartType::Panel2, origin, o, (uint8_t)plM }, SpRole::Plinth, true, u);
         }
     }
 
@@ -171,13 +175,13 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall) continue;
             const Int3 pos = out.parts[i].origin;
             if (pos.y < st.storeyCells || pos.y % st.storeyCells != 0) continue;
-            const int bx = pos.x / 2, bz = pos.z / 2;
+            const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
 
             int nx = 0, nz = 0;
             if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
-            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
             const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 }); // local +x outward, up
             if (o == 255) continue;
 
@@ -191,7 +195,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 cells[1] = { pos.x + 1, pos.y, z0 };
             }
             for (const Int3& cell : cells)
-                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true, u);
         }
     }
 
@@ -208,20 +212,20 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             for (size_t j = 0; j < n0; ++j) {
                 if (out.parts[j].type != PartType::Block) continue;
                 if (out.roles[j] != SpRole::Wall && out.roles[j] != SpRole::Plinth) continue;
-                if (out.parts[j].origin.x == pos.x && out.parts[j].origin.z == pos.z && out.parts[j].origin.y == pos.y + 2) {
+                if (out.parts[j].origin.x == pos.x && out.parts[j].origin.z == pos.z && out.parts[j].origin.y == pos.y + u) {
                     isTop = false;
                     break;
                 }
             }
             if (!isTop) continue;
 
-            const int bx = pos.x / 2, bz = pos.z / 2;
+            const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
 
             int nx = 0, nz = 0;
             if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
-            const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-            const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+            const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+            const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
 
             // The two outer-row cells along the wall
             Int3 cells[2];
@@ -234,13 +238,13 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 if (st.construction != "prefab") {
                     const uint8_t o = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
                     if (o != 255)
-                        SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true);
+                        SpTryAdd(out, occ, m, Part{ PartType::Panel, placeInBox(PartType::Panel, o, cell), o, (uint8_t)trimM }, SpRole::Trim, true, u);
                 }
                 // (b) Slab at cell shifted up one, upside-down
                 const Int3 cellUp = { cell.x, cell.y + 1, cell.z };
                 const uint8_t oS = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, -1, 0 });
                 if (oS != 255)
-                    SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oS, cellUp), oS, (uint8_t)trimM }, SpRole::Trim, true);
+                    SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oS, cellUp), oS, (uint8_t)trimM }, SpRole::Trim, true, u);
             }
         }
     }
@@ -263,7 +267,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             std::vector<std::pair<Int3, CellShape>> fp;
             Plot::Footprint(out.parts[i], fp);
             for (const auto& c : fp) {
-                const int bx = c.first.x >> 1, bz = c.first.z >> 1;
+                const int bx = SpBuIdx(c.first.x, u), bz = SpBuIdx(c.first.z, u);
                 wallMap[{ bx, 0, bz }] = i;
             }
         }
@@ -276,7 +280,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             Plot::Footprint(out.parts[i], fp);
             if (fp.size() != 1) continue;
             const Int3 c = fp[0].first;
-            const int cbx = c.x >> 1, cbz = c.z >> 1;
+            const int cbx = SpBuIdx(c.x, u), cbz = SpBuIdx(c.z, u);
             bool inside = false;
             for (const SpRect& v : m.volumes)
                 if (SpCellIn(v, cbx, cbz)) {
@@ -286,14 +290,14 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (inside) continue;
 
             for (const Int3& d : dirs) {
-                const int nbx = (c.x - d.x) >> 1, nbz = (c.z - d.z) >> 1;
+                const int nbx = SpBuIdx(c.x - d.x, u), nbz = SpBuIdx(c.z - d.z, u);
                 if (wallMap.count({ nbx, 0, nbz }) == 0) continue;
                 const int t = d.x != 0 ? c.z : c.x;
                 if ((t & 3) != 0) continue;
                 const Int3 corbelCell = { c.x, c.y - 1, c.z };
                 const uint8_t o = SpOrientXY(Int3{ -d.z, 0, d.x }, Int3{ 0, -1, 0 });
                 if (o == 255) continue;
-                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, corbelCell), o, (uint8_t)corbelM }, SpRole::Trim, true);
+                SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, o, corbelCell), o, (uint8_t)corbelM }, SpRole::Trim, true, u);
                 break;
             }
         }
@@ -307,8 +311,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         if (hoodItem.find("_log") != std::string::npos) hoodItem = "oak_planks"; // a cut log strip shows end-grain discs
         const int hoodM = BuildMaterialForItem(hoodItem.c_str());
         if (hoodM >= 0) {
-            const int dl = std::min(st.storeyCells / 2 - 1, (st.doorH + 1) / 2);
-            const int lintelY = 2 * dl;
+            const int dl = std::min(st.storeyCells / u - 1, (st.doorH + u - 1) / u);
+            const int lintelY = u * dl;
             const size_t n0 = out.parts.size();
 
             for (size_t i = 0; i < n0; ++i) {
@@ -318,18 +322,18 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 if (!isLintel) continue;
                 const Int3 pos = out.parts[i].origin;
                 if (pos.y != lintelY) continue;
-                if ((pos.x & 1) || (pos.z & 1)) continue;
+                if (pos.x % u != 0 || pos.z % u != 0) continue;
 
                 // Check the 8 cells one course below (y-2 to y-1, x to x+1, z to z+1) are all empty (open door gap).
                 bool openGap = true;
-                for (int a = 0; a < 2 && openGap; ++a)
-                    for (int b = 0; b < 2 && openGap; ++b)
-                        for (int c = 0; c < 2 && openGap; ++c)
-                            if (occ.cells.count({ pos.x + a, pos.y - 2 + b, pos.z + c }))
+                for (int a = 0; a < u && openGap; ++a)
+                    for (int b = 0; b < u && openGap; ++b)
+                        for (int c = 0; c < u && openGap; ++c)
+                            if (occ.cells.count({ pos.x + a, pos.y - u + b, pos.z + c }))
                                 openGap = false;
                 if (!openGap) continue;
 
-                const int bx = pos.x / 2, bz = pos.z / 2;
+                const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
                 bool openModule = false; // a gantry or porch has no door: its runway / roof edge is not a lintel
                 for (size_t v = 0; v < m.volumes.size() && v < m.kinds.size(); ++v)
                     if ((m.kinds[v] == "gantry" || m.kinds[v] == "porch") && SpCellIn(m.volumes[v], bx, bz)) { openModule = true; break; }
@@ -338,19 +342,19 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
 
                 // Hood cells: the 4 outer-row cells along the wall at lintelY + 1, one cell above the lintel base so a player on the door step (feet 1 cell up) keeps 3 cells of headroom.
-                const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-                const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+                const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+                const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
                 Int3 cells[4];
                 if (nx != 0) {
                     cells[0] = { x0, lintelY + 1, pos.z - 1 };
                     cells[1] = { x0, lintelY + 1, pos.z };
                     cells[2] = { x0, lintelY + 1, pos.z + 1 };
-                    cells[3] = { x0, lintelY + 1, pos.z + 2 };
+                    cells[3] = { x0, lintelY + 1, pos.z + u };
                 } else {
                     cells[0] = { pos.x - 1, lintelY + 1, z0 };
                     cells[1] = { pos.x, lintelY + 1, z0 };
                     cells[2] = { pos.x + 1, lintelY + 1, z0 };
-                    cells[3] = { pos.x + 2, lintelY + 1, z0 };
+                    cells[3] = { pos.x + u, lintelY + 1, z0 };
                 }
 
                 int doorStoreys = 1;
@@ -365,7 +369,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                         for (const Int3& cell : { cells[0], cells[3] }) {
                             for (int y = 0; y <= lintelY; ++y) {
                                 Int3 pcell = { cell.x, y, cell.z };
-                                SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, pcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                                SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, pcell), po, (uint8_t)hoodM }, SpRole::Trim, true, u);
                             }
                         }
                     }
@@ -374,7 +378,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                     const uint8_t so = SpOrientXY(Int3{ 1, 0, 0 }, Int3{ 0, -1, 0 });
                     if (so != 255) {
                         for (const Int3& cell : cells)
-                            SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true);
+                            SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, so, cell), so, (uint8_t)hoodM }, SpRole::Trim, true, u);
                     }
 
                     // The brackets: a Post under each shelf end where the wall cell behind it is solid.
@@ -384,7 +388,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                         if (!occ.cells.count({ bcell.x - nx, bcell.y, bcell.z - nz })) continue;
                         const uint8_t po = SpOrientXY(Int3{ nx, 0, nz }, Int3{ 0, 1, 0 });
                         if (po == 255) continue;
-                        SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, bcell), po, (uint8_t)hoodM }, SpRole::Trim, true);
+                        SpTryAdd(out, occ, m, Part{ PartType::Post, placeInBox(PartType::Post, po, bcell), po, (uint8_t)hoodM }, SpRole::Trim, true, u);
                     }
                 }
             }
@@ -401,8 +405,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             for (size_t i = 0; i < n0; ++i) {
                 if (out.parts[i].type != PartType::Block || out.roles[i] != SpRole::Wall || out.parts[i].material != wallM) continue;
                 const Int3 pos = out.parts[i].origin;
-                if ((pos.x & 1) || (pos.y & 1) || (pos.z & 1)) continue;
-                const int bx = pos.x / 2, bz = pos.z / 2;
+                if (pos.x % u != 0 || pos.y % u != 0 || pos.z % u != 0) continue;
+                const int bx = SpBuIdx(pos.x, u), bz = SpBuIdx(pos.z, u);
 
                 int nx = 0, nz = 0;
                 if (!SpOuterFace(m, bx, bz, nx, nz)) continue;
@@ -415,10 +419,10 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
                 const uint8_t o = SpOrientXY(lx, up);
                 if (o == 255) continue;
 
-                const int x0 = nx > 0 ? pos.x + 2 : nx < 0 ? pos.x - 1 : pos.x;
-                const int z0 = nz > 0 ? pos.z + 2 : nz < 0 ? pos.z - 1 : pos.z;
+                const int x0 = nx > 0 ? pos.x + u : nx < 0 ? pos.x - 1 : pos.x;
+                const int z0 = nz > 0 ? pos.z + u : nz < 0 ? pos.z - 1 : pos.z;
                 const Int3 origin = placeInBox(PartType::Brace, o, { x0, pos.y, z0 });
-                SpTryAdd(out, occ, m, Part{ PartType::Brace, origin, o, (uint8_t)trimM }, SpRole::Trim, true);
+                SpTryAdd(out, occ, m, Part{ PartType::Brace, origin, o, (uint8_t)trimM }, SpRole::Trim, true, u);
             }
         }
     }
@@ -460,8 +464,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             for (const auto& c : fp) {
                 if (c.first.y != yb) continue;
                 for (const Int3& d : dirs) {
-                    const int bx = (c.first.x + 2 * d.x) >> 1;
-                    const int bz = (c.first.z + 2 * d.z) >> 1;
+                    const int bx = SpBuIdx(c.first.x + 2 * d.x, u);
+                    const int bz = SpBuIdx(c.first.z + 2 * d.z, u);
                     bool inside = false;
                     for (const SpRect& v : m.volumes)
                         if (SpCellIn(v, bx, bz)) {
@@ -513,7 +517,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         for (size_t k = 0; k < boxes.size(); ++k) {
             const Int3 b = boxes[k].first;
             if (oakO == 255) break;
-            if (!SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oakO, b), oakO, (uint8_t)oakM }, SpRole::Trim, true)) continue;
+            if (!SpTryAdd(out, occ, m, Part{ PartType::Slab, placeInBox(PartType::Slab, oakO, b), oakO, (uint8_t)oakM }, SpRole::Trim, true, u)) continue;
             const Int3 n = boxes[k].second; // the unit step out of the wall
             const Int3 up = Int3{ 0, 1, 0 };
             // Both put the Corner's high edge at the wall; they mirror each other along the wall. (Manual visual tuning, part 12:
@@ -529,7 +533,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
             if (mat < 0) mat = greenM;
             if (mat < 0 || o == 255) continue;
             const Int3 cell = Int3{ b.x, b.y + 1, b.z };
-            SpTryAdd(out, occ, m, Part{ PartType::Corner, placeInBox(PartType::Corner, o, cell), o, (uint8_t)mat }, SpRole::Trim, true);
+            SpTryAdd(out, occ, m, Part{ PartType::Corner, placeInBox(PartType::Corner, o, cell), o, (uint8_t)mat }, SpRole::Trim, true, u);
         }
     }
 
@@ -578,8 +582,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         // Find outward direction: cell c+2d is in a bu inside no volume rect.
         bool found = false;
         for (const Int3& dir : dirs) {
-            const int bx = (bottomCells[0].x + 2 * dir.x) >> 1;
-            const int bz = (bottomCells[0].z + 2 * dir.z) >> 1;
+            const int bx = SpBuIdx(bottomCells[0].x + 2 * dir.x, u);
+            const int bz = SpBuIdx(bottomCells[0].z + 2 * dir.z, u);
             bool inside = false;
             for (const SpRect& v : m.volumes)
                 if (SpCellIn(v, bx, bz)) {
@@ -632,7 +636,7 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const int floorM = BuildMaterialForItem(st.palette.floor.c_str());
         if (floorM < 0) return;
 
-        if (!SpTryAdd(out, occ, m, Part{ PartType::Slab2, { minx, yb - 1, minz }, 0, (uint8_t)floorM }, SpRole::Trim, true)) // role Trim: a Floor role is a storey floor to the validators and tests (manual edit)
+        if (!SpTryAdd(out, occ, m, Part{ PartType::Slab2, { minx, yb - 1, minz }, 0, (uint8_t)floorM }, SpRole::Trim, true, u)) // role Trim: a Floor role is a storey floor to the validators and tests (manual edit)
             return;
 
         // (5) Rails: Board parts at y = yb.
@@ -642,8 +646,8 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const Int3 far0 = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
         const Int3 far1 = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
         const int vFar = SpOrientX(Int3{ -d.x, -d.y, -d.z });
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far0), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true);
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far1), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far0), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true, u);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far1), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true, u);
 
         // End rails: e = c1 - c0 (unit step).
         const Int3 e = { c1.x - c0.x, c1.y - c0.y, c1.z - c0.z };
@@ -652,15 +656,15 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const Int3 end0a = { c0.x + 2 * d.x, yb, c0.z + 2 * d.z };
         const Int3 end0b = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
         const int vEnd0 = SpOrientX(e);
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0a), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true);
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0b), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0a), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true, u);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0b), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true, u);
 
         // Second end: cells c1+2d and c1+3d with v = -e.
         const Int3 end1a = { c1.x + 2 * d.x, yb, c1.z + 2 * d.z };
         const Int3 end1b = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
         const int vEnd1 = SpOrientX(Int3{ -e.x, -e.y, -e.z });
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1a), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true);
-        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1b), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1a), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true, u);
+        SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1b), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true, u);
     }
 }
 
@@ -715,15 +719,54 @@ TEST(StructRelief, TryAdd) {
     SpMass m;
     m.volumes = { { 0, 0, 1, 1 } }; // the whole 2 x 2 bu footprint, so anything under it is inside a volume
 
-    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, SpRole::Wall, false));
-    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 4, 0, 0 }, 0, 0 }, SpRole::Wall, true));
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, SpRole::Wall, false, 2));
+    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 4, 0, 0 }, 0, 0 }, SpRole::Wall, true, 2));
     EXPECT_EQ(out.parts.size(), 2u);
-    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true));
-    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true));
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true, 2));
+    EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 1, 0, 1 }, 0, 0 }, SpRole::Wall, true, 2));
     // The spec also wants the same Cube with outside=false to succeed, but (1, 0, 1) is a cell of the Block already in
     // out, so occ refuses it whatever `outside` is. A free cell inside the volume rect shows the same switch instead:
     // (3, 0, 0) is refused with outside=true (its bu (1, 0) is in the rect) and taken with outside=false.
-    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 }, SpRole::Wall, false));
+    EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 }, SpRole::Wall, false, 2));
+}
+
+TEST(StructRelief, SpBuIdxGridUnit) {
+    EXPECT_EQ(SpBuIdx(0, 2), 0);
+    EXPECT_EQ(SpBuIdx(1, 2), 0);
+    EXPECT_EQ(SpBuIdx(2, 2), 1);
+    EXPECT_EQ(SpBuIdx(-1, 2), -1);
+    EXPECT_EQ(SpBuIdx(-3, 2), -2);
+    EXPECT_EQ(SpBuIdx(3, 1), 3);
+    EXPECT_EQ(SpBuIdx(-1, 1), -1);
+
+    // Determinism: the same brief and seed build the same parts twice.
+    bool sawParts = false;
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 1;
+
+        SpBuilt first, second;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, first, issues));
+        std::vector<SpIssue> issues2;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, second, issues2));
+
+        if (!first.parts.empty()) sawParts = true;
+        ASSERT_EQ(first.parts.size(), second.parts.size()) << "seed " << seed;
+        for (size_t i = 0; i < first.parts.size(); ++i) {
+            EXPECT_EQ((int)first.parts[i].type, (int)second.parts[i].type) << "seed " << seed << " part " << i;
+            EXPECT_EQ(first.parts[i].origin.x, second.parts[i].origin.x) << "seed " << seed << " part " << i;
+            EXPECT_EQ(first.parts[i].origin.y, second.parts[i].origin.y) << "seed " << seed << " part " << i;
+            EXPECT_EQ(first.parts[i].origin.z, second.parts[i].origin.z) << "seed " << seed << " part " << i;
+            EXPECT_EQ(first.parts[i].orient, second.parts[i].orient) << "seed " << seed << " part " << i;
+            EXPECT_EQ(first.parts[i].material, second.parts[i].material) << "seed " << seed << " part " << i;
+            EXPECT_EQ((int)first.roles[i], (int)second.roles[i]) << "seed " << seed << " part " << i;
+        }
+    }
+    EXPECT_TRUE(sawParts);
 }
 
 TEST(StructRelief, OuterFace) {

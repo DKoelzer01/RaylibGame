@@ -84,6 +84,9 @@ std::string WearItem(const Part& p) {
     return "stone_brick";
 }
 
+// (#3563) cell -> bu index, floor.
+static int SpBuIdx(int c, int u) { return c >= 0 ? c / u : -((-c + u - 1) / u); }
+
 } // namespace
 
 void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
@@ -91,6 +94,9 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
     if (w <= 0.f) return;
 
     if (out.parts.empty()) return;
+
+    const BuildingStyle* wsty = StructStyle_Get(brief.culture); // (#3563) grid from the culture, 2 when unknown
+    const int cellsPerBu = (wsty != nullptr) ? wsty->grid : 2;
 
     int topY = 1;
     for (const Part& p : out.parts) topY = std::max(topY, p.origin.y + 1);
@@ -152,7 +158,7 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
     if (hasRoof)
         for (size_t i = 0; i < out.parts.size(); ++i)
             if (out.roles[i] == SpRole::Roof && roofFalls(out.parts[i], 0.4f + 1.6f * StructWear_Durability(WearItem(out.parts[i]), brief.culture)))
-                holes.insert({ out.parts[i].origin.x / 2, out.parts[i].origin.z / 2 });
+                holes.insert({ SpBuIdx(out.parts[i].origin.x, cellsPerBu), SpBuIdx(out.parts[i].origin.z, cellsPerBu) });
 
     std::vector<Part> fallen; // removed Wall or Roof parts, in loop order
 
@@ -180,11 +186,11 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             // post, sill) in a column must not move where the column is cut, or the wall gets pits.
             float dCut = d;
             if (role == SpRole::Wall)
-                if (const BuildingStyle* wst = StructStyle_Get(brief.culture))
-                    dCut = 0.4f + 1.6f * StructWear_Durability(wst->palette.wall, brief.culture);
+                if (const BuildingStyle* wsty = StructStyle_Get(brief.culture))
+                    dCut = 0.4f + 1.6f * StructWear_Durability(wsty->palette.wall, brief.culture);
             const float s = w * rate / dCut;
-            const int bx = p.origin.x >= 0 ? p.origin.x / 2 : (p.origin.x - 1) / 2;
-            const int bz = p.origin.z >= 0 ? p.origin.z / 2 : (p.origin.z - 1) / 2;
+            const int bx = SpBuIdx(p.origin.x, cellsPerBu);
+            const int bz = SpBuIdx(p.origin.z, cellsPerBu);
             const float n = ValueNoise(seed, bx / 3.0f, bz / 3.0f); // 0..1
             drop = (1.0f - rise(p)) < s * (0.4f + 0.8f * n);
         } else {
@@ -193,7 +199,7 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
             for (int key : { p.origin.x, p.origin.y, p.origin.z, (int)p.type })
                 h = fmix32(h ^ ((uint32_t)key * 0x9e3779b1u));
             const float u = (h >> 8) * (1.0f / 16777216.0f);
-            if (role == SpRole::Floor && holes.count({ p.origin.x / 2, p.origin.z / 2 })) f = 2.0f * f;
+            if (role == SpRole::Floor && holes.count({ SpBuIdx(p.origin.x, cellsPerBu), SpBuIdx(p.origin.z, cellsPerBu) })) f = 2.0f * f;
             drop = u < f;
         }
 
@@ -309,7 +315,7 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
                                      std::make_pair(P.origin.x, P.origin.z - 2),
                                      std::make_pair(P.origin.x, P.origin.z + 2) }) {
                 const int cx = col.first, cz = col.second;
-                if (doorKeep.count({ cx / 2, cz / 2 })) continue;
+                if (doorKeep.count({ SpBuIdx(cx, cellsPerBu), SpBuIdx(cz, cellsPerBu) })) continue;
                 int y = -1;
                 for (int yy = 0; yy < 64; ++yy) {
                     if (occupied.count(std::make_tuple(cx, yy, cz))) continue;
@@ -1028,5 +1034,39 @@ TEST(StructWear, VinesGrowOnWornWalls) {
     }
     EXPECT_GT(sum05, 0u);
     EXPECT_GT(sum08, 0u);
+}
+
+TEST(StructWear, SpBuIdxGridUnit) {
+    EXPECT_EQ(SpBuIdx(0, 2), 0);
+    EXPECT_EQ(SpBuIdx(2, 2), 1);
+    EXPECT_EQ(SpBuIdx(-1, 2), -1);
+    EXPECT_EQ(SpBuIdx(-3, 2), -2);
+    EXPECT_EQ(SpBuIdx(2, 1), 2);
+    EXPECT_EQ(SpBuIdx(-1, 1), -1);
+
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 2;
+        brief.wear = 0.3f;
+
+        SpBuilt a, b;
+        std::vector<SpIssue> issa, issb;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, a, issa)) << "seed " << seed;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, b, issb)) << "seed " << seed;
+        ASSERT_EQ(a.parts.size(), b.parts.size()) << "seed " << seed;
+        for (size_t i = 0; i < a.parts.size(); ++i) {
+            EXPECT_EQ((int)a.parts[i].type, (int)b.parts[i].type) << "seed " << seed << " part " << i;
+            EXPECT_EQ(a.parts[i].origin.x, b.parts[i].origin.x) << "seed " << seed << " part " << i;
+            EXPECT_EQ(a.parts[i].origin.y, b.parts[i].origin.y) << "seed " << seed << " part " << i;
+            EXPECT_EQ(a.parts[i].origin.z, b.parts[i].origin.z) << "seed " << seed << " part " << i;
+            EXPECT_EQ((int)a.parts[i].orient, (int)b.parts[i].orient) << "seed " << seed << " part " << i;
+            EXPECT_EQ((int)a.parts[i].material, (int)b.parts[i].material) << "seed " << seed << " part " << i;
+            EXPECT_EQ((int)a.roles[i], (int)b.roles[i]) << "seed " << seed << " part " << i;
+        }
+        if (seed == 1) EXPECT_GT(a.parts.size(), 0u);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

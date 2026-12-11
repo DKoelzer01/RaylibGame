@@ -120,28 +120,31 @@ const PropEntry* FindRoomProps(const std::string& culture, const std::string& ta
 
 bool SpPlaced(const SpRect& r) { return r.w > 0 && r.h > 0; }
 
+// (#3563) cell -> bu index, floor.
+static int SpBuIdx(int c, int u) { return c >= 0 ? c / u : -((-c + u - 1) / u); }
+
 // Centre cell of a rect: clamped to interior.
-Int3 CentreCell(const SpRect& R) {
-    int cx = std::clamp(2 * R.x + R.w, 2 * R.x + 2, 2 * (R.x + R.w) - 3);
-    int cz = std::clamp(2 * R.y + R.h, 2 * R.y + 2, 2 * (R.y + R.h) - 3);
+Int3 CentreCell(const SpRect& R, int u) {
+    int cx = std::clamp(u * R.x + u * R.w / 2, u * (R.x + 1), u * (R.x + R.w) - 3);
+    int cz = std::clamp(u * R.y + u * R.h / 2, u * (R.y + 1), u * (R.y + R.h) - 3);
     return Int3{ cx, 0, cz };
 }
 
 // Check if a cell is in the interior (not in the outer 2-cell ring).
-bool IsInterior(const SpRect& R, int x, int z) {
-    return x >= 2 * R.x + 2 && x < 2 * R.x + 2 * R.w - 2
-        && z >= 2 * R.y + 2 && z < 2 * R.y + 2 * R.h - 2;
+bool IsInterior(const SpRect& R, int x, int z, int u) {
+    return x >= u * (R.x + 1) && x < u * (R.x + R.w - 1)
+        && z >= u * (R.y + 1) && z < u * (R.y + R.h - 1);
 }
 
 // Check if an interior cell is adjacent to a non-interior cell (next to the ring).
-bool IsNextToRing(const SpRect& R, int x, int z) {
+bool IsNextToRing(const SpRect& R, int x, int z, int u) {
     const int dx[] = { -1, 1, 0, 0 };
     const int dz[] = { 0, 0, -1, 1 };
     for (int i = 0; i < 4; i++) {
         int nx = x + dx[i], nz = z + dz[i];
-        if (!IsInterior(R, nx, nz)) {
+        if (!IsInterior(R, nx, nz, u)) {
             // Check if the neighbour is within the room's outer cell box
-            if (nx >= 2 * R.x && nx < 2 * R.x + 2 * R.w && nz >= 2 * R.y && nz < 2 * R.y + 2 * R.h)
+            if (nx >= u * R.x && nx < u * (R.x + R.w) && nz >= u * R.y && nz < u * (R.y + R.h))
                 return true;
         }
     }
@@ -149,11 +152,11 @@ bool IsNextToRing(const SpRect& R, int x, int z) {
 }
 
 // Collect interior cells that are next to the ring.
-std::vector<Int3> CollectWallCells(const SpRect& R) {
+std::vector<Int3> CollectWallCells(const SpRect& R, int u) {
     std::vector<Int3> cells;
-    for (int z = 2 * R.y + 2; z < 2 * R.y + 2 * R.h - 2; z++)
-        for (int x = 2 * R.x + 2; x < 2 * R.x + 2 * R.w - 2; x++)
-            if (IsNextToRing(R, x, z))
+    for (int z = u * (R.y + 1); z < u * (R.y + R.h - 1); z++)
+        for (int x = u * (R.x + 1); x < u * (R.x + R.w - 1); x++)
+            if (IsNextToRing(R, x, z, u))
                 cells.push_back(Int3{ x, 0, z });
     return cells;
 }
@@ -167,10 +170,10 @@ struct SpBusCell { int bx, by; };
 
 // The lowest cell y the prop stands in: the lowest of [y0, y0+4) whose own cell is free and whose cell below is
 // taken (y0 = 0 counts as taken, the ground).
-int FloorYOf(const std::set<std::tuple<int, int, int>>& used, int bx, int by, int y0) {
+int FloorYOf(const std::set<std::tuple<int, int, int>>& used, int bx, int by, int y0, int u) {
     for (int y = y0; y < y0 + 4; ++y) {
-        if (used.count(std::make_tuple(2 * bx, y, 2 * by))) continue;
-        if (y == 0 || used.count(std::make_tuple(2 * bx, y - 1, 2 * by))) return y;
+        if (used.count(std::make_tuple(u * bx, y, u * by))) continue;
+        if (y == 0 || used.count(std::make_tuple(u * bx, y - 1, u * by))) return y;
     }
     return -1;
 }
@@ -192,6 +195,7 @@ const DecorEntry* CultureDecor(const std::string& culture, uint32_t& s) {
 } // anonymous namespace
 
 void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
+    const int u = SpUnit(p); // (#3563) cells per bu
     uint32_t s = (uint32_t)seed ^ 0x9709u; // (#3244 E11 C30) the props' own stream: the shell's draws never move a prop
     // Occupied cells: every part the shell already built.
     std::set<std::tuple<int, int, int>> used;
@@ -203,8 +207,8 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
     };
     for (const Part& q : out.parts) addCells(q);
     // Props keep doorways, stair flights and ladder columns clear: a prop there would shut the way through.
-    // The bu of a cell (1 bu = 2 cells), floored for the negative cells.
-    auto toBU = [](int v) { return v >= 0 ? v / 2 : (v - 1) / 2; };
+    // The bu of a cell (1 bu = u cells), floored for the negative cells.
+    auto toBU = [u](int v) { return SpBuIdx(v, u); };
     std::set<std::pair<int, int>> keepClear;
     auto keepAround = [&keepClear](int bx, int by) {
         for (int dz = -1; dz <= 1; ++dz)
@@ -249,9 +253,9 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 if (seen.count({ bx, by })) continue;
                 bool free = true;
                 for (int dy = 0; dy <= 1 && free; ++dy)
-                    for (int cz = 0; cz <= 1 && free; ++cz)
-                        for (int cx = 0; cx <= 1; ++cx)
-                            if (used.count(std::make_tuple(2 * bx + cx, sy + dy, 2 * by + cz))) { free = false; break; }
+                    for (int cz = 0; cz <= u - 1 && free; ++cz)
+                        for (int cx = 0; cx <= u - 1; ++cx)
+                            if (used.count(std::make_tuple(u * bx + cx, sy + dy, u * by + cz))) { free = false; break; }
                 if (!free) continue;
                 ++n;
                 stack.push_back({ bx, by });
@@ -267,9 +271,9 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                         if (seen.count({ nx, nz })) continue;
                         bool nfree = true;
                         for (int dy = 0; dy <= 1 && nfree; ++dy)
-                            for (int cz = 0; cz <= 1 && nfree; ++cz)
-                                for (int cx = 0; cx <= 1; ++cx)
-                                    if (used.count(std::make_tuple(2 * nx + cx, sy + dy, 2 * nz + cz))) { nfree = false; break; }
+                            for (int cz = 0; cz <= u - 1 && nfree; ++cz)
+                                for (int cx = 0; cx <= u - 1; ++cx)
+                                    if (used.count(std::make_tuple(u * nx + cx, sy + dy, u * nz + cz))) { nfree = false; break; }
                         if (!nfree) continue;
                         seen.insert({ nx, nz });
                         stack.push_back({ nx, nz });
@@ -298,7 +302,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         std::vector<SpBusCell> floorBus;
         std::vector<int> floorY;
         for (const SpBusCell& b : bus) {
-            const int y = FloorYOf(used, b.bx, b.by, y0);
+            const int y = FloorYOf(used, b.bx, b.by, y0, u);
             if (y < 0) continue;
             floorBus.push_back(b);
             floorY.push_back(y);
@@ -333,7 +337,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 if (placed >= rp.count) break;
                 const SpBusCell& b = floorBus[j];
                 const int y = floorY[j];
-                Part part{ PartType::Block, { 2 * b.bx, y, 2 * b.by }, 0, 0 };
+                Part part{ PartType::Block, { u * b.bx, y, u * b.by }, 0, 0 };
                 if (rp.part == "torch") part.type = PartType::Torch;
                 else if (rp.part == "campfire") part.type = PartType::Campfire;
                 else if (rp.part == "decor") {
@@ -373,9 +377,9 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         for (int by = R.y + 1; by <= R.y + R.h - 2 && !placed; ++by) {
             for (int bx = R.x + 1; bx <= R.x + R.w - 2 && !placed; ++bx) {
                 if (keepClear.count({ bx, by })) continue;
-                const int y = FloorYOf(used, bx, by, y0);
+                const int y = FloorYOf(used, bx, by, y0, u);
                 if (y < 0) continue;
-                Part part{ PartType::Chest, { 2 * bx, y, 2 * by }, 0, 0 };
+                Part part{ PartType::Chest, { u * bx, y, u * by }, 0, 0 };
                 const int before = comps(R, sy);
                 if (!fits(part)) continue;
                 if (comps(R, sy) > before) { // (#3372) the chest would split the room's free bus: drop it
@@ -391,6 +395,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
     }
 }
 bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
+    const int u = SpUnit(p); // (#3563) cells per bu
     uint32_t h = seed;
 
     // Chests, per loot.
@@ -403,25 +408,25 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         if (!SpPlaced(R)) continue;
         const int k = p.rooms[roomIdx].floor;
         const int y = StoreyFloorY(k);
-        const Int3 c = CentreCell(R);
+        const Int3 c = CentreCell(R, u);
 
         // Door cell: first out.doors with room == roomIdx, else c.
         Int3 doorCell = c;
         for (const SpDoor& d : out.doors) {
             if (d.room == roomIdx) {
-                doorCell = Int3{ 2 * d.x, y, 2 * d.y };
+                doorCell = Int3{ u * d.x, y, u * d.y };
                 break;
             }
         }
 
         // Pick the side (0 -x, 1 +x, 2 -z, 3 +z) farthest from the door cell along its axis; ties -> lowest.
         // Side positions along their axis:
-        // 0 -x: x = 2*R.x + 2
-        // 1 +x: x = 2*(R.x + R.w) - 3
-        // 2 -z: z = 2*R.y + 2
-        // 3 +z: z = 2*(R.y + R.h) - 3
-        const int sx[4] = { 2 * R.x + 2, 2 * (R.x + R.w) - 3, 0, 0 };
-        const int sz[4] = { 0, 0, 2 * R.y + 2, 2 * (R.y + R.h) - 3 };
+        // 0 -x: x = u * (R.x + 1)
+        // 1 +x: x = u * (R.x + R.w) - 3
+        // 2 -z: z = u * (R.y + 1)
+        // 3 +z: z = u * (R.y + R.h) - 3
+        const int sx[4] = { u * (R.x + 1), u * (R.x + R.w) - 3, 0, 0 };
+        const int sz[4] = { 0, 0, u * (R.y + 1), u * (R.y + R.h) - 3 };
         int bestSide = 0;
         int bestDist = -1;
         for (int side = 0; side < 4; side++) {
@@ -439,20 +444,20 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         // Chest origin based on side, clamped so origin..origin+1 stays in the interior.
         Int3 origin;
         if (bestSide == 0) { // -x
-            origin = Int3{ 2 * R.x + 2, y, c.z - 1 };
+            origin = Int3{ u * (R.x + 1), y, c.z - 1 };
         } else if (bestSide == 1) { // +x
-            origin = Int3{ 2 * (R.x + R.w) - 4, y, c.z - 1 };
+            origin = Int3{ u * (R.x + R.w) - 4, y, c.z - 1 };
         } else if (bestSide == 2) { // -z
-            origin = Int3{ c.x - 1, y, 2 * R.y + 2 };
+            origin = Int3{ c.x - 1, y, u * (R.y + 1) };
         } else { // +z
-            origin = Int3{ c.x - 1, y, 2 * (R.y + R.h) - 4 };
+            origin = Int3{ c.x - 1, y, u * (R.y + R.h) - 4 };
         }
         // Clamp so origin..origin+1 stays in the interior.
-        // Interior x range: [2*R.x+2, 2*R.x+2*R.w-2), size = 2*R.w-4.
-        // Interior z range: [2*R.y+2, 2*R.y+2*R.h-2), size = 2*R.h-4.
+        // Interior x range: [u*(R.x+1), u*(R.x+R.w-1)), size = u*R.w-4.
+        // Interior z range: [u*(R.y+1), u*(R.y+R.h-1)), size = u*R.h-4.
         // Chest is 2x2x2 cells, so origin.x and origin.x+1 must be in interior x range.
-        int minX = 2 * R.x + 2, maxX = 2 * R.x + 2 * R.w - 4; // origin.x max so that origin.x+1 < 2*R.x+2*R.w-2
-        int minZ = 2 * R.y + 2, maxZ = 2 * R.y + 2 * R.h - 4;
+        int minX = u * (R.x + 1), maxX = u * (R.x + R.w) - 4; // origin.x max so that origin.x+1 < u*(R.x+R.w-1)
+        int minZ = u * (R.y + 1), maxZ = u * (R.y + R.h) - 4;
         origin.x = std::clamp(origin.x, minX, maxX);
         origin.z = std::clamp(origin.z, minZ, maxZ);
 
@@ -470,7 +475,7 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
             if (SpPlaced(R)) {
                 const int k = p.rooms[roomIdx].floor;
                 const int y = StoreyFloorY(k);
-                const Int3 c = CentreCell(R);
+                const Int3 c = CentreCell(R, u);
                 const uint8_t mat = (uint8_t)(p.cacheKind == "vault" ? 1 : 0);
                 out.parts.push_back(Part{ PartType::RuinCache, { c.x, y, c.z }, 0, mat });
                 out.loots.push_back({ p.cacheKind, Int3{ c.x, y, c.z } });
@@ -502,14 +507,14 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         const PropEntry* entry = FindRoomProps(brief.culture, tag);
         if (!entry) continue; // unknown tag or culture: no props
 
-        const Int3 c = CentreCell(R);
+        const Int3 c = CentreCell(R, u);
         for (const RoomProp& rp : entry->props) {
             if (rp.part == "campfire") {
                 Part part{ PartType::Campfire, { c.x, y, c.z }, 0, 0 };
                 if (fits(part)) out.parts.push_back(part);
             } else if (rp.part == "torch") {
                 // Torch parts on distinct interior cells next to the ring, chosen by seeded Fisher-Yates.
-                std::vector<Int3> candidates = CollectWallCells(R);
+                std::vector<Int3> candidates = CollectWallCells(R, u);
                 if (candidates.empty()) continue;
                 // Fisher-Yates shuffle
                 for (int j = (int)candidates.size() - 1; j > 0; j--) {
@@ -558,8 +563,8 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
         const int k = p.rooms[i].floor;
         for (int j = 0; j < (int)out.parts.size();) {
             Part& q = out.parts[j];
-            if (!(q.origin.x >= 2 * R.x && q.origin.x < 2 * R.x + 2 * R.w
-                && q.origin.z >= 2 * R.y && q.origin.z < 2 * R.y + 2 * R.h
+            if (!(q.origin.x >= u * R.x && q.origin.x < u * (R.x + R.w)
+                && q.origin.z >= u * R.y && q.origin.z < u * (R.y + R.h)
                 && q.origin.y >= 6 * k && q.origin.y < 6 * k + 6)) { ++j; continue; } // not in this room's storey
             const float up = rise(q);
             if (dmg.kind == "collapsed") {
@@ -664,9 +669,9 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
             loot.second.y -= minimum.y;
             loot.second.z -= minimum.z;
         }
-        // Ladders are in cells; doors in bu (2 cells; the wall ring sits on even cells, so the shift is even)
+        // Ladders are in cells; doors in bu (u cells; the wall ring sits on even cells, so the shift is even)
         for (SpLadder& l : out.ladders) { l.x -= minimum.x; l.z -= minimum.z; l.y -= minimum.y; l.y0 -= minimum.y; l.y1 -= minimum.y; }
-        for (SpDoor& d : out.doors) { d.x -= minimum.x / 2; d.y -= minimum.z / 2; }
+        for (SpDoor& d : out.doors) { d.x -= SpBuIdx(minimum.x, u); d.y -= SpBuIdx(minimum.z, u); }
     }
 
     return true;
@@ -1071,6 +1076,45 @@ TEST(StructPlanDetail, MachineWreckScrapOnly) {
         ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << "medieval seed " << seed;
         for (size_t j = 0; j < out.parts.size(); ++j)
             EXPECT_NE(Decor_PartBreakTable(out.parts[j]), "machine_scrap") << "medieval seed " << seed;
+    }
+}
+
+TEST(StructPlanDetail, SpBuIdxGridUnit) {
+    EXPECT_EQ(SpBuIdx(0, 2), 0);
+    EXPECT_EQ(SpBuIdx(2, 2), 1);
+    EXPECT_EQ(SpBuIdx(-1, 2), -1);
+    EXPECT_EQ(SpBuIdx(-3, 2), -2);
+    EXPECT_EQ(SpBuIdx(2, 1), 2);
+    EXPECT_EQ(SpBuIdx(-1, 1), -1);
+
+    // Determinism: the same brief and seed always produce identical parts.
+    for (unsigned seed = 1; seed <= 5; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "small";
+        brief.storeys = 1;
+        brief.wear = 0.f;
+
+        SpBuilt out1;
+        std::vector<SpIssue> issues1;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out1, issues1)) << "seed " << seed;
+
+        SpBuilt out2;
+        std::vector<SpIssue> issues2;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out2, issues2)) << "seed " << seed;
+
+        ASSERT_EQ(out1.parts.size(), out2.parts.size()) << "seed " << seed;
+        for (size_t i = 0; i < out1.parts.size(); ++i) {
+            EXPECT_EQ(out1.parts[i].type, out2.parts[i].type) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.parts[i].origin.x, out2.parts[i].origin.x) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.parts[i].origin.y, out2.parts[i].origin.y) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.parts[i].origin.z, out2.parts[i].origin.z) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.parts[i].orient, out2.parts[i].orient) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.parts[i].material, out2.parts[i].material) << "seed " << seed << " part " << i;
+            EXPECT_EQ(out1.roles[i], out2.roles[i]) << "seed " << seed << " part " << i;
+        }
+        EXPECT_GT(out1.parts.size(), 0u) << "seed " << seed;
     }
 }
 

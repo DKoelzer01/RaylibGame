@@ -20,6 +20,9 @@ int AreaGuess(char c) { return c == 'S' ? 9 : (c == 'L' ? 40 : 20); } // bu^2; '
 // (#3563) Bigger size classes give the same program more floor: GUESS factors.
 float SizeAreaScale(const std::string& size) { return size == "small" ? 1.6f : size == "medium" ? 2.4f : size == "large" ? 4.0f : 1.0f; }
 
+// (#3563) door width in bu: doorW cells divided by the grid unit, rounded up, at least 1.
+static int SpDoorWidthBu(int doorW, int u) { return std::max(1, (doorW + u - 1) / u); }
+
 // Plan room index by id, or -1 when the id is unknown (links may name "outside").
 int SpRoomIdx(const StructPlan& p, const std::string& id) {
     for (int i = 0; i < (int)p.rooms.size(); ++i)
@@ -395,6 +398,7 @@ SpLayout StructPlan_LayoutV2(const StructPlan& p, const SpMass& m, unsigned /*se
 // Doors (#3244 E6): one gap cell per shared wall, one exterior door per "outside" link, then repairs that
 // connect rooms left unreachable. Doors are appended to `doors`; repairs are returned.
 int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, std::vector<SpDoor>& doors, std::vector<SpIssue>& issues) {
+    const int u = SpUnit(p); // (#3563) cells per bu
     // 1. Per link: an exterior door for each "outside" end; a wall door on room b's side for each other pair.
     std::vector<int> extRoom; // exterior-door room index per link, -1 when the link gets no exterior door
     for (const SpLink& lnk : p.links) {
@@ -459,7 +463,7 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, 
     // of gw cells clear of the corners, the door goes in the middle of the longest such run; a corner cell would
     // seal the room's own wall, and a closed module (bay/annex/tower) in front of the door seals the building.
     int gw = 1;
-    if (const BuildingStyle* sty = StructStyle_Get(p.culture)) gw = std::max(1, (sty->doorW + 1) / 2);
+    if (const BuildingStyle* sty = StructStyle_Get(p.culture)) gw = SpDoorWidthBu(sty->doorW, u);
     auto exteriorDoor = [&](int r) {
         const SpRect& R = L.rooms[r];
         const int f = p.rooms[r].floor;
@@ -1147,6 +1151,50 @@ TEST(StructMass, GantryFromFeature) {
     }
   }
   EXPECT_GE(plansWithGantry, 5) << "too few plans carried the gantry feature";
+}
+
+TEST(StructMass, DoorWidthBuGridUnit) {
+  EXPECT_EQ(SpDoorWidthBu(2, 2), 1);
+  EXPECT_EQ(SpDoorWidthBu(3, 2), 2);
+  EXPECT_EQ(SpDoorWidthBu(4, 2), 2);
+  EXPECT_EQ(SpDoorWidthBu(5, 2), 3);
+  EXPECT_EQ(SpDoorWidthBu(2, 1), 2);
+  EXPECT_EQ(SpDoorWidthBu(3, 1), 3);
+  EXPECT_EQ(SpDoorWidthBu(1, 2), 1);
+  EXPECT_EQ(SpDoorWidthBu(1, 1), 1);
+  // Determinism: seeds 1..5, a cottage of 1 storey builds the same parts and doors twice.
+  int withParts = 0;
+  for (unsigned seed = 1; seed <= 5; ++seed) {
+    SiteBrief brief;
+    brief.building = "cottage";
+    brief.culture = "medieval";
+    brief.size = "small";
+    brief.storeys = 1;
+    SpBuilt out1, out2;
+    std::vector<SpIssue> iss1, iss2;
+    ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out1, iss1)) << "seed " << seed;
+    ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out2, iss2)) << "seed " << seed;
+    const std::string at = "seed " + std::to_string(seed);
+    ASSERT_EQ(out1.parts.size(), out2.parts.size()) << at;
+    ASSERT_EQ(out1.roles.size(), out2.roles.size()) << at;
+    for (size_t i = 0; i < out1.parts.size(); ++i) {
+      EXPECT_EQ((int)out1.parts[i].type, (int)out2.parts[i].type) << at << " part " << i;
+      EXPECT_EQ(out1.parts[i].origin.x, out2.parts[i].origin.x) << at << " part " << i;
+      EXPECT_EQ(out1.parts[i].origin.y, out2.parts[i].origin.y) << at << " part " << i;
+      EXPECT_EQ(out1.parts[i].origin.z, out2.parts[i].origin.z) << at << " part " << i;
+      EXPECT_EQ((int)out1.parts[i].orient, (int)out2.parts[i].orient) << at << " part " << i;
+      EXPECT_EQ((int)out1.parts[i].material, (int)out2.parts[i].material) << at << " part " << i;
+      EXPECT_EQ((int)out1.roles[i], (int)out2.roles[i]) << at << " part " << i;
+    }
+    ASSERT_EQ(out1.doors.size(), out2.doors.size()) << at;
+    for (size_t i = 0; i < out1.doors.size(); ++i) {
+      EXPECT_EQ(out1.doors[i].room, out2.doors[i].room) << at << " door " << i;
+      EXPECT_EQ(out1.doors[i].x, out2.doors[i].x) << at << " door " << i;
+      EXPECT_EQ(out1.doors[i].y, out2.doors[i].y) << at << " door " << i;
+    }
+    if (out1.parts.size() > 0) ++withParts;
+  }
+  EXPECT_GE(withParts, 1) << "no seed of 1..5 built any parts";
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
