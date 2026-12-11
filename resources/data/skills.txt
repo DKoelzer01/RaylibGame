@@ -167,6 +167,27 @@ perk iron_wrist blades 3 1 10 "Iron Wrist" "Blade poise damage +3% a rank"
 effect iron_wrist blades_poise 0.03
 perk unbroken blades 4 1 8 "Unbroken" "Blade poise damage +3% a rank"
 effect unbroken blades_poise 0.03
+perk duellist blades 4 1 1 "Duellist" "A parry refunds 15 stamina; plain blocks give no protection"
+kind duellist keystone
+family duellist blades
+effect duellist parry_refund 1
+effect duellist no_block 1
+perk reaver blades 4 1 1 "Reaver" "Your hits make the target bleed; you cannot parry"
+kind reaver keystone
+family reaver blades
+effect reaver bleed_on_hit 1
+effect reaver no_parry 1
+perk blade_discipline blades 4 1 10 "Blade Discipline" "Blade crit chance +0.5% a rank"
+effect blade_discipline blades_crit_chance 0.005
+perk sharpened_steel blades 4 1 10 "Sharpened Steel" "Damage against armoured targets +3% a rank"
+effect sharpened_steel armoured_dmg 0.03
+perk executioners_eye blades 4 1 10 "Executioner's Eye" "Damage to targets under half health +2% a rank"
+effect executioners_eye half_health_dmg 0.02
+perk executioner blades 5 1 1 "Executioner" "+50% damage to targets under 30% health, -15% otherwise"
+kind executioner keystone
+family executioner blades
+effect executioner low_health_dmg 0.5
+effect executioner not_low_health_dmg -0.15
 perk heavy_hand blunt 1 1 10 "Heavy Hand" "Blunt damage +2% a rank"
 effect heavy_hand blunt_damage 0.02
 perk bone_breaker blunt 1 1 5 "Bone Breaker" "Blunt poise damage +4% a rank"
@@ -196,6 +217,8 @@ perk haft_strike polearms 3 1 10 "Haft Strike" "Polearm poise damage +3% a rank"
 effect haft_strike polearms_poise 0.03
 perk reach_training polearms 4 1 10 "Reach Training" "Polearm reach +3% a rank"
 effect reach_training polearms_reach 0.03
+perk deadly_points polearms 5 1 10 "Deadly Points" "Polearm crit damage +3% a rank"
+effect deadly_points polearms_crit_dmg 0.03
 perk knife_quick_hands knives_unarmed 1 1 5 "Quick Hands" "Knife and fist swings 2% faster a rank"
 effect knife_quick_hands knives_unarmed_speed 0.02
 perk fists_of_stone knives_unarmed 1 1 5 "Fists of Stone" "Knife and unarmed damage +4% a rank"
@@ -208,8 +231,23 @@ perk cut_deep knives_unarmed 4 1 10 "Cut Deep" "Knife and unarmed crit damage +3
 effect cut_deep knives_unarmed_crit_dmg 0.03
 perk footpad knives_unarmed 4 1 10 "Footpad" "Move speed +2% a rank"
 effect footpad walk_speed 0.02
+perk assassin knives_unarmed 4 1 1 "Assassin" "Back hits always crit; attacks from the front -30%"
+kind assassin keystone
+family assassin knives_unarmed
+effect assassin backhit_crit 1
+effect assassin front_dmg -0.3
+perk brawler knives_unarmed 4 1 1 "Brawler" "Knife and unarmed attacks cost no stamina; you cannot block"
+kind brawler keystone
+family brawler knives_unarmed
+effect brawler free_melee_stamina 1
+effect brawler no_block 1
 perk swiftness knives_unarmed 5 1 10 "Swiftness" "Knife and fist swings 2% faster a rank"
 effect swiftness knives_unarmed_speed 0.02
+perk venom_blade knives_unarmed 5 1 1 "Venom Blade" "Every knife hit poisons; knife damage -15%"
+kind venom_blade keystone
+family venom_blade knives_unarmed
+effect venom_blade poison_on_knife 1
+effect venom_blade knives_unarmed_damage -0.15
 perk firm_stance shields 1 1 10 "Firm Stance" "Shields stop 1% more of a blocked hit a rank"
 effect firm_stance shields_block 0.01
 perk parry_timing shields 1 1 5 "Parry Timing" "The parry window is 1.3% longer a rank (about 6 ms)"
@@ -231,6 +269,11 @@ perk fleet armour 4 1 10 "Fleet" "Move speed +2% a rank"
 effect fleet walk_speed 0.02
 perk iron_hide armour 4 1 10 "Iron Hide" "In heavy armour, flat armour +2% a rank"
 effect iron_hide armour_heavy_flat 0.02
+perk living_fortress armour 4 1 1 "Living Fortress" "Light hits cannot stagger you; you cannot sprint"
+kind living_fortress keystone
+family living_fortress armour
+effect living_fortress light_stagger_immune 1
+effect living_fortress no_sprint 1
 # ---- Combat skills (#3359): ranged. Stats "<skill>_<what>": damage, draw (bows), poise (firearms). ranged.cpp reads them. ----
 skill bows "Bows" combat
 skill firearms "Firearms" combat

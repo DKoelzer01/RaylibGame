@@ -144,7 +144,8 @@ void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem
     if (recentlyDodged) e.amount *= stat("after_dodge_dmg");
     if (fromFront) e.amount *= stat("front_dmg");
     if (flag("backhit_crit") && e.fromBehind && !e.crit) { // (#3433) Assassin: the hit on its back crits
-        e.amount *= kCritBaseMultiplier + std::max((float)(SkillPlay_MeleeStatOf(s, heldItem, "crit_dmg") - 1.0), 0.0f); // the multiplier a rolled crit uses (Crit_Roll, combat.cpp ~168): the base 1.5 plus the crit_dmg stat's part above 1
+        const float k = kCritBaseMultiplier + std::max((float)(SkillPlay_MeleeStatOf(s, heldItem, "crit_dmg") - 1.0), 0.0f); // the multiplier a rolled crit uses (Crit_Roll, combat.cpp ~168): the base 1.5 plus the crit_dmg stat's part above 1
+        e.amount *= k; e.extraAmount *= k; // both components, as Crit_Roll does; poise is left alone
         e.crit = true;
     }
 }
@@ -691,10 +692,12 @@ TEST(SkillPlayKeystone, BackhitCritAndNoKeystone) {
     SkillState backhit = KeystoneHitState("backhit");
     DamageEvent behind;
     behind.amount = 10.0f;
+    behind.extraAmount = 4.0f;
     behind.fromBehind = true;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", behind, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_TRUE(behind.crit) << "backhit_crit on the target's back";
     EXPECT_NEAR(behind.amount, 15.0, 1e-4) << "10 x 1.5: the back hit crits for the rolled-crit multiplier";
+    EXPECT_NEAR(behind.extraAmount, 6.0, 1e-4) << "the added damage scales with the back-hit crit like a rolled crit";
     DamageEvent front;
     front.amount = 10.0f;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", front, 1.0f, 0.0f, 1.0f, false, false);
