@@ -119,6 +119,7 @@ struct BuildingStyle {
     SpPalette palette;
     bool localStone = false;
     int storeyCells = 6;   // cells per storey (1 cell = 0.5 m)
+    int grid = 2; // (#3563) cells per building unit bu: 1 = 0.5 m cell, 2 = 1 m (default)
     int plinthCourses = 1;
     std::vector<std::pair<std::string, float>> roofs; // name, weight; weights sum to 1
     float pitch = 0.6f;    // rise per run
@@ -145,6 +146,9 @@ struct BuildingStyle {
     float durabilityBias = 0.f;
 };
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
+int StructStyle_ParseGrid(const char* culture, const std::string& val); // "1" -> 1, "2" -> 2, else warn, 2
+int SpUnit(const StructPlan& p); // cells per bu of p's culture's style; 2 if none
+PartType SpUnitPart(int u);      // u == 1 -> PartType::Cube, else PartType::Block
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
 void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 P6) slope rows carried one cell past the gable ends

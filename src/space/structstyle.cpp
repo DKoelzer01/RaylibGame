@@ -140,6 +140,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "forms") s.forms = ParseWeights(val);
                 else if (key == "kinds") s.kinds = ParseStrings(val);
                 else if (key == "decor") s.decor = ParseStrings(val);
+                else if (key == "grid") s.grid = StructStyle_ParseGrid(culture.c_str(), val);
                 // Unknown keys ignored
             }
         }
@@ -157,6 +158,18 @@ const BuildingStyle* StructStyle_Get(const std::string& culture) {
     if (it == map.end()) return nullptr;
     return &it->second;
 }
+
+int StructStyle_ParseGrid(const char* culture, const std::string& val) {
+    if (val == "1") return 1;
+    if (val == "2") return 2;
+    fprintf(stderr, "building_styles.txt: culture %s grid=%s is not 1 or 2; keeping 2\n", culture, val.c_str());
+    return 2;
+}
+int SpUnit(const StructPlan& p) {
+    const BuildingStyle* st = p.culture.empty() ? nullptr : StructStyle_Get(p.culture);
+    return st != nullptr ? st->grid : 2;
+}
+PartType SpUnitPart(int u) { return u == 1 ? PartType::Cube : PartType::Block; }
 
 namespace {
 
@@ -350,6 +363,34 @@ TEST(StructStyle, LoadsFourCultures) {
     EXPECT_EQ(StructStyle_Get("native")->ancestry, "native");
     EXPECT_EQ(StructStyle_Get("medieval")->era, "C");
     EXPECT_EQ(StructStyle_Get("native")->storeyCells, 8);
+}
+
+TEST(StructUnit, Defaults) {
+    BuildingStyle s;
+    EXPECT_EQ(s.grid, 2);
+    for (const char* name : { "medieval", "colony", "native", "steampunk" }) {
+        const BuildingStyle* st = StructStyle_Get(name);
+        ASSERT_TRUE(st != nullptr) << "culture " << name << " not found";
+        EXPECT_EQ(st->grid, 2) << name;
+    }
+    StructPlan p;
+    EXPECT_EQ(SpUnit(p), 2);
+    p.culture = "no_such_culture";
+    EXPECT_EQ(SpUnit(p), 2);
+    p.culture = "medieval";
+    EXPECT_EQ(SpUnit(p), 2);
+    EXPECT_EQ(SpUnitPart(1), PartType::Cube);
+    EXPECT_EQ(SpUnitPart(2), PartType::Block);
+    EXPECT_EQ(SpUnitPart(3), PartType::Block);
+}
+
+TEST(StructUnit, GridToken) {
+    const std::pair<const char*, int> pairs[] = {
+        { "1", 1 }, { "2", 2 }, { "3", 2 }, { "", 2 }, { "01", 2 },
+    };
+    for (const auto& pair : pairs) {
+        EXPECT_EQ(StructStyle_ParseGrid("x", pair.first), pair.second);
+    }
 }
 
 TEST(StructKinds, SizeClassSides) {

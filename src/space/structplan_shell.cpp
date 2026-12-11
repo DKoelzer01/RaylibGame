@@ -366,6 +366,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         if (name == "plinth") return plinthM;
         return wallM;
     };
+    const int u = SpUnit(p); // (#3563) cells per bu
     for (const auto& w : wallSet) { // sorted iteration: deterministic emission order
         const int k = w.first, bx = w.second.first, by = w.second.second;
         const int base = k * st->storeyCells;
@@ -388,22 +389,22 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     // The pane fills the outer cell layer of the bu (0.5 cell behind the facade plane): the box's
                     // min corner, then the footprint's min corner off it (a turned part's footprint cell is not at
                     // its origin, as in tryAdd below).
-                    const int cx = lineXw ? 2 * bx : 2 * bx + (odx < 0 ? 0 : 1);
-                    const int cz = lineXw ? 2 * by + (odz < 0 ? 0 : 1) : 2 * by;
-                    const Int3 cell{ cx, base + 2 * lv, cz };
+                    const int cx = lineXw ? u * bx : u * bx + (odx < 0 ? 0 : 1);
+                    const int cz = lineXw ? u * by + (odz < 0 ? 0 : 1) : u * by;
+                    const Int3 cell{ cx, base + u * lv, cz };
                     std::vector<std::pair<Int3, CellShape>> pfp;
                     Plot::Footprint(Part{ PartType::Pane2, { 0, 0, 0 }, po, glassM }, pfp);
                     Int3 mn = pfp[0].first;
                     for (const auto& c : pfp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
                     add(Part{ PartType::Pane2, { cell.x - mn.x, cell.y - mn.y, cell.z - mn.z }, po, glassM }, SpRole::Window);
                     if (lv == lvLo) // a trim course over the two along cells of the inner layer, at the sill row
-                        for (int a = 0; a < 2; ++a) {
-                            const int sx = lineXw ? 2 * bx + a : 2 * bx + (odx < 0 ? 1 : 0);
-                            const int sz = lineXw ? 2 * by + (odz < 0 ? 1 : 0) : 2 * by + a;
-                            add(Part{ PartType::Slab, { sx, base + 2 * lv, sz }, 0, trimM }, SpRole::Trim);
+                        for (int a = 0; a < u; ++a) {
+                            const int sx = lineXw ? u * bx + a : u * bx + (odx < 0 ? 1 : 0);
+                            const int sz = lineXw ? u * by + (odz < 0 ? 1 : 0) : u * by + a;
+                            add(Part{ PartType::Slab, { sx, base + u * lv, sz }, 0, trimM }, SpRole::Trim);
                         }
                 } else {
-                    add(Part{ PartType::WindowFrame, { 2 * bx, base + 2 * lv, 2 * by },
+                    add(Part{ PartType::WindowFrame, { u * bx, base + u * lv, u * by },
                              (uint8_t)(windowSet.count({ k, bx, by, lv, oZ }) ? oZ : oX), winM }, SpRole::Window);
                 }
                 continue;
@@ -413,17 +414,17 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 for (int q = 0; q < 4 && !jambSide; ++q)
                     if (ext(k, bx, by, d4[q][0], d4[q][1])) jambSide = true;
                 if (st->corner == "column" && jambSide)
-                    add(Part{ PartType::Column, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Column);
+                    add(Part{ PartType::Column, { u * bx, base + u * lv, u * by }, 0, doorTrimM }, SpRole::Column);
                 else
-                    add(Part{ PartType::Block, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Trim);
+                    add(Part{ SpUnitPart(u), { u * bx, base + u * lv, u * by }, 0, doorTrimM }, SpRole::Trim);
                 continue;
             }
             if (lv == dl && (flatSet.count({ k, bx, by }) || archSet.count({ k, bx, by, oX })
                              || archSet.count({ k, bx, by, oZ }))) {
                 if (flatSet.count({ k, bx, by }))
-                    add(Part{ PartType::Block, { 2 * bx, base + 2 * lv, 2 * by }, 0, doorTrimM }, SpRole::Trim);
+                    add(Part{ SpUnitPart(u), { u * bx, base + u * lv, u * by }, 0, doorTrimM }, SpRole::Trim);
                 else
-                    add(Part{ PartType::Arch, { 2 * bx, base + 2 * lv, 2 * by },
+                    add(Part{ PartType::Arch, { u * bx, base + u * lv, u * by },
                             (uint8_t)(archSet.count({ k, bx, by, oZ }) ? oZ : oX), doorTrimM }, SpRole::Door);
                 continue;
             }
@@ -449,14 +450,14 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     material = trimM;
                 }
             }
-            const PartType type = (role == SpRole::Column) ? PartType::Column : PartType::Block;
-            add(Part{ type, { 2 * bx, base + 2 * lv, 2 * by }, 0, material }, role);
+            const PartType type = (role == SpRole::Column) ? PartType::Column : SpUnitPart(u);
+            add(Part{ type, { u * bx, base + u * lv, u * by }, 0, material }, role);
         }
         if (st->storeyCells % 2 == 1) { // odd storeyCells: one extra course of 4 Cubes per wall bu
             const int yTop = base + st->storeyCells - 1;
-            for (int cx = 0; cx < 2; ++cx)
-                for (int cz = 0; cz < 2; ++cz)
-                    add(Part{ PartType::Cube, { 2 * bx + cx, yTop, 2 * by + cz }, 0, wallM }, SpRole::Wall);
+            for (int cx = 0; cx < u; ++cx)
+                for (int cz = 0; cz < u; ++cz)
+                    add(Part{ PartType::Cube, { u * bx + cx, yTop, u * by + cz }, 0, wallM }, SpRole::Wall);
         }
     }
     // (#3244 E10 C26) Upper floors: Slab2 per room cell on floor k >= 1, minus stairwell holes.
@@ -468,17 +469,17 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         const int base = k * st->storeyCells;
         // Stairwell hole (GUESS rule)
         std::set<std::pair<int, int>> holes;
-        if (R.w >= 3 && R.h >= 4) {
+        if (R.w * u >= 6 && R.h * u >= 8) { // (#3563) in metres: a 1 m wide, 2 m long hole (1 m = u cells)
             holes.insert({ R.x + 1, R.y + 1 });
             holes.insert({ R.x + 1, R.y + 2 });
-        } else if (R.w >= 3 && R.h >= 3) {
+        } else if (R.w * u >= 6 && R.h * u >= 6) {
             holes.insert({ R.x + 1, R.y + 1 });
         }
         // Stair cultures: a flight up this room's stairwell when the run fits and the landing room sits above.
         // (#3372) The flight's row is not fixed: a door gap on the floor below can open onto the flight at
         // R.y + 1 and shut the entry, so every candidate (row, entry bu) is checked for a clear run, a foot,
         // a side lane and a landing before it wins; the first candidate that passes takes the flight.
-        const int N = st->storeyCells, n = N / 2, off = N % 2, b0 = base - N, km = k - 1;
+        const int N = st->storeyCells, n = N / u, off = N % u, b0 = base - N, km = k - 1;
         int x0 = R.x + 1, row = R.y + 1;
         bool stair = false; // odd storeys: a one-cell entry step bu first (off)
         if (st->stairs && R.w >= n + 3 + off && R.h >= 3)
@@ -534,7 +535,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             for (int by = R.y; by < R.y + R.h; ++by) {
                 if (wallSet.count({ k, { bx, by } })) continue;
                 if (holes.count({ bx, by })) continue;
-                add(Part{ PartType::Slab2, { 2 * bx, base, 2 * by }, 0, floorM }, SpRole::Floor);
+                add(Part{ PartType::Slab2, { u * bx, base, u * by }, 0, floorM }, SpRole::Floor);
             }
         if (stair) {
             // Local +z (the rising side) points to world +x.
@@ -552,22 +553,22 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 mn.z = std::min(mn.z, c.first.z);
             }
             if (off == 1) // odd storeys start the flight a cell up: a one-cell entry step (4 Cubes) in the bu before it
-                for (int cx = 0; cx < 2; ++cx)
-                    for (int cz = 0; cz < 2; ++cz)
-                        add(Part{ PartType::Cube, { 2 * x0 + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
+                for (int cx = 0; cx < u; ++cx)
+                    for (int cz = 0; cz < u; ++cz)
+                        add(Part{ PartType::Cube, { u * x0 + cx, b0, u * row + cz }, 0, trimM }, SpRole::Trim);
             for (int j = 0; j < n; ++j) {
                 const int bx = x0 + off + j;
-                const Int3 target{ 2 * bx, b0 + off + 2 * j, 2 * row };
+                const Int3 target{ u * bx, b0 + off + u * j, u * row };
                 add(Part{ PartType::Stair, { target.x - mn.x, target.y - mn.y, target.z - mn.z }, (uint8_t)o, trimM }, SpRole::Trim);
                 for (int q = 0; q < j; ++q)
-                    add(Part{ PartType::Block, { 2 * bx, b0 + off + 2 * q, 2 * row }, 0, trimM }, SpRole::Trim);
+                    add(Part{ PartType::Block, { u * bx, b0 + off + u * q, u * row }, 0, trimM }, SpRole::Trim);
                 if (off == 1)
-                    for (int cx = 0; cx < 2; ++cx)
-                        for (int cz = 0; cz < 2; ++cz)
-                            add(Part{ PartType::Cube, { 2 * bx + cx, b0, 2 * row + cz }, 0, trimM }, SpRole::Trim);
+                    for (int cx = 0; cx < u; ++cx)
+                        for (int cz = 0; cz < u; ++cz)
+                            add(Part{ PartType::Cube, { u * bx + cx, b0, u * row + cz }, 0, trimM }, SpRole::Trim);
             }
         } else if (!holes.empty())
-            out.ladders.push_back(SpLadder{ (int)i, 2 * (R.x + 1), 0, 2 * (R.y + 1), base - st->storeyCells, base });
+            out.ladders.push_back(SpLadder{ (int)i, u * (R.x + 1), 0, u * (R.y + 1), base - st->storeyCells, base });
     }
     // (#3244 D3) Shutters and sills: a thin Board sill lying on the bu under each window and thin Board shutters
     // flat against the wall face at the window sides, one cell outside the wall face.
@@ -1530,5 +1531,90 @@ TEST(StructShell, GantryBuilt) {
             }
     }
     EXPECT_GE(gantries, 3);
+}
+TEST(StructShell, GridTwoUnchanged) {
+    // (#3563 A) A guard for the unit refactor: at grid = 2 the shell wall loop keeps its bit-identical output, and
+    // every wall/plinth course still lands on a bu corner (cell x and z even).
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            const BuildingStyle* st = StructStyle_Get(culture);
+            if (st == nullptr) continue;
+            for (unsigned seed = 1; seed <= 20; ++seed) {
+                SiteBrief brief;
+                brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
+                StructPlan p; std::string err;
+                ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+                EXPECT_EQ(SpUnit(p), 2) << kindName << " " << culture << " seed " << seed;
+                auto build = [&p](unsigned s) {
+                    const SpMass m = StructPlan_Mass(p, s);
+                    const SpLayout L = StructPlan_LayoutV2(p, m, s);
+                    std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+                    StructPlan_DoorsV2(p, m, L, doors, issues);
+                    SpBuilt out;
+                    StructPlan_BuildShellV2(p, m, L, doors, out);
+                    return out;
+                };
+                const SpBuilt first = build(seed), second = build(seed);
+                EXPECT_GT(first.parts.size(), 0) << kindName << " " << culture << " seed " << seed;
+                auto hashOf = [](const SpBuilt& o) {
+                    uint64_t h = 1469598103934665603ULL;
+                    for (const Part& q : o.parts) { // FNV-1a over the part's own words
+                        for (uint64_t v : { (uint64_t)(int)q.type, (uint64_t)(int)q.origin.x, (uint64_t)(int)q.origin.y,
+                                            (uint64_t)(int)q.origin.z, (uint64_t)q.orient, (uint64_t)q.material }) {
+                            h ^= v; h *= 1099511628211ULL;
+                        }
+                    }
+                    for (SpRole r : o.roles) { uint64_t v = (uint64_t)(int)r; h ^= v; h *= 1099511628211ULL; }
+                    return h;
+                };
+                EXPECT_EQ(hashOf(first), hashOf(second)) << kindName << " " << culture << " seed " << seed;
+                for (size_t j = 0; j < first.parts.size(); ++j) { // a Wall/Plinth Block or Column here starts on a bu corner
+                    const SpRole role = first.roles[j];
+                    if ((role != SpRole::Wall && role != SpRole::Plinth)) continue;
+                    if (first.parts[j].type != PartType::Block && first.parts[j].type != PartType::Column) continue;
+                    const Int3 o = first.parts[j].origin;
+                    EXPECT_EQ(o.x % 2, 0) << kindName << " " << culture << " seed " << seed << " cell " << o.x;
+                    EXPECT_EQ(o.z % 2, 0) << kindName << " " << culture << " seed " << seed << " cell " << o.z;
+                }
+            }
+        }
+    }
+}
+TEST(StructShell, GridTwoShellUnchanged) {
+    // (#3563) Floors and stairs are now written in cells per bu (u); at grid = 2 (every culture today) the output
+    // must stay the old one: Slab2 floors on the upper level, and stair flights whose part count is a whole number
+    // of three-step flights (0 when the seed has no flight), all rising by whole cells from the ground storey.
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.culture = "medieval";
+    const int u = SpUnit(p); // cells per bu
+    ASSERT_EQ(u, 2);
+    const int n = st->storeyCells / u; // steps per flight, storeyCells 6 at u = 2
+    ASSERT_EQ(n, 3);
+    int seedsWithStair = 0;
+    for (unsigned seed = 1; seed <= 30; ++seed) {
+        SiteBrief brief;
+        brief.building = "hall"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 2;
+        SpBuilt out;
+        std::vector<SpIssue> issues;
+        ASSERT_TRUE(StructPlan_BuildV2(brief, seed, out, issues)) << " seed " << seed;
+        int stairs = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            const Int3 o = out.parts[j].origin;
+            if (out.roles[j] == SpRole::Floor) { // every upper floor cell is a Slab2 at the upper level
+                EXPECT_EQ(out.parts[j].type, PartType::Slab2) << " seed " << seed << " j " << j;
+                EXPECT_EQ(o.y, 6) << " seed " << seed << " j " << j;
+            }
+            if (out.parts[j].type != PartType::Stair) continue;
+            ++stairs;
+            EXPECT_TRUE(o.y == 0 || o.y == 2 || o.y == 4) << " seed " << seed << " j " << j << " step at y " << o.y;
+        }
+        EXPECT_EQ(stairs % 3, 0) << " seed " << seed << " " << stairs << " Stair parts";
+        if (stairs > 0) ++seedsWithStair;
+    }
+    EXPECT_GT(seedsWithStair, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

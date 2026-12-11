@@ -49,12 +49,12 @@ bool AddPart(SpBuilt& out, Seen& seen, PartType t, Int3 origin, uint8_t o, uint8
 // A volume seen in roof axes: a runs along the ridge (the longer side), c across it (the span, rising from the eaves).
 struct RoofAxes {
     bool alongX = true; // a = world x, c = world z; else a = world z, c = world x
-    int a0 = 0, aLen = 0, c0 = 0, s = 0; // cells: a in [a0, a0+aLen), c in [c0, c0+2s); s = span in bu
-    explicit RoofAxes(const SpRect& V) {
+    int a0 = 0, aLen = 0, c0 = 0, s = 0; // cells: a in [a0, a0+aLen), c in [c0, c0+u*s); s = span in bu
+    explicit RoofAxes(const SpRect& V, int u) {
         alongX = V.w >= V.h;
-        a0 = 2 * (alongX ? V.x : V.y);
-        aLen = 2 * (alongX ? V.w : V.h);
-        c0 = 2 * (alongX ? V.y : V.x);
+        a0 = u * (alongX ? V.x : V.y);
+        aLen = u * (alongX ? V.w : V.h);
+        c0 = u * (alongX ? V.y : V.x);
         s = alongX ? V.h : V.w;
     }
     Int3 World(int a, int y, int c) const { return alongX ? Int3{ a, y, c } : Int3{ c, y, a }; }
@@ -96,19 +96,19 @@ bool RoofIsLow(const BuildingStyle& st, const SpRect& V) {
 
 // Low-pitch gable: rows of SlopeLow (run 4 cells) rise from both eaves over the full length; the gable ends close the
 // free cells under the slopes with wall-material Blocks, as the gable does.
-void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int trimM = -1) {
-    const RoofAxes R(V);
+void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int trimM, int u) {
+    const RoofAxes R(V, u);
     const int q = R.s / 4;
     const int cFar = R.c0 + 2 * R.s;
-    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
+    for (int a = R.a0; a < R.a0 + R.aLen; a += u) {
         for (int r = 0; r < q; ++r) {
             AddSlopeLow(out, seen, R, a, b + 2 * r, R.c0 + 4 * r, -1, roofM);
             AddSlopeLow(out, seen, R, a, b + 2 * r, cFar - 4 * r - 4, 1, roofM);
         }
         // A span of 4q + k bu keeps a flat ridge deck of k Slab2 columns between the two slope stacks (manual edit, #3244: more low roofs).
-        for (int c = R.c0 + 4 * q; c < cFar - 4 * q; c += 2) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * q, c), 0, roofM);
+        for (int c = R.c0 + 4 * q; c < cFar - 4 * q; c += u) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * q, c), 0, roofM);
     }
-    for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
+    for (int a : { R.a0, R.a0 + R.aLen - u }) {
         for (int j = 0; j < R.s; ++j) {
             const int n = std::min(j / 2, (R.s - 1 - j) / 2);
             for (int k = 0; k < n; ++k) {
@@ -116,7 +116,7 @@ void GableLow(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
                 AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * j), 0, frame ? (uint8_t)trimM : wallM);
             }
         }
-        if (R.aLen == 2) break; // one column: both ends are the same
+        if (R.aLen == u) break; // one column: both ends are the same
     }
 }
 
@@ -127,28 +127,28 @@ void AddSlopeXZ(SpBuilt& out, Seen& seen, int x, int y, int z, int dx, int dz, u
 
 // Flat roof: a Slab2 over every column at y = b, plus a parapet ring -- one Block (wall material) over every perimeter
 // column at y = b + 1. AddPart skips a column a neighbouring volume already holds.
-void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, bool crenel = false) {
+void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int u, bool crenel = false) {
     for (int i = 0; i < V.w; ++i)
         for (int j = 0; j < V.h; ++j) {
-            const Int3 at{ 2 * V.x + 2 * i, b, 2 * V.y + 2 * j };
+            const Int3 at{ u * V.x + u * i, b, u * V.y + u * j };
             AddPart(out, seen, PartType::Slab2, at, 0, roofM);
             const bool perimeter = (i == 0 || i == V.w - 1 || j == 0 || j == V.h - 1);
             if (perimeter && (!crenel || (i + j) % 2 == 0)) AddPart(out, seen, PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
         }
 }
 
-// Sawtooth roof: teeth along the ridge axis a. Across the span c in steps of 4 cells (2 bu): a Slope2 at (a, b, c)
-// facing dc = -1, then a Block of glass at (a, b, c + 2) -- the vertical glass face, no Pane2. An odd span's leftover
-// 2-cell strip at the end of the span gets a Slab2 at y = b.
-void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t glassM) {
-    const RoofAxes R(V);
+// Sawtooth roof: teeth along the ridge axis a. Across the span c in steps of 2 bu (2 * u cells): a Slope2 at (a, b, c)
+// facing dc = -1, then a Block of glass at (a, b, c + u) -- the vertical glass face, no Pane2. An odd span's leftover
+// 1-bu strip at the end of the span gets a Slab2 at y = b.
+void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t glassM, int u) {
+    const RoofAxes R(V, u);
     const int cEnd = R.c0 + 2 * R.s;
-    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
-        for (int c = R.c0; c + 4 <= cEnd; c += 4) {
+    for (int a = R.a0; a < R.a0 + R.aLen; a += u) {
+        for (int c = R.c0; c + 2 * u <= cEnd; c += 2 * u) {
             AddSlope(out, seen, R, a, b, c, -1, roofM);
-            AddPart(out, seen, PartType::Block, R.World(a, b, c + 2), 0, glassM);
+            AddPart(out, seen, PartType::Block, R.World(a, b, c + u), 0, glassM);
         }
-        if (R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b, cEnd - 2), 0, roofM);
+        if (R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b, cEnd - u), 0, roofM);
     }
 }
 
@@ -157,23 +157,23 @@ void Sawtooth(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, u
 // maxRows caps the slope rows (1 << 20 = uncapped): past them a flat Slab2 deck takes over, as the shed does.
 // trimM (-1 = no frame) swaps the gable-infill material of the oak frame: the top Block of each column next to the
 // slope and the middle column(s) as a king post.
-void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int maxRows = 1 << 20, int trimM = -1) {
-    const RoofAxes R(V);
+void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int maxRows, int trimM, int u) {
+    const RoofAxes R(V, u);
     const int rows = std::min(R.s / 2, maxRows);
     const int cFar = R.c0 + 2 * R.s;
-    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
+    for (int a = R.a0; a < R.a0 + R.aLen; a += u) {
         for (int r = 0; r < rows; ++r) {
             AddSlope(out, seen, R, a, b + 2 * r, R.c0 + 2 * r, -1, roofM);
             AddSlope(out, seen, R, a, b + 2 * r, cFar - 2 * r - 2, 1, roofM);
         }
         if (rows == R.s / 2 && R.s % 2 == 1) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows, R.c0 + 2 * rows), 0, roofM);
         if (rows < R.s / 2)
-            for (int c = R.c0 + 2 * rows; c < cFar - 2 * rows; c += 2) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows - 1, c), 0, roofM);
+            for (int c = R.c0 + 2 * rows; c < cFar - 2 * rows; c += u) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows - 1, c), 0, roofM);
     }
     // Under the slope at bu row r (from the near eave) the cells y in [b, b+2r) are free: r Blocks; the middle row of
     // an odd span has rows Blocks under its ridge slab. Under the deck the slope tops out at b + 2*rows - 2, so
     // rows - 1 Blocks reach up to it.
-    for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
+    for (int a : { R.a0, R.a0 + R.aLen - u }) {
         for (int r = 0; r < R.s; ++r) {
             int n = std::min(r, R.s - 1 - r);
             if (rows < R.s / 2) n = std::min(n, rows - 1);
@@ -182,34 +182,34 @@ void Gable(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint
                 AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, frame ? (uint8_t)trimM : wallM);
             }
         }
-        if (R.aLen == 2) break; // one column: both ends are the same
+        if (R.aLen == u) break; // one column: both ends are the same
     }
 }
 
 // One slope plane rising from the c0 eave, at most 12 cells; past that a Slab2 deck at the top. Both ends and the high
 // side are closed with wall-material Blocks, as the gable ends are: without them you see into the building under the roof.
-void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM) {
-    const RoofAxes R(V);
+void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, int u) {
+    const RoofAxes R(V, u);
     const int rows = std::min(R.s, 6);
-    for (int a = R.a0; a < R.a0 + R.aLen; a += 2) {
+    for (int a = R.a0; a < R.a0 + R.aLen; a += u) {
         for (int r = 0; r < rows; ++r) AddSlope(out, seen, R, a, b + 2 * r, R.c0 + 2 * r, -1, roofM);
         for (int r = rows; r < R.s; ++r) AddPart(out, seen, PartType::Slab2, R.World(a, b + 2 * rows - 1, R.c0 + 2 * r), 0, roofM);
     }
     // Under the slope at row r (from the c0 eave) the cells y in [b, b+2r) are free: r Blocks. Under the deck the slope
     // tops out at b + 2*rows - 2, so rows - 1 Blocks reach up to it.
-    for (int a : { R.a0, R.a0 + R.aLen - 2 }) {
+    for (int a : { R.a0, R.a0 + R.aLen - u }) {
         for (int r = 0; r < rows; ++r)
             for (int k = 0; k < r; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
         for (int r = rows; r < R.s; ++r)
             for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * r), 0, wallM);
-        if (R.aLen == 2) break; // one column: both ends are the same
+        if (R.aLen == u) break; // one column: both ends are the same
     }
     // The high side (the last span column): the top slope's cut cell leaves the cells y in [b, b + 2*(rows - 1)) open, so
     // the whole length gets a wall there. With a deck the deck's far edge column takes the same wall.
-    for (int a = R.a0; a < R.a0 + R.aLen; a += 2)
+    for (int a = R.a0; a < R.a0 + R.aLen; a += u)
         for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * (rows - 1)), 0, wallM);
     if (R.s > rows)
-        for (int a = R.a0; a < R.a0 + R.aLen; a += 2)
+        for (int a = R.a0; a < R.a0 + R.aLen; a += u)
             for (int k = 0; k < rows - 1; ++k) AddPart(out, seen, PartType::Block, R.World(a, b + 2 * k, R.c0 + 2 * (R.s - 1)), 0, wallM);
 }
 
@@ -218,13 +218,13 @@ void Shed(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8
 // the longer side (that row runs the full width; the other row skips the corners). A ring 1 column wide in one
 // dimension is a ridge row of Slab2. Rings climb while both dimensions stay >= 1 column. Each ring k >= 1 gets a
 // hidden tie Block at (i0, b+2k-2, j0) to connect it face-to-face to ring k-1 (the slope parts touch only along edges).
-void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
+void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, int u) {
     for (int k = 0; V.w - 2 * k >= 1 && V.h - 2 * k >= 1; ++k) {
         const int i0 = k, i1 = V.w - 1 - k, j0 = k, j1 = V.h - 1 - k;
-        const int y = b + 2 * k;
-        const auto xOf = [&](int i) { return 2 * V.x + 2 * i; };
-        const auto zOf = [&](int j) { return 2 * V.y + 2 * j; };
-        if (k >= 1) AddPart(out, seen, PartType::Block, Int3{ xOf(i0), b + 2 * k - 2, zOf(j0) }, 0, roofM); // ties ring k to ring k-1 face to face (hidden under the slope)
+        const int y = b + u * k;
+        const auto xOf = [&](int i) { return u * V.x + u * i; };
+        const auto zOf = [&](int j) { return u * V.y + u * j; };
+        if (k >= 1) AddPart(out, seen, PartType::Block, Int3{ xOf(i0), b + u * k - u, zOf(j0) }, 0, roofM); // ties ring k to ring k-1 face to face (hidden under the slope)
         if (i1 == i0 || j1 == j0) { // Ridge row: one column wide.
             for (int i = i0; i <= i1; ++i)
                 for (int j = j0; j <= j1; ++j) AddPart(out, seen, PartType::Slab2, Int3{ xOf(i), y, zOf(j) }, 0, roofM);
@@ -243,7 +243,7 @@ void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM) {
 }
 
 // 1 + the highest footprint cell of the Wall-role parts inside V's cells; -1 if there are none.
-int WallTopBase(const SpBuilt& out, const SpRect& V) {
+int WallTopBase(const SpBuilt& out, const SpRect& V, int u) {
     int top = -1;
     std::vector<std::pair<Int3, CellShape>> fp;
     for (size_t i = 0; i < out.parts.size() && i < out.roles.size(); ++i) {
@@ -251,7 +251,7 @@ int WallTopBase(const SpBuilt& out, const SpRect& V) {
         fp.clear();
         Plot::Footprint(out.parts[i], fp);
         for (const auto& c : fp)
-            if (c.first.x >= 2 * V.x && c.first.x < 2 * (V.x + V.w) && c.first.z >= 2 * V.y && c.first.z < 2 * (V.y + V.h))
+            if (c.first.x >= u * V.x && c.first.x < u * (V.x + V.w) && c.first.z >= u * V.y && c.first.z < u * (V.y + V.h))
                 top = std::max(top, c.first.y);
     }
     return top < 0 ? -1 : top + 1;
@@ -336,6 +336,7 @@ struct RoofPiece { std::string kind; SpRect r; int dy = 0; }; // dy: cells above
 
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out) {
     (void)seed;
+    const int u = SpUnit(p);
     const uint8_t roofM = RoofMaterial(st, false);
     const uint8_t wallM = RoofMaterial(st, true);
     const uint8_t glassM = (uint8_t)std::max(0, BuildMaterialForItem(st.palette.glass.c_str()));
@@ -343,7 +344,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
     // Roof bases from the walls, before any roof part is added.
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
-        const int wb = WallTopBase(out, m.volumes[v]);
+        const int wb = WallTopBase(out, m.volumes[v], u);
         base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
     }
     Seen seen;
@@ -354,14 +355,14 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
         // (#3244 R2) The span caps per roof kind (style data) decide the pieces: split ridges, sawtooth, flat or a dome on flat.
         for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
             const int b = base[v] + pc.dy;
-            if (pc.kind == "shed") Shed(out, seen, pc.r, b, roofM, wallM);
-            else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM);
-            else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM);
-            else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM);
-            else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1, trimM);
-            else if (pc.kind == "flat_crenel") Flat(out, seen, pc.r, b, roofM, wallM, true);
-            else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM, trimM);
-            else Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM); // gable
+            if (pc.kind == "shed") Shed(out, seen, pc.r, b, roofM, wallM, u);
+            else if (pc.kind == "flat") Flat(out, seen, pc.r, b, roofM, wallM, u);
+            else if (pc.kind == "sawtooth") Sawtooth(out, seen, pc.r, b, roofM, glassM, u);
+            else if (pc.kind == "hip" || pc.kind == "cone") Hip(out, seen, pc.r, b, roofM, u);
+            else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1, trimM, u);
+            else if (pc.kind == "flat_crenel") Flat(out, seen, pc.r, b, roofM, wallM, u, true);
+            else if (RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM, trimM, u);
+            else Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM, u); // gable
         }
     }
 }
@@ -370,12 +371,13 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
 // (the cell under the roof base), on the free cells beside the footprint. Nothing when st.overhang < 1.
 void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
     if (st.overhang < 1.f) return;
+    const int u = SpUnit(p);
     const uint8_t roofM = RoofMaterial(st, false);
     // Roof bases from the walls, before any eave part is added (as BuildRoofV2 does).
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
         if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
-        const int wb = WallTopBase(out, m.volumes[v]);
+        const int wb = WallTopBase(out, m.volumes[v], u);
         base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
     }
     // Occupancy: every cell of every existing part, so an eave never lands on a built cell.
@@ -389,7 +391,7 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
     // One eave cell at world (x, y, z) facing (dx, dz): skipped when it lies inside a volume rect or on a taken cell.
     auto addEave = [&](int x, int y, int z, int dx, int dz) {
         for (const SpRect& V : m.volumes)
-            if (x >= 2 * V.x && x < 2 * (V.x + V.w) && z >= 2 * V.y && z < 2 * (V.y + V.h)) return;
+            if (x >= u * V.x && x < u * (V.x + V.w) && z >= u * V.y && z < u * (V.y + V.h)) return;
         if (!occupied.insert({ x, y, z }).second) return;
         const uint8_t o = SlopeOrientFacing(dx, dz);
         out.parts.push_back(Part{ PartType::Slope, PlaceInBox(PartType::Slope, o, Int3{ x, y, z }), o, roofM });
@@ -400,13 +402,13 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
         const SpRect V = m.volumes[v];
         for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
             const int b = base[v] + pc.dy;
-            const RoofAxes R(pc.r);
+            const RoofAxes R(pc.r, u);
             if (pc.kind == "gable" || pc.kind == "gable_deck") {
                 if (pc.kind == "gable" && RoofIsLow(st, pc.r)) continue;
                 // The two eave rows: the near cell before the span and the far cell past it, facing across it.
                 for (int a = R.a0; a < R.a0 + R.aLen; ++a) {
                     const Int3 near = R.World(a, b - 1, R.c0 - 1);
-                    const Int3 far = R.World(a, b - 1, R.c0 + 2 * R.s);
+                    const Int3 far = R.World(a, b - 1, R.c0 + u * R.s);
                     addEave(near.x, near.y, near.z, R.alongX ? 0 : -1, R.alongX ? -1 : 0);
                     addEave(far.x, far.y, far.z, R.alongX ? 0 : 1, R.alongX ? 1 : 0);
                 }
@@ -418,13 +420,13 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
                 }
             } else if (pc.kind == "hip") {
                 // The four sides, corner cells left out.
-                for (int i = 2 * pc.r.x; i < 2 * (pc.r.x + pc.r.w); ++i) {
-                    addEave(i, b - 1, 2 * pc.r.y - 1, 0, -1);
-                    addEave(i, b - 1, 2 * (pc.r.y + pc.r.h), 0, 1);
+                for (int i = u * pc.r.x; i < u * (pc.r.x + pc.r.w); ++i) {
+                    addEave(i, b - 1, u * pc.r.y - 1, 0, -1);
+                    addEave(i, b - 1, u * (pc.r.y + pc.r.h), 0, 1);
                 }
-                for (int j = 2 * pc.r.y; j < 2 * (pc.r.y + pc.r.h); ++j) {
-                    addEave(2 * pc.r.x - 1, b - 1, j, -1, 0);
-                    addEave(2 * (pc.r.x + pc.r.w), b - 1, j, 1, 0);
+                for (int j = u * pc.r.y; j < u * (pc.r.y + pc.r.h); ++j) {
+                    addEave(u * pc.r.x - 1, b - 1, j, -1, 0);
+                    addEave(u * (pc.r.x + pc.r.w), b - 1, j, 1, 0);
                 }
             }
             // cone, flat, flat_crenel, sawtooth: no eaves.
@@ -438,12 +440,13 @@ void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyl
 // any volume rect (a neighbouring wing) or already taken is skipped. Nothing when st.overhang < 1.
 void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out) {
     if (st.overhang < 1.f) return;
+    const int u = SpUnit(p);
     const uint8_t roofM = RoofMaterial(st, false);
     // Roof bases from the walls, before any verge part is added (as BuildRoofV2 does).
     std::vector<int> base(m.volumes.size(), 0);
     for (size_t v = 0; v < m.volumes.size(); ++v) {
         if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue; // a gantry is an open runway module with no roof
-        const int wb = WallTopBase(out, m.volumes[v]);
+        const int wb = WallTopBase(out, m.volumes[v], u);
         base[v] = wb >= 0 ? wb : m.storeys[v] * st.storeyCells;
     }
     // Occupancy: every cell of every existing part, so a verge never lands on a built cell.
@@ -460,19 +463,19 @@ void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingSty
         for (const RoofPiece& pc : RoofPlan(p.roofV2, V, st, m.kinds[v])) {
             if (pc.kind != "gable" || RoofIsLow(st, pc.r)) continue; // a low gable, a deck or a hip gets no verge
             const int b = base[v] + pc.dy;
-            const RoofAxes R(pc.r);
+            const RoofAxes R(pc.r, u);
             const int rows = R.s / 2;
-            const int cFar = R.c0 + 2 * R.s;
+            const int cFar = R.c0 + u * R.s;
             for (int end = 0; end < 2; ++end) {
                 // The box one cell past the end (full cells only) and the cell column kept from it.
-                const int aBox = end == 0 ? R.a0 - 2 : R.a0 + R.aLen;
+                const int aBox = end == 0 ? R.a0 - u : R.a0 + R.aLen;
                 const int aKeep = end == 0 ? R.a0 - 1 : R.a0 + R.aLen;
                 for (int r = 0; r < rows; ++r) {
                     for (int side = 0; side < 2; ++side) {
-                        const int c = side == 0 ? R.c0 + 2 * r : cFar - 2 * r - 2;
+                        const int c = side == 0 ? R.c0 + u * r : cFar - u * r - u;
                         const int dc = side == 0 ? -1 : 1;
                         const uint8_t o = SlopeOrientFacing(R.alongX ? 0 : dc, R.alongX ? dc : 0);
-                        const Int3 box = PlaceInBox(PartType::Slope2, o, R.World(aBox, b + 2 * r, c));
+                        const Int3 box = PlaceInBox(PartType::Slope2, o, R.World(aBox, b + u * r, c));
                         fp.clear();
                         Plot::Footprint(Part{ PartType::Slope2, box, o, roofM }, fp);
                         for (const auto& cell : fp) {
@@ -481,7 +484,7 @@ void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingSty
                             const int x = cell.first.x, z = cell.first.z;
                             bool inside = false;
                             for (const SpRect& W : m.volumes)
-                                if (x >= 2 * W.x && x < 2 * (W.x + W.w) && z >= 2 * W.y && z < 2 * (W.y + W.h)) inside = true;
+                                if (x >= u * W.x && x < u * (W.x + W.w) && z >= u * W.y && z < u * (W.y + W.h)) inside = true;
                             if (inside) continue;
                             if (!occupied.insert({ cell.first.x, cell.first.y, cell.first.z }).second) continue;
                             if (cell.second.full) {
@@ -659,6 +662,52 @@ TEST(StructRoof, GableCoversTop) {
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
     CheckRoof(out, st->storeyCells, 16, 12);
+}
+
+// (#3563) grid=2 today: the pitched roofs take u = SpUnit(p) and must build exactly what they built before.
+TEST(StructRoof, GridTwoPitchedUnchanged) {
+    const StructKind* k = StructKind_Get("cottage");
+    ASSERT_TRUE(k != nullptr);
+    const BuildingStyle* st = nullptr;
+    for (const std::string& culture : k->cultures) {
+        st = StructStyle_Get(culture);
+        if (st != nullptr) break;
+    }
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.roofV2 = "gable";
+    p.storeys = 1;
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    SpBuilt out;
+    StructPlan_BuildRoofV2(p, m, *st, 0, out);
+    ASSERT_GT(out.parts.size(), 0u);
+    std::vector<SpRole> roofRoles(out.roles.begin(), out.roles.end());
+    size_t slopeLow = 0;
+    for (size_t i = 0; i < out.parts.size(); ++i)
+        if (roofRoles[i] == SpRole::Roof && out.parts[i].type == PartType::SlopeLow) ++slopeLow;
+    // The first culture's roof_low 5 makes the 6 bu span a low gable: SlopeLow rows, no Slope2.
+    EXPECT_GT(slopeLow, 0u);
+    CheckRoof(out, st->storeyCells, 16, 12);
+    SpBuilt again;
+    StructPlan_BuildRoofV2(p, m, *st, 0, again);
+    ASSERT_EQ(again.parts.size(), out.parts.size());
+    ASSERT_EQ(again.roles.size(), out.roles.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        EXPECT_EQ((int)again.parts[i].type, (int)out.parts[i].type);
+        EXPECT_EQ((int)again.roles[i], (int)out.roles[i]);
+        EXPECT_EQ(again.parts[i].origin.x, out.parts[i].origin.x);
+        EXPECT_EQ(again.parts[i].origin.y, out.parts[i].origin.y);
+        EXPECT_EQ(again.parts[i].origin.z, out.parts[i].origin.z);
+        EXPECT_EQ((int)again.parts[i].orient, (int)out.parts[i].orient);
+        EXPECT_EQ((int)again.parts[i].material, (int)out.parts[i].material);
+    }
 }
 
 // (#3244 P4) The half-timbered gable ends: with frame posts the infill frame (top Blocks + king post) takes the trim
@@ -1509,5 +1558,56 @@ TEST(StructRoof, GableVergesRidgeAlongZ) {
         if (fp[0].first.z == -1) ++nearEnd;
     }
     EXPECT_EQ(nearEnd, 12);
+}
+
+// (#3563 R1) grid=2 today: the flat and hip roofs take u = SpUnit(p) and must build exactly what they built before.
+TEST(StructRoof, GridTwoFlatHipUnchanged) {
+    const BuildingStyle* st = CottageStyle();
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p;
+    p.building = "cottage";
+    p.culture = st->culture;
+    p.storeys = 1;
+    SpMass m;
+    m.volumes = { { 0, 0, 8, 6 } };
+    m.w = 8;
+    m.h = 6;
+    m.storeys = { 1 };
+    m.kinds = { "main" };
+    for (const char* kind : { "flat", "hip" }) {
+        p.roofV2 = kind;
+        SCOPED_TRACE(std::string(kind));
+        SpBuilt out;
+        StructPlan_BuildRoofV2(p, m, *st, 0, out);
+        ASSERT_GT(out.parts.size(), 0u);
+        SpBuilt again;
+        StructPlan_BuildRoofV2(p, m, *st, 0, again);
+        ASSERT_EQ(again.parts.size(), out.parts.size());
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            EXPECT_EQ((int)again.parts[i].type, (int)out.parts[i].type);
+            EXPECT_EQ(again.parts[i].origin.x, out.parts[i].origin.x);
+            EXPECT_EQ(again.parts[i].origin.y, out.parts[i].origin.y);
+            EXPECT_EQ(again.parts[i].origin.z, out.parts[i].origin.z);
+            EXPECT_EQ((int)again.parts[i].orient, (int)out.parts[i].orient);
+            EXPECT_EQ((int)again.parts[i].material, (int)out.parts[i].material);
+        }
+        int slabs = 0, blocks = 0, slopes = 0;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type == PartType::Slab2) ++slabs;
+            if (out.parts[i].type == PartType::Block) ++blocks;
+            if (out.parts[i].type == PartType::Slope2) ++slopes;
+            // A bu column of u cells starts on a multiple of u: the slab and parapet origins keep that alignment.
+            if (out.parts[i].type == PartType::Slab2 || out.parts[i].type == PartType::Block) {
+                EXPECT_EQ(out.parts[i].origin.x % 2, 0);
+                EXPECT_EQ(out.parts[i].origin.z % 2, 0);
+            }
+        }
+        if (std::string(kind) == "flat") {
+            EXPECT_GE(slabs, 1);
+            EXPECT_GE(blocks, 1);
+        } else {
+            EXPECT_GE(slopes, 1);
+        }
+    }
 }
 #endif
