@@ -96,17 +96,18 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
   stops; its parent starts a fresh subagent from that handoff.
-- **Local models draft, Claude checks (user, 2026-12-10, #3605; reversible):** Claude does high-level planning, design and
+- **Local models draft, Claude reviews (user, 2026-12-10, #3605; v3 #3623; reversible):** Claude does high-level planning, design and
   architecture; the Qwen4 stack does mid-level design and implementation. Topic subagents no longer write specs, the split
   into code_worker jobs, first-pass diff reviews or CI failure triage themselves: a delegate drafts each one (`delegate_request`;
-  envelope kinds `spec`, `build`, `review`, `triage` in docs/delegates/protocol.md). **Spec:** a Sonnet subagent checks the
-  delegate's spec against the issue and the vision (docs/project/README.md, decisions.md), then accepts it or sends ONE
-  correction back; after a second miss it escalates to its coordinator. **Split (v2, user 2026-12-10, #3614):** no Claude
-  check: the approved spec goes straight back to a `build` delegate, which splits it into code_worker jobs and queues them.
-  **Haiku** (`model: "haiku"`) only for mechanical yes/no gates: did a diff stay inside its job's files, did the named tests
-  run, a first sort of CI failures. Coordinators keep architecture, cross-topic design and the final review before `ready`.
-  What a subagent still writes by hand (envelopes, its one correction, verdicts, PR bodies, notes, the code-worker.md
-  manual-edit exceptions): docs/notes/sessions.md ("Subagents").
+  envelope kinds `build`, `review`, `triage` in docs/delegates/protocol.md). **Subagents review only (v3, user 2026-12-11,
+  #3623):** a `build` delegate writes the spec chunks AND queues them as one code_worker batch; the subagent does not check
+  specs before they are queued and never queues jobs itself. It reviews the result: the delegate's report, the `review`
+  delegate's verdicts and the batch's diffs once it passes. A wrong spec or diff goes back to a delegate (a new request,
+  or the chunk resubmitted from its saved spec), never to a hand fix. **Haiku** (`model: "haiku"`) only for mechanical
+  yes/no gates: did a diff stay inside its job's files, did the named tests run, a first sort of CI failures. Whoever
+  applies a batch keeps its `Code-Worker:` trailer. Coordinators keep architecture, cross-topic design and the final
+  review before `ready`. Manual work only for what local workers can't do (visual or screenshot checks; the code-worker.md
+  exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
   (`tools/coord/cycle_session.sh check <name>`, write `build/session-handoff.md` with done, PRs, next, blocked, then
   `tools/coord/cycle_session.sh self` and end the turn); **coordinators restart at 250K, between tasks only** (also the

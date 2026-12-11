@@ -49,31 +49,30 @@ through). Every other rule here applies. A local model knows less and guesses mo
     flagged ones), and puts
     its results in the PR, the issue or `Z:\claude-media\notes\` (its final message is lost when it ends); delegate
     results it did not check go back to its coordinator, listed in its report.
-  - **Local models draft, Claude checks (user, 2026-12-10, #3605; v2 #3614; reversible):** the Qwen4 delegates draft
-    specs, the split into code_worker jobs, first-pass diff reviews and CI failure triage (envelope kinds `spec`,
-    `build`, `review`, `triage`, docs/delegates/protocol.md). The flow for a change:
-    1. a `spec` delegate drafts the task's spec (behaviour, files and functions, values, tests; no jobs);
-    2. the Sonnet subagent checks it against the issue and the vision (docs/project/README.md, decisions.md) and accepts
-       it or sends ONE correction (a new envelope naming what was wrong); a second miss goes to its coordinator, who
-       decides whether the subagent does that one item by hand;
-    3. the approved spec goes straight to a `build` delegate, which splits it into code_worker jobs and queues them:
-       **no Claude check of the split** (v2, user 2026-12-10, #3614);
-    4. a `review` delegate gives one verdict per job; **Haiku gates** (an Agent call with `model: "haiku"`) answer the
-       mechanical yes/no questions: did each diff stay inside its job's files, did the named tests run (and pass), and a
-       first sort of CI failures (known / new / infra). Haiku makes no design or correctness calls;
-    5. the subagent checks the verdicts and gates and opens the flagged diffs; the coordinator keeps architecture,
-       cross-topic design and the final review before `ready`.
-    Whether dropping the split check sends more jobs back is judged on the escalation rate (jobs handed back / jobs
+  - **Local models write, subagents review (user, 2026-12-10, #3605; v2 #3614; v3 user 2026-12-11, #3623):** the
+    Qwen4 delegates write specs, split them into code_worker jobs and queue them, and do first-pass diff reviews and CI
+    failure triage (envelope kinds `build`, `review`, `triage`, docs/delegates/protocol.md). The flow for a change:
+    1. the subagent sends a `build` envelope (goal, known, constraints, escalate when); the delegate writes the spec
+       chunks, runs `spec_lint` and queues them as ONE code_worker batch. **Nobody checks the specs before they are
+       queued** (v3), and the subagent never queues jobs itself;
+    2. when the batch passes, a `review` delegate gives one verdict per job; **Haiku gates** (an Agent call with
+       `model: "haiku"`) answer the mechanical yes/no questions: did each diff stay inside its job's files, did the
+       named tests run (and pass), and a first sort of CI failures (known / new / infra). Haiku makes no design or
+       correctness calls;
+    3. the subagent reviews the delegate's report, the verdicts and gates and the flagged diffs against the issue and
+       the vision (docs/project/README.md, decisions.md). A wrong spec or diff goes back to a delegate (a new request
+       naming what was wrong, or the chunk resubmitted from its saved spec), never to a hand fix; a second miss goes to
+       its coordinator;
+    4. the subagent applies the batch with its `Code-Worker:` trailer, tests, pushes and reports; the coordinator keeps
+       architecture, cross-topic design and the final review before `ready`.
+    Whether dropping the pre-queue checks sends more jobs back is judged on the escalation rate (jobs handed back / jobs
     finished, `watch_findings().info.escalation`; baseline 18.2% on 2026-12-10).
-    **A subagent still writes by hand:** the delegate envelopes (goal, known, constraints, escalate when, pinned files)
-    and its one correction; its accept/correct verdict; the design notes for its task when the coordinator asked for a
-    design; PR bodies, issue comments, results notes and handoffs; the manual-edit exceptions in code-worker.md (visual or
-    interactive tuning with captures, protocol or save changes, a one-line fix to code_worker's output or to docs,
-    deweyserver or the model down); and anything a delegate failed twice after its coordinator agreed. It does not write
-    code_worker chunk specs, job splits, line-by-line diff reviews or CI failure triage while a delegate can draft them,
-    and it does not check a delegate's split.
-    **Undo:** revert the #3614 PR to restore the split check (v1); revert the #3605 PR as well for the old rule (the
-    subagent writes specs and reads every diff).
+    **A subagent still writes by hand:** delegate envelopes; its review verdicts; the design notes for its task when the
+    coordinator asked for a design; PR bodies, issue comments, results notes and handoffs; work local workers can't do
+    (visual or screenshot checks, the code-worker.md manual-edit exceptions, declared in `build/manual-edit.txt`); and
+    anything a delegate failed twice after its coordinator agreed. It does not write or check code_worker chunk specs,
+    job splits, line-by-line diff reviews or CI failure triage, and it does not queue code_worker jobs.
+    **Undo:** revert the #3623 PR for v2 (Sonnet checks the spec), then #3614 for v1, then #3605 for the old rule.
 
 ## Session roster, restarts and models
 
