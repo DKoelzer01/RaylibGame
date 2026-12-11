@@ -98,7 +98,7 @@ ChunkSampler::ChunkSampler(const Snapshot* snap, uint64_t body, Vector3 lo, Vect
     blend = Vector3Distance(lo, hi) < 70.0f; // a box up to ~40 m across (levels 0-2): coarser samples are wider apart than a cell (#381)
     if (!snap) return;
     for (const Site& site : snap->sites) {
-        if (site.body != body || site.bricks.empty()) continue;
+        if (site.body != body || site.bricks->empty()) continue;
         if (hi.x < site.lo.x - 2 || hi.y < site.lo.y - 2 || hi.z < site.lo.z - 2 || lo.x > site.hi.x + 2 || lo.y > site.hi.y + 2 || lo.z > site.hi.z + 2) continue;
         // The box in site cells (its corners), one cell of margin: the bricks that may reach it.
         float mn[3] = { 1e30f, 1e30f, 1e30f }, mxv[3] = { -1e30f, -1e30f, -1e30f };
@@ -114,13 +114,13 @@ ChunkSampler::ChunkSampler(const Snapshot* snap, uint64_t body, Vector3 lo, Vect
         bool found = false;
         uint8_t kinds = 0;
         auto inRange = [&](int bi, int bj, int bk) { return bi >= b0[0] && bi <= b1[0] && bj >= b0[1] && bj <= b1[1] && bk >= b0[2] && bk <= b1[2]; };
-        if (count <= (long long)site.bricks.size()) {
+        if (count <= (long long)site.bricks->size()) {
             for (int bk = b0[2]; bk <= b1[2]; ++bk)
                 for (int bj = b0[1]; bj <= b1[1]; ++bj)
                     for (int bi = b0[0]; bi <= b1[0]; ++bi)
                         if (const Brick* b = site.brick(bi, bj, bk)) { found = true; kinds |= b->kinds; }
         } else {
-            for (const auto& kv : site.bricks) {
+            for (const auto& kv : *site.bricks) {
                 const int bi = (int)((kv.first >> 22) & 2047) - 1024, bj = (int)((kv.first >> 11) & 2047) - 1024, bk = (int)(kv.first & 2047) - 1024;
                 if (inRange(bi, bj, bk)) { found = true; kinds |= kv.second->kinds; }
             }
@@ -529,8 +529,10 @@ TEST(WaterField, GeneratedSeaColumnsAreDrawnAsGeneratedWater) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { 2 * side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
-    s.bricks[BrickKey(1, 0, 0)] = pond;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    (*m)[BrickKey(1, 0, 0)] = pond;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { 2 * side, side, side });
     auto at = [&](int x) { return Vector3{ (x + 0.5f) * cs, (sea - 0.5f) * cs, 3.5f * cs }; }; // a sample just under the sea's surface
@@ -564,7 +566,9 @@ TEST(WaterField, SurfaceStopsAtADiagonalCorner) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
     auto cell = [&](float i, float j, float k) { return Vector3{ i * cs, k * cs, j * cs }; };
@@ -598,7 +602,9 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
     auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 2.5f * cs }; };
@@ -629,7 +635,9 @@ TEST(WaterField, FilmRuleIsPerCell) {
         s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
         const float cs = CellSize(), side = kBrick * cs;
         s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-        s.bricks[BrickKey(0, 0, 0)] = b;
+        auto m = std::make_shared<SiteMap>();
+        (*m)[BrickKey(0, 0, 0)] = b;
+        s.bricks = m;
         snap.sites.push_back(s);
         ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
         auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
@@ -651,6 +659,7 @@ TEST(WaterField, SurfaceStopsAtADiagonalCornerOnBrickBorders) {
         s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
         const float cs = CellSize(), side = kBrick * cs;
         s.lo = { 0, 0, 0 }; s.hi = { 2 * side, side, 2 * side };
+        auto m = std::make_shared<SiteMap>();
         for (int bj = 0; bj < 2; ++bj)
             for (int bi = 0; bi < 2; ++bi) {
                 auto b = std::make_shared<Brick>();
@@ -664,8 +673,9 @@ TEST(WaterField, SurfaceStopsAtADiagonalCornerOnBrickBorders) {
                             if (ci >= c - 6 && ci < c && cj >= c - 6 && cj < c && ck < 6) b->fill[i] = b->drawn[i] = ck < 5 ? 255 : 200; // level 5.78
                         }
                 b->kinds = 1;
-                s.bricks[BrickKey(bi, bj, 0)] = b;
+                (*m)[BrickKey(bi, bj, 0)] = b;
             }
+        s.bricks = m;
         snap.sites.push_back(s);
         ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { 2 * side, side, 2 * side });
         auto cell = [&](float i, float j, float k) { return Vector3{ i * cs, k * cs, j * cs }; };

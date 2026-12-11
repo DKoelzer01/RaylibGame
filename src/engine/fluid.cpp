@@ -1468,6 +1468,17 @@ bool gInlineGpu = false;  // GPU lockstep: RunJob runs on the main thread and ca
 void GpuTick(int n);       // GPU mode's step (below)
 
 int jobClassified = 0; double jobClassifyMs = 0.0; // (#3511) the last job's classification: bricks, wall ms (the stats)
+
+// (#472) COW of a site's brick map: the first published brick copies prevMap (null: new site); later ones reuse owned.
+std::shared_ptr<WaterField::SiteMap> PublishSiteMap(WaterField::Site& ps, const WaterField::SiteMap* prevMap,
+                                                    std::shared_ptr<WaterField::SiteMap>& owned) {
+    if (owned) return owned;
+    owned = std::make_shared<WaterField::SiteMap>();
+    if (prevMap && ps.bricks.get() == prevMap) *owned = *prevMap;
+    ps.bricks = owned;
+    return owned;
+}
+
 void RunJob() {
     const auto t0 = std::chrono::steady_clock::now();
     jobClassified = 0; jobClassifyMs = 0.0;
@@ -1774,7 +1785,7 @@ void RunJob() {
             }
         std::copy(m, m + 8, b.hand);
         if (!out.pb && flip && out.s->index < (int)prev->sites.size()) {
-            const auto& old = prev->sites[out.s->index].bricks;
+            const auto& old = *prev->sites[out.s->index].bricks;
             const auto it = old.find(out.key);
             if (it != old.end()) out.pb = std::make_shared<WaterField::Brick>(*it->second);
         }
@@ -1802,6 +1813,7 @@ void RunJob() {
             }
         }
     }
+    std::vector<std::shared_ptr<WaterField::SiteMap>> pubMaps(sites.size());
     for (PubOut& out : outs) {
         const Brick& b = *out.b;
         if (b.active) ++st.activeBricks;
@@ -1815,14 +1827,16 @@ void RunJob() {
             snap = std::make_shared<WaterField::Snapshot>();
             snap->seq = prev->seq + 1;
             snap->sites.resize(sites.size());
-            for (size_t k = 0; k < sites.size() && k < prev->sites.size(); ++k) snap->sites[k] = prev->sites[k]; // shares the bricks
+            for (size_t k = 0; k < sites.size() && k < prev->sites.size(); ++k) snap->sites[k] = prev->sites[k]; // shares each site's brick map by pointer (#472)
             for (auto& o : sites) {
                 WaterField::Site& ps = snap->sites[o->index];
                 ps.body = o->body; ps.origin = o->origin; ps.e = o->e; ps.n = o->n; ps.u = o->u;
             }
         }
         WaterField::Site& ps = snap->sites[out.s->index];
-        ps.bricks[out.key] = std::move(out.pb);
+        const int si = out.s->index;
+        std::shared_ptr<WaterField::SiteMap> pm = PublishSiteMap(ps, si < (int)prev->sites.size() ? prev->sites[si].bricks.get() : nullptr, pubMaps[si]);
+        (*pm)[out.key] = std::move(out.pb);
         Vector3 lo, hi;
         ps.brickBounds(b.bi, b.bj, b.bk, lo, hi);
         ps.lo = Vector3Min(ps.lo, lo); ps.hi = Vector3Max(ps.hi, hi);
@@ -3154,7 +3168,7 @@ static void CrustLava() {
     std::vector<std::pair<uint64_t, Vector3>> hits;
     const float cell = WaterField::CellSize();
     for (const WaterField::Site& s : snap->sites) {
-        for (const auto& [key, bp] : s.bricks) {
+        for (const auto& [key, bp] : *s.bricks) {
             const WaterField::Brick* b = bp.get();
             if (!((b->kinds >> lava) & 1) || hits.size() >= kCrustPerPass) continue;
             const int bi = (int)(key >> 22) - 1024, bj = (int)((key >> 11) & 2047) - 1024, bk = (int)(key & 2047) - 1024;
@@ -4385,5 +4399,33 @@ TEST(FluidTiles, ABrickTakesATileWithItsFirstSimpleColumnAndGivesItBackDry) {
     BrickRecords(*b); TileAfterRecords(*b);
     EXPECT_EQ(b->tile, -1);
     TilesReset();
+}
+
+TEST(FluidPublish, UntouchedSiteSharesItsBrickMapWithThePreviousSnapshot) {
+    auto mk = [](uint8_t v) { auto b = std::make_shared<WaterField::Brick>(); b->fill[0] = v; return b; };
+    auto prev = std::make_shared<WaterField::Snapshot>();
+    prev->sites.resize(2);
+    for (int k = 0; k < 2; ++k) {
+        auto m = std::make_shared<WaterField::SiteMap>();
+        (*m)[WaterField::BrickKey(0, 0, 0)] = mk(10);
+        prev->sites[k].bricks = m;
+    }
+    auto snap = std::make_shared<WaterField::Snapshot>(); // publish 1
+    snap->sites = prev->sites; // share by pointer (#472)
+    std::vector<std::shared_ptr<WaterField::SiteMap>> pubMaps(2);
+    auto m1 = PublishSiteMap(snap->sites[1], prev->sites[1].bricks.get(), pubMaps[1]);
+    (*m1)[WaterField::BrickKey(0, 0, 0)] = mk(20);
+    auto m1b = PublishSiteMap(snap->sites[1], prev->sites[1].bricks.get(), pubMaps[1]);
+    (*m1b)[WaterField::BrickKey(1, 0, 0)] = mk(30);
+    EXPECT_EQ(snap->sites[0].bricks.get(), prev->sites[0].bricks.get()); // untouched: shares
+    EXPECT_NE(snap->sites[1].bricks.get(), prev->sites[1].bricks.get()); // touched: copied
+    auto snap2 = std::make_shared<WaterField::Snapshot>(); // publish 2
+    snap2->sites = snap->sites;
+    EXPECT_EQ(snap2->sites[0].bricks.get(), prev->sites[0].bricks.get());
+    EXPECT_EQ(snap2->sites[1].bricks.get(), snap->sites[1].bricks.get());
+    for (const WaterField::Snapshot* sn : { prev.get(), snap.get(), snap2.get() })
+        EXPECT_EQ(sn->sites[0].bricks->at(WaterField::BrickKey(0, 0, 0))->fill[0], 10);
+    EXPECT_EQ(snap->sites[1].bricks->at(WaterField::BrickKey(0, 0, 0))->fill[0], 20);
+    EXPECT_EQ(snap->sites[1].bricks->at(WaterField::BrickKey(1, 0, 0))->fill[0], 30);
 }
 #endif
