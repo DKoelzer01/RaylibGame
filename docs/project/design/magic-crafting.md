@@ -178,8 +178,7 @@ U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.
 staging (code_grep 2026-12-08); Q5 keeps it off until Dewey playtests the first slice.
 
 ## Open questions
-- decisions.md has no entry for the 2026-12-01 pass 2 ruling, and features.md still lists "pass 2 Q1-Q9 to record":
-  recording it is upkeep, not a question for Dewey (unless he did not make it; it was posted as a relayed ruling).
+- The 2026-12-01 pass 2 ruling is recorded: decisions.md "Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)"; features.md says "pass 2 answered 2026-12-01, recorded" (checked 2026-12-11).
 - Magic Design section 9 and pass 2 section 9 leave unchecked: whether tome pages are saved through the team store
   (#1886), whether the warding charm item exists, and where the shade symptom stands.
 - All balance numbers (transmutation against mining, dynamo EU, generator rates, siphon rate) are GUESS until a playtest.
