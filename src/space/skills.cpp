@@ -652,7 +652,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "armour_load", "armour_light_load", "armour_heavy_flat",
         "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage",
         "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
-        "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy" };  // (#3433) drawback flags
+        "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy",
+        "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina" };  // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
     std::set<std::string> withTree;
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
