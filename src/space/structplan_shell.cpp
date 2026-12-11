@@ -535,7 +535,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             for (int by = R.y; by < R.y + R.h; ++by) {
                 if (wallSet.count({ k, { bx, by } })) continue;
                 if (holes.count({ bx, by })) continue;
-                add(Part{ PartType::Slab2, { u * bx, base, u * by }, 0, floorM }, SpRole::Floor);
+                add(Part{ u == 1 ? PartType::Slab : PartType::Slab2, { u * bx, base, u * by }, 0, floorM }, SpRole::Floor);
             }
         if (stair) {
             // Local +z (the rising side) points to world +x.
@@ -584,7 +584,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     }
     auto tryAdd = [&](PartType type, Int3 cell, uint8_t orient, uint8_t mat, SpRole role, int k) {
         if (occ.count({ cell.x, cell.y, cell.z })) return;
-        const int cbx = cell.x >= 0 ? cell.x / 2 : -((1 - cell.x) / 2), cbz = cell.z >= 0 ? cell.z / 2 : -((1 - cell.z) / 2); // floor division: cells at -1 are outside bu 0
+        const int cbx = cell.x >= 0 ? cell.x / u : -((u - 1 - cell.x) / u), cbz = cell.z >= 0 ? cell.z / u : -((u - 1 - cell.z) / u); // floor division: cells at -1 are outside bu 0
         for (size_t v = 0; v < m.volumes.size(); ++v)
             if (SpCellIn(m.volumes[v], cbx, cbz)) return; // any volume: a lower wing's roof comes later
         // A turned part's footprint cell is not at its origin: put the footprint's min corner on `cell`.
@@ -604,15 +604,15 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         for (int q = 0; q < 4; ++q) {
             const int dx = d4[q][0], dz = d4[q][1];
             if (!outsideBU(k, bx + dx, by + dz)) continue;
-            const int a0 = lineX ? 2 * bx : 2 * by;
-            for (int ai = 0; ai < 2; ++ai) {
+            const int a0 = lineX ? u * bx : u * by;
+            for (int ai = 0; ai < u; ++ai) {
                 const int a = a0 + ai;
                 int x, z;
-                if (lineX) { x = a; z = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
-                else { z = a; x = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
+                if (lineX) { x = a; z = dz < 0 ? u * by - 1 : u * by + u; }
+                else { z = a; x = dx < 0 ? u * bx - 1 : u * bx + u; }
                 // (a) Sill: a thin Board on top of the cell under the window's lowest course, projecting one cell.
                 if (st->windowSillOut && lv == lvLo)
-                    tryAdd(PartType::Board, Int3{ x, base + 2 * lv - 1, z }, (uint8_t)SpOrientX(Int3{ 0, -1, 0 }), trimM, SpRole::Trim, k);
+                    tryAdd(PartType::Board, Int3{ x, base + u * lv - 1, z }, (uint8_t)SpOrientX(Int3{ 0, -1, 0 }), trimM, SpRole::Trim, k);
                 // (b) Shutters: a two-course thin Board flat against the wall at each side bu of the window, when
                 // that bu is an exterior wall with no window of its own.
                 if (st->windowShutters)
@@ -626,25 +626,26 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                         if (wallSet.count({ k, { nbx, nby } }) == 0) continue;
                         if (gaps.count({ k, nbx, nby, lv })) continue; // a door or module gap there: nothing behind the panels
                         if (!outsideBU(k, nbx + dx, nby + dz)) continue;
-                        const int an = lineX ? 2 * nbx : 2 * nby; // the neighbour's along-cell nearest the window
-                        const int na = s < 0 ? an + 1 : an;
+                        const int an = lineX ? u * nbx : u * nby; // the neighbour's along-cell nearest the window
+                        const int na = s < 0 ? an + u - 1 : an;
                         for (int yy = 0; yy < 2; ++yy) {
                             int sx2, sz2;
-                            if (lineX) { sx2 = na; sz2 = dz < 0 ? 2 * by - 1 : 2 * by + 2; }
-                            else { sz2 = na; sx2 = dx < 0 ? 2 * bx - 1 : 2 * bx + 2; }
-                            tryAdd(PartType::Board, Int3{ sx2, base + 2 * lv + yy, sz2 },
+                            if (lineX) { sx2 = na; sz2 = dz < 0 ? u * by - 1 : u * by + u; }
+                            else { sz2 = na; sx2 = dx < 0 ? u * bx - 1 : u * bx + u; }
+                            tryAdd(PartType::Board, Int3{ sx2, base + u * lv + yy, sz2 },
                                    (uint8_t)SpOrientX(Int3{ dx, 0, dz }), trimM, SpRole::Window, k);
                         }
                     }
             }
         }
     }
-    // (#3244 D5) Door steps: a 2x2x1-cell Slab2 on the clear bu just outside each exterior door of floor 0.
+    // (#3244 D5) Door steps: a 2x2x1-cell Slab2 (u = 2) / 1x1x1-cell Slab (u = 1) on the clear bu just outside
+    // each exterior door of floor 0.
     for (const auto& g : gaps) // sorted iteration: deterministic emission order
         if (g[0] == 0 && g[3] == 0 && outsideBU(0, g[1], g[2]))
-            tryAdd(PartType::Slab2, Int3{ 2 * g[1], 0, 2 * g[2] }, 0, plinthM, SpRole::Trim, 0);
+            tryAdd(u == 1 ? PartType::Slab : PartType::Slab2, Int3{ u * g[1], 0, u * g[2] }, 0, plinthM, SpRole::Trim, 0);
     out.doors = doors;
-    out.size = { 2 * m.w, p.storeys * st->storeyCells + 2, 2 * m.h };
+    out.size = { u * m.w, p.storeys * st->storeyCells + 2, u * m.h };
     StructPlan_BuildRoofV2(p, m, *st, 0, out); // (#3244 E9)
     StructPlan_EavesV2(p, m, *st, out);
     StructPlan_VergesV2(p, m, *st, out);
@@ -1616,5 +1617,89 @@ TEST(StructShell, GridTwoShellUnchanged) {
         if (stairs > 0) ++seedsWithStair;
     }
     EXPECT_GT(seedsWithStair, 0);
+}
+TEST(StructShell, GridOneCoreCells) {
+    // (#3563 R3) At grid = 1 (one cell per bu) the shell writes 1-cell pieces: the size box is m.w x m.h cells
+    // (not doubled), no part of the bigger 2-cell shapes (Slab2; the roof.cpp sites are already gated on u),
+    // the wall courses are Cubes (SpUnitPart(1)), and every Wall/Plinth part stays inside the size box per axis.
+    // Trim and Roof hang outside the footprint by design, so they are left out of the box check.
+    int built = 0;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        SiteBrief brief;
+        brief.building = "hab"; brief.culture = "colony"; brief.size = "tiny"; brief.storeys = 1;
+        StructStyleGridOverride g("colony", 1);
+        ASSERT_TRUE(g.style != nullptr);
+        StructPlan p; std::string err;
+        if (!StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) continue;
+        const SpMass m = StructPlan_Mass(p, seed);
+        const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+        StructPlan_DoorsV2(p, m, L, doors, issues);
+        SpBuilt out;
+        if (!StructPlan_BuildShellV2(p, m, L, doors, out)) continue;
+        ++built;
+        const std::string where = "hab colony seed " + std::to_string(seed);
+        ASSERT_EQ(out.size.x, m.w) << where; // the base emits 2 * m.w: m.w >= 1, so the box must differ
+        ASSERT_EQ(out.size.z, m.h) << where;
+        EXPECT_EQ(out.size.y, 1 * g.style->storeyCells + 2) << where;
+        ASSERT_FALSE(out.parts.empty()) << where;
+        int cubes = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            EXPECT_NE(out.parts[j].type, PartType::Slab2) << where << " j " << j;
+            if (out.parts[j].type == PartType::Cube) ++cubes;
+            const SpRole role = out.roles[j];
+            if (role != SpRole::Wall && role != SpRole::Plinth) continue;
+            const Int3 o = out.parts[j].origin;
+            EXPECT_GE(o.x, 0) << where << " j " << j << " x " << o.x;
+            EXPECT_LT(o.x, out.size.x) << where << " j " << j << " x " << o.x;
+            EXPECT_GE(o.z, 0) << where << " j " << j << " z " << o.z;
+            EXPECT_LT(o.z, out.size.z) << where << " j " << j << " z " << o.z;
+        }
+        EXPECT_GT(cubes, 0) << where;
+    }
+    EXPECT_GT(built, 0);
+}
+TEST(StructShell, GridOneDressCells) {
+    // (#3563 R3) At grid = 1 (one cell per bu) the shutter/sill loop lays its boards on the bu cells themselves:
+    // shutters (Window-role Boards) and sills (Trim-role Boards) still come out, and every Board cell lands within
+    // the footprint box plus at most the one-cell overhang (the base loop would emit 2 * bx / 2 * by cells, up to
+    // 2 * m.w - 1 > m.w: outside the box).
+    int built = 0;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        SiteBrief brief;
+        brief.building = "cottage";
+        brief.culture = "medieval";
+        brief.size = "tiny";
+        brief.storeys = 1;
+        StructStyleGridOverride g("medieval", 1);
+        StructPlan p; std::string err;
+        if (!StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) continue;
+        const SpMass m = StructPlan_Mass(p, seed);
+        const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+        std::vector<SpDoor> doors; std::vector<SpIssue> issues;
+        StructPlan_DoorsV2(p, m, L, doors, issues);
+        SpBuilt out;
+        if (!StructPlan_BuildShellV2(p, m, L, doors, out)) continue;
+        ++built;
+        const std::string where = "cottage medieval seed " + std::to_string(seed);
+        int pn = 0, sl = 0;
+        for (size_t j = 0; j < out.parts.size(); ++j) {
+            if (out.parts[j].type != PartType::Board) continue;
+            if (out.roles[j] == SpRole::Window) ++pn; // the shutters
+            if (out.roles[j] == SpRole::Trim) ++sl; // the sills
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(out.parts[j], fp);
+            for (const auto& c : fp) {
+                EXPECT_GE(c.first.x, -1) << where << " j " << j << " x " << c.first.x;
+                EXPECT_LE(c.first.x, m.w) << where << " j " << j << " x " << c.first.x;
+                EXPECT_GE(c.first.z, -1) << where << " j " << j << " z " << c.first.z;
+                EXPECT_LE(c.first.z, m.h) << where << " j " << j << " z " << c.first.z;
+                EXPECT_GE(c.first.y, 0) << where << " j " << j << " y " << c.first.y;
+            }
+        }
+        EXPECT_GT(pn, 0) << where;
+        EXPECT_GT(sl, 0) << where;
+    }
+    EXPECT_GT(built, 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -138,13 +138,14 @@ SpSeg SpShared(const SpRect& a, const SpRect& b) {
 SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
     SpMass m;
     if (p.rooms.empty()) { m.form = "rectangle"; return m; }
+    const int u = SpUnit(p); // (#3563) cells per bu: 1 = 0.5 m cell, 2 = 1 m
 
     // Largest storey drives the footprint: rooms on other floors stack on top of it.
     std::vector<int> areaByFloor(p.storeys, 0);
     int maxA = 0;
     for (const SpRoom& r : p.rooms) {
         if (r.floor >= 0 && r.floor < p.storeys) {
-            areaByFloor[r.floor] += AreaGuess(r.sizeClass);
+            areaByFloor[r.floor] += u == 1 ? AreaGuess(r.sizeClass) * 4 : AreaGuess(r.sizeClass); // u=1: 1 bu^2 = 0.25 m^2
             maxA = std::max(maxA, areaByFloor[r.floor]);
         }
     }
@@ -161,9 +162,9 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
     if (k) {
         for (const SpSizeClass& sc : k->sizes) if (sc.name == p.size) { e = &sc; break; }
     }
-    int minI = 6, maxI = 10;
+    int minI = (int)std::lround(6.0 * 2.0 / u); int maxI = (int)std::lround(10.0 * 2.0 / u); // default band is metres (#3563)
     if (e) {
-        minI = (int)std::lround(e->minSide); maxI = (int)std::lround(e->maxSide);
+        minI = (int)std::lround(e->minSide * 2.0 / u); maxI = (int)std::lround(e->maxSide * 2.0 / u); // band is metres: bu = m * 2 / u (#3563)
         if (minI > maxI) std::swap(minI, maxI);
     }
     // Clamp, then recompute the other side from the area: scaling the first side loses area.
@@ -1195,6 +1196,42 @@ TEST(StructMass, DoorWidthBuGridUnit) {
     if (out1.parts.size() > 0) ++withParts;
   }
   EXPECT_GE(withParts, 1) << "no seed of 1..5 built any parts";
+}
+
+TEST(StructMass, GridOneMetreSize) {
+  // (#3563 R3) u = 1: the footprint bands the LONGER side only (structplan.h:174); m.h is area-bound by SideOf.
+  const StructKind* k = StructKind_Get("hab");
+  ASSERT_TRUE(k != nullptr);
+  int tested = 0;
+  for (const SpSizeClass& sc : k->sizes) {
+    if (!StructKind_SizeEnabled(sc.name)) continue;
+    for (int s = 0; s < 20; ++s) {
+      const unsigned seed = (unsigned)s;
+      {
+        StructStyleGridOverride g("colony", 1);
+        ASSERT_TRUE(g.style != nullptr);
+        SiteBrief brief;
+        brief.building = "hab";
+        brief.culture = "colony";
+        brief.size = sc.name;
+        brief.storeys = 1;
+        StructPlan p;
+        std::string err;
+        ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+        ASSERT_EQ(p.size, sc.name);
+        const SpMass m = StructPlan_Mass(p, seed);
+        const int minBu = (int)std::lround(sc.minSide * 2.0), maxBu = (int)std::lround(sc.maxSide * 2.0);
+        EXPECT_GE(m.w, minBu);
+        EXPECT_LE(m.w, maxBu + 4); // mass.cpp:170 clamp, :268 guard
+        const int side = std::max(m.w, m.h);
+        EXPECT_GE(side, minBu);
+        EXPECT_LE(side, maxBu + 4); // longer side
+        EXPECT_GE(m.h, std::min(4, minBu)); // SideOf floor 4, mass.cpp:180
+        ++tested;
+      }
+    }
+  }
+  EXPECT_GT(tested, 0);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
