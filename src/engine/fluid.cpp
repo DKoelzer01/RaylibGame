@@ -18,6 +18,7 @@
 #include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "player.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -172,6 +173,8 @@ struct Brick {
     int idle = 0;
     bool changed = true;            // since the last publish
     bool cpuLodSkip = false;       // RAYLIBGAME_CPU_LOD (#3650): skipped this tick - keeps its slot, g.processed is 0
+    bool cpuFarSkip = false;  // (#3757) skipped by distance, not quiet: splits the skip counters
+    int cpuFarAge = 0;        // (#3757) ticks counted while ready+active; stepped when cpuFarAge % 4 == 0
     std::array<uint8_t, B3> check{}; long long checkStep = -1; // the cells a settle window ago (#366: resting water sleeps)
     bool settled = false;           // put to sleep resting (#366): small changes (the GPU step at its edge) do not wake it
     // CPU mode's dry-cell skip (#747): the wet groups of its last two substeps, kept across ticks (the kernel's masks belong
@@ -2628,6 +2631,21 @@ bool LodQuiet(const Brick& b) {
     for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && o->changed) return false;
     return true;
 }
+// (#3757) Focus: the player's body-local metres. Fluid::Update sets it on the main thread before the step job is
+// submitted (none runs then); the job reads it under simMx and never reads the world.
+struct { uint64_t body = 0; DVec3 local{}; bool set = false; } gCpuFocus;
+bool gCpuFar = EnvFlag("RAYLIBGAME_CPU_FAR"); // far bricks step every 4th tick: off by default (#3757)
+double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
+long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
+// Far when the centre is over kFarMetres from the focus, on the focus's body. Guards as LodQuiet: a changed brick,
+// or one beside a changed brick, is never skipped.
+bool FarSkip(const Site& s, const Brick& b) {
+    if (!gCpuFar || !gCpuFocus.set || s.body != gCpuFocus.body) return false;
+    if (b.changed || b.displace) return false;
+    for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && o->changed) return false;
+    const Vector3 c = s.cellPoint((float)(b.bi * B + B / 2), (float)(b.bj * B + B / 2), (float)(b.bk * B + B / 2));
+    return (DVec3((double)c.x, (double)c.y, (double)c.z) - gCpuFocus.local).length() > kFarMetres;
+}
 std::vector<Brick*> cpuOwners;      // slot index -> brick, null when free
 std::vector<Site*> cpuOwnerSites;   // slot index -> its site, for gRoot
 std::vector<int> cpuFree;           // released slot indices, reused first
@@ -2680,12 +2698,17 @@ static void CpuTickPersistent(int n) {
     };
     // Pass 1: active bricks and their running neighbours. A quiet brick (#3650) keeps its slot but stays out of the list
     // - g.processed 0, so the kernel treats it as sleeping and raises wake flags instead of planning flow into it.
-    for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) b->cpuLodSkip = gCpuLod && b->ready && b->active && LodQuiet(*b);
+    for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
+        if (b->ready && b->active) ++b->cpuFarAge; // (#3757)
+        const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
+        b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
+        b->cpuLodSkip = lod || b->cpuFarSkip;
+    }
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
             if (!b->ready || !b->active) continue;
-            if (b->cpuLodSkip) { ++cpuLodSkipped; skipped.push_back(b); }
+            if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
             add(b, s.get(), !b->cpuLodSkip);
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
         }
@@ -2873,9 +2896,12 @@ void CpuTick(int n) {
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
             if (!b->ready || !b->active) continue;
+            ++b->cpuFarAge; // (#3757)
             const bool quiet = gCpuLod && LodQuiet(*b); // #3650: keeps its slot, g.processed 0, out of the list
+            b->cpuFarSkip = !quiet && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b); // (#3757)
             add(b, s.get());
             if (quiet) { skip.resize(slots.size(), 0); skip[b->cpuSlot] = 1; ++cpuLodSkipped; }
+            else if (b->cpuFarSkip) { skip.resize(slots.size(), 0); skip[b->cpuSlot] = 1; ++cpuFarSkipped; }
             // Its neighbours run too, as on the GPU (GpuTick 4.): not a brick of solid rock or a dry one above (#669) - those
             // are read-only ring here as there (#855: once bricks slept, running them here and not there parted CPU and GPU).
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get());
@@ -3061,6 +3087,41 @@ long long BenchVolume(const Site& s) { // every brick's fill units summed (LodRi
     for (const auto& kv : s.bricks) for (uint8_t f : kv.second->fill) t += f;
     return t;
 }
+// Publish bench scene (#472, #3650): builds siteCount sites of n x n bricks on BenchGround, returns every brick in build order.
+std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
+    WaterField::Clear(); CpuSlotTableClear();
+    std::vector<Brick*> all;
+    for (int si = 0; si < siteCount; ++si) {
+        auto site = std::make_unique<Site>();
+        site->index = (int)sites.size();
+        site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+        Site& s = *site;
+        std::vector<std::vector<Brick*>> bs(n, std::vector<Brick*>(n));
+        BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
+        for (int bj = 0; bj < n; ++bj)
+            for (int bi = 0; bi < n; ++bi) {
+                auto up = std::make_unique<Brick>();
+                up->bi = bi; up->bj = bj;
+                uint8_t faces = 0;
+                up->keepFill = false; up->displace = false;
+                ::Classify(s, *up, ref, faces);
+                for (int z = 1; z <= kbenchWaterTop; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+                bs[bi][bj] = up.get();
+                all.push_back(up.get());
+                s.bricks[Key(bi, bj, 0)] = std::move(up);
+            }
+        for (int bj = 0; bj < n; ++bj)
+            for (int bi = 0; bi < n; ++bi) {
+                if (bi + 1 < n) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; }
+                if (bj + 1 < n) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+                bs[bi][bj]->ready = true; bs[bi][bj]->active = false; bs[bi][bj]->idle = kSleepSteps + 1;
+            }
+        sites.push_back(std::move(site));
+    }
+    return all;
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -3081,7 +3142,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
-        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume();
+        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0; // m^3: a fill unit is CellVolume / 255
         int awake = 0;
         for (int t = 0; t < ticks; ++t) {
             for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
@@ -3095,13 +3156,41 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         }
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
-        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume();
+        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0; // m^3, as volumeStart
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
     res.massOk = massOk;
+    return res;
+}
+
+Fluid::PublishBenchResult Fluid::RunPublishBench(int bricksPerSide, int ticks) {
+    if (bricksPerSide < 1) bricksPerSide = 1;
+    if (ticks < 1) ticks = 1;
+    Fluid::PublishBenchResult res;
+    const size_t base = sites.size(); // the bench's sites go back out; anything already in the list stays
+    auto run = [base, ticks](int siteCount, int n, Fluid::PublishBenchScene& out) {
+        std::vector<Brick*> all = ::PublishBenchScene(siteCount, n);
+        out.bricks = (int)all.size();
+        for (Brick* b : all) b->changed = true;
+        RunJob(); // warmup: every brick publishes once, the site maps fill (untimed)
+        for (int t = 0; t < ticks; ++t) {
+            Brick* b = all[(size_t)t % all.size()];
+            int i = 0;
+            while (i < B3 && (b->fill[i] == 0 || (b->flags[i] & kSolid))) ++i; // a wet, open cell to flip
+            if (i >= B3) i = 0;
+            b->fill[i] = (uint8_t)(b->fill[i] == 255 ? 0 : 255);
+            b->changed = true;
+            RunJob();
+            out.ms.push_back(GetStats().meshMs); // the publish section's wall ms (RunJob 1873-1879)
+        }
+        CpuSlotTableClear(); // before the sites go: the table's Brick* would dangle (as RunCpuBench, 3099)
+        while (sites.size() > base) sites.pop_back();
+    };
+    run(1, bricksPerSide, res.big);
+    run(64, 4, res.many);
     return res;
 }
 
@@ -3666,6 +3755,9 @@ void Fluid::Update(Scene& world, float dt) {
         return;
     }
     if (gpuMode) { std::lock_guard<std::mutex> lock(simMx); GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul); } // 120 a second, as before
+    // (#3757) Focus: the player's body-local position, main thread, before the job is submitted (3519 guarantees none runs).
+    if (player.nearest) { gCpuFocus.body = player.nearest->id; gCpuFocus.local = player.nearest->toLocalD(player.position); gCpuFocus.set = true; }
+    else gCpuFocus.set = false;
     (void)world;
     { std::lock_guard<std::mutex> c(cmdMx); jobCommands.swap(commands); } // this tick's commands: those issued before it (#814)
     running = true;
@@ -4715,6 +4807,45 @@ TEST(FluidCpuLod, QuietBrickIsSkippedYetWokenByWaterPressingOnIt) {
     }
 }
 
+TEST(FluidCpuFar, FarDamBreakConservesMass) {
+    gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
+    gCpuFocus.body = 0; gCpuFocus.local = DVec3(200, 0, 0); gCpuFocus.set = true; // metres, body-local: 200 m east of the rig
+    LodRig rig;
+    rig.Wet(0); // dam break: the west brick full, the others dry; every brick is far, stepped every 4th tick
+    const long long total0 = rig.Total();
+    rig.Run(200);
+    EXPECT_EQ(rig.Total(), total0) << "conservation: a far-skipped brick is not stepped, never dropped";
+    EXPECT_GT(cpuFarSkipped, 0) << "the far bricks were skipped";
+    gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+}
+
+TEST(FluidCpuFar, FarSkippedBrickFillsWhenWaterPressesOnIt) {
+    for (bool p : { false, true }) {
+        gCpuSlots = p; gCpuFar = true; cpuFarSkipped = 0;
+        gCpuFocus.body = 0; gCpuFocus.local = DVec3(200, 0, 0); gCpuFocus.set = true;
+        LodRig rig;
+        rig.Wet(0); // dam break; the middle brick is far and skipped on 3 ticks of 4
+        const long long total0 = rig.Total();
+        rig.Run(400); // a far brick steps every 4th tick: the dam break runs at a quarter rate, so run it longer
+        EXPECT_EQ(rig.Total(), total0) << "conservation, far dam break, persistent=" << p;
+        EXPECT_GT(cpuFarSkipped, 0) << "the far bricks were skipped, persistent=" << p;
+        long long mid = 0;
+        for (uint8_t f : rig.bs[1]->fill) mid += f;
+        EXPECT_GT(mid, 0) << "water pressed on the skipped brick and it filled, persistent=" << p;
+        gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+    }
+}
+
+TEST(FluidCpuFar, FocusBesideTheBricksSkipsNothing) {
+    gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
+    gCpuFocus.body = 0; gCpuFocus.local = DVec3(6, 2, 2); gCpuFocus.set = true; // the middle brick's centre: every brick within kFarMetres
+    LodRig rig;
+    rig.Wet(0);
+    rig.Run(50);
+    EXPECT_EQ(cpuFarSkipped, 0) << "focus within 96 m of every brick: nothing far-skipped";
+    gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+}
+
 // (#3650) The bench scene conserves its water over 50 ticks on every path the bench A/Bs: default, slots, slots +
 // LOD, dam break and lake. The mass the bench times must not move.
 TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
@@ -4729,6 +4860,24 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
         }
     }
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
+}
+
+// (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
+// scene's summed fill units over CellVolume() m^3, the same conversion PourDropped (3299) uses - not 255x that.
+TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
+    const Fluid::PublishBenchResult r = Fluid::RunPublishBench(4, 20);
+    EXPECT_GT(r.big.bricks, 0);
+    EXPECT_GT(r.many.bricks, 0);
+    EXPECT_EQ(r.big.ms.size(), (size_t)20);
+    EXPECT_EQ(r.many.ms.size(), (size_t)20);
+    long long units = 0; // the bench's lake scene, hand-summed here: every brick's fill bytes
+    {
+        std::unique_ptr<Site> scene = BenchScene(true);
+        for (const auto& kv : scene->bricks) for (uint8_t f : kv.second->fill) units += f;
+    }
+    const Fluid::CpuBenchResult v = Fluid::RunCpuBench(true, 1, 1);
+    EXPECT_DOUBLE_EQ(v.volumeStart, (double)units * WaterField::CellVolume() / 255.0); // m^3, not 255x
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the bench tests above clean up
 }
 
 // Ground added into a brick with no room anywhere (every cell full, no neighbour brick): all the displaced water is counted

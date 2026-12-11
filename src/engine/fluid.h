@@ -233,6 +233,19 @@ namespace Fluid {
         bool slots = false, lod = false;              // the two switches as the run saw them
     };
     CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats);
+
+    // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
+    // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed
+    // brick per tick. `big` is one site of bricksPerSide x bricksPerSide; `many` is 64 sites of 4 x 4.
+    struct PublishBenchScene {
+        std::vector<double> ms; // the publish section's wall ms, one per timed tick
+        int bricks = 0;         // bricks in the scene
+    };
+    struct PublishBenchResult {
+        PublishBenchScene big;  // one site of bricksPerSide x bricksPerSide
+        PublishBenchScene many; // 64 sites of 4 x 4
+    };
+    PublishBenchResult RunPublishBench(int bricksPerSide, int ticks);
 }
 
 #endif

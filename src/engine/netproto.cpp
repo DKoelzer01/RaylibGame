@@ -1688,6 +1688,15 @@ TEST(NetProto, SelfTestEveryMessageRoundTrips) {
     EXPECT_TRUE(ok) << out;
 }
 
+TEST(NetProto, SpellCarrierFxRange) {
+    // (#3773) GUESS values (m): creature shots (kind 0..2) and players' shots (owner = the player's session) replicate
+    // within 80 m; a spell carrier (a projectiles.txt row past the creature rows, owner 0) within 128 m.
+    EXPECT_FLOAT_EQ(NetFxRangeM(0, 0), 80.0f);   // a creature's stone, owner 0
+    EXPECT_FLOAT_EQ(NetFxRangeM(2, 0), 80.0f);   // a creature's dart: kind 0..2 stays 80 m even with owner 0
+    EXPECT_FLOAT_EQ(NetFxRangeM(3, 7), 80.0f);   // a player's shot: kind > 2 but owner = the player's session
+    EXPECT_FLOAT_EQ(NetFxRangeM(3, 0), 128.0f);  // a spell carrier: kind > 2 and owner 0
+}
+
 TEST(NetProto, GearBenchSocketOpRoundTrips) {
     MsgGearBench a{ 6, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, b;
     EXPECT_TRUE(RoundTrip(a, b));
