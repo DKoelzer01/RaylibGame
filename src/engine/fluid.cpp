@@ -210,6 +210,7 @@ struct Brick {
     bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
     long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
     uint8_t wakeCause = 0;
+    uint8_t everWet = 0; // #3618 probe: held water at least once
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
 inline int Height(const Brick* b, int i) { return b->shut[i] + b->fill[i]; } // where its water stands, in 255ths of the cell
@@ -234,6 +235,10 @@ long long wakeWakes = 0;
 inline bool WakeCountOn() { return EnvFlag("RAYLIBGAME_FLUID_WAKECOUNT"); } // read every call: the test toggles it
 inline void TagWake(Brick* b, int cause) { if (WakeCountOn() && cause) b->wakeCause = (uint8_t)cause; }
 inline void WakeCountClassified(const Brick& b) { if (WakeCountOn()) ++wakeCount[b.wakeCause]; }
+inline void NoteFaceWet(Brick* b) { // #3618 probe; no-op with the switch off
+    if (!WakeCountOn() || b->wakeCause != kWakeFaceNew || b->everWet) return;
+    for (int i = 0; i < B3; ++i) if (b->fill[i]) { b->everWet = 1; break; }
+}
 
 
 struct Site {
@@ -291,6 +296,20 @@ struct Site {
         return true;
     }
 };
+
+// #3618 probe: outcomes of this site's kWakeFaceNew bricks into out[4]: unclassified, all-solid, ever wet, open dry.
+inline void FaceNewOutcomes(const Site& s, long long out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0;
+    for (const auto& kv : s.bricks) {
+        const Brick& b = *kv.second;
+        fprintf(stderr, "DBG brick b=%d,%d,%d cause=%d ready=%d everWet=%d\n", b.bi, b.bj, b.bk, (int)b.wakeCause, (int)b.ready, (int)b.everWet);
+        if (b.wakeCause != kWakeFaceNew) continue;
+        if (!b.ready) { ++out[0]; continue; }
+        bool solid = true;
+        for (int i = 0; i < B3; ++i) if (!(b.flags[i] & kSolid)) { solid = false; break; }
+        if (solid) ++out[1]; else if (b.everWet) ++out[2]; else ++out[3];
+    }
+}
 
 // Build parts as solid for water (#391): an immutable copy of each plot's solid cells, made on the main thread when a
 // plot's version changes and read by the classification jobs. A fluid cell is solid when any of seven points in it
@@ -1508,7 +1527,8 @@ void RunJob() {
         }
     }
     if (WakeCountOn()) { static auto last = std::chrono::steady_clock::now(); const auto now = std::chrono::steady_clock::now();
-      if (now - last >= std::chrono::seconds(1)) { last = now; printf("wakecount step %lld: edit %lld faceNew %lld pond %lld release %lld other %lld none %lld wake %lld\n", stepCount, wakeCount[kWakeEnsureAround], wakeCount[kWakeFaceNew], wakeCount[kWakePondJoin], wakeCount[kWakeMaybeRelease], wakeCount[kWakeOther], wakeCount[kWakeNone], wakeWakes); } }
+      long long out[4] = {}; for (const auto& s : sites) FaceNewOutcomes(*s, out);
+      if (now - last >= std::chrono::seconds(1)) { last = now; printf("wakecount step %lld: edit %lld faceNew %lld pond %lld release %lld other %lld none %lld wake %lld | fnPending %lld fnSolid %lld fnWet %lld fnDry %lld\n", stepCount, wakeCount[kWakeEnsureAround], wakeCount[kWakeFaceNew], wakeCount[kWakePondJoin], wakeCount[kWakeMaybeRelease], wakeCount[kWakeOther], wakeCount[kWakeNone], wakeWakes, out[0], out[1], out[2], out[3]); } }
     // CPU steps: kSubsteps per 50 ms on average (spring rates assume it), whatever the tick (#366: ticks every 25 ms).
     static double stepAcc = 0.0;
     stepAcc += kSubsteps * (kTickSeconds / 0.05);
@@ -2231,6 +2251,7 @@ void GpuReadback() {
                         br->flags[i] = (uint8_t)((br->flags[i] & ~kKindMask) | (((v >> 8) & 7u) << kKindShift));
                     }
                     drift[li] = br->settled ? SettleDrift(*br) : 0;
+                    NoteFaceWet(br);
                 }
             };
             ParallelParts(WorldJobs(), parts, unpack, -3.0f, JobTag::Fluid); // (#1671)
@@ -2254,6 +2275,7 @@ void GpuReadback() {
                         br->flags[i] = (uint8_t)((br->flags[i] & ~kKindMask) | (((cells[i] >> 8) & 255u) & kKindMask));
                     }
                     if (br->settled) drift[li] = SettleDrift(*br);
+                    NoteFaceWet(br);
                 }
                 if (br->settled && drift[li] <= kSettleDiff) br->changed = true; // a resting brick at the edge of a dispatch: stays asleep (#366)
                 else {
@@ -2663,6 +2685,7 @@ void CpuTick(int n) {
                 br->flags[k] = (uint8_t)((br->flags[k] & ~kKindMask) | (((c[k] >> 8) & 255u) & kKindMask));
             }
             if (br->settled) drift = SettleDrift(*br);
+            NoteFaceWet(br);
         }
         slotDrift[i] = drift;
     });
@@ -3852,6 +3875,26 @@ TEST(FluidWakeCount, TheQueuedBricksCarryThePathThatTaggedThem) {
     EXPECT_EQ(wakeCount[kWakeEnsureAround], a0 + 1); EXPECT_EQ(wakeCount[kWakeFaceNew], f0 + 1);
     unsetenv("RAYLIBGAME_FLUID_WAKECOUNT"); WakeCountClassified(*b0);
     EXPECT_EQ(wakeCount[kWakeEnsureAround], a0 + 1) << "switch off counts nothing";
+}
+
+TEST(FluidWakeCount, CountsTheOutcomesOfTheBricksFaceRequestsMade) {
+    Site site; site.origin = Vector3{ 0, 0, 0 }; site.e = Vector3{ 1, 0, 0 }; site.n = Vector3{ 0, 0, 1 }; site.u = Vector3{ 0, 1, 0 };
+    setenv("RAYLIBGAME_FLUID_WAKECOUNT", "1", 1);
+    Brick* p = site.ensure(0, 0, 0, kWakeFaceNew); ASSERT_NE(p, nullptr);
+    Brick* sb = site.ensure(1, 0, 0, kWakeFaceNew); sb->ready = true; for (int i = 0; i < B3; ++i) sb->flags[i] = kSolid;
+    Brick* w = site.ensure(2, 0, 0, kWakeFaceNew); w->ready = true; w->fill[100] = 5; NoteFaceWet(w); EXPECT_EQ(w->everWet, 1);
+    Brick* d = site.ensure(3, 0, 0, kWakeFaceNew); d->ready = true;
+    long long out[4] = { 9, 9, 9, 9 }; fprintf(stderr, "DBG before FaceNewOutcomes: %lld %lld %lld %lld\n", out[0], out[1], out[2], out[3]);
+    FaceNewOutcomes(site, out);
+    fprintf(stderr, "DBG after FaceNewOutcomes: %lld %lld %lld %lld\n", out[0], out[1], out[2], out[3]);
+    EXPECT_EQ(out[0], 1); EXPECT_EQ(out[1], 1); EXPECT_EQ(out[2], 1); EXPECT_EQ(out[3], 1);
+    unsetenv("RAYLIBGAME_FLUID_WAKECOUNT");
+    Brick* o = site.ensure(4, 0, 0, kWakeFaceNew); EXPECT_EQ(o->wakeCause, 0);
+    o->ready = true; o->fill[7] = 3; NoteFaceWet(o); EXPECT_EQ(o->everWet, 0);
+    long long o2[4] = {}; fprintf(stderr, "DBG before 2nd FaceNewOutcomes: %lld %lld %lld %lld\n", o2[0], o2[1], o2[2], o2[3]);
+    FaceNewOutcomes(site, o2); // the untagged brick is skipped
+    fprintf(stderr, "DBG after 2nd FaceNewOutcomes: %lld %lld %lld %lld\n", o2[0], o2[1], o2[2], o2[3]);
+    EXPECT_EQ(o2[1], 1); EXPECT_EQ(o2[3], 1);
 }
 
 // #3511: the levelling pass's search by brick marks finds each body as the search by cell keys it replaced did: the same
