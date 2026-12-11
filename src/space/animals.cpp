@@ -2716,7 +2716,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         gMeleeSpec.reach *= (float)SkillPlay_MeleeStat(si, "reach");
         gMeleeSpec.arcDeg *= (float)SkillPlay_MeleeStat(si, "arc");
     }
-    if (!gAbility.active.empty() && now > gAbility.activeUntil) gAbility = AbilityRuntime{}; // (#3433) the window is over
+    if (!gAbility.active.empty() && now > gAbility.activeUntil) { gAbility.active.clear(); gAbility.activeKind.clear(); } // (#3433) the window is over; the cooldown stays
     const bool abFast = Ability_Active(gAbility, now, "spin") || Ability_Active(gAbility, now, "flurry");
     WeaponSpec fastSpec = gMeleeSpec; // (#3433) a copy at half the timing inside the window (GUESS)
     if (abFast) { fastSpec.windUp *= 0.5f; fastSpec.hit *= 0.5f; fastSpec.recovery *= 0.5f; }
@@ -2782,7 +2782,10 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         else {
             survival.stamina = std::max(0.0f, survival.stamina - d->stamina * survival.staminaScale);
             survival.staminaUsedAt = now;
-            if (Ability_Start(gAbility, *d, now)) gMelee = MeleeState{}; // the window starts its swing now
+            if (Ability_Start(gAbility, *d, now)) {
+                gMelee = MeleeState{}; // the window starts its swing now
+                if (d->kind == "heavy") gAbility.activeUntil = now + w.windUp + w.hit + w.recovery; // (#3433) heavy: this swing's length is its window
+            }
         }
     }
     const MeleeStep o = Melee_Step(gMelee, w, mi, dt);
@@ -2825,8 +2828,8 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         e.poise *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "poise");
         if (Ability_Active(gAbility, now)) { // (#3433) the active ability's numbers
             const AbilityDef* ad = Skills_FindAbility(gAbility.active);
-            if (ad->kind == "spin" && ad->params.size() >= 2) e.amount *= (float)ad->params[1]; // whirlwind: damage mult
-            if (ad->kind == "heavy" && ad->params.size() >= 2) { e.amount *= (float)ad->params[0]; e.poise *= (float)ad->params[1]; e.heavy = true; } // haymaker
+            if (ad && ad->kind == "spin" && ad->params.size() >= 2) e.amount *= (float)ad->params[1]; // whirlwind: damage mult
+            if (ad && ad->kind == "heavy" && ad->params.size() >= 2) { e.amount *= (float)ad->params[0]; e.poise *= (float)ad->params[1]; e.heavy = true; } // haymaker
         }
         { const GemEffect ge = Weapon_GemEffect(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) set gems
           if (ge.status != StatusKind::None) e.status = ge.status;
