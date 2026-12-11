@@ -30,11 +30,17 @@ struct Seq {
     std::vector<int32_t> out;
 };
 
+// Bytes one request's own KV slab: prompt+maxNew positions x nLayers*kvDim floats x k and v.
+static size_t KvReqBytes(const LlmModel& m, const LlmSchedRequest& r) {
+    const size_t kvDim = static_cast<size_t>(m.nKvHeads) * m.headDim;
+    const size_t pos = static_cast<size_t>(r.prompt.size()) + r.maxNew;
+    return pos * kvDim * static_cast<size_t>(m.nLayers) * 2 * sizeof(float);
+}
+
 struct LlmSched::Impl {
     const LlmModel& m;
     LlmPath path;
     LlmSchedOptions opt;
-    LlmSched* owner = nullptr;  // Run() drives the front end's StepOnce()
 
     std::mutex mu;
     std::condition_variable cv;
@@ -55,6 +61,7 @@ struct LlmSched::Impl {
     void Finish(Seq& s, LlmSchedStatus st);  // locks mu; if live.erase(s.id)==0 return; flags.erase(id); done.push_back({id, st, s.out})
     void BeatNow();  // beatNs = steady_clock now in ns
     void Run();      // worker loop
+    bool StepOnce();  // one scheduler step; worker thread or the StepOnce caller
 };
 
 // The worker loop: one step per beat, and when a step does no work it waits on cv (Submit wakes it at once) for at
@@ -64,7 +71,7 @@ void LlmSched::Impl::Run() {
         BeatNow();
         const int s = stallMs.exchange(0);
         if (s > 0) std::this_thread::sleep_for(std::chrono::milliseconds(s));
-        if (!owner->StepOnce()) {
+        if (!StepOnce()) {
             std::unique_lock<std::mutex> lk(mu);
             cv.wait_for(lk, std::chrono::milliseconds(20));
         }
@@ -91,9 +98,8 @@ void LlmSched::Impl::BeatNow() {
                      std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-LlmSched::LlmSched(const LlmModel& m, LlmPath path, const LlmSchedOptions& opt) : impl_(new Impl(m, path, opt)) {
-    impl_->owner = this;  // the worker thread calls back into the front end's StepOnce()
-}
+LlmSched::LlmSched(const LlmModel& m, LlmPath path, const LlmSchedOptions& opt)
+    : impl_(std::make_shared<Impl>(m, path, opt)) {}
 
 LlmSched::~LlmSched() { Stop(); }
 
@@ -103,16 +109,27 @@ void LlmSched::Start() {
     impl_->stop.store(false);
     impl_->started.store(true);
     impl_->BeatNow();
-    impl_->th = std::thread([this] { impl_->Run(); });
+    impl_->th = std::thread([self = impl_] { self->Run(); });
 }
 
 void LlmSched::Stop() {
+    bool detach = false;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (!impl_->started.load()) return;
         impl_->stop.store(true);
+        for (auto& [id, flag] : impl_->flags) *flag = true;  // the abandoned worker bails between layers
+        const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch()).count();
+        const double beatAgeSec = static_cast<double>(nowNs - impl_->beatNs.load()) / 1e9;
+        detach = impl_->failed.load() || beatAgeSec > impl_->opt.heartbeatSec;
+        if (detach) impl_->started.store(false);
     }
-    impl_->cv.notify_all();  // outside the lock: the worker takes mu again right after Run() returns
+    impl_->cv.notify_all();
+    if (detach) {
+        impl_->th.detach();  // the thread's shared_ptr copy keeps Impl alive until it exits
+        return;
+    }
     impl_->th.join();
     std::lock_guard<std::mutex> lk(impl_->mu);
     impl_->started.store(false);
@@ -123,6 +140,10 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
     const uint64_t id = impl_->nextId++;
     if (impl_->failed.load()) {  // a dead worker never runs it: report it back instead of leaking the id
         impl_->done.push_back(LlmSchedResult{id, kSchedUnavailable, {}});
+        return id;
+    }
+    if (KvReqBytes(impl_->m, r) > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
+        impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
     auto s = std::make_unique<Seq>();
@@ -152,22 +173,22 @@ bool LlmSched::Drain(std::vector<LlmSchedResult>* out) {
     return true;
 }
 
-bool LlmSched::StepOnce() {
+bool LlmSched::Impl::StepOnce() {
     // 1. Promote: swap pending into local, check cancel/deadline, sort, move into active.
     const double now = NowSec();
     std::vector<std::unique_ptr<Seq>> waiting;
     {
-        std::lock_guard<std::mutex> lk(impl_->mu);
-        waiting.swap(impl_->pending);
+        std::lock_guard<std::mutex> lk(mu);
+        waiting.swap(pending);
     }
 
     // Filter out cancelled/expired, collect survivors (by index into waiting).
     std::vector<std::unique_ptr<Seq>> survivors;
     for (auto& s : waiting) {
         if (s->cancel && s->cancel->load()) {
-            impl_->Finish(*s, kSchedCancelled);
+            Finish(*s, kSchedCancelled);
         } else if (s->absDeadline > 0.0 && now >= s->absDeadline) {
-            impl_->Finish(*s, kSchedTimedOut);
+            Finish(*s, kSchedTimedOut);
         } else {
             survivors.push_back(std::move(s));
         }
@@ -180,15 +201,20 @@ bool LlmSched::StepOnce() {
     });
 
     {
-        std::lock_guard<std::mutex> lk(impl_->mu);
-        // Move from front into active while room.
+        std::lock_guard<std::mutex> lk(mu);
+        // Move from front into active while room and the KV budget allow.
+        size_t used = 0;
+        for (const auto& s : active) used += KvReqBytes(m, s->req);
         size_t i = 0;
-        for (; i < survivors.size() && impl_->active.size() < impl_->opt.maxActive; ++i) {
-            impl_->active.push_back(std::move(survivors[i]));
+        for (; i < survivors.size() && active.size() < opt.maxActive; ++i) {
+            const size_t bytes = KvReqBytes(m, survivors[i]->req);
+            if (used + bytes > opt.kvBudgetBytes) break;  // waits in pending until active finishes
+            used += bytes;
+            active.push_back(std::move(survivors[i]));
         }
         // Put remainder back at front of pending.
         for (; i < survivors.size(); ++i) {
-            impl_->pending.insert(impl_->pending.begin(), std::move(survivors[i]));
+            pending.insert(pending.begin(), std::move(survivors[i]));
         }
     }
 
@@ -197,16 +223,17 @@ bool LlmSched::StepOnce() {
     bool worked = false;
 
     // Sort active by (priority, id) ascending.
-    std::sort(impl_->active.begin(), impl_->active.end(), [](const std::unique_ptr<Seq>& a, const std::unique_ptr<Seq>& b) {
+    std::sort(active.begin(), active.end(), [](const std::unique_ptr<Seq>& a, const std::unique_ptr<Seq>& b) {
         if (a->req.priority != b->req.priority) return a->req.priority < b->req.priority;
         return a->id < b->id;
     });
 
     std::vector<std::unique_ptr<Seq>> keep;
-    for (auto& s : impl_->active) {
+    for (auto& s : active) {
         // a. Init KV if needed.
         if (!s->inited) {
-            Llm_KvInit(impl_->m, &s->kv);
+            const uint32_t need = static_cast<uint32_t>(s->req.prompt.size()) + s->req.maxNew;
+            Llm_KvInitSized(m, &s->kv, need);
             s->kv.prefix = s->req.prefix;
             if (s->kv.prefix) s->kv.len = s->kv.prefix->len;
             s->inited = true;
@@ -214,11 +241,11 @@ bool LlmSched::StepOnce() {
 
         // b. Cancel or deadline check.
         if (s->cancel && s->cancel->load()) {
-            impl_->Finish(*s, kSchedCancelled);
+            Finish(*s, kSchedCancelled);
             continue;
         }
         if (s->absDeadline > 0.0 && now >= s->absDeadline) {
-            impl_->Finish(*s, kSchedTimedOut);
+            Finish(*s, kSchedTimedOut);
             continue;
         }
 
@@ -230,23 +257,23 @@ bool LlmSched::StepOnce() {
 
         // d. Decoding phase.
         if (s->logits.empty()) {
-            impl_->Finish(*s, kSchedFailed);
+            Finish(*s, kSchedFailed);
             continue;
         }
         int32_t tok = Llm_Argmax(s->logits.data(), s->logits.size());
         if (tok == s->req.stopId) {
-            impl_->Finish(*s, kSchedOk);
+            Finish(*s, kSchedOk);
             continue;
         }
         s->out.push_back(tok);
         decodeTok++;
         worked = true;
         if (s->out.size() >= s->req.maxNew) {
-            impl_->Finish(*s, kSchedOk);
+            Finish(*s, kSchedOk);
             continue;
         }
-        if (!Llm_ForwardToken(impl_->m, impl_->path, &s->kv, tok, &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-            impl_->Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);  // the flag stops it between layers
+        if (!Llm_ForwardToken(m, path, &s->kv, tok, &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
+            Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);  // the flag stops it between layers
             continue;
         }
         keep.push_back(std::move(s));
@@ -258,21 +285,21 @@ bool LlmSched::StepOnce() {
         if (s->fed >= s->req.prompt.size()) continue;
 
         bool removed = false;
-        for (uint32_t c = 0; c < impl_->opt.promptChunk && s->fed < s->req.prompt.size(); ++c) {
+        for (uint32_t c = 0; c < opt.promptChunk && s->fed < s->req.prompt.size(); ++c) {
             // Check cancel before each token.
             if (s->cancel && s->cancel->load()) {
-                impl_->Finish(*s, kSchedCancelled);
+                Finish(*s, kSchedCancelled);
                 removed = true;
                 break;
             }
             // Check deadline before each token.
             if (s->absDeadline > 0.0 && now >= s->absDeadline) {
-                impl_->Finish(*s, kSchedTimedOut);
+                Finish(*s, kSchedTimedOut);
                 removed = true;
                 break;
             }
-            if (!Llm_ForwardToken(impl_->m, impl_->path, &s->kv, s->req.prompt[s->fed], &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-                impl_->Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
+            if (!Llm_ForwardToken(m, path, &s->kv, s->req.prompt[s->fed], &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
+                Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
                 removed = true;
                 break;
             }
@@ -290,17 +317,19 @@ bool LlmSched::StepOnce() {
     keep.erase(std::remove_if(keep.begin(), keep.end(), [](const std::unique_ptr<Seq>& p) { return !p; }), keep.end());
 
     // 4. active = keep, update stats.
-    impl_->active = std::move(keep);
+    active = std::move(keep);
 
     {
-        std::lock_guard<std::mutex> lk(impl_->statsMu);
-        impl_->stats.lastPromptTokens = promptTok;
-        impl_->stats.lastDecodeTokens = decodeTok;
-        impl_->stats.steps++;
+        std::lock_guard<std::mutex> lk(statsMu);
+        stats.lastPromptTokens = promptTok;
+        stats.lastDecodeTokens = decodeTok;
+        stats.steps++;
     }
 
     return worked;
 }
+
+bool LlmSched::StepOnce() { return impl_->StepOnce(); }
 
 bool LlmSched::PollHeartbeat() {
     if (impl_->failed.load()) return false;
@@ -616,6 +645,70 @@ TEST_F(LlmSchedTest, HeartbeatFailover) {
         EXPECT_EQ(results2[0].id, id2);
         EXPECT_EQ(results2[0].status, kSchedUnavailable);
     }  // scope end joins the worker thread
+}
+
+TEST_F(LlmSchedTest, StopReturnsOnStuckWorker) {
+    LlmSchedOptions o;
+    o.heartbeatSec = 0.2;
+    LlmSched s(model, kLlmPathRef, o);
+    s.Start();
+    s.SetStallMsForTest(3000);  // the worker sleeps 3 s at its next loop iteration
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (s.PollHeartbeat() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_FALSE(s.PollHeartbeat());
+    ASSERT_TRUE(s.Failed());
+    const auto t0 = std::chrono::steady_clock::now();
+    s.Stop();  // the worker is stuck: Stop must detach, not join
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(ms, 1000);
+}
+
+TEST_F(LlmSchedTest, KvBudgetHolds) {
+    const size_t kvDim = static_cast<size_t>(model.nKvHeads) * model.headDim;
+    const size_t perReq = (2 + 8) * kvDim * model.nLayers * 2 * sizeof(float);  // prompt 2 + maxNew 8
+    LlmSchedOptions o;
+    o.maxActive = 4;
+    o.kvBudgetBytes = 2 * perReq;  // fits 2 requests
+    LlmSched s(model, kLlmPathRef, o);
+    for (int i = 0; i < 4; ++i) {
+        LlmSchedRequest r;
+        r.prompt = {259, 264};
+        r.maxNew = 8;
+        s.Submit(r);
+    }
+    std::vector<LlmSchedResult> results;
+    size_t maxDecode = 0;
+    for (int step = 0; step < 500; ++step) {
+        const bool worked = s.StepOnce();
+        maxDecode = std::max(maxDecode, static_cast<size_t>(s.Stats().lastDecodeTokens));
+        std::vector<LlmSchedResult> tmp;
+        s.Drain(&tmp);
+        for (auto& r : tmp) results.push_back(r);
+        if (!worked && results.size() >= 4) break;
+    }
+    ASSERT_EQ(results.size(), 4u);
+    for (const auto& r : results) EXPECT_EQ(r.status, kSchedOk);
+    EXPECT_LE(maxDecode, 2u);  // never a third request decoding beside two
+}
+
+TEST_F(LlmSchedTest, OversizeRequestFails) {
+    const size_t kvDim = static_cast<size_t>(model.nKvHeads) * model.headDim;
+    const size_t perPos = kvDim * model.nLayers * 2 * sizeof(float);
+    LlmSchedOptions o;
+    o.kvBudgetBytes = perPos;  // one position
+    LlmSched s(model, kLlmPathRef, o);
+    LlmSchedRequest r;
+    r.prompt = {259, 264};
+    r.maxNew = 8;  // 10 positions > budget
+    const uint64_t id = s.Submit(r);
+    std::vector<LlmSchedResult> results;
+    ASSERT_TRUE(s.Drain(&results));
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].id, id);
+    EXPECT_EQ(results[0].status, kSchedFailed);
+    EXPECT_TRUE(results[0].tokens.empty());
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS

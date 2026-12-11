@@ -56,10 +56,8 @@ static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32
     return scratch;
 }
 
-void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
+void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8) {
     const uint32_t kvDim = m.nKvHeads * m.headDim;
-    // A cache longer than the model context is never read, so the budget stays flat at 4096 positions per layer.
-    const uint32_t cap = m.ctx < 4096u ? m.ctx : 4096u;
     const size_t n = static_cast<size_t>(m.nLayers) * cap * kvDim;
     kv->cap = cap;
     kv->len = 0;
@@ -77,6 +75,11 @@ void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
     kv->vq.clear();
     kv->k.assign(n, 0.0f);
     kv->v.assign(n, 0.0f);
+}
+
+void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
+    // beyond the model context a cache is never read: flat 4096 positions per layer
+    Llm_KvInitSized(m, kv, m.ctx < 4096u ? m.ctx : 4096u, q8);
 }
 
 // The LoRA delta for one slot of one layer, on the same buffers as that slot's Llm_MatVec. Null adapter or a layer the
