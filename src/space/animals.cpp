@@ -1127,6 +1127,16 @@ bool Animals_HitEvent(int i, const DamageEvent& e, float* dealtOut) {
 const StatusState* Animals_Status(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].status : nullptr; } // (#1215 tests)
 const PoiseState* Animals_Poise(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].poise : nullptr; } // (#1217 tests)
 
+bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined player's parry staggers the attacker, as the local path does
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    Animal& a = animals[i];
+    LoadSpecies();
+    if (a.poise.max <= 0.0f && a.species >= 0 && a.species < (int)species.size()) Poise_Init(a.poise, Poise_CreatureMax(species[a.species].health));
+    Poise_Stagger(a.poise, seconds);
+    return true;
+}
+
 bool Animals_Feed(int i) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
@@ -3637,6 +3647,9 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(AnimalPoise, StaggerNetUnknownReturnsFalse) { // (#3433) an unknown netId staggers nothing
+    EXPECT_FALSE(Animals_StaggerNet(0x7FFF000000000000ull, 2.0f));
+}
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)
     // A deer fleeing at 6 m/s along x, its trail a sample every sim step (60 Hz) for 0.3 s; the hunter stands at x = -4.4,
     // 4.4 m behind where the deer was 0.15 s ago, 5.3 m from where it is now (out of the 4.5 m reach).
