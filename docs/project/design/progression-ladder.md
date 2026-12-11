@@ -56,6 +56,13 @@ otherwise describe today's gate.
 - Ruling 2026-12-11: the Magic column is out of date. Magic is a full route from T1 (first contact at T1, not T3), and
   tech no longer gates magic either (mirror rule: no style's core progression needs another style's machines). See
   magic-crafting.md, "Phase I magic tiers", and decisions.md, "Magic as a full route".
+- Ruling 2026-12-11 (#3664 (design phases III-IV), #3665 (tier renumbering and voltages); decisions.md "Phases III-IV:
+  milestones, numbering and voltages"): tiers.txt T8-T13 are rewritten to Plan 13's destinations: T7 Rocketry, T8 Orbit
+  and Luna, T9 Belt, T10 Tempest and fusion, T11 Ashfall, T12 Frost and Glacies, T13 Cinder, keeping the Plan 3 items
+  (anorthite, helium-3, superconductors, fusion reactor) where they fit. One voltage per tier: EV T9, IV T10, LuV T11,
+  ZPM T12, UV T13; the fusion reactor moves from EV to IV (T10). Phase III-IV gates need 4 milestones; up to 2
+  persistent milestones per track at T7-T9 and 3 at T10-T13 (30-minute hold). Rockets are tech's off-world travel only;
+  the other routes have their own (space.md).
 
 ### Tier 0-2 milestones (source: 7.6; resources/data/tiers.txt)
 - T0: stone pick, campfire, a fired clay crucible (tiers.txt: logs, fibre, 4 loose stones, stone pickaxe, 8 stone,
@@ -178,6 +185,9 @@ physical logistics first, data-driven tiers.
   only and is one tech milestone; a newly opened tier hands the team its lab and pack recipe; early milestones latch,
   phase II persistent ones latch after 30 minutes of play held; switch-over only when all four tracks are playable for
   a tier. Deep band (500 m+) opens at T5 (#3789 (thermal regulator recipe is T4)). See decisions.md.
+- Later 2026-12-11 (#3664, #3665): T8-T13 named after Plan 13's destinations; one voltage per tier (EV T9 ... UV T13),
+  fusion at IV (T10); persistent milestones up to 2/3 per track in phases III/IV; each route its own off-world travel.
+  Amends the 2026-11-19 to 21 line below ("Space writes them" stands for the destination content).
 - 2026-11-26: progression state (research, blueprints, map) is team-scoped and sent to late joiners; saves get a name
   palette. Blueprints are team plus personal; a team switch keeps the explored map (#1886).
 - 2026-11-28 (#1474): gems come only from natural formations.

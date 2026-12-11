@@ -21,6 +21,24 @@ every body, bounties, raids on your base, leaderboards and the unique/set chase,
 - Trials and bosses are milestones on the explore+combat route: a rank-1 trial at T5 and the first lair boss at T6,
   one milestone each, not the spine. Depth, outposts, hunts and quests/bounties are the route's main drivers.
 
+**Ruling later 2026-12-11 (decisions.md, "Phases III-IV: milestones, numbering and voltages" and "Explore route: natural
+gates and relics"; #3664 (design phases III-IV), #3804 (explore route natural gates and relics)):**
+- From T7 to T13, each tier has one trial-rank milestone and one boss milestone; depth, outposts, hunts, bounties and
+  the natural-gate relic hunt carry the rest. No Vigil preparation at T13.
+- The explore+combat route travels off-world through natural gates, not rockets (see "Gates and relics" below).
+
+## Gates and relics (user, 2026-12-11, #3804)
+- **Two kinds:** ancient ruin gates (left by whoever built the Vigil's prison) in deep caves, ruins and remote biomes,
+  leading to the main bodies; natural rifts (ley-storm eyes, crystal arches) for shortcuts and side destinations.
+- **Repair:** relic pieces plus rebuilding the gate's frame from local materials (a small construction puzzle).
+- **Relic sources (all four):** biome loot tables (rare drops from biome chests, creatures, digging), ruin caches and
+  POIs (guaranteed once each), bosses and trials (the key piece), bounties and quests.
+- **Other relic uses:** lore text, study (aspects for the magic route), gear sockets for small bonuses.
+- **Use:** each gate pairs with one destination gate; a jump costs a charge (crystals or relic dust, GUESS). Anyone on
+  the team can use a repaired gate, whatever their route. A repaired gate stays repaired; the charge is the only upkeep.
+- **Terra first:** short-hop rifts link distant Terra biomes at T4-T6 and teach the repair loop; off-world gates from T8.
+- Next: a build plan (gate structure generation, relic items and loot rows, repair UI, pairing and charge, save and net).
+
 ## Design
 - **Places scale:** POI tier fixed at worldgen; depth, body (planet < moon < ring) and elites raise it.
 - **Trials:** instanced sites (rifts, sealed ruins) opened with a crafted trial key; the endless challenge tier applies

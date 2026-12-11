@@ -723,7 +723,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   hiring residents and buying a town plot (#3188). The game recognises a settlement from what was built (#3189).
 - **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
   advance with them (#3190).
-- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
+- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. *(Amended 2026-12-11 by
+  "Civ arc T4-T13": work orders are the base way to guide a civ; talk or text orders sit on top.)* Rail does not exist yet: a
   railways are part of #159 (Create-style contraptions and vehicles), like the Create mod's trains: #3193, Progression
   (user, 07:15).
 - **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
@@ -936,7 +937,8 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
   calls a gathering, settlers assemble in the council or main room, and it completes after a short scene.
   Supersedes "colonists never advance a tier without the player" (2026-12-08, Colony management above).
 - **Trader v0:** a caravan on an event, a fixed goods table per tier, a barter UI (#3781). It gates no tier. The
-  economy (#3079 (village economy)) comes later.
+  economy (#3079 (village economy)) comes later. *(Timed 2026-12-11 by "Civ arc T4-T13": the economy arrives with NPC
+  towns in phase II, T4-T6.)*
 - **Civ milestones, phase I** (counts and durations GUESS): T1 Hamlet (3 settlers housed), Workshop (a workshop room
   with a settler working it), Fed and safe (3 settlers' needs met for 2 in-game days); T2 Village (6 housed), Water and
   mill (fed by a mill for 3 days), Harvest (settlers bring in a field harvest; replaced Market day); T3 Council room (a
@@ -995,3 +997,70 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
   condition: the Vigil crisis"; space.md amended).
 - The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.
+
+## Glyph vocabulary (user, later 2026-12-11, #3793 (drawn glyphs for rituals and runes))
+1. **Sigils: all 17 aspects** (resources/data/aspects.txt), each unlocked once the player has studied enough of that
+   aspect (threshold GUESS): the set grows with exploration and is strongest where those aspects are local.
+2. **Verbs (first ring), six at T1-T3:** Push (move or throw), Draw (pull in or gather), Bind (hold together, attach),
+   Shape (form matter), Mend (heal or repair), Ward (protect an area). More verbs in later tiers.
+3. **Modifiers (outer rings), four at T1-T3:** Range, Strength, Duration, Target (self, touch, area). Each extra ring
+   adds strain; ring cap by tier: T1 one ring, T2 two, T3 three.
+4. **Shared with the spell grammar (#2578 (spell grammar)):** same aspects and verbs. Glyph circles are placed magic
+   (rituals, wards, runes); spells are cast magic built in the editor. Learning a glyph also teaches its spell word.
+
+## Herds spawn away from players (user, 2026-12-11, #3692 (ecology soak and no-spawn-in-perception scenario))
+- Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
+  Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
+  rule and its no-spawn-in-perception scenario asserts 80 m.
+
+## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
+The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
+1. **Persistent milestones:** up to 2 per track at T7-T9 and up to 3 at T10-T13; the 30-minute hold stays.
+2. **Each route has its own off-world travel** (mirror rule; rockets are tech's): magic, waystones and gates; civ, its
+   own tech or magic grows far enough to build rockets or gates; explore+combat, natural gates found in the world and
+   repaired with relics (next entry).
+3. **Numbering:** tiers.txt T8-T13 are rewritten to Plan 13's destinations: T7 Rocketry, T8 Orbit and Luna, T9 Belt,
+   T10 Tempest and fusion, T11 Ashfall, T12 Frost and Glacies, T13 Cinder; Plan 3 items (anorthite, helium-3,
+   superconductors, fusion reactor) stay where they fit.
+4. **One voltage per tier:** EV T9, IV T10, LuV T11, ZPM T12, UV T13; the fusion reactor moves from EV to IV (T10).
+   Supersedes space.md's list (LuV at T12, ZPM at T13).
+5. **Civ colonies required:** from T9 each civ tier needs an off-world colony, reached by the civ's own rockets or gates.
+6. **Trials and bosses:** one trial-rank milestone and one boss milestone per tier; depth, outposts, hunts, bounties and
+   the natural-gate relic hunt carry the rest.
+7. **No Vigil preparation at T13:** T13 stays about Cinder.
+8. **Magic design session first:** spell mastery, the ley grid and waystones/gates get a dedicated design session
+   before any T7 magic content is built (questions.md).
+- Found with it: the milestone code accepts milestones only on tiers 3-8; #3770 (milestone system) widens it to 0-15.
+
+## Explore route: natural gates and relics (user, 2026-12-11, #3804 (explore route natural gates and relics))
+- **Gates, both kinds:** ancient ruin gates (left by whoever built the Vigil's prison) in deep caves, ruins and remote
+  biomes for the main bodies; natural rifts (ley-storm eyes, crystal arches) for shortcuts and side destinations.
+- **Repair:** relic pieces plus rebuilding the gate's frame from local materials (a small construction puzzle).
+- **Relic sources (all four):** biome loot tables (rare drops from biome chests, creatures, digging), ruin caches and
+  POIs (guaranteed once each), bosses and trials (the key piece), bounties and quests.
+- **Relic uses beyond gates:** lore text, study (aspects for the magic route), gear sockets for small bonuses.
+- **Use:** each gate pairs with one destination gate; a jump costs a charge (crystals or relic dust, GUESS). Everyone
+  on the team can use a repaired gate, whatever their route. A repaired gate stays repaired; the charge is the only
+  upkeep.
+- **Terra first:** short-hop rifts link distant Terra biomes from T4-T6 and teach the repair loop; off-world gates
+  from T8. Design: docs/project/design/endgame.md, "Gates and relics".
+
+## Civ arc T4-T13 (user, 2026-12-11 design session, #3181 (colony management); also on #3079, #3191)
+1. **Civ tier:** capped at the team's tier, but a pushed civ advances tech and magic at about a direct player's pace,
+   so the civ route can finish the game at the same pace (its milestones open tiers like any route).
+2. **Guidance: work orders** (RimWorld style) per job and building; settlers carry them out; the player can step in
+   hands-on any time. Work orders are the base; the talk or text orders of #3191 (orders by talk or text) sit on top.
+3. **Tech, magic or both:** each civ's culture leans one way (from its founders and the land's aspects); the player's
+   orders can steer it, and it can do both, more slowly.
+4. **Other civs:** NPC towns and factions on Terra with relations (trade, rivalry, raids, alliances); the player's civ
+   can befriend, trade with or absorb them. The history sim (#3146) seeds them later.
+5. **Colonies (required from T9):** founded by an expedition the player goes on with settlers, through the civ's
+   rockets or gates.
+6. **What a civ gives:** goods and production (surplus to team stores), services (healers, smiths, scholars: repairs,
+   research speed, burden cures), defence (guards for the base and caravans, also against the Vigil's escalation),
+   knowledge (recipes, lore, spell words from its scholars).
+7. **Raids, storyteller paced** (#3080 (event director)): scaled to the civ's wealth and defences; losses hurt
+   (buildings, settlers leaving) but one raid never wipes a settlement.
+8. **Economy (#3079 (village economy))** arrives with NPC towns in phase II (T4-T6); trader v0 (#3781) covers T1-T3.
+- Builds on the civ phase I slice (#3774) and N1 (#3167). A civ's tier advance stays a ceremony; milestones complete
+  while the player is present.

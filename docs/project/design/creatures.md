@@ -77,6 +77,10 @@ slash, heat; Ember Fiend heat-immune, weak to cold and water.
 - Ruins have an exclusion zone where only the ruin's own creatures spawn (2026-11-27, #1468); set encounters later for
   the biggest sites only.
 - Peaceful difficulty has no hostile creatures. Base raids come later as their own event.
+- Animal herds (ruling 2026-12-11, #3692 (ecology soak and no-spawn-in-perception scenario)): a herd never spawns
+  within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays. Today herds spawn in
+  128 m tiles within 300 m, the player's own tile included (animals.cpp), so #3692's slice 2 changes the spawn rule
+  and its scenario asserts 80 m.
 
 ### Simulation architecture and budget (source: #1650)
 - Budget: 200 active creatures within the 300 m sim range, 30 engaged, 2 ms mean and 4 ms p99 of CPU a frame on the
@@ -117,6 +121,7 @@ Fission radiation: creatures path around strong fields and take damage in them; 
 - 2026-12-04 (#2986): the RAYLIBGAME_CREATURES=0 path is deleted once combat is playtest-confirmed in develop (#3015).
 - 2026-12-07 (#3089): learned backbone replaces behaviour trees as the decision layer; trees stay as fallback; the
   2 ms / 4 ms budget still holds. This supersedes #1650's "behaviour trees / utility AI" decision layer.
+- 2026-12-11 (#3692): no herd spawns within 80 m (GUESS) of any player or in view closer than that; 300 m ring stays.
 
 ## Build status and steps
 Plan 12 steps:

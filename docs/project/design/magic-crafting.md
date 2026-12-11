@@ -108,6 +108,14 @@ Machines and crafting (pass 2 section 2.1)
   the T6 pipe-fed ward is a persistent milestone. Rituals start as small chalk-circle or shrine rituals at T2; the
   altar (T5) is the larger pipe-fed form. Sending runes wait until the tubes (#1695) are built. Mana dynamo and the
   other mana-EU machines are magi-tech: optional, unlocked after progressing both systems.
+- Glyph vocabulary, ruling 2026-12-11 (#3793; decisions.md "Glyph vocabulary"): sigils are all 17 aspects
+  (resources/data/aspects.txt), each unlocked once the player has studied enough of it (threshold GUESS). Six verbs at
+  T1-T3 (first ring): Push, Draw, Bind, Shape, Mend, Ward; more later. Four modifiers at T1-T3 (outer rings): Range,
+  Strength, Duration, Target (self, touch, area); each ring adds strain; ring cap T1 one, T2 two, T3 three. Aspects and
+  verbs are shared with the spell grammar (#2578 (spell grammar)): glyph circles are placed magic, spells are cast
+  magic; learning a glyph also teaches its spell word.
+- Pending a dedicated magic design session (#3664 (design phases III-IV), before any T7 magic content is built): spell
+  mastery, the ley grid, and waystones and gates (magic's own off-world travel; each route has its own, space.md).
 
 Strain and burden (section 6)
 - Strain: from big spells, hand transmutation and rituals; drains over minutes (faster in bed); high strain raises
@@ -223,6 +231,9 @@ Keystones:
   tools at T1; drawn glyphs back (freehand or quick-picked, a composable grammar, sigil + rings, inks and wand, taboo
   glyphs on living things); circle rituals at T2, altar at T5; wards spread T3-T6 with new kinds; sending runes wait for
   built tubes; late magic is a ley grid plus spell mastery.
+- Later 2026-12-11 (#3793, #3664): glyph vocabulary (17 aspect sigils unlocked by study, 6 verbs, 4 modifiers with a
+  ring cap per tier, shared with the spell grammar); magic travels off-world by waystones and gates; spell mastery, the
+  ley grid and waystones/gates wait for a dedicated magic design session.
 - Superseded by pass 2: Magic Design section 3.2 "mana pipes carry one kind like a fluid" (now jars plus
   jar-into-tank); section 10 steps 6 and 9-12 (now the pass 2 task table).
 
