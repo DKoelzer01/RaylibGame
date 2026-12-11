@@ -124,7 +124,15 @@ inline long long FilmHoldSteps() { static const long long h = getenv("RAYLIBGAME
 // at W4a's speed), down to once a second for thousands (a big pool's nudges cost ~10 ms a tick, #669).
 int awakeBricksLast = 0; // as of the last publish
 inline int LevelEvery() { return awakeBricksLast < 300 ? 15 : awakeBricksLast < 1500 ? 30 : 60; }
-constexpr int kInitPerStep = 24;       // bricks classified per step, in parallel on the worker pool (each a few ms)
+// Bricks classified per step, in parallel on the worker pool (each a few ms). A fixed count, not a time budget: which bricks
+// are ready after a step must not depend on the machine (CPU and GPU lockstep, the state hash). A dig that wakes a big body
+// queues ~1350 bricks; 24 at once stalled the step ~70 ms (#3618), so they drain over ~340 steps (~8 s) instead; a brick
+// waiting stays unready (asleep, its water untouched). GUESS: 4, to keep the step near its ~17 ms floor; measured in #3618.
+constexpr int kInitPerStepDefault = 4;
+inline int InitPerStep() { // A/B: RAYLIBGAME_FLUID_INIT=<bricks a step>
+    static const int n = [] { const char* e = getenv("RAYLIBGAME_FLUID_INIT"); return e ? std::max(1, atoi(e)) : kInitPerStepDefault; }();
+    return n;
+}
 // Bricks per site: 4096 of 1 m cells; smaller cells need more for the same water surface (1/cell^2), at most 32768 (~1.2 GB
 // of CPU bricks: W4c #642).
 inline int MaxBricks() { static const int n = std::min(32768, (int)lroundf(4096.0f / (WaterField::CellSize() * WaterField::CellSize()))); return n; }
@@ -371,7 +379,7 @@ std::mutex simMx;
 std::vector<std::unique_ptr<Site>> sites;
 // Bricks asked for by a tick's face requests, made in one fixed order (#982 / #968): the CPU path met the requests brick by
 // brick in site order and the GPU path slot by slot, so the same brick was made by a different request, the pending queue
-// took a different order, and with kInitPerStep bricks classified a step, different bricks were ready - CPU and GPU parted.
+// took a different order, and with InitPerStep() bricks classified a step, different bricks were ready - CPU and GPU parted.
 // Now both queue them here and make them by site, then brick coordinates.
 struct EnsureReq { Site* s; int bi, bj, bk; };
 std::vector<EnsureReq> ensureQueue;
@@ -1469,7 +1477,7 @@ void RunJob() {
     for (auto& s : sites) {
         auto rit = refs.find(s->body);
         if (rit == refs.end()) continue;
-        while (!s->pending.empty() && (int)work.size() < kInitPerStep) {
+        while (!s->pending.empty() && (int)work.size() < InitPerStep()) {
             Brick* b = s->pending.front(); s->pending.pop_front();
             if (b->ready) continue;
             bool dup = false;
@@ -3820,6 +3828,9 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_NE(CellKey(0, 0, 1030), CellKey(0, 1, -1018));
     EXPECT_NE(CellKey(-1100, 1100, 0), CellKey(-1100, 1099, 0));
     EXPECT_NE(CellKey(5000, -5000, 2000), CellKey(5000, -5000, -2000));
+}
+TEST(Fluid, TheInitPaceDefaultIsFourBricksAStep) {
+    EXPECT_EQ(kInitPerStepDefault, 4) << "#3618: classifying 24 bricks at once stalled the step ~70 ms; the pace is 4 a step";
 }
 
 // #3511: the levelling pass's search by brick marks finds each body as the search by cell keys it replaced did: the same
