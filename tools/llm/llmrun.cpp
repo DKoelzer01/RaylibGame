@@ -8,6 +8,7 @@
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
 #include "llm/llm_pool.h"
+#include "llm/llm_sched.h"
 #include "llm/llm_tokenizer.h"
 
 #include <algorithm>
@@ -324,6 +325,29 @@ int DecBench(const std::string& path, const std::string& schemaId, size_t tokens
             std::fprintf(stderr, "llmrun: dfa warm after run 1\n");
         }
     }
+    return 0;
+}
+
+int ServeBench(const std::string& path, uint32_t requests, uint32_t maxNew, uint32_t promptTokens) {
+    std::vector<uint8_t> data;
+    std::string err;
+    RbmFile f;
+    LlmModel model;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err) || !Rbm_Parse(data.data(), data.size(), true, &f, &err) ||
+        !Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<LlmServeBenchRow> rows = Llm_ServeBench(model, kLlmPathTwin, requests, maxNew, promptTokens);
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    uint32_t totalTokens = 0;
+    for (const LlmServeBenchRow& r : rows) {
+        std::printf("servebench p=%d req=%u done=%u tok=%u\n", r.priority, r.submitted, r.done, r.tokens);
+        totalTokens += r.tokens;
+    }
+    std::printf("servebench total_ms=%.1f tok=%u tok_s=%.2f\n", totalMs, totalTokens,
+                totalMs > 0.0 ? static_cast<double>(totalTokens) / (totalMs / 1000.0) : 0.0);
     return 0;
 }
 
@@ -1264,6 +1288,20 @@ int main(int argc, char** argv) {
         }
 
         return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson);
+    }
+    if (cmd == "serve-bench") {
+        if (argc < 3) { Usage(); return 2; }
+        uint32_t requests = 2, maxNew = 8, promptTokens = 32;
+        for (int i = 3; i < argc; i += 2) {
+            const std::string arg = argv[i];
+            size_t v = 0;
+            if (i + 1 >= argc || !ParseSize(argv[i + 1], &v)) { Usage(); return 2; }
+            if (arg == "--requests") requests = static_cast<uint32_t>(v);
+            else if (arg == "--max-new") maxNew = static_cast<uint32_t>(v);
+            else if (arg == "--prompt-tokens") promptTokens = static_cast<uint32_t>(v);
+            else { Usage(); return 2; }
+        }
+        return ServeBench(argv[2], requests, maxNew, promptTokens);
     }
     Usage();
     return 2;
