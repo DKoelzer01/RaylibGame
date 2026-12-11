@@ -40,8 +40,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
   service) is unchanged. The lane is the identity: wakes, the planner and the queue page address the lane, and the
   server resolves it to the session that joined it last. Start: miplands -> coordinator-1, Pilot 2 -> coordinator-2,
   ML training (#3433) -> coordinator-3.
-- **Start and after any compaction or `/clear`:** coordinators start with `claude --autocompact 120000` (this replaces
-  the 250K restart for lane sessions: the session compacts in place, no restart, no handoff file). The first call, and
+- **Start and after any compaction or `/clear`:** coordinators start with `claude --autocompact 200000` (this replaces
+  the 250K restart for lane sessions: the session compacts in place, no restart, no handoff file). Not 120000: a
+  compacted session reloads about 87K tokens (CLAUDE.md, hook outputs, tools), and the trigger is the setting minus a
+  reserve, so 120000 compacts again on the first turn and Claude Code stops it as "thrashing" (miplands, 2026-12-11). The first call, and
   again after every compaction or rename: `lane_join(lane="coordinator-N", name="<name others message>")`. Its result
   (the lane's tasks with their links) is the session's whole state.
 - **Taking work:** `task_next(lane)`. The order is: the highest-priority queued task in the lane, then (if the lane
