@@ -44,7 +44,7 @@ void LookAtPool(ScenarioCtx& c) { c.camera(S.at(kBasinAt - 0.8f, -1.5f, -2.2f), 
 }
 
 SCENARIO("water/height-surface-drain") {
-    s.tags = { "fluid", "water" };
+    s.tags = { "fluid", "water", "visual" }; // (visual: reads the GPU-drawn height surface, so not on the null-GL shards; the GPU runner runs it, #3611)
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "3", "--frames", "400" };
     s.timeout = 180.0;
