@@ -3061,6 +3061,41 @@ long long BenchVolume(const Site& s) { // every brick's fill units summed (LodRi
     for (const auto& kv : s.bricks) for (uint8_t f : kv.second->fill) t += f;
     return t;
 }
+// Publish bench scene (#472, #3650): builds siteCount sites of n x n bricks on BenchGround, returns every brick in build order.
+std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
+    WaterField::Clear(); CpuSlotTableClear();
+    std::vector<Brick*> all;
+    for (int si = 0; si < siteCount; ++si) {
+        auto site = std::make_unique<Site>();
+        site->index = (int)sites.size();
+        site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+        Site& s = *site;
+        std::vector<std::vector<Brick*>> bs(n, std::vector<Brick*>(n));
+        BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
+        for (int bj = 0; bj < n; ++bj)
+            for (int bi = 0; bi < n; ++bi) {
+                auto up = std::make_unique<Brick>();
+                up->bi = bi; up->bj = bj;
+                uint8_t faces = 0;
+                up->keepFill = false; up->displace = false;
+                ::Classify(s, *up, ref, faces);
+                for (int z = 1; z <= kbenchWaterTop; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+                bs[bi][bj] = up.get();
+                all.push_back(up.get());
+                s.bricks[Key(bi, bj, 0)] = std::move(up);
+            }
+        for (int bj = 0; bj < n; ++bj)
+            for (int bi = 0; bi < n; ++bi) {
+                if (bi + 1 < n) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; }
+                if (bj + 1 < n) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+                bs[bi][bj]->ready = true; bs[bi][bj]->active = false; bs[bi][bj]->idle = kSleepSteps + 1;
+            }
+        sites.push_back(std::move(site));
+    }
+    return all;
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -3081,7 +3116,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
-        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume();
+        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0; // m^3: a fill unit is CellVolume / 255
         int awake = 0;
         for (int t = 0; t < ticks; ++t) {
             for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
@@ -3095,13 +3130,41 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         }
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
-        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume();
+        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0; // m^3, as volumeStart
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
     res.massOk = massOk;
+    return res;
+}
+
+Fluid::PublishBenchResult Fluid::RunPublishBench(int bricksPerSide, int ticks) {
+    if (bricksPerSide < 1) bricksPerSide = 1;
+    if (ticks < 1) ticks = 1;
+    Fluid::PublishBenchResult res;
+    const size_t base = sites.size(); // the bench's sites go back out; anything already in the list stays
+    auto run = [base, ticks](int siteCount, int n, Fluid::PublishBenchScene& out) {
+        std::vector<Brick*> all = ::PublishBenchScene(siteCount, n);
+        out.bricks = (int)all.size();
+        for (Brick* b : all) b->changed = true;
+        RunJob(); // warmup: every brick publishes once, the site maps fill (untimed)
+        for (int t = 0; t < ticks; ++t) {
+            Brick* b = all[(size_t)t % all.size()];
+            int i = 0;
+            while (i < B3 && (b->fill[i] == 0 || (b->flags[i] & kSolid))) ++i; // a wet, open cell to flip
+            if (i >= B3) i = 0;
+            b->fill[i] = (uint8_t)(b->fill[i] == 255 ? 0 : 255);
+            b->changed = true;
+            RunJob();
+            out.ms.push_back(GetStats().meshMs); // the publish section's wall ms (RunJob 1873-1879)
+        }
+        CpuSlotTableClear(); // before the sites go: the table's Brick* would dangle (as RunCpuBench, 3099)
+        while (sites.size() > base) sites.pop_back();
+    };
+    run(1, bricksPerSide, res.big);
+    run(64, 4, res.many);
     return res;
 }
 
@@ -4729,6 +4792,24 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
         }
     }
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
+}
+
+// (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
+// scene's summed fill units over CellVolume() m^3, the same conversion PourDropped (3299) uses - not 255x that.
+TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
+    const Fluid::PublishBenchResult r = Fluid::RunPublishBench(4, 20);
+    EXPECT_GT(r.big.bricks, 0);
+    EXPECT_GT(r.many.bricks, 0);
+    EXPECT_EQ(r.big.ms.size(), (size_t)20);
+    EXPECT_EQ(r.many.ms.size(), (size_t)20);
+    long long units = 0; // the bench's lake scene, hand-summed here: every brick's fill bytes
+    {
+        std::unique_ptr<Site> scene = BenchScene(true);
+        for (const auto& kv : scene->bricks) for (uint8_t f : kv.second->fill) units += f;
+    }
+    const Fluid::CpuBenchResult v = Fluid::RunCpuBench(true, 1, 1);
+    EXPECT_DOUBLE_EQ(v.volumeStart, (double)units * WaterField::CellVolume() / 255.0); // m^3, not 255x
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the bench tests above clean up
 }
 
 // Ground added into a brick with no room anywhere (every cell full, no neighbour brick): all the displaced water is counted
