@@ -826,10 +826,10 @@ uint64_t WaterHash() {
     for (const WaterField::Site& site : snap->sites) {
         h = Fnv(h, &site.body, sizeof site.body);
         std::vector<int64_t> keys;
-        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        for (const auto& kv : *site.bricks) keys.push_back(kv.first);
         std::sort(keys.begin(), keys.end());
         for (const int64_t k : keys) {
-            const WaterField::Brick& b = *site.bricks.at(k);
+            const WaterField::Brick& b = *site.bricks->at(k);
             h = Fnv(h, &k, sizeof k);
             h = Fnv(h, b.fill.data(), b.fill.size());
             h = Fnv(h, b.flags.data(), b.flags.size());
