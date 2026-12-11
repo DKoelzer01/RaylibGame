@@ -15,6 +15,22 @@ const int kFaceU[6] = { 1, 1, 2, 2, 0, 0 };
 const int kFaceV[6] = { 2, 2, 0, 0, 1, 1 };
 Vector3 FarAxisVec(const FarFrame& frame, int a) { return a == 0 ? frame.east : a == 1 ? frame.up : frame.north; }
 int Int3Get(const Int3& k, int n) { return n == 0 ? k.x : n == 1 ? k.y : k.z; }
+
+// Body-local corner of a cell-corner in plot metres (FarQuad contract: origin.x*east + origin.y*up + origin.z*north + originD).
+DVec3 FarCornerBL(const FarFrame& frame, const float cornerM[3]) {
+    return frame.originD + DVec3(frame.east) * (double)cornerM[0] + DVec3(frame.up) * (double)cornerM[1] + DVec3(frame.north) * (double)cornerM[2];
+}
+
+// Can a greedy rectangle extend from its anchor corner to farCell without crossing a 128 m tile boundary?
+// The anchor cell is always accepted; this checks only the extension. Pull in 1e-6 m along the
+// extension axis so a corner exactly on the boundary stays in the lower tile.
+bool FarRectFitsTile(const int farCell[3], const int anchorCell[3], int extAxis, const FarFrame& frame) {
+    float anchorM[3] = {}, farM[3] = {};
+    for (int k = 0; k < 3; ++k) { anchorM[k] = (float)anchorCell[k] * kFarCellM; farM[k] = (float)farCell[k] * kFarCellM; }
+    const DVec3 anchorBL = FarCornerBL(frame, anchorM);
+    const DVec3 c = FarCornerBL(frame, farM) - DVec3(FarAxisVec(frame, extAxis)) * 1e-6;
+    return FarTileOfD(c) == FarTileOfD(anchorBL);
+}
 } // namespace
 
 Int3 FarTileOfD(const DVec3& bodyLocal) {
@@ -55,29 +71,39 @@ void FarMergeCells(const std::vector<FarCell>& cells, const FarFrame& frame, std
             std::vector<std::vector<const FarCell*>> g(h, std::vector<const FarCell*>(w, nullptr));
             for (const FarCell* c : gcs) g[Int3Get(c->key, v) - vMin][Int3Get(c->key, u) - uMin] = c;
 
-            // Greedy merge, fixed scan.
+            // Greedy merge, fixed scan; rectangles never span a 128 m tile boundary.
             for (int vv = 0; vv < h; ++vv) {
                 for (int uu = 0; uu < w; ++uu) {
                     if (!g[vv][uu]) continue; // empty slot: try the next one
-                    int run = 0;
-                    while (uu + run < w && g[vv][uu + run]) ++run;
-                    int tall = 1;
-                    while (vv + tall < h) {
-                        bool all = true;
-                        for (int m = 0; m < run; ++m) if (!g[vv + tall][uu + m]) { all = false; break; }
-                        if (!all) break;
-                        ++tall;
-                    }
-                    const int su = run, sv = tall;
-                    const FarCell* c0 = g[vv][uu];
-
-                    // Corner in cells, then metres.
+                    // Corner in cells, then metres (needed for the tile-boundary check below).
                     int corner[3] = {};
                     corner[u] = uMin + uu;
                     corner[v] = vMin + vv;
                     corner[a] = p + (f & 1); // + faces put the corner at cell coordinate + 1 on the face axis (far side); - faces at the cell coordinate (FarQuad contract; micromesh.h:10).
                     float cornerM[3] = {};
                     for (int k = 0; k < 3; ++k) cornerM[k] = (float)corner[k] * kFarCellM;
+
+                    int run = 1; // anchor cell always accepted
+                    while (uu + run < w && g[vv][uu + run]) {
+                        int far[3] = {};
+                        for (int k = 0; k < 3; ++k) far[k] = corner[k];
+                        far[u] += run + 1; // far corner of the candidate rectangle (one past the new cell)
+                        if (!FarRectFitsTile(far, corner, u, frame)) break;
+                        ++run;
+                    }
+                    int tall = 1;
+                    while (vv + tall < h) {
+                        bool all = true;
+                        for (int m = 0; m < run; ++m) if (!g[vv + tall][uu + m]) { all = false; break; }
+                        if (!all) break;
+                        int far[3] = {};
+                        for (int k = 0; k < 3; ++k) far[k] = corner[k];
+                        far[v] += tall + 1; // far corner in the v direction (one past the new row)
+                        if (!FarRectFitsTile(far, corner, v, frame)) break;
+                        ++tall;
+                    }
+                    const int su = run, sv = tall;
+                    const FarCell* c0 = g[vv][uu];
 
                     FarQuad q;
                     q.origin = { cornerM[0], cornerM[1], cornerM[2] }; // plot metres
@@ -94,7 +120,7 @@ void FarMergeCells(const std::vector<FarCell>& cells, const FarFrame& frame, std
                     out.push_back(q);
 
                     for (int k = 0; k < sv; ++k) for (int m = 0; m < su; ++m) g[vv + k][uu + m] = nullptr; // clear the emitted rect (no cell emits twice)
-                    uu += run;
+                    uu += run - 1; // --uu by the for-loop increment lands on the first unconsumed cell
                 }
             }
         }
@@ -197,15 +223,18 @@ void FarBakeTile(const std::vector<FarQuad>& quads, const FarFrame& frame, Int3 
         DVec3 p1 = corner + du;
         DVec3 p2 = corner + dv;
         DVec3 p3 = corner + du + dv;
-        // Winding: match EmitPoly (plots.cpp:1048-1061). The quad's outward normal is q.normal.
-        // Cross product of (p1-p0) x (p2-p0) dot n; if > 0, flip triangles.
-        Vector3 n = q.normal;
+        // Winding: match EmitPoly (plots.cpp:1048-1061). q.normal is plot-space and the plot frame is
+        // left-handed, so rotate it into body space (nb) before the winding test; du/dv are body-local.
+        Vector3 nb = Vector3Add(Vector3Add(Vector3Scale(frame.east, q.normal.x), Vector3Scale(frame.up, q.normal.y)),
+                                Vector3Scale(frame.north, q.normal.z));
         DVec3 e1 = du, e2 = dv;
         double crx = e1.y * e2.z - e1.z * e2.y;
         double cry = e1.z * e2.x - e1.x * e2.z;
         double crz = e1.x * e2.y - e1.y * e2.x;
-        double dot = crx * (double)n.x + cry * (double)n.y + crz * (double)n.z;
-        bool flip = dot > 0.0;
+        double dot = crx * (double)nb.x + cry * (double)nb.y + crz * (double)nb.z;
+        // The face is outward-wound when (du x dv) . nb > 0; flip it otherwise so the emitted
+        // geometric normal points along nb (body space).
+        bool flip = dot < 0.0;
         // Emit two triangles: (p0,p1,p2) and (p0,p2,p3), flipped if needed.
         const DVec3* tri[6];
         if (!flip) {
@@ -220,9 +249,9 @@ void FarBakeTile(const std::vector<FarQuad>& quads, const FarFrame& frame, Int3 
             out.pos.push_back((float)p.x);
             out.pos.push_back((float)p.y);
             out.pos.push_back((float)p.z);
-            out.nrm.push_back(n.x);
-            out.nrm.push_back(n.y);
-            out.nrm.push_back(n.z);
+            out.nrm.push_back(nb.x);
+            out.nrm.push_back(nb.y);
+            out.nrm.push_back(nb.z);
             out.sky.push_back(0.0f);
             out.sky.push_back(0.0f);
             out.col.push_back(q.color.r);
@@ -341,6 +370,77 @@ TEST(PlotFarMerge, CellsAtDifferentDepthsBothEmit) {
     for (int i = 0; i < 4; ++i) EXPECT_NEAR(xf[i], want[i], 1e-5f);
 }
 
+TEST(PlotFarSplit, GreedyRectangleStopsAtTileBoundary) {
+    // Wall of ten same-colour cells along u (east), starting 1.1 m before the x = 128 m tile boundary:
+    // the greedy rectangle may not run across it, or the quad would cover geometry the next tile has
+    // to draw and the two tiles would show holes when they activate independently.
+    FarFrame f;
+    f.origin = Vector3{ 0, 0, 0 };
+    f.east = Vector3{ 1, 0, 0 };
+    f.up = Vector3{ 0, 1, 0 };
+    f.north = Vector3{ 0, 0, -1 };
+    f.originD = DVec3(126.9, 0.0, 10.0); // z = 10 keeps every cell in z-tile 0
+    const Color A = { 200, 120, 60, 255 };
+    std::vector<FarCell> cells;
+    for (int i = 0; i < 10; ++i) cells.push_back({ { i, 0, 0 }, A }); // cell i spans body-local x = 126.9 + 0.5 i .. 127.4 + 0.5 i
+    std::vector<FarQuad> quads;
+    FarMergeCells(cells, f, quads);
+    ASSERT_FALSE(quads.empty());
+
+    // The body-local x extent of each quad.
+    auto xExtent = [&](const FarQuad& q) -> std::pair<double, double> {
+        const DVec3 c = f.originD + DVec3(Vector3Add(Vector3Add(
+            Vector3Scale(f.east, q.origin.x), Vector3Scale(f.up, q.origin.y)),
+            Vector3Scale(f.north, q.origin.z)));
+        const DVec3 du(q.du.x, q.du.y, q.du.z), dv(q.dv.x, q.dv.y, q.dv.z);
+        const double xs[4] = { c.x, c.x + du.x, c.x + dv.x, c.x + du.x + dv.x };
+        return { *std::min_element(xs, xs + 4), *std::max_element(xs, xs + 4) };
+    };
+
+    // Assert 1: some quad ends at 127.9 and some starts at 127.9; some ends at 128.4 and some starts at 128.4.
+    bool has1279End = false, has1279Start = false, has1284End = false, has1284Start = false;
+    for (const FarQuad& q : quads) {
+        auto [xmin, xmax] = xExtent(q);
+        if (fabs(xmax - 127.9) < 1e-3) has1279End = true;
+        if (fabs(xmin - 127.9) < 1e-3) has1279Start = true;
+        if (fabs(xmax - 128.4) < 1e-3) has1284End = true;
+        if (fabs(xmin - 128.4) < 1e-3) has1284Start = true;
+    }
+    EXPECT_TRUE(has1279End) << "no quad ends at x = 127.9";
+    EXPECT_TRUE(has1279Start) << "no quad starts at x = 127.9";
+    EXPECT_TRUE(has1284End) << "no quad ends at x = 128.4";
+    EXPECT_TRUE(has1284Start) << "no quad starts at x = 128.4";
+
+    // Assert 2: nothing long crosses a tile boundary.
+    for (const FarQuad& q : quads) {
+        auto [xmin, xmax] = xExtent(q);
+        if (xmax - xmin > kFarCellM + 1e-3) {
+            for (int m = 0; ; ++m) {
+                if (128.0 * m <= xmin) continue;
+                if (128.0 * m >= xmax) break;
+                FAIL() << "quad x extent [" << xmin << ", " << xmax << "] crosses x = " << 128.0 * m;
+                break;
+            }
+        }
+    }
+
+    // Assert 3: coverage - the union of x extents on one long side face covers [126.9, 131.9] with no gap.
+    {
+        std::vector<std::pair<double, double>> extents;
+        for (const FarQuad& q : quads) {
+            if (q.normal.z < -0.5f) extents.push_back(xExtent(q)); // one side face only (-z)
+        }
+        std::sort(extents.begin(), extents.end());
+        ASSERT_FALSE(extents.empty());
+        EXPECT_NEAR(extents.front().first, 126.9, 1e-3) << "first quad does not start at 126.9";
+        for (size_t i = 1; i < extents.size(); ++i) {
+            EXPECT_NEAR(extents[i].first, extents[i - 1].second, 1e-3)
+                << "gap at x = " << extents[i].first;
+        }
+        EXPECT_NEAR(extents.back().second, 131.9, 1e-3) << "last quad does not end at 131.9";
+    }
+}
+
 TEST(PlotFarCache, TileOfIsStableAndFloorsNegatives) {
     FarTileCache c;
     EXPECT_EQ(c.tileOf(DVec3(0, 0, 0)), (Int3{ 0, 0, 0 }));
@@ -400,5 +500,75 @@ TEST(PlotFarCache, BakePlacesVerticesRelativeToAnchor) {
     }
     EXPECT_TRUE(seen05);
     EXPECT_TRUE(seen10);
+}
+
+TEST(PlotFarBake, OutwardFaceWoundOutAndNormalPushedInBodySpace) {
+    // Left-handed frame: north = up x east. The +z face's plot-space normal (0,0,1) rotates to nb = (0,0,-1)
+    // in body space. The code keeps the vertex order when (du x dv) . nb > 0 and flips otherwise; here
+    // (du x dv) . nb = -0.25 < 0, so the emitted order is flipped and the first triangle's geometric
+    // normal (p1-p0) x (p2-p0) = (0,0,-0.25) dots nb positively.
+    FarFrame f;
+    f.origin = Vector3{ 0, 0, 0 };
+    f.east = Vector3{ 1, 0, 0 };
+    f.up = Vector3{ 0, 1, 0 };
+    f.north = Vector3{ 0, 0, -1 };
+    f.originD = DVec3(0.0, 0.0, 0.0);
+    FarQuad q;
+    q.origin = Vector3{ 0, 0, 0 };
+    q.du = Vector3{ 0.5f, 0, 0 };
+    q.dv = Vector3{ 0, 0.5f, 0 };
+    q.normal = Vector3{ 0, 0, 1 };
+    q.color = { 255, 0, 0, 255 };
+    q.tile = FarTileOfD(DVec3(0.25, 0.25, 0.5));
+    FarMeshData out;
+    FarBakeTile({ q }, f, q.tile, out);
+    ASSERT_EQ(out.pos.size(), 18u); // one quad emitted as 6 vertices (two triangles)
+    ASSERT_EQ(out.nrm.size(), 18u);
+    const Vector3 nb = { 0, 0, -1 };
+    // First triangle: (p1-p0) x (p2-p0) must dot nb positively.
+    const Vector3 p0 = { out.pos[0], out.pos[1], out.pos[2] };
+    const Vector3 p1 = { out.pos[3], out.pos[4], out.pos[5] };
+    const Vector3 p2 = { out.pos[6], out.pos[7], out.pos[8] };
+    const Vector3 geom = Vector3CrossProduct(Vector3Subtract(p1, p0), Vector3Subtract(p2, p0));
+    EXPECT_GT(Vector3DotProduct(geom, nb), 0.0f);
+    // Every pushed normal equals nb (body space), not the plot-space q.normal.
+    for (size_t i = 0; i < out.nrm.size(); i += 3) {
+        EXPECT_NEAR(out.nrm[i], nb.x, 1e-4f);
+        EXPECT_NEAR(out.nrm[i + 1], nb.y, 1e-4f);
+        EXPECT_NEAR(out.nrm[i + 2], nb.z, 1e-4f);
+    }
+}
+
+TEST(PlotFarBake, InwardWoundFaceIsFlippedToo) {
+    // -z face: q.normal = (0,0,-1) rotates to nb = (0,0,1) in body space; the geometric normal
+    // (du x dv) = (0,0,-0.25) dots nb negatively, so this triangle must flip as well.
+    FarFrame f;
+    f.origin = Vector3{ 0, 0, 0 };
+    f.east = Vector3{ 1, 0, 0 };
+    f.up = Vector3{ 0, 1, 0 };
+    f.north = Vector3{ 0, 0, -1 };
+    f.originD = DVec3(0.0, 0.0, 0.0);
+    FarQuad q;
+    q.origin = Vector3{ 0, 0.5f, 0 };
+    q.du = Vector3{ 0.5f, 0, 0 };
+    q.dv = Vector3{ 0, -0.5f, 0 };
+    q.normal = Vector3{ 0, 0, -1 };
+    q.color = { 255, 0, 0, 255 };
+    q.tile = FarTileOfD(DVec3(0.25, 0.25, 0.5));
+    FarMeshData out;
+    FarBakeTile({ q }, f, q.tile, out);
+    ASSERT_EQ(out.pos.size(), 18u);
+    ASSERT_EQ(out.nrm.size(), 18u);
+    const Vector3 nb = { 0, 0, 1 };
+    const Vector3 p0 = { out.pos[0], out.pos[1], out.pos[2] };
+    const Vector3 p1 = { out.pos[3], out.pos[4], out.pos[5] };
+    const Vector3 p2 = { out.pos[6], out.pos[7], out.pos[8] };
+    const Vector3 geom = Vector3CrossProduct(Vector3Subtract(p1, p0), Vector3Subtract(p2, p0));
+    EXPECT_GT(Vector3DotProduct(geom, nb), 0.0f);
+    for (size_t i = 0; i < out.nrm.size(); i += 3) {
+        EXPECT_NEAR(out.nrm[i], nb.x, 1e-4f);
+        EXPECT_NEAR(out.nrm[i + 1], nb.y, 1e-4f);
+        EXPECT_NEAR(out.nrm[i + 2], nb.z, 1e-4f);
+    }
 }
 #endif

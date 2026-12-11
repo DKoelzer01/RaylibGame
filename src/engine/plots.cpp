@@ -1222,20 +1222,31 @@ bool Plot::sectionDirtyAt(Int3 cell) const {
     return it != sections.end() && it->second.dirty;
 }
 
-// (#3564 B) The far tile a plot-section centre falls in: the section's centre in plot metres becomes a body-local point
-// through the plot's own axes, added in double (DVec3) so the tile key stays exact 60 km out.
-static Int3 PlotSectionTile(const Plot& p, Int3 key) {
-    const Vector3 centre = PlotSectionCentre(key);
-    const DVec3 c{ centre.x, centre.y, centre.z };
+// (#3564 B) The far tile of a plot-local point: the point in plot metres becomes a body-local point through the plot's
+// own axes, added in double (DVec3) so the tile key stays exact 60 km out.
+static Int3 PlotPointTile(const Plot& p, const Vector3& c) {
     return FarTileOfD(p.origin + DVec3(p.east) * c.x + DVec3(p.up) * c.y + DVec3(p.north) * c.z);
 }
 
-// (#3564 B) The tiles this plot's sections fall in: each section's centre in plot metres becomes a body-local point
-// through the plot's own axes, added in double (DVec3) so the tile key stays exact 60 km out.
+static Int3 PlotSectionTile(const Plot& p, Int3 key) {
+    return PlotPointTile(p, PlotSectionCentre(key));
+}
+
+// (#3564 B) One corner of a section's 8 m AABB in plot metres: dx, dy, dz pick its low (0) or high (1) end along the
+// plot axes, so key * s + (dx, dy, dz) * s are the AABB's own corners (PlotSectionCentre's is its centre).
+static Vector3 PlotSectionCorner(Int3 key, int dx, int dy, int dz) {
+    const float s = kSectionCells * kCellSize; // 8 m, one section
+    return { (key.x + dx) * s, (key.y + dy) * s, (key.z + dz) * s };
+}
+
+// (#3564 B) The tiles this plot's sections fall in: a section's 8 m AABB can touch 8 tiles, so all 8 of its corners are
+// mapped; the centre alone leaves the neighbours a straddling section reaches into unregistered (holes). The set
+// deduplicates.
 void Plot::farTiles(std::unordered_set<Int3>& out) const {
     for (const auto& kv : sections) {
         if (kv.second.cells.empty()) continue; // a section with no cells holds no far geometry
-        out.insert(PlotSectionTile(*this, kv.first));
+        for (int i = 0; i < 8; ++i)
+            out.insert(PlotPointTile(*this, PlotSectionCorner(kv.first, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
     }
 }
 
@@ -1967,6 +1978,7 @@ bool Plot::removeBelt(int id) {
 }
 
 Plot* PlotSet::byId(uint32_t id) {
+    ++Plot_Stats().byIdCalls; // (#3564 B) the linear scan the parts-scale scenario counts: farUpdate builds its own id -> Plot map instead
     for (auto& p : plots) if (p->id == id) return p.get();
     return nullptr;
 }
@@ -2157,9 +2169,13 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         Plot& p = *plotPtr; // (#3564 B) mutable: a plot skipped from the near draw has its farSkipTiles cleared below
         if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
         std::unordered_set<Int3> tiles;
-        p.farTiles(tiles);
+        const FarPlotState* st = far->plotState(p.id); // (#3564 B) one lookup: the memo below and the compare further on
+        if (st && st->version == p.farVersion) {
+            tiles = st->tiles; // an unchanged plot keeps its tiles: the memo makes its far cost O(1), not a walk of its sections
+        } else {
+            p.farTiles(tiles);
+        }
         tilesOf[p.id] = tiles;
-        const FarPlotState* st = far->plotState(p.id);
         if (!st || st->version != p.farVersion || st->tiles != tiles) {
             if (budget-- <= 0) continue; // the state stays old, rechecked next frame
             std::vector<FarCell> cells;
@@ -2172,8 +2188,11 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
     }
     far->updateFrame(eye, centres); // the hysteresis bands
     // (#3564 B) The skip sets: a tile whose sections are already drawn by its far mesh needs no near draw.
+    std::unordered_map<uint32_t, Plot*> plotById; // (#3564 B) one pass over the plots instead of byId's linear scan per plot: O(plots^2) per frame at 2000 plots
+    plotById.reserve(plots.size());
+    for (auto& pp : plots) plotById[pp->id] = pp.get();
     for (const auto& kv : tilesOf) {
-        Plot* p = byId(kv.first);
+        Plot* p = plotById[kv.first];
         p->farSkipTiles.clear();
         for (const Int3& tk : kv.second) {
             const FarTile& t = far->tiles[tk];
@@ -2751,5 +2770,35 @@ TEST(PlotFarSkip, SectionCentreMapsToItsTile) {
     EXPECT_TRUE((PlotSectionTile(p, Int3{ -1, 0, 0 }) == (Int3{ -1, 0, 0 }))) << "centre -4 m floors to -1";
     p.origin = DVec3(128.5, 0, 0);
     EXPECT_TRUE((PlotSectionTile(p, Int3{ 0, 0, 0 }) == (Int3{ 1, 0, 0 }))) << "centre 132.5 m";
+}
+
+// (#3564 B) A section whose 8 m AABB reaches past a 128 m tile boundary registers the tile across it too: the centre alone
+// leaves the neighbour's sections (baked from this plot's quads) unskipped and unregistered. Same plot as the test above.
+TEST(PlotFarSkip, SectionStraddlingBoundaryRegistersBothTiles) {
+    PlotSet set; // createAt gives the plot an id and the origin the far cache keys by
+    Plot* q = set.createAt(1, Vector3{ 0.0f, 0.0f, 0.0f });
+    ASSERT_NE(q, nullptr);
+    ASSERT_GE(q->place({ PartType::Cube, { 252, 4, 4 }, 0, 0 }), 0); // one cell in section (15,0,0): the section is not empty
+    std::unordered_set<Int3> tiles;
+    q->farTiles(tiles);
+    EXPECT_TRUE(tiles.count(Int3{ 0, 0, 0 }) != 0) << "the section's centre 124 m still lands in tile (0,0,0)";
+    EXPECT_TRUE(tiles.count(Int3{ 1, 0, 0 }) != 0) << "its +x face at 128 m reaches into tile (1,0,0)";
+}
+
+// (#3564 B) farUpdate reads the set's plots through its own id -> Plot map: 2000 plots cost 0 byId scans per frame, where
+// the linear scan cost one per plot (~2000) - the O(plots^2) the parts-scale scenario pays.
+TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
+    Planetoid body("far-update-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet plots;
+    for (int i = 0; i < 2000; ++i) {
+        Plot* pl = plots.createAt((uint32_t)(i + 1), Vector3{ 1000.0f + 20.0f * i, 0.0f, 0.0f });
+        ASSERT_NE(pl, nullptr);
+        ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0); // a section of cells, so the plot registers tiles
+    }
+    const long before = Plot_Stats().byIdCalls;
+    plots.farUpdate(body, ctx);
+    EXPECT_EQ(Plot_Stats().byIdCalls, before);
 }
 #endif
