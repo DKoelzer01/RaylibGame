@@ -57,3 +57,16 @@ private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };
+
+// One serve-bench row: one priority class's result (#3122).
+struct LlmServeBenchRow {
+    int priority = 0;       // 0..3
+    uint32_t submitted = 0;
+    uint32_t done = 0;      // kSchedOk count
+    uint32_t tokens = 0;    // tokens across the class
+};
+
+// serve-bench (#3122): requestsPerClass requests per priority class 0..3 through one scheduler,
+// deterministic StepOnce loop; prompt tokens 10+t, maxNew new tokens, no deadline.
+std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
+                                             uint32_t requestsPerClass, uint32_t maxNew, uint32_t promptLen);
