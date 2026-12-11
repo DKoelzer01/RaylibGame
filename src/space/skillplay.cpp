@@ -143,7 +143,10 @@ void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem
     e.amount *= 1.0f + (stat("berserk_dmg") - 1.0f) * (1.0f - playerHealthFrac) * 0.5f; // half of the stat's part above 1, at no health left
     if (recentlyDodged) e.amount *= stat("after_dodge_dmg");
     if (fromFront) e.amount *= stat("front_dmg");
-    if (flag("backhit_crit") && e.fromBehind) e.crit = true;
+    if (flag("backhit_crit") && e.fromBehind && !e.crit) { // (#3433) Assassin: the hit on its back crits
+        e.amount *= kCritBaseMultiplier + std::max((float)(SkillPlay_MeleeStatOf(s, heldItem, "crit_dmg") - 1.0), 0.0f); // the multiplier a rolled crit uses (Crit_Roll, combat.cpp ~168): the base 1.5 plus the crit_dmg stat's part above 1
+        e.crit = true;
+    }
 }
 
 // (#3433) (#3477) The XP events of one landed hit, in order: melee and ranged both pay the hit; both pay the kill too when it took
@@ -691,14 +694,17 @@ TEST(SkillPlayKeystone, BackhitCritAndNoKeystone) {
     behind.fromBehind = true;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", behind, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_TRUE(behind.crit) << "backhit_crit on the target's back";
+    EXPECT_NEAR(behind.amount, 15.0, 1e-4) << "10 x 1.5: the back hit crits for the rolled-crit multiplier";
     DamageEvent front;
     front.amount = 10.0f;
     SkillPlay_ApplyKeystoneHit(backhit, "weapon_sword", front, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_FALSE(front.crit) << "not from behind";
+    EXPECT_NEAR(front.amount, 10.0, 1e-4) << "not from behind: no crit, no multiplier";
     DamageEvent none;
     none.amount = 10.0f;
     none.fromBehind = true;
     SkillPlay_ApplyKeystoneHit(SkillState{}, "weapon_sword", none, 1.0f, 0.0f, 1.0f, false, false);
     EXPECT_FALSE(none.crit) << "no keystone: no crit";
+    EXPECT_NEAR(none.amount, 10.0, 1e-4) << "no keystone: nothing changes";
 }
 #endif
