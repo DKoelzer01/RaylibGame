@@ -256,6 +256,9 @@ namespace Factory {
     void LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines);
     // A plot moved to another body / id (a rocket launching or landing): its machines go with it.
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
+    // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
+    // the destination places them by the same part indices. Ids and indices only, never a world pose.
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
 
     // ---- Multiplayer (#332): the server simulates, clients see views ----
     // Server: more machines to publish a full view of each tick (the ones its players have open), as View does for one.

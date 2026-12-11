@@ -653,6 +653,9 @@ struct ItemMsg { int kind; uint64_t body; uint32_t plot; int part; int item; int
 std::mutex simMutex;                          // state (sim thread holds it for a tick)
 std::vector<PlotSim> plots;
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingStates; // from a load
+// (#3839 C1b) Machine state carried between plots, keyed by destination (body, plot, part);
+// touched only on the sim thread, never in a plot tick.
+std::map<std::tuple<uint64_t, uint32_t, int>, Machine> pendingMoved;
 // (#2071) What is left of each deposit a drill has touched, by (body, Deposits_Id): seeded with its pool by its first drill
 // (or a save), then drawn by the drills' grants (GrantDeposits). Sim thread (under simMutex).
 std::map<std::pair<uint64_t, uint64_t>, long long> depositLeft;
@@ -671,6 +674,8 @@ std::vector<ItemMsg> itemQueue;
 std::vector<std::pair<uint64_t, std::pair<uint32_t, bool>>> nearQueue;
 struct MoveMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; };
 std::vector<MoveMsg> moveQueue;               // plots that changed body / id (rocket launch, landing)
+struct MoveMachinesMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; std::vector<int> parts; };
+std::vector<MoveMachinesMsg> moveMachinesQueue; // (#3839 C1b) carried machines
 bool resetRequested = false;
 // (#1271 L6b) machine recipes the research has not unlocked (by output item): queued from the main thread, applied at the
 // command phase (lockedSim is read by the plots' ticks, never written while they run)
@@ -1197,6 +1202,26 @@ void PublishBelts() {
     }
 }
 
+// (#3839 C1b) Carry machines: park each part's Machine state under the destination (body, plot, part) in
+// pendingMoved, empty the source to a husk (no refund). Sim thread only, fixed order: determinism.
+void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
+    for (const MoveMachinesMsg& mv : msgs) {
+        PlotSim* from = FindPlot(mv.fromBody, mv.fromPlot);
+        if (!from) continue; // source plot gone: nothing to carry
+        for (int part : mv.parts) {
+            auto it = from->byPart.find(part);
+            if (it == from->byPart.end()) continue;
+            Machine& m = from->machines[it->second];
+            const Machine state = m;
+            m = Machine{}; // emptied, not refunded: the machine rides the contraption now
+            m.part = state.part; m.type = state.type; m.cells = state.cells;
+            m.in.resize(InSlots(m)); // the husk keeps its slot shape: a refund loop later reads in[i]
+            m.dirty = true;
+            pendingMoved[{ mv.toBody, mv.toPlot, part }] = state;
+        }
+    }
+}
+
 void ApplyLayout(const LayoutMsg& L) {
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
@@ -1294,6 +1319,17 @@ void ApplyLayout(const LayoutMsg& L) {
                     if (!st.count) st.item = -1;
                 }
             pendingStates.erase(pend);
+        }
+        // (#3839 C1b) A carried machine arrives: its state replaces the layout's; the layout keeps geometry and
+        // config; a type mismatch stays pending. BuildNets resets the refs.
+        auto mv = pendingMoved.find({ L.body, L.plot, part });
+        if (mv != pendingMoved.end() && mv->second.type == type) {
+            const Machine laid = m;
+            m = std::move(mv->second);
+            pendingMoved.erase(mv);
+            m.cells = laid.cells; m.variant = laid.variant; m.tier = laid.tier; m.hatch = laid.hatch;
+            m.lockEU = laid.lockEU; m.lockCap = laid.lockCap; m.lockVolts = laid.lockVolts;
+            m.dirty = true; m.asleep = false;
         }
         byPart[part] = (int)next.size();
         next.push_back(std::move(m));
@@ -2728,10 +2764,11 @@ void SimLoop() {
             std::vector<ItemMsg> items;
             std::vector<std::pair<uint64_t, std::pair<uint32_t, bool>>> nears;
             std::vector<MoveMsg> moves;
+            std::vector<MoveMachinesMsg> movedMachines;
             bool reset = false;
             {
                 std::lock_guard<std::mutex> q(queueMutex);
-                layouts.swap(layoutQueue); items.swap(itemQueue); nears.swap(nearQueue); moves.swap(moveQueue);
+                layouts.swap(layoutQueue); items.swap(itemQueue); nears.swap(nearQueue); moves.swap(moveQueue); movedMachines.swap(moveMachinesQueue);
                 reset = resetRequested; resetRequested = false;
                 if (lockedQueued) { lockedSim = std::unordered_set<int>(lockedQueue.begin(), lockedQueue.end()); lockedQueued = false; } // (#1271 L6b)
             }
@@ -2739,6 +2776,7 @@ void SimLoop() {
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
             for (const MoveMsg& mv : moves)
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
+            ApplyMoveMachines(movedMachines); // (#3839 C1b) park carried machines before layouts place them
             for (const LayoutMsg& L : layouts) ApplyLayout(L);
             for (const auto& n : nears) if (PlotSim* p = FindPlot(n.first, n.second.first); p && p->nearPlayer != n.second.second) SetNear(*p, n.second.second, tickCount.load()); // (#1261) leaving near starts measuring
             std::vector<ItemOut> toCursor; // kind 8 (#192)
@@ -3747,6 +3785,11 @@ void Factory::MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, ui
     moveQueue.push_back({ fromBody, fromPlot, toBody, toPlot });
 }
 
+void Factory::MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts) {
+    std::lock_guard<std::mutex> q(queueMutex);
+    moveMachinesQueue.push_back({ fromBody, fromPlot, toBody, toPlot, parts });
+}
+
 bool Factory::Accepts(PartType type, const std::string& item, int mode) {
     LoadRecipes();
     if (!item.empty() && tables.fluid(tables.item(item))) return false; // (#1254) fluid (essence) never goes in as an item, not even into a chest
@@ -4089,6 +4132,68 @@ TEST(Factory, ASteamEngineDrivesAPressAndADynamoAndAMotorTurnsAShaft) {
     EXPECT_GE(CountItems(M(lathe).out, kSlots, tables.item("iron_rod")), 3) << "(#1614) the lathe on the motor's shaft turned an ingot into 3 rods";
     EXPECT_GT(CountItems(M(furnace).out, kSlots, tables.item("iron_ingot")), 0) << "the dynamo-powered furnace smelted";
     EXPECT_GT(CountItems(M(press2).out, kSlots, tables.item("iron_plate")), 0) << "the motor-driven press pressed plates";
+}
+
+// (#3839 C1b) Machines carried between plots: the state rides with the part, the source leaves a husk with no
+// refund, and the whole round trip is deterministic (the same state hashes on both runs).
+TEST(Factory, AMoveMachinesCarriesStateAndBackWithoutRefund) {
+    auto run = []() {
+        LoadRecipes();
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
+        // The macerator layout of one part (part 3) at a plot.
+        auto layoutMacerator = [](uint32_t plot, uint32_t version) {
+            LayoutMsg L{};
+            L.body = 7; L.plot = plot; L.version = version;
+            const Part pt = RotationPlot_PartAt(PartType::Macerator, { 3, 0, 0 }, 0);
+            std::vector<std::pair<Int3, CellShape>> fp;
+            Plot::Footprint(pt, fp);
+            std::vector<Int3> cells;
+            for (const auto& c : fp) cells.push_back(c.first);
+            L.machines.push_back({ 3, PartType::Macerator }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            ApplyLayout(L);
+        };
+        // (#3839 C1b) Carry as the sim loop does: queue, drain, apply in fixed order.
+        auto carry = [](uint64_t fb, uint32_t fp0, uint64_t tb, uint32_t tp) {
+            Factory::MoveMachines(fb, fp0, tb, tp, { 3 });
+            std::vector<MoveMachinesMsg> drained;
+            {
+                std::lock_guard<std::mutex> q(queueMutex);
+                drained.swap(moveMachinesQueue);
+            }
+            ApplyMoveMachines(drained);
+        };
+        auto stones = [](uint32_t plot) {
+            PlotSim* ps = FindPlot(7, plot);
+            auto it = ps ? ps->byPart.find(3) : decltype(ps->byPart.end()){};
+            if (!ps || it == ps->byPart.end()) return -1;
+            const Machine& m = ps->machines[it->second];
+            return CountItems(m.in.data(), InSlots(m), tables.item("stone"));
+        };
+
+        layoutMacerator(92, 1);
+        int buckets = 0;
+        InsertInto(FindPlot(7, 92)->machines[FindPlot(7, 92)->byPart.at(3)], tables.item("stone"), 64, false, buckets);
+        carry(7, 92, 7, 93);
+        EXPECT_EQ(stones(92), 0) << "the source's macerator left a husk";
+        EXPECT_TRUE(refunds.empty()) << "carried machines are not refunded";
+        layoutMacerator(93, 1);
+        EXPECT_EQ(stones(93), 64) << "the macerator arrived with its stone";
+        // v2 on (7, 92): no machines at all.
+        {
+            LayoutMsg L{};
+            L.body = 7; L.plot = 92; L.version = 2;
+            ApplyLayout(L);
+        }
+        EXPECT_TRUE(refunds.empty()) << "an empty layout refunds nothing";
+        carry(7, 93, 7, 92);
+        layoutMacerator(92, 3);
+        EXPECT_EQ(stones(92), 64) << "the macerator came back with its stone";
+        EXPECT_TRUE(pendingMoved.empty()) << "everything carried arrived";
+        return std::pair<uint64_t, uint64_t>{ StateHash(*FindPlot(7, 92)), StateHash(*FindPlot(7, 93)) };
+    };
+    const std::pair<uint64_t, uint64_t> first = run(), second = run();
+    EXPECT_EQ(second.first, first.first) << "(7, 92) the same on both runs";
+    EXPECT_EQ(second.second, first.second) << "(7, 93) the same on both runs";
 }
 
 // (#1734) The rotation-age machines on shaft power: the trip hammer hammers blooms into ingots, the mixer stirs copper and
