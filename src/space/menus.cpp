@@ -379,6 +379,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            static const char* const hitstop[] = { "Off", "Low", "Normal", "High" }; // (#3684)
+            changed |= Choice({ x, y, w, h }, "Hit stop", hitstop, 4, settings.hitStop); next();
+            static const char* shake[] = { "Off", "Low", "Normal", "High" }; // (#3684) trauma shake strength
+            changed |= Choice({ x, y, w, h }, "Camera shake", shake, 4, settings.shakeIntensity); next();
             changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
             changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
@@ -441,6 +445,8 @@ void Settings_Load() {
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "hitstop")) settings.hitStop = std::clamp((int)v, 0, 3); // (#3684)
+            else if (!strcmp(key, "shakeintensity")) settings.shakeIntensity = std::clamp((int)v, 0, 3); // (#3684) a missing line stays 2
             else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
             else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
@@ -474,6 +480,7 @@ void Settings_Save() {
     if (!f) return;
     fprintf(f, "mouse %.3f\nfov %.1f\nvolume %.3f\nfoliage %d\nfpscap %d\nvsync %d\nreducemotion %d\n", settings.mouseSensitivity, settings.fov, settings.volume,
             settings.foliage ? 1 : 0, settings.fpsCap, settings.vsync ? 1 : 0, settings.reduceMotion ? 1 : 0);
+    fprintf(f, "shakeintensity %d\n", settings.shakeIntensity); // (#3684)
     for (int b = 1; b < (int)AudioBus::Count; ++b) fprintf(f, "volume_%s %.3f\n", AudioBus_Key((AudioBus)b), settings.busVolume[b]); // (#1238)
     fprintf(f, "subtitles %d\n", settings.subtitles); // (#1244)
     fprintf(f, "llm %d\n", settings.llmMode); // (#3116)
@@ -499,6 +506,7 @@ void Settings_Save() {
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
     fprintf(f, "damagenumbers %d\n", settings.damageNumbers ? 1 : 0); // (#3388)
+    fprintf(f, "hitstop %d\n", settings.hitStop); // (#3684)
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
@@ -911,6 +919,7 @@ MenuResult Menu_Pause() {
 #include "unit_helpers.h"
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
+TEST(Menus, HitStopSettingDefaultsToNormal) { EXPECT_EQ(GameSettings{}.hitStop, 2); } // (#3684)
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
