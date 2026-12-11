@@ -225,6 +225,12 @@ perk vault polearms 3 1 1 "Vault" "Dodges carry 50% farther"
 effect vault dodge_distance 0.5
 perk reach_training polearms 4 1 10 "Reach Training" "Polearm reach +3% a rank"
 effect reach_training polearms_reach 0.03
+perk dragoon polearms 4 1 1 "Dragoon" "Attacks in the air or right after a jump or dodge +60%; grounded light attacks -25%"
+kind dragoon keystone
+family dragoon polearms
+effect dragoon after_dodge_dmg 0.6
+effect dragoon grounded_light_dmg -0.25
+effect dragoon jump_speed 0.3
 perk deadly_points polearms 5 1 10 "Deadly Points" "Polearm crit damage +3% a rank"
 effect deadly_points polearms_crit_dmg 0.03
 perk knife_quick_hands knives_unarmed 1 1 5 "Quick Hands" "Knife and fist swings 2% faster a rank"
