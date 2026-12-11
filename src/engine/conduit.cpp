@@ -83,16 +83,16 @@ void SegSlots(const ConduitRun& run, const CInt3& a, const CInt3& b, int axis, s
 
 int FloorDiv8(int v) { return (v >= 0 ? v : v - 7) / 8; }
 
-const char* const kKindNames[] = { "cable", "pipe", "belt" };
+const char* const kKindNames[] = { "cable", "pipe", "belt", "tube" };
 bool ParseKind(const std::string& s, ConduitKind& k) {
-    for (int i = 0; i < 3; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
+    for (int i = 0; i < 4; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
     return false;
 }
 
 const char* const kPortKinds[] = { "power_in", "power_out", "fluid_in", "fluid_out", "item_in", "item_out", "rotation" };
 bool PortKindFits(ConduitKind run, ConduitPortKind port) {
     if (run == ConduitKind::Cable) return port == ConduitPortKind::PowerIn || port == ConduitPortKind::PowerOut;
-    if (run == ConduitKind::Belt) return port == ConduitPortKind::ItemIn || port == ConduitPortKind::ItemOut;
+    if (run == ConduitKind::Belt || run == ConduitKind::Tube) return port == ConduitPortKind::ItemIn || port == ConduitPortKind::ItemOut;
     return port == ConduitPortKind::FluidIn || port == ConduitPortKind::FluidOut;
 }
 } // namespace
@@ -503,7 +503,7 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         int n = 0;
         if (w.size() < 6 || w[0] != "run") return fail("expected 'run <id> <kind> <material> <size> <n> ...'");
         if (!ParseInt(w[1], r.id)) return fail("bad id");
-        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe or belt");
+        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe, belt or tube");
         r.material = w[3];
         if (!ParseInt(w[4], r.size)) return fail("bad size");
         if (!ParseInt(w[5], n) || n < 0) return fail("bad point count");
@@ -1209,5 +1209,40 @@ TEST(Conduit, BeltSaveLoad) {
     EXPECT_EQ(back[0].kind, ConduitKind::Belt);
     EXPECT_TRUE(back[0].points == runs[0].points);
     EXPECT_EQ(back[1].kind, ConduitKind::Cable);
+}
+
+TEST(Conduit, ParseTubeKind) {
+    ConduitKind k;
+    EXPECT_TRUE(ParseKind("tube", k)); EXPECT_EQ((int)k, 3);
+    EXPECT_TRUE(ParseKind("cable", k)); EXPECT_EQ((int)k, 0);
+    EXPECT_TRUE(ParseKind("pipe", k)); EXPECT_EQ((int)k, 1);
+    EXPECT_TRUE(ParseKind("belt", k)); EXPECT_EQ((int)k, 2);
+    EXPECT_FALSE(ParseKind("Tube", k));
+    EXPECT_FALSE(ParseKind("conduit", k));
+    EXPECT_FALSE(ParseKind("", k));
+}
+
+TEST(Conduit, SaveLoadTubeRunRoundTrip) {
+    const std::string text = "run 7 tube glass 2 2 0 0 0 0 0 24\n";
+    std::vector<ConduitRun> back;
+    std::string why;
+    ASSERT_TRUE(Conduit_LoadRuns(text, back, &why)) << why;
+    ASSERT_EQ(back.size(), 1u);
+    EXPECT_EQ((int)back[0].kind, 3);
+    EXPECT_EQ(back[0].material, "glass");
+    EXPECT_EQ(back[0].size, 2);
+    ASSERT_EQ(back[0].points.size(), 2u);
+    EXPECT_EQ(back[0].points[0], (CInt3{ 0, 0, 0 }));
+    EXPECT_EQ(back[0].points[1], (CInt3{ 0, 0, 24 }));
+    EXPECT_EQ(Conduit_SaveRuns(back), text);
+}
+
+TEST(Conduit, TubePortFitsLikeBelt) {
+    const ConduitKind tube = (ConduitKind)3;
+    EXPECT_TRUE(PortKindFits(tube, ConduitPortKind::ItemIn));
+    EXPECT_TRUE(PortKindFits(tube, ConduitPortKind::ItemOut));
+    EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::PowerIn));
+    EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::FluidIn));
+    EXPECT_TRUE(PortKindFits(ConduitKind::Belt, ConduitPortKind::ItemIn));
 }
 #endif
