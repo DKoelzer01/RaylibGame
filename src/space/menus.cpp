@@ -325,27 +325,34 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            // (#3433) the magic actions stay a tail of their own, with the ability key appended after them: same offsets, one row more
-            static_assert((int)Act::MagicSight == (int)Act::Count - 5 && (int)Act::Cast == (int)Act::Count - 4 && (int)Act::SpellPrev == (int)Act::Count - 3 && (int)Act::SpellNext == (int)Act::Count - 2 && (int)Act::Ability == (int)Act::Count - 1, "the magic actions are the last four and the ability key is last (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 4); // (#1249, #1253, #2596) no keys for a feature that isn't there
+            // (#3433) the four magic keys hide while magic is off; the ability key is always listed
+            static_assert((int)Act::MagicSight == (int)Act::Count - 5 && (int)Act::Cast == (int)Act::Count - 4 && (int)Act::SpellPrev == (int)Act::Count - 3 && (int)Act::SpellNext == (int)Act::Count - 2 && (int)Act::Ability == (int)Act::Count - 1, "the magic actions sit just before the ability key");
+            std::vector<Act> acts; // (#1249, #1253, #2596, #3433) no keys for a feature that isn't there; the ability key always shows
+            for (int a = 0; a < (int)Act::Count; ++a) {
+                const Act act = (Act)a;
+                if (!Magic_Enabled() && (act == Act::MagicSight || act == Act::Cast || act == Act::SpellPrev || act == Act::SpellNext)) continue;
+                acts.push_back(act);
+            }
+            const int n = (int)acts.size();
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;
             const float content = rowsPerCol * (rowH + 4 * s), view = listBottom - listTop;
             if (waiting < 0) scroll = std::clamp(scroll - GetMouseWheelMove() * rowH * 2.0f, 0.0f, std::max(0.0f, content - view));
             BeginScissorMode((int)x0, (int)listTop, (int)(2 * colW + colGap), (int)view);
-            for (int a = 0; a < n; ++a) {
-                const int col = a / rowsPerCol, row = a % rowsPerCol;
+            for (int i = 0; i < n; ++i) {
+                const Act act = acts[i];
+                const int col = i / rowsPerCol, row = i % rowsPerCol;
                 const float rx = x0 + col * (colW + colGap), ry = listTop + row * (rowH + 4 * s) - scroll;
                 if (ry + rowH < listTop || ry > listBottom) continue;
                 const int fs = (int)(rowH * 0.45f);
-                DrawText(PlayerInput_ActLabel((Act)a), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
+                DrawText(PlayerInput_ActLabel(act), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
                 const Rectangle kb = { rx + colW * 0.62f, ry, colW * 0.38f, rowH };
-                const bool isWaiting = waiting == a;
-                const int code = PlayerInput_Binding((Act)a);
-                const bool changedKey = code != PlayerInput_DefaultBinding((Act)a);
+                const bool isWaiting = waiting == (int)act;
+                const int code = PlayerInput_Binding(act);
+                const bool changedKey = code != PlayerInput_DefaultBinding(act);
                 if (Button(kb, isWaiting ? "press a key..." : changedKey ? TextFormat("%s *", PlayerInput_KeyName(code)) : PlayerInput_KeyName(code)) && waiting < 0) {
-                    waiting = a; waitFrames = 0;
+                    waiting = (int)act; waitFrames = 0;
                 }
             }
             EndScissorMode();
