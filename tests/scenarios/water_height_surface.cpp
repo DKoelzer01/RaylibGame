@@ -92,6 +92,8 @@ void Build(ScenarioDef& s, bool surface) {
     s.timeout = 180.0;
     s.needsRender = true; // the grid has to be drawn for the draw counts (and for a capture)
     if (surface) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" } };
+    // (#3537) the surface variant needs the GPU fluid step (Fluid::GpuMode()).
+    if (surface) s.needsGpuFluid = true;
     s.step("carve a basin and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
