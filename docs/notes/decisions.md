@@ -839,3 +839,8 @@ before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `
   resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
   total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
   its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.
+
+## Knowledge-card proposals: staging or develop facts only (user, 2026-12-10 22:37 CST, #3642)
+- Delegates send kb_propose only for facts that hold on staging or develop. A fact true only on a feature branch stays in
+  the report (`branch <name>: re-propose after merge`); tool complaints go in "Not done / blocked". Reason: the
+  2026-12-10 review (PRs #3637-#3641) rejected 40+ branch-only proposals that had filled the 200-proposal cap.
