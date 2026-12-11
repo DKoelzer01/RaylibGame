@@ -1,6 +1,6 @@
 # Learned creature minds
 
-State: Designed (features.md, 2026-12-08). Area: research (owner of the first steps: Lighting and Graphics).
+State: Building (features.md, 2026-12-11: S1a merged; #3092-#3095 open). Area: research (owner of the first steps: Lighting and Graphics).
 Flag: -. Tracking: #3089 (creature mind stack), #3091 (S1a motor action machine), #3092 (S1 Scavenger moves and
 picker), #3093 (S2 sparring bot and gym tick), #3094 (pack danger memory), #3095 (adaptive pattern fighters and
 bosses), #3075 (trained policies study), #3074 (LLM intent layer study), #3088 (foot IK, S0).
@@ -33,9 +33,7 @@ Levels of mind (each creature has the layers its sentience allows):
 Far creatures become population numbers per region (food chains, migration), fitting #1740 and #1650.
 
 Today: `Brain_Step` (src/space/creatures.cpp) is a pure, unit-tested hand-written state machine with moods Idle,
-Wander, Alert, Chase, Attack, Retreat, Flee, Sleep. It gives a creature one move and also owns the attack timing
-(windUp 0.5 s, cooldown 1.2 s by default), so there is nothing yet for a learned layer to choose between
-(knowledge card lighting.creatures-brain; #3091).
+Wander, Alert, Chase, Attack, Retreat, Flee, Sleep. It gives a creature one move and also owns the attack timing (windUp 0.5 s, cooldown 1.2 s by default). A motor action machine is now on staging (S1a, #3091, merged: creatures.h has MotorState motor; src/space/creatures.cpp), so a learned layer has moves to choose between; card lighting.creatures-brain describes the pre-S1a brain.
 
 Learned backbone:
 - First a scripted weighted picker (S1); then a search over its weights (CMA-ES); then PPO as a go/no-go. A neural
@@ -93,12 +91,12 @@ Budget: 200 active within 300 m, 30 engaged, 2 ms mean / 4 ms p99 on the user's 
   fallback stays for "off" and failures. This replaces Q6's "weights an optional download".
 
 ## Build status and steps
-Issue states from gh api on 2026-12-08; code_grep on staging 770d59b8 finds no motor action machine yet.
+Issue states from gh api on 2026-12-11; the motor action machine is on staging (creatures.h MotorState; S1a merged).
 
 | Step | What | Issue | State |
 |---|---|---|---|
 | S0 | Foot IK, stride-matched swing, body tilt to slope | #3088 | open |
-| S1a | Motor action machine, no behaviour change; all `creatures_*` scenarios pass unchanged | #3091 | open, not started |
+| S1a | Motor action machine, no behaviour change; all `creatures_*` scenarios pass unchanged | #3091 | merged (PRs #3226 #3273, closed 2026-12-10) |
 | S1 | Cave Scavenger moves (circle, back off, heavy, feint or dodge) with telegraphs; weighted picker; fight logging | #3092 | open, needs S1a |
 | S2 | Sparring bot entity, headless gym tick, speed measurement | #3093 | open, needs S1 |
 | - | Weight search over the picker (CMA-ES) | - | not filed (unknown) |
