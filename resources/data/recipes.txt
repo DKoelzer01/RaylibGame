@@ -129,6 +129,8 @@ shrine 1           = stone 20, fibre 4
 # (#1275) the station hatch: GUESS cost; an airlock follows
 hatch 1            = iron_plate 4
 airlock 1          = hatch 1, iron_plate 2
+# (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
+piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#1105) ladders: 4 of them climb 2 m
 ladder 4           = any_planks 2
 # Claim banners (#343): one per quest tier band; placed in multiplayer, they claim 100 / 200 / 400 / 800 m across for the team.
