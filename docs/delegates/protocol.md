@@ -58,8 +58,8 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
 - **Pin how a scenario reaches its screen:** the hook or flag that opens it (e.g. a `*_TestCreate(seed)` hook), never
   "start a New World" left open. A bench flag such as `--test-menus` drives its own flow and is not an entry point (run 7).
 - **Window-only checks are the reviewer's:** the sandbox is headless; anything that needs a drawn screen (menus, the
-  bake screen, captures) is run by the reviewer on the PC. code_worker never compiles scenario files (kb proposal #25):
-  a chunk's `test_cmd` covers unit tests, and the reviewer builds and runs the scenario.
+  bake screen, captures) is run by the reviewer on the PC. code_worker's usual `test_cmd` covers unit tests; it can run a headless scenario
+  as `test_cmd` (card tools-and-ci.gotcha-code-worker-runs-scenarios), but the reviewer runs anything that needs a window.
 - **Never delete or reset shared state:** caches (the erosion bake cache), saves, other sessions' build dirs.
 - **One behaviour per run:** a UI wiring task with many design points is split by gesture or step (run 5 had 8).
 
