@@ -194,6 +194,11 @@ const DecorEntry* CultureDecor(const std::string& culture, uint32_t& s) {
 
 } // anonymous namespace
 
+// (#3563) At u = 1 a decor is a fixed 2 x 2 cell prop (1 m): its bu must sit on the even-cell
+// lattice so the prop's two cells in each direction never straddle the next decor's. Always true
+// at u = 2, where a decor is one bu.
+static bool DecorBuOk(int u, int bx, int by) { return u != 1 || (bx % 2 == 0 && by % 2 == 0); }
+
 void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
     const int u = SpUnit(p); // (#3563) cells per bu
     uint32_t s = (uint32_t)seed ^ 0x9709u; // (#3244 E11 C30) the props' own stream: the shell's draws never move a prop
@@ -337,12 +342,13 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 if (placed >= rp.count) break;
                 const SpBusCell& b = floorBus[j];
                 const int y = floorY[j];
-                Part part{ PartType::Block, { u * b.bx, y, u * b.by }, 0, 0 };
+                Part part{ SpUnitPart(u), { u * b.bx, y, u * b.by }, 0, 0 };
                 if (rp.part == "torch") part.type = PartType::Torch;
                 else if (rp.part == "campfire") part.type = PartType::Campfire;
                 else if (rp.part == "decor") {
                     const DecorEntry* e = CultureDecor(brief.culture, s);
                     if (e == nullptr) break; // the culture has no decor of its own
+                    if (!DecorBuOk(u, b.bx, b.by)) continue; // (#3563) u = 1: the 2-cell decor steps by 2 cells
                     part.type = e->tall ? PartType::DecorTall : PartType::Decor;
                     part.material = (uint8_t)(Decor_Find(e->name.c_str()));
                 } else continue; // an unknown part name changes nothing
@@ -569,14 +575,14 @@ bool StructPlan_BuildDetail(const StructPlan& p, const SpLayout& L, unsigned see
             const float up = rise(q);
             if (dmg.kind == "collapsed") {
                 // A collapse takes the shell apart from the top down: the higher the block, the likelier it falls.
-                if (q.type != PartType::Block && q.type != PartType::Slab) { ++j; continue; }
+                if (q.type != PartType::Block && q.type != PartType::Slab && q.type != SpUnitPart(u)) { ++j; continue; }
                 if (Unit(h) < dmg.f * (0.35f + 1.3f * up)) out.parts.erase(out.parts.begin() + j);
                 else ++j;
             } else if (dmg.kind == "burnt") {
                 // Fire: the wall material turns to basalt; the floor material only burns away.
                 const int wallIdx = std::max(0, BuildMaterialForItem(p.wallMat.c_str()));
                 const int floorIdx = std::max(0, BuildMaterialForItem(p.floorMat.c_str()));
-                if (q.type != PartType::Block && q.type != PartType::Slab) { ++j; continue; }
+                if (q.type != PartType::Block && q.type != PartType::Slab && q.type != SpUnitPart(u)) { ++j; continue; }
                 if ((int)q.material == wallIdx) {
                     if (Unit(h) < dmg.f) q.material = (uint8_t)std::max(0, BuildMaterialForItem("basalt_brick"));
                     ++j;
@@ -1116,6 +1122,39 @@ TEST(StructPlanDetail, SpBuIdxGridUnit) {
         }
         EXPECT_GT(out1.parts.size(), 0u) << "seed " << seed;
     }
+}
+
+TEST(StructPlanDetail, DecorGridOneStep) {
+    EXPECT_TRUE(DecorBuOk(2, 3, 5));
+    EXPECT_TRUE(DecorBuOk(2, 0, 1));
+    EXPECT_TRUE(DecorBuOk(1, 2, 4));
+    EXPECT_TRUE(DecorBuOk(1, -2, 0));
+    EXPECT_FALSE(DecorBuOk(1, 3, 4));
+    EXPECT_FALSE(DecorBuOk(1, 2, 5));
+
+    std::set<std::tuple<int, int, int>> cells;
+    int bx[] = { 2, 4, 2, 4 };
+    int by[] = { 2, 2, 4, 4 };
+    for (int i = 0; i < 4; ++i) {
+        Part p{ PartType::Decor, { bx[i], 0, by[i] }, 0, 0 };
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(p, fp);
+        for (const auto& c : fp) {
+            EXPECT_TRUE(cells.insert(std::make_tuple(c.first.x, c.first.y, c.first.z)).second);
+        }
+    }
+
+    Part offLattice{ PartType::Decor, { 3, 0, 2 }, 0, 0 };
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(offLattice, fp);
+    bool shares = false;
+    for (const auto& c : fp) {
+        if (cells.count(std::make_tuple(c.first.x, c.first.y, c.first.z))) {
+            shares = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(shares);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
