@@ -73,7 +73,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
     const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
-    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::min(0.8f, x + ar);
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(0.8f, x + ar)); // never lowers one already above the cap
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -1447,6 +1447,10 @@ effect sentinel all_resist 0.2
     for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
     SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
     EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
+    SurvivalState sv3; for (float& x : sv3.resist.r) x = 1.0f; Combat_ApplyArmourPerks(sv3, sk);
+    for (float x : sv3.resist.r) EXPECT_FLOAT_EQ(x, 1.0f); // immune (1.0) stays 1.0
+    SurvivalState sv4; sv4.resist.r[bl] = 0.9f; Combat_ApplyArmourPerks(sv4, sk);
+    EXPECT_FLOAT_EQ(sv4.resist.r[bl], 0.9f); // 0.9 stays 0.9
 }
 
 TEST(Combat, RareArmourReducesAHit) {
