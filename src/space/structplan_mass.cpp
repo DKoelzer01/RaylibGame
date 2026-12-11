@@ -266,7 +266,7 @@ SpMass StructPlan_Mass(const StructPlan& p, unsigned seed) {
                 }
                 x0 = std::min(x0, R.x); y0 = std::min(y0, R.y);
                 x1 = std::max(x1, R.x + R.w); y1 = std::max(y1, R.y + R.h);
-                if (std::max(x1 - x0, y1 - y0) > maxI + 4) continue; // the band allows a module's reach
+                if (std::max(x1 - x0, y1 - y0) > maxI + 4 * 2 / SpUnit(p)) continue; // the band allows a module's reach: 4 m at any grid (#3563)
                 m.volumes.push_back(R);
                 m.kinds.push_back(kind);
                 m.storeys.push_back(kind == "bay" ? p.storeys : kind == "tower" ? p.storeys + 1 : 1); // gantry holds no rooms: 1
@@ -1092,7 +1092,7 @@ TEST(StructMass, ModulesAttach) {
             }
             EXPECT_EQ(m.w, maxX - minX) << at;
             EXPECT_EQ(m.h, maxY - minY) << at;
-            EXPECT_LE(std::max(m.w, m.h), maxI + 4) << at;
+            EXPECT_LE(std::max(m.w, m.h), 2 * maxI + 4 * 2 / SpUnit(p)) << at;
           }
         }
       }

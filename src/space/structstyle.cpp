@@ -379,13 +379,13 @@ TEST(StructStyle, LoadsFourCultures) {
 
 TEST(StructStyle, GridOverrideRestores) {
     // (#3563 R3) A scoped override sets the culture's grid; the destructor restores the registered value.
-    ASSERT_EQ(StructStyle_Get("colony")->grid, 2); // data keeps colony at grid=2 until the flip chunk
+    ASSERT_EQ(StructStyle_Get("colony")->grid, 1); // colony is grid 1 (0.5 m cells) in the data
     {
         StructStyleGridOverride g("colony", 1);
         EXPECT_EQ(StructStyle_Get("colony")->grid, 1);
         EXPECT_EQ(StructStyle_Get("native")->grid, 2); // other cultures untouched
     }
-    EXPECT_EQ(StructStyle_Get("colony")->grid, 2);
+    EXPECT_EQ(StructStyle_Get("colony")->grid, 1);
     StructStyleGridOverride missing("no_such_culture", 1); // unknown culture: no crash, nothing changes
     EXPECT_EQ(StructStyle_Get("no_such_culture"), nullptr);
 }
@@ -396,7 +396,7 @@ TEST(StructUnit, Defaults) {
     for (const char* name : { "medieval", "colony", "native", "steampunk" }) {
         const BuildingStyle* st = StructStyle_Get(name);
         ASSERT_TRUE(st != nullptr) << "culture " << name << " not found";
-        EXPECT_EQ(st->grid, 2) << name;
+        EXPECT_EQ(st->grid, std::string(name) == "colony" ? 1 : 2) << name; // colony is grid 1 in the data (#3563)
     }
     StructPlan p;
     EXPECT_EQ(SpUnit(p), 2);

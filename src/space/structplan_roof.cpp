@@ -775,7 +775,7 @@ TEST(StructRoof, GableLowCovers) {
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 2 * 12, 2 * 4);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 12, SpUnit(p) * 4);
     CheckNoSharedCells(out);
     size_t low = 0, slope2 = 0;
     for (const Part& part : out.parts) {
@@ -793,7 +793,7 @@ TEST(StructRoof, GableLowCovers) {
     m.h = 8;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 8);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 8, SpUnit(p) * 8);
     CheckNoSharedCells(out);
     low = slope2 = 0;
     for (const Part& part : out.parts) {
@@ -808,7 +808,7 @@ TEST(StructRoof, GableLowCovers) {
     m.h = 6;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 6);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 8, SpUnit(p) * 6);
     CheckNoSharedCells(out);
     low = 0;
     for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
@@ -819,7 +819,7 @@ TEST(StructRoof, GableLowCovers) {
     m.h = 5;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 5);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 8, SpUnit(p) * 5);
     CheckNoSharedCells(out);
     low = 0;
     for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
@@ -830,7 +830,7 @@ TEST(StructRoof, GableLowCovers) {
     m.h = 4;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 2 * 8, 2 * 4);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 8, SpUnit(p) * 4);
     CheckNoSharedCells(out);
     low = slope2 = 0;
     for (const Part& part : out.parts) {
@@ -1041,7 +1041,7 @@ TEST(StructRoof, OddSpanAlongZ) {
             SpBuilt out;
             StructPlan_BuildRoofV2(p, m, *st, 0, out);
             SCOPED_TRACE(std::string(kind) + " " + std::to_string(wh[0]) + "x" + std::to_string(wh[1]));
-            CheckRoof(out, st->storeyCells, 2 * wh[0], 2 * wh[1]);
+            CheckRoof(out, st->storeyCells, SpUnit(p) * wh[0], SpUnit(p) * wh[1]);
             CheckNoSharedCells(out);
         }
 }
@@ -1363,7 +1363,7 @@ TEST(StructRoof, RoofKindsRiseCapped) {
                     m.kinds = { "main" };
                     SpBuilt out;
                     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-                    CheckRoof(out, st->storeyCells, 2 * w, 2 * h);
+                    CheckRoof(out, st->storeyCells, SpUnit(p) * w, SpUnit(p) * h);
                     CheckNoSharedCells(out);
                     int roofTop = 0;
                     std::vector<std::pair<Int3, CellShape>> fp;
