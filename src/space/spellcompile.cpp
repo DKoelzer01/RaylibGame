@@ -416,6 +416,29 @@ const char* SpellError_Name(SpellError e) {
     return names[(int)e];
 }
 
+namespace {
+// (#3698) reason per SpellError code, enum order.
+const char* const kErrorReasons[] = {
+    "", "This spell can't be read.", "This spell is too large to inscribe.", "Unknown part.",
+    "A part is not in your tome yet.", "A part's number is out of range.", "A wire leads nowhere.",
+    "Parts that cannot be wired are joined.", "That pin holds one wire.", "These parts form a loop.",
+    "Too many parts for this focus.", "Nothing is wired to Cast.", "A modifier changes nothing.",
+    "A part has nothing to cast.", "A branch has no part on its first pin.", "Echo only works inside a trigger.",
+    "A carrier carries no effect.", "A carrier carries too many effects.",
+    "Two effects cancel each other on one carrier.", "An effect does nothing through this carrier.",
+    "A trigger never happens on this carrier.", "A trigger has nothing to release.",
+    "Triggers nest too deep.", "This casts more than this focus can hold.",
+    "This spell runs longer than 14 s.", "This costs more than a full pool.", "Not connected to Cast.",
+    "A modifier has no effect on this part."
+};
+static_assert(sizeof(kErrorReasons) / sizeof(kErrorReasons[0]) == (size_t)SpellError::NoUse + 1, "reasons out of step");
+}
+
+std::string SpellError_Text(SpellError e) {
+    if (e == SpellError::None) return std::string();
+    return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -829,6 +852,22 @@ TEST(SpellCompile, AnErrorNamesItsNode) {
     ASSERT_NE(i, nullptr);
     EXPECT_EQ(i->node, 1);
     EXPECT_EQ(i->text, "Touch carries no effect.");
+}
+
+TEST(SpellCompile, KnownBadGraphYieldsNamedText) {
+    LoadAll();
+    const Result r = Compile("g1/rt,to/0.0-1");
+    ASSERT_NE(Find(r, SpellError::NoEffect), nullptr);
+    EXPECT_EQ(SpellError_Text(SpellError::NoEffect), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, EveryCodeHasNamedText) {
+    EXPECT_EQ(SpellError_Text(SpellError::None), "");
+    for (int c = 1; c <= (int)SpellError::NoUse; ++c) {
+        const std::string p = std::string(SpellError_Name((SpellError)c)) + ": ", t = SpellError_Text((SpellError)c);
+        EXPECT_EQ(t.compare(0, p.size(), p), 0);
+        EXPECT_GT(t.size(), p.size());
+    }
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {

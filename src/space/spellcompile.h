@@ -71,6 +71,8 @@ enum class SpellError : uint8_t {
     Unreachable, NoUse   // warnings
 };
 const char* SpellError_Name(SpellError e);   // "Cycle": for logs and tests
+// (#3698) "NoEffect: A carrier carries no effect."; None -> "".
+std::string SpellError_Text(SpellError e);
 
 struct SpellIssue { SpellError code = SpellError::None; int node = -1, wire = -1; bool warning = false; std::string text; };
 
