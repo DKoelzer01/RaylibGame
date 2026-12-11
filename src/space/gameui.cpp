@@ -279,9 +279,20 @@ static bool cursorCredited = false;
 static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
-    if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited); // still as hot (#580)
+    bool leftover = false, dropped = false; // (#3500) what doesn't fit is dropped at the feet (as DropCursor does), not deleted
+    if (cursorStack.hasData()) {
+        if (inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited) < 0) // (#1446) one item, record and all
+            dropped = Combat_Drop(LocalSession(), cursorStack), leftover = true;
+    } else {
+        // still as hot (#580)
+        const double left = inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited);
+        if (left > 1e-9) {
+            InvSlot s = cursorStack; s.centi = (int64_t)llround(left * 100.0); leftover = true;
+            dropped = s.centi <= 0 || Combat_Drop(LocalSession(), s);
+        }
+    }
     --inventory.muted;
+    if (leftover && dropped) inventory.overflowed = false; // (#3500) dropped at the feet, not lost
     cursorStack = InvSlot{};
     cursorCredited = false;
 }
