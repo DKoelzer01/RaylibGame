@@ -42,7 +42,7 @@ node acid_washing     | Acid ore washing            | tier 5 | core            |
 node centrifuge       | Centrifuge (gold)           | tier 5 | core            | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs acid_washing | unlocks machine:centrifuge
 node electrolysis     | Electrolysis                | tier 5 | core            | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs batteries | unlocks machine:electrolyzer
 node aluminium        | Aluminium                   | tier 5 | core            | units 50 | time 20 | packs steam_pack lv_pack mv_pack | needs electrolysis | unlocks recipe:aluminium_ingot
-node mv_power         | MV transformer and batteries| tier 5 | core            | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs batteries | unlocks machine:transformer
+node mv_power         | MV transformer and batteries| tier 5 | core            | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs batteries | unlocks machine:transformer recipe:thermal_regulator
 node energy_shield    | Energy shield module        | tier 5 | branch combat   | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs steel_armour | unlocks recipe:shield_module
 node tnt_charge       | TNT quarry charge and detonator | tier 5 | branch mining | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs dynamite | unlocks recipe:tnt_charge recipe:detonator
 node drones           | Drones                      | tier 5 | branch logistics | units 50 | time 20 | packs steam_pack lv_pack mv_pack | needs filters | unlocks machine:drone_port

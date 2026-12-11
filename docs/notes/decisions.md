@@ -1233,3 +1233,7 @@ Supersedes parts of "Win condition: the Vigil crisis" (the relic's place, the an
 4. **Fail state (world setting on):** if escalation sits at its ceiling for a set time (GUESS: 10 h of play), the
    devourer escapes and consumes settled bodies one by one until the player resolves it or the world ends. With the
    setting on, the game makes a save/restore point at the moment before the crisis starts and tells the player.
+
+## Magic on by default (user, 2026-12-11, #3792)
+
+Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.
