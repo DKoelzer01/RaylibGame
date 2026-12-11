@@ -12,6 +12,7 @@
 namespace {
     std::vector<SkillDef> skills;
     std::vector<PerkDef> perks;
+    std::vector<AbilityDef> abilityDefs;
     bool loaded = false;
     // Old ids from saves made before a rename, mapped to the new id (skills.txt's legacy_skill / legacy_perk lines).
     std::map<std::string, std::string> legacySkills, legacyPerks;
@@ -33,7 +34,7 @@ namespace {
 }
 
 bool Skills_LoadText(const std::string& text) {
-    skills.clear(); perks.clear(); legacySkills.clear(); legacyPerks.clear();
+    skills.clear(); perks.clear(); abilityDefs.clear(); legacySkills.clear(); legacyPerks.clear();
     std::istringstream in(text);
     std::string line;
     bool ok = true;
@@ -65,6 +66,7 @@ bool Skills_LoadText(const std::string& text) {
             else ok = false;
         }
         else if (f[0] == "family" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->family = f[2]; else ok = false; }
+        else if (f[0] == "ability_def" && f.size() >= 6) { AbilityDef d; d.id = f[1]; d.family = f[2]; d.stamina = (float)atof(f[3].c_str()); d.cooldown = atof(f[4].c_str()); d.kind = f[5]; for (size_t i = 6; i < f.size(); ++i) d.params.push_back(atof(f[i].c_str())); abilityDefs.push_back(std::move(d)); }
         else if (f[0] == "legacy_skill" && f.size() >= 3) { if (FindSkillMut(f[2])) legacySkills[f[1]] = f[2]; else ok = false; }
         else if (f[0] == "legacy_perk" && f.size() >= 3) { if (FindPerkMut(f[2])) legacyPerks[f[1]] = f[2]; else ok = false; }
         else ok = false;
@@ -84,6 +86,8 @@ const std::vector<SkillDef>& Skills_All() { if (!loaded) Skills_Load(); return s
 const std::vector<PerkDef>& Skills_Perks() { if (!loaded) Skills_Load(); return perks; }
 const SkillDef* Skills_Find(const std::string& id) { for (const SkillDef& d : Skills_All()) if (d.id == id) return &d; return nullptr; }
 const PerkDef* Skills_FindPerk(const std::string& id) { for (const PerkDef& p : Skills_Perks()) if (p.id == id) return &p; return nullptr; }
+const std::vector<AbilityDef>& Skills_Abilities() { if (!loaded) Skills_Load(); return abilityDefs; }
+const AbilityDef* Skills_FindAbility(const std::string& id) { for (const AbilityDef& d : Skills_Abilities()) if (d.id == id) return &d; return nullptr; }
 
 namespace {
     // The RuneScape curve: total XP to reach level L is floor(S/4.0), S = sum over n = 1..L-1 of floor(n + 300 x 2^(n/7.0))
@@ -336,6 +340,28 @@ bool Skills_Unslot(SkillState& s, const std::string& perk) {
     return false;
 }
 
+std::string Skills_CanBind(const SkillState& s, const std::string& family, const std::string& perk) {
+    const PerkDef* p = Skills_FindPerk(perk);
+    if (!p) return "no such perk";
+    if (p->kind != PerkKind::Ability || p->ability.empty()) return "not an ability";
+    auto it = s.ranks.find(perk);
+    if (it == s.ranks.end() || it->second < 1) return "not learnt";
+    if (Skills_Family(*p) != family) return "wrong family";
+    return "";
+}
+
+bool Skills_BindAbility(SkillState& s, const std::string& family, const std::string& perk) {
+    if (!Skills_CanBind(s, family, perk).empty()) return false;
+    s.abilityBind[family] = perk;
+    return true;
+}
+
+const std::string* Skills_BoundAbility(const SkillState& s, const std::string& family) {
+    auto it = s.abilityBind.find(family);
+    if (it == s.abilityBind.end() || it->second.empty()) return nullptr;
+    return &it->second;
+}
+
 std::string Skills_SwapBlockedAt(double stationDist) { // metres to the nearest camp, bed or bench; negative: none nearby
     if (stationDist < 0.0 || stationDist > kSkillSwapRange) return "Swap keystones at a camp, bed or bench";
     return "";
@@ -396,6 +422,7 @@ std::string Skills_SaveText(const SkillState& s) {
     for (const auto& [id, xp] : s.xp) if (xp > 0.0) { snprintf(buf, sizeof(buf), "skill_xp %s %.3f\n", id.c_str(), xp); out += buf; }
     for (const auto& [id, r] : s.ranks) if (r > 0) { snprintf(buf, sizeof(buf), "perk %s %d\n", id.c_str(), r); out += buf; }
     for (int l = 0; l < 2; ++l) for (const std::string& id : s.slotted[l]) { snprintf(buf, sizeof(buf), "keystone_slot %s %s\n", l == 0 ? "combat" : "work", id.c_str()); out += buf; }
+    for (const auto& [fam, id] : s.abilityBind) if (!id.empty()) { snprintf(buf, sizeof(buf), "ability_bind %s %s\n", fam.c_str(), id.c_str()); out += buf; }
     return out;
 }
 
@@ -424,6 +451,8 @@ bool Skills_LoadLine(SkillState& s, const char* line) {
         else if (strcmp(loadout, "work") == 0) s.slotted[(int)Loadout::Work].push_back(id);
         return true;
     }
+    char fam[64] = {};
+    if (sscanf(line, "ability_bind %63s %95s", fam, id) == 2) { if (id[0]) s.abilityBind[fam] = id; else s.abilityBind.erase(fam); return true; }
     return false;
 }
 
@@ -450,6 +479,10 @@ void Skills_ValidateSlots(SkillState& s) { // a loaded state's slots may be stal
             kept[l].push_back(id);
         }
         s.slotted[l] = kept[l];
+    }
+    for (auto it = s.abilityBind.begin(); it != s.abilityBind.end();) {
+        if (it->second.empty() || !Skills_CanBind(s, it->first, it->second).empty()) it = s.abilityBind.erase(it);
+        else ++it;
     }
 }
 
@@ -1088,5 +1121,79 @@ TEST(SkillsCombatData, RangedEventsAndStats) {
     EXPECT_NEAR(Skills_Stat(s, "firearms_poise"), 1.20, 1e-9);
 
     EXPECT_DOUBLE_EQ(Skills_Stat(s, "blunt_damage"), 1.0);
+}
+
+TEST(SkillsData, AbilityDefsParseFromTable) { // (#3433) slice B: ability_def lines land in the table
+    ASSERT_TRUE(Skills_LoadText("skill blades \"Blades\" combat\nability_def whirlwind blades 30 8.0 spin 1.2 1.8\n"));
+    ASSERT_EQ(Skills_Abilities().size(), 1u);
+    const AbilityDef& d = Skills_Abilities()[0];
+    EXPECT_EQ(d.id, "whirlwind");
+    EXPECT_EQ(d.family, "blades");
+    EXPECT_EQ(d.kind, "spin");
+    EXPECT_FLOAT_EQ(d.stamina, 30.0f);
+    EXPECT_DOUBLE_EQ(d.cooldown, 8.0);
+    ASSERT_EQ(d.params.size(), 2u);
+    EXPECT_DOUBLE_EQ(d.params[0], 1.2);
+    EXPECT_DOUBLE_EQ(d.params[1], 1.8);
+    EXPECT_NE(Skills_FindAbility("whirlwind"), nullptr);
+    EXPECT_EQ(Skills_FindAbility("nope"), nullptr);
+    EXPECT_FALSE(Skills_LoadText("ability_def whirlwind blades")) << "a short ability_def is not ok";
+    // Reload the real table so later tests never see the swap.
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_NE(Skills_FindAbility("seismic_slam"), nullptr);
+    EXPECT_NE(Skills_FindAbility("leap"), nullptr);
+}
+
+TEST(SkillsBind, BindsRoundTripAndValidate) { // (#3433) slice B: ability_bind save/load and validate
+    const char* tbl = R"(
+skill blades "Blades" combat
+perk whirlwind_ks blades 1 1 1 "Whirlwind" "An ability"
+kind whirlwind_ks ability
+ability whirlwind_ks whirlwind
+family whirlwind_ks blades
+ability_def whirlwind blades 30 8.0 spin 1.2 1.8
+skill blunt "Blunt" combat
+perk blunt_ks blunt 1 1 1 "Blunt KS" "Blunt keystone"
+kind blunt_ks keystone
+)";
+    ASSERT_TRUE(Skills_LoadText(tbl));
+
+    SkillState s;
+    s.ranks["whirlwind_ks"] = 1;
+    EXPECT_EQ(Skills_CanBind(s, "blades", "whirlwind_ks"), "");
+    EXPECT_TRUE(Skills_BindAbility(s, "blades", "whirlwind_ks"));
+    ASSERT_NE(Skills_BoundAbility(s, "blades"), nullptr);
+    EXPECT_EQ(*Skills_BoundAbility(s, "blades"), "whirlwind_ks");
+
+    std::string saved = Skills_SaveText(s);
+    EXPECT_NE(saved.find("ability_bind blades whirlwind_ks"), std::string::npos);
+
+    SkillState s2;
+    EXPECT_TRUE(Skills_LoadLine(s2, "ability_bind blades whirlwind_ks"));
+    ASSERT_NE(Skills_BoundAbility(s2, "blades"), nullptr);
+    EXPECT_EQ(*Skills_BoundAbility(s2, "blades"), "whirlwind_ks");
+
+    // Refusals
+    SkillState s3;
+    s3.ranks["whirlwind_ks"] = 1;
+    EXPECT_FALSE(Skills_BindAbility(s3, "blunt", "whirlwind_ks")) << "wrong family";
+    SkillState s4;
+    EXPECT_FALSE(Skills_BindAbility(s4, "blades", "whirlwind_ks")) << "not learnt";
+    SkillState s5;
+    s5.ranks["blunt_ks"] = 1;
+    EXPECT_FALSE(Skills_BindAbility(s5, "blunt", "blunt_ks")) << "passive/keystone not an ability";
+
+    // Stale: reload table without the perk lines; ValidateSlots drops the bind
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+skill blunt "Blunt" combat
+)"));
+    SkillState s6;
+    s6.abilityBind["blades"] = "whirlwind_ks";
+    Skills_ValidateSlots(s6);
+    EXPECT_EQ(Skills_BoundAbility(s6, "blades"), nullptr) << "stale bind dropped";
+
+    // Reload the real table so later tests never see the swap
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
 }
 #endif
