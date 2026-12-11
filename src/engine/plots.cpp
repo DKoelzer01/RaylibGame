@@ -792,13 +792,18 @@ bool Plot::canPlace(const Part& p) const {
     return true;
 }
 
+static Int3 SectionOf(Int3 c) {
+    auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); };
+    return { fd(c.x), fd(c.y), fd(c.z) };
+}
+
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     const int idx = (int)parts.size();
     parts.push_back(p);
-    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); growBox(c.first); }
+    for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
     ++version;
     return idx;
@@ -808,7 +813,12 @@ bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(parts[idx], fp);
-    for (const auto& c : fp) { cells.erase(c.first); markDirty(c.first); changedCells.push_back(c.first); }
+    for (const auto& c : fp) {
+        cells.erase(c.first); markDirty(c.first);
+        std::vector<Int3>& sec = sections[SectionOf(c.first)].cells; // (#3564) the section index follows the cells: swap out the last one
+        for (size_t i = 0; i < sec.size(); ++i) if (sec[i] == c.first) { sec[i] = sec.back(); sec.pop_back(); break; }
+        changedCells.push_back(c.first);
+    }
     rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
@@ -858,17 +868,14 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
-static Int3 SectionOf(Int3 c) {
-    auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); };
-    return { fd(c.x), fd(c.y), fd(c.z) };
-}
+void Plot::touchSection(Int3 key) { Section& s = sections[key]; if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); } }
 
 void Plot::markDirty(Int3 cell) {
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
         if (a == 1) c.x--; else if (a == 2) c.x++; else if (a == 3) c.y--; else if (a == 4) c.y++; else if (a == 5) c.z--; else if (a == 6) c.z++;
-        sections[SectionOf(c)].dirty = true;
+        touchSection(SectionOf(c));
     }
     markMicroDirty(cell); // (#3405) a part edit changes the micro mesh's culling too
     // (#3405 M12) The part shades the micro cells below it: drop their sky probes, and those within 20 cells (10 m) in x and
@@ -1054,7 +1061,10 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
 }
 
 void Plot::remeshAll() {
-    for (auto& kv : sections) kv.second.dirty = true;
+    std::vector<Int3> keys; // (#3564) collected first: a key touched below makes its section if it has none
+    keys.reserve(sections.size());
+    for (const auto& kv : sections) keys.push_back(kv.first);
+    for (const Int3& key : keys) touchSection(key);
     microAllDirty = true; // (#3405) the micro meshes cull against part shapes too, so they are rebuilt as well
 }
 
@@ -1142,10 +1152,11 @@ PlotStats& Plot_Stats() { static PlotStats s; return s; }
 
 int Plot::sectionCount() const { return (int)sections.size(); }
 
-int Plot::dirtySectionCount() const {
-    int n = 0;
-    for (const auto& kv : sections) if (kv.second.dirty) ++n;
-    return n;
+int Plot::dirtySectionCount() const { return (int)dirtyKeys.size(); }
+
+int Plot::sectionCellCount(Int3 key) const {
+    auto it = sections.find(key);
+    return it != sections.end() ? (int)it->second.cells.size() : 0;
 }
 
 bool Plot::sectionDirtyAt(Int3 cell) const {
@@ -1154,16 +1165,11 @@ bool Plot::sectionDirtyAt(Int3 cell) const {
 }
 
 void Plot::rebuildDirty(const PlanetField* field) {
-    std::unordered_map<Int3, std::vector<Int3>> byDirty;
-    bool any = false;
-    for (auto& kv : sections) if (kv.second.dirty) { byDirty[kv.first]; any = true; }
-    if (!any) return;
+    if (dirtyKeys.empty()) return;
     PROFILE_SCOPE("plot remesh");
-    for (const auto& kv : cells) {
-        auto it = byDirty.find(SectionOf(kv.first));
-        if (it != byDirty.end()) it->second.push_back(kv.first);
-    }
-    for (auto& kv : byDirty) buildSection(kv.first, sections[kv.first], kv.second, field);
+    std::vector<Int3> keys;
+    keys.swap(dirtyKeys);
+    for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
 }
 
 void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
@@ -2259,5 +2265,26 @@ TEST(PlotStats, SectionDirtyAt) {
     EXPECT_TRUE(p.sectionDirtyAt({ 15, 0, 0 }));   // the same section (0,0,0)
     EXPECT_FALSE(p.sectionDirtyAt({ 16, 5, 5 }));  // section (1,0,0): untouched
     EXPECT_FALSE(p.sectionDirtyAt({ -1, 5, 5 }));  // section (-1,0,0): untouched
+}
+
+// (#3564) The per-section cell index a remesh walks: place and remove keep it in step with the cells, each dirty section
+// is listed once however many cells touched it, and a full remesh lists every section the plot has.
+TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    const int a = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    const int b = p.place({ PartType::Cube, { 6, 5, 5 }, 0, 0 });
+    const int c = p.place({ PartType::Cube, { 20, 5, 5 }, 0, 0 }); // section (1,0,0)
+    ASSERT_GE(a, 0); ASSERT_GE(b, 0); ASSERT_GE(c, 0);
+    EXPECT_EQ(p.sectionCellCount({ 0, 0, 0 }), 2);
+    EXPECT_EQ(p.sectionCellCount({ 1, 0, 0 }), 1);
+    EXPECT_EQ(p.sectionCellCount({ 3, 3, 3 }), 0);
+    EXPECT_EQ(p.dirtySectionCount(), 2); // each dirty section listed once, however many cells touched it
+    ASSERT_TRUE(p.remove(a));
+    EXPECT_EQ(p.sectionCellCount({ 0, 0, 0 }), 1);
+    ASSERT_TRUE(p.remove(b));
+    EXPECT_EQ(p.sectionCellCount({ 0, 0, 0 }), 0);
+    EXPECT_EQ(p.sectionCellCount({ 1, 0, 0 }), 1);
+    p.remeshAll();
+    EXPECT_EQ(p.dirtySectionCount(), p.sectionCount());
 }
 #endif
