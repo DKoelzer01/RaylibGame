@@ -1358,7 +1358,7 @@ namespace {
         const float hpBefore = Animals_HealthOf(i); double paid = Animals_XpPaidOf(i); // (#3477) XP by the share of its health the hit takes
         float maxHp = 0.0f, w = 0.0f, r = 0.0f;
         Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
-        SkillPlay_ApplyKeystoneHit(rit->second.skills, held, ev, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, Creature_Spec(speciesId) ? Creature_Spec(speciesId)->resist.armour : 0.0f, rit->second.survival.health / 100.0f, rit->second.survival.dodgeInvuln > 0.0f, Animals_FrontHit(i, at)); // (#3433) the slotted keystones' conditions on the joined player's landed hit
+        SkillPlay_ApplyKeystoneHit(rit->second.skills, held, ev, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, Creature_Spec(speciesId) ? Creature_Spec(speciesId)->resist.armour : 0.0f, rit->second.survival.health / 100.0f, rit->second.player.airborneOrDodged(rit->second.survival.dodgeInvuln > 0.0f), Animals_FrontHit(i, at)); // (#3433) the slotted keystones' conditions on the joined player's landed hit
         std::vector<std::pair<std::string, int>> drops;
         std::vector<InvSlot> gear;
         ++animalHits;
