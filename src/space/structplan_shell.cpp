@@ -1534,14 +1534,16 @@ TEST(StructShell, GantryBuilt) {
     EXPECT_GE(gantries, 3);
 }
 TEST(StructShell, GridTwoUnchanged) {
-    // (#3563 A) A guard for the unit refactor: at grid = 2 the shell wall loop keeps its bit-identical output, and
-    // every wall/plinth course still lands on a bu corner (cell x and z even).
+    // (#3563 gridflip) A guard for the cultures still on grid 2: the shell wall loop keeps its bit-identical output, and
+    // every wall/plinth course still lands on a bu corner (cell x and z even). Colony is grid 1 (0.5 m cells) since the
+    // #3563 gridflip and is skipped; grid=1 behaviour is covered by StructShell.GridOneCoreCells,
+    // StructShell.GridOneDressCells and StructMass.GridOneMetreSize.
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName);
         ASSERT_TRUE(k != nullptr) << kindName;
         for (const std::string& culture : k->cultures) {
             const BuildingStyle* st = StructStyle_Get(culture);
-            if (st == nullptr) continue;
+            if (st == nullptr || st->grid != 2) continue;
             for (unsigned seed = 1; seed <= 20; ++seed) {
                 SiteBrief brief;
                 brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
@@ -1701,5 +1703,27 @@ TEST(StructShell, GridOneDressCells) {
         EXPECT_GT(sl, 0) << where;
     }
     EXPECT_GT(built, 0);
+}
+TEST(StructShell, ColonyStyleIsGridOne) {
+    // (#3563 gridflip) colony parses to grid 1; the other three stay grid 2.
+    const BuildingStyle* colony = StructStyle_Get("colony");
+    ASSERT_NE(colony, nullptr);
+    EXPECT_EQ(colony->grid, 1);
+    const char* others[] = {"medieval", "native", "steampunk"};
+    for (const char* c : others) {
+        const BuildingStyle* st = StructStyle_Get(c);
+        ASSERT_NE(st, nullptr);
+        EXPECT_EQ(st->grid, 2) << c;
+    }
+    // A colony plan, built the way GridTwoUnchanged builds its plan, is grid 1.
+    SiteBrief brief;
+    brief.building = "hab";
+    brief.culture = "colony";
+    brief.size = "tiny";
+    brief.storeys = StructKind_Get("hab")->storeysMin;
+    StructPlan p;
+    std::string err;
+    ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, 1), p, err)) << err;
+    EXPECT_EQ(SpUnit(p), 1);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
