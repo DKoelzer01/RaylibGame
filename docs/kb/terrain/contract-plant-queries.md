@@ -1,0 +1,23 @@
+---
+id: terrain.contract-plant-queries
+title: Plants: body-local positions for plantsNear, and what TerrainTool_PlantDrops drops
+kind: contract
+area: terrain
+topics: [plants, trees, coordinates]
+sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf"]
+paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-10 92d03199 kb-review
+status: draft
+---
+`Plant::base` is body-local metres (not render space, not world-absolute). `TreeSystem::plantsNear(Vector3 local, range, out)`
+and `nearestPlant(...)` compare it directly with the query point, so that point must be body-local float:
+`Planetoid::toLocalOf(worldAbs, renderOrigin)` or `Planetoid::toLocal(DVec3)` give it. Mixing it with an absolute or
+render-space point (distances, compass directions) is wrong on a spinning planet: convert both into body space first (double
+`toLocalD` when precision matters). The tree system is `Planetoid::trees` (unique_ptr).
+`TerrainTool_PlantDrops(body, plant)` (terraintool.cpp) decides drops: a tree drops its species log (`WoodSpeciesInfo(
+SpeciesOfVariant(variant)).log`, e.g. oak_log) plus rubber in jungle variants; a stone node drops stone; a bush drops
+fibre; a desert cactus drops cactus (as read 2026-12-08; re-read the function before relying on a row).
+Playtest automation must gather by real input: hold `Act::Primary` through `gFakeHeld` with `gScenarioInput = true`;
+`TerrainTool_HarvestNearest` cheats and is not for it.
