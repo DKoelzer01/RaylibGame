@@ -1845,11 +1845,19 @@ TEST(Rivers, LakeLevelIsTheSpillHeight) {
     }
     ASSERT_LT(spill, 1e29f) << "no rim";
     ASSERT_LT(spill, maxFill) << "no jitter climb";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
     setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
     RiverNetwork net(b, R, RiverNetwork::Params{});
     float level, outside; int id = -1;
     ASSERT_TRUE(net.lakeAt(c, level, outside, id)) << "the crater is no lake";
     EXPECT_FLOAT_EQ(net.lakeInfo(id).level, spill);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
     unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
 }
 #endif
