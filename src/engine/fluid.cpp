@@ -3073,11 +3073,14 @@ void UpdateRiverFlow() {
 // in a face neighbour; each becomes ground (a basalt fill sphere), so the crust grows as lava keeps flowing against water
 // and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
 // (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
+// Scheduled by fluid ticks, not the wall clock (#3625): a fast or slow run, CI and lockstep then crust the same number of
+// times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 20 Hz).
+static long long gCrustTicks = 0; // fluid ticks run so far (advanced in Update by the ticks each step covers)
 static void CrustLava() {
-    static double nextScan = 0.0;
-    const double now = GetTime();
-    if (now < nextScan) return;
-    nextScan = now + 0.5;
+    constexpr long long kCrustEveryTicks = 20;
+    static long long nextScan = 0;
+    if (gCrustTicks < nextScan) return;
+    nextScan = gCrustTicks + kCrustEveryTicks;
     int lava = -1;
     for (int k = 0; k < (int)kinds.size(); ++k) if (kinds[k].id == "lava") lava = k;
     if (lava < 0) return;
@@ -3150,6 +3153,7 @@ void Fluid::Update(Scene& world, float dt) {
     }
     gTickMul = std::max(1, TicksDue(accum)); // (#1425) lockstep sets accum to one tick: 1
     ++diagTicks;
+    gCrustTicks += gTickMul;
     UpdatePartSnaps(world); // build parts placed or removed: refresh the water there (#391)
     bool work;
     { std::lock_guard<std::mutex> c(cmdMx); work = !commands.empty(); }
