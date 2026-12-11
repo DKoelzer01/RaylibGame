@@ -748,6 +748,16 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     for (const InvSlot& st : a.carried) { // (#1225) what a thief took comes back
         const int n = std::max(1, (int)((st.centi + 50) / 100));
         if (toGround) { Combat_DropFor(a.body, a.pos, st, ""); continue; }
+        if (st.hasData()) { // (#3555) a record comes back whole; dropsTo never carries one
+            if (dropsTo) {
+                if (gearTo) gearTo->push_back(st);
+                else Combat_DropFor(a.body, a.pos, st, ""); // no gear list: it lies where the thief fell
+                continue;
+            }
+            if (inventory.addInstance(st.id, st.data, st.heat) < 0) Combat_Drop(LocalSession(), st); // no room: as the gear above
+            got += TextFormat("  +1 %s", st.id.c_str());
+            continue;
+        }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
         inventory.add(st.id, n); got += TextFormat("  +%d %s", n, st.id.c_str());
     }
@@ -4375,6 +4385,37 @@ TEST(AnimalElite, TellColourAndShade) {
     EXPECT_NEAR(mixed.r, 135, 1); EXPECT_NEAR(mixed.g, 65, 1); EXPECT_NEAR(mixed.b, 65, 1); EXPECT_EQ(mixed.a, 255);
     EXPECT_FLOAT_EQ(ElitePulse(0.0f), 0.5f);
     EXPECT_NEAR(ElitePulse(PI / 6.0f), 1.0f, 1e-3f);
+}
+
+// (#3555) A thief killed locally gives its stolen slot back whole.
+TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9301;
+        a.rng = 12345;
+        InvSlot st; st.id = "stone"; st.centi = 100; st.heat = 0.5f; st.data = "unit-record-1";
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    const int cell = inventory.findInstance("stone", "unit-record-1");
+    ASSERT_GE(cell, 0);
+    EXPECT_EQ(inventory.grid()[cell].centi, 100);
+    EXPECT_FLOAT_EQ(inventory.grid()[cell].heat, 0.5f);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
