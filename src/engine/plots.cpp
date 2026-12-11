@@ -1169,6 +1169,11 @@ int Plot::sectionCellCount(Int3 key) const {
     return it != sections.end() ? (int)it->second.cells.size() : 0;
 }
 
+const std::vector<Int3>* Plot::sectionCells(Int3 key) const {
+    auto it = sections.find(key);
+    return it != sections.end() ? &it->second.cells : nullptr;
+}
+
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
     return it != sections.end() && it->second.dirty;
@@ -2324,5 +2329,25 @@ TEST(PlotSectionRing, FreshCursorReadsLost) {
     EXPECT_FALSE(r.lost);
     EXPECT_EQ(r.delivered, 2u);
     EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 1, 0, 0 }), 1);
+}
+
+// (#3652) The section cell index the fluid snapshot reader walks: the cells place made, nullptr for a key
+// with no section, and the entry stays with an empty list after a remove.
+TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    EXPECT_EQ(p.sectionCells({ 0, 0, 0 }), nullptr); // no section yet
+    const int a = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    const int b = p.place({ PartType::Cube, { 20, 0, 0 }, 0, 0 }); // section (1,0,0)
+    ASSERT_GE(a, 0); ASSERT_GE(b, 0);
+    const std::vector<Int3>* s0 = p.sectionCells({ 0, 0, 0 });
+    ASSERT_NE(s0, nullptr);
+    ASSERT_EQ(s0->size(), 1u);
+    EXPECT_EQ((*s0)[0], (Int3{ 5, 5, 5 })); // Int3 has operator== (voxel.h ~line 36)
+    ASSERT_NE(p.sectionCells({ 1, 0, 0 }), nullptr);
+    EXPECT_EQ(p.sectionCells({ 1, 0, 0 })->size(), 1u);
+    EXPECT_EQ(p.sectionCells({ 3, 3, 3 }), nullptr); // no section there
+    ASSERT_TRUE(p.remove(a));
+    EXPECT_NE(p.sectionCells({ 0, 0, 0 }), nullptr); // the section entry stays
+    EXPECT_EQ(p.sectionCells({ 0, 0, 0 })->size(), 0u);
 }
 #endif

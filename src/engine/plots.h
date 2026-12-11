@@ -256,6 +256,10 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
 
+    // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
+    // has no section under the key. Main-thread readers.
+    const std::vector<Int3>* sectionCells(Int3 key) const;
+
     // (#3652) Calls visit(Int3 key) once per distinct section changed since c.seen (entries with plotVersion > c.seen),
     // then sets c.seen = version. lost = true, nothing visited, when c.seen is 0, below ringFloor, or older than the
     // oldest entry the ring still holds: the reader must treat everything as changed once.
