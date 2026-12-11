@@ -88,10 +88,10 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 - Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
   constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
-  before starting any subagent, call slot_acquire(coordinator, kind, task); start it only on a lease, and call
-  slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. Kind code
-  may use delegate, code_worker, CI or the machine slot; kind design uses none. When the pool shrinks, running subagents
-  finish their task and nothing new starts. If the MCP is unreachable: at most 1 code + 1 design subagent. Numbers and
+  before starting any subagent, call slot_acquire(coordinator, task); start it only on a lease, and call
+  slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. When the
+  pool shrinks, running subagents finish their task and nothing new starts. If the MCP is unreachable: at most 1
+  subagent. Numbers and
   reasons: slots_status. Coordinators list held leases in their handoff. **Register yourself at start and each subagent
   you start (#3608):** session_register(name, session_id), e.g. "pilot 2" and "pilot 2 / #N <task> (subagent)" with the
   subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its
