@@ -86,6 +86,7 @@ enum class PartType : uint8_t {
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
     Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
+    Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }

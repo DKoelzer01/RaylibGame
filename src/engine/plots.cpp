@@ -82,6 +82,7 @@ constexpr const char* kPartSaveNames[] = {
     "TransmutationCircle", // (#2391)
     "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
     "Hatch", "Airlock", // (#1275)
+    "Piston", // (#3839) last type, enum order.
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -184,6 +185,7 @@ const char* PartName(PartType t) {
         case PartType::TransmutationChamberLv: return "LV transmutation chamber"; // (#2392)
         case PartType::TransmutationChamberMv: return "MV transmutation chamber";
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275)
+        case PartType::Piston: return "piston"; // (#3839)
         case PartType::RuinCache: return "sealed cache"; // (#2072)
         case PartType::SteamLab: return "steam lab"; // (#1271 L6)
         case PartType::Bloomery: return "bloomery"; case PartType::Bellows: return "bellows"; case PartType::Anvil: return "anvil"; // (#1271 L2)
@@ -314,6 +316,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Bed: return "bed"; // (#800)
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
+        case PartType::Piston: return "piston"; // (#3839)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
         case PartType::Meteorite: return "nickel_iron_ore"; // what it is made of (breaking it gives more: buildtool.cpp, #177)
@@ -455,6 +458,7 @@ static Color PartColor(PartType t) {
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
+        case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -529,7 +533,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: return PatMetal; // (#1275)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: return PatMetal; // (#1275, #3839)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -551,6 +555,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::Gearbox: case PartType::StressGauge: // (#1269)
         case PartType::RuinCache: // (#2072) a 0.5 m strongbox (every kind, for now)
         case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
+        case PartType::Piston: // (#3839) one cell (1x1x1)
             out.push_back({ { 0, 0, 0 }, full }); break;
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 1.0f; // they are drawn turning, so a neighbour keeps its face
@@ -2011,6 +2016,7 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
+#include "inventory.h"
 
 // (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
 TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
@@ -2258,6 +2264,17 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith(shifted, 4), PartType::Count);
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
+}
+
+TEST(PartPiston, PistonIsLastBeforeCountWithItemAndRecipe) {
+    EXPECT_EQ((int)PartType::Piston, (int)PartType::Count - 1) << "last type before Count";
+    EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
+    EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("piston"), nullptr) << "no item piston";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "piston");
+    EXPECT_TRUE(rec) << "no recipe piston";
 }
 
 // (#3564) The dirty-section count a parts-scale scenario reads: every part dirties the sections of the cells it takes and
