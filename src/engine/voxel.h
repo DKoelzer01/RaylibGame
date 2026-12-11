@@ -389,7 +389,7 @@ public:
     // Rock outcrops and boulders near the surface: metres inside the nearest one (< 0 outside).
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
-    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
+    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
     // chunk meshing (#148) skips re-evaluating the height map at every vertex (~80% of the per-vertex cost).
     VoxelMaterial materialSkyHinted(Vector3 p, float base, float footprint, Vector3 normal, float& sky, const float* elevHint, const Column3D* colHint) const;
