@@ -33,7 +33,12 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
   rules in tools/llm-bench/worker-rules.md section 3), runs `spec_lint` and queues them as ONE code_worker batch
   (section 2). It does not stop for a check between spec and queue. A task too big for one envelope is split by the
   requester into several `build` envelopes, each queueing its own batch (later ones may base on an earlier job's result
-  commit sha).
+  commit sha). **Split by file (user 2026-12-11, #3627):** give chunks disjoint file sets wherever the work allows;
+  chunks of one batch that share a file run one after another, independent ones run side by side.
+- **investigate** (a `build` or `triage` envelope whose Goal is a question, user 2026-12-11, #3627): "why does X
+  happen" work. The delegate reads the code with the lookups, may queue probe or scenario jobs (budget as given) and
+  reports findings with `file:line` evidence and a ready-to-send `build` envelope for the fix. The requester reviews
+  the findings instead of reading the code itself; visual or screenshot checks stay with the requester.
 - **spec** (kept for design questions only, budget 0 jobs): writes `out/spec.md` and queues nothing, when the
   coordinator wants a design read before any code; not part of the normal change flow.
 - **review** (budget 0 jobs): Known names the batch (`code_worker_batch`) or the job ids, the issue's acceptance points

@@ -17,7 +17,7 @@ reroll | 5 | 6
 raise | 2 | 3
 raise | 3 | 4
 raise | 4 | 6
-# (#3354) socket | rarity | shards for one socket; rarity 0 is a plain copy. GUESS: the reroll curve, cheaper at the top.
+# (#3354) socket | rarity | shards for one socket; rarity 0 is a plain copy. Costs rise with rarity: 2/2/3/4/6/8 for rarity 0..5 (user-confirmed 2026-12-10).
 socket | 0 | 2
 socket | 1 | 2
 socket | 2 | 3

@@ -1041,6 +1041,7 @@ std::vector<GraveInfo> SaveAndLoad(const std::string& extra = "") { // the save'
 // (#1852) Dropped piles keep their ids, owners and times over a save; an older save's piles (no dropped_mp line) get ids of
 // their own; and a pile dropped after a load never takes a loaded one's id.
 TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
+    UnitTest::EnsureItemDB();
     Combat_Reset();
     ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "stone", 300 }, "alice-uuid"));
     ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 20 }, InvSlot{ "stone", 200 }, "bob-uuid"));
@@ -1070,6 +1071,7 @@ TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
 // (#1856 M18, M19) Loading graves: an unknown item before the off hand's leaves the off hand on its own item; a grave left
 // out (nothing it held is known) takes its grave_mp line with it, not onto the grave before.
 TEST(Combat, GraveLoadKeepsOffHandAndOwnLines) {
+    UnitTest::EnsureItemDB();
     Combat_Reset();
     SaveAndLoad("grave terra 0 60000 0 1 2 no_such_item 100 wooden_shield 100 Grave 1\n"
                 "grave_mp 1 100 100 0 alice-uuid\n"
