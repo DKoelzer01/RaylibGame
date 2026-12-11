@@ -88,6 +88,7 @@ struct NetClient {
     std::unordered_map<uint32_t, std::deque<std::pair<uint32_t, PlayerStateQ>>> snapHistory;
     int snapshots = 0, snapUndecodable = 0;
     int animalMsgs = 0;                          // (#334) animal snapshots heard
+    std::unordered_map<uint64_t, uint8_t> animalFlags; // (#3622) the last MsgAnimals flags per netId heard: the elite bits and the wind-up bit (net/elite-tells reads them; recorded even when this process also hosts)
     int creatureFxMsgs = 0;                      // (#1343, #1364) creature shot and event messages heard
     int playerShotsHeard = 0;                    // (#1222) players' shots among them (kinds past the creature rows)
     int damageTaken = 0; float lastDamage = 0.0f; bool lastDamageBlocked = false; // (#334) hits on our player from the server
@@ -246,7 +247,7 @@ void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, cons
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
-void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)

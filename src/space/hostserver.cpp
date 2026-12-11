@@ -39,6 +39,7 @@
 #include "tools.h"
 #include "composed.h"
 #include "animals.h"
+#include "creatures.h"
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
 #include "suit.h"
 #include "combat.h"
@@ -284,6 +285,15 @@ namespace {
                 // (no thrust, an empty tank); without this a remote player kept the Player defaults, a full, working jetpack
                 Suit_ApplyStatsTo(r.player, r.suitStats, (float)Skills_Stat(r.skills, "walk_speed"));
                 r.survival.invulnerable = r.creative; // (#1561) creative: no damage, no death (this player's own mode)
+                if (!r.survival.dead) { // (#3433) the remote's defence runs here, from its own input
+                    Combat_RefreshArmour(r.survival, 0.0f); // (#3433) refresh first: the perks below scale what the armour gives
+                    Combat_ApplyArmourPerks(r.survival, r.skills);
+                    const std::string offHand = r.inventory.offHand().id;
+                    const bool rmbBlocks = Host_BlocksWith(m.held, HeldItem(session)) && Combat_IsShield(offHand);
+                    Combat_BlockStepFor(r.survival, r.skills, offHand, rmbBlocks, in.down(Act::Secondary), SimDt(), false); // (#3433) no status bar on the host
+                    r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
+                    Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
+                }
                 if (!r.survival.dead && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#1922: a flyer's pose, above)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
@@ -1268,9 +1278,9 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
-            rit->second.survival.blocking = Host_BlocksWith(rit->second.lastHeld, HeldItem(session)); // (its held input; its stamina is simulated here too; #2596: a held focus casts, never blocks)
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e); // (#337: the server's copy takes the damage and the shove)
+            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills); // (#337; #3433: the remote's perks)
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
+            for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return rh;
             MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
@@ -1345,16 +1355,20 @@ namespace {
         // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
         const std::string speciesId = Animals_SpeciesOf(i).first;
         const bool elite = Animals_EliteOf(i) != 0;
+        const float hpBefore = Animals_HealthOf(i); double paid = Animals_XpPaidOf(i); // (#3477) XP by the share of its health the hit takes
         float maxHp = 0.0f, w = 0.0f, r = 0.0f;
         Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
+        SkillPlay_ApplyKeystoneHit(rit->second.skills, held, ev, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, Creature_Spec(speciesId) ? Creature_Spec(speciesId)->resist.armour : 0.0f, rit->second.survival.health / 100.0f, rit->second.player.airborneOrDodged(rit->second.survival.dodgeInvuln > 0.0f), Animals_FrontHit(i, at)); // (#3433) the slotted keystones' conditions on the joined player's landed hit
         std::vector<std::pair<std::string, int>> drops;
         std::vector<InvSlot> gear;
         ++animalHits;
-        const bool fell = Animals_HitNetEvent(netId, ev, drops, false, nullptr, session, Skills_CombatLevel(rit->second.skills), &gear);
+        float dealt = 0.0f;
+        const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
         if (fell) CreditKill(session, netId, drops, gear);
-        // (#3433) the hit pays the held weapon's skill into this player's SkillState (killed: false - a kill lands nothing extra here)
-        for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, false, speciesId, elite))
+        // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
+        for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
             RemoteXp(session, xp.event.c_str(), xp.n);
+        if (!fell) Animals_SetXpPaid(i, paid);
         (void)world;
     }
     // (#1222) A joined player's throw or shot: the server's copy of them must be on that body, alive, rested, past the
@@ -2925,7 +2939,7 @@ namespace {
                 Inventory& inv = rit->second.inventory;
                 const auto before = AllAmounts(inv);
                 const uint64_t seed = ((uint64_t)(uint32_t)GetRandomValue(0, 0x7FFFFFFF) << 32) | (uint32_t)GetRandomValue(0, 0x7FFFFFFF);
-                const GearBenchResult res = GearBenchPlay_Apply(inv, q.op, q.item, q.data, q.affix, d, seed);
+                const GearBenchResult res = GearBenchPlay_Apply(inv, q.op, q.item, q.data, q.affix, d, seed, q.item2, q.data2);
                 if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
                 ++gearBenchActs;
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
@@ -3270,13 +3284,16 @@ void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, co
     // (#3355) the species id and elite flag read before the hit: after a kill the creature is gone.
     const std::string speciesId = Animals_SpeciesOf(creature).first;
     const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature); double paid = Animals_XpPaidOf(creature);
     float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
     Animals_SpeciesStats(speciesId, maxHp, walk, run); // (#3359) the XP tier's health
     DamageEvent hit = e;
     auto rit = remotes.find(session);
     if (rit != remotes.end()) SkillPlay_ApplyShotPerks(rit->second.skills, launcher, hit); // (#3433) the launcher's ranged perks
-    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit);
-    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite)) RemoteXp(session, ev.event.c_str(), ev.n);
+    float dealt = 0.0f;
+    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
+    if (!killed) Animals_SetXpPaid(creature, paid);
 }
 bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem) { return ((heldBits >> (int)Act::Secondary) & 1ull) != 0 && Foci_Find(heldItem) < 0; }
 bool Host_SpellCaster(uint32_t session, HostSpellCaster& out) {
@@ -3783,6 +3800,29 @@ TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     EXPECT_FALSE(Host_SpellCaster(id + 1, c)) << "no such session";
     Vector3 at{}; EXPECT_FALSE(Host_SpellTouch(id, 0x123456789ull, Vector3{ 0, 0, 0 }, 3.0f, at)) << "no such creature";
     remotes.erase(id); sessions.pop_back();
+}
+
+TEST(HostDefence, RemoteParryPaysXp) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SetAnimalTargets(UnitTest::FieldOnlyScene());
+    // installs the hook gAnimalDamageRemote; it never touches the scene with RAYLIBGAME_JOIN_CREATURE unset
+    // and no online sessions
+    const uint32_t id = 77;
+    Remote& r = remotes[id];
+    r.survival.parryStartedAt = SimTime();
+    r.survival.blocking = true;
+    r.lastHeld = 0;
+    DamageEvent e;
+    e.amount = 12.0f;
+    e.hasSource = true;
+    e.source = DVec3(0, 0, 5); // the player stands at the origin facing +z, so the source is in front
+    const RemoteHit rh = gAnimalDamageRemote(id, e);
+    EXPECT_TRUE(rh.known);
+    EXPECT_TRUE(rh.parried);
+    EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
+    EXPECT_TRUE(r.skillsDirty);
+    EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
 }
 
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.

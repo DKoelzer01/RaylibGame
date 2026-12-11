@@ -36,6 +36,9 @@ bool Animals_Aiming();                    // the crosshair is on an animal (the 
 int Animals_AimedIndex();                 // the animal under the crosshair, -1 none (#1249: studying by looking)
 std::pair<std::string, std::string> Animals_SpeciesOf(int index); // its species (id, display name); empty if none
 int Animals_EliteOf(int index); // (#3355) the elite modifier id of animal `index` (0: plain or out of range)
+float Animals_HealthOf(int index); // (#3477) health of animal `index` (0 out of range)
+double Animals_XpPaidOf(int index); // (#3477) its Animal::xpPaid (0 out of range)
+void Animals_SetXpPaid(int index, double paid); // (#3477) no-op out of range
 bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run); // (#3093) a species row's health and walk/run speeds (m/s) from animals.txt; false when the species is unknown
 // (#1216) Melee in phases (melee.h): a swing under way (the terrain tool holds off too), its pose for the held tool (phase:
 // 1 wind-up, 2 hit window, 3 recovery; f its progress; charge 0..1 the heavy's extra pull; back: the chained light), the soft
@@ -118,6 +121,7 @@ int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radi
 // in the last `window` seconds of sim time, its current place included. A joined player swings at where they saw it
 // (a round trip and their interpolation behind); the rewind is capped (kHitRewind in the server: favour the attacker, a little).
 float Animals_HitDistance(int index, Vector3 from, double window);
+bool Animals_FrontHit(int index, Vector3 from); // (#3433) attacker at body-local 'from' is within the creature's front arc; false: no such animal
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window); // (the rule; tests)
 bool Animals_Hit(int index, float damage);                     // true if it fell
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
@@ -172,6 +176,5 @@ int Animals_FindNet(uint64_t netId);                                            
 bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops); // the server; true if it fell (drops filled)
 // (#1509) The same with a typed hit (resistances, poise, its status effect, as a local hit); raw: e.amount as it is (the old path).
 bool Animals_HitNetEvent(uint64_t netId, const struct DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw = false, float* dealtOut = nullptr, uint32_t player = 0, int combatLevel = 0, std::vector<struct InvSlot>* gear = nullptr);
-float Animals_HealthOf(int index);
 
 #endif

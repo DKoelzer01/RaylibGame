@@ -386,6 +386,10 @@ double Skills_Stat(const SkillState& s, const std::string& stat) {
     return std::max(0.1, m);
 }
 
+bool Skills_Flag(const SkillState& s, const std::string& flag) {
+    return Skills_Stat(s, flag) > 1.0; // (#3433) a drawback is written as effect <id> <flag> 1; Skills_Stat counts a keystone only while slotted
+}
+
 std::string Skills_SaveText(const SkillState& s) {
     std::string out;
     char buf[160];
@@ -635,8 +639,9 @@ TEST(SkillsData, TheShippedTableLoadsCleanly) {
 #include <set>
 TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
-    // The stats the game reads (terraintool, skillplay, buildtool, farming, suit, survival): a typo in skills.txt would
-    // be a perk that does nothing.
+    std::set<std::string> withTree;
+    // The stats the game reads (terraintool, skillplay, buildtool, farming, suit, survival): a typo in skills.txt would be a
+    // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
         "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
@@ -647,8 +652,13 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "shields_block", "shields_parry_window",
         "armour_load", "armour_light_load", "armour_heavy_flat",
         "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage",
-        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen" };
-    std::set<std::string> withTree;
+        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
+        "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy", // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
+        "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina",
+        // (#3433) keystone hooks
+        "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
+        "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
+        "front_dmg", "blades_crit_chance", "polearms_crit_dmg", "after_dodge_dmg", "grounded_light_dmg" };
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
         for (const auto& [stat, per] : p.effects) EXPECT_TRUE(kRead.count(stat)) << p.id << ": " << stat << " is read nowhere";
@@ -848,6 +858,24 @@ TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
     Skills_Respec(s3, "blades");
     EXPECT_FALSE(Skills_IsSlotted(s3, "duellist"));
     EXPECT_TRUE(Skills_IsSlotted(s3, "longbow"));
+}
+
+TEST_F(SkillsLoadoutTest, FlagIsTrueOnlyWhileASlottedKeystoneCarriesIt) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk drawback blades 4 1 1 "Drawback" "x"
+kind drawback keystone
+effect drawback no_parry 1
+)"));
+    SkillState s;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // not learnt
+    s.ranks["drawback"] = 1;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // learnt, not slotted
+    ASSERT_TRUE(Skills_Slot(s, "drawback"));
+    EXPECT_TRUE(Skills_Flag(s, "no_parry")); // a slotted keystone carries it
+    EXPECT_FALSE(Skills_Flag(s, "no_block")); // another flag: the keystone does not carry it
+    EXPECT_TRUE(Skills_Unslot(s, "drawback"));
+    EXPECT_FALSE(Skills_Flag(s, "no_parry"));
 }
 
 TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {

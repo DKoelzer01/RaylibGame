@@ -1,0 +1,37 @@
+---
+id: infrastructure.gotcha-spec-lint-feature-branch
+title: spec_lint reads staging only - a feature-branch base draws false fails and warns
+kind: gotcha
+area: infrastructure
+topics: [code_worker, specs, delegates]
+sources: ["tools/llm-bench/worker-rules.md", "infrastructure.spec-lint", "#2988"]
+paths: [tools/llm-bench/worker-rules.md]
+confidence: session-claim
+supersedes: []
+verified: 2026-12-10 e832bc73 kb-review
+status: draft
+---
+spec_lint resolves files and symbols against the indexed branches (staging, ladder, develop) only. On a delegate base that
+is a feature branch, or when an earlier chunk of the same batch creates a file, it reports "X is not on staging" as fail or
+warn although the spec is right. The verdict is advisory (code_worker returns it as warnings and does not refuse).
+
+What to do: verify cited symbols against the delegate's read-only repo/ copy (which may lack resources/ entirely: check data
+file names with `code_grep` on staging); phrase new things so the rules pass without lying: "create <path>" for a file the
+previous chunk of the batch makes, "Add `X` as a new definition" for a new symbol (the word "add" next to the name; other
+phrasings were not always accepted). CamelCase non-staging names are flagged, raylib helpers too (write the formula
+instead of `Vector3Subtract`). A chunk that adds a scenario always warns "test_cmd does not select" and "must_fail": scenarios
+are compiled only into the game exe, never game_tests, so code_worker cannot run them; keep `must_fail_on_base` false and
+let the reviewer run the scenario. Size: over ~2,500 characters warns, but keep pinned values and trim prose. The branch
+argument accepts staging or develop only (unverified).
+
+Do not "fix" a correct spec by claiming create for a file that exists on the base.
+
+Other observed behaviour (session-claims): hand-counted spec lengths run 15-30% below spec_lint's count, and code_worker
+refuses specs over 6,000 characters, so re-lint and trim structurally (prose in place of pinned code bodies) to under ~5,800.
+Declarations introduced as "New file <path> ..." draw no symbol warnings. `spec_file="<task>/<chunk>"` reads
+`out/chunks/<chunk>.md` of the delegate's run folder: iterate the inline text until the verdict is ok, save that exact text
+there, and re-lint by name before queueing. A "copy the sweep of TEST(X, Y)" spec draws a false test_cmd warning.
+
+Every `TEST(Suite, Name)` or `SCENARIO("a/b")` mention in a spec counts as a named test test_cmd must select, even when the
+spec only cites an existing one as an insertion point ("insert after TEST(StructShell, Skeleton)" drew "test_cmd does not
+select"): cite existing tests without the `TEST(` prefix ("after the Skeleton test") and name only the tests the chunk adds.

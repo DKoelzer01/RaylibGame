@@ -1052,10 +1052,15 @@ bool NetProto_Test() {
       MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
       MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
     { MsgGearBench a{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 2 && b.item == "weapon_sword" && b.data == "h=bronze;g=wood;b=bronze" && b.affix == "dmg_pct", "gear bench (#3353)"); samples.push_back(s);
-      MsgGearBench bad3{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 5 is malformed (#3353)");
+      MsgGearBench bad3{ 7, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 7 is malformed (#3353)");
+      MsgGearBench tr{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "weapon_sword", "h=iron;g=wood;b=iron" }, trb; check(RoundTrip(tr, trb) && trb.op == 5 && trb.item == tr.item && trb.data == tr.data && trb.item2 == "weapon_sword" && trb.data2 == "h=iron;g=wood;b=iron" && trb.affix.empty(), "gear bench: op 5 transfer carries the target record (#3354)");
+      MsgGearBench tre{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "", "h=iron;g=wood;b=iron" }, treb; check(!RoundTrip(tre, treb), "gear bench: op 5 with an empty target item is malformed (#3354)");
+      MsgGearBench trb2{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "weapon_sword", "not a record" }, trbb; check(!RoundTrip(trb2, trbb), "gear bench: op 5 with a bad target record is malformed (#3354)");
+      MsgGearBench plain4{ 4, "weapon_sword", "h=bronze;g=wood;b=bronze", "", "ignored", "ignored" }, p4; check(RoundTrip(plain4, p4) && p4.item2.empty() && p4.data2.empty(), "gear bench: ops 1-4 do not carry a target record (#3354)");
       MsgGearBench rr{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, rrb; check(RoundTrip(rr, rrb) && rrb.op == 3 && rrb.affix.empty(), "gear bench: op 3 reroll needs no affix (#3354)");
       MsgGearBench rs{ 4, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, rsb; check(RoundTrip(rs, rsb) && rsb.op == 4, "gear bench: op 4 raise needs no affix (#3354)");
       MsgGearBench rsEmpty{ 4, "", "h=bronze;g=wood;b=bronze", "" }, rse; check(!RoundTrip(rsEmpty, rse), "gear bench: op 4 with an empty item is malformed (#3354)");
+      MsgGearBench sk{ 6, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, skb; check(RoundTrip(sk, skb) && skb.op == 6 && skb.affix.empty(), "gear bench: op 6 socket needs no affix (#3354)");
       MsgGearBench bad0{ 0, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b0; check(!RoundTrip(bad0, b0), "gear bench: op 0 is malformed (#3353)");
       MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
       MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
@@ -1644,8 +1649,8 @@ void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend);
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
 bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
-void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); } // (#3353)
-bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r) && (op >= 1 && op <= 4) && !m.item.empty() && (op != 2 || !m.affix.empty()) && ((m.op = (uint8_t)op), true); } // (#3353; ops 3 and 4, reroll and raise, need no affix: #3354)
+void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); if (m.op == 5) { w.str(m.item2.substr(0, 64)); w.str(m.data2.substr(0, 255)); } } // (#3353; op 5 adds the target copy, #3354)
+bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; m.item2.clear(); m.data2.clear(); if (op == 5) { m.item2 = r.str(64); m.data2 = r.str(255); if (!ItemData::Valid(m.data2)) r.ok = false; } return Done(r) && (op >= 1 && op <= 6) && !m.item.empty() && (op != 2 || !m.affix.empty()) && (op != 5 || !m.item2.empty()) && ((m.op = (uint8_t)op), true); } // (#3353; ops 3 and 4, reroll and raise, need no affix: #3354; op 5, transfer, adds the target record; op 6 is the bench socket (#3354))
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1681,6 +1686,17 @@ TEST(NetProto, SelfTestEveryMessageRoundTrips) {
     const bool ok = NetProto_Test();
     const std::string out = testing::internal::GetCapturedStdout();
     EXPECT_TRUE(ok) << out;
+}
+
+TEST(NetProto, GearBenchSocketOpRoundTrips) {
+    MsgGearBench a{ 6, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.op, 6);
+    EXPECT_EQ(b.item, "weapon_sword");
+    EXPECT_TRUE(b.affix.empty());
+
+    MsgGearBench seven{ 7, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, sevenOut;
+    EXPECT_FALSE(RoundTrip(seven, sevenOut));
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {

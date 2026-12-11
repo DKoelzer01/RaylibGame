@@ -1061,6 +1061,7 @@ void Scene::drawScene(int gamestate) {
             ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
             ctx.waterClipLoc = GetShaderLocation(ws, "chunkClipMax");
             ctx.waterOccluderLoc = GetShaderLocation(ws, "sunOccluder");
+            ctx.waterHandLoc = GetShaderLocation(ws, "hfMode");
         };
         prepareWater();
         if (!farBodies.empty() || farExtra) {
@@ -1226,6 +1227,10 @@ void Scene::drawScene(int gamestate) {
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
+            // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
+            // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
+            static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+            const int thickOn = thicknessAllowed ? 1 : 0;
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1239,6 +1244,7 @@ void Scene::drawScene(int gamestate) {
                 Shader& ws = *s;
                 SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
