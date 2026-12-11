@@ -1340,4 +1340,32 @@ TEST_F(PlayerCollideCacheTest, BoxSelectsEntries) {
     EXPECT_FALSE(cc.valid[0]);
     EXPECT_TRUE(cc.valid[1]);
 }
+
+// (#3438) a cursor ahead of the log (the body restarted at revision 0) is treated as everything-changed once:
+// read() reports lost and resyncs; every entry is dropped.
+TEST_F(PlayerCollideCacheTest, LostCursorResyncsDroppingAll) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    cc.edits = body->edits.get();
+    cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
+    cc.centre[1] = Vector3{ 50.0f, 0.0f, 0.0f }; cc.dist[1] = 1.0f; cc.valid[1] = true;
+    player.editCursor.next = 99; // the log sits at revision 0: read() returns lost=1 and resyncs
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_FALSE(cc.valid[1]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+}
+
+// (#3438) a path that replaces p.edits without recording (world load, promote/demote, NetClient_LoadCache,
+// the bench): no record is delivered and the pointer differs -> drop all, store the new pointer.
+TEST_F(PlayerCollideCacheTest, UnrecordedPointerChangeDropsAll) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    cc.edits = body->edits.get();
+    cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
+    body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: no EditRecord is appended
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_EQ(cc.edits, body->edits.get());
+}
 #endif
