@@ -3,6 +3,8 @@
 #include <chrono>
 #include "world.h"
 #include "playerinput.h"
+#include "envflag.h"
+#include "worldtypes.h" // Planetoid (refreshCollideCache reads its edit log)
 
 #include <raymath.h>
 #include <algorithm>
@@ -86,7 +88,8 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     PROFILE_FUNCTION();
     // #768: the collision cache lives for one update only. Carried across updates it made the physics depend on history:
     // a client replaying from a corrected state skipped differently from the server, and predictions drifted.
-    for (bool& v : collideCache.valid) v = false;
+    if (EnvFlag("RAYLIBGAME_COLLIDE_CACHE_LOG")) refreshCollideCache();
+    else for (bool& v : collideCache.valid) v = false;
     // (F2b, #1146) Moved from outside since the last update (a spawn, placeAt, a respawn, a load): the velocity was set in
     // world terms then, so the frame path converts it again instead of restoring the last flight's stored frame velocity.
     movedOutside = (position - lastEndPosition).length() > 1e-6;
@@ -1192,6 +1195,24 @@ void Player::poisonCollideCache() {
     collideCache.body = nearest; collideCache.edits = nearest ? nearest->edits.get() : nullptr;
 }
 
+void Player::refreshCollideCache() {
+    Planetoid* p = const_cast<Planetoid*>(static_cast<const Planetoid*>(collideCache.body));
+    if (!p) return;
+    const float margin = radius + 0.05f; // m: #768 radius + kClearMargin
+    const float inv = 1.0f / p->scale;
+    const EditRead rd = p->editLog.read(editCursor, [&](const EditRecord& r) {
+        for (int si = 0; si < 8; ++si) if (collideCache.valid[si]) {
+            const Vector3& e = collideCache.centre[si];
+            const Vector3 q = { std::clamp(e.x, r.lo.x, r.hi.x), std::clamp(e.y, r.lo.y, r.hi.y), std::clamp(e.z, r.lo.z, r.hi.z) };
+            if (Vector3Distance(e, q) <= (collideCache.dist[si] + margin) * inv) collideCache.valid[si] = false;
+        }
+        return true;
+    });
+    if (rd.lost > 0 || (rd.delivered == 0 && p->edits.get() != collideCache.edits))
+        for (bool& v : collideCache.valid) v = false;
+    collideCache.edits = p->edits.get();
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the multiplayer state (netState / applyNetState) in the body's frame ----
 #include "unit_helpers.h"
@@ -1295,5 +1316,28 @@ TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
     EXPECT_FALSE(p.applyNetState(world, s));
     Player::NetState out;
     EXPECT_FALSE(Player{}.netState(world, out)) << "no body yet";
+}
+
+namespace {
+struct PlayerCollideCacheTest : ::testing::Test {
+    std::unique_ptr<Planetoid> body;
+    Player player;
+    void SetUp() override {
+        body = std::make_unique<Planetoid>("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 100.0f);
+    }
+};
+}
+
+TEST_F(PlayerCollideCacheTest, BoxSelectsEntries) {
+    Player::CollideCache& cc = player.cacheForTest();
+    cc.body = body.get(); cc.edits = body->edits.get();
+    cc.valid[0] = true; cc.centre[0] = { 10, 0, 0 }; cc.dist[0] = 1.0f;
+    cc.valid[1] = true; cc.centre[1] = { 50, 0, 0 }; cc.dist[1] = 1.0f;
+    EditRecord r;
+    r.cause = EditCause::Test; r.lo = { 9, -1, -1 }; r.hi = { 11, 1, 1 };
+    body->editLog.append(r);
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_TRUE(cc.valid[1]);
 }
 #endif
