@@ -105,7 +105,10 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   delegate's verdicts and the batch's diffs once it passes. A wrong spec or diff goes back to a delegate (a new request,
   or the chunk resubmitted from its saved spec), never to a hand fix. **Haiku** (`model: "haiku"`) only for mechanical
   yes/no gates: did a diff stay inside its job's files, did the named tests run, a first sort of CI failures. Whoever
-  applies a batch keeps its `Code-Worker:` trailer. Coordinators keep architecture, cross-topic design and the final
+  applies a batch keeps its `Code-Worker:` trailer. **Keep the local models fed (user 2026-12-11, #3627):** each
+  coordinator keeps 2-3 delegates queued ahead of its subagents (the next steps' or issues' `build` envelopes);
+  "why does X happen" investigations go to a delegate (it has the code tools and can queue probe or scenario jobs), the
+  subagent reviews its findings; batches split by file so independent chunks run side by side. Coordinators keep architecture, cross-topic design and the final
   review before `ready`. Manual work only for what local workers can't do (visual or screenshot checks; the code-worker.md
   exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
