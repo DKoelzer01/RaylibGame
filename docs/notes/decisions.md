@@ -1290,3 +1290,78 @@ Every body's life uses its hazard (ruled for every body). Table: space.md, "Plan
 ## Magic on by default (user, 2026-12-11, #3792)
 
 Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.
+
+## Explore sites (user, 2026-12-11 backlog session, #3772 (explore route through phase I); agenda `Z:\claude-media\notes\design\2026-12-11-design-agenda-2.md`)
+
+- **No boss or trial before T5:** the rank-1 trial stays at T5 and the first lair boss at T6. The phase I rows that put a
+  first boss at T2 and a trial at T3 (PR #3795) get replaced with other explore milestones (#3837 (replace T2 boss / T3
+  trial rows)).
+- **Early ruins:** shallow ruins at a lower tier plus surface ruins fill T1-T2 for explorers, all built with the building
+  generator (#3563).
+- **Trials are pocket spaces:** a separate world space per team (#3364).
+- **Revisited dungeons (#1641, #1468):** hand-made templates joined into the cave graph, plus procedural generation with
+  the building generator and the model-planned structures work (#3159).
+
+## Factions, raids and standing (user, 2026-12-11 backlog session, #3672 (unify faction tables and raid designs))
+
+- **One seeded faction table:** `factions.txt` holds templates that worldgen and the history sim (#3146) fill in;
+  wildlife stays separate.
+- **One raid system:** base raids, civ raids and the Vigil's horror raids are all event types of the event director
+  (#3080) with one threat budget (#3366 folds into it).
+- **Raids start at T4** (phase I stays raid-free). Answers per route: turrets (tech), a keep-out ward (magic), settler
+  guards (civ), fighting (combat).
+- **One reputation per faction:** it moves prices, quests, alliances and absorption (#3151, #3295; #3155 and #3156 folded
+  into #3170 (law and petitions)).
+
+## Skills, grind, overclock, offline (user, 2026-12-11 backlog session, #3671, #3676, #3703)
+
+- **Skill clock stays and scales with the length preset;** skill levels never gate milestones (#3671).
+- **Rebudget T0-T1:** no hand action goes past about 300 before a tool or machine alternative exists (T0 asked for 1,126
+  hand-gathered items) (#3671).
+- **Overclock is the GregTech ratio** (2x speed for 4x power, as shipped); heat multiblocks get a perfect overclock per
+  coil step (#3676).
+- **Offline factories run at full rate through the summary sim** while every team member is offline; civ milestones
+  still never happen offscreen (#3703).
+
+## Creatures (user, 2026-12-11 backlog session, #3690, #3691, #3686, #3687)
+
+- **Caves:** a cave menace director with a cap on live cave threats (#3690).
+- **Herds and islands:** island ids keep herds on reachable ground; burrowers are the exception that may cross (#3691).
+- **Bosses and heavies resist parry stagger** (#3686).
+- **Resistances:** soft cap 75%, raisable to 95% by late gear (#3687).
+
+## Gaussian splats and portals (user, 2026-12-11, #3834 (splat renderer prototype), #3835 (gsplat/Brush on deweyserver); research `Z:\claude-media\notes\research\2026-12-11-gaussian-splatting.md`)
+
+- **Prototype a small splat renderer behind a flag.** First uses: nebulae and ring dust.
+- **Training:** gsplat and Brush on deweyserver. Only MIT- or Apache-licensed code.
+- **Second use, seamless gate portals (#3804):** hybrid. A live render-to-texture view when the far side is near and
+  loaded; a baked splat snapshot when it is far or off-world.
+
+## Create-style contraptions and vehicles (user, 2026-12-11 design session, #159 (Create-style mechanical power, contraptions and vehicles))
+
+- **Contraptions assemble into a body,** as in Create: a bearing, piston, gantry or chassis lifts its connected parts off
+  the grid into one moving body (reusing the rocket plot-body path) and sets them back down when it stops. Machines on it
+  keep running.
+- **Build order after rotation (#1268-#1270, built):** C1 assembly core with pistons, bearings and gantry (#3839); C2 drill
+  rig and shaft elevator (#3840); C3 railways (#3193); C4 free-form vehicles (#3841).
+- **Tiers:** hand carts and simple boats at T1; rails and carts at T2; rovers at T3-T4; aircraft and hovercraft at
+  MV-HV; all before rockets. Contraptions: pistons and bearings at T2, the drill rig and elevator at T3 (planner default,
+  revertible).
+- **The drill rig gives the full yield** of what it digs, into its storage or onto a belt, at a rate set by RPM and stress;
+  it slows in hard rock.
+- **Magic twin:** animated constructs on the same assembly engine (levitation stones, ley-driven bearings, golem-like
+  movers, a ley line in place of rails), mana-powered (#3842). Magi-tech hybrids need both routes.
+- **Milestones:** tech-route options "a moving machine" (T2), "a rig reaches 250 m" (T3-T4), "a rail line between two
+  places" (T4); never the only way through.
+- **Planets:** planet-fit vehicles (boats and subs on the ocean world, hovercraft on Ashfall, sealed rovers on Luna,
+  tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
+- **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
+  and fluid networks; colonists take work orders to lay track.
+
+## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
+
+- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths.
+- **Restart by audit:** an investigate delegate checks the 2026-11-29 plan against staging (stuck steps #2522, #2524,
+  the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
+  fluid, lake-test and gates tasks.
+- **Overhangs keep the 2026-11-29 ruling:** a noise field plus placed alcoves (steps 6-7).
