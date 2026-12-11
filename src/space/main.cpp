@@ -643,6 +643,8 @@ int main(int argc, char** argv)
     bool benchFluidCpu = false;     // --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake (#3650): headless CPU fluid timing bench - no world, no window
     bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
     int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
+    bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
+    int benchFluidPublishBricks = 24, benchFluidPublishTicks = 300;
     bool startWithOverlay = false;
     int benchDigStrokes = 0;     // --test-dig N: dig N strokes at the crosshair once the world is loaded
     bool benchPaint = false;     // --test-paint: placed gravel stays gravel (and through a save and load)
@@ -1004,6 +1006,11 @@ int main(int argc, char** argv)
             benchFluidCpu = true;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
+        }
+        if (std::string(argv[i]) == "--bench-fluid-publish") {
+            benchFluidPublish = true;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidPublishBricks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidPublishTicks = atoi(argv[i + 2]);
         }
         if (std::string(argv[i]) == "--ui") DebugUI_Toggle(); // open the debug panel at start
         if (std::string(argv[i]) == "--seed" && i + 1 < argc) worldGen.seed = (unsigned int)strtoul(argv[i + 1], nullptr, 10);
@@ -1400,6 +1407,26 @@ int main(int argc, char** argv)
         printf("bench: cpu-fluid: awake / LOD skipped: %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
         return r.massOk ? 0 : 1;
+    }
+    // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
+    // site and on 64 small sites, one changed brick per tick. Headless; exits before the game starts.
+    if (benchFluidPublish) {
+        if (benchFluidPublishBricks < 1) benchFluidPublishBricks = 1;
+        if (benchFluidPublishTicks < 1) benchFluidPublishTicks = 1;
+        const Fluid::PublishBenchResult r = Fluid::RunPublishBench(benchFluidPublishBricks, benchFluidPublishTicks);
+        auto stats = [&](const char* label, const std::vector<double>& v) {
+            std::vector<double> s = v;
+            std::sort(s.begin(), s.end());
+            double sum = 0; for (double x : s) sum += x;
+            auto p = [&](double q) { return s[(size_t)std::min(s.size() - 1, (size_t)(q * (double)(s.size() - 1) + 0.5))]; };
+            printf("  %s: mean %.3f p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", label, sum / s.size(), p(0.50), p(0.95), p(0.99), s.back());
+        };
+        printf("bench: fluid-publish: %d ticks, one changed brick per tick\n", benchFluidPublishTicks);
+        printf("  one site of %dx%d bricks (%d):\n", benchFluidPublishBricks, benchFluidPublishBricks, r.big.bricks);
+        stats("publish", r.big.ms);
+        printf("  64 sites of 4x4 bricks (%d), one changed brick in one site per tick:\n", r.many.bricks);
+        stats("publish", r.many.ms);
+        return 0;
     }
     const bool bench = benchSeconds > 0.0;
     benchMode = bench;
