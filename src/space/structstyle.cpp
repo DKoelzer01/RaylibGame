@@ -171,6 +171,18 @@ int SpUnit(const StructPlan& p) {
 }
 PartType SpUnitPart(int u) { return u == 1 ? PartType::Cube : PartType::Block; }
 
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#3563 R3) Test-only: temporarily set a culture's registered style grid for the scope. The registry is a
+// const map; std::map nodes are stable, so the const_cast'd pointer stays valid for the scope.
+StructStyleGridOverride::StructStyleGridOverride(const std::string& culture, int grid) {
+    auto& styles = const_cast<std::map<std::string, BuildingStyle>&>(BuildStyles());
+    auto it = styles.find(culture);
+    style = it == styles.end() ? nullptr : &it->second;
+    if (style != nullptr) { oldGrid = style->grid; style->grid = grid; }
+}
+StructStyleGridOverride::~StructStyleGridOverride() { if (style != nullptr) style->grid = oldGrid; }
+#endif
+
 namespace {
 
 // Size classes the generator may pick from; empty when the file is missing.
@@ -363,6 +375,19 @@ TEST(StructStyle, LoadsFourCultures) {
     EXPECT_EQ(StructStyle_Get("native")->ancestry, "native");
     EXPECT_EQ(StructStyle_Get("medieval")->era, "C");
     EXPECT_EQ(StructStyle_Get("native")->storeyCells, 8);
+}
+
+TEST(StructStyle, GridOverrideRestores) {
+    // (#3563 R3) A scoped override sets the culture's grid; the destructor restores the registered value.
+    ASSERT_EQ(StructStyle_Get("colony")->grid, 2); // data keeps colony at grid=2 until the flip chunk
+    {
+        StructStyleGridOverride g("colony", 1);
+        EXPECT_EQ(StructStyle_Get("colony")->grid, 1);
+        EXPECT_EQ(StructStyle_Get("native")->grid, 2); // other cultures untouched
+    }
+    EXPECT_EQ(StructStyle_Get("colony")->grid, 2);
+    StructStyleGridOverride missing("no_such_culture", 1); // unknown culture: no crash, nothing changes
+    EXPECT_EQ(StructStyle_Get("no_such_culture"), nullptr);
 }
 
 TEST(StructUnit, Defaults) {

@@ -199,6 +199,10 @@ const DecorEntry* CultureDecor(const std::string& culture, uint32_t& s) {
 // at u = 2, where a decor is one bu.
 static bool DecorBuOk(int u, int bx, int by) { return u != 1 || (bx % 2 == 0 && by % 2 == 0); }
 
+// (#3563) At u = 1 the campfire (2 x 1 x 2) and chest (2 x 2 x 2) are fixed 2-cell props too (1 m):
+// their bu sits on the even lattice, never straddling the next prop's. Always true at u = 2.
+static bool TwoCellPropBuOk(int u, int bx, int by) { return DecorBuOk(u, bx, by); }
+
 void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, const SiteBrief& brief, SpBuilt& out) {
     const int u = SpUnit(p); // (#3563) cells per bu
     uint32_t s = (uint32_t)seed ^ 0x9709u; // (#3244 E11 C30) the props' own stream: the shell's draws never move a prop
@@ -344,7 +348,10 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
                 const int y = floorY[j];
                 Part part{ SpUnitPart(u), { u * b.bx, y, u * b.by }, 0, 0 };
                 if (rp.part == "torch") part.type = PartType::Torch;
-                else if (rp.part == "campfire") part.type = PartType::Campfire;
+                else if (rp.part == "campfire") {
+                    if (!TwoCellPropBuOk(u, b.bx, b.by)) continue; // (#3563) u = 1: the 2-cell campfire steps by 2 cells
+                    part.type = PartType::Campfire;
+                }
                 else if (rp.part == "decor") {
                     const DecorEntry* e = CultureDecor(brief.culture, s);
                     if (e == nullptr) break; // the culture has no decor of its own
@@ -383,6 +390,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         for (int by = R.y + 1; by <= R.y + R.h - 2 && !placed; ++by) {
             for (int bx = R.x + 1; bx <= R.x + R.w - 2 && !placed; ++bx) {
                 if (keepClear.count({ bx, by })) continue;
+                if (!TwoCellPropBuOk(u, bx, by)) continue; // (#3563) u = 1: the 2-cell chest steps by 2 cells
                 const int y = FloorYOf(used, bx, by, y0, u);
                 if (y < 0) continue;
                 Part part{ PartType::Chest, { u * bx, y, u * by }, 0, 0 };
@@ -1154,6 +1162,34 @@ TEST(StructPlanDetail, DecorGridOneStep) {
             break;
         }
     }
+    EXPECT_TRUE(shares);
+}
+
+TEST(StructPlanDetail, ChestCampfireGridOneStep) {
+    for (int bx = 0; bx <= 6; ++bx) // u = 2: placement unchanged
+        for (int by = 0; by <= 6; ++by)
+            EXPECT_TRUE(TwoCellPropBuOk(2, bx, by));
+    EXPECT_TRUE(TwoCellPropBuOk(1, 2, 4));
+    EXPECT_TRUE(TwoCellPropBuOk(1, -2, 0));
+    EXPECT_FALSE(TwoCellPropBuOk(1, 3, 4));
+    EXPECT_FALSE(TwoCellPropBuOk(1, 2, 5));
+
+    std::set<std::tuple<int, int, int>> cells; // u = 1: even-bus parts share no cell
+    Part on[] = { { PartType::Chest, { 2, 0, 2 }, 0, 0 },
+                  { PartType::Campfire, { 4, 0, 2 }, 0, 0 },
+                  { PartType::Decor, { 2, 0, 4 }, 0, 0 } };
+    for (const Part& q : on) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(q, fp);
+        for (const auto& c : fp)
+            EXPECT_TRUE(cells.insert(std::make_tuple(c.first.x, c.first.y, c.first.z)).second);
+    }
+    Part off{ PartType::Chest, { 3, 0, 2 }, 0, 0 }; // odd bus: straddles into the cells above
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(off, fp);
+    bool shares = false;
+    for (const auto& c : fp)
+        if (cells.count(std::make_tuple(c.first.x, c.first.y, c.first.z))) { shares = true; break; }
     EXPECT_TRUE(shares);
 }
 

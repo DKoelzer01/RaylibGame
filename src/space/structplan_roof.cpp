@@ -136,9 +136,9 @@ void Flat(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8
     for (int i = 0; i < V.w; ++i)
         for (int j = 0; j < V.h; ++j) {
             const Int3 at{ u * V.x + u * i, b, u * V.y + u * j };
-            AddPart(out, seen, PartType::Slab2, at, 0, roofM);
+            AddPart(out, seen, (u == 1) ? PartType::Slab : PartType::Slab2, at, 0, roofM);
             const bool perimeter = (i == 0 || i == V.w - 1 || j == 0 || j == V.h - 1);
-            if (perimeter && (!crenel || (i + j) % 2 == 0)) AddPart(out, seen, PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
+            if (perimeter && (!crenel || (i + j) % 2 == 0)) AddPart(out, seen, (u == 1) ? PartType::Cube : PartType::Block, Int3{ at.x, b + 1, at.z }, 0, wallM);
         }
 }
 
@@ -230,10 +230,10 @@ void Hip(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, int u)
         const int y = b + u * k;
         const auto xOf = [&](int i) { return u * V.x + u * i; };
         const auto zOf = [&](int j) { return u * V.y + u * j; };
-        if (k >= 1) AddPart(out, seen, PartType::Block, Int3{ xOf(i0), b + u * k - u, zOf(j0) }, 0, roofM); // ties ring k to ring k-1 face to face (hidden under the slope)
+        if (k >= 1) AddPart(out, seen, (u == 1) ? PartType::Cube : PartType::Block, Int3{ xOf(i0), b + u * k - u, zOf(j0) }, 0, roofM); // ties ring k to ring k-1 face to face (hidden under the slope)
         if (i1 == i0 || j1 == j0) { // Ridge row: one column wide.
             for (int i = i0; i <= i1; ++i)
-                for (int j = j0; j <= j1; ++j) AddPart(out, seen, PartType::Slab2, Int3{ xOf(i), y, zOf(j) }, 0, roofM);
+                for (int j = j0; j <= j1; ++j) AddPart(out, seen, (u == 1) ? PartType::Slab : PartType::Slab2, Int3{ xOf(i), y, zOf(j) }, 0, roofM);
             continue;
         }
         const bool nsLong = (i1 - i0) >= (j1 - j0); // Corners go with the longer side's row.
@@ -1677,6 +1677,67 @@ TEST(StructRoof, GridOneGableShedCells) {
     }
     EXPECT_GT(decks, 0);
     CheckNoSharedCells(o4);
+}
+
+// (#3563 R1 follow-up) One cell per bu (u = 1): the flat deck, the parapet ring and the hip rings are all 1-cell
+// parts, so no two roof parts hold the same cell (CheckNoSharedCells) and no 2x2 type survives.
+TEST(StructRoof, GridOneFlatHipCells) {
+    const SpRect V{ 0, 0, 8, 6 };
+    Seen s1;
+    SpBuilt o1;
+    Flat(o1, s1, V, 0, 0, 0, 1);
+    ASSERT_GT(o1.parts.size(), 0u);
+    CheckNoSharedCells(o1);
+    int slabs = 0, cubes = 0;
+    for (const Part& part : o1.parts) {
+        if (part.type == PartType::Slab) ++slabs;
+        if (part.type == PartType::Cube) ++cubes;
+        EXPECT_NE(part.type, PartType::Slab2);
+        EXPECT_NE(part.type, PartType::Block);
+    }
+    EXPECT_EQ(slabs, V.w * V.h);
+    EXPECT_GT(cubes, 0);
+
+    Seen s2;
+    SpBuilt o2;
+    Flat(o2, s2, V, 0, 0, 0, 1, true); // crenel: every other perimeter column keeps its parapet cube
+    CheckNoSharedCells(o2);
+    slabs = 0;
+    cubes = 0;
+    for (const Part& part : o2.parts) {
+        if (part.type == PartType::Slab) ++slabs;
+        if (part.type == PartType::Cube) ++cubes;
+        EXPECT_NE(part.type, PartType::Slab2);
+        EXPECT_NE(part.type, PartType::Block);
+    }
+    EXPECT_EQ(slabs, V.w * V.h);
+    EXPECT_GT(cubes, 0);
+
+    Seen s3;
+    SpBuilt o3;
+    Hip(o3, s3, V, 0, 0, 1);
+    CheckNoSharedCells(o3);
+    int slopes = 0;
+    for (const Part& part : o3.parts) {
+        if (part.type == PartType::Slope) ++slopes;
+        EXPECT_NE(part.type, PartType::Slope2);
+        EXPECT_NE(part.type, PartType::Slab2);
+        EXPECT_NE(part.type, PartType::Block);
+    }
+    EXPECT_GT(slopes, 0);
+
+    Seen s4;
+    SpBuilt o4;
+    const SpRect V4{ 0, 0, 1, 8 };
+    Hip(o4, s4, V4, 0, 0, 1); // one column wide: every ring is a ridge row of slabs
+    CheckNoSharedCells(o4);
+    slabs = 0;
+    for (const Part& part : o4.parts) {
+        if (part.type == PartType::Slab) ++slabs;
+        EXPECT_NE(part.type, PartType::Block);
+        EXPECT_NE(part.type, PartType::Slab2);
+    }
+    EXPECT_EQ(slabs, V4.h);
 }
 
 // (#3563 R1 follow-up) One cell per bu (u = 1): Gable with maxRows = 1 (the barrel path) keeps a flat deck and no

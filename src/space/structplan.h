@@ -147,6 +147,16 @@ struct BuildingStyle {
 };
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
 int StructStyle_ParseGrid(const char* culture, const std::string& val); // "1" -> 1, "2" -> 2, else warn, 2
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#3563 R3) Test-only: set a culture's style grid for the scope, restore the old value on destruction.
+// Defined in structstyle.cpp (the registry is a const map there; the override const_casts it).
+struct StructStyleGridOverride {
+    StructStyleGridOverride(const std::string& culture, int grid);
+    ~StructStyleGridOverride();
+    BuildingStyle* style = nullptr; // null when the culture is unknown: nothing to restore
+    int oldGrid = 2;
+};
+#endif
 int SpUnit(const StructPlan& p); // cells per bu of p's culture's style; 2 if none
 PartType SpUnitPart(int u);      // u == 1 -> PartType::Cube, else PartType::Block
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
