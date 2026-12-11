@@ -15,6 +15,7 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -292,7 +293,11 @@ public:
 
 private:
     Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
+    // (#3564) per-axis occupied-coord counts: the box bound of an axis is the map's first / last key, so remove()
+    // shrinks the box in O(log n) per cell instead of walking every cell (rebuildBox).
+    std::map<int, int> axisX, axisY, axisZ;
     void growBox(Int3 c);
+    void shrinkBox(Int3 c); // (#3564) the incremental counterpart of growBox, called per removed cell
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box

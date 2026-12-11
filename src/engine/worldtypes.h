@@ -82,6 +82,12 @@ private:
     bool visible(const RenderContext& ctx, const Matrix& model) const;
 };
 
+// (#3564) The persistent per-plot grass-blocker state (main thread only), keyed by plot id in Planetoid::grassStates.
+struct GrassPlotState {
+    GrassCellSet cells, solid, full;
+    float radius = 0.0f; // grow-only bound over the plot's cells, metres; readers gate reach on it
+};
+
 class Planetoid : public Object {
 public:
     const uint64_t id;                                   // stable handle for async results
@@ -169,6 +175,7 @@ public:
     std::unique_ptr<TreeSystem> trees;                   // planets with life: trees and bushes
     std::unique_ptr<FarSphere> farSphere;                // planets and moons: drawn as a sphere from far away
     std::unique_ptr<PlotSet> plots;                      // build plots (created on the first placed part)
+    std::unordered_map<uint32_t, GrassPlotState> grassStates;     // (#3564) the persistent per-plot grass blocker state, by plot id (main thread only)
     bool useFarSphere(const RenderContext& ctx) const;  // far enough (zoom included) and baked
 
     float densityAt(Vector3 local) const; // includes edits; main-thread helper (raycasts)

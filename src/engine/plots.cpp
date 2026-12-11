@@ -819,8 +819,8 @@ bool Plot::remove(int idx) {
         std::vector<Int3>& sec = sections[SectionOf(c.first)].cells; // (#3564) the section index follows the cells: swap out the last one
         for (size_t i = 0; i < sec.size(); ++i) if (sec[i] == c.first) { sec[i] = sec.back(); sec.pop_back(); break; }
         changedCells.push_back(c.first);
+        shrinkBox(c.first); // (#3564) O(log n) box maintenance, replacing the rebuildBox() walk
     }
-    rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
@@ -844,11 +844,32 @@ bool Plot::retype(int idx, PartType t) {
 }
 
 void Plot::growBox(Int3 c) {
+    ++axisX[c.x]; ++axisY[c.y]; ++axisZ[c.z];
     if (boxMin.x > boxMax.x) { boxMin = boxMax = c; return; }
     boxMin = { std::min(boxMin.x, c.x), std::min(boxMin.y, c.y), std::min(boxMin.z, c.z) };
     boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
 }
+// (#3564) One removed cell: drop its coords from the per-axis counts; when a coord that WAS a box bound on an
+// axis loses its last cell, that bound becomes the map's next first / last key — or the empty sentinel
+// (1,1,1)/(0,0,0) when the map is empty (then the plot holds no cells at all and every axis resets together).
+void Plot::shrinkBox(Int3 c) {
+    const int coord[3] = { c.x, c.y, c.z };
+    std::map<int, int>* const maps[3] = { &axisX, &axisY, &axisZ };
+    int* const los[3] = { &boxMin.x, &boxMin.y, &boxMin.z };
+    int* const his[3] = { &boxMax.x, &boxMax.y, &boxMax.z };
+    for (int a = 0; a < 3; ++a) {
+        auto it = maps[a]->find(coord[a]);
+        if (it == maps[a]->end() || --it->second > 0) continue; // still occupied elsewhere: no bound can move
+        maps[a]->erase(it);
+        const bool wasLo = *los[a] == coord[a], wasHi = *his[a] == coord[a];
+        if (!wasLo && !wasHi) continue;
+        if (maps[a]->empty()) { *los[a] = 1; *his[a] = 0; continue; }
+        if (wasLo) *los[a] = maps[a]->begin()->first;
+        if (wasHi) *his[a] = maps[a]->rbegin()->first;
+    }
+}
 void Plot::rebuildBox() {
+    axisX.clear(); axisY.clear(); axisZ.clear(); // (#3564) rebuild the per-axis counts along with the box
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
 }
@@ -2377,5 +2398,26 @@ TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
     EXPECT_EQ(p.sectionCellCount({ 1, 0, 0 }), 1);
     p.remeshAll();
     EXPECT_EQ(p.dirtySectionCount(), p.sectionCount());
+}
+
+// (#3564) The box stays exact under removal: the per-axis counts replace the rebuildBox walk without changing
+// cellMin/cellMax, so boxOverlaps / plotFor / bounds keep answering as before.
+// The comparisons wrap the Int3 in parens: without them the braces' commas would split the macro's arguments.
+TEST(PlotBox, BoxTracksPlaceAndRemoveExactly) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int x = 0; x < 5; ++x) ASSERT_GE(p->place(Part{ PartType::Cube, Int3{ x, 0, 0 }, 0, 0 }), 0);
+    EXPECT_TRUE((p->cellMin() == (Int3{ 0, 0, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 4, 0, 0 })));
+    EXPECT_TRUE(p->remove(0)); // the min face goes: x's lower bound moves to 1, y/z still hold at 0
+    EXPECT_TRUE((p->cellMin() == (Int3{ 1, 0, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 4, 0, 0 })));
+    for (int idx = 1; idx < 5; ++idx) EXPECT_TRUE(p->remove(idx)); // indices stay valid after remove
+    EXPECT_TRUE((p->cellMin() == (Int3{ 1, 1, 1 }))); // empty again: the sentinel
+    EXPECT_TRUE((p->cellMax() == (Int3{ 0, 0, 0 })));
+    ASSERT_GE(p->place(Part{ PartType::Cube, Int3{ 2, 3, 0 }, 0, 0 }), 0); // growBox after the box went empty
+    EXPECT_TRUE((p->cellMin() == (Int3{ 2, 3, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 2, 3, 0 })));
 }
 #endif
