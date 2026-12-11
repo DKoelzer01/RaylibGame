@@ -1102,6 +1102,7 @@ TEST(StructRoof, RoofAboveWalls) {
                     brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = storeys;
                     StructPlan p; std::string err;
                     ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+                    const int u = SpUnit(p);
                     const SpMass m = StructPlan_Mass(p, seed);
                     const SpLayout L = StructPlan_LayoutV2(p, m, seed);
                     std::vector<SpDoor> doors; std::vector<SpIssue> issues;
@@ -1112,7 +1113,7 @@ TEST(StructRoof, RoofAboveWalls) {
                     for (size_t v = 0; v < m.volumes.size(); ++v) {
                         if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") continue;
                         const SpRect& V = m.volumes[v];
-                        auto inV = [&](const Int3& c) { return c.x >= 2 * V.x && c.x < 2 * (V.x + V.w) && c.z >= 2 * V.y && c.z < 2 * (V.y + V.h); };
+                        auto inV = [&](const Int3& c) { return c.x >= u * V.x && c.x < u * (V.x + V.w) && c.z >= u * V.y && c.z < u * (V.y + V.h); };
                         int wallTop = -1;
                         std::set<std::pair<int, int>> covered;
                         std::vector<std::pair<Int3, CellShape>> fp;
@@ -1134,7 +1135,7 @@ TEST(StructRoof, RoofAboveWalls) {
                                 covered.insert({ c.first.x, c.first.z });
                             }
                         }
-                        EXPECT_EQ((int)covered.size(), 4 * V.w * V.h) << kindName << " " << culture << " seed " << seed << " vol " << v;
+                        EXPECT_EQ((int)covered.size(), u * u * V.w * V.h) << kindName << " " << culture << " seed " << seed << " vol " << v;
                     }
                 }
         }
@@ -1246,7 +1247,7 @@ TEST(StructRoof, GableDeckAndCrenel) {
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
-    CheckRoof(out, st->storeyCells, 24, 16);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 12, SpUnit(p) * 8);
     CheckNoSharedCells(out);
     int roofTop = 0;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -1258,7 +1259,7 @@ TEST(StructRoof, GableDeckAndCrenel) {
     }
     EXPECT_LE(roofTop - st->storeyCells, 2);
 
-    // Colony tower: a crenellated flat roof -- one parapet Block per even perimeter column.
+    // Colony tower: a crenellated flat roof -- one parapet cube per even perimeter column (Cube at u = 1).
     p.roofV2 = "flat";
     m.volumes = { { 0, 0, 5, 5 } };
     m.w = 5;
@@ -1270,10 +1271,11 @@ TEST(StructRoof, GableDeckAndCrenel) {
     for (int i = 0; i < 5; ++i)
         for (int j = 0; j < 5; ++j)
             if ((i == 0 || i == 4 || j == 0 || j == 4) && (i + j) % 2 == 0) ++crenels;
+    const PartType parapet = (SpUnit(p) == 1) ? PartType::Cube : PartType::Block; // (u = 1: 1-cell cubes, else 2-cell blocks)
     int blocks = 0;
-    for (const Part& part : out.parts) if (part.type == PartType::Block) ++blocks;
+    for (const Part& part : out.parts) if (part.type == parapet) ++blocks;
     EXPECT_EQ(blocks, crenels);
-    CheckRoof(out, st->storeyCells, 10, 10);
+    CheckRoof(out, st->storeyCells, SpUnit(p) * 5, SpUnit(p) * 5);
 }
 
 // (#3244 R2) No v2 building's roof rises more than 7 m (GUESS) above its tallest wall: the span caps keep a wide
