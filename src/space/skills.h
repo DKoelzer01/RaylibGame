@@ -113,6 +113,9 @@ void Skills_Respec(SkillState& s, const std::string& skill); // every point of t
 // (Foraging); crop_yield, seed_yield (Farming); break_speed (Building); walk_speed, fall_safe (Athletics); hunger, cold
 // (Survival). All act for the local player only until the server reads them (#920).
 double Skills_Stat(const SkillState& s, const std::string& stat);
+// (#3433) A keystone drawback flag: true while a slotted keystone carries the stat (a table line
+// "effect <id> <flag> 1" on a slotted keystone). The five flags: no_block, no_parry, no_dodge_roll, no_sprint, no_charge_heavy.
+bool Skills_Flag(const SkillState& s, const std::string& flag);
 // An infinite perk's bonus at `rank`: maxBonus * (1 - 0.97^rank), 0 for rank <= 0 (the table's value is the max bonus).
 double Skills_InfiniteBonus(double maxBonus, int rank);
 

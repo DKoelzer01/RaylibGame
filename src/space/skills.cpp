@@ -386,6 +386,10 @@ double Skills_Stat(const SkillState& s, const std::string& stat) {
     return std::max(0.1, m);
 }
 
+bool Skills_Flag(const SkillState& s, const std::string& flag) {
+    return Skills_Stat(s, flag) > 1.0; // (#3433) a drawback is written as effect <id> <flag> 1; Skills_Stat counts a keystone only while slotted
+}
+
 std::string Skills_SaveText(const SkillState& s) {
     std::string out;
     char buf[160];
@@ -848,6 +852,24 @@ TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
     Skills_Respec(s3, "blades");
     EXPECT_FALSE(Skills_IsSlotted(s3, "duellist"));
     EXPECT_TRUE(Skills_IsSlotted(s3, "longbow"));
+}
+
+TEST_F(SkillsLoadoutTest, FlagIsTrueOnlyWhileASlottedKeystoneCarriesIt) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk drawback blades 4 1 1 "Drawback" "x"
+kind drawback keystone
+effect drawback no_parry 1
+)"));
+    SkillState s;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // not learnt
+    s.ranks["drawback"] = 1;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // learnt, not slotted
+    ASSERT_TRUE(Skills_Slot(s, "drawback"));
+    EXPECT_TRUE(Skills_Flag(s, "no_parry")); // a slotted keystone carries it
+    EXPECT_FALSE(Skills_Flag(s, "no_block")); // another flag: the keystone does not carry it
+    EXPECT_TRUE(Skills_Unslot(s, "drawback"));
+    EXPECT_FALSE(Skills_Flag(s, "no_parry"));
 }
 
 TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {

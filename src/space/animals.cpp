@@ -2761,6 +2761,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     mi.pressed = live && in.hit(Act::Primary) && !gPrimaryLatch.latched && !Ranged_Aiming() &&
                  (weaponInHand || gMelee.phase != MeleePhase::Idle || aimed >= 0 || lockIdx >= 0 || inArc());
     mi.held = live && in.down(Act::Primary) && survival.windedLeft <= 0.0f && !Ranged_Aiming(); // (#1218) winded: no heavies
+    mi.noHeavy = Skills_Flag(LocalSession().skills, "no_charge_heavy"); // (#3433) keystone drawback
     mi.block = survival.blocking;
     mi.dodge = survival.dodges != gMeleeDodges; // (#1218) a dodge started
     gMeleeDodges = survival.dodges;

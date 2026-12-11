@@ -93,6 +93,7 @@ struct MeleeInput {
     bool block = false;          // a block started (cancels the first half of a wind-up)
     bool dodge = false;          // a dodge started (#1218: the first half of a wind-up, the last third of a recovery)
     bool interrupted = false;    // shocked this step
+    bool noHeavy = false;       // (#3433) keystone drawback: a held light wind-up does not grow into a heavy
     float stamina = 1e9f;        // what's left
 };
 

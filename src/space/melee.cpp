@@ -189,7 +189,7 @@ MeleeStep Melee_Step(MeleeState& s, const WeaponSpec& w, const MeleeInput& in, f
             if (s.t < end - 1e-6f) break;
             // The light wind-up ends: still held, it grows into a heavy (when the stamina for it is there).
             const float extra = w.stamina * (kHeavyStamina - 1.0f);
-            if (!s.heavy && in.held && in.stamina - o.cost >= extra) {
+            if (!s.heavy && in.held && !in.noHeavy && in.stamina - o.cost >= extra) { // (#3433) keystone drawback
                 s.heavy = true; o.becameHeavy = true; o.cost += extra; ++s.heavies;
                 continue;
             }
@@ -310,6 +310,19 @@ TEST(Melee, HoldingThroughTheWindUpMakesAHeavy) {
     Melee_Step(l, w, lo, kDt); lo.pressed = false; lo.stamina = 1.0f; // the swing paid: 1 left
     RunUntil(l, w, lo, [](const MeleeState& m) { return m.phase == MeleePhase::Hit; });
     EXPECT_FALSE(l.heavy);
+}
+
+TEST(Melee, NoHeavyFlagStopsTheGrowthIntoAHeavy) { // (#3433)
+    const WeaponSpec& w = Weapon_Spec(WeaponClass::Tools);
+    MeleeState s; MeleeInput in; in.pressed = true; in.held = true; in.noHeavy = true;
+    float t = 0.0f; bool heavy = false;
+    for (int i = 0; i < 120 && s.phase != MeleePhase::Hit; ++i) {
+        const MeleeStep o = Melee_Step(s, w, in, kDt); in.pressed = false; t += kDt; heavy |= o.becameHeavy;
+    }
+    EXPECT_FALSE(heavy); // no becameHeavy
+    EXPECT_FALSE(s.heavy);
+    EXPECT_EQ(s.heavies, 0);
+    EXPECT_NEAR(t, w.windUp, kDt + 1e-4f); // the light wind-up, not the grown heavy one
 }
 
 TEST(Melee, TwoLightsChainButNotThree) {
