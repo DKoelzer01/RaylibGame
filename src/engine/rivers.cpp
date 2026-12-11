@@ -653,6 +653,15 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
     return out;
 }
 
+// (#2526 step 5c) Lake rule: level = spill height. RAYLIBGAME_LAKE_SPILL=1 on, default off; RAYLIBGAME_STILL_WATER=0
+// (5b's master switch) forces the old rule. Read per call: a unit test setenvs at runtime.
+static bool LakeSpillRule() {
+    const char* s = getenv("RAYLIBGAME_LAKE_SPILL");
+    if (!s || s[0] == '0') return false;
+    const char* m = getenv("RAYLIBGAME_STILL_WATER");
+    return !m || m[0] != '0';
+}
+
 // ---- Bake-native rivers (#547, #607, #608, #609) ----
 
 RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params& params) {
@@ -679,8 +688,9 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     auto groundOf = [&](int g) { return shifted(g, ero.flowHeight(g)); };
     std::unordered_map<int, float> fillLevel;
     for (const auto& fc : ero.filledCells()) fillLevel[fc.first] = shifted(fc.first, fc.second);
-    // Lakes: the flood's filled basins deeper than params.lakeDepth (level: the basin's highest filled height - the flood's
-    // jitter climbs across a basin's flat floor, and the lowest stood under the ground at its far side: dry lake beds).
+    // Lakes: the flood's filled basins deeper than params.lakeDepth. RAYLIBGAME_LAKE_SPILL=1 (5c) levels a basin at its spill
+    // height, the lowest ground on its rim; off, at its highest filled height (the flood's jitter climbs across a basin's
+    // flat floor, and the lowest stood under the ground at its far side: dry lake beds).
     {
         std::unordered_map<int, int> comp;
         int nb[8];
@@ -688,14 +698,19 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             if (comp.count(fc.first)) continue;
             std::vector<int> cells(1, fc.first);
             comp[fc.first] = fc.first;
-            float level = fillLevel[fc.first], lowest = groundOf(fc.first);
+            float level = fillLevel[fc.first], lowest = groundOf(fc.first), rim = 1e30f;
             for (size_t i = 0; i < cells.size(); ++i) {
                 ero.flowNeighbours(cells[i], nb);
-                for (int k = 0; k < 8; ++k)
-                    if (nb[k] >= 0 && !comp.count(nb[k]) && fillLevel.count(nb[k])) { comp[nb[k]] = fc.first; cells.push_back(nb[k]); }
+                for (int k = 0; k < 8; ++k) {
+                    if (nb[k] < 0) continue;
+                    if (fillLevel.count(nb[k])) {
+                        if (!comp.count(nb[k])) { comp[nb[k]] = fc.first; cells.push_back(nb[k]); }
+                    } else rim = std::min(rim, groundOf(nb[k])); // unfilled neighbour: the rim
+                }
                 level = std::max(level, fillLevel[cells[i]]);
                 lowest = std::min(lowest, groundOf(cells[i]));
             }
+            if (LakeSpillRule() && rim < 1e29f) level = rim; // (#2526 step 5c) the spill height, not the jitter-climbed max
             if (level - lowest <= params.lakeDepth || level <= 1.0f) continue;
             LakeInfo li; Vector3 sum{ 0, 0, 0 };
             for (int c : cells) sum = Vector3Add(sum, ero.flowDir(c));
@@ -1793,5 +1808,56 @@ TEST(Rivers, LongProfileGradesSoftReachesAndHoldsResistantBeds) {
     std::vector<float> strong = before;
     GradeProfile(topo, parent, std::vector<float>(n, 50.0f), maxCut, floorL, strong);
     for (int k = 0; k < n; ++k) { EXPECT_LE(strong[k], L[k] + 1e-4f) << k; EXPECT_GE(strong[k], before[k] - maxCut[k] - 1e-4f) << k; }
+}
+
+// #2526 step 5c: the lake stands at the spill height (the lowest ground on its rim), not the max fill.
+TEST(Rivers, LakeLevelIsTheSpillHeight) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    std::unordered_map<int, float> fillOf;
+    for (const auto& fc : b.filledCells()) fillOf[fc.first] = fc.second;
+    const int g0 = b.flowCellOf(c);
+    ASSERT_TRUE(fillOf.count(g0)) << "no filled cell";
+    std::unordered_map<int, int> inComp; std::vector<int> cells(1, g0); inComp[g0] = g0;
+    int nb[8];
+    for (size_t i = 0; i < cells.size(); ++i) {
+        b.flowNeighbours(cells[i], nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && fillOf.count(nb[k]) && !inComp.count(nb[k])) { inComp[nb[k]] = g0; cells.push_back(nb[k]); }
+    }
+    float spill = 1e30f, maxFill = -1e30f;
+    for (int q : cells) {
+        maxFill = std::max(maxFill, fillOf[q]);
+        b.flowNeighbours(q, nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && !fillOf.count(nb[k])) spill = std::min(spill, b.flowHeight(nb[k]));
+    }
+    ASSERT_LT(spill, 1e29f) << "no rim";
+    ASSERT_LT(spill, maxFill) << "no jitter climb";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    float level, outside; int id = -1;
+    ASSERT_TRUE(net.lakeAt(c, level, outside, id)) << "the crater is no lake";
+    EXPECT_FLOAT_EQ(net.lakeInfo(id).level, spill);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
 }
 #endif
