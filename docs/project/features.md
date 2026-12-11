@@ -30,7 +30,7 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Learned creature minds (#3089) | research | Building | - | design/creature-minds.md | #3092-#3095 (#3091 S1a merged: PRs #3226 #3273, closed 2026-12-10; motor machine on staging, creatures.h MotorState) | - |
 | Difficulty table over the mind features (#3294) | lighting | Building | `--gym-mind-difficulty` (gym check) | design/creature-minds.md | #3294 (in PR) | - (all table values GUESS) |
 | Dungeons (#719) | terrain | Shipped | DUNGEONS=0 off | #719; design/underground.md | - | - |
-| Magic crafting and essence (#1001) | progression | Flagged | RAYLIBGAME_MAGIC=1 on | design/magic-crafting.md | #1402, #2394-#2399, #2409 | - (pass 2 answered 2026-12-01, recorded) |
+| Magic crafting and essence (#1001) | progression | Shipped | on by default (#3792, 2026-12-11); RAYLIBGAME_MAGIC=0 turns off | design/magic-crafting.md | #1402, #2394-#2399, #2409 | - (pass 2 answered 2026-12-01, recorded) |
 | Spell grammar (#2578) | ui-ux | Building | magic flag | design/spells.md | #2916 merged 2026-12-11, #2917, #2919, #2920, #2922, #2782 (#2918, #2921, #2923 on staging) | - (#2920 approved 2026-12-08) |
 | Magic visuals (#2769) | lighting | Building | magic flag | design/magic-visuals.md | #2771, #2772, #2774, #2776 | - |
 | Multiplayer (#303) | ui-ux | Shipped | - | design/multiplayer.md; docs/multiplayer.md (as-built note) | #333, #336, #2824, #3010, spell phase 8 | - |

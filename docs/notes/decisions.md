@@ -1064,3 +1064,7 @@ The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is pl
 8. **Economy (#3079 (village economy))** arrives with NPC towns in phase II (T4-T6); trader v0 (#3781) covers T1-T3.
 - Builds on the civ phase I slice (#3774) and N1 (#3167). A civ's tier advance stays a ceremony; milestones complete
   while the player is present.
+
+## Magic on by default (user, 2026-12-11, #3792)
+
+Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.
