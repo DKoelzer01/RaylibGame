@@ -19,6 +19,15 @@ on task milestones that make the player use that tier's system; from tier 3 a re
 recipe, paid with research packs made in the factory. Quests guide, research gates, skills never gate. Orbit opens the
 space tiers 8-10, which Space designs (Plan 13). The ladder replaced the older gate-item ladder of the Planet-to-Space page.
 
+**Ruling 2026-12-10/11 (decisions.md, "Game scope: routes, pillars and length" and "Tier gates: milestones from any
+track"):** this ladder becomes the **tech track** of four (tech, magic, explore+combat, civ). From T1 a tier opens on N
+milestones from any tracks (2 a gate in T1-T3, 3 in T4-T6, 4 from T7), team-wide; T0 stays a tech-only tutorial with
+its task list. Core research no longer opens a tier: it gates that tier's recipes and machines, and "tier core
+researched" is one tech milestone. The tiers.txt milestone lines (deliver, build, find) become tech milestones. When
+any route opens a tier, the team gets its lab and pack recipe. Today's gates stay until all four tracks are designed
+and playable for a tier (#3663 (tier gates open on N milestones), #3770 (milestone system)). Lines below that say
+otherwise describe today's gate.
+
 ## Design
 
 ### The ladder (source: Factory and Progression 7.2, 7.3)
@@ -44,6 +53,9 @@ space tiers 8-10, which Space designs (Plan 13). The ladder replaced the older g
   tiers. No tier task asks for a weapon.
 - Optional side lines: Mechanics (crank, wheel, windmill, gearbox, bellows), Arms (ranged weapons, armour, gunpowder),
   Arcane (magic). Magic never gates tech; it speeds it.
+- Ruling 2026-12-11: the Magic column is out of date. Magic is a full route from T1 (first contact at T1, not T3), and
+  tech no longer gates magic either (mirror rule: no style's core progression needs another style's machines). See
+  magic-crafting.md, "Phase I magic tiers", and decisions.md, "Magic as a full route".
 
 ### Tier 0-2 milestones (source: 7.6; resources/data/tiers.txt)
 - T0: stone pick, campfire, a fired clay crucible (tiers.txt: logs, fibre, 4 loose stones, stone pickaxe, 8 stone,
@@ -118,6 +130,10 @@ Core and branch nodes per tier (guess lists, source 7.6):
   gathering and crafts (build/walkthrough.csv), automation payback (first machine under 10 minutes) and grind flags
   (over 300 hand-gathered items or 50% over budget). Cumulative budget (guess): T0 10, T1 30, T2 60, T3 120, T4 200,
   T5 300, first EBF 420 minutes. Report-only.
+- Ruling 2026-12-10 (decisions.md, "Game scope: routes, pillars and length"): those budgets and "~7 h to the first EBF"
+  are superseded. The game is 300 h in five phases (T0-T3 30 h, T4-T6 40 h, T7-T9 80 h, T10-T13 90 h, T14-T15 60 h);
+  per-tier hours (GUESS) T0-T6 3/7/9/11/12/13/15, cumulative 3/10/19/30/42/55/70; the first EBF at about 45-50 h. "No
+  fixed time to orbit" (2026-11-19) and "no per-tier time bands" no longer hold. The 300-item grind flag stays.
 
 ### Save migration (source: 7.7, #1272)
 Once per team on load: map the old tier (old 2 maps to new 3 if steel was made, else new 2 with its milestone granted
@@ -155,7 +171,13 @@ physical logistics first, data-driven tiers.
   into chests; tiers 8+ follow Plan 13 (8 Orbit+Luna, 9 Belt, 10 Tempest+fusion; Space writes them); the macerator is
   core at T4; T4 adds an LV assembler. Basic circuits stay hand-craftable at T4 (2026-11-22, #1531).
 - 2026-11-23 (#1694): ~7 h to the first EBF; player-time charges measured from one 20-minute T1-T2 recording;
-  report-only.
+  report-only. *(~7 h superseded 2026-12-10: about 45-50 h.)*
+- 2026-12-10 (#3661 (record the 2026-12-10 scope rulings)): routes, not a spine; 300 h in five phases; first EBF at
+  about 45-50 h; team progress may divide the hours; "no grind" redefined. See decisions.md.
+- 2026-12-11 (#3663): tier gates open on N milestones from any track; T0 a tech tutorial; core research gates recipes
+  only and is one tech milestone; a newly opened tier hands the team its lab and pack recipe; early milestones latch,
+  phase II persistent ones latch after 30 minutes of play held; switch-over only when all four tracks are playable for
+  a tier. Deep band (500 m+) opens at T5 (#3789 (thermal regulator recipe is T4)). See decisions.md.
 - 2026-11-26: progression state (research, blueprints, map) is team-scoped and sent to late joiners; saves get a name
   palette. Blueprints are team plus personal; a team switch keeps the explored map (#1886).
 - 2026-11-28 (#1474): gems come only from natural formations.
@@ -176,7 +198,7 @@ physical logistics first, data-driven tiers.
 - #2869 (open): --test-progression fails at the kiln step.
 
 ## Open questions
-- Per-tier time bands: decided "none yet, decide later" (second pass); no later ruling found.
+- Per-tier time bands: answered 2026-12-10 (phase hours above; per-tier split GUESS).
 - Factory page 7.4 guesses: needs a loading-time counter beside play_time so loads do not read as stalls; not decided.
 - Space tiers 8-10 (7.8) are an outline; Plan 13 owns them.
 

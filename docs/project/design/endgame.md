@@ -13,6 +13,14 @@ What keeps a long game hard and rewarding after the factory ladder: trials with 
 every body, bounties, raids on your base, leaderboards and the unique/set chase, all feeding the rarity and affix loot
 (design/gear-rarity.md) and the skills grind (design/skills.md).
 
+**Ruling 2026-12-11 (decisions.md, "Win condition: the Vigil crisis" and "Tier gates: milestones from any track"):**
+- The game now has an ending: a player wakes the Vigil relic (T14) and the team resolves its crisis by one of four
+  answers (fold, seal, destroy, negotiate). The combat answer ("destroy it") and the crisis escalation (storms, guardian
+  raids on bases, ley surges, up to a ceiling) belong to this area's phase V design with #3662 (define what finishes the
+  game). By default the crisis cannot be lost; a world setting adds a fail state.
+- Trials and bosses are milestones on the explore+combat route: a rank-1 trial at T5 and the first lair boss at T6,
+  one milestone each, not the spine. Depth, outposts, hunts and quests/bounties are the route's main drivers.
+
 ## Design
 - **Places scale:** POI tier fixed at worldgen; depth, body (planet < moon < ring) and elites raise it.
 - **Trials:** instanced sites (rifts, sealed ruins) opened with a crafted trial key; the endless challenge tier applies
