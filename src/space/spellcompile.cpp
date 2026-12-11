@@ -459,8 +459,8 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
     return s;
 }
 
-namespace {
-std::string DescribeNode(const SpellPlan& p, int i) {
+// (#3694) The words SpellPlan_Describe uses, shared with the editor's cast tree:
+std::string SpellPlan_NodeText(const SpellPlan& p, int i) {
     const PlanNode& n = p.nodes[i];
     const auto& toks = SpellTokens_All();
     std::string s;
@@ -476,13 +476,24 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     s += ": ";
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
-    for (const PlanTrigger& t : n.triggers) {
-        if (t.pulseTick > toks[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
-        s += ". " + toks[t.token].name;
-        if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
-        if (t.bounceIdx > 0) s += Fmt(" x%d", n.bounces);
-        if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
-        s += ": ";
+    return s;
+}
+
+std::string SpellPlan_TriggerText(const SpellPlan& p, int node, const PlanTrigger& t) {
+    const auto& toks = SpellTokens_All();
+    std::string s = toks[t.token].name;
+    if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
+    if (t.bounceIdx > 0) s += Fmt(" x%d", p.nodes[node].bounces);
+    if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
+    return s;
+}
+
+namespace {
+std::string DescribeNode(const SpellPlan& p, int i) {
+    std::string s = SpellPlan_NodeText(p, i);
+    for (const PlanTrigger& t : p.nodes[i].triggers) {
+        if (t.pulseTick > SpellTokens_All()[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
+        s += ". " + SpellPlan_TriggerText(p, i, t) + ": ";
         for (size_t c = 0; c < t.children.size(); ++c) s += (c ? "; " : "") + DescribeNode(p, t.children[c]);
     }
     return s;

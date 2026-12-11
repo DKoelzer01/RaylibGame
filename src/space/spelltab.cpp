@@ -635,6 +635,14 @@ void SpellTab_Draw() {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("    %s", SpellPlan_Describe(chk.plan, s).c_str());
             ImGui::PopStyleColor();
+            const std::vector<CastRow> tree = SpellEditor_CastTree(chk.plan, s);
+            for (int r = 0; r < (int)tree.size(); ++r) {
+                if (tree[r].depth > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + tree[r].depth * em);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                const bool clicked = ImGui::Selectable(TextFormat("%s##cast%d_%d", tree[r].text.c_str(), s, r));
+                ImGui::PopStyleColor();
+                if (clicked && tree[r].graphNode >= 0) CentreOn(draft->graph, tree[r].graphNode);
+            }
         }
     }
     for (int i = 0; i < (int)chk.issues.size(); ++i) {
