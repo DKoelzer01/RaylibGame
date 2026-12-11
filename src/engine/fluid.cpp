@@ -1530,7 +1530,7 @@ void RunJob() {
         int box[8][7]; int boxes = 0; // per 8^3 octant: cell range (x0 y0 z0 x1 y1 z1, brick-local) and the largest change
         bool settledNow = false, flip = false;
         bool records = false; // its column records were computed this publish (#3450)
-        bool flip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
+        bool handFlip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1765,7 +1765,7 @@ void RunJob() {
             if (it != old.end()) out.pb = std::make_shared<WaterField::Brick>(*it->second);
         }
         if (out.pb) std::copy(m, m + 8, out.pb->hand);
-        if (flip && out.pb && Fluid::SurfaceHandOverOn()) { out.flip = true; out.flipBox[0] = x0; out.flipBox[1] = y0; out.flipBox[2] = x1; out.flipBox[3] = y1; }
+        if (flip && out.pb && Fluid::SurfaceHandOverOn()) { out.handFlip = true; out.flipBox[0] = x0; out.flipBox[1] = y0; out.flipBox[2] = x1; out.flipBox[3] = y1; }
     };
     {
         const int n = (int)outs.size();
@@ -1818,7 +1818,7 @@ void RunJob() {
             ps.cellBounds(b.bi * B + bx[0] - 1, b.bj * B + bx[1] - 1, b.bk * B + bx[2] - 1, b.bi * B + bx[3] + 2, b.bj * B + bx[4] + 2, b.bk * B + bx[5] + 2, dlo, dhi);
             dirty.push_back({ out.s->body, dlo, dhi, bx[6] });
         }
-        if (out.flip) { // (#3453) the whole brick height over the columns whose hand-over changed: the surface may sit anywhere in it
+        if (out.handFlip) { // (#3453) the whole brick height over the columns whose hand-over changed: the surface may sit anywhere in it
             Vector3 dlo, dhi;
             ps.cellBounds(b.bi * B + out.flipBox[0] - 1, b.bj * B + out.flipBox[1] - 1, b.bk * B - 1, b.bi * B + out.flipBox[2] + 2, b.bj * B + out.flipBox[3] + 2, b.bk * B + B + 1, dlo, dhi);
             dirty.push_back({ out.s->body, dlo, dhi, 255 });
