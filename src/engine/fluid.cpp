@@ -1583,6 +1583,18 @@ void RunJob() {
     const bool filmDry = gFilmDryDue.exchange(false); // (#454) this publish dries sleeping bricks' specks (Update sets it every 2 s)
     static int dryPasses = 0; // (#1944) the job's; GPU and CPU count the same passes
     const bool filmThin = filmDry && ++dryPasses % kFilmThinEvery == 0; // and every 20 s thins their films a unit
+    // (#3488) The film-dry loop asks whether the brick above has water over a top-row cell. That brick may be drying in the
+    // same pass on another worker, so the answer is taken here, before the workers start: its bottom row as it was (the same
+    // rule as inside a brick, where the cell above is read before the loop reaches it).
+    static std::vector<uint8_t> wetAbove; // per out: B * B cells (x + B * y), 1 = the brick above is wet there
+    if (filmThin) {
+        wetAbove.assign(outs.size() * B * B, 0);
+        for (size_t k = 0; k < outs.size(); ++k) {
+            const Brick* up = outs[k].b->nbr[5];
+            if (outs[k].b->active || !up) continue;
+            for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) wetAbove[k * B * B + x + B * y] = up->fill[Idx(x, y, 0)] != 0;
+        }
+    }
     auto publishBrick = [&](PubOut& out) {
             Brick& b = *out.b;
             // (#454) Films dry in sleeping bricks too: a film under the spread limit never moves, and the kernels' evaporation
@@ -1603,7 +1615,7 @@ void RunJob() {
                             const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
                                                                         : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
                             if (!ground || (f > 2 && !filmThin)) continue;
-                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0)) continue; // water over it: deeper than a puddle
+                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : wetAbove[(size_t)(&out - outs.data()) * B * B + x + B * y] != 0)) continue; // water over it: deeper than a puddle
                             b.fill[i] = (uint8_t)(f <= 2 ? 0 : f - 1);
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
                             dried = true;
