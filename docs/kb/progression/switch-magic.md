@@ -1,6 +1,6 @@
 ---
 id: progression.switch-magic
-title: RAYLIBGAME_MAGIC (all magic, off by default)
+title: RAYLIBGAME_MAGIC (all magic, on by default; =0 turns off)
 kind: switch
 area: progression
 topics: [magic, env]
@@ -11,11 +11,9 @@ supersedes: []
 verified: 2026-12-04 b5be3c6c Progression
 status: reviewed
 ---
-`RAYLIBGAME_MAGIC`, read with `EnvFlag()` in `Magic_Enabled` (`src/space/magic.cpp`): unset, "", "0", "false", "off"
-are off.
-- **Default: off.** No siphons steered, no alchemy (`Alchemy_Install` runs only with it), no tome gating, and the
-  magic items (`magic_items.txt`) are not loaded (`src/space/main.cpp`).
-- **On:** needed by every `magic/` scenario.
+`RAYLIBGAME_MAGIC`, read with `EnvFlagOr(..., true)` in `Magic_Enabled` (`src/space/magic.cpp`): "0", "false", "off" are off; unset or empty is on.
+- **Default: on** (#3792, user ruling 2026-12-11; supersedes the Q5 playtest condition): siphons steer, `Alchemy_Install` runs, tome gating applies, the magic items (`magic_items.txt`) load (`src/space/main.cpp`).
+- **Off (`RAYLIBGAME_MAGIC=0`):** none of that; `magic/` scenarios need magic on (they set `RAYLIBGAME_MAGIC=1` in `s.env`, still valid).
 
 The magic part types (`ManaSiphon`, `Distillery`, `ManaMixer`, `TransmutationCircle`...) exist in `PartType` and
 `IsMachine` whether or not the flag is set; the flag gates behaviour, not the enum, so the protocol is the same

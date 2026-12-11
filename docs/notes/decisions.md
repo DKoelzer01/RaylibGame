@@ -852,3 +852,7 @@ before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `
 ## Combat abilities: default key is the apostrophe (user, 2026-12-11 02:20 CST, #3433)
 
 Act::Ability (cast the bound ability of the held weapon family) defaults to the apostrophe key; rebindable in Settings > Keys.
+
+## Magic on by default (user, 2026-12-11, #3792)
+
+Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.
