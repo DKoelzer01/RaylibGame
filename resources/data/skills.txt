@@ -123,6 +123,8 @@ effect light_landing fall_safe 0.10
 perk marathon athletics 2 2 1 "Marathon" "Walk 10% faster again"
 needs marathon long_stride
 effect marathon walk_speed 0.10
+perk spring athletics 2 1 5 "Spring" "Jump height +3% a rank"
+effect spring jump_speed 0.03
 perk cats_feet athletics 3 3 1 "Cat's Feet" "Landings are safe 20% faster again"
 needs cats_feet light_landing
 effect cats_feet fall_safe 0.20
@@ -163,6 +165,8 @@ perk balanced_grip blades 1 1 5 "Balanced Grip" "Blade swings 2% faster a rank"
 effect balanced_grip blades_speed 0.02
 perk wide_arc blades 2 1 4 "Wide Arc" "Blade sweep 5% wider a rank"
 effect wide_arc blades_arc 0.05
+perk lunge_step blades 2 1 5 "Lunge Step" "Dodges carry 5% farther a rank"
+effect lunge_step dodge_distance 0.05
 perk iron_wrist blades 3 1 10 "Iron Wrist" "Blade poise damage +3% a rank"
 effect iron_wrist blades_poise 0.03
 perk unbroken blades 4 1 8 "Unbroken" "Blade poise damage +3% a rank"
@@ -213,8 +217,12 @@ perk long_reach polearms 1 1 5 "Long Reach" "Polearm reach +4% a rank"
 effect long_reach polearms_reach 0.04
 perk spear_sweep polearms 2 1 5 "Sweep" "Polearm sweep 4% wider a rank"
 effect spear_sweep polearms_arc 0.04
+perk high_jump polearms 2 1 5 "High Jump" "Jump height +4% a rank"
+effect high_jump jump_speed 0.04
 perk haft_strike polearms 3 1 10 "Haft Strike" "Polearm poise damage +3% a rank"
 effect haft_strike polearms_poise 0.03
+perk vault polearms 3 1 1 "Vault" "Dodges carry 50% farther"
+effect vault dodge_distance 0.5
 perk reach_training polearms 4 1 10 "Reach Training" "Polearm reach +3% a rank"
 effect reach_training polearms_reach 0.03
 perk deadly_points polearms 5 1 10 "Deadly Points" "Polearm crit damage +3% a rank"
@@ -243,6 +251,8 @@ effect brawler free_melee_stamina 1
 effect brawler no_block 1
 perk swiftness knives_unarmed 5 1 10 "Swiftness" "Knife and fist swings 2% faster a rank"
 effect swiftness knives_unarmed_speed 0.02
+perk acrobat knives_unarmed 5 1 5 "Acrobat" "Dodges cost 5% less stamina a rank"
+effect acrobat dodge_stamina -0.05
 perk venom_blade knives_unarmed 5 1 1 "Venom Blade" "Every knife hit poisons; knife damage -15%"
 kind venom_blade keystone
 family venom_blade knives_unarmed
