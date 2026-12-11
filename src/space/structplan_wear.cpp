@@ -295,12 +295,18 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
                 occupied.insert(std::make_tuple(cell.first.x, cell.first.y, cell.first.z));
         }
 
+        // SpPad (called after wear) shifts parts by kBuildPad cells and doors by kBuildPad/2 bu.
+        // At grid=1 (cellsPerBu=1) the door bu shift (1) is less than the part bu shift (2), so the
+        // relative distance shrinks by 1 bu on the low side. Build the keepout in post-pad bu space
+        // to guarantee the test's >= 2 bu clearance after the pad.
+        const int padCells = 2; // kBuildPad: cells SpPad adds to every part origin
+        const int padDoorBu = padCells / 2; // bu SpPad adds to each door coord (cells/2 in SpPad)
         std::set<std::pair<int, int>> doorKeep;
         if (w < 0.6f) {
             for (const SpDoor& d : out.doors) {
                 for (int dx = -1; dx <= 1; ++dx)
                     for (int dz = -1; dz <= 1; ++dz)
-                        doorKeep.insert({ d.x + dx, d.y + dz });
+                        doorKeep.insert({ d.x + dx + padDoorBu, d.y + dz + padDoorBu });
             }
         }
 
@@ -310,12 +316,12 @@ void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed) {
         for (size_t k = 0; k < fallen.size() && placed < want; k += 4) {
             const Part& P = fallen[k];
             for (const auto& col : { std::make_pair(P.origin.x, P.origin.z),
-                                     std::make_pair(P.origin.x - 2, P.origin.z),
-                                     std::make_pair(P.origin.x + 2, P.origin.z),
-                                     std::make_pair(P.origin.x, P.origin.z - 2),
-                                     std::make_pair(P.origin.x, P.origin.z + 2) }) {
+                                     std::make_pair(P.origin.x - cellsPerBu, P.origin.z),
+                                     std::make_pair(P.origin.x + cellsPerBu, P.origin.z),
+                                     std::make_pair(P.origin.x, P.origin.z - cellsPerBu),
+                                     std::make_pair(P.origin.x, P.origin.z + cellsPerBu) }) {
                 const int cx = col.first, cz = col.second;
-                if (doorKeep.count({ SpBuIdx(cx, cellsPerBu), SpBuIdx(cz, cellsPerBu) })) continue;
+                if (doorKeep.count({ SpBuIdx(cx + padCells, cellsPerBu), SpBuIdx(cz + padCells, cellsPerBu) })) continue;
                 int y = -1;
                 for (int yy = 0; yy < 64; ++yy) {
                     if (occupied.count(std::make_tuple(cx, yy, cz))) continue;
@@ -837,12 +843,15 @@ TEST(StructWear, RubbleCapAndDoorways) {
                     }
                 }
 
-                // when wear < 0.6 no Rubble part's bu (origin floor-div 2) is within Chebyshev 1 of any out.doors
+                // when wear < 0.6 no Rubble part's bu (origin floor-div by grid unit) is within Chebyshev 1 of any out.doors
                 if (wear < 0.6f) {
+                    StructPlan p; std::string err;
+                    ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) << err;
+                    const int u = SpUnit(p);
                     for (size_t i = 0; i < out.parts.size(); ++i) {
                         if (out.roles[i] != SpRole::Rubble) continue;
-                        const int bx = out.parts[i].origin.x / 2;
-                        const int bz = out.parts[i].origin.z / 2;
+                        const int bx = out.parts[i].origin.x / u;
+                        const int bz = out.parts[i].origin.z / u;
                         for (const SpDoor& d : out.doors) {
                             const int dist = std::max(std::abs(bx - d.x), std::abs(bz - d.y));
                             EXPECT_GE(dist, 2) << c.culture << " seed " << seed << " rubble too close to door";
