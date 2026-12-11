@@ -70,9 +70,6 @@ SCENARIO("net/parry-stagger") {
     s.step("a thornback pinned 1.2 m from bob; a shield in his off hand", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         RealTime(); NetClient_Update(S.bob);
-        // The host save persists between runs: no stale thornback from a previous run is left to be rammed instead.
-        for (int i = Animals_Count() - 1; i >= 0; --i)
-            if (Animals_SpeciesOf(i).first == "thornback") Animals_Despawn(Animals_NetId(i));
         uint64_t bodyId = 0; DVec3 feet;
         if (!Host_PlayerLocal(c.world, Bob(), bodyId, feet) || bodyId != c.body->netId) {
             c.waitingFor("bob's player on the scenario body"); return false;
@@ -89,6 +86,9 @@ SCENARIO("net/parry-stagger") {
             const Vector3 dir = Vector3Normalize(Vector3Add(up, Vector3Scale(fwd, 1.2f / c.field->radius)));
             S.at = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
             S.face = Vector3Normalize(Vector3Subtract(feet.toFloat(), S.at)); // facing bob: a strike counts as in front
+            // The host save persists between runs: no stale thornback from a previous run is left to be rammed instead.
+            for (int i = Animals_Count() - 1; i >= 0; --i)
+                if (Animals_SpeciesOf(i).first == "thornback") Animals_Despawn(Animals_NetId(i));
             if (Animals_Spawn(c.world, *c.body, "thornback", S.at, 1, false, 0.01f) <= 0)
                 return false; // none made (Ground failed, terrain not loaded yet): retry next tick
             S.net = Animals_NetId(Animals_Count() - 1); // the thornback just pushed back
