@@ -255,8 +255,11 @@ namespace {
         const Vector3 up = Vector3Normalize(originL.toFloat());
         const Vector3 o = originL.toFloat();
         float groundAt = 0.0f;
-        for (float s = 30.0f; s > -60.0f; s -= 0.1f)
-            if (body.densityAt(Vector3Add(o, Vector3Scale(up, s))) >= ISO_LEVEL) { groundAt = s; break; }
+        const float seaR = body.field ? body.field->seaLevelRadius() : 0.0f; // (#3503) a splashdown floats: the sea surface is the ground, as for contacts
+        for (float s = 30.0f; s > -60.0f; s -= 0.1f) {
+            const Vector3 q = Vector3Add(o, Vector3Scale(up, s));
+            if (body.densityAt(q) >= ISO_LEVEL || (seaR > 0.0f && Vector3Length(q) < seaR)) { groundAt = s; break; }
+        }
         const Vector3 base = Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize));
         std::unique_ptr<Plot> plot = veh->plots->release(plotPtr);
         plot->origin = DVec3(base);
