@@ -16,6 +16,6 @@ questions (user, 2026-12-08 ...)". Add new questions here as they come up.
   entry.
 
 ## Design still to do (not questions for Dewey yet)
-- Phase V: what each Vigil answer needs per track, escalation and its ceiling, the fail-state setting, whether the
-  star sandbox opens after every answer, and how it fits Plan 13's "the first jump ends the main ladder" (#3662).
+- Phase V: what each Vigil answer needs per track, escalation and its ceiling, and the fail-state setting (#3662).
+  Answered 2026-12-11: the Vigil gates the first jump (resolving the crisis by any answer opens it; space.md amended).
 - Phases III-IV: tiers T7-T13 for all four tracks (#3664 (design phases III-IV)).

@@ -26,9 +26,10 @@ It is the power of place (ley lines, weather, geology). The magic-only route's m
 parts; magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional extras that unlock only after both
 systems progress. Late magic (T7-T15) is a planet-wide ley grid plus spell mastery, and the Vigil seal at T14 draws on
 both. Drawn glyphs return for rituals, runes and wards (sigil + rings circles, inks and a wand). "Nothing on the core
-path needs magic" still holds for tech; magic now needs no tech either. Open conflict: the machines table below powers
-the distillery (LV), transmutation chamber (LV/MV), mana mixer and infusion coil (MV) with EU and gates some on
-research nodes; each needs a mana-driven form or becomes magi-tech (to design).
+path needs magic" still holds for tech; magic now needs no tech either. Ruling 2026-12-11 (#3794 (magic-only
+machines and magi-tech)): the EU-powered machines in the table below (distillery, transmutation chamber LV/MV, mana
+mixer, infusion coil, mana dynamo) all become magi-tech: they stay EU-powered behind the both-routes gate. The
+magic-only route gets new essence and ley machines instead.
 
 ## Design
 Principles (section 0): mana comes from the simulated world (geology, water, heat, weather, geodes); plain English

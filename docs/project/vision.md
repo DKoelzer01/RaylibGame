@@ -29,7 +29,8 @@ building, mastering and exploring, never from one hand action repeated beyond a 
 ## Win condition (2026-12-11, #3662 (define what finishes the game))
 Resolve the crisis of the Vigil relic. A player wakes it by reaching and touching it (T14); any one of four answers
 resolves it: fold it away (tech), seal it (magic), destroy it (combat), negotiate (civ). By default it cannot be lost:
-unresolved, it escalates to a ceiling and holds; a world-creation setting adds a fail state. Details are phase V design.
+unresolved, it escalates to a ceiling and holds; a world-creation setting adds a fail state. Resolving it opens the
+first interstellar jump. Details are phase V design.
 
 ## Pillars
 1. **Progression ladder.** Tiers 0-7 on Terra (T0 Primitive, T1 Copper and bronze, T2 Iron and rotation, T3 Steam and
@@ -78,5 +79,6 @@ The AI playtesters (#3086) are mainly tooling; they will likely become the backb
 OpenGL 4.3 required (#185); doubles for positions; fixed 60 Hz sim steps.
 
 ## Out of scope (as ruled)
-Story campaign (light framing at the ending is in, 2026-12-11); skills gating tech; peer-to-peer lockstep; nutrition and
-spoilage. Drawn-glyph magic left this list on 2026-12-11.
+Story campaign (light framing at the ending is in, 2026-12-11); skills gating tech; peer-to-peer lockstep; nutrition.
+Drawn-glyph magic left this list on 2026-12-11, and so did spoilage: light spoilage (planned), simple food spoilage that
+settlers' food stock needs too, countered by the stasis and tidy-and-keep wards.

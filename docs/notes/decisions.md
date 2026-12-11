@@ -886,9 +886,10 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
   ceiling and holds there. A world-creation setting adds a real fail state (details to design).
 - **Story: light framing.** A few authored beats (a message when the relic wakes, a short sequence at the resolution);
   still no campaign. Amends "no story campaign" slightly.
+- **The Vigil gates the first jump** (user, later 2026-12-11): resolving the crisis, by any answer, is what opens the
+  first interstellar jump. Amends Plan 13's "the first jump ends the main ladder" (space.md).
 - Still to design (phase V, with #3663 and #3664 (design phases III-IV)): what each answer needs per track, escalation
-  and its ceiling, the fail-state setting, whether the star sandbox opens after every answer or only after the fold, and
-  how the answers fit Plan 13's "the first jump ends the main ladder" and endgame.md.
+  and its ceiling, the fail-state setting, and how the answers fit endgame.md.
 
 ## Tier gates: milestones from any track (user, 2026-12-11, #3663 (every tier gate opens on N milestones); drafts `Z:\claude-media\notes\design\2026-12-11-keystones-phase1-draft.md` and `-phase2-draft.md`)
 - **Naming:** tier gates are **milestones**. The drafts and early comments say "keystone"; skills.md keeps "keystone"
@@ -983,3 +984,14 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
    hostiles), updraft/path (mobility), tidy and keep (QoL: gathers drops, stops spoiling, keeps weather off).
 8. Spread T3-T6: hand-charged simple forms early (keep-out and tidy at T3, path at T4); pipe-fed stronger forms with
    smite at T5-T6; more kinds later. Wards are drawn glyph circles like rituals.
+
+## Conflicts from the rulings docs pass (user, 2026-12-11, relayed by the coordinator; PR #3800 (record the 2026-12-10/11 design rulings))
+- **Magi-tech machines (#3794 (magic-only machines and magi-tech)):** every EU-powered magic machine (distillery,
+  transmutation chamber LV/MV, mana mixer, infusion coil, mana dynamo) becomes magi-tech: it stays EU-powered behind
+  the both-routes gate. The magic-only route gets new essence and ley machines instead.
+- **Light spoilage (planned):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
+  and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
+  stays out.
+- **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
+  condition: the Vigil crisis"; space.md amended).
+- The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.
