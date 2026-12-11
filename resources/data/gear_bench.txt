@@ -7,3 +7,26 @@ salvage | 4 | 5 | 12
 salvage | 5 | 8 | 20
 # affix | Uncommon shards the bench takes to add one chosen affix to a plain item, at item tier 0 and tier 7 (GUESS). The item becomes Uncommon (r=1, one affix).
 affix | 2 | 6
+# reroll | rarity 1..5 | shards of that same rarity a reroll costs (GUESS)
+reroll | 1 | 1
+reroll | 2 | 2
+reroll | 3 | 3
+reroll | 4 | 4
+reroll | 5 | 6
+# raise | target rarity 2..4 | shards of the TARGET rarity a raise by one rarity costs (GUESS; Ancient needs Ancient essence, which does not exist yet, so no row 5)
+raise | 2 | 3
+raise | 3 | 4
+raise | 4 | 6
+# (#3354) socket | rarity | shards for one socket; rarity 0 is a plain copy. Costs rise with rarity: 2/2/3/4/6/8 for rarity 0..5 (user-confirmed 2026-12-10).
+socket | 0 | 2
+socket | 1 | 2
+socket | 2 | 3
+socket | 3 | 4
+socket | 4 | 6
+socket | 5 | 8
+# transfer | rarity 1..5 | shards of the SOURCE copy's rarity an affix transfer costs (confirmed by the user 2026-12-10; above a reroll because the source copy is consumed)
+transfer | 1 | 2
+transfer | 2 | 3
+transfer | 3 | 4
+transfer | 4 | 6
+transfer | 5 | 8

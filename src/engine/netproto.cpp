@@ -463,12 +463,44 @@ static void ReadBelt(NetReader& r, NetPartOp op, NetBelt& b) {
         v = (int32_t)s;
     }
 }
+// (#3405) Micro: bits of 1/16 cell. A Stamp (mode 2) is a request only - the host expands the name into boxes itself, so a
+// PlotEdit always carries the boxes. request: false reads a PlotEdit.
+static void WriteMicro(NetWriter& w, const NetMicro& u) {
+    w.u8(u.mode); w.u8(u.material); w.u8(u.orient); w.vari(u.x); w.vari(u.y); w.vari(u.z);
+    if (u.mode == 2) { w.str(u.stamp); return; }
+    const size_t n = std::min(u.boxes.size(), kNetMicroBoxesMax); // a request never asks for more than one message carries
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) { const NetMicroBox& b = u.boxes[i]; w.u8(b.ox); w.u8(b.oy); w.u8(b.oz); w.u8(b.sx); w.u8(b.sy); w.u8(b.sz); }
+}
+static void ReadMicro(NetReader& r, NetMicro& u, bool request) {
+    u = NetMicro{};
+    u.mode = r.u8(); u.material = r.u8(); u.orient = r.u8();
+    const int64_t x = r.vari(), y = r.vari(), z = r.vari();
+    if (u.mode > 2) r.ok = false;
+    if (u.mode == 2 && !request) r.ok = false; // a stamp is the client's ask, never the host's edit
+    if ((u.orient & 0x7F) >= 24) r.ok = false; // bit 7 is the mirror, not an orientation
+    if (std::llabs(x) > 16000000 || std::llabs(y) > 16000000 || std::llabs(z) > 16000000) r.ok = false; // plot bits: 1000000 cells * 16
+    u.x = (int32_t)x; u.y = (int32_t)y; u.z = (int32_t)z;
+    if (u.mode == 2) {
+        u.stamp = r.str(32);
+        if (u.stamp.empty() || u.stamp.size() > 32) r.ok = false;
+        return;
+    }
+    const uint64_t n = r.varu();
+    if (n == 0 || n > kNetMicroBoxesMax) { r.ok = false; return; }
+    u.boxes.resize((size_t)n);
+    for (NetMicroBox& b : u.boxes) {
+        b.ox = r.u8(); b.oy = r.u8(); b.oz = r.u8(); b.sx = r.u8(); b.sy = r.u8(); b.sz = r.u8();
+        if (b.sx == 0 || b.sy == 0 || b.sz == 0 || b.sx > 64 || b.sy > 64 || b.sz > 64) r.ok = false; // a box is 1..64 bits
+    }
+}
 static void ReadAnchor(NetReader& r, float a[3]) { a[0] = r.f32(); a[1] = r.f32(); a[2] = r.f32(); for (int i = 0; i < 3; ++i) if (!(std::fabs(a[i]) < 1e8f)) r.ok = false; }
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::Place) { if (m.plot == 0) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); } WritePart(w, m.part); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPartRequest& m) {
@@ -481,6 +513,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::Place) { if (m.plot == 0) ReadAnchor(r, m.anchor); ReadPart(r, m.part); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
+    else if (m.op == NetPartOp::Micro) { if (m.plot == 0) r.ok = false; ReadMicro(r, m.micro, true); } // (#3405) into a plot there is
     else {
         const uint64_t i = r.varu();
         if (i > 0xFFFFFFFFull || m.plot == 0) r.ok = false;
@@ -503,6 +536,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) { w.f32(m.anchor[0]); w.f32(m.anchor[1]); w.f32(m.anchor[2]); }
     else if (m.op == NetPartOp::Place) WritePart(w, m.part);
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
 }
 bool NetRead(NetReader& r, MsgPlotEdit& m) {
@@ -517,6 +551,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     if (m.op == NetPartOp::NewPlot) ReadAnchor(r, m.anchor);
     else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
+    else if (m.op == NetPartOp::Micro) ReadMicro(r, m.micro, false); // (#3405) the host's expanded boxes
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
     return Done(r);
 }
@@ -822,7 +857,11 @@ bool NetProto_Test() {
               fabs(b.entries[0].pos.y - a.entries[0].pos.y) < 0.001 && fabs(b.entries[0].health - 17.5f) < 0.06f && b.entries[0].flags == 3 && b.removed == a.removed, "animals");
         samples.push_back(s);
         MsgAnimalHit h{ 0x2000000000000005ull, 0, 3 }, hb; std::vector<uint8_t> s2; // (#1509) a heavy hit from behind
-        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3, "animal hit (flags)"); samples.push_back(s2);
+        check(RoundTrip(h, hb, &s2) && hb.netId == h.netId && hb.action == 0 && hb.flags == 3 && hb.item.empty() && hb.data.empty(), "animal hit (flags)"); samples.push_back(s2);
+        MsgAnimalHit hr{ 0x2000000000000005ull, 0, 0, "weapon_sword", "r=2;a=add_heat:2000" }, hrb; // (#3472) the held copy's record
+        check(RoundTrip(hr, hrb) && hrb.item == "weapon_sword" && hrb.data == "r=2;a=add_heat:2000", "animal hit (record)");
+        MsgAnimalHit hx = hr, hxb; hx.data = "a b=c";
+        check(!RoundTrip(hx, hxb), "animal hit: a malformed record is a malformed message (#3472)");
         MsgDamage dm{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull }, db; std::vector<uint8_t> s3;
         check(RoundTrip(dm, db, &s3) && db.amount == 8.0f && db.kind == 2 && db.hasSource && db.knockback == 3.0f && db.sourceId == dm.sourceId && fabs(db.local.y - 60000.0) < 0.001, "damage"); samples.push_back(s3);
         { // (#1343, #1364) creature shots and events
@@ -842,11 +881,13 @@ bool NetProto_Test() {
             check(!NetRead(br, bad), "creature fx: a shot kind past the table is malformed");
         }
         { // (#1222) a throw or shot from a joined player
-            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, 5 }, b; std::vector<uint8_t> s;
+            MsgFire a{ 2ull, DVec3(1.25, 60001.5, -4.0), { 0.6f, 0.0f, 0.8f }, 0.75f, "weapon_spear", "r=2;a=add_heat:2000" }, b; std::vector<uint8_t> s;
             check(RoundTrip(a, b, &s) && b.body == 2ull && fabs(b.pos.y - 60001.5) < 0.001 && fabs(b.dir.x - 0.6f) < 1e-3f && fabs(b.dir.z - 0.8f) < 1e-3f &&
-                  fabs(b.draw - 0.75f) < 0.005f && b.cell == 5, "fire");
-            MsgFire nc = a, nb; nc.cell = -1;
-            check(RoundTrip(nc, nb) && nb.cell == -1, "fire: no cell round-trips as -1 (#3397)");
+                  fabs(b.draw - 0.75f) < 0.005f && b.item == "weapon_spear" && b.data == "r=2;a=add_heat:2000", "fire");
+            MsgFire nc = a, nb; nc.item.clear(); nc.data.clear();
+            check(RoundTrip(nc, nb) && nb.item.empty() && nb.data.empty(), "fire: no record round-trips empty (#3472)");
+            MsgFire bad = a, badb; bad.data = "a b=c";
+            check(!RoundTrip(bad, badb), "fire: a malformed record is a malformed message (#3472)");
             samples.push_back(s);
             MsgFire z{ 2ull, DVec3(0.0, 60000.0, 0.0), { 0.0f, 0.0f, 0.0f }, 0.0f }, zb;
             check(!RoundTrip(z, zb), "fire: no aim is malformed");
@@ -1011,7 +1052,15 @@ bool NetProto_Test() {
       MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
       MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
     { MsgGearBench a{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 2 && b.item == "weapon_sword" && b.data == "h=bronze;g=wood;b=bronze" && b.affix == "dmg_pct", "gear bench (#3353)"); samples.push_back(s);
-      MsgGearBench bad3{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 3 is malformed (#3353)");
+      MsgGearBench bad3{ 7, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b3; check(!RoundTrip(bad3, b3), "gear bench: op 7 is malformed (#3353)");
+      MsgGearBench tr{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "weapon_sword", "h=iron;g=wood;b=iron" }, trb; check(RoundTrip(tr, trb) && trb.op == 5 && trb.item == tr.item && trb.data == tr.data && trb.item2 == "weapon_sword" && trb.data2 == "h=iron;g=wood;b=iron" && trb.affix.empty(), "gear bench: op 5 transfer carries the target record (#3354)");
+      MsgGearBench tre{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "", "h=iron;g=wood;b=iron" }, treb; check(!RoundTrip(tre, treb), "gear bench: op 5 with an empty target item is malformed (#3354)");
+      MsgGearBench trb2{ 5, "weapon_sword", "h=bronze;g=wood;b=bronze;r=2;a=dmg_pct:100", "", "weapon_sword", "not a record" }, trbb; check(!RoundTrip(trb2, trbb), "gear bench: op 5 with a bad target record is malformed (#3354)");
+      MsgGearBench plain4{ 4, "weapon_sword", "h=bronze;g=wood;b=bronze", "", "ignored", "ignored" }, p4; check(RoundTrip(plain4, p4) && p4.item2.empty() && p4.data2.empty(), "gear bench: ops 1-4 do not carry a target record (#3354)");
+      MsgGearBench rr{ 3, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, rrb; check(RoundTrip(rr, rrb) && rrb.op == 3 && rrb.affix.empty(), "gear bench: op 3 reroll needs no affix (#3354)");
+      MsgGearBench rs{ 4, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, rsb; check(RoundTrip(rs, rsb) && rsb.op == 4, "gear bench: op 4 raise needs no affix (#3354)");
+      MsgGearBench rsEmpty{ 4, "", "h=bronze;g=wood;b=bronze", "" }, rse; check(!RoundTrip(rsEmpty, rse), "gear bench: op 4 with an empty item is malformed (#3354)");
+      MsgGearBench sk{ 6, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, skb; check(RoundTrip(sk, skb) && skb.op == 6 && skb.affix.empty(), "gear bench: op 6 socket needs no affix (#3354)");
       MsgGearBench bad0{ 0, "weapon_sword", "h=bronze;g=wood;b=bronze", "dmg_pct" }, b0; check(!RoundTrip(bad0, b0), "gear bench: op 0 is malformed (#3353)");
       MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
       MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
@@ -1075,8 +1124,8 @@ bool NetRead(NetReader& r, MsgAnimals& m) {
     for (uint64_t i = 0; i < k && r.ok; ++i) m.removed.push_back(r.varu());
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); } // (#1509) flags
-bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); if (m.action > 2 || m.flags > 3) r.ok = false; return Done(r); } // (#1509)
+void NetWrite(NetWriter& w, const MsgAnimalHit& m) { Id(w, NetMsg::AnimalHit); w.varu(m.netId); w.u8(m.action); w.u8(m.flags); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } // (#1509) flags; (#3472) the held copy's record
+bool NetRead(NetReader& r, MsgAnimalHit& m) { m.netId = r.varu(); m.action = r.u8(); m.flags = r.u8(); m.item = r.str(64); m.data = r.str(255); if (m.action > 2 || m.flags > 3 || !ItemData::Valid(m.data)) r.ok = false; return Done(r); } // (#1509); (#3472) a malformed record is a malformed message
 // (#1343, #1364) Creature shots and events.
 void NetWrite(NetWriter& w, const MsgCreatureFx& m) {
     Id(w, NetMsg::CreatureFx);
@@ -1499,11 +1548,12 @@ bool NetRead(NetReader& r, MsgTeamState& m) {
 void NetWrite(NetWriter& w, const MsgFire& m) {
     Id(w, NetMsg::Fire); w.varu(m.body); w.pos(m.pos); w.f32(m.dir.x); w.f32(m.dir.y); w.f32(m.dir.z);
     w.u8((uint8_t)std::lround(std::clamp(m.draw, 0.0f, 1.0f) * 255.0f));
-    w.varu(m.cell >= 0 && m.cell < 4096 ? (uint64_t)m.cell + 1 : 0); // (#3397) cell + 1; 0 = none
+    w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); // (#3472) the copy fired as its record (as MsgGearBench)
 }
 bool NetRead(NetReader& r, MsgFire& m) {
     m.body = r.varu(); m.pos = r.pos(); m.dir.x = r.f32(); m.dir.y = r.f32(); m.dir.z = r.f32(); m.draw = r.u8() / 255.0f;
-    const uint64_t cell1 = r.varu(); m.cell = cell1 >= 1 && cell1 <= 4096 ? (int)cell1 - 1 : -1; // (#3397) out of range = none
+    m.item = r.str(64); m.data = r.str(255);
+    if (!ItemData::Valid(m.data)) r.ok = false; // (#3472) a malformed record is a malformed message
     const float len2 = m.dir.x * m.dir.x + m.dir.y * m.dir.y + m.dir.z * m.dir.z;
     if (!(len2 > 0.81f && len2 < 1.21f)) r.ok = false; // (an aim is a unit vector; NaN fails too)
     return Done(r);
@@ -1533,7 +1583,8 @@ bool NetRead(NetReader& r, MsgTomePages& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) m.pages.push_back(r.str(kMaxTomePageId));
     return Done(r);
 }
-// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
+// (#2595) A program's characters (spellgraph.h's text): [a-z0-9:@_/,.-]. Anything else is malformed.
+static bool FocusProgramChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '@' || c == '_' || c == '/' || c == ',' || c == '.' || c == '-'; }
 // (#2595) inscribe a spell program into a slot of a focus
 void NetWrite(NetWriter& w, const MsgFocusEdit& m) {
     Id(w, NetMsg::FocusEdit); w.str(m.item.substr(0, kMaxFocusItemId)); w.varu(m.book); w.u8(m.slot); w.str(m.program.substr(0, kMaxFocusProgram));
@@ -1598,8 +1649,8 @@ void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend);
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
 bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
-void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); } // (#3353)
-bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; return Done(r) && (op == 1 || op == 2) && !m.item.empty() && (op == 1 || !m.affix.empty()) && ((m.op = (uint8_t)op), true); } // (#3353)
+void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); if (m.op == 5) { w.str(m.item2.substr(0, 64)); w.str(m.data2.substr(0, 255)); } } // (#3353; op 5 adds the target copy, #3354)
+bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; m.item2.clear(); m.data2.clear(); if (op == 5) { m.item2 = r.str(64); m.data2 = r.str(255); if (!ItemData::Valid(m.data2)) r.ok = false; } return Done(r) && (op >= 1 && op <= 6) && !m.item.empty() && (op != 2 || !m.affix.empty()) && (op != 5 || !m.item2.empty()) && ((m.op = (uint8_t)op), true); } // (#3353; ops 3 and 4, reroll and raise, need no affix: #3354; op 5, transfer, adds the target record; op 6 is the bench socket (#3354))
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1635,6 +1686,17 @@ TEST(NetProto, SelfTestEveryMessageRoundTrips) {
     const bool ok = NetProto_Test();
     const std::string out = testing::internal::GetCapturedStdout();
     EXPECT_TRUE(ok) << out;
+}
+
+TEST(NetProto, GearBenchSocketOpRoundTrips) {
+    MsgGearBench a{ 6, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.op, 6);
+    EXPECT_EQ(b.item, "weapon_sword");
+    EXPECT_TRUE(b.affix.empty());
+
+    MsgGearBench seven{ 7, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, sevenOut;
+    EXPECT_FALSE(RoundTrip(seven, sevenOut));
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {
@@ -1718,6 +1780,69 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+// (#3405) Micro: bits of 1/16 cell, a request into a plot there is, a Stamp only as a request (the host expands it).
+TEST(NetProto, MicroRoundTrip) {
+    MsgPartRequest q, back; q.seq = 8; q.op = NetPartOp::Micro; q.body = 2; q.plot = 3;
+    q.micro.mode = 0; q.micro.material = 7; q.micro.orient = 5; q.micro.x = -17; q.micro.y = 40; q.micro.z = 99999;
+    q.micro.boxes = { { 0, 0, 0, 16, 16, 16 }, { 3, 255, 200, 1, 2, 64 } };
+    EXPECT_TRUE(RoundTrip(q, back)) << "an Add request with two boxes";
+    EXPECT_EQ(back.op, NetPartOp::Micro);
+    EXPECT_EQ(back.plot, 3);
+    EXPECT_EQ(back.micro.mode, 0);
+    EXPECT_EQ(back.micro.material, 7);
+    EXPECT_EQ(back.micro.orient, 5);
+    EXPECT_EQ(back.micro.x, -17);
+    EXPECT_EQ(back.micro.y, 40);
+    EXPECT_EQ(back.micro.z, 99999);
+    ASSERT_EQ(back.micro.boxes.size(), 2u);
+    EXPECT_EQ(back.micro.boxes[0].ox, 0); EXPECT_EQ(back.micro.boxes[0].sx, 16);
+    EXPECT_EQ(back.micro.boxes[1].oy, 255); EXPECT_EQ(back.micro.boxes[1].sz, 64);
+    q.micro.mode = 2; q.micro.orient = (uint8_t)(0x80 | 3); q.micro.stamp = "sill"; // a Stamp: mirrored, the host expands it
+    EXPECT_TRUE(RoundTrip(q, back)) << "a Stamp request";
+    EXPECT_EQ(back.micro.mode, 2);
+    EXPECT_EQ(back.micro.orient, (uint8_t)(0x80 | 3));
+    EXPECT_EQ(back.micro.stamp, "sill");
+    MsgPlotEdit e, eb; e.session = 2; e.seq = 8; e.op = NetPartOp::Micro; e.body = 2; e.plot = 9;
+    e.micro.mode = 0; e.micro.material = 7; e.micro.orient = 5; e.micro.x = -17; e.micro.y = 40; e.micro.z = 99999;
+    e.micro.boxes = { { 0, 0, 0, 16, 16, 16 }, { 3, 255, 200, 1, 2, 64 }, { 16, 16, 16, 8, 8, 8 } };
+    EXPECT_TRUE(RoundTrip(e, eb)) << "the host's expanded boxes";
+    EXPECT_EQ(eb.micro.boxes.size(), 3u);
+    EXPECT_EQ(eb.micro.boxes[2].sx, 8);
+    // Bad inputs never read as valid.
+    MsgPlotEdit bad = e; bad.micro.mode = 2; bad.micro.stamp = "sill";
+    EXPECT_FALSE(RoundTrip(bad, eb)) << "a Stamp is a request, not an edit";
+    MsgPartRequest many; many.seq = 8; many.op = NetPartOp::Micro; many.body = 2; many.plot = 3;
+    many.micro.mode = 0; many.micro.material = 7; many.micro.orient = 5; many.micro.x = -17; many.micro.y = 40; many.micro.z = 99999;
+    many.micro.boxes.assign(kNetMicroBoxesMax + 1, NetMicroBox{}); // 65 boxes, written raw (a writer would clamp to 64)
+    { // written raw: the reader's box count is what the message says, not what a writer would clamp to
+        NetWriter w; Id(w, NetMsg::PartRequest); w.u32(many.seq); w.u8((uint8_t)many.op); w.varu(many.body); w.varu(many.plot);
+        w.u8(many.micro.mode); w.u8(many.micro.material); w.u8(many.micro.orient); w.vari(many.micro.x); w.vari(many.micro.y); w.vari(many.micro.z);
+        w.varu(many.micro.boxes.size());
+        for (const NetMicroBox& b : many.micro.boxes) { w.u8(b.ox); w.u8(b.oy); w.u8(b.oz); w.u8(b.sx); w.u8(b.sy); w.u8(b.sz); }
+        NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+        MsgPartRequest mb;
+        EXPECT_FALSE(NetRead(r, mb)) << "more boxes than one message carries";
+    }
+    MsgPartRequest thin; thin.seq = 8; thin.op = NetPartOp::Micro; thin.body = 2; thin.plot = 3;
+    thin.micro.mode = 0; thin.micro.material = 7; thin.micro.orient = 5; thin.micro.x = -17; thin.micro.y = 40; thin.micro.z = 99999;
+    thin.micro.boxes = { { 0, 0, 0, 0, 16, 16 } };
+    EXPECT_FALSE(RoundTrip(thin, back)) << "a box of no size at all";
+}
+
+// (#3405) The new op is its own branch: the parts around it still read as before.
+TEST(NetProto, MicroOpsLeaveOthersAlone) {
+    MsgPartRequest q, back; q.seq = 4; q.op = NetPartOp::Place; q.body = 2; q.plot = 0; q.anchor[0] = 12.5f; q.anchor[1] = 59991.123f; q.anchor[2] = -3.0f;
+    q.part = { 1, -3, 7, 120, 5, 2 };
+    EXPECT_TRUE(RoundTrip(q, back)) << "a Place request still reads";
+    EXPECT_EQ(back.op, NetPartOp::Place);
+    EXPECT_EQ(back.part.type, 1);
+    EXPECT_EQ(back.part.x, -3);
+    MsgPlotEdit e, eb; e.session = 2; e.seq = 4; e.op = NetPartOp::Remove; e.body = 2; e.plot = 9; e.partIndex = 17;
+    EXPECT_TRUE(RoundTrip(e, eb)) << "a Remove edit still reads";
+    EXPECT_EQ(eb.op, NetPartOp::Remove);
+    EXPECT_EQ(eb.partIndex, 17);
 }
 
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
