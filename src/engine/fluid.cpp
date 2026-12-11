@@ -124,14 +124,17 @@ inline long long FilmHoldSteps() { static const long long h = getenv("RAYLIBGAME
 // at W4a's speed), down to once a second for thousands (a big pool's nudges cost ~10 ms a tick, #669).
 int awakeBricksLast = 0; // as of the last publish
 inline int LevelEvery() { return awakeBricksLast < 300 ? 15 : awakeBricksLast < 1500 ? 30 : 60; }
-// Bricks classified per step, in parallel on the worker pool (each a few ms). A fixed count, not a time budget: which bricks
-// are ready after a step must not depend on the machine (CPU and GPU lockstep, the state hash). A dig that wakes a big body
-// queues ~1350 bricks; 24 at once stalled the step ~70 ms (#3618), so they drain over ~340 steps (~8 s) instead; a brick
-// waiting stays unready (asleep, its water untouched). GUESS: 4, to keep the step near its ~17 ms floor; measured in #3618.
-constexpr int kInitPerStepDefault = 4;
-inline int InitPerStep() { // A/B: RAYLIBGAME_FLUID_INIT=<bricks a step>
-    static const int n = [] { const char* e = getenv("RAYLIBGAME_FLUID_INIT"); return e ? std::max(1, atoi(e)) : kInitPerStepDefault; }();
-    return n;
+// Bricks classified per step, in parallel on the worker pool (each a few ms). A count, not a time budget: which
+// bricks are ready after a step must not depend on the machine (CPU and GPU lockstep, the state hash). A dig that
+// wakes a big body queues ~1350 bricks; 24 at once stalled the step ~70 ms (#3618), so a big queue drains at 4 a
+// step (~12 ms); a small queue (a pour, a small dig) drains at the old 24 (#3635: at 4 a step poured water waited
+// unclassified behind the queue and did not pool). Counts only, never wall time; the order is unchanged.
+constexpr int kInitPerStepDefault = 4; // a big queue: bricks a step
+constexpr int kInitPerStepFast = 24;   // a small queue: the pre-#3618 pace
+constexpr int kInitSmallQueue = 48;    // bricks waiting: at or below this, the fast pace
+inline int InitPace(int pending) {     // bricks a step while `pending` wait (RAYLIBGAME_FLUID_INIT=<n> forces n)
+    static const int forced = [] { const char* e = getenv("RAYLIBGAME_FLUID_INIT"); return e ? std::max(1, atoi(e)) : 0; }();
+    return forced ? forced : (pending <= kInitSmallQueue ? kInitPerStepFast : kInitPerStepDefault);
 }
 // Bricks per site: 4096 of 1 m cells; smaller cells need more for the same water surface (1/cell^2), at most 32768 (~1.2 GB
 // of CPU bricks: W4c #642).
@@ -1474,10 +1477,13 @@ void RunJob() {
     // this job waits for them, so nothing else touches the site meanwhile.
     struct Work { Site* s; Brick* b; const BodyRef* ref; uint8_t faces = 0; };
     std::vector<Work> work;
+    int queued = 0;
+    for (const auto& s : sites) queued += (int)s->pending.size();
+    const int pace = InitPace(queued);
     for (auto& s : sites) {
         auto rit = refs.find(s->body);
         if (rit == refs.end()) continue;
-        while (!s->pending.empty() && (int)work.size() < InitPerStep()) {
+        while (!s->pending.empty() && (int)work.size() < pace) {
             Brick* b = s->pending.front(); s->pending.pop_front();
             if (b->ready) continue;
             bool dup = false;
@@ -3831,6 +3837,12 @@ TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
 }
 TEST(Fluid, TheInitPaceDefaultIsFourBricksAStep) {
     EXPECT_EQ(kInitPerStepDefault, 4) << "#3618: classifying 24 bricks at once stalled the step ~70 ms; the pace is 4 a step";
+}
+TEST(Fluid, TheInitPaceDrainsSmallQueuesAtTwentyFourAndBigQueuesAtFour) {
+    EXPECT_EQ(InitPace(0), 24);
+    EXPECT_EQ(InitPace(kInitSmallQueue), 24) << "a pour's queue drains at the old pace (#3635)";
+    EXPECT_EQ(InitPace(kInitSmallQueue + 1), 4) << "a big dig's queue stays at 4 a step (#3618)";
+    EXPECT_EQ(InitPace(1350), 4);
 }
 
 // #3511: the levelling pass's search by brick marks finds each body as the search by cell keys it replaced did: the same
