@@ -916,7 +916,6 @@ TEST(StructRelief, WindowBoxes) {
                 for (const Int3& n : nbrs) {
                     auto it = owner.find({ n.x, n.y, n.z });
                     if (it == owner.end()) continue;
-                    const Part& q = out.parts[it->second];
                     if (isFoliage(out, it->second)) continue; // a neighbouring lump of foliage is not the wall
                     ++againstWall;
                     break;
@@ -1589,6 +1588,7 @@ TEST(StructRelief, LogTrimToPlanks) {
     EXPECT_EQ(out.parts[0].material, (uint8_t)plankM);
     EXPECT_EQ(out.parts[1].material, (uint8_t)plankM);
     EXPECT_EQ(out.parts[2].material, (uint8_t)plankM);
+    EXPECT_EQ(out.parts[3].material, (uint8_t)logM); // (#3244 part 11) the Block keeps its log: only cut shapes show plank end grain
 }
 TEST(StructRelief, GridOneJettyCorbelsBraces) {
     // (#3563) grid = 1: the jetty cladding, corbels and braces find the 1-cell Cube walls at u = 1. The three

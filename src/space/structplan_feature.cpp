@@ -31,7 +31,8 @@ int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V, int u) {
 
 // (#3244 D4) One stack (role Column) at the given bu end, from cell y 0 to top (cells); false when a cell is taken
 // (inside a volume rect or held by an existing part's footprint): nothing is added then. The chimney is a 1 x 2 cell
-// Cube column hugging the end wall (2 cells across the ridge, 1 cell of depth), the smokestack a 2x2x2 Block stack.
+// Cube column hugging the end wall (2 cells across the ridge, 1 cell of depth), the smokestack a stack of
+// SpUnitPart(u) (Block at u = 2, 1x1x1 Cube at u = 1).
 static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uint8_t plinthM, uint8_t accentM, uint8_t trimM,
                      bool chimney, bool plusSide, bool alongX, int plinthCourses, int u) {
     // Occupancy: every cell of every existing part (parts added earlier this call are in out.parts too).
@@ -71,12 +72,12 @@ static bool AddStack(SpBuilt& out, const SpMass& m, int bx, int bz, int top, uin
         }
         return true;
     }
-    // n = (top + u - 1) / u Blocks, origin (u*bx, u*c, u*bz), c in 0..n-1.
+    // n = (top + u - 1) / u SpUnitPart(u) parts, origin (u*bx, u*c, u*bz), c in 0..n-1.
     const int n = (top + u - 1) / u;
     for (int c = 0; c < n; ++c) {
         uint8_t mat = plinthM;
         if (c % 4 == 3 && c > 0) mat = trimM;
-        out.parts.push_back(Part{ PartType::Block, { u * bx, u * c, u * bz }, 0, mat });
+        out.parts.push_back(Part{ SpUnitPart(u), { u * bx, u * c, u * bz }, 0, mat });
         out.roles.push_back(SpRole::Column);
     }
     return true;
@@ -243,6 +244,24 @@ TEST(StructShell, AddStackGridUnit) {
             EXPECT_EQ(out0.parts[i].material, out1.parts[i].material) << " part " << i;
             EXPECT_EQ(out0.roles[i], out1.roles[i]) << " part " << i;
         }
+    }
+}
+
+TEST(StructShell, AddStackGridOneSmokestack) {
+    // (#3563) u = 1: four 1x1x1 Cubes, one cell apart in y, no shared cells.
+    SpMass m;
+    SpBuilt out;
+    EXPECT_TRUE(AddStack(out, m, 1, 0, 4, 0, 0, 0, false, true, true, 0, 1));
+    ASSERT_EQ(out.parts.size(), 4u);
+    ASSERT_EQ(out.roles.size(), 4u);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    std::set<std::tuple<int, int, int>> cells;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        EXPECT_EQ(out.roles[i], SpRole::Column) << " part " << i;
+        EXPECT_EQ(out.parts[i].type, PartType::Cube) << " part " << i;
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        for (const auto& c : fp) EXPECT_TRUE(cells.insert(std::make_tuple(c.first.x, c.first.y, c.first.z)).second);
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
