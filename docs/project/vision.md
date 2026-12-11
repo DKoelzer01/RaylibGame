@@ -70,7 +70,9 @@ first interstellar jump. Details are phase V design.
     rooms and needs decide whether they stay (#3181 (colony management), #3774 (civ route phase I)). A civ has its own
     progression, mostly autonomous and guided by the player, and advances only through a triggered act, never offscreen
     or while the player is away; its tier advance is a ceremony (2026-12-11). This replaces "colonists never advance a
-    tier".
+    tier". Civ arc T4-T13 (2026-12-11): a civ's tier is capped at the team's but a pushed civ keeps pace with a player;
+    the player guides it with work orders; NPC towns and factions on Terra; from T9 each civ tier needs an off-world
+    colony reached by the civ's own rockets or gates (decisions.md "Civ arc T4-T13").
 
 ## Tooling, not a pillar
 The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic (2026-12-08).

@@ -61,9 +61,18 @@ UV):
   crewed station with a working module.
 - 9 The Belt: interplanetary transfers, the manoeuvre planner, asteroid capture and mining; EV. Milestone: a Belt outpost.
 - 10 Tempest and fusion: gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
-- 11 Ashfall: heat and thirst gear, thorium and lithium. Milestone: a self-sufficient Ashfall base.
-- 12 the cold worlds: Frost (submersibles, vents) and Glacies; LuV. 13 Cinder: heat-shielded landers; ZPM.
+- 11 Ashfall: heat and thirst gear, thorium and lithium; LuV. Milestone: a self-sufficient Ashfall base.
+- 12 the cold worlds: Frost (submersibles, vents) and Glacies; ZPM. 13 Cinder: heat-shielded landers; UV.
 - 14 Vigil: the relic, its guardians, the interstellar research line. 15 Interstellar: the first jump.
+- Ruling 2026-12-11 (#3664 (design phases III-IV), #3665 (tier renumbering and voltages); decisions.md "Phases III-IV:
+  milestones, numbering and voltages"): one voltage per tier, EV T9, IV T10, LuV T11, ZPM T12, UV T13 (was LuV T12,
+  ZPM T13, nothing at T11); the fusion reactor moves from EV to IV (T10). tiers.txt T8-T13 are rewritten to these
+  destinations. Gates are now 4 milestones from any track (not "core research, a milestone and a find"); the
+  milestones above become tech-track milestones. T13 stays about Cinder (no Vigil preparation there).
+- Ruling 2026-12-11 (#3664, #3804 (explore route natural gates and relics)): **each route has its own off-world
+  travel** (mirror rule); rockets are tech's. Magic: waystones and gates (pending a magic design session). Civ: the
+  civ's own tech or magic grows far enough to build rockets or gates; from T9 each civ tier needs an off-world colony.
+  Explore+combat: natural gates found in the world and repaired with relics (endgame.md, "Gates and relics").
 
 Stations (tier 8)
 - Free-floating: any parts in orbit form a station; docking grows it; a docked rocket's plot joins the station body.
