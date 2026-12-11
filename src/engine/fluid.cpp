@@ -309,6 +309,7 @@ struct PlotSnap {
     Vector3 origin{}, east{}, up{}, north{}, centre{};
     float radius = 0.0f;                 // a sphere around its solid cells (body-local), for a quick reject
     std::shared_ptr<const std::unordered_set<Int3>> solid; // (#3652) shared with the previous snapshot while the version is unchanged
+    SectionCursor secCursor; // (#3652) the section-ring position this snapshot consumed; copied with it
     bool cellSolid(Vector3 q) const {
         const Vector3 d = Vector3Subtract(q, origin);
         const Int3 c{ (int)floorf(Vector3DotProduct(d, east) / kCellSize), (int)floorf(Vector3DotProduct(d, up) / kCellSize), (int)floorf(Vector3DotProduct(d, north) / kCellSize) };
@@ -3203,6 +3204,7 @@ static PlotSnap BuildPlotSnap(const Plot& pl) {
         lo = Vector3Min(lo, c); hi = Vector3Max(hi, c);
     }
     ps.solid = std::make_shared<const std::unordered_set<Int3>>(std::move(cells));
+    ps.secCursor.seen = pl.version; // (#3652) a full build consumed every ring entry up to the version
     // Every plot keeps an entry, an empty one too: the version check above compares them one to one (an
     // emptied plot left out made the counts differ for good, and the whole snapshot was rebuilt every tick).
     if (ps.solid->empty()) { ps.centre = ps.origin; ps.radius = 0.0f; } // solidAt skips it
@@ -3237,10 +3239,49 @@ static void UpdatePartSnaps(Scene& world) {
             auto it = indexOf.find(pl->id);
             const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
             if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
-            else {
-                PlotSnap ps = BuildPlotSnap(*pl); // (#3652) only a new or changed plot is diffed
-                for (const Int3& c : *ps.solid) if (!was || !was->solid->count(c)) NoteBucket(buckets, ps, c, true);
-                if (was) for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
+            else if (!was) { // a new plot: full build, every cell noted added
+                PlotSnap ps = BuildPlotSnap(*pl);
+                for (const Int3& c : *ps.solid) NoteBucket(buckets, ps, c, true);
+                snap->plots.push_back(std::move(ps));
+            } else { // (#3652) a changed plot: the sections the ring delivered, not the whole plot
+                PlotSnap ps = *was; // axes, cursor and the shared solid ptr copied
+                ps.version = pl->version;
+                std::unordered_set<Int3> delivered;
+                const SectionRead rd = pl->readSections(ps.secCursor, [&](Int3 key) { delivered.insert(key); });
+                if (rd.lost || delivered.empty()) { // ring gap, or a belt / adopt bump: everything changed once
+                    ps = BuildPlotSnap(*pl);
+                    for (const Int3& c : *ps.solid) if (!was->solid->count(c)) NoteBucket(buckets, ps, c, true);
+                    for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
+                } else {
+                    auto next = std::make_shared<std::unordered_set<Int3>>(*was->solid); // one copy per edit
+                    std::unordered_set<Int3> touched; // the old set's cells under a delivered section
+                    std::vector<Int3> addedCells;
+                    Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
+                    const auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); }; // plots.cpp SectionOf
+                    const auto track = [&](const Int3& c) { const Vector3 b = pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }); lo = Vector3Min(lo, b); hi = Vector3Max(hi, b); };
+                    for (auto it = next->begin(); it != next->end();) {
+                        const Int3 key{ fd(it->x), fd(it->y), fd(it->z) };
+                        if (delivered.count(key)) { touched.insert(*it); it = next->erase(it); }
+                        else { track(*it); ++it; }
+                    }
+                    for (Int3 key : delivered) {
+                        const std::vector<Int3>* sec = pl->sectionCells(key);
+                        if (!sec) continue;
+                        for (Int3 c : *sec) {
+                            auto ref = pl->cells.find(c);
+                            if (ref == pl->cells.end()) continue;
+                            bool in = ref->second.shape.full; // the solid test BuildPlotSnap uses
+                            if (!in) { in = true; for (int k = 0; k < ref->second.shape.planes; ++k) in = in && Vector3DotProduct(ref->second.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref->second.shape.d[k]; }
+                            if (!in) continue;
+                            if (next->insert(c).second) { track(c); addedCells.push_back(c); }
+                        }
+                    }
+                    ps.solid = next;
+                    if (next->empty()) { ps.centre = ps.origin; ps.radius = 0.0f; }
+                    else { ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f); ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize; }
+                    for (const Int3& c : addedCells) if (!touched.count(c)) NoteBucket(buckets, ps, c, true);
+                    for (const Int3& c : touched) if (!next->count(c)) NoteBucket(buckets, ps, c, false);
+                }
                 snap->plots.push_back(std::move(ps));
             }
         }
@@ -4137,6 +4178,43 @@ TEST(PartSnaps, OnePlotEditKeepsTheOtherSnapshotsAndCommands) {
     }
     // the emitted commands equal the full-rebuild reference: bucket diff of the edited plot's old and new sets
     size_t wi = 0; while (before->plots[wi].id != edited->id) ++wi;
+    std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets;
+    for (const Int3& c : *ref.solid) if (!before->plots[wi].solid->count(c)) NoteBucket(buckets, ref, c, true);
+    for (const Int3& c : *before->plots[wi].solid) if (!ref.solid->count(c)) NoteBucket(buckets, ref, c, false);
+    std::vector<int64_t> wantK; std::vector<float> wantM;
+    for (const auto& kv : buckets) { wantK.push_back(kv.first); wantM.push_back(kv.second.second ? 1.0f : 0.0f); }
+    std::sort(wantK.begin(), wantK.end()); std::sort(wantM.begin(), wantM.end());
+    std::vector<int64_t> gotK; std::vector<float> gotM;
+    { std::lock_guard<std::mutex> c(cmdMx);
+      for (const Command& cm : commands) { ASSERT_EQ(cm.kind, 0); ASSERT_EQ(cm.body, rig.body->id);
+          gotK.push_back(Key((int)floorf(cm.c.x / 2.0f), (int)floorf(cm.c.y / 2.0f), (int)floorf(cm.c.z / 2.0f))); gotM.push_back(cm.m3); } }
+    std::sort(gotK.begin(), gotK.end()); std::sort(gotM.begin(), gotM.end());
+    EXPECT_EQ(gotK, wantK); EXPECT_EQ(gotM, wantM);
+}
+// (#3652) A plot edited by place, remove and retype between two UpdatePartSnaps calls: the incremental
+// snapshot's solid set equals BuildPlotSnap's, the untouched plots keep their shared set object, and the
+// emitted commands equal the reference bucket diff of the edited plot's old and new sets.
+TEST(PartSnaps, IncrementalSnapshotEqualsFullRebuild) {
+    SnapRig rig(3);
+    Plot* edited = rig.body->plots->byId(2);
+    ASSERT_GE(edited->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(edited->place(Part{ PartType::Cube, { 20, 0, 0 }, 0, 0 }), 0); // section (1,0,0)
+    ASSERT_GE(rig.body->plots->plots[0]->place(Part{ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    UpdatePartSnaps(rig.world);
+    auto before = partSnaps[rig.body->id];
+    ASSERT_NE(before, nullptr);
+    ASSERT_GE(edited->place(Part{ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 0); // next to the first cell
+    ASSERT_TRUE(edited->remove(0));       // part 0 is the cube at (0,0,0)
+    ASSERT_TRUE(edited->retype(1, PartType::Slope)); // the cube at (20,0,0): same one-cell footprint
+    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); }
+    UpdatePartSnaps(rig.world);
+    auto after = partSnaps[rig.body->id];
+    ASSERT_NE(after, nullptr);
+    PlotSnap ref = BuildPlotSnap(*edited); // the full-rebuild reference for the edited plot
+    size_t wi = 0; while (before->plots[wi].id != edited->id) ++wi;
+    EXPECT_EQ(*after->plots[wi].solid, *ref.solid);
+    for (size_t i = 0; i < before->plots.size(); ++i)
+        if (edited->id != before->plots[i].id) EXPECT_EQ(after->plots[i].solid.get(), before->plots[i].solid.get());
     std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets;
     for (const Int3& c : *ref.solid) if (!before->plots[wi].solid->count(c)) NoteBucket(buckets, ref, c, true);
     for (const Int3& c : *before->plots[wi].solid) if (!ref.solid->count(c)) NoteBucket(buckets, ref, c, false);
