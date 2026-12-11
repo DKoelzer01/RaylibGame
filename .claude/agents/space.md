@@ -1,7 +1,7 @@
 ---
 name: space
 description: The Space area's engineer for RaylibGame (Plan 13): rockets (launch, flight, autopilot, touchdown, warp, the orbit map), stations (deploy, docking, air, hatches), the body system (bodies.txt, generation, orbits, gravity), the ring and the star. Use for any change, bug or test in src/space/rocket*, station*, dockaid.h, src/engine/bodies*, starmath*, ring* files or resources/data/bodies.txt and ship_parts.txt.
-model: inherit
+model: sonnet
 color: purple
 skills:
   - capture

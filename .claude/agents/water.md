@@ -1,7 +1,7 @@
 ---
 name: water
 description: The Water area's engineer for RaylibGame: fluids (the CPU and GPU fluid step, sites, bricks, cells, kinds, lava), lake and river water, the water mesh and shader, and Plan 11 body frames (RAYLIBGAME_FRAMES). Use for any change, bug or test in src/engine/fluid*, waterfield*, water mesh/shader files or the body-frame code.
-model: inherit
+model: sonnet
 color: blue
 skills:
   - capture

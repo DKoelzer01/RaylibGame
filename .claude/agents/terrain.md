@@ -1,7 +1,7 @@
 ---
 name: terrain
 description: The Terrain area's engineer for RaylibGame: the planet density field (height map, biomes, strata), the erosion bake and its cache, the river network (terrain side), caves, chunk meshing, the GPU density path, terrain edits and terrain streaming. Use for any change, bug or test in src/engine voxel/erosion/rivers/strata/canyons/cavekinds/terraingpu/terraindeltas files, the terrain parts of world.cpp (LOD, streaming, edits), resources/compute/terrain*.{glsl,comp} or the biome and strata data.
-model: inherit
+model: sonnet
 color: brown
 skills:
   - capture
