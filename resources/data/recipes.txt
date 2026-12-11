@@ -149,7 +149,8 @@ rebreather 1         = glass 2, bronze_plate 2, cloth 1
 thruster_pack 1      = mv_hull 1, steel_plate 4, good_circuit 2
 flight_pack 1        = mv_hull 1, good_circuit 2, thruster_pack 1
 lamp_upgrade 1       = glass 2, copper_wire 2, basic_circuit 1
-thermal_regulator 1  = copper_wire 6, basic_circuit 2, cloth 2
+# (#3789) MV-era ingredients (user ruling 2026-12-11); the counts mv_hull 1, aluminium_plate 2, cloth 2 are GUESS.
+thermal_regulator 1  = mv_hull 1, aluminium_plate 2, cloth 2
 # (#2071 PR 3) The T3 heat gear (heat rating 1, the middle band): coolant lines of bronze plate stitched into cloth. GUESS: inputs.
 cooling_vest 1       = bronze_plate 4, cloth 4, glass 2
 ore_scanner 1        = basic_circuit 3, copper_wire 4, glass 1
@@ -337,3 +338,11 @@ mv_heating_coil 1    = nickel_wire 8, steel_screw 1
 hv_motor 1           = steel_rod 2, aluminium_wire 8, aluminium_plate 1
 hv_pump 1            = hv_motor 1, valve 1, cable 2, steel_screw 2
 hv_heating_coil 1    = nickel_wire 8, aluminium_plate 1, steel_screw 1
+
+# (#3790) Research-unlocked gear: the rifle (T4), the energy shield module (T5), the diving suit and the
+# survey scanner (T6). GUESS: every count and input; tier materials only (T4 steel/copper/basic circuits,
+# T5 aluminium and good circuits, T6 titanium and advanced circuits).
+rifle 1 = steel_plate 2, copper_wire 4, basic_circuit 1
+shield_module 1 = aluminium_plate 2, good_circuit 1, steel_plate 2
+diving_suit 1 = titanium_plate 2, aluminium_plate 2, glass 2
+survey_scanner 1 = advanced_circuit 2, titanium_plate 1, glass 3

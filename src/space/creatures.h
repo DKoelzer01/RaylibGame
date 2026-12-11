@@ -436,6 +436,32 @@ struct BrainOut {
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt);
 
+// (#3689) The mind scheduler: a hard per-frame time budget for creature AI, round-robin over the minds, in place of the
+// distance tiers of #1650. Overload shows as reaction delay (a mind decides less often), never as a longer frame.
+// GUESS numbers, #3689; the ruling behind them is decisions.md 2026-11-23.
+namespace MindSched {
+    constexpr double kBudgetMs = 2.0;        // ms of AI time per frame
+    constexpr int kMaxActive = 200;          // most minds deciding in one frame
+    constexpr int kMaxEngaged = 30;          // most of them engaged (a target, or in combat)
+    constexpr double kDefaultMindMs = 0.05;  // ms one mind is assumed to cost before anything is measured
+}
+struct MindPlanIn {
+    int count = 0;                            // minds this frame
+    const uint8_t* engaged = nullptr;         // count flags, 0/1: engaged[k] is mind k
+    int cursor = 0;                           // round-robin start, 0 <= cursor < count
+    double budgetMs = MindSched::kBudgetMs;   // ms of AI time this frame
+    double perMindMs = MindSched::kDefaultMindMs; // the measured mean ms one mind cost last frame
+    int maxActive = MindSched::kMaxActive;
+    int maxEngaged = MindSched::kMaxEngaged;
+};
+struct MindPlanOut {
+    std::vector<int> order;   // the minds to run this frame, engaged first
+    int nextCursor = 0;       // where the next frame starts: past the last mind run
+};
+// Which minds run this frame, in run order: the engaged first, then the rest, each group from `in.cursor` round-robin;
+// at most min(in.maxActive, in.budgetMs / in.perMindMs) minds, at most in.maxEngaged of them engaged.
+void Mind_Plan(const MindPlanIn& in, MindPlanOut* out);
+
 // (#1225) A creature's throw: the launch velocity (body-local) from `from` to land on `to`, at `speed` m/s under gravity `g` along
 // -up (the flatter of the two arcs). False when out of reach at that speed (vel is then the 45-degree lob toward it).
 bool Throw_Aim(Vector3 from, Vector3 to, Vector3 up, float speed, float g, Vector3& vel);

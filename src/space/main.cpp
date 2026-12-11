@@ -10,6 +10,7 @@
 #include <vector>
 #include <random>
 #include <chrono>
+#include <algorithm>
 #include <thread>
 #include <filesystem>
 #include <array>
@@ -639,6 +640,11 @@ int main(int argc, char** argv)
     if (argc >= 2 && std::string(argv[1]) == "--test-server-admin") return Admin_Test() ? 0 : 1; // server admin lists (#345): no window, no world
     if (argc >= 2 && std::string(argv[1]) == "--test-net-interest") return Interest_Test() ? 0 : 1; // interest management (#340): no window, no world
     double benchSeconds = 0.0;
+    bool benchFluidCpu = false;     // --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake (#3650): headless CPU fluid timing bench - no world, no window
+    bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
+    int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
+    bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
+    int benchFluidPublishBricks = 24, benchFluidPublishTicks = 300;
     bool startWithOverlay = false;
     int benchDigStrokes = 0;     // --test-dig N: dig N strokes at the crosshair once the world is loaded
     bool benchPaint = false;     // --test-paint: placed gravel stays gravel (and through a save and load)
@@ -995,6 +1001,17 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
+        if (std::string(argv[i]) == "--bench-fluid-cpu" || std::string(argv[i]) == "--bench-fluid-cpu-lake") {
+            benchFluidCpuLake = std::string(argv[i]) == "--bench-fluid-cpu-lake";
+            benchFluidCpu = true;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
+        }
+        if (std::string(argv[i]) == "--bench-fluid-publish") {
+            benchFluidPublish = true;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidPublishBricks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidPublishTicks = atoi(argv[i + 2]);
+        }
         if (std::string(argv[i]) == "--ui") DebugUI_Toggle(); // open the debug panel at start
         if (std::string(argv[i]) == "--seed" && i + 1 < argc) worldGen.seed = (unsigned int)strtoul(argv[i + 1], nullptr, 10);
         if (std::string(argv[i]) == "--host" && i + 1 < argc) hostSave = argv[i + 1];
@@ -1369,6 +1386,48 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--bench-unfocus" && i + 1 < argc) benchUnfocus = (float)atof(argv[i + 1]); // #510
         if (std::string(argv[i]) == "--first" && i + 3 < argc) { worldGen.hasFirst = true; worldGen.first = { (float)atof(argv[i+1]), (float)atof(argv[i+2]), (float)atof(argv[i+3]) }; }
     }
+    // (#3650) --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake: the CPU fluid timing bench, headless - no
+    // world, no window, no GL. Exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
+    if (benchFluidCpu) {
+        if (benchFluidCpuTicks < 1) benchFluidCpuTicks = 1;
+        if (benchFluidCpuRepeats < 1) benchFluidCpuRepeats = 1;
+        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(benchFluidCpuLake, benchFluidCpuTicks, benchFluidCpuRepeats);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
+               benchFluidCpuLake ? "lake" : "dam-break", benchFluidCpuTicks, benchFluidCpuRepeats, (int)r.slots, (int)r.lod);
+        // Nearest-rank percentiles over a slice of the ticks.
+        auto stats = [&](const char* label, int from, int count) {
+            std::vector<double> v(r.ms.begin() + from, r.ms.begin() + from + count);
+            std::sort(v.begin(), v.end());
+            double sum = 0; for (double x : v) sum += x;
+            auto p = [&](double q) { return v[(size_t)std::min(v.size() - 1, (size_t)(q * (double)(v.size() - 1) + 0.5))]; };
+            printf("  %s: mean %.3f p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", label, sum / v.size(), p(0.50), p(0.95), p(0.99), v.back());
+        };
+        for (int rep = 0; rep < benchFluidCpuRepeats; ++rep) stats(("repeat " + std::to_string(rep + 1)).c_str(), rep * benchFluidCpuTicks, benchFluidCpuTicks);
+        stats("total", 0, (int)r.ms.size());
+        printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        return r.massOk ? 0 : 1;
+    }
+    // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
+    // site and on 64 small sites, one changed brick per tick. Headless; exits before the game starts.
+    if (benchFluidPublish) {
+        if (benchFluidPublishBricks < 1) benchFluidPublishBricks = 1;
+        if (benchFluidPublishTicks < 1) benchFluidPublishTicks = 1;
+        const Fluid::PublishBenchResult r = Fluid::RunPublishBench(benchFluidPublishBricks, benchFluidPublishTicks);
+        auto stats = [&](const char* label, const std::vector<double>& v) {
+            std::vector<double> s = v;
+            std::sort(s.begin(), s.end());
+            double sum = 0; for (double x : s) sum += x;
+            auto p = [&](double q) { return s[(size_t)std::min(s.size() - 1, (size_t)(q * (double)(s.size() - 1) + 0.5))]; };
+            printf("  %s: mean %.3f p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", label, sum / s.size(), p(0.50), p(0.95), p(0.99), s.back());
+        };
+        printf("bench: fluid-publish: %d ticks, one changed brick per tick\n", benchFluidPublishTicks);
+        printf("  one site of %dx%d bricks (%d):\n", benchFluidPublishBricks, benchFluidPublishBricks, r.big.bricks);
+        stats("publish", r.big.ms);
+        printf("  64 sites of 4x4 bricks (%d), one changed brick in one site per tick:\n", r.many.bricks);
+        stats("publish", r.many.ms);
+        return 0;
+    }
     const bool bench = benchSeconds > 0.0;
     benchMode = bench;
     if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
@@ -1520,7 +1579,7 @@ int main(int argc, char** argv)
     itemDB.load("resources/data/items.txt", "resources/data/recipes.txt");
     itemDB.loadExtraText(MachineTiers_ItemsText()); // (#1427 L7a) the tiered machines' variant items (machine_tiers.txt)
     itemDB.loadExtra("resources/data/machine_tier_recipes.txt"); // (#1427 L7b) and their recipes, one per tier
-    if (Magic_Enabled()) itemDB.loadExtra("resources/data/magic_items.txt"); // (#1250) magic's items exist only with RAYLIBGAME_MAGIC
+    if (Magic_Enabled()) itemDB.loadExtra("resources/data/magic_items.txt"); // (#1250) magic's items load with magic on (the default, #3792); RAYLIBGAME_MAGIC=0 leaves them out
     Research_Load(); // (#1030) the research nodes (validated: problems are printed)
     ResearchGate_LoadMilestones(); // (#1271) the tier milestones (tiers.txt); the gate stays off until the ladder's step L6
     ResearchGate_InstallTierGate(); // (#1271 L6b-2)
@@ -1847,7 +1906,7 @@ int main(int argc, char** argv)
         gCraftRequest = [](int index, const std::string& output, int count, bool useChests, bool recursive) { NetClient_Craft(gJoin, index, output, count, useChests, recursive); }; // (#338) and our crafting
         gSkillSpendRequest = [](const std::string& perk) { NetClient_SkillSpend(gJoin, perk); }; // (#920) perk points are the server's
         gSkillSlotRequest = [](const std::string& perk, bool slot) { NetClient_SkillSlot(gJoin, perk, slot); }; // (#3377)
-        gGearBenchRequest = [](int op, const std::string& item, const std::string& data, const std::string& affix) { NetClient_GearBench(gJoin, op, item, data, affix); }; // (#3353)
+        gGearBenchRequest = [](int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { NetClient_GearBench(gJoin, op, item, data, affix, item2, data2); }; // (#3353)
         gTomeUnlockRequest = [](const std::string& page) { NetClient_SendTomeUnlock(gJoin, page); }; // (#2592) and the team's tome pages
         // (#335) plants and farms are the server's: a fell, sowing, harvesting and tilling are requests
         gPlantRequest = [](Planetoid& b, uint64_t id) { NetClient_PlantAction(gJoin, 1, b.netId, id, Vector3{}, ""); };

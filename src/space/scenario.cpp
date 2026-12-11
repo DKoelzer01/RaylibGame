@@ -85,6 +85,14 @@ static bool PictureFilterKeeps(const char* mode, bool needsPictures) {
     return true;
 }
 
+// (#3537) RAYLIBGAME_SCENARIO_GPU_FLUID=skip in the runner's cpu job, where fluid may run on the CPU path:
+// tag:/all selections leave out scenarios needing the GPU fluid step; unset or other: every match runs.
+static bool GpuFluidFilterKeeps(const char* mode, bool needsGpuFluid) {
+    if (!mode) return true;
+    if (strcmp(mode, "skip") == 0) return !needsGpuFluid;
+    return true;
+}
+
 namespace {
 
 struct Entry { std::string name, file; ScenarioBuild build; };
@@ -126,8 +134,9 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
     const std::set<std::string> skip = SkipList();
     const char* pic = getenv("RAYLIBGAME_SCENARIO_PICTURES");
+    const char* gpu = getenv("RAYLIBGAME_SCENARIO_GPU_FLUID");
     std::vector<ScenarioDef> out;
-    std::string skipped, leftPic;
+    std::string skipped, leftPic, leftGpu;
     for (ScenarioDef& d : AllDefs()) {
         bool named = false, byTag = false;
         for (const std::string& p : parts) {
@@ -136,10 +145,12 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
         }
         if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
         if ((named || byTag) && !PictureFilterKeeps(pic, NeedsPictures(d))) { leftPic += (leftPic.empty() ? "" : ", ") + d.name; continue; }
+        if (!named && byTag && !GpuFluidFilterKeeps(gpu, d.needsGpuFluid)) { leftGpu += (leftGpu.empty() ? "" : ", ") + d.name; continue; }
         if (named || byTag) out.push_back(std::move(d));
     }
     if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
     if (!leftPic.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_PICTURES=%s (#3408): %s\n", pic, leftPic.c_str());
+    if (!leftGpu.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_GPU_FLUID=%s (#3537): %s\n", gpu, leftGpu.c_str());
     return out;
 }
 
@@ -826,10 +837,10 @@ uint64_t WaterHash() {
     for (const WaterField::Site& site : snap->sites) {
         h = Fnv(h, &site.body, sizeof site.body);
         std::vector<int64_t> keys;
-        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        for (const auto& kv : *site.bricks) keys.push_back(kv.first);
         std::sort(keys.begin(), keys.end());
         for (const int64_t k : keys) {
-            const WaterField::Brick& b = *site.bricks.at(k);
+            const WaterField::Brick& b = *site.bricks->at(k);
             h = Fnv(h, &k, sizeof k);
             h = Fnv(h, b.fill.data(), b.fill.size());
             h = Fnv(h, b.flags.data(), b.flags.size());
@@ -1100,5 +1111,14 @@ TEST(ScenarioPictures, FilterModes) {
     EXPECT_TRUE(PictureFilterKeeps("skip", false));
     EXPECT_TRUE(PictureFilterKeeps("only", true));
     EXPECT_FALSE(PictureFilterKeeps("only", false));
+}
+
+TEST(ScenarioGpuFluid, FilterModes) {
+    EXPECT_TRUE(GpuFluidFilterKeeps(nullptr, true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("", false));
+    EXPECT_FALSE(GpuFluidFilterKeeps("skip", true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("skip", false));
+    EXPECT_TRUE(GpuFluidFilterKeeps("only", true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("only", false));
 }
 #endif

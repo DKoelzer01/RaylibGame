@@ -164,7 +164,73 @@ Every line a session reads stays in its context and is re-read on each later tur
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
 - deweyserver MCP lookups (#1875, #1878, #1879; code in `~/mcp-stack/rglib.py`, jobs in `~/mcp-stack/rgindex.py`, the
-  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging, ladder
-  and develop with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
+  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging and develop (the `ladder` branch was merged and retired 2026-11-29, #2381) with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
   `issue_search` (SQLite FTS5 over every issue, refreshed every 15 min); `runner_digest(hours)`, also posted to the
   board daily at 11:00 UTC; `morning_data(since)` for the morning report.
+
+## CI, sandbox and agent tools
+
+- `tools/ci/quarantine_list.sh [--names]` (#2328): prints the quarantined scenarios from `tools/ci/nightly_scenarios.txt` as known-failure lines; `--names` prints only the names.
+- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
+- Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
+- GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
+- `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
+- `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
+
+## Testing and machine detail (moved from CLAUDE.md, #3584)
+
+- **Where tests run (#1016, `.github/CI.md`):** hosted CI ("CI ok", every PR: Windows + Linux builds, game_tests, static
+  checks) - don't rerun unit tests locally to check a PR; the **deweyserver runner** (`gh workflow run selfhosted.yml -r
+  <branch>`: GPU bit-exactness, headless scenarios, server/join tests, the headless regression half); **this PC** for
+  rendering, UI, camera feel, timing, the local regression half and playtest builds. Read CI with REST, wait with a deadline.
+- Runner results: the deweyserver MCP `ci_summary(run|branch)` (failures tagged known/NEW, no log download) and
+  `scenario_history(name)` (recent results, pass rate); the `runner-check` skill starts or waits for a run. Known
+  failures are listed in `tools/ci/known_failures.txt` with their issues: don't re-diagnose those.
+- Skills: `capture` (record and look), `runner-check`, `new-worktree`, `file-issue`; coordinator: `merge-pr`,
+  `playtest-build`, `morning-report`.
+- **Every test batch has a hard 15-minute limit** (`timeout 900 bash -c '...'`, per-test timeouts inside, every wait
+  loop with its own deadline). Check each run 15-45 s after starting it.
+- Light tests per change: the benches/scenarios for the feature and its neighbours. New tests are scenarios
+  (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Unit tests: GoogleTest blocks under `RAYLIBGAME_UNIT_TESTS`.
+- **Record what you verify (#478):** visual or on-screen behaviour changes get a short capture (the `capture` skill);
+  look at the contact sheet yourself before claiming the fix; report the capture path.
+- **The camera shows what a test tests**, and follows it. **Sim benches use `--sandbox`.** A bench camera inside terrain
+  looks like a rendering bug (#1428); #1442 flags it. Fix benches, not features (jump, turn, lift the camera).
+- **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
+  labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
+- Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
+- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing.
+
+### The machine slot: disk, notes on the share, sandbox
+
+- **Slot detail:** `tools/slot.sh status` shows the holder and the queue; batch your runs into one request. A slot guards
+  only session against session, not against the user: a run whose windows open unfocused needs no ask; still ask during a playtest, and before anything that takes focus or sends input (user, 2026-12-10, #3584).
+  Playtest builds and the runner stay -O3 (only agent and sandbox builds are -O1, #1758).
+
+- **Disk (#2065, user 2026-11-30):** C: fills with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench
+  output on the share (`Z:\claude-media\...`, the recorder already writes there); a scratch run folder under `build/` older
+  than 2 days is moved to `claude-media/agent-runs/<checkout>/` by `tools/coord/disk_sweep.sh [--do] [--pressure]`
+  (also removes `build/gns`, `build/o3` unused for 7 days, old logs, merged clean worktrees). The coordinator runs it when C:
+  has under 20 GB free; delete your own scratch folders when a run is judged.
+- **Notes of note live on the share (user, 2026-11-30):** findings, plans, reviews, audits and design write-ups go to
+  `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md` (`media_list`/`media_get` read them; link the file from its issue
+  or PR), not only in a worktree's `build/` folder: deleting a worktree loses what is left there. Handoff files stay in
+  `build/` (the restart reads them), but anything the next session or the user should still find in a week is also copied
+  to the share. Decisions for `docs/notes/` stay in the repo.
+- Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
+- **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
+  last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
+  `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'`
+  (cave tools need `--bench 1` to create the world). Use it while the user playtests and for compile/unit/headless loops.
+
+
+### Build gotchas
+
+- New worktree: copy the gitignored `CMakeUserPresets.json` in; configure with `-DGAME_OUTPUT_DIR=<worktree>/build/check/bin`;
+  if the first configure fails reading `a.exe` (antivirus scan), rerun it. (The `new-worktree` skill does this.)
+- No python. Source files are CRLF: use the Edit tool for multi-line edits (`perl -0`/sed multi-line edits silently fail).
+- Read build output for **warnings** in files you touched (#1378); `-Werror=format` fails the build since #1382.
+- An env switch with a typo silently runs the default path: grep the exact `getenv`/`EnvFlag` name before an A/B.
+  `EnvFlag()` treats unset, "", "0", "false", "off" as off.
+- Gotcha: some of main.cpp's argv loops (the early ones and the one-line ones) are a braceless `for (...) if (...)`; a new
+  `if` before such a body steals it. The main flag loop is braced.

@@ -28,6 +28,7 @@
 // from it and the generated water at every level of detail, and the chunks the changes touch redraw their water.
 
 #include <raylib.h>
+#include "dvec3.h"
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -142,6 +143,7 @@ namespace Fluid {
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
         double otherVolume = 0.0;             // m^3 of other fluids (oil, ...)
         double stepMs = 0.0, maxStepMs = 0.0, meshMs = 0.0;
+        int classified = 0; double classifyMs = 0.0; // (#3511) the last step job: bricks it classified, and the wall ms that took (inside stepMs)
         long long steps = 0;
         long long dbg[4] = {};     // tests: cell changes in the last tick by kind (down, side, source refill, levelling)
         long long dbgTotal[4] = {}; // the same since the start
@@ -183,8 +185,67 @@ namespace Fluid {
         long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
         long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
         long long mismatches = 0;         // columns whose tile record differs from the C++ record
+        long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start
     };
     TileStats GetTileStats();
+    // The height surface drawn from the tiles (#3451, phase 2 of #3449; waterhf.cpp): on with RAYLIBGAME_WATER_HF=1 and
+    // RAYLIBGAME_WATER_HF_DRAW=1 (both off by default).
+    bool SurfaceDrawOn();
+    // One tile to draw: its place in the tile buffer and its brick. The brick's +x, +y, +z are its site's east, north and
+    // up: "up" is the direction from the body's centre at the SITE's origin, not at the brick (a site reaches 256 m).
+    struct SurfaceTile {
+        int tile = 0;
+        uint64_t body = 0;
+        DVec3 origin{};          // the brick's low corner, body-local (doubles: tens of km from the body's centre)
+        Vector3 e{}, n{}, u{};   // the site's unit axes, body-local
+    };
+    // Main thread, for the draw: the tile buffer (a GL buffer of uint32, kTileWords a tile; 0: none) and the tiles that
+    // hold a brick, as of the last tick's sync. `tiles` stays valid until the next Update or Reset; null with the switch off.
+    struct SurfaceTiles { unsigned buffer = 0; int capacity = 0; const std::vector<SurfaceTile>* tiles = nullptr; };
+    SurfaceTiles GetSurfaceTiles();
+    // Phase 3 of #3449 (#3452; RAYLIBGAME_WATER_HF_BLEND=1 with the two switches above, default off): the height surface is
+    // drawn blended from each tile's previous records to its current ones, over the time between two ticks (one tick, 25 ms,
+    // behind the simulation). A tile written in tick `tick` blends by `alpha` (0: its previous records, 1: its current
+    // ones); a tile not written in that tick draws its current ones. Without the switch alpha is 1 for every tile.
+    bool SurfaceBlendOn();
+    struct SurfaceBlendState { uint32_t tick = 0; float alpha = 1.0f; };
+    SurfaceBlendState SurfaceBlend(); // main thread: the last synced tick and how far the clock is into the interval to the next
+    // Phase 4 of #3449 (#3453; RAYLIBGAME_WATER_HF_HANDOVER=1 with the switches above, default off): the marched mesh's top surface over
+    // the columns the height surface draws is not drawn first any more (a vertex flag, WaterField::Brick::hand), so the grid
+    // and the nearer marched water (falls, complex columns) claim their pixels in order; the flagged triangles are drawn last,
+    // only where nothing claimed the pixel (a column that stopped being simple, a tile out of range or capacity). Live: the
+    // flags are in the meshes whenever the draw switches are on, so this needs no remesh. SetSurfaceHandOver is for tests
+    // (-1: back to the environment's).
+    bool SurfaceHandOverOn();
+    void SetSurfaceHandOver(int on);
+    constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
+    constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+    // CPU fluid timing bench (#3650; game.exe --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake): a
+    // deterministic 24 x 24 m basin (6 x 6 bricks of 4 m at 0.25 m cells), ground under row 0, water rows 1-12 (3 m)
+    // at fill 255, built straight through the sim - no world, no window, no GPU. Dam break (lake = false): west 3
+    // columns wet, east 3 dry; lake: every brick wet, undisturbed. CpuTick(3) timed with a steady clock around the
+    // call, honouring RAYLIBGAME_CPU_SLOTS / RAYLIBGAME_CPU_LOD (reported back); mass exact per repeat.
+    struct CpuBenchResult {
+        std::vector<double> ms;                       // ms per tick, repeats concatenated in order
+        double awakeMean = 0.0, lodSkippedMean = 0.0, farSkippedMean = 0.0; // awake / LOD- and far-skipped bricks per tick, mean (#3757)
+        double volumeStart = 0.0, volumeEnd = 0.0;    // m^3: first repeat's start, last repeat's end
+        bool massOk = false;                          // every repeat ended with its own start's water
+        bool slots = false, lod = false;              // the two switches as the run saw them
+    };
+    CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats);
+
+    // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
+    // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed
+    // brick per tick. `big` is one site of bricksPerSide x bricksPerSide; `many` is 64 sites of 4 x 4.
+    struct PublishBenchScene {
+        std::vector<double> ms; // the publish section's wall ms, one per timed tick
+        int bricks = 0;         // bricks in the scene
+    };
+    struct PublishBenchResult {
+        PublishBenchScene big;  // one site of bricksPerSide x bricksPerSide
+        PublishBenchScene many; // 64 sites of 4 x 4
+    };
+    PublishBenchResult RunPublishBench(int bricksPerSide, int ticks);
 }
 
 #endif

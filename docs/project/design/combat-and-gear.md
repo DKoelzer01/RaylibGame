@@ -31,8 +31,10 @@ multiplayer.
   faction, parryable, hit window 0.15 s (guess), heavy, from behind/front, and an optional second component: `extraAmount`
   of `extraType`, the weapon's added elemental damage, #3368; a bow, sling or thrown shot carries it from the launcher copy through
   `ProjSpawn::addedAmount`/`addedType` to its hit, #3386). Each component is resisted on its own type
-  (`Damage_ApplyEvent`) and the sum is the health lost, the poise damage and `DamageResult::dealt`; the second
-  component brings no status of its own. `Combat_Damage` is the only way a hit lands
+  (`Damage_ApplyEvent`), the resisted components are summed, flat armour is subtracted once from the sum and the 10%
+  floor applies to the total (user, 2026-12-10, #3475); that total is the health lost and `DamageResult::dealt`, and the poise damage is the raw
+  sum; the second component brings no status of its own. A block stops the same share of both components and its
+  stamina cost covers the whole hit. `Combat_Damage` is the only way a hit lands
   on a player; creatures take hits through `Animals_HitEvent`. A hazard that skips it ignores shields and armour.
 - Order inside the player path: dodge invulnerability, parry, block, damage types and status, poise, health, knockback.
 - Types: blunt, slash, pierce (physical); heat, cold, energy (elemental). Dealt = amount x (1 - resistance) - flat
@@ -137,6 +139,77 @@ Enemies scale with depth band, dungeon tier and difficulty, never player level; 
 damage (guess); peaceful has none. Multiplayer: the server resolves every hit with the same phases and sweeps, keeps
 250 ms of positions and rewinds up to 200 ms (guess), simulates projectiles, and applies player damage; clients predict
 a flinch. Friendly fire is a server setting, off by default; PvP off by default and never inside a team's claim.
+
+## Phase I explore+combat route (T1-T3) (#3772)
+Explore+combat is a full route through phase I - at least 3 keystones in each of T1, T2, T3 (user rulings
+2026-12-11, #3663; T0 is a tech-only tutorial; branches start at T1). Depth and find checks are evaluated by the
+keystone system (sibling issue); this section defines only the route: reachable content, data rows, keystone rows,
+site states. Every number here is GUESS. Cross-references: underground.md, endgame.md, progression-ladder.md, #1465,
+#2072, #3095.
+
+### What each tier reaches
+- T1 (bronze, shallow band 25-250 m): a new shallow ruin tier - underground ruins in the shallow band. Today's
+  underground ruins start at 250 m (underground.md depth bands); the surface ring ruin near the start exists and is
+  unguarded (structures.cpp RingSite, #164); dungeons lie under some ruins (#719). A Ruin Sentinel guards shallow
+  ruins: the ruin_sentinel row in creatures.txt (#1228, tier 3 in creature_tiers.txt) "spawns there when they come"
+  (creatures.txt comment). Hunter's bow: weapon_bow with arrow_flint / arrow_bronze (items.txt; bow is T1 per
+  "Tier placement").
+- T2 (iron, the 250 m edge): crossbow hunt - the crossbow item is new (not in items.txt today; crossbow is T2 per
+  "Tier placement"); targets a cave_scavenger group (#1225, squad=1) and a tunnel_lurker. Reach 250 m: the middle-band
+  edge; heat starts at 250 m and the cooling vest is T3 (underground.md), so T2 reaches 250 m without heat gear
+  (GUESS). The first boss and its lair: new - no boss creature exists in code; Plan 12 step 8 ("later variants and
+  the first boss") is not started (creatures.md). See Conflicts 1.
+- T3 (steel, heat gear): 400 m under the cooling vest - cooling_vest exists (items.txt; suit_modules.txt: "heat
+  rating 1: the middle band (250-500 m) without harm"). A ruin cache at 250-500 m - caches.txt and cache_openers.txt
+  exist (#2072; ruling 2026-11-27: opens with grid power, a part or a tool; a key comes later); ruincache.cpp already
+  rolls rewards per band. Trial rank 1 - trials are not built; endgame.md GUESS puts trial keys at T5+, so a T3 trial
+  key is new (elites.txt already has a "trial" source row).
+
+### Keystone rows
+The keystone system is the sibling issue; each row says what its check measures; all counts GUESS.
+
+| id | trigger | count |
+|---|---|---|
+| explore_t1_bow | kill a tunnel_lurker with weapon_bow | 1 |
+| explore_t1_shallow | reach 100 m depth and bring back 1 find (ruin_schematic stands in for a tier find, items.txt) | depth 100 m once, 1 find |
+| explore_t1_sentinel | kill a ruin_sentinel inside a shallow ruin | 1 |
+| explore_t2_crossbow | kill a cave_scavenger and a tunnel_lurker with the crossbow | 1 each |
+| explore_t2_depth250 | reach 250 m depth | 1 |
+| explore_t2_boss | kill the first boss in its lair | 1 (gated by Conflicts 1) |
+| explore_t3_depth400 | reach 400 m depth wearing cooling_vest | 1 |
+| explore_t3_cache | open a ruin cache in the 250-500 m band | 1 |
+| explore_t3_trial_rank1 | clear a trial rank 1 | 1 |
+
+### Site states
+Every reachable site (shallow ruin, boss lair, trial site) carries two saved states, "entered" (a player has been
+inside) and "cleared" (guards or boss down / objective done), saved per world team-scoped like the quest book,
+checkable by the keystone system and the UI. Both are new: no site state exists today (the quest book saves tier,
+tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp).
+
+### Data rows (existing vs new)
+- Existing: resources/data/creatures.txt (tunnel_lurker, cave_scavenger, ruin_sentinel rows), creature_tiers.txt
+  (tier rows), items.txt (weapon_bow, arrows, cooling_vest, crowbar, ruin_schematic), caches.txt and
+  cache_openers.txt (#2072), loot.txt (ruin_common, ruin_rare, dungeon_rare rows), elites.txt (surface, cave,
+  poi_t1, poi_t3, trial source rows), structures.cpp/h (#164 sites), tiers.txt (quest-book tasks).
+- New: the crossbow item; shallow underground ruin placement (worldgen/structures); the first boss creature row and
+  its lair; trial rank 1 and the T3 trial key; the saved site states above; kill/depth counters for the keystones
+  (sibling issue).
+
+### Conflicts (listed, never overridden)
+1. endgame.md "Build order (after the rarity/affix core and the skills framework)" puts bosses 4th, after trials and
+   keys (3rd). A simple first boss at T2 would place a boss before the rarity/affix core and the skills framework.
+   Question for the user, not decided here: keep the endgame order (explore_t2_boss waits, or T2's third keystone is
+   re-scoped), or move a simple first boss earlier? endgame.md also plans bosses on every body with #3095 adaptive
+   phases.
+2. "No tier task asks for a weapon; combat gear is never required by research" (this file, "Tier placement";
+   progression-ladder.md): these keystones are milestones, not tier tasks - tiers must stay openable without them
+   (GUESS; confirm with the keystone sibling issue).
+3. The #3663 rulings (2026-12-11) are not yet in decisions.md (no hit on staging); record them when the keystone
+   system lands.
+4. creatures.txt header: the ruin_sentinel placement is a GUESS pending user decision U1 - the shallow ruin tier
+   depends on it.
+5. The #2072 cache-opener ruling (2026-11-27, decisions.md): caches open with power, a part or a tool, a key later.
+   The T3 trial key is a trial key (endgame.md), not a cache opener.
 
 ## Decisions
 - 2026-11-19 (design 13): heavy = hold LMB; dodge by double-tap and an unbound dedicated key; optional soft lock-on;

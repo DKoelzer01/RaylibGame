@@ -63,6 +63,34 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   writes. The GPU's flow pack (`fluid_flowpack.comp`) writes the tiles of the bricks a dispatch lists; the publish computes
   the same records on the CPU and uploads them for the rest (CPU mode, sleeping bricks, a fresh tile). The two rules must
   return equal words: `fluid/column-records` (`RAYLIBGAME_WATER_HF_CHECK=1` compares every tile every lockstep tick).
+- Water height surface (#3451, phase 2 of #3449; `RAYLIBGAME_WATER_HF=1` and `RAYLIBGAME_WATER_HF_DRAW=1`, both off by
+  default): `WaterHF::Draw` (waterhf.cpp, from `Planetoid::drawTransparent` before the chunk water) draws each tile within
+  56 m (GUESS) as 256 quads, one per simple column; `resources/water_surface.vs` reads the tile buffer through a buffer
+  texture and resolves each corner from the four columns round it, across brick borders through the tile's neighbour
+  words and one brick layer up or down. The corner rule is the sheet rule (#3531, `sheetCorner`): one height for every
+  column round the corner, the mean of the simple surfaces there (on a slope the mean bed plus the mean depth, on a pool
+  the level); at a real drop (the lower surface 1 to 2 cells under the higher bed, GUESS) the lip, so the lower column's
+  quad closes the drop; a film beside the sheet counts with its surface; at a dry column a sheet under 6 to 12 cm (GUESS)
+  tapers to its bed (a dry column's ground is not in the record). `RAYLIBGAME_WATER_HF_JOIN=1` draws phase 2's rule
+  instead (the miplands join rule, MIT: notice in the shader and THIRD_PARTY_NOTICES.md), which fits pools only;
+  `water.fs` shades it (program `Scene::waterSurface`, which gets every uniform `water` gets). Tiles are placed from one
+  anchor per body under `localModel` (doubles), offsets in floats. A brick's "up" is its site's up (the radial direction
+  at the site's origin), up to 256 m / radius off the local radial at a site's edge. No hand-over yet: the marched mesh
+  still draws everything, and the stencil lets the grid (drawn first) show where both are. Not yet: blending between
+  ticks (phase 3), films drawn themselves (phase 5). C++ twin `WaterHF::CornerAt`; scenario `water/height-surface` reads
+  the drawn vertices back (transform feedback) and compares.
+- Water hand-over (#3453, phase 4 of #3449; `RAYLIBGAME_WATER_HF_HANDOVER=1` with the draw switches, default off; `Fluid::SetSurfaceHandOver`
+  for tests). The published brick carries `hand` (a bit per column: simple and the brick holds a tile; fluid.cpp `handOverMask`,
+  from the CPU records, so a store out of tiles leaves the column to the marched mesh); `MeshChunkWater` flags a vertex when
+  its column's bit is set and its gradient normal faces up (texcoord y + 0.125, `ChunkMeshData::waterHandVerts`; the flags
+  are in every mesh built while the draw switches are on, so the switch needs no remesh). A change of a column's bit makes
+  a published copy of the brick and, with the switch on, redraws the chunks over it. `drawTransparent` then draws the
+  tiles among the chunks, nearest first (`WaterHF::Prepare` / `DrawTiles`; a nearer marched fall or complex column claims its
+  pixels before a pond behind it, one water layer a pixel by the stencil), chunk water inside the tiles' range draws with
+  `hfMode` 1 (`water.fs` drops fragments whose three vertices are flagged), and the chunks that did draw again with `hfMode`
+  2 afterwards: the flagged surface only where nothing claimed the pixel. That second pass is the fallback for a stale flag
+  (the column stopped being simple), a tile out of view or out of capacity (4096) and a buffer that cannot be a texture:
+  never a hole. Scenario `water/height-surface-handover` (water coverage of four draws within a few per cent).
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).

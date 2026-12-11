@@ -71,6 +71,8 @@ enum class SpellError : uint8_t {
     Unreachable, NoUse   // warnings
 };
 const char* SpellError_Name(SpellError e);   // "Cycle": for logs and tests
+// (#3698) "NoEffect: A carrier carries no effect."; None -> "".
+std::string SpellError_Text(SpellError e);
 
 struct SpellIssue { SpellError code = SpellError::None; int node = -1, wire = -1; bool warning = false; std::string text; };
 
@@ -92,5 +94,8 @@ bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssu
 int SpellPlan_Price(const SpellPlan& p, int step, int scope, const std::vector<int8_t>& decided);
 std::string SpellPlan_Dump(const SpellPlan& p);                 // golden-test text, one line a node
 std::string SpellPlan_Describe(const SpellPlan& p, int step);   // the editor's sentence
+// (#3694) The words SpellPlan_Describe uses, shared with the editor's cast tree:
+std::string SpellPlan_NodeText(const SpellPlan& p, int i);   // conds, mods, carrier, reach, effects, delay: "Power Touch 3.0 m: Burn (+0.50 s)"
+std::string SpellPlan_TriggerText(const SpellPlan& p, int node, const PlanTrigger& t);   // token, pulses, bounces, param: "Pulse x4", "After 1.5 s"
 
 #endif

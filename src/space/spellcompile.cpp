@@ -416,6 +416,29 @@ const char* SpellError_Name(SpellError e) {
     return names[(int)e];
 }
 
+namespace {
+// (#3698) reason per SpellError code, enum order.
+const char* const kErrorReasons[] = {
+    "", "This spell can't be read.", "This spell is too large to inscribe.", "Unknown part.",
+    "A part is not in your tome yet.", "A part's number is out of range.", "A wire leads nowhere.",
+    "Parts that cannot be wired are joined.", "That pin holds one wire.", "These parts form a loop.",
+    "Too many parts for this focus.", "Nothing is wired to Cast.", "A modifier changes nothing.",
+    "A part has nothing to cast.", "A branch has no part on its first pin.", "Echo only works inside a trigger.",
+    "A carrier carries no effect.", "A carrier carries too many effects.",
+    "Two effects cancel each other on one carrier.", "An effect does nothing through this carrier.",
+    "A trigger never happens on this carrier.", "A trigger has nothing to release.",
+    "Triggers nest too deep.", "This casts more than this focus can hold.",
+    "This spell runs longer than 14 s.", "This costs more than a full pool.", "Not connected to Cast.",
+    "A modifier has no effect on this part."
+};
+static_assert(sizeof(kErrorReasons) / sizeof(kErrorReasons[0]) == (size_t)SpellError::NoUse + 1, "reasons out of step");
+}
+
+std::string SpellError_Text(SpellError e) {
+    if (e == SpellError::None) return std::string();
+    return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -459,12 +482,12 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
     return s;
 }
 
-namespace {
-std::string DescribeNode(const SpellPlan& p, int i) {
+// (#3694) The words SpellPlan_Describe uses, shared with the editor's cast tree:
+std::string SpellPlan_NodeText(const SpellPlan& p, int i) {
     const PlanNode& n = p.nodes[i];
     const auto& toks = SpellTokens_All();
     std::string s;
-    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : p.ifs[n.conds.back().ifId].cond == SpellCond::Creature ? "creature" : "?") + ": ";
+    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + SpellCond_Word(p.ifs[n.conds.back().ifId].cond) + ": ";
     for (int m : n.mods) s += toks[m].name + " ";
     s += toks[n.carrier].name;
     switch (toks[n.carrier].Shape()) {   // the carrier's reach, by shape (dm -> m)
@@ -476,13 +499,24 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     s += ": ";
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
-    for (const PlanTrigger& t : n.triggers) {
-        if (t.pulseTick > toks[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
-        s += ". " + toks[t.token].name;
-        if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
-        if (t.bounceIdx > 0) s += Fmt(" x%d", n.bounces);
-        if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
-        s += ": ";
+    return s;
+}
+
+std::string SpellPlan_TriggerText(const SpellPlan& p, int node, const PlanTrigger& t) {
+    const auto& toks = SpellTokens_All();
+    std::string s = toks[t.token].name;
+    if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
+    if (t.bounceIdx > 0) s += Fmt(" x%d", p.nodes[node].bounces);
+    if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
+    return s;
+}
+
+namespace {
+std::string DescribeNode(const SpellPlan& p, int i) {
+    std::string s = SpellPlan_NodeText(p, i);
+    for (const PlanTrigger& t : p.nodes[i].triggers) {
+        if (t.pulseTick > SpellTokens_All()[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
+        s += ". " + SpellPlan_TriggerText(p, i, t) + ": ";
         for (size_t c = 0; c < t.children.size(); ++c) s += (c ? "; " : "") + DescribeNode(p, t.children[c]);
     }
     return s;
@@ -604,6 +638,22 @@ TEST(SpellCompile, AfflictionCosts) {
     EXPECT_EQ(po.plan.steps[0].burdenNodes, 1) << "poison is Rot";
     EXPECT_EQ(sk.plan.steps[0].burdenNodes, 0);
     EXPECT_EQ(bl.plan.steps[0].burdenNodes, 0);
+}
+
+TEST(SpellCompile, TripleAndTheStateConditions) {   // (#2902)
+    LoadAll();
+    const Result t = Compile("g1/rt,tp,to,bu,to,bu,to,bu/0.0-1,1.0-2,1.1-4,1.2-6,2.0-3,4.0-5,6.0-7", "scepter");
+    ASSERT_TRUE(t.ok) << Codes(t);
+    EXPECT_EQ(t.plan.nodes.size(), 3u) << "three outputs, three touches";
+    const char* ids[] = { "ig", "iw", "id", "il" };
+    const SpellCond conds[] = { SpellCond::Ground, SpellCond::Wet, SpellCond::Dark, SpellCond::Ley };
+    for (int i = 0; i < 4; ++i) {
+        const std::string g = std::string("g1/rt,") + ids[i] + ",to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5";
+        const Result r = Compile(g.c_str());
+        ASSERT_TRUE(r.ok) << ids[i] << ": " << Codes(r);
+        ASSERT_EQ(r.plan.ifs.size(), 1u) << ids[i];
+        EXPECT_EQ(r.plan.ifs[0].cond, conds[i]) << ids[i];
+    }
 }
 
 TEST(SpellCompile, IfCreaturePrices) {
@@ -802,6 +852,22 @@ TEST(SpellCompile, AnErrorNamesItsNode) {
     ASSERT_NE(i, nullptr);
     EXPECT_EQ(i->node, 1);
     EXPECT_EQ(i->text, "Touch carries no effect.");
+}
+
+TEST(SpellCompile, KnownBadGraphYieldsNamedText) {
+    LoadAll();
+    const Result r = Compile("g1/rt,to/0.0-1");
+    ASSERT_NE(Find(r, SpellError::NoEffect), nullptr);
+    EXPECT_EQ(SpellError_Text(SpellError::NoEffect), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, EveryCodeHasNamedText) {
+    EXPECT_EQ(SpellError_Text(SpellError::None), "");
+    for (int c = 1; c <= (int)SpellError::NoUse; ++c) {
+        const std::string p = std::string(SpellError_Name((SpellError)c)) + ": ", t = SpellError_Text((SpellError)c);
+        EXPECT_EQ(t.compare(0, p.size(), p), 0);
+        EXPECT_GT(t.size(), p.size());
+    }
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {

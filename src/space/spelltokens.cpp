@@ -157,6 +157,10 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             } else if (kw == "cond" && c == TokenClass::Control) {
                 if (r == "hurt") t.cond = SpellCond::Hurt;
                 else if (r == "creature") t.cond = SpellCond::Creature;
+                else if (r == "ground") t.cond = SpellCond::Ground;   // (#2902)
+                else if (r == "wet") t.cond = SpellCond::Wet;
+                else if (r == "dark") t.cond = SpellCond::Dark;
+                else if (r == "ley") t.cond = SpellCond::Ley;
                 else { error = at + "unknown cond '" + r + "'"; return false; }
             } else { error = at + "unknown key '" + kw + "' for a " + cls; return false; }
         }
@@ -254,7 +258,7 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 34u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
+    EXPECT_EQ(SpellTokens_All().size(), 39u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
     ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);
@@ -401,6 +405,11 @@ TEST(SpellTokens, CondCreatureParses) {
     EXPECT_EQ(Tok("if_creature").cls, TokenClass::Control);
     EXPECT_EQ(Tok("if_creature").cond, SpellCond::Creature);
     EXPECT_EQ(Tok("if_hurt").cond, SpellCond::Hurt);
+    EXPECT_EQ(Tok("if_ground").cond, SpellCond::Ground);   // (#2902)
+    EXPECT_EQ(Tok("if_wet").cond, SpellCond::Wet);
+    EXPECT_EQ(Tok("if_dark").cond, SpellCond::Dark);
+    EXPECT_EQ(Tok("if_ley").cond, SpellCond::Ley);
+    EXPECT_EQ(Tok("triple").outs, 3);
     std::string err;
     EXPECT_FALSE(SpellTokens_LoadText("token c | cc | control | C | cond nonsense\n", err));
     EXPECT_NE(err.find("nonsense"), std::string::npos) << err;

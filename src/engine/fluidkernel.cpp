@@ -216,6 +216,26 @@ struct Pass {
         }
         return kind;
     }
+    // The column flow's version (#3437 / #2762 carry): a pair's taker can lie a row above or below its giver (a dry floor higher
+    // than the giver's bed), so no side neighbour at the taker's own row may hold the water. Then the rows above and below
+    // the side neighbours are asked (the lava puddle's cell turned water in ViscousKindKeepsItsVolumeUnderColumnFlow once the
+    // carry let thin pairs move). Same-row neighbours win, as in kindFor.
+    uint32_t kindForColumn(int slot, int x, int y, int z) const {
+        uint32_t best = 0u, kind = 0u;
+        for (int pass = 0; pass < 3 && best == 0u; ++pass) { // same row, then below, then above
+            for (int k = 0; k < 4; ++k) {
+                const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0;
+                bool proc; int face;
+                int gi = neighbour(slot, x, y, z, dx, dy, 0, proc, face);
+                if (gi >= 0 && pass > 0) gi = stepZ(gi, pass == 1 ? -1 : 1, proc);
+                if (gi < 0) continue;
+                const uint32_t c = readCell(gi, proc);
+                if ((FL(c) & SOLID) || F(c) <= best) continue;
+                best = F(c); kind = KIND(c);
+            }
+        }
+        return kind;
+    }
     static bool sameWater(uint32_t c, uint32_t kind) { return !(FL(c) & SOLID) && F(c) > 0u && KIND(c) == kind; }
     int headOf(int gi, uint32_t c) const {
         int h = (int)(SH(c) + F(c));
@@ -533,7 +553,8 @@ struct Pass {
             }
         }
         const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
-        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
+        const float damp = (p.dampLin > 0.0f && (q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
+        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
         int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -729,7 +750,7 @@ struct Pass {
             int nf = colApply(gi, c, inKind);
             // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
             // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
-            if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
+            if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
             if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c)); // a sink's net intake (#656, #875: the columns counted none)
             if (fl & SOURCE) nf = (int)TG(c);
             else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
@@ -1083,10 +1104,12 @@ static Grid SlopedSheet(int waterUnits) {
     return g;
 }
 
-// Characterises #2762: a pair planning under 1 unit a substep moves nothing. Passes on staging today; PR 1's carry replaces it with a draining twin.
+// Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
+// The carry, on by default since 2026-12-10, drains the same sheet (the twin test below).
 TEST(FluidKernel, ThinSheetOnASlopeStalls) {
     Params p = WaterParams();
     p.columns = true;
+    p.carry = false;
     Grid g = SlopedSheet(18);
     const std::vector<uint32_t> start = g.a;
     RunSubsteps(g, p, 600); // 5 s

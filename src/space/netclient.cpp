@@ -230,6 +230,8 @@ namespace {
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
+                } else if (e.op == NetPartOp::Micro) {
+                    plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
                 return;
             }
@@ -270,7 +272,7 @@ namespace {
             }
             case NetMsg::SyncData: {
                 MsgSyncData d;
-                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || !c.syncWanted[d.entry]) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
                 std::vector<uint8_t>& buf = c.syncBuf[d.entry];
                 if (c.syncGot[d.entry] == 0 && buf.empty()) buf.assign(d.size, 0);
@@ -317,6 +319,7 @@ namespace {
                 MsgAnimals am;
                 if (c.state != NetClient::State::Joined || !NetRead(r, am)) return;
                 ++c.animalMsgs;
+                for (const MsgAnimals::Entry& e : am.entries) c.animalFlags[e.netId] = e.flags; // (#3622) the flags a joined client decodes (net/elite-tells): recorded even when this process also hosts
                 if (!gAnimalsReplicated) return;
                 static std::vector<AnimalNet> in; in.clear();
                 for (const MsgAnimals::Entry& e : am.entries) in.push_back({ e.netId, e.species, e.body, e.pos.toFloat(), e.heading, e.state, e.health, e.age, e.flags });
@@ -888,6 +891,15 @@ uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& 
     return q.seq;
 }
 
+uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot& plot, const NetMicro& m) {
+    if (c.state != NetClient::State::Joined) return 0;
+    if (m.mode > 2 || (m.boxes.empty() && m.stamp.empty())) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
+    SendMsg(c, q);
+    return q.seq;
+}
+
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
@@ -1114,9 +1126,9 @@ void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // 
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
     SendMsg(c, q);
 }
-void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
-    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
-    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)

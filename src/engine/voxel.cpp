@@ -4687,6 +4687,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     Vector3 simFlow{}; float simSpeed = 0.0f; // simulated water's current (#677)
                     float depth = 50.0f;
                     bool genVert = false; // (#1164) undisturbed generated water (sea, lake): its shores foam (water.fs)
+                    bool handVert = false; // (#3453) the top surface of a column the height surface draws (waterhf.cpp): water.fs holds it back for the nearer water
                     if (simKind && sim.covered(bp)) {
                         // Moving fluid: the surface's own normal (falls, steps), the fluid under it for the tint.
                         const float h = 0.5f;
@@ -4701,6 +4702,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        handVert = Vector3DotProduct(n, radial) > 0.5f && sim.handedOver(bp); // a surface facing up (60 degrees): not a fall, an underside or a bank
                         // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
                         // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
                         // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
@@ -4720,7 +4722,17 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                 n = Vector3Normalize(Vector3Lerp(n, hn, w));
                             }
                         }
-                        depth = std::max(0.3f, sim.depthBelow(bp, kind));
+                        // (#3446) The real depth, no 0.3 m floor: water.fs fades a film's opacity and tint by the thickness it sees
+                        // behind each pixel, which a floor here painted over as a half-opaque 0.3 m pool with a hard edge.
+                        // RAYLIBGAME_WATER_THICKNESS=0: the floor and the old shading (A/B; the shader reads the same switch).
+                        static const bool thicknessShading = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+                        depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind));
+                        if (thicknessShading && kind == 0 && Vector3DotProduct(n, radial) > 0.5f) {
+                            // A film (under ~6 cm: GUESS, as kFilmThin in water.fs) has no surface shape of its own: the fill grid's
+                            // gradient only tilts it from vertex to vertex. Blend to the planet's up as the depth goes to 0.
+                            const float tf = std::clamp((depth - 0.03f) / 0.03f, 0.0f, 1.0f), film = 1.0f - tf * tf * (3.0f - 2.0f * tf);
+                            if (film > 0.0f) n = Vector3Normalize(Vector3Lerp(n, radial, film));
+                        }
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
                         // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.
@@ -4814,7 +4826,9 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     }
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
-                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) }); // +0.25: generated (fragKind rounds it away)
+                    // +0.25: generated, +0.125: handed over (#3453); fragKind rounds both away, water.vs reads them back
+                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) + (handVert ? 0.125f : 0.0f) });
+                    out.waterHandVerts += handVert ? 1 : 0;
                     // The current (#361): generated river water flows downstream, ~1 m/s mid-channel, slower to the banks.
                     // Lakes and the sea stand still here; simulated water runs down its surface (#677, above).
                     Vector3 flow = simFlow; float speed = simSpeed;

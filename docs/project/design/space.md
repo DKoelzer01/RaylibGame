@@ -61,9 +61,69 @@ UV):
   crewed station with a working module.
 - 9 The Belt: interplanetary transfers, the manoeuvre planner, asteroid capture and mining; EV. Milestone: a Belt outpost.
 - 10 Tempest and fusion: gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
-- 11 Ashfall: heat and thirst gear, thorium and lithium. Milestone: a self-sufficient Ashfall base.
-- 12 the cold worlds: Frost (submersibles, vents) and Glacies; LuV. 13 Cinder: heat-shielded landers; ZPM.
+- 11 Ashfall: heat and thirst gear, thorium and lithium; LuV. Milestone: a self-sufficient Ashfall base.
+- 12 the cold worlds: Frost (submersibles, vents) and Glacies; ZPM. 13 Cinder: heat-shielded landers; UV.
 - 14 Vigil: the relic, its guardians, the interstellar research line. 15 Interstellar: the first jump.
+- Ruling 2026-12-11 (#3664 (design phases III-IV), #3665 (tier renumbering and voltages); decisions.md "Phases III-IV:
+  milestones, numbering and voltages"): one voltage per tier, EV T9, IV T10, LuV T11, ZPM T12, UV T13 (was LuV T12,
+  ZPM T13, nothing at T11); the fusion reactor moves from EV to IV (T10). tiers.txt T8-T13 are rewritten to these
+  destinations. Gates are now 4 milestones from any track (not "core research, a milestone and a find"); the
+  milestones above become tech-track milestones. T13 stays about Cinder (no Vigil preparation there).
+- Ruling 2026-12-11 (#3664, #3804 (explore route natural gates and relics)): **each route has its own off-world
+  travel** (mirror rule); rockets are tech's. Magic: waystones and gates (pending a magic design session). Civ: the
+  civ's own tech or magic grows far enough to build rockets or gates; from T9 each civ tier needs an off-world colony.
+  Explore+combat: natural gates found in the world and repaired with relics (endgame.md, "Gates and relics").
+- **Ruling later 2026-12-11 (decisions.md "Other planets: waves and tier line-up", "The Vigil, phase V"): the roster
+  table and the tier list above are superseded** from T10 on. See "Planet waves (2026-12-11)" below.
+
+Planet waves (user, 2026-12-11, #1262)
+- **Line-up:** T8 the space tutorial (the ring and Luna); T9 the Belt; T10-T12 the first wave; T13-T14 the late wave;
+  T15 the Vigil; then the fold drive and the first jump as an untiered epilogue opened by resolving the Vigil. T10-T14
+  no longer name a body: they open by planets done.
+- **Choice:** after the space tutorial the player picks which planet to visit first (like Factorio's inner planets).
+  Two bodies are required per wave; the rest are optional, for varied playthroughs, and doing all gives the biggest
+  advantage (exports and milestones).
+- **First wave (six bodies, all open at T10):** Tempest, Ashfall, Glacies, a crystal world (#3820 (crystal world)), a
+  heavy world (#3821 (heavy world)), a precursor ruins world (#3822 (precursor ruins world)). One done opens T11, a
+  second opens T12 and the late wave.
+- **Late wave (four bodies, T13-T14):** Cinder, an ocean world (#3823 (ocean world)), a void world (#3824 (void
+  world)), a bug jungle (#3825 (bug jungle)). One done opens T14, a second opens T15.
+- **Voltage stays on Terra:** EV..UV come from Terra research, one per tier, so any planet order works. Planets add
+  signature machines, resources and tools.
+- **Per body:** rule breaks; a local-only signature machine and intermediate; one export that changes life on Terra;
+  a full ecology whose life uses the world's hazard, plus a lair boss (#3365 (boss lairs on every body)). Hazards
+  degrade (slow down, warn first) on Luna, the Belt and the first wave; late-wave bodies may hard-stop, Aquilo-style.
+- **Design principles** (research note `Z:\claude-media\notes\design\2026-12-11-planets-research.md`, section 4): break
+  one core rule, not the art; a signature machine and a local-only product; the hazard is also the resource; bring home
+  something that changes the home game; don't make every planet repeat the boot-up; teach the wall before it hits and
+  avoid all-or-nothing chains; cross-planet fixes (one body's product eases another's hazard); the body type picks the
+  extraction verb.
+
+| Body | Wave (tier) | Rule breaks | Signatures | Export |
+|---|---|---|---|---|
+| Luna | tutorial (T8) | no air: sealed habitats, burning needs piped oxygen | low-g shipyard, regolith sinter (lunar glass, ceramics), far-side observatory | cheap launches |
+| The Belt | own tier (T9) | no ground: catch, tether and anchor drifting rocks | rock tugs and crusher rig (nickel-iron, platinum, iridium), zero-g foundry (perfect crystals, foam metals) | elevator or mass-driver parts, precious metals, rock drops to Terra |
+| Tempest | first | prevailing wind pushes items, fluids, shots, player; forecastable lightning | lightning capacitor bank (storm cells, fusion fuel), atmospheric scoop, storm-glass kiln | storm cells, fusion fuel |
+| Ashfall | first | lava is the ore; ash falls as voxel layers and buries machines | lava foundry, ash fertiliser works, caldera forge | lava-cast parts, fertile ash soil |
+| Glacies | first | machines need heat (slow, never dead-lock); ice shelves crack and melt | cryo works (superconductors, cryo-fluids), ice-core drill | cold stores (#3802 (light food spoilage)), cryo superconductors |
+| Crystal world (#3820) | first | power through sound: no wires, tuned vibration between crystal pylons (matching frequencies is the puzzle); resonance: running machines vibrate nearby crystal, too much in one place shatters crystal ground and parts (layout and damping over throughput) | resonance lathe (flawless tuned crystals: lenses, oscillators, focus gems), crystal garden (living crystal for order and crystal essence) | tuned crystals boosting Terra's lasers, electronics and spell foci; a crystal seed that grows small resonance fields on Terra |
+| Heavy world (#3821) | first | load limits: every structure and stack has one, tall builds and heavy machines need supports or collapse, short jumps, painful falls; crushing pressure: dense air, fluids behave differently, hollow parts crush unless reinforced | compression press (neutronium-dense alloys, pressure-formed gems), gravity well generator (power from falling mass) | ultra-dense alloy (smaller, stronger Terra machines); gravity anchors and lifts for Terra |
+| Ruins world (#3822) | first | live defences: the precursors' systems still run, building or mining near active ruins draws sentries, disable sectors to settle, Helldivers-style objectives inside; salvage only: no ore, every material salvaged from ruins and recycled with random outputs (Fulgora-like) | precursor fabricator (restored machines: gate components, relic frames), the archive (decoding the precursors' records) | precursor tech that upgrades Terra machines one quality tier; research leaps and the lore that points to the Vigil |
+| Cinder | late | day side overheats machines; solar flares on a warning timer | star-forge (late alloys and crystals for the Vigil answers), solar collector array | star-forged alloys (the late alloys and crystals the Vigil answers and top-tier Terra machines need); beamed solar power from the collector array to Terra |
+| Ocean world (#3823) | late | no land (submarines, pressure domes, trenches); tides and currents drift floating bases | pressure forge, abyssal harvest, tidal generators | pressure-forged alloys for Terra's late machines; abyssal organisms for alchemy and bio-tech |
+| Void world (#3824) | late | no sunlight (light is a resource you make and carry; void magic peaks; creatures hunt by light); warping zones | void condenser, void lens | dark matter and void essence (late alloys, void magic, light-free power) |
+| Bug jungle (#3825) | late | expanding hives attack by pollution and noise; drop-in missions with extraction | bio-tech from bug parts | bio-tech (chitin armour, acid processing, bio-ammo); tamed bug workers |
+
+Design passes for the six new bodies: user rulings 2026-12-11 on each issue (decisions.md, "Planet design passes: the
+six new bodies"). Every body's life uses its hazard. Exceptions to the first wave's "degrade, never dead-lock" rule
+(user, later 2026-12-11): the crystal world's shattering and the heavy world's collapses may hard-fail like the late
+wave.
+
+**Ember and Frost** (the old roster's two Tempest moons) are in neither wave: they become **postgame bodies for the
+star-sandbox epilogue** (user, 2026-12-11, #1262, #1280, #1282). Their roster rows above keep their old themes as a
+starting point. **The Vigil (T15)** is a Halo-like ring world housing a precursor AI and the
+imprisoned devourer; the relic is on it. The only way in is one precursor gate repaired with relics from both waves;
+every route uses it (endgame.md, "The Vigil, phase V").
 
 Stations (tier 8)
 - Free-floating: any parts in orbit form a station; docking grows it; a docked rocket's plot joins the station body.
@@ -91,6 +151,12 @@ Interstellar (tier 15)
   jump: a charge-up, a few minutes' transit, arrival at the new star's edge; distances between stars not simulated.
 - A dozen reachable stars at first (guess). The first jump ends the main ladder; after it the stars are a sandbox.
   Multiplayer: several systems per server, only occupied ones simulated.
+- Ruling 2026-12-11 (decisions.md, "Win condition: the Vigil crisis"): the Vigil gates the first jump. Resolving the
+  Vigil crisis, by any of its four answers (fold, seal, destroy, negotiate), is what opens the first interstellar jump;
+  the stars stay a sandbox after it. "The relic teaches a fold drive" is the tech answer's path, not the only one.
+- Ruling later 2026-12-11 (decisions.md "The Vigil, phase V", "Phase V milestones, T15"): interstellar is no longer
+  tier 15. The fold drive and the first jump are an untiered epilogue after the Vigil (T15). The tech answer's fold
+  field is the fold drive's first use and brings the drive first; the other answers reach it later in their postgames.
 
 Technical constraints
 - Each landable body needs its own field at Terra's quality; the erosion bake (~80 s for Terra, measured) runs in the
@@ -122,7 +188,12 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   Terra orbits it, light from its position, eclipses, a year of ~24 game days, seasons later; short transfers (20-60
   game minutes); in multiplayer the server warps only when every player is on rails or asleep; one destination per tier
   (8-15); Vigil's relic teaches a fold drive; generated star systems as the open-ended late game; the first jump ends
-  the main ladder.
+  the main ladder. *(Amended 2026-12-11: resolving the Vigil crisis opens the first jump; see above. Roster and
+  one-destination-per-tier superseded the same day by the planet waves.)*
+- 2026-12-11 (#1262, #3664, #3662): planet waves (above); voltages stay on Terra; the Vigil is a ring world at T15
+  reached by one precursor gate; the jump is an untiered epilogue. See decisions.md.
+- Later 2026-12-11 (#1262, #1280, #1282, #3820-#3825): Ember and Frost become postgame bodies for the star-sandbox
+  epilogue; design passes for the six new bodies (table above); planet waves are pools, each planet about 30 h (#3664).
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one
@@ -138,9 +209,9 @@ Steps run after Plan 11 F3-F5, each a PR with a test and an A/B switch. States f
 | 4 Luna as a destination | #1276 | Building: autopilot lands on Luna (#2661); tier 8 has "visit ring" and "visit moon" tasks; open: lander parts, low-g mining feel, tier 8 milestone (needs a Luna sample find and a station build hook in code) |
 | 5 Per-body bake and region saves | #1278 | open (waits on Plan 11 F7) |
 | 6 The Belt and manoeuvre planner | #1279 | open |
-| 7 Tempest, skimming, fusion; Ember | #1280 | open |
+| 7 Tempest, skimming, fusion; Ember (postgame since 2026-12-11) | #1280 | open |
 | 8 Ashfall (own design pass first) | #1281 | open |
-| 9 Frost, Glacies, Cinder | #1282 | open |
+| 9 Frost (postgame since 2026-12-11), Glacies, Cinder | #1282 | open |
 | 10 Vigil and the relic | #1283 | open |
 | 11 Fold drive and generated systems | #1284 | open |
 features.md: steps 7-11 wait on frames.

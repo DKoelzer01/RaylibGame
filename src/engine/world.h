@@ -197,6 +197,11 @@ void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause c
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
 // Last revision in a body's edit log (0: none yet).
 uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#3679) Test helper: draw-list nodes over one body-local point.
+struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
+DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);
+// nodes: drawn chunks whose box (key.origin()..+key.size()) contains local; stale: ready with
+// builtEditRev < minRev; notReady: !ready; finestLevel: smallest key.level (99: none).
 // (#1791) A big batch folded off the main thread (a structure site's cuts took 150-420 ms): FoldTerrainEditsAsync folds
 // the strokes from the body's current snapshot on a worker; once `done`, PublishTerrainFold (main thread) swaps the
 // result in and rebuilds what it reaches, exactly as ApplyTerrainEdits would. It returns false, changing nothing, when

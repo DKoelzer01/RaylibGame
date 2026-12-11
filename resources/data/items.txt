@@ -186,8 +186,8 @@ milk             | Milk             |   999 | 245,245,240 | Food: 12. From a hor
 wool             | Wool             |   999 | 235,235,225 | Shorn from woolbacks (O, with shears). Spins into fibre (Tab).
 hide             | Hide             |   999 | 160,110,70  | From plains runners and hornhides. Leather for suits.
 feather          | Feather          |   999 | 230,220,210 | From cluckers.
-chitin           | Chitin           |   999 | 190,185,160 | Plates from a tunnel lurker's shell: light, hard armour (armour step to come).
-scrap            | Scrap            |   999 | 140,130,115 | Bits of old tools and metal a cave scavenger carried. (A smelting use comes with the metallurgy step.)
+chitin           | Chitin           |   999 | 190,185,160 | Plates from a tunnel lurker's shell: light, hard armour; the chitin set is the lightest there is.
+scrap            | Scrap            |   999 | 140,130,115 | Bits of old tools and metal a cave scavenger carried. A furnace smelts two scrap into an iron ingot.
 map_fragment     | Map fragment     |   999 | 210,190,140 | A torn page of an old mine map: it marks the way to a dungeon. (Reading it comes with the dungeons, #719.)
 shears           | Shears           |  tool | 180,180,190 | Shear a woolback for wool (look at it, O).
 bucket           | Bucket           |  tool | 160,160,170 | Hold it (hotbar): RMB scoops 1 m^3 of water from a river, pond, the sea or a channel. Milks a hornhide (look at it, O).
@@ -423,3 +423,9 @@ shard_rare     | Rare shard     | 200 | 80,140,240  | Rarity shard salvaged from
 shard_epic     | Epic shard     | 200 | 170,90,220  | Rarity shard salvaged from an Epic item.
 shard_mythic   | Mythic shard   | 200 | 240,150,40  | Rarity shard salvaged from a Mythic item.
 shard_ancient  | Ancient shard  | 200 | 230,60,60   | Rarity shard salvaged from an Ancient item.
+# (#3790) Gear unlocked by research nodes: the rifle (T4 combat), the energy shield module (T5 combat),
+# the diving suit (T6 core, the seafloor survey) and the survey scanner (T6 exploration). GUESS: the colours.
+rifle | Rifle | tool | 120,110,95 | A T4 rifle from the rifles research: loud, long-range, heavy.
+shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive module from the energy shield research.
+diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
+survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).

@@ -50,6 +50,11 @@ on:
         required: false
         default: ""
         type: string
+      perf:
+        description: "Also run the report-only perf budgets (full tier; the nightly always does, user 2026-12-10 #3568)"
+        required: false
+        default: false
+        type: boolean
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -480,6 +485,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
@@ -506,6 +512,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
@@ -702,9 +709,12 @@ jobs:
   perf:
     name: Perf budgets (report-only, server GPU)
     needs: [plan, package, linux-cpu, linux-gpu] # (#3408) after the GPU job: they share the GPU lock
+    # (#3568) the nightly or on demand only: it held the GPU 50+ min per full run. (A comment cannot sit inside the ${{ }} below:
+    # GitHub fails to parse the whole workflow and every dispatch is refused.)
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && needs.plan.outputs.tier == 'full'
+      && (github.event_name == 'schedule' || inputs.perf)
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240

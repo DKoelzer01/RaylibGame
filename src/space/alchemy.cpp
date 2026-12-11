@@ -417,7 +417,7 @@ void Alchemy_Update(Scene& world, double now) {
                 const PartType t = pl->parts[i].type;
                 const bool vessel = Alchemy_IsRunPart(t);
                 anyVessel = anyVessel || vessel;
-                if (t != PartType::Pipe && !vessel && t != PartType::Outlet && t != PartType::WaterPump && t != PartType::HandPump) continue;
+                if (t != PartType::Pipe && !vessel && t != PartType::Outlet && !IsWaterPump(t)) continue;
                 Plot::Footprint(pl->parts[i], fp);
                 for (auto& c : fp) (t == PartType::Pipe ? pipes : ends)[CellKey(c.first)] = i;
             }
@@ -862,5 +862,19 @@ TEST(Alchemy, MixingIsRefused) {
     p = Alchemy_PlanRun({ Member(RunRole::Tank, { { "essence_fire", 50 } }), Member(RunRole::Outlet) }, s);
     ASSERT_EQ(p.moves.size(), 1u);
     EXPECT_EQ(p.moves[0].count, 3);
+}
+
+// (#3004) the run-ends test must treat every pump type as a water pump: a RotaryPump joins the run as RunRole::WaterPump.
+TEST(Alchemy, EveryPumpTypeIsAWaterPump) {
+    EXPECT_TRUE(IsWaterPump(PartType::WaterPump));
+    EXPECT_TRUE(IsWaterPump(PartType::HandPump));
+    EXPECT_TRUE(IsWaterPump(PartType::RotaryPump)) << "the rotary pump (#1734) pushes water like the electric one";
+    EXPECT_FALSE(IsWaterPump(PartType::Pipe));
+    EXPECT_FALSE(IsWaterPump(PartType::Outlet));
+    EXPECT_FALSE(IsWaterPump(PartType::Distillery));
+    AlchemySettings s;
+    const RunPlan p = Alchemy_PlanRun({ Member(RunRole::Distillery, { { "essence_life", 5 } }), Member(RunRole::Tank), Member(RunRole::WaterPump) }, s);
+    EXPECT_TRUE(p.refused) << "water and essence never mix";
+    EXPECT_TRUE(p.moves.empty());
 }
 #endif

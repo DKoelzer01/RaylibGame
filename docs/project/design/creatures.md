@@ -1,7 +1,8 @@
 # Creatures (Plan 12)
 
 State: Shipped (features.md, 2026-12-08). Area: lighting (Lighting and Graphics owns creatures). Flag:
-RAYLIBGAME_CREATURES=0 runs the old hostile-animal code (sub-switches RAYLIBGAME_AI_TIERS=0, RAYLIBGAME_AI_THREADS=0).
+RAYLIBGAME_CREATURES=0 runs the old hostile-animal code (RAYLIBGAME_AI_TIERS=0 runs every creature mind
+every update (the #3689 scheduler off), RAYLIBGAME_AI_THREADS=0 the parallel probes off).
 Tracking: #991 (Plan 12), #1223 (creature framework), #1224 (Tunnel Lurker), #1225 (Cave Scavenger), #1226 (Mineral
 Ooze), #1227 (Lost Miner), #1228 (Ruin Sentinel), #1650 (creature sim architecture), #1740 (creature lifecycle), #3015
 (delete the old paths). Learned creature minds (#3089) are a separate feature: see design/creature-minds.md.
@@ -77,6 +78,10 @@ slash, heat; Ember Fiend heat-immune, weak to cold and water.
 - Ruins have an exclusion zone where only the ruin's own creatures spawn (2026-11-27, #1468); set encounters later for
   the biggest sites only.
 - Peaceful difficulty has no hostile creatures. Base raids come later as their own event.
+- Animal herds (ruling 2026-12-11, #3692 (ecology soak and no-spawn-in-perception scenario)): a herd never spawns
+  within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays. Today herds spawn in
+  128 m tiles within 300 m, the player's own tile included (animals.cpp), so #3692's slice 2 changes the spawn rule
+  and its scenario asserts 80 m.
 
 ### Simulation architecture and budget (source: #1650)
 - Budget: 200 active creatures within the 300 m sim range, 30 engaged, 2 ms mean and 4 ms p99 of CPU a frame on the
@@ -117,6 +122,7 @@ Fission radiation: creatures path around strong fields and take damage in them; 
 - 2026-12-04 (#2986): the RAYLIBGAME_CREATURES=0 path is deleted once combat is playtest-confirmed in develop (#3015).
 - 2026-12-07 (#3089): learned backbone replaces behaviour trees as the decision layer; trees stay as fallback; the
   2 ms / 4 ms budget still holds. This supersedes #1650's "behaviour trees / utility AI" decision layer.
+- 2026-12-11 (#3692): no herd spawns within 80 m (GUESS) of any player or in view closer than that; 300 m ring stays.
 
 ## Build status and steps
 Plan 12 steps:
@@ -129,9 +135,19 @@ Plan 12 steps:
 7. Second wave (Glimmer Wisp, Ember Fiend): not in creatures.txt; not started.
 8. Later variants and the first boss: not started. creatures.txt also has a `shade` (undead) row and the thornback
    and dusk stalker, which no Plan 12 step names.
-#1650 slices: 1 (#1649, probe cache, 4.8 to 2.0 ms mean for 64 creatures) done; 2 (AI tiers, RAYLIBGAME_AI_TIERS) and
+#1650 slices: 1 (#1649, probe cache, 4.8 to 2.0 ms mean for 64 creatures) done; 2 (AI tiers; its distance tiers were replaced by the #3689 budget scheduler below) and
 3 (parallel probes, RAYLIBGAME_AI_THREADS) in the code; 4 (cached walkability, MP interest scenario), 5 (flow fields,
 squads), 6 (instanced rendering): unknown. Playtest 2026-11-23 (build 037326ab) failed on FPS in cave-heavy areas.
+#3689 (2026-12-11): how often a creature's mind decides is a hard per-frame time budget, not distance tiers.
+src/space/creatures.h (namespace MindSched, Mind_Plan) picks the minds of the frame: the engaged ones (chasing or
+attacking something, winding up, hit since its last update, or not decided yet) first, then the rest, round-robin from
+a cursor, at most 200 active and 30 engaged minds inside 2 ms of AI time (GUESS numbers; the ruling behind them is
+decisions.md 2026-11-23), priced at the ms one mind cost last update (src/space/animals.cpp, gMindMeanMs). The cursor
+carries past the last mind run, so the ones the budget cut go first next frame. With few creatures every mind still
+decides every frame, as before #1650, and hit and damage results do not change. Overload shows as reaction delay - a
+mind decides less often - never as a longer frame. Bench: perf/creatures-60 (tests/scenarios/perf_creatures60.cpp),
+whose limits are in tools/ci/perf_budgets.txt (animal update mean 0.021 ms, frame mean 3.7 ms, p95 4.4 ms), is where
+the budget is watched.
 #1740: open, fixed in open PR, playtest confirmed. Tamed, named and boss creatures do not exist in code yet (kb).
 
 ## Open questions
