@@ -2301,8 +2301,8 @@ TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
     EXPECT_EQ(p.dirtySectionCount(), p.sectionCount());
 }
 
-// (#3652) A fresh cursor (seen 0) reads lost without visiting; a place after it delivers the cell's section and the six
-// face neighbours markDirty touches, each once.
+// (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
+// section, and a cell on a section face delivers that section and the neighbour, each once.
 TEST(PlotSectionRing, FreshCursorReadsLost) {
     Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
     ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
@@ -2317,7 +2317,12 @@ TEST(PlotSectionRing, FreshCursorReadsLost) {
     ASSERT_GE(p.place({ PartType::Cube, { 7, 5, 5 }, 0, 0 }), 0);
     r = read();
     EXPECT_FALSE(r.lost);
-    EXPECT_EQ(r.delivered, 7u); // the cell's section and its six face neighbours, each once
+    EXPECT_EQ(r.delivered, 1u); // an interior cell touches only its own section
     EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
+    ASSERT_GE(p.place({ PartType::Cube, { 15, 5, 5 }, 0, 0 }), 0);
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 2u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 1, 0, 0 }), 1);
 }
 #endif
