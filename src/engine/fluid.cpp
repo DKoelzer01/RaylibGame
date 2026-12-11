@@ -643,7 +643,7 @@ void Touch(Brick* b) { if (b->settled) ++wakeTouch; b->active = true; b->idle = 
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
 // The pressure pass (#1168, CPU-only opt-in for now). Read on first use, not at static init: a scenario's s.env is set in main().
 static bool PressureOn() { static const bool on = FluidKernel::Params{}.pressure; return on; }
-bool CarryOn() { static const bool on = EnvFlag("FLUID_CARRY"); return on; } // #2762: the same switch as FluidKernel::Params::carry
+bool CarryOn() { static const bool on = FluidKernel::Params{}.carry; return on; } // #2762: the same switch as FluidKernel::Params::carry (default on)
 // Whether a neighbour (on face fc of a brick whose water moved) needs waking and running (#669): not a brick of solid rock
 // (water never enters it) nor a dry brick above (water rises into it only through sources, pours or levelling, which wake
 // it). Under and over a big pool they were most of every dispatch.
@@ -1600,7 +1600,12 @@ void RunJob() {
                     // every tick, so "the GPU changed it" held ~140 bricks of a still pond awake as steady flow. The net current
                     // (the mean of its columns' signed flows, #677's colFlow, cm/s) averages jitter out; a real stream moves
                     // its columns the same way. No current published yet: the old rule.
-                    bool flowing = b.winTicks > 0 && b.winFlow * 2 >= b.winTicks;
+                    // On the CPU there is no GPU change count (winFlow stays 0): the net current alone decides, else a stream that
+                    // rests in its levels was "not flowing" and had its drawn current zeroed on sleeping (#3437: with the calmer
+                    // water, fluid/stream-draw drew 0 for a moment under null GL).
+                    // In lockstep the GPU run decides the same way (its change count is not the CPU's: CPU = GPU parity, #968).
+                    static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
+                    bool flowing = b.winTicks > 0 && (b.winFlow * 2 >= b.winTicks || !gpuMode || lockstep);
                     // The current is the window's mean (user, #1032): one readback's last substep caught a trickle that moved a unit
                     // now and then as a full unit's speed (28-68 cm/s over a shallow column), and a channel still topping up slowly
                     // stayed "steady" for minutes. RAYLIBGAME_STEADY_SNAPSHOT=1: the last readback alone (the old rule), for A/B.
@@ -1623,9 +1628,10 @@ void RunJob() {
                     const bool volumeHeld = fabsf(b.statVolume + b.statOther - b.checkVol) <= 0.002f * side * side;
                     // (Not in lockstep: a steady brick is read back one tick in several, so the mirror the next commands meet
                     // would lag the GPU, and CPU and GPU runs drifted apart at the first steady brick, #680.)
-                    static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
                     if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && gpuMode && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
-                    else if (maxd <= kSettleDiff && volumeHeld) {
+                    // A brick whose columns carry a net current (flowing: above kSteadyNet, 5 cm/s, GUESS) does not settle even when
+                    // its levels held (#3437): settling drops its momentum (zeroFaces) and a stream in its levels is not at rest.
+                    else if (maxd <= kSettleDiff && volumeHeld && !flowing) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
                         b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
                         // and no current drawn on a sleeping pool (#3417); a stream that sleeps while it still flows (lockstep has no
@@ -2430,6 +2436,7 @@ void GpuTick(int n) {
     static const bool advectOn = !EnvFlag("FLUID_NOADVECT");
     G.step.setInt("columns", G.colOn ? 1 : 0); // the column-pair flow (#680): its passes in fluid_step.comp
     G.step.setInt("carryOn", (G.colOn && CarryOn()) ? 1 : 0); // #2762: the sub-unit carry
+    G.step.setFloat("dampLin", FluidKernel::Params{}.dampLin); // #3437: the column pairs' damping
     G.step.setInt("advect", advectOn ? 1 : 0);
     if (G.colOn) G.col.bind(13);
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // tests: specks kept (water accounting, #454)
@@ -2618,7 +2625,15 @@ void CpuTick(int n) {
     ParallelSlots(processedCount, [&](int i) {
         Brick* br = slots[i];
         br->faces.assign(&g.faceP[(size_t)i * B3], &g.faceP[(size_t)i * B3] + B3);
-        if (p.columns) { br->colFlow.resize(512); FluidKernel::ColumnCurrent(g, p, i, br->colFlow.data()); } // the drawn current from the run bottoms (#3418)
+        if (p.columns) {
+            br->colFlow.resize(512); FluidKernel::ColumnCurrent(g, p, i, br->colFlow.data()); // the drawn current from the run bottoms (#3418)
+            // The settle window's sum too, as takeColFlow does for the GPU readback: the settle rule below reads the window's mean
+            // current, and from the last tick's alone the CPU and GPU runs settled a brick on different ticks (#3437: the parity
+            // break of fluid/flow at traced tick 276, one unit moved in a brick the other had put to sleep).
+            if (br->winCol.size() != 512) br->winCol.assign(512, 0);
+            for (int k = 0; k < 512; ++k) br->winCol[k] += br->colFlow[k];
+            ++br->winColN;
+        }
         if (CarryOn()) br->carry.assign(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4);
         if (PressureOn()) br->press.assign(&g.pr[(size_t)i * B3], &g.pr[(size_t)i * B3] + B3); // (#1168)
         { // the skip's history for the next tick (#747): this tick's last two substeps' wet groups
