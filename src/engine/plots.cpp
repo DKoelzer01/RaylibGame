@@ -26,6 +26,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <sstream>
+#include <utility>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
 bool (*gPartArtModelOf)(const Part& p) = nullptr; // (#2465) plots.h
@@ -544,6 +545,35 @@ static unsigned char PartPatternOf(const Part& p) {
 }
 bool PartBlocksSky(const Part& p) { return IsShape(p.type) && PartPatternOf(p) != PatGlass; } // (#908)
 
+// (#3564 B) A cell's solid colour for the far snapshot: the values buildSection bakes into its vertex colours, so the
+// merged far quads read as the near mesh does. The pattern id still rides in the alpha.
+static Color PlotCellColor(const Part& pp) {
+    Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
+    if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
+        const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
+        color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
+    }
+    if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
+    if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
+    color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
+    return color;
+}
+
+// (#3564 B) The plot's far LOD input: its frame and every opaque cell with that cell's solid colour, in the plot's own
+// cell order (deterministic). The filters are the ones buildSection applies: parts drawn turning (#1269), parts whose art
+// model draws them (#2452) and glass cells (#2581) are left out.
+static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& frame) {
+    out.clear();
+    frame = { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
+    for (const auto& kv : p.cells) {
+        const Part& pp = p.parts[kv.second.part];
+        if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
+        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) continue; // (#2581) glass belongs to the translucent queue, not the far tiles
+        out.push_back({ kv.first, PlotCellColor(pp) });
+    }
+}
+
 // Cells of a part in part space, each with its shape.
 static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) {
     out.clear();
@@ -894,6 +924,7 @@ int Plot::partAt(Int3 c) const {
 void Plot::touchSection(Int3 key) { Section& s = sections[key]; if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); } }
 
 void Plot::markDirty(Int3 cell) {
+    ++farVersion; // (#3564 B) the far tile cache re-reads this plot when it moves
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
@@ -1104,6 +1135,10 @@ struct Plot::MicroJobState {
     std::unordered_set<Int3> inflight;                                    // sections a job is building now
 };
 
+// (#3564 B) The far tile bake jobs' shared state, mirroring MicroJobState: the worker pushes finished meshes,
+// the main thread uploads them.
+struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight; };
+
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
     if (!microJobs) microJobs = std::make_shared<MicroJobState>();
@@ -1185,6 +1220,23 @@ int Plot::sectionCellCount(Int3 key) const {
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
     return it != sections.end() && it->second.dirty;
+}
+
+// (#3564 B) The far tile a plot-section centre falls in: the section's centre in plot metres becomes a body-local point
+// through the plot's own axes, added in double (DVec3) so the tile key stays exact 60 km out.
+static Int3 PlotSectionTile(const Plot& p, Int3 key) {
+    const Vector3 centre = PlotSectionCentre(key);
+    const DVec3 c{ centre.x, centre.y, centre.z };
+    return FarTileOfD(p.origin + DVec3(p.east) * c.x + DVec3(p.up) * c.y + DVec3(p.north) * c.z);
+}
+
+// (#3564 B) The tiles this plot's sections fall in: each section's centre in plot metres becomes a body-local point
+// through the plot's own axes, added in double (DVec3) so the tile key stays exact 60 km out.
+void Plot::farTiles(std::unordered_set<Int3>& out) const {
+    for (const auto& kv : sections) {
+        if (kv.second.cells.empty()) continue; // a section with no cells holds no far geometry
+        out.insert(PlotSectionTile(*this, kv.first));
+    }
 }
 
 void Plot::rebuildDirty(const PlanetField* field) {
@@ -1343,14 +1395,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const Part& pp = parts[ref.part];
         if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
         if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
-        Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
-        if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
-            const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
-            color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
-        }
-        if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
-        if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
-        color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
+        Color color = PlotCellColor(pp);
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
         const bool glassCell = splitGlass && isGlassCell(c);
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
@@ -1576,8 +1621,11 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
         // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
         const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
         if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+        // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
+        // frame. The glass submission below stays: glass keeps its translucent path at any distance.
+        const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
         const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        if (kv.second.mesh.vaoId) {
+        if (!tileFar && kv.second.mesh.vaoId) {
             // (#3564) Past kSectionFarM: farSolid on, the shader draws the solid vertex colour, no pattern.
             // Set 1, draw, set 0 back (uniforms go to the bound program; cf. the glass lambda).
             if (SectionLodFor(Vector3Distance(centre, eye)) != 0) {
@@ -1658,6 +1706,9 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
         return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM);
     };
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
+        // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
+        // cast nothing here: one tile, one depth draw.
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
         if (kv.second.mesh.vaoId && casts(kv.first)) {
             DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
@@ -1666,6 +1717,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     // (#3405) The micro meshes at the LOD the last draw used for them (missing: the near mesh).
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue; // (#3564 B) the section's tile casts through its far mesh
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 0 && casts(kv.first)) {
@@ -1675,6 +1727,7 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     }
     for (const auto& kv : microFarMeshes) {
         if (!kv.second.vaoId) continue;
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue; // (#3564 B) as above: the tile casts through its far mesh
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
         if (lod == 1 && casts(kv.first)) {
@@ -2072,6 +2125,169 @@ bool PlotSet::load(FILE* f) {
     return true;
 }
 
+// (#3564 B) Main thread, each frame: refresh the per-plot far snapshots, run the tile hysteresis bands, upload the
+// finished tile bakes, then start up to 4 more. The job holds only FarTileCache copies (the snapshot) and the bake,
+// never a Plot, and makes no GL call.
+// PlotSet's `far` cache is private and plots.h is not one of this step's editable files, so the two free far passes
+// (PlotSetFarDraw / PlotSetFarDepth, plotfar.h) read it from here: farUpdate publishes it under the set's address,
+// main thread only, like the cache itself.
+namespace {
+std::unordered_map<const PlotSet*, FarTileCache*>& FarCaches() {
+    static std::unordered_map<const PlotSet*, FarTileCache*> caches;
+    return caches;
+}
+} // namespace
+static const FarTileCache* FarTilesOf(const PlotSet& set) {
+    auto it = FarCaches().find(&set);
+    return it != FarCaches().end() ? it->second : nullptr;
+}
+
+void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
+    if (!far) far = std::make_shared<FarTileCache>();
+    FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
+    if (!farJobs) farJobs = std::make_shared<FarJobState>();
+    // (#3564 B) Eye in render space, exactly as Plot::draw.
+    const Matrix inv = MatrixInvert(rlGetMatrixModelview());
+    const Vector3 eye = { inv.m12, inv.m13, inv.m14 };
+    std::unordered_map<uint32_t, std::unordered_set<Int3>> tilesOf;
+    std::unordered_set<Int3> dirty;
+    std::vector<std::pair<Int3, Vector3>> centres;
+    int budget = 256;
+    for (const auto& plotPtr : plots) {
+        Plot& p = *plotPtr; // (#3564 B) mutable: a plot skipped from the near draw has its farSkipTiles cleared below
+        if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
+        std::unordered_set<Int3> tiles;
+        p.farTiles(tiles);
+        tilesOf[p.id] = tiles;
+        const FarPlotState* st = far->plotState(p.id);
+        if (!st || st->version != p.farVersion || st->tiles != tiles) {
+            if (budget-- <= 0) continue; // the state stays old, rechecked next frame
+            std::vector<FarCell> cells;
+            FarFrame frame;
+            PlotFarSnapshot(p, cells, frame);
+            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+        }
+        for (const Int3& tk : tiles)
+            centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
+    }
+    far->updateFrame(eye, centres); // the hysteresis bands
+    // (#3564 B) The skip sets: a tile whose sections are already drawn by its far mesh needs no near draw.
+    for (const auto& kv : tilesOf) {
+        Plot* p = byId(kv.first);
+        p->farSkipTiles.clear();
+        for (const Int3& tk : kv.second) {
+            const FarTile& t = far->tiles[tk];
+            if (t.farActive && t.ready) p->farSkipTiles.insert(tk);
+        }
+    }
+    // (#3564 B) Upload the done tiles on the main thread, mirroring updateMicro's upload and buildSection's upload.
+    std::vector<std::pair<Int3, FarMeshData>> done;
+    {
+        std::lock_guard<std::mutex> l(farJobs->m);
+        done.swap(farJobs->done);
+    }
+    for (const auto& d : done) {
+        const Int3& tk = d.first;
+        FarMeshData data = d.second;
+        farJobs->inflight.erase(tk);
+        FarTile& t = far->tiles[tk];
+        if (data.pos.empty()) { // nothing left to draw: drop the tile, no job
+            if (t.mesh.vaoId) UnloadMesh(t.mesh);
+            t.mesh = {};
+            t.ready = false;
+            continue;
+        }
+        if (t.mesh.vaoId) UnloadMesh(t.mesh); // a re-bake replaces it
+        Mesh m{};
+        m.vertexCount = (int)(data.pos.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(data.pos.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(data.nrm.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)data.col.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(data.sky.size() * sizeof(float)));
+        memcpy(m.vertices, data.pos.data(), data.pos.size() * sizeof(float));
+        memcpy(m.normals, data.nrm.data(), data.nrm.size() * sizeof(float));
+        memcpy(m.colors, data.col.data(), data.col.size());
+        memcpy(m.texcoords, data.sky.data(), data.sky.size() * sizeof(float));
+        GpuMemTag gm("parts"); // VRAM accounting (#302)
+        UploadMesh(&m, false);
+        t.mesh = m;
+        t.data = std::move(data);
+        t.ready = true;
+        Plot_Stats().farTileTris += (int)t.data.pos.size() / 9;
+    }
+    // (#3564 B) Jobs: up to 4 tiles a frame, first the dirty ones, then a tile's first bake when it turns far.
+    std::unordered_set<Int3> want = dirty;
+    for (const auto& kv : far->tiles)
+        if (kv.second.farActive && !kv.second.ready && !farJobs->inflight.count(kv.first)) want.insert(kv.first);
+    int started = 0;
+    for (const Int3& tk : want) {
+        if (started >= 4) break;
+        if (farJobs->inflight.count(tk)) continue;
+        farJobs->inflight.insert(tk);
+        ++started;
+        auto st = farJobs;
+        auto cache = far; // shared_ptr copies: the job outlives the frame, like microJobs
+        WorldJobs().submit(2.0f, [st, cache, tk] {
+            FarMeshData data;
+            cache->bakeTile(tk, data);
+            std::lock_guard<std::mutex> l(st->m);
+            st->done.push_back({ tk, std::move(data) });
+        }, false, JobTag::ChunkMesh);
+    }
+}
+
+// (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
+// the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
+void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
+    const FarTileCache* far = FarTilesOf(set); // nullptr until farUpdate has made the cache for this set
+    if (!far) return;
+    // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
+    static Material material = LoadMaterialDefault();
+    material.shader = *ctx.partShader;
+    const Texture2D tiles = PartTiles();
+    if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    for (const auto& kv : far->tiles) {
+        const Int3& tk = kv.first;
+        const FarTile& t = kv.second;
+        if (!t.ready || !t.farActive) continue; // the remembered LOD (farDepth runs before the main pass: one frame stale, the microLod precedent)
+        // The tile's centre in render space: the baked vertices are relative to the tile anchor, so the anchor's model
+        // carries both.
+        const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
+        if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
+        // Tile vertices are in body-local axes already: no east/up/north rotation, unlike PlotSectionModel.
+        const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
+        // farSolid on for the draw and off after it, exactly as the section's far branch in Plot::draw.
+        rlEnableShader(material.shader.id);
+        const int on = 1, off = 0;
+        const int farLoc = GetShaderLocation(material.shader, "farSolid");
+        SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
+        DrawMesh(t.mesh, material, model);
+        SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
+        ++Plot_Stats().farTileDraws;
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+    }
+}
+
+// (#3564 B) Main thread, after the per-plot drawDepth loop of Planetoid::drawDepthOnly: the same tiles cast the same
+// shadows the sections they replaced would have.
+void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
+    const FarTileCache* far = FarTilesOf(set);
+    if (!far || !ctx.depthMaterial) return;
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    for (const auto& kv : far->tiles) {
+        const Int3& tk = kv.first;
+        const FarTile& t = kv.second;
+        if (!t.ready || !t.farActive) continue;
+        const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
+        if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
+        const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
+        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        ++Plot_Stats().depthDraws;
+    }
+}
+
 Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
     plot->id = nextId++;
     plot->version++;
@@ -2453,6 +2669,45 @@ TEST(PlotBox, BoxTracksPlaceAndRemoveExactly) {
     EXPECT_TRUE((p->cellMax() == (Int3{ 2, 3, 0 })));
 }
 
+// (#3564 B) The far snapshot's colours are the ones the near mesh bakes: a shape reads its build material's colour, the
+// pattern id rides in the alpha, and the frame carries the plot's own origin in render floats.
+TEST(PlotFarColor, CubeColourMatchesGetBuildMaterial) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    std::vector<FarCell> cells; FarFrame frame;
+    PlotFarSnapshot(*p, cells, frame);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].key, (Int3{ 0, 0, 0 }));
+    const Color mc = GetBuildMaterial(0).color;
+    EXPECT_EQ(cells[0].color.r, mc.r);
+    EXPECT_EQ(cells[0].color.g, mc.g);
+    EXPECT_EQ(cells[0].color.b, mc.b);
+    EXPECT_EQ(cells[0].color.a, (unsigned char)PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_FLOAT_EQ(frame.origin.x, p->origin.toFloat().x);
+    EXPECT_FLOAT_EQ(frame.origin.y, p->origin.toFloat().y);
+    EXPECT_FLOAT_EQ(frame.origin.z, p->origin.toFloat().z);
+}
+
+// The same for a Block shape, which buildSection scales its material colour by 0.92 (truncation) before the pattern.
+TEST(PlotFarColor, BlockIsScaledPointNineTwo) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }), 0);
+    // A Block covers the 2x2x2 cells (plots.cpp:599): only cell (0,0,0) carries the part's own colour.
+    std::vector<FarCell> cells; FarFrame frame;
+    PlotFarSnapshot(*p, cells, frame);
+    const auto found = std::find_if(cells.begin(), cells.end(), [](const FarCell& c) { return c.key == (Int3{ 0, 0, 0 }); });
+    ASSERT_NE(found, cells.end());
+    const Color mc = GetBuildMaterial(0).color;
+    EXPECT_EQ(found->color.r, (unsigned char)(mc.r * 0.92f));
+    EXPECT_EQ(found->color.g, (unsigned char)(mc.g * 0.92f));
+    EXPECT_EQ(found->color.b, (unsigned char)(mc.b * 0.92f));
+    EXPECT_EQ(found->color.a, (unsigned char)PartPatternOf(Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }));
+}
+
 // (#3564) The probe helper's env writes: same names and platforms as llm.cpp's SetEnv/UnsetEnv.
 #include <stdlib.h>
 #ifndef _WIN32
@@ -2484,5 +2739,17 @@ TEST(PlotPartsProbe, GateFollowsEnv) {
     EXPECT_TRUE(PartsProbe_On());
     UnsetEnv(kName);
     EXPECT_FALSE(PartsProbe_On());
+}
+
+// (#3564 B) The section-to-tile map the per-section skip reads: a section's centre (plot metres through the plot's own
+// axes, added in double) lands in the far tile that holds it, negative centres floor, and an origin inside a tile moves
+// the section over into the next one.
+TEST(PlotFarSkip, SectionCentreMapsToItsTile) {
+    Plot p; p.origin = DVec3(0, 0, 0); p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 0, 0, 0 }) == (Int3{ 0, 0, 0 }))) << "centre 4, 4, 4 m";
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 32, 0, 0 }) == (Int3{ 2, 0, 0 }))) << "centre x = 32 * 8 + 4 = 260 m, 260 / 128 = 2.03";
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ -1, 0, 0 }) == (Int3{ -1, 0, 0 }))) << "centre -4 m floors to -1";
+    p.origin = DVec3(128.5, 0, 0);
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 0, 0, 0 }) == (Int3{ 1, 0, 0 }))) << "centre 132.5 m";
 }
 #endif

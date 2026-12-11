@@ -24,6 +24,7 @@
 #include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
 #include "microcell.h" // MicroCell (#3405 microblocks)
+#include "plotfar.h" // (#3564 B) FarTileCache, FarCell and FarFrame: the plot's far LOD
 #include "voxel.h" // Int3
 
 class Planetoid;
@@ -183,6 +184,7 @@ class Plot {
 public:
     uint32_t id = 0;
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
+    uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
     Vector3 east, up, north;            // body-local unit axes: plot x, y, z
 
@@ -203,6 +205,7 @@ public:
     void microBoxProbes(const NetMicro& m, const NetMicroBox& b, Vector3 out[9]) const;
     bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
     std::unordered_set<Int3> microDirty; // (#3405) sections whose micro mesh must be rebuilt (section keys)
+    std::unordered_set<Int3> farSkipTiles; // (#3564 B) tile keys whose sections skip the opaque draw this frame; PlotSet::farUpdate fills it
     bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits
     void markMicroDirty(Int3 cell); // (#3405) the cell's section, and the neighbours' when it sits on a section face
     bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
@@ -248,6 +251,7 @@ public:
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
+    void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
@@ -340,12 +344,16 @@ public:
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     void save(FILE* f) const;
     bool load(FILE* f);
+    void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;
+    std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
+    struct FarJobState; // add PlotSet::FarJobState
+    std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0; double buildMs = 0.0; };
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0; double buildMs = 0.0; };
 PlotStats& Plot_Stats();
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
