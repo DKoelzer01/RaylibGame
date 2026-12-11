@@ -16,7 +16,17 @@ $refuse = @(
     "I'll carry on with the queue.",
     "I'll bring you the run's numbers once it finishes.",
     "Next I'll watch CI.",
-    "#2414 is blocked on your OK. Next: I'll start #2434."
+    "#2414 is blocked on your OK. Next: I'll start #2434.",
+    # (#2911) the phrasings that ended UI/UX's turns
+    "Pausing until the Water session reports.",
+    "Waiting for the runner run to finish.",
+    "Done with the PR.`nRemaining: the capture and the issue comment.",
+    "The next step is the contact sheet.",
+    "Now doing the terrain edit.",
+    "I'll wake the Space session and resubmit.",
+    "I will rerun the bench.",
+    "Holding on CI.",
+    '"I''ll start on it now"'
 )
 $allow = @(
     "Every item in my queue is done or blocked: #2414 is blocked on your OK.",
@@ -27,6 +37,11 @@ $allow = @(
     "Fixed it. Tests pass: 5 of 5.",
     'The classifier now refuses `I''ll carry on with the queue` and `Next: X`.',
     'It refuses "I will start on it now" as a test case; done.',
+    "Paused for the woken session: its done-message resumes me.",
+    "I won't touch it; I will not merge. Done.",
+    # (#2951) another session's wait, described
+    "From 23:08 UI/UX was waiting on two test jobs and polled them.",
+    "The jobs it is waiting for are done.",
     ""
 )
 foreach ($t in $refuse) { Check "refuses: $($t.Split("`n")[-1])" ((Test-StopAnnounce $t) -ne '') }
@@ -34,6 +49,7 @@ foreach ($t in $allow)  { Check "allows: $($t.Split("`n")[0])" ((Test-StopAnnoun
 
 # --- the hook end to end (refusal, cap, scope)
 $hook = Join-Path $PSScriptRoot 'stop-guard.ps1'
+$env:RAYLIBGAME_HOOK_RUNNER = '1' # (#2951) run this copy even where the user-level runner is installed
 $sid = 'test' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $wt = 'C:/x/.claude/worktrees/t'
 function Run-Hook($cwd, $msg, $env0) {
@@ -62,6 +78,13 @@ Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewe
 Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
+# (#2951) a fresh cw-wait file (tools/cw-wait.sh in the background) lets the session stop; a stale one does not
+Check "a refusal says how to wait for code_worker jobs" ((Run-Hook $wt $announce $null) -match 'cw-wait\.sh')
+$cw = Join-Path $env:TEMP "cw-wait-$sid.txt"; Set-Content $cw 'deadline 0 jobs x'
+Check "a running cw-wait lets the stop through" ((Run-Hook $wt $announce $null) -eq '')
+(Get-Item $cw).LastWriteTime = (Get-Date).AddMinutes(-10)
+Check "a cw-wait file not touched for 10 minutes does not" ((Run-Hook $wt $announce $null) -match 'block')
+Remove-Item $cw -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 
 # --- the queue half (#2560)
@@ -103,6 +126,7 @@ Set-Content (Join-Path $qwt 'build/session-area.txt') 'demo'
 Set-Content (Join-Path $qwt 'docs/queues/demo.txt') "#10 open one`n#12 open two"
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '10,12'
 Check "queue with an open item refuses a plain report" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+Check "the refusal names my_queue with the session's area" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'my_queue\(area=\\?"demo')
 Check "queue with an open item refuses 'Queue empty.'" ((Run-Hook $qwt "Queue empty." $null) -match '"decision":"block"')
 $env:RAYLIBGAME_STOP_GUARD_LIVE = '46365979440'
 Set-Content (Join-Path $qwt 'build/session-blocked.txt') "#10 waits on the user`n#12 waits on run 46365979440"
@@ -115,9 +139,38 @@ Set-Content (Join-Path $qwt 'build/restart-requested') 'restart requested'
 Check "a pending restart marker lets the stop through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
 Remove-Item (Join-Path $qwt 'build/restart-requested')
 Check "without the marker the open queue item refuses again" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+# (#2966) the user's global pause: <main checkout>/build/stop-all-work, found from a worktree or a sibling checkout
+$main = Join-Path $env:TEMP "sgq-$sid"
+New-Item -ItemType Directory -Force (Join-Path $main 'build'), (Join-Path $main 'RaylibGame/build') | Out-Null
+Set-Content (Join-Path $main 'build/stop-all-work') 'paused'
+Check "stop-all-work in the main checkout lets a worktree session stop (#2966)" ((Run-Hook $qwt $announce $null) -eq '')
+Remove-Item (Join-Path $main 'build/stop-all-work')
+Check "without stop-all-work the worktree session is refused again" ((Run-Hook $qwt "Done. Tests pass." $null) -match 'open item: #10')
+$sib = Join-Path $main 'RaylibGame-lod'
+Check "a sibling checkout is refused without stop-all-work" ((Run-Hook $sib $announce $null) -match 'block')
+Set-Content (Join-Path $main 'RaylibGame/build/stop-all-work') 'paused'
+Check "stop-all-work in RaylibGame lets a sibling checkout (RaylibGame-lod) stop" ((Run-Hook $sib $announce $null) -eq '')
+Remove-Item (Join-Path $main 'RaylibGame/build/stop-all-work')
+Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 $env:RAYLIBGAME_STOP_GUARD_OPEN = '99'
 Check "no open item in the queue lets a plain report through" ((Run-Hook $qwt "Done. Tests pass." $null) -eq '')
+# (#2951) the SessionStart hook names the area and the next item
+$sq = Join-Path $PSScriptRoot 'session-queue.ps1'
+function Run-Start($cwd) { ((@{ session_id = $sid; cwd = $cwd; source = 'startup' } | ConvertTo-Json -Compress) | powershell -NoProfile -ExecutionPolicy Bypass -File $sq) -join '' }
+Check "session start with no open item says the queue is empty" ((Run-Start $qwt) -match "area is 'demo'.*no open item")
+$env:RAYLIBGAME_STOP_GUARD_OPEN = '12'
+Check "session start names the next open item" ((Run-Start $qwt) -match 'next open item is #12 open two')
+Check "session start outside a topic checkout prints nothing" ((Run-Start 'C:/x/RaylibGame') -eq '')
 $env:RAYLIBGAME_STOP_GUARD_OPEN = $null
+# (#2911) the area of a checkout several sessions share comes from the transcript's head
+$map = Join-Path $env:TEMP "sgq-$sid/shared"
+New-Item -ItemType Directory -Force (Join-Path $map 'docs/queues') | Out-Null
+Set-Content (Join-Path $map 'docs/queues/areas.txt') "# map`nprompt:(?i)you are the UI/UX session | ui-ux"
+$ttr = Join-Path $env:TEMP "sgq-$sid/ui.jsonl"; Set-Content $ttr '{"type":"user","message":"You are the UI/UX session."}'
+$tru = Join-Path $env:TEMP "sgq-$sid/user.jsonl"; Set-Content $tru '{"type":"user","message":"fix the sky"}'
+Check "a transcript that opens as UI/UX gets the ui-ux area" ((Get-SessionArea $map $ttr) -eq 'ui-ux')
+Check "the user's own transcript in the same checkout gets no area" ((Get-SessionArea $map $tru) -eq '')
+Check "no transcript gives no area" ((Get-SessionArea $map) -eq '')
 Remove-Item (Join-Path $env:TEMP "sgq-$sid") -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:TEMP "stop-guard-$sid.count") -ErrorAction SilentlyContinue
 exit $fail

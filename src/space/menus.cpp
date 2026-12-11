@@ -33,7 +33,13 @@ namespace fs = std::filesystem;
 
 GameSettings settings;
 
+// (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
+static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
+static bool gSettingsOpen = false;
+
 namespace {
+    // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
+    float SettingsRowHeight(float avail, float s, int rows) { return std::min(52.0f * s, avail / (std::max(5, rows) * 1.12f + 0.5f)); }
     constexpr float kDefaultMouse = 0.003f, kDefaultShipMouse = 0.0025f;
     enum class Page { Main, Load, Settings, Multiplayer, Join, Host };
     Page mainPage = Page::Main, pausePage = Page::Main;
@@ -243,8 +249,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
+        if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
         const float s = Scale();
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
@@ -260,11 +268,12 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         }
         // The tallest tab holds 5 rows and a note: shrink the rows if that would reach the Back button.
         const float top = tabY + tabH + 24 * s;
-        const float h = std::min(52.0f * s, (backY - 16 * s - top) / (5 * 1.12f + 0.5f)), gap = h * 0.12f;
+        const float h = SettingsRowHeight(backY - 16 * s - top, s, settingsRows[(int)settingsTab]), gap = h * 0.12f;
         const float w = 760.0f * s, x = (sw - w) * 0.5f;
         float y = top;
         bool changed = false;
-        auto next = [&] { y += h + gap; };
+        int rowsDrawn = 0;
+        auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
@@ -283,6 +292,13 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // tonemap) or off. Live; Low keeps it off (#302).
             static const char* aaNames[] = { "Off", "FXAA", "MSAA 2x", "MSAA 4x" };
             changed |= Choice({ x, y, w, h }, "Anti-aliasing", aaNames, 4, settings.antiAliasing); next();
+            // (#3383) Render scale: the 3D scene at 50-100 % per side, upscaled to the window; the HUD stays sharp. Live.
+            static const int scales[] = { 50, 67, 75, 85, 100 };
+            static const char* scaleNames[] = { "50%", "67%", "75%", "85%", "100%" };
+            int rs = 4;
+            for (int k = 0; k < 5; ++k) if (settings.renderScale == scales[k]) rs = k;
+            if (Choice({ x, y, w, h }, "Render scale", scaleNames, 5, rs)) { settings.renderScale = scales[rs]; changed = true; }
+            next();
             changed |= Slider({ x, y, w, h }, "Brightness", settings.brightness, -1.0f, 1.0f, "%+.1f EV"); next(); // (#1166)
             // #302: Low also turns anti-aliasing (MSAA) off to save video memory; that takes a restart.
             static const int startDetail = settings.terrainDetail;
@@ -309,26 +325,34 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            static_assert((int)Act::MagicSight == (int)Act::Count - 4 && (int)Act::Cast == (int)Act::Count - 3 && (int)Act::SpellPrev == (int)Act::Count - 2 && (int)Act::SpellNext == (int)Act::Count - 1, "the magic actions are the last four (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 4); // (#1249, #1253, #2596) no keys for a feature that isn't there
+            // (#3433) the four magic keys hide while magic is off; the ability key is always listed
+            static_assert((int)Act::MagicSight == (int)Act::Count - 5 && (int)Act::Cast == (int)Act::Count - 4 && (int)Act::SpellPrev == (int)Act::Count - 3 && (int)Act::SpellNext == (int)Act::Count - 2 && (int)Act::Ability == (int)Act::Count - 1, "the magic actions sit just before the ability key");
+            std::vector<Act> acts; // (#1249, #1253, #2596, #3433) no keys for a feature that isn't there; the ability key always shows
+            for (int a = 0; a < (int)Act::Count; ++a) {
+                const Act act = (Act)a;
+                if (!Magic_Enabled() && (act == Act::MagicSight || act == Act::Cast || act == Act::SpellPrev || act == Act::SpellNext)) continue;
+                acts.push_back(act);
+            }
+            const int n = (int)acts.size();
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;
             const float content = rowsPerCol * (rowH + 4 * s), view = listBottom - listTop;
             if (waiting < 0) scroll = std::clamp(scroll - GetMouseWheelMove() * rowH * 2.0f, 0.0f, std::max(0.0f, content - view));
             BeginScissorMode((int)x0, (int)listTop, (int)(2 * colW + colGap), (int)view);
-            for (int a = 0; a < n; ++a) {
-                const int col = a / rowsPerCol, row = a % rowsPerCol;
+            for (int i = 0; i < n; ++i) {
+                const Act act = acts[i];
+                const int col = i / rowsPerCol, row = i % rowsPerCol;
                 const float rx = x0 + col * (colW + colGap), ry = listTop + row * (rowH + 4 * s) - scroll;
                 if (ry + rowH < listTop || ry > listBottom) continue;
                 const int fs = (int)(rowH * 0.45f);
-                DrawText(PlayerInput_ActLabel((Act)a), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
+                DrawText(PlayerInput_ActLabel(act), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
                 const Rectangle kb = { rx + colW * 0.62f, ry, colW * 0.38f, rowH };
-                const bool isWaiting = waiting == a;
-                const int code = PlayerInput_Binding((Act)a);
-                const bool changedKey = code != PlayerInput_DefaultBinding((Act)a);
+                const bool isWaiting = waiting == (int)act;
+                const int code = PlayerInput_Binding(act);
+                const bool changedKey = code != PlayerInput_DefaultBinding(act);
                 if (Button(kb, isWaiting ? "press a key..." : changedKey ? TextFormat("%s *", PlayerInput_KeyName(code)) : PlayerInput_KeyName(code)) && waiting < 0) {
-                    waiting = a; waitFrames = 0;
+                    waiting = (int)act; waitFrames = 0;
                 }
             }
             EndScissorMode();
@@ -363,12 +387,15 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
+            changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
             static const char* bob[] = { "Full", "Reduced", "Off" };
             changed |= Choice({ x, y, w, h }, "Hand bob", bob, 3, settings.handBob); next();
             changed |= Toggle({ x, y, w, h }, "Speed vignette", settings.speedVignette); next();
             changed |= Toggle({ x, y, w, h }, "Firelight flicker", settings.fireFlicker); next(); // torches and campfires (#558)
             changed |= Toggle({ x, y, w, h }, "Double-tap to dodge", settings.doubleTapDodge); next(); // (#1218)
+            changed |= Toggle({ x, y, w, h }, "Damage numbers", settings.damageNumbers); next(); // (#3388)
             changed |= Toggle({ x, y, w, h }, "Reduce flashing", settings.reduceFlashing); next(); // lightning (#1162)
             static const char* vision[] = { "Normal", "Red-green", "Blue-yellow" }; // (#1432) colour-blind-safe meaning colours
             changed |= Choice({ x, y, w, h }, "Colour vision", vision, 3, settings.colorVision); next();
@@ -380,10 +407,11 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         case SettingsTab::Count: break;
         }
         settingsContentBottom = y;
+        settingsRows[(int)settingsTab] = rowsDrawn; // the next frame sizes this tab's rows for what it really holds (#2955)
         settingsBackRect = { (sw - 300 * s) * 0.5f, backY, 300 * s, backH };
         if (changed) Settings_Apply();
         const bool back = Button(settingsBackRect, "Back") || IsKeyPressed(KEY_ESCAPE);
-        if (back) Settings_Save();
+        if (back) { gSettingsOpen = false; Settings_Apply(); Settings_Save(); }
         return back;
     }
 }
@@ -402,6 +430,7 @@ void Settings_Load() {
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
+            if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
                 continue;
@@ -420,15 +449,18 @@ void Settings_Load() {
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
+            else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
             else if (!strcmp(key, "handbob")) settings.handBob = std::clamp((int)v, 0, 2);
-            else if (!strcmp(key, "difficulty")) settings.difficulty = std::clamp((int)v, 0, 2);
+            else if (!strcmp(key, "difficulty")) settings.difficulty = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "xprate")) settings.xpRate = std::clamp((float)v, 0.5f, 5.0f); // (#883)
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
-            else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 3); // (#1610)
+            else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
+            else if (!strcmp(key, "renderscale")) settings.renderScale = std::clamp((int)v, 50, 100); // (#3383) a missing line stays 100
             else if (!strcmp(key, "brightness")) settings.brightness = std::clamp(v, -1.0f, 1.0f); // (#1166)
             else if (!strcmp(key, "speedvignette")) settings.speedVignette = v != 0.0f;
             else if (!strcmp(key, "fireflicker")) settings.fireFlicker = v != 0.0f;
@@ -437,6 +469,7 @@ void Settings_Load() {
             else if (!strcmp(key, "keyhints")) settings.keyHints = std::clamp((int)v, 0, 2); // (#827)
             else if (!strcmp(key, "invertslotwheel")) settings.invertSlotWheel = v != 0; // (#862)
             else if (!strcmp(key, "doubletapdodge")) settings.doubleTapDodge = v != 0; // (#1218)
+            else if (!strcmp(key, "damagenumbers")) settings.damageNumbers = v != 0; // (#3388)
         }
         fclose(f);
     }
@@ -451,6 +484,7 @@ void Settings_Save() {
             settings.foliage ? 1 : 0, settings.fpsCap, settings.vsync ? 1 : 0, settings.reduceMotion ? 1 : 0);
     for (int b = 1; b < (int)AudioBus::Count; ++b) fprintf(f, "volume_%s %.3f\n", AudioBus_Key((AudioBus)b), settings.busVolume[b]); // (#1238)
     fprintf(f, "subtitles %d\n", settings.subtitles); // (#1244)
+    fprintf(f, "llm %d\n", settings.llmMode); // (#3116)
     fprintf(f, "showhands %d\nhandbob %d\n", settings.showHands ? 1 : 0, settings.handBob);
     fprintf(f, "difficulty %d\n", settings.difficulty);
     fprintf(f, "xprate %g\n", settings.xpRate); // (#883)
@@ -460,15 +494,19 @@ void Settings_Save() {
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
+    fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
     fprintf(f, "brightness %.2f\n", settings.brightness); // (#1166)
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
+    fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
+    fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
     fprintf(f, "uiscale %.2f\n", settings.uiScale); // (#821)
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
     fprintf(f, "keyhints %d\n", settings.keyHints); // (#827)
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
+    fprintf(f, "damagenumbers %d\n", settings.damageNumbers ? 1 : 0); // (#3388)
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
@@ -521,12 +559,13 @@ void Settings_Apply() {
     if (settings.vsync) SetWindowState(FLAG_VSYNC_HINT); else ClearWindowState(FLAG_VSYNC_HINT);
     // (#1624) The cap as set: 0 = uncapped (VSync, when on, still holds it to the monitor). It was "Monitor" for 0, which read
     // 60 on a 144 Hz screen (any failed read became 60): Display_MonitorHz falls back and logs what each monitor reports.
-    { const int fps = std::max(0, settings.fpsCap);
+    { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
       FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
     { static const int kCurve[] = { 2, 0, 1 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131) Clip, Knee, ACES
     SceneTarget_SetBrightness(settings.brightness); // (#1166)
-    { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 3); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1); } // (#1610; #302: Low = off)
+    { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
+    SceneTarget_SetRenderScale(std::clamp(settings.renderScale, 50, 100) / 100.0f); // (#3383)
     player.smoothMotion = settings.reduceMotion;
     gDoubleTapDodge = settings.doubleTapDodge; // (#1218)
     { const float kScale[] = { 1.0f, 0.5f, 1.0f, 2.4f }; const int k = std::clamp(settings.cameraSmoothing, 0, 3); player.eyeSmoothing = k > 0; player.eyeSmoothScale = kScale[k]; } // #168
@@ -878,6 +917,8 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
+TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
@@ -892,4 +933,6 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     EXPECT_FALSE(Menu_IsWorldSave((dir / "world_25.sav.synced").string())) << "not a .sav";
     fs::remove_all(dir, ec);
 }
+TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
+TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
 #endif

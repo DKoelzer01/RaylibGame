@@ -2,6 +2,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
+#include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
 
 #include <raylib.h>
 #include <raymath.h>
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <random>
@@ -32,6 +34,8 @@ namespace {
     WorldGenParams params;
     int difficulty = 1;           // #526: set at creation, kept by the world
     int xpRate = 1;               // (#883) 0.5x, 1x, 2x, 5x: an index into kXpRates
+    bool testCreate = false;      // (#2279) armed by NewWorld_TestCreate(); the screen's next frame consumes it
+    uint32_t testSeed = 0;        // (#2279) the seed the armed frame returns
     double changedAt = 0.0;       // the last input change (the preview rebuilds 0.35 s after it)
     bool dirty = true;
     float spin = 0.0f;
@@ -257,7 +261,7 @@ namespace {
 void NewWorld_Open() {
     InitGpu();
     params = WorldGenParams{};
-    difficulty = std::clamp(settings.difficulty, 0, 2);
+    difficulty = std::clamp(settings.difficulty, 0, kDifficultyMax);
     xpRate = 1; for (int k = 0; k < 4; ++k) if (fabsf(settings.xpRate - kXpRates[k]) < 0.01f) xpRate = k;
     seedFocus = false;
     haveMap = false;
@@ -337,19 +341,20 @@ NewWorldChoice NewWorld_Draw() {
     y += noteFs + gap * 2;
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
-        static const char* names[] = { "Peaceful", "Normal", "Hard" };
         const int fs = (int)(rowH * 0.5f);
-        const float bx = px + pw * 0.34f, bw = pw * 0.155f;
+        const float bx = px + pw * 0.23f, bw = pw * 0.135f;
         DrawText("Difficulty", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
+            const int dv = Difficulty_MenuOrder(k); // severity order: peaceful, easy, normal, hard (#3278)
             const Rectangle b = { bx + k * (bw + gap * 0.5f), y, bw, rowH };
-            if (Button(b, names[k])) difficulty = k;
-            if (k == difficulty) DrawRectangleLinesEx(b, 2.0f, SKYBLUE);
+            if (Button(b, Difficulty_Name(dv))) difficulty = dv;
+            if (dv == difficulty) DrawRectangleLinesEx(b, 2.0f, SKYBLUE);
         }
+        DrawText(Difficulty_Blurb(difficulty), (int)bx, (int)(y + rowH + gap * 0.25f), (int)(rowH * 0.34f), Fade(kText, 0.75f));
         // Skill XP rate (#883, the user on #167): how fast skills level in this world, kept by it; one button in the same row
         // (a row of its own ran into the bottom buttons) that steps through 0.5x, 1x, 2x, 5x.
         static const char* rates[] = { "XP 0.5x", "XP 1x", "XP 2x", "XP 5x" };
-        const float xx = bx + 3 * (bw + gap * 0.5f) + gap * 0.5f;
+        const float xx = bx + 4 * (bw + gap * 0.5f) + gap * 0.5f;
         if (Button({ xx, y, px + pw - xx, rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
     }
     // The bottom row: Create World, Cancel, Defaults (#637: a Defaults row under the sliders ran into it once they were 11).
@@ -365,6 +370,12 @@ NewWorldChoice NewWorld_Draw() {
     const char* cap = TextFormat("seed %u", seed);
     DrawText(cap, (int)(W * 0.73f - MeasureText(cap, capFs) * 0.5f), (int)(H * 0.93f), capFs, Fade(kText, 0.6f));
 
+    // (#2279) tests: NewWorld_TestCreate() armed a Create for this frame, as if "Create World" was clicked.
+    if (testCreate) {
+        testCreate = false;
+        r.kind = NewWorldChoice::Create; r.seed = testSeed; r.params = params;
+        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate];
+    }
     if (r.kind != NewWorldChoice::None && building.load()) cancel.store(true); // leaving: stop the preview
     return r;
 }
@@ -376,8 +387,25 @@ void NewWorld_Apply(const NewWorldChoice& c) {
 
 double NewWorld_PreviewBuildSeconds() { return lastBuildSeconds.load(); }
 void NewWorld_TestSetParams(const WorldGenParams& p) { params = p; Changed(); }
+void NewWorld_TestCreate(uint32_t seed) { testCreate = true; testSeed = seed; } // (#2279)
 
 void NewWorld_Shutdown() {
     cancel.store(true);
     if (worker.joinable()) worker.join();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+// (#2279) The screen consumes the arm next frame; that half needs GL and is checked by the ui/cancel-bake scenario.
+TEST(NewWorld, TestCreateArmsTheCreateChoice) {
+    testCreate = false; testSeed = 0;
+    NewWorld_TestCreate(227901u);
+    EXPECT_TRUE(testCreate);
+    EXPECT_EQ(testSeed, 227901u);
+    NewWorld_TestCreate(42u); // arming again replaces the seed, still armed
+    EXPECT_TRUE(testCreate);
+    EXPECT_EQ(testSeed, 42u);
+    testCreate = false; testSeed = 0;
+}
+#endif

@@ -19,6 +19,9 @@
 #include "terraintool.h"
 #include "tools.h"
 #include "animals.h"
+#include "ability.h"
+#include "skills.h"
+#include "simclock.h"
 #include "flares.h"
 #include "telescope.h"
 #include "worldtypes.h"
@@ -338,6 +341,13 @@ void Hotbar_DrawHUD(bool piloting) {
         DrawRectangle(cx - bw / 2, cy + 22, bw, 6, Fade(BLACK, 0.5f));
         DrawRectangle(cx - bw / 2, cy + 22, (int)(bw * std::min(H().eatProgress, 1.0f)), 6, { 120, 200, 90, 255 });
         DrawText("eating", cx - MeasureText("eating", 14) / 2, cy + 32, 14, Fade(RAYWHITE, 0.8f));
+    }
+    // (#3433) the held weapon family's ability and its cooldown, above the hotbar
+    const std::string abText = Ability_HudText(LocalSession().skills, Skills_WeaponSkill(terrainTool.heldTool), gAbility, SimTime());
+    if (!abText.empty()) {
+        const int fs = (int)(14 * sc);
+        const int tw = MeasureText(abText.c_str(), fs);
+        DrawText(abText.c_str(), (GetScreenWidth() - tw) / 2, y0 - (int)(20 * sc), fs, Fade(RAYWHITE, 0.85f));
     }
 }
 

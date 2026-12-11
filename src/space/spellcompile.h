@@ -46,7 +46,9 @@ struct PlanNode {
     int areaAdd = 0;                   // (#2899) the area modifiers' sum: extra targets for a burst
     int durationPermille = 1000;       // (#2899) the duration modifiers' product: how long its effects last
     int bounces = 0;                   // (#2786, #2899) the bounce modifiers' sum: surfaces a bolt bounces off
-    int pierce = 0;                    // (#2899) the pierce modifiers' sum: creatures a bolt flies through
+    int seekM = 0;                     // (#2900) the largest seek range: a bolt turns toward a target within it (0: it flies as thrown)
+    int chain = 0;                     // (#2900) the chain modifiers' sum: jumps an effect makes from a creature to the next
+    int pierce = 0;                  // (#2899) the pierce modifiers' sum: creatures a bolt flies through
     bool flat = false;                 // (#2899) a flat modifier: a bolt without gravity
     int yawTenths = 0;                // (#2899) a split's fan: its direction is the scope's turned by this about the local up, tenths of a degree
 };

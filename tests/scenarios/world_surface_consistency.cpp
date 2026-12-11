@@ -378,8 +378,8 @@ SCENARIO("world/surface-consistency") {
         c.metric("river sides sampled", (double)edges, "sides", false);
 
         const PlanetField::PondCensus pc = c.field->pondCensus(home, kReach);
-        c.note(TextFormat("ponds: %d in the bake, %d kept (%d within %.0f m); rejected: %d shadowed (same 260 m cell), %d in a lake's water, %d on a lake's bank, %d by a river, %d level too low, %d bowl depth; %d hollows show water",
-                          pc.bake, pc.kept, pc.within, kReach, pc.shadowed, pc.inLake, pc.lakeBank, pc.river, pc.low, pc.depth, pc.wet));
+        c.note(TextFormat("ponds: %d in the bake, %d kept (%d within %.0f m); rejected: %d shadowed (same 260 m cell), %d in a lake's water, %d on a lake's bank, %d by a river, %d level too low, %d bowl depth; %d hollows show water; shore: %d dry inside, %d open bank, %d samples",
+                          pc.bake, pc.kept, pc.within, kReach, pc.shadowed, pc.inLake, pc.lakeBank, pc.river, pc.low, pc.depth, pc.wet, pc.dryInside, pc.openBank, pc.shoreSamples));
         c.metric("bake ponds", pc.bake, "ponds");
         c.metric("ponds kept", pc.kept, "ponds", false);
         c.metric("pond rejects: shadowed", pc.shadowed, "ponds");
@@ -388,6 +388,10 @@ SCENARIO("world/surface-consistency") {
         c.metric("pond rejects: by a river", pc.river, "ponds");
         c.metric("pond rejects: level too low", pc.low, "ponds");
         c.metric("pond rejects: bowl depth", pc.depth, "ponds");
+        c.metric("pond shore: dry inside", pc.dryInside, "samples");
+        c.metric("pond shore: open bank", pc.openBank, "samples");
+        c.metric("pond bank over the bake ground, most", pc.maxBank, "m");
+        c.metric("pond shore samples", pc.shoreSamples, "samples", false);
         c.metric("pond rejects (share of the bake's ponds)", pc.bake ? 100.0f * (pc.bake - pc.kept) / pc.bake : 0.0f, "%");
 
         long cells = 0, steep = 0, steepHard = 0, faced = 0;

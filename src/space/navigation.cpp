@@ -343,6 +343,12 @@ void Nav_Reset() {
     mapOpen = false;
 }
 
+void Nav_ReleaseMaps() { // (#3439) the minimap's 256x256 texture outlived the world behind the menu until the next load's Nav_Reset
+    minimap.reset();
+    bigMap.reset();
+    mapOpen = false;
+}
+
 void Nav_SetStart(const std::string& body, Vector3 dir) { startBody = body; startDir = Vector3Normalize(dir); hasStart = true; }
 bool Nav_MapOpen() { return mapOpen; }
 void Nav_CloseMap() { mapOpen = false; dragging = false; }

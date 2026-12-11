@@ -1,220 +1,140 @@
 # RaylibGame - notes for Claude
 
-C++ raylib 5.5 planetoid survival game. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
-in git history). Work lands in the permanent `staging` branch through PRs (the `ladder` branch was merged into staging and
-deleted on 2026-11-29, #2381); staging goes to `develop`, then `main`, only when the user says so. (`staging` replaced the old
-`m84-integration` on 2026-11-26, #1870.) Several agent sessions work in parallel under a coordinator.
+C++ raylib 5.5 planet survival and automation game, working title Ringbound. `src/engine` (static lib), `src/space` -> game.exe, `src/fantasy` (parked; only
+in git history). Work lands in the permanent `staging` branch through PRs; staging goes to `develop`, then `main`, only when the user says so.
+Several agent sessions work in parallel under coordinators. What the game is, what is built and what is next: `docs/project/README.md` (read before planning work).
 
-This file is the core rules. Detail lives in `docs/notes/` - read the file for your area before you start:
-`testing.md` (benches, scenarios, profiler, regression, runner), `architecture.md` (subsystem notes: erosion, sky, HDR,
-multiplayer, caves, streaming, fluids...), `decisions.md` (the user's rulings by area and date - check before changing
-a behaviour the user decided), `plans.md` (every plan doc and its history), `board.md` (board commands and field ids),
-`incidents.md` (mistakes we made and the patterns behind them - read its "Recurring patterns" before debugging a red
-test; add a line when something goes wrong).
+**Core rules only; detail loads on demand.** Read the file for your area before you start: `docs/notes/testing.md` (benches,
+scenarios, runner, tests, disk, sandbox), `architecture.md` (subsystems), `decisions.md` (the user's rulings: check before
+changing a decided behaviour), `board.md` (board fields), `sessions.md` (roster, models, messages, local mode, kNetProtocol,
+part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_worker rule), `incidents.md` (read its
+"Recurring patterns" before debugging a red test; add a line when something goes wrong).
+**Local mode** (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop guard are skipped; read "Local mode" in `sessions.md` first.
 
 ## Build and run
 
 - Shell PATH: `export PATH="/c/Program Files/CMake/bin:/c/raylib/w64devkit/bin:$PATH"`.
 - Agent build: `cmake --build build/check -j 4` -> `build/check/bin/game.exe`. Re-run `cmake build/check` after adding a .cpp.
-  Agent and sandbox builds compile at -O1 (`-DRAYLIBGAME_FAST_BUILD=ON`, #1758); playtest builds and the runner stay -O3.
-  Timing or perf numbers on this PC need a -O3 build (`-DRAYLIBGAME_FAST_BUILD=OFF`).
-  The PostToolUse hook rebuilds after each C++ edit (low priority, -j 4, skipped during someone else's quiet window) and
-  reports errors and warnings in the edited file.
+  Agent and sandbox builds are -O1 (`-DRAYLIBGAME_FAST_BUILD=ON`); timing or perf numbers need a -O3 build (`=OFF`). The
+  PostToolUse hook rebuilds after each C++ edit and reports errors and warnings in the edited file.
 - Never overwrite the user's root `./game.exe` (their playtest build); a new build dir needs `-DGAME_OUTPUT_DIR=<dir>/bin`.
-  Never close the user's game.exe while they playtest; old bench or regression copies may be stopped.
-- New worktree: copy the gitignored `CMakeUserPresets.json` in; configure with `-DGAME_OUTPUT_DIR=<worktree>/build/check/bin`;
-  if the first configure fails reading `a.exe` (antivirus scan), rerun it. (The `new-worktree` skill does this.)
+  Never close the user's game.exe while they playtest.
+- New worktree: the `new-worktree` skill (copies the gitignored `CMakeUserPresets.json`, configures `build/check`).
 - No python. Source files are CRLF: use the Edit tool for multi-line edits (`perl -0`/sed multi-line edits silently fail).
-- Read build output for **warnings** in files you touched (#1378); `-Werror=format` fails the build since #1382.
-- An env switch with a typo silently runs the default path: grep the exact `getenv`/`EnvFlag` name before an A/B.
-  `EnvFlag()` treats unset, "", "0", "false", "off" as off.
-- Gotcha: main.cpp's argv loop is a braceless `for (...) if (...)`; a new `if` before it steals its body.
+- Read build output for **warnings** in files you touched; `-Werror=format` fails the build. Env-switch and main.cpp gotchas: `testing.md`.
 
-## The machine slot (one session at a time, #1477)
+## The machine slot and the home PC
 
 - Running the game, game_tests, benches, captures or scenarios needs the machine: `tools/slot.sh request <minutes> [quiet]
-  <what>` (run it in the background; it queues you and returns "GO" when the machine is yours), run, then
-  `tools/slot.sh free`. A PreToolUse hook refuses game/test runs without the slot. `tools/slot.sh status` shows the
-  holder and the queue. At most 15 minutes a hold; batch your runs into one request.
-- **One run at a time, subagents included:** a subagent shares its session's slot, so the guard also refuses a game/test
-  launch while another run is going. A run that needs a host and a client together puts `SLOT_PARALLEL=1` in the command.
-- **quiet** = nobody else compiles or runs (timing, A/B, screenshots). During someone else's quiet window builds are
-  refused: `tools/slot.sh wait-quiet` blocks until it ends. Never take a slot while the user playtests (the coordinator
-  holds it as `playtest`).
-- **This is the user's home PC (user, 2026-11-30, after spike S6 #2589 typed and clicked into their session):** nothing an
-  agent runs may affect their normal use. Game windows an agent starts open unfocused (benches and `--play-new` already do,
-  #387); never inject real keyboard or mouse input into the desktop (no computer-use or desktop-control tools, no SendKeys or
-  SendInput; scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`, no new
-  console window). Ask the user before any run that opens a window while they are at the PC; a slot guards only session
-  against session. A window that steals focus is an incident: log it in `docs/notes/incidents.md`.
-- **Disk (#2065, user 2026-11-30):** C: fills with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench
-  output on the share (`Z:\claude-media\...`, the recorder already writes there); a scratch run folder under `build/` older
-  than 2 days is moved to `claude-media/agent-runs/<checkout>/` by `tools/coord/disk_sweep.sh [--do] [--pressure]`
-  (also removes `build/gns`, `build/o3` unused for 7 days, old logs, merged clean worktrees). The coordinator runs it when C:
-  has under 20 GB free; delete your own scratch folders when a run is judged.
-- **Notes of note live on the share (user, 2026-11-30):** findings, plans, reviews, audits and design write-ups go to
-  `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md` (`media_list`/`media_get` read them; link the file from its issue
-  or PR), not only in a worktree's `build/` folder: deleting a worktree loses what is left there. Handoff files stay in
-  `build/` (the restart reads them), but anything the next session or the user should still find in a week is also copied
-  to the share. Decisions for `docs/notes/` stay in the repo.
-- Prefer the self-hosted runner for headless checks (below); this PC is for what needs a real display or the user's machine.
-- **Build sandbox on deweyserver** (no slot needed, nothing runs on this PC): `tools/sandbox.sh '<command>'` pushes your
-  last commit to a scratch ref (not your branch: push that yourself; #2127), builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
-  `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'`
-  (cave tools need `--bench 1` to create the world). Use it while the user playtests and for compile/unit/headless loops.
+  <what>` (in the background; it returns "GO"), run, then `tools/slot.sh free`. A hook refuses game/test runs without it.
+  At most 15 minutes a hold, one run at a time (subagents included; `SLOT_PARALLEL=1` for a host+client run). **quiet** =
+  nobody else compiles or runs (timing, A/B); `tools/slot.sh wait-quiet` blocks until someone's quiet window ends. Never
+  take a slot while the user playtests.
+- **This is the user's home PC (user, 2026-11-30):** nothing an agent runs may affect their normal use. Game windows open
+  unfocused; never inject real keyboard or mouse input into the desktop (no computer-use tools, no SendKeys or SendInput;
+  scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`). A run whose windows open
+  unfocused needs no ask (user, 2026-12-10, #3584); still ask during a playtest, and before anything that takes focus or sends input. A window that steals focus is an incident: log it in `incidents.md`.
+- Prefer the self-hosted runner and the **build sandbox** (`tools/sandbox.sh '<command>'`, deweyserver, no slot) for headless
+  checks. Keep captures and bench output on the share (`Z:\claude-media\...`), not under `build/` (disk rules in `testing.md`).
+  Findings, plans and audits go to `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md`.
 
 ## Testing (detail: docs/notes/testing.md)
 
-- **Where tests run (#1016, `.github/CI.md`):** hosted CI ("CI ok", every PR: Windows + Linux builds, game_tests, static
-  checks) - don't rerun unit tests locally to check a PR; the **deweyserver runner** (`gh workflow run selfhosted.yml -r
-  <branch>`: GPU bit-exactness, headless scenarios, server/join tests, the headless regression half); **this PC** for
-  rendering, UI, camera feel, timing, the local regression half and playtest builds. Read CI with REST, wait with a deadline.
-- Runner results: the deweyserver MCP `ci_summary(run|branch)` (failures tagged known/NEW, no log download) and
-  `scenario_history(name)` (recent results, pass rate); the `runner-check` skill starts or waits for a run. Known
-  failures are listed in `tools/ci/known_failures.txt` with their issues: don't re-diagnose those.
-- Skills: `capture` (record and look), `runner-check`, `new-worktree`, `file-issue`; coordinator: `merge-pr`,
-  `playtest-build`, `morning-report`.
-- **Every test batch has a hard 15-minute limit** (`timeout 900 bash -c '...'`, per-test timeouts inside, every wait
-  loop with its own deadline). Check each run 15-45 s after starting it.
-- Light tests per change: the benches/scenarios for the feature and its neighbours. New tests are scenarios
-  (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Unit tests: GoogleTest blocks under `RAYLIBGAME_UNIT_TESTS`.
-- **Record what you verify (#478):** visual or on-screen behaviour changes get a short capture (the `capture` skill);
-  look at the contact sheet yourself before claiming the fix; report the capture path.
-- **The camera shows what a test tests**, and follows it. **Sim benches use `--sandbox`.** A bench camera inside terrain
-  looks like a rendering bug (#1428); #1442 flags it. Fix benches, not features (jump, turn, lift the camera).
-- Gate every run on the build's exit code (`cmake --build ... > log && game.exe ...`).
-- **Keep output out of context (#1874):** run builds, tests, benches and sandbox jobs through `tools/quiet.sh -- <cmd>`
-  (errors, FAIL lines, a PASS count and the log path; full log in `build/logs/`; it keeps the exit code). Before asking
-  for review or labelling a PR `ready`, run `tools/ci/prereview.sh` (scope, size, line endings, debug leftovers,
-  protocol/save touches, static checks).
-- **Summaries before raw output (#2213, user 2026-11-28):** don't read raw CI logs, runner logs or long build/test
-  output into your context. CI: `gh_ci_summary`, `ci_summary`, `runner_digest`. Logs on deweyserver: the MCP's
-  `summarize_log(path=...)`. Logs on this PC: `tools/summarize_log.sh <file> [focus]`. They return <=15 lines with
-  the exact errors and file:line; open the log only for the detail you still need.
-- **Look code up, don't dump it:** the deweyserver MCP `code_find` (definitions), `code_refs` (uses), `code_outline` (a
-  file's symbols with lines) and `code_grep` answer for staging/develop in a few lines (#1875); then Read only
+- Hosted CI ("CI ok") runs on every PR: don't rerun unit tests locally to check a PR. Runner (`gh workflow run
+  selfhosted.yml -r <branch>`): `ci_summary`, `scenario_history`, the `runner-check` skill; failures in
+  `tools/ci/known_failures.txt` are known: don't re-diagnose them.
+- **Every test batch has a hard 15-minute limit** (`timeout 900 bash -c '...'`, every wait loop with its own deadline). Check
+  each run 15-45 s after starting it. Gate every run on the build's exit code, and check the log for `FAILED` too (#3224).
+- New tests are scenarios (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Visual changes get a short capture (the
+  `capture` skill): look at the contact sheet yourself before claiming the fix (#478). Sim benches use `--sandbox`.
+- **Keep output out of context (#1874, #2213):** run builds, tests and sandbox jobs through `tools/quiet.sh -- <cmd>`; read CI
+  and logs through `gh_ci_summary`, `ci_summary`, `runner_digest`, `summarize_log(path=...)` or `tools/summarize_log.sh
+  <file> [focus]`, not raw. Before labelling a PR `ready` run `tools/ci/prereview.sh`.
+- **Look code up, don't dump it:** deweyserver `code_find`, `code_refs`, `code_outline`, `code_grep` (staging/develop); then Read only
   the lines you need (offset/limit). Your own branch's changes: grep your work tree.
-- Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
-- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing.
+- Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in; never between fix rounds.
 
 ## Git and PRs
 
-- Branch per batch from `origin/staging`; PRs target staging. **One PR per branch off the
-  base; no stacks** unless a PR truly needs another's code (then say so). Stacked PRs: GitHub doesn't retarget the next
-  one - PATCH its base, then `PUT pulls/N/update-branch` (a retarget alone runs no CI).
-- **Quote a PR or issue number only after `gh` printed it** (the `gh pr create` / `file_issue.sh` output), never from
-  memory: wrong numbers cost a correction round each. Messages to the coordinator: the number + one line.
-- **Every issue or PR number you write for the user carries a short title in parentheses** (user, 2026-11-28):
-  "#2300 (stale shared erosion bake cache)", never a bare "#2300". Lists, reports and board lines included.
-- Feature sessions never merge, delete branches, push to main/develop or force-push (not even a fresh branch). Update a
-  branch by merging its base in.
-- **Merge bot (#1744, deweyserver `mergebot`):** when your PR into staging is done (tests, evidence, not a draft), label
-  it `ready`; the bot turns on auto-merge (merges on "CI ok"). Add `runner-evidence` too when the evidence is a runner
-  scenario: the bot waits for a passing `selfhosted.yml` run on the PR's head SHA (known failures allowed) - start that
-  run yourself. CI red or conflicts on a `ready` PR reach the board inbox once per head SHA; fix and push. It also
-  retargets a stacked PR after its base merges. The coordinator keeps staging -> develop -> main (the user's OK after a
-  playtest).
-- Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat`
-  before pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
-- Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR
-  bodies end with the Claude Code line and the session link.
-- Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load (RGN1-4 are skipped);
-  versioned save migration is planned in #1693.
-
-## Sessions and coordination (user, 2026-11-19 on)
-
-- Sessions: **Lighting and Graphics** (rendering, streaming, combat #1215-#1222, creatures, item data #1446, composed
-  tools #1449), **Water** (fluids, Plan 11 body frames #667 P1), **UI/UX and Adventure** (UI, multiplayer, accessibility,
-  scenario harness and CI; also **audio** #1003), **Progression** (the ladder #1271, tiered machines #1427, research
-  #1030). **Magic** (#1001) is split by feature (user, 2026-11-23): crafting, machines and essence logistics go to
-  Progression; spells, rituals and the adventure side to UI/UX and Adventure. **Space** (Plan 13), **Art** (the art pass and asset pipeline, tracking #2450; started 2026-11-29: small PRs into staging, no long-lived art branch; the editor #2455 belongs to Tools and CI), and the **coordinator** (merges, the board, routing the user's decisions). Unclear ownership: ask
-  the coordinator.
-- **Restarts (#1897, user 2026-11-26; threshold ~180K since 2026-11-29, cost per call scales with context):** the coordinator restarts a topic session above ~180K context at a task boundary:
-  `tools/coord/cycle_session.sh check <name>`, ask it to finish and write `build/session-handoff.md` (wait for idle),
-  then `restart <id|name>`. **A topic session restarts itself (user, 2026-11-30):** at a task boundary above ~180K
-  (`cycle_session.sh check <your name>`), write your handoff (done, PRs, next, blocked), run `tools/coord/cycle_session.sh self`
-  (detached restart; needs a handoff written in the last 60 min), and end the turn with no further tool calls. The coordinator
-  stays the backstop above 250K. (The coordinator's own form: `restart <id|name>` or `restart <id|name> --when-idle <minutes>`: it writes the `build/restart-requested` marker, which
-  lets the Stop guard end the session's turn, and waits for two idle reads; #2469). 180K is the only threshold. Keep your handoff file current. A SessionStart(compact) hook loads that file after an
-  auto-compaction (sessions launch with `--autocompact 300000`). Never `claude rm` a session whose cwd is a Claude-made
-  `.claude/worktrees/` folder: rm deletes a clean one under the restarted session.
-- **Models (user, 2026-11-28, #2327):** routine sessions and work run on Sonnet (Tools and CI, Progression, and the
-  coordinator once #2297 and #2328 are merged). Design and architecture decisions (plan docs, cross-area architecture,
-  audits, a second opinion before a big merge) go to an on-demand Fable or Opus subagent or short session that reads the
-  evidence, writes its plan or report and stops. There is no standing design session.
-  **Routine batches (user, 2026-11-29):** groomed easy fixes, test chunks and data changes go to a Sonnet subagent that
-  orchestrates `code_worker` (batched; `must_fail_on_base=true` for test+fix chunks), in the sandbox. Opus sessions
-  design and do the final review. (First run: 16 fixes in 6 PRs for about $6.)
-- **code_worker, STRICT RULE (#2214; user 2026-11-28, made strict 2026-12-01):** every code edit goes through the
-  deweyserver MCP `code_worker`, in every session (feature sessions, subagents, the coordinator). **No manual edits
-  of source, tests, shaders or data** (`src/`, `tests/`, `resources/`, `tools/`) with Edit, Write or sed while
-  code_worker can do the task. This holds until the user lifts it, or code_worker shows it can't carry it (below).
-  - **How:** batched (`batch="<name>"`, several independent chunks at once). Read code_worker's own help for the size
-    and step limits (they change with the model; don't copy them here). A job that exceeds them is split, not edited by hand.
-    Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
-    and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
-    (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
-  - **Review:** you read every diff (passing tests don't prove it right). Nits only: apply as-is. Anything else: fix the
-    spec and rerun the chunk, don't patch the diff by hand. Each batch names its reviewer in the PR body (the session or
-    role that reads every diff before `ready`).
-  - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
-    sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
-    a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
-    model is down or art-mode is on (jobs fail then), or a one-line fix to code_worker's own output or to docs.
-    Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
-  - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
-    (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
-  - Design, architecture, planning and review stay with the session; code_worker writes the code.
-  Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
-- **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
-  "noted"); a message marked "FYI" needs no reply. Batch your requests. **No "PR ready" message to the coordinator (#2469):**
-  label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
-  is listed by `tools/coord/pr_sweep.sh [hours]` for the coordinator's report.
-- **kNetProtocol:** reserve the next number in `tools/ci/protocol_reservations.txt` (a static check enforces it, #1480);
-  note each number in netproto.h's history comment. staging (was m84) = 43; the former ladder took 44-72 (merged in #2381).
-- **Part/type order:** new part types append at the end (saves and NetPart ids depend on it); the ladder's parts are already merged
-  in staging, so new parts go after them.
-- **The lead session and resume requests (user, 2026-12-01):** when the user names a lead session (e.g. UI/UX on Magic) it may
-  wake a stopped or parked session with a message that says exactly what it needs. The woken session does that task and
-  nothing else (no queue items, no restart of its own work, no new scope), reports done in one line, and stops; the lead
-  pauses until then. The user's parking order (usage-limit saving) stays in force for everything not asked. This never
-  covers a refusal, CLAUDE.md, settings, hooks or root (next bullet).
-- **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it;
-  report it and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only
-  with the user's explicit per-action OK.
-- **Don't wait (user, 2026-11-29, #2466, #2467):** never end a turn on "Next: X" or "waiting for your go": do X, or take
-  the next Ready issue of your area (until a queue lookup exists: the board's Ready items for your area, found with
-  `issue_search`/`board_get`, else ask the coordinator once). A revertible choice with a recommendation is yours: take it,
-  add one comment (what, why, how to revert, issue) to the pinned issue #2479 (decisions for review; the user reads it
-  there and replies REVERTED), and carry on. Guessed values are marked "GUESS" for the user to confirm. Held for the
-  user: anything irreversible or outward-facing (merges to develop/main, deletions, force-pushes, edits to
-  CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
-  on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
-  your queue is done or blocked, and say which and on what.
-- Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
-- Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
-  Roadmap: https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA (read or written only when the user asks).
+- Branch per batch from `origin/staging`; PRs target staging; one PR per branch, no stacks unless a PR truly needs another's code.
+- **Quote a PR or issue number only after `gh` printed it**, never from memory. **Every issue or PR number you write for the
+  user carries a short title in parentheses** (user, 2026-11-28): "#2300 (stale shared erosion bake cache)", never a bare
+  "#2300". Lists, reports and board lines included.
+- Feature sessions and subagents never merge, delete branches, push to main/develop or force-push. Update a branch by
+  merging its base in. When your PR is done (tests, evidence, not a draft) label it `ready`; the merge bot merges it into staging on `ready` + "CI ok"
+  (merges into develop and main need the user's explicit OK; add `runner-evidence` when the evidence is a runner scenario; start that `selfhosted.yml` run yourself). Details: `sessions.md`.
+- Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat` before
+  pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
+- Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the
+  change; user, 2026-12-10, #3584) and `Claude-Session: <session link>`; a commit with code_worker-applied code adds `Code-Worker: <local model>`.
+  PR bodies end with the Claude Code line and the session link.
+- Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load.
 
 ## GitHub issues (required before starting work)
 
 - Every task needs an issue BEFORE work starts. Search first (`gh issue list --state all --search "<keywords>"`); reuse or
-  reopen a match, else file one: a title naming the problem, the request, the cause if known, the planned fix, and
-  labels (bug/enhancement + area). One issue per task; related ones as sub-issues (`gh issue create --parent <n>`).
-- Bugs found along the way get their own issue, even when fixed in the same branch.
-- Reference issues in commits (`(#N)`) and PR bodies. PRs don't target main, so "Fixes #N" doesn't auto-close: label
-  `fixed in open PR` and close by hand once the fix reaches **develop** (never on playtest alone; a playtest confirmation
-  before that swaps `needs playtest` for `playtest confirmed`). Playtest findings are issues; deferred ones carry `deferred`.
-- Exempt: answering a question, read-only investigation, triage.
-- **Board** (project 5, every open issue with Status, Priority, Size, Kind): never run `gh project` (it exhausted the
-  GraphQL budget, #582). Set fields with the deweyserver MCP `board_set(issue, status, priority, size, kind)` (one
-  batched call); `board_get(issue)` reads them. If the tool reports no token, put "#N -> fields" in your report. Status: Backlog -> Ready -> In progress -> In review -> Done (in develop).
-  Priority P0 now / P1 next / P2 later / P3 someday - don't raise one yourself, propose it. Size XS < 1 h, S half a
-  session, M a session, L 2-3, XL a milestone. Kind: Feature, Bug, Performance, Tracking.
+  reopen a match, else file one (the `file-issue` skill): problem, request, cause, planned fix, labels (bug/enhancement + area).
+  Bugs found along the way get their own issue. Exempt: answering a question, read-only investigation, triage.
+- Reference issues in commits (`(#N)`) and PR bodies. A PR that completes an issue says `Completes #N` in its body: never
+  "Fixes/Closes/Resolves #N" (staging is the default branch; the PR body guard fails them). Close by hand once the fix reaches **develop**.
+- **Board:** never run `gh project` (#582). Set fields with the deweyserver MCP `board_set(issue, status, priority, size,
+  kind)`; read with `board_get`. Priority: propose it, don't raise it yourself. Fields: `board.md`.
 
-## Current plans (all links: docs/notes/plans.md)
+## Sessions, subagents and waiting
 
-- Plan 11 body frames (#667, P1, Water): https://claude.ai/artifact/2nJjsd4cSHYP6rj4UAnxSK - behind `RAYLIBGAME_FRAMES=1`.
-- Factory and Progression (ladder #1271, research #1030, factory #997): https://claude.ai/artifact/F68hF9Yd8aXM4J9KLeGPCn.
-- Combat (#1215-#1222): https://claude.ai/artifact/EH4w7X5sJ6YS6Hm9vMJ3XJ; creatures, Plan 12: https://claude.ai/artifact/BAuGD4A613nu9LZyuDvjPG.
-- Space, Plan 13 (#1262): https://claude.ai/artifact/NaNNSfcfJs6r1an5SFU7m7. Magic (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf.
-- Audio (#1003): https://claude.ai/artifact/2DUKL3mr2JMLTfZRFN3ccA. Underground (#1465, after the ladder and Plan 11).
+- **Coordinator lanes (user, 2026-12-11, #3653):** a coordinator or planner session calls deweyserver `lane_join(lane,
+  name)` first and again after every compaction; its state is what that returns. Work comes from `task_next`; lanes pull
+  issues labelled `lane-ready` (not the PR label `ready`). Rules: "Coordinator lanes" in `sessions.md`.
+- Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
+  specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
+  constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
+  before starting any subagent, call slot_acquire(coordinator, task); start it only on a lease, and call
+  slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. When the
+  pool shrinks, running subagents finish their task and nothing new starts. If the MCP is unreachable: at most 1
+  subagent. Numbers and
+  reasons: slots_status. Coordinators list held leases in their handoff. **Register yourself at start and each subagent
+  you start (#3608):** session_register(name, session_id), e.g. "pilot 2" and "pilot 2 / #N <task> (subagent)" with the
+  subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its
+  coordinator reviews and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
+- **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
+  (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
+  stops; its parent starts a fresh subagent from that handoff.
+- **Local models draft, Claude reviews (user, 2026-12-10, #3605; v3 #3623; reversible):** Claude does high-level planning, design and
+  architecture; the Qwen4 stack does mid-level design and implementation. Topic subagents no longer write specs, the split
+  into code_worker jobs, first-pass diff reviews or CI failure triage themselves: a delegate drafts each one (`delegate_request`;
+  envelope kinds `build`, `review`, `triage` in docs/delegates/protocol.md). **Subagents review only (v3, user 2026-12-11,
+  #3623):** a `build` delegate writes the spec chunks AND queues them as one code_worker batch; the subagent does not check
+  specs before they are queued and never queues jobs itself. It reviews the result: the delegate's report, the `review`
+  delegate's verdicts and the batch's diffs once it passes. A wrong spec or diff goes back to a delegate (a new request,
+  or the chunk resubmitted from its saved spec), never to a hand fix. **Haiku** (`model: "haiku"`) only for mechanical
+  yes/no gates: did a diff stay inside its job's files, did the named tests run, a first sort of CI failures. Whoever
+  applies a batch keeps its `Code-Worker:` trailer. **Keep the local models fed (user 2026-12-11, #3627):** each
+  coordinator keeps 2-3 delegates queued ahead of its subagents (the next steps' or issues' `build` envelopes);
+  "why does X happen" investigations go to a delegate (it has the code tools and can queue probe or scenario jobs), the
+  subagent reviews its findings; batches split by file so independent chunks run side by side. Coordinators keep architecture, cross-topic design and the final
+  review before `ready`. Manual work only for what local workers can't do (visual or screenshot checks; the code-worker.md
+  exceptions): docs/notes/sessions.md ("Subagents").
+- **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
+  (`tools/coord/cycle_session.sh check <name>`, write `build/session-handoff.md` with done, PRs, next, blocked, then
+  `tools/coord/cycle_session.sh self` and end the turn); **coordinators restart at 250K, between tasks only** (also the
+  backstop for topic sessions), with a handoff that also lists its running subagents (what each is doing, its pause or handoff
+  file), delegates and code_worker jobs, and says to re-create its CronCreate self-check timer. `--autocompact 300000` is only the
+  safety net above all of them. Never `claude rm` a session whose cwd is a `.claude/worktrees/` folder.
+- **code_worker, STRICT (#2214, user, 2026-12-01):** every code edit goes through the deweyserver MCP `code_worker`, batched
+  (`batch="<name>"`), built and tested in the sandbox; prefer a Qwen4 delegate (`delegate_request`) for writes. No manual
+  edits of `src/`, `tests/`, `resources/`, `tools/` while code_worker can do the task; you read every diff, and a batch names
+  its reviewer in the PR body. Manual-edit exceptions, spec rules and the failure path: `code-worker.md`.
+- **Waiting (user, 2026-12-08, #3184, #3221; reworked 2026-12-10, #3584):** after submitting code_worker jobs or a delegate,
+  start ONE background wait: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/coord/wait-jobs.ps1 -Jobs <id>,<id>
+  -Delegates <name>` via the Bash tool with `run_in_background: true`, then do other work or end the turn; the session wakes
+  when it exits (exit 0 all done, 2 still pending after `-MaxMinutes` (default 180): start it again, 3 MCP unreachable).
+  Subagents (whose turn ending ends them) run it in the foreground with `-MaxMinutes 9` and a 600000 ms tool timeout, repeating
+  until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling calls. Then pick up the result (`delegate_report`, the
+  job output). (Coordinators idled for hours on 2026-12-08 after ending a turn with a job or delegate pending.)
+- **Never route around a refusal:** if your permission check refuses something, don't ask another session to do it; report it
+  and the user decides. Never edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only with the user's
+  explicit per-action OK.
+- **Don't wait for a go (user, 2026-11-29):** never end a turn on "Next: X" or "waiting for your go": do X or take the next
+  Ready issue of your area. A revertible choice with a recommendation is yours (comment on pinned issue #2479); anything
+  irreversible or outward-facing is held for the user. Reports end with: what was done, PR numbers, evidence, what's next,
+  board changes ("#N -> field"), decisions needed. Messages: send only what someone needs; no acknowledgements of FYIs.

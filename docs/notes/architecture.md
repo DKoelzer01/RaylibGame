@@ -18,6 +18,14 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   now unclamped. The composite decodes, applies auto-exposure (log-average of a 64x36 sample grid, never brightens:
   nights stay as tuned), tonemaps (default "knee": today's look up to 0.8, highlights roll off; RAYLIBGAME_TONEMAP=aces|clip)
   and re-encodes. RAYLIBGAME_HDR=0 = the old RGBA8 target; RAYLIBGAME_EXPOSURE_LOG=1 prints exposure/luminance.
+- TAA (#1924, B1 #3410, B2 #3430; taa.h/.cpp, scenetarget.cpp, resources/post/taa.fs): `--aa taa` (settings value 4, file only until
+  B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
+  the composite (tonemapped, render size) against two R11F_G11F_B10F history textures: 3x3 un-jitter (Gaussian), camera-only
+  reprojection with `SceneTarget_TaaReprojection()` and the nearest depth, Catmull-Rom history, YCoCg variance clip (`RAYLIBGAME_TAA_CLIP`,
+  1.25), current weight 0.07 (GUESS); then the upscale pass draws it to the window. No per-object motion vectors: movers trail
+  faintly. `RAYLIBGAME_TAA_JITTER=1` = jitter and bookkeeping without a resolve (B1), `=0` in the mode = the jitter held at zero,
+  `RAYLIBGAME_TAA_DEBUG=1` = red where history was clipped, magenta where rejected (feeds back into the history: a view only).
+  Frames differ by design under the jitter: compare TAA captures with the jitter held or not at all. Tests: `render/taa-resolve`.
 - Physical sky (#142, skyphys.*): Hillaire LUTs over an Earth-sized air shell (terra's 25 km of air is too short a path for red
   sunsets); the sky and the haze colour (not its amount: ~35 km visibility) come from it, 35% toward the old palette. On by
   default (user, 2026-11-18); RAYLIBGAME_SKY_PHYS=0 = the old analytic sky and haze. Tint/exposure: RAYLIBGAME_SKY_PHYS_TINT / _EXPOSURE.
@@ -50,6 +58,39 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   are infinite carved water with no dry reaches: a dry river bed is a bug (#1438). Shore stripes while a channel fills
   (#1091) are a moving flow pattern held by two deliberate rules (giver-not-resting, minSpread), parked for a spreading
   design.
+- Water surface tiles (#3450, phase 1 of #3449; `RAYLIBGAME_WATER_HF=1`, default off, nothing drawn yet): per brick a tile
+  of 16 x 16 column records (bed, surface, kind, class: `FluidKernel::ColumnRecord`, layout in fluidkernel.h), the last two
+  writes. The GPU's flow pack (`fluid_flowpack.comp`) writes the tiles of the bricks a dispatch lists; the publish computes
+  the same records on the CPU and uploads them for the rest (CPU mode, sleeping bricks, a fresh tile). The two rules must
+  return equal words: `fluid/column-records` (`RAYLIBGAME_WATER_HF_CHECK=1` compares every tile every lockstep tick).
+- Water height surface (#3451, phase 2 of #3449; `RAYLIBGAME_WATER_HF=1` and `RAYLIBGAME_WATER_HF_DRAW=1`, both off by
+  default): `WaterHF::Draw` (waterhf.cpp, from `Planetoid::drawTransparent` before the chunk water) draws each tile within
+  56 m (GUESS) as 256 quads, one per simple column; `resources/water_surface.vs` reads the tile buffer through a buffer
+  texture and resolves each corner from the four columns round it, across brick borders through the tile's neighbour
+  words and one brick layer up or down. The corner rule is the sheet rule (#3531, `sheetCorner`): one height for every
+  column round the corner, the mean of the simple surfaces there (on a slope the mean bed plus the mean depth, on a pool
+  the level); at a real drop (the lower surface 1 to 2 cells under the higher bed, GUESS) the lip, so the lower column's
+  quad closes the drop; a film beside the sheet counts with its surface; at a dry column a sheet under 6 to 12 cm (GUESS)
+  tapers to its bed (a dry column's ground is not in the record). `RAYLIBGAME_WATER_HF_JOIN=1` draws phase 2's rule
+  instead (the miplands join rule, MIT: notice in the shader and THIRD_PARTY_NOTICES.md), which fits pools only;
+  `water.fs` shades it (program `Scene::waterSurface`, which gets every uniform `water` gets). Tiles are placed from one
+  anchor per body under `localModel` (doubles), offsets in floats. A brick's "up" is its site's up (the radial direction
+  at the site's origin), up to 256 m / radius off the local radial at a site's edge. No hand-over yet: the marched mesh
+  still draws everything, and the stencil lets the grid (drawn first) show where both are. Not yet: blending between
+  ticks (phase 3), films drawn themselves (phase 5). C++ twin `WaterHF::CornerAt`; scenario `water/height-surface` reads
+  the drawn vertices back (transform feedback) and compares.
+- Water hand-over (#3453, phase 4 of #3449; `RAYLIBGAME_WATER_HF_HANDOVER=1` with the draw switches, default off; `Fluid::SetSurfaceHandOver`
+  for tests). The published brick carries `hand` (a bit per column: simple and the brick holds a tile; fluid.cpp `handOverMask`,
+  from the CPU records, so a store out of tiles leaves the column to the marched mesh); `MeshChunkWater` flags a vertex when
+  its column's bit is set and its gradient normal faces up (texcoord y + 0.125, `ChunkMeshData::waterHandVerts`; the flags
+  are in every mesh built while the draw switches are on, so the switch needs no remesh). A change of a column's bit makes
+  a published copy of the brick and, with the switch on, redraws the chunks over it. `drawTransparent` then draws the
+  tiles among the chunks, nearest first (`WaterHF::Prepare` / `DrawTiles`; a nearer marched fall or complex column claims its
+  pixels before a pond behind it, one water layer a pixel by the stencil), chunk water inside the tiles' range draws with
+  `hfMode` 1 (`water.fs` drops fragments whose three vertices are flagged), and the chunks that did draw again with `hfMode`
+  2 afterwards: the flagged surface only where nothing claimed the pixel. That second pass is the fallback for a stale flag
+  (the column stopped being simple), a tile out of view or out of capacity (4096) and a buffer that cannot be a texture:
+  never a hole. Scenario `water/height-surface-handover` (water coverage of four draws within a few per cent).
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).
@@ -86,21 +127,22 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
 
 ## Saves and migrations (#1693)
 
-- **One version**: `kSaveVersion` in `src/engine/saveversion.h`, written as the world file's first line (`RAYLIBGAME_SAVE 13`); the
-  player record has its own `kPlayerRecordVersion` (`RAYLIBGAME_PLAYER 1`). `kOldestSaveVersion` (13) is the oldest world file
-  that opens; older ones are refused ("This save is from an older build (version N); saves from version 13 on load."), as is a
-  newer one ("made by a newer build ... reads up to 13"). Both refuse before anything is touched; `LastLoadError()` has the
+- **One version**: `kSaveVersion` in `src/engine/saveversion.h`, written as the world file's first line (`RAYLIBGAME_SAVE 14` on
+  2026-12-04: 14 added the `part_palette` line, #1881); the player record has its own `kPlayerRecordVersion`
+  (`RAYLIBGAME_PLAYER 1`). `kOldestSaveVersion` (13) is the oldest world file that opens (13 migrates to 14 on load); older
+  ones are refused ("This save is from an older build (version N); saves from version 13 on load."), as is a newer one
+  ("made by a newer build ... reads up to 14"). Both refuse before anything is touched; `LastLoadError()` has the
   message (the menu's load toast shows it).
 - **The readers know only the current format.** Section tags (`plots5`, `planetoid`, `extras`...) stay as checks, not versions.
   `Save_LoadingVersion()` is the format being parsed (after migration, the current one).
 - **Loading an older save** (`LoadWorldSave`): the existing backup is taken first, as `<save>.backups/pre-v<from>-<date-time>/` (the newest-5 rotation never prunes `pre-v` folders), the file's lines go through
-  `Save_Migrate` (`src/engine/savemigrate.cpp`, the table `kWorldSteps`) into `<save>.migrating`, which the one reader parses and
+  `Save_Migrate` (`src/engine/savemigrate.cpp`, the table `kWorldStepTable`, read through `kWorldSteps`) into `<save>.migrating`, which the one reader parses and
   then deletes. The file on disk is untouched; the upgraded save is written by the next normal save. Data a step makes meaningless
   is removed with `ctx.drop("what")`: logged, and one toast after the load ("Save upgraded from version N; dropped: ...").
   A multiplayer client (`gNetRole == Client`) never migrates and never autosaves (the autosave in main.cpp is gated on it): the host's
   save is the only one. Player records: `PlayerRecord_Migrate`, same shape (`ReadRecordInto` runs it for a record below the
   current number; a record from a newer build is not read and the next save keeps it as a `.bak`).
-- **To bump the version**: change the format; add a step `{ N, "what it does", Step_N_to_N1 }` to `kWorldSteps` (the commented example
+- **To bump the version**: change the format; add a step `{ N, "what it does", Step_N_to_N1 }` to `kWorldStepTable` (the commented example
   in savemigrate.cpp), a function over the text lines that turns format N into N+1 (rewrite lines, `ctx.drop` what no longer means
   anything); set `kSaveVersion` to N+1; reserve nothing else. Binary region files keep their own magic (RGN5; older ones skipped
   with a warning): a region change adds its step beside the world file's. Then make a golden save with the new build:

@@ -82,6 +82,35 @@ class Culprit(unittest.TestCase):
         self.assertIn("flake", why)
 
 
+class BatchPrs(unittest.TestCase):
+    def cm(self, sha, parents, msg):
+        return {"sha": sha, "parents": [{"sha": p} for p in parents], "commit": {"message": msg}}
+
+    def test_first_parent_only_and_dedupe(self):
+        # f1: Fix a (#10)
+        # m1: Merge pull request #11 from x/a\n\nbody (parents: h, f1)
+        # f2: Fix b (#10)
+        # m2: Merge pull request #12 from x/b (parents: m1, f2)
+        # s3: Squash thing (#13) (parents: m2)
+        # m4: Merge pull request #12 from x/b (parents: s3, f2)
+        commits = [
+            self.cm("f1", ["h"], "Fix a (#10)"),
+            self.cm("m1", ["h", "f1"], "Merge pull request #11 from x/a\n\nbody"),
+            self.cm("f2", ["m1"], "Fix b (#10)"),
+            self.cm("m2", ["m1", "f2"], "Merge pull request #12 from x/b"),
+            self.cm("s3", ["m2"], "Squash thing (#13)"),
+            self.cm("m4", ["s3", "f2"], "Merge pull request #12 from x/b"),
+        ]
+        f = Fake([(("GET", "/compare/"), {"commits": commits})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [11, 12, 13])
+
+    def test_red_not_in_compare(self):
+        f = Fake([(("GET", "/compare/"), {"commits": []})])
+        install(f)
+        self.assertEqual(mb.batch_prs("h", "m4"), [])
+
+
 class Train(unittest.TestCase):
     def setUp(self):
         mb.DRY = False
@@ -130,7 +159,7 @@ class Train(unittest.TestCase):
         mb.summary_saved = lambda rid: True
         mb.pr_touches_code = lambda n: n in prs_touching_code
         f = self.fake([run(2, "tip", conclusion="failure")], [
-            (("GET", "/compare/green...tip"), {"commits": [{"commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
+            (("GET", "/compare/green...tip"), {"commits": [{"sha": "tip", "commit": {"message": "Merge pull request #11 from a/b\n\nx"}}]}),
             (("GET", "/pulls/11"), {"node_id": "N11", "title": "Thing"}),
             (("POST", "/labels"), None), (("POST", "/comments"), None)])
         install(f)
@@ -193,6 +222,110 @@ class EvidenceGuard(unittest.TestCase):
         f, pr = self.guard([run(1, "h", status="queued", conclusion=None)], labels=("ready",))
         self.assertEqual(f.calls, [])
         self.assertIsNotNone(pr["auto_merge"])
+
+
+class LabelMerged(unittest.TestCase):
+    """(#2951) issues of a PR merged into staging get `fixed in open PR`."""
+    NOW = 1764650000  # 2025-12-02T04:33:20Z
+
+    def setUp(self):
+        mb.DRY = False
+
+    def fake(self, prs, issues):
+        def pulls(p, b):
+            return prs if "base=staging" in p else []
+        return Fake([(("GET", "/pulls?state=closed"), pulls),
+                     (("GET", "/issues/"), lambda p, b: issues[int(p.rsplit("/", 1)[1])]),
+                     (("POST", "/labels"), None)])
+
+    @staticmethod
+    def pr(n, title, merged="2025-12-02T01:00:00Z", body=""):
+        return {"number": n, "title": title, "merged_at": merged, "body": body}
+
+    @staticmethod
+    def issue(state="open", labels=(), subs=0, pull=False):
+        i = {"state": state, "labels": [{"name": x} for x in labels], "sub_issues_summary": {"total": subs}}
+        if pull:
+            i["pull_request"] = {}
+        return i
+
+    def labelled(self, f):
+        return sorted(int(c[1].split("/issues/")[1].split("/")[0]) for c in f.made("POST", "/labels"))
+
+    def test_labels_issues_named_with_a_closing_keyword_once(self):
+        f = self.fake([self.pr(10, "Fix the sky (#5, #6)", body="Fixes #5. Closes #6. Completes #8.")],
+                      {5: self.issue(), 6: self.issue(), 8: self.issue()})
+        install(f)
+        state = {}
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(self.labelled(f), [5, 6, 8])  # (user 2026-12-04) "Completes #N" is the non-closing form
+        self.assertEqual(f.made("POST", "/labels")[0][2], {"labels": ["fixed in open PR"]})
+        mb.label_merged(state, self.NOW)
+        self.assertEqual(len(f.made("POST", "/labels")), 3)  # PR 10 is remembered
+
+    def test_leaves_closed_labelled_tracking_and_pr_numbers(self):
+        f = self.fake([self.pr(11, "Many (#1, #2, #3, #4, #7)", body="Fixes #1. Fixes #2. Fixes #3. Fixes #4. Fixes #7.")],
+                      {1: self.issue(state="closed"), 2: self.issue(labels=["fixed in open PR"]), 3: self.issue(subs=2),
+                       4: self.issue(pull=True), 7: self.issue(labels=["tracking"])})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+    def test_bare_numbers_unmerged_and_old_prs_are_skipped(self):
+        f = self.fake([self.pr(12, "Proj_PreviewPath sampler (#5)", body="Slice 1 of #5, see #9."), self.pr(13, "Thing (#5)", merged=None, body="Fixes #5"),
+                       self.pr(14, "Old (#5)", merged="2025-11-20T01:00:00Z", body="Fixes #5")],
+                      {5: self.issue(), 9: self.issue()})
+        install(f)
+        mb.label_merged({}, self.NOW)
+        self.assertEqual(self.labelled(f), [])
+
+
+class PcStopRerun(unittest.TestCase):
+    """(#3648) A run killed by a gaming stop: rerun once, hold, never red, never counted."""
+    def setUp(self):
+        mb.DRY = False
+        self.killed = set()
+        mb.pc_stop_killed = lambda rid: rid in self.killed
+        self.posted = []
+        mb.board_post = lambda s, b: self.posted.append((s, b))
+
+    def fake(self, rid, conclusion, extra=()):
+        # head_sha "tip": train dispatches nothing
+        return Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"),
+                      {"workflow_runs": [run(rid, "tip", conclusion=conclusion)]}),
+                     (("POST", "/rerun-failed-jobs"), None)] + list(extra))
+
+    def test_a_killed_run_is_rerun_once_and_holds(self):
+        self.killed.add(9)
+        f = self.fake(9, "cancelled")
+        install(f)
+        st = {"posted": []}
+        s, why = mb.runner_state_sha("h", "staging", 7, st)
+        self.assertEqual(s, "wait")
+        self.assertIn("pc stop", why)
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+        mb.runner_state_sha("h", "staging", 7, st)  # no more rerun
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+        self.assertTrue(st.get("reruns"))
+
+    def test_a_killed_run_without_state_still_holds(self):
+        self.killed.add(9)
+        f = self.fake(9, "failure")
+        install(f)
+        s, why = mb.runner_state_sha("h", "staging", 7)
+        self.assertEqual(s, "wait")
+        self.assertIn("pc stop", why)
+        self.assertEqual(f.made("POST", "/rerun-failed-jobs"), [])
+
+    def test_train_does_not_judge_a_killed_batch(self):
+        self.killed.add(3)
+        f = self.fake(3, "failure", [(("GET", "/branches/staging"), {"commit": {"sha": "tip"}})])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "tip"}}}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["judged"], [])
+        self.assertEqual(self.posted, [])
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
 
 
 if __name__ == "__main__":

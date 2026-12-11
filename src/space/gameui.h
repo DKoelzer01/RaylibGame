@@ -12,6 +12,7 @@ class Scene;
 // the top (Inventory, Crafting, Quests, Skills, Team). Tab or E opens it at the screen last used.
 enum class GameScreen { Inventory, Crafting, Quests, Skills, Team, Catalog, Research, Statistics, Tome, Spells, Count }; // Catalog: only in creative (#823); Research: #1192; Spells: the spell editor (#2598)
 bool GameUI_InventoryOpen();              // the game window is open (any screen)
+int GameUI_TestTabsTruncated();           // tab labels shortened with ".." in the last frame of the game window (#2841)
 void GameUI_ToggleInventory();
 void GameUI_ShowScreen(GameScreen s);     // open the window on a screen
 GameScreen GameUI_Screen();               // the screen shown (or shown last)
@@ -47,6 +48,8 @@ void GameUI_Toast(const char* text);
 void GameUI_InitPickupFeed(); // #208: "+N item" lines in the bottom right for everything that enters the inventory
 void GameUI_InstallKeyHints(); // (#827) the key hints line (the terrain tool's hook): bindings, size, fade
 void GameUI_TestHover(int cell); // (#1449) scenarios: show that inventory cell as hovered (its tooltip); -1 = off
+void GameUI_TestSkillsScroll(float y);  // (#167 scenarios) scroll the Skills tree to y px (1e9 = the end); < 0 = leave it
+void GameUI_TestHoverArmour(int slot); // (#1220) scenarios: show that armour slot (0 head..3 feet) as hovered (its tooltip); -1 = off
 struct InvSlot;
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell); // (#1219 tests) a left click on an inventory cell holding that stack; the cursor after
 bool GameUI_TestCursorStack();  // --test-inv-cursor (#192): pick up, put down, halves, ones, merge, swap, quick-move, return

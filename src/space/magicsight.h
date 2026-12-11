@@ -60,3 +60,5 @@ void MagicSight_SetCastSlot(int slot);   // clamped to 0..5
 // The next (dir +1) or previous (-1) slot from `slot` among `slots` whose `filled[i]` is true, wrapping; `slot` itself when no
 // other slot is filled or slots <= 0 (pure: Focus_Cycle's rule on a focus book).
 int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled);
+// (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
+bool MagicSight_CastPress(bool hit, bool down, bool holdToCast);

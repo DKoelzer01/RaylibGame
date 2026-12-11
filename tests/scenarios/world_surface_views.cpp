@@ -143,6 +143,26 @@ SCENARIO("world/surface-views") {
             add("steep-joint-" + std::to_string(i), at(d, dn, -15.0, sd, 40.0), l.lb + 20.0, d, l.lb);
         }
 
+        // STEEP RAPIDS (#2525): the two links that drop the most without a fall (4 m or more, a river 2 m wide or more),
+        // from 45 m below the link's end, 25 m beside it and 18 m up, looking at its middle. With the long profile a steep
+        // link on a soft bed is a sloped ribbon of water, not a fall: this is where that shows.
+        {
+            std::vector<RiverNetwork::Link> rapids;
+            for (const RiverNetwork::Link& l : links) {
+                const Vector3 mid = Vector3Scale(Vector3Add(l.a, l.b), 0.5f);
+                const bool byFall = std::any_of(allFalls.begin(), allFalls.end(), [&](const RiverNetwork::Fall& f) { return Vector3Distance(Vector3Scale(f.lip, (float)R), mid) < 80.0f; });
+                if (!byFall && l.wb >= 2.0f && l.la - l.lb >= 4.0f) rapids.push_back(l);
+            }
+            std::stable_sort(rapids.begin(), rapids.end(), [](const RiverNetwork::Link& a, const RiverNetwork::Link& b) { return a.la - a.lb > b.la - b.lb; });
+            for (int i = 0; i < 2 && (size_t)i < rapids.size(); ++i) {
+                const RiverNetwork::Link& l = rapids[i];
+                const Vector3 d = Vector3Normalize(l.b), m = Vector3Normalize(Vector3Add(l.a, l.b)), dn = Vector3Normalize(Vector3Subtract(l.b, l.a));
+                const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, dn));
+                add("steep-rapid-" + std::to_string(i), at(d, dn, 45.0, sd, 25.0), l.lb + 18.0, m, 0.5 * (l.la + l.lb));
+                c.note(TextFormat("steep-rapid-%d: %.1f m down over %.0f m, %.1f m wide, lat %.4f lon %.4f", i, l.la - l.lb, Vector3Distance(l.a, l.b), l.wb, asinf(m.y) * RAD2DEG, atan2f(m.z, m.x) * RAD2DEG));
+            }
+        }
+
         // GULLY STREAMS (#2524): the two small streams (under 3 m) with the most slope-drawn detail (gullies, cliff faces)
         // 30-70 m beside them, 300 m or more apart, from 70 m down the stream and 25 m up. The detail is read off the ground
         // without rivers (elevationBase less riverBankHeight), so the same streams are picked whatever the rivers do to it.
@@ -259,7 +279,7 @@ SCENARIO("world/surface-views") {
         c.check("three falls near the start", (int)std::count_if(S.views.begin(), S.views.end(), [](const View& v) { return v.name.find("fall-") == 0; }) == 3);
         return true;
     });
-    for (int k = 0; k < 16; ++k) {
+    for (int k = 0; k < 18; ++k) {
         s.step("look " + std::to_string(k), 60.0, [k](ScenarioCtx& c) {
             if ((size_t)k >= S.views.size()) return true;
             const View& v = S.views[k];

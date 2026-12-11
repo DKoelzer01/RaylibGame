@@ -8,6 +8,7 @@
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "damagenumbers.h"
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
@@ -113,6 +114,7 @@ namespace {
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
+                if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -185,7 +187,7 @@ namespace {
                     e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
                     e.az = Vector3CrossProduct(e.ax, e.ay);
                 }
-                ApplyTerrainEdit(*p, e);
+                ApplyTerrainEdit(*p, e, EditCause::Remote);
                 return;
             }
             case NetMsg::EditRefused: {
@@ -228,6 +230,8 @@ namespace {
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
+                } else if (e.op == NetPartOp::Micro) {
+                    plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
                 return;
             }
@@ -268,7 +272,7 @@ namespace {
             }
             case NetMsg::SyncData: {
                 MsgSyncData d;
-                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || !c.syncWanted[d.entry]) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
                 std::vector<uint8_t>& buf = c.syncBuf[d.entry];
                 if (c.syncGot[d.entry] == 0 && buf.empty()) buf.assign(d.size, 0);
@@ -315,6 +319,7 @@ namespace {
                 MsgAnimals am;
                 if (c.state != NetClient::State::Joined || !NetRead(r, am)) return;
                 ++c.animalMsgs;
+                for (const MsgAnimals::Entry& e : am.entries) c.animalFlags[e.netId] = e.flags; // (#3622) the flags a joined client decodes (net/elite-tells): recorded even when this process also hosts
                 if (!gAnimalsReplicated) return;
                 static std::vector<AnimalNet> in; in.clear();
                 for (const MsgAnimals::Entry& e : am.entries) in.push_back({ e.netId, e.species, e.body, e.pos.toFloat(), e.heading, e.state, e.health, e.age, e.flags });
@@ -339,6 +344,8 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -391,6 +398,7 @@ namespace {
                     Skills_LoadLine(s, k.text.substr(a, b - a).c_str());
                     a = b + 1;
                 }
+                Skills_ValidateSlots(s); // (#3377) a slot line the table no longer allows is dropped
                 c.skills = s;
                 ++c.skillStates;
                 return;
@@ -501,6 +509,7 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
                 ++c.focusSlotMsgs;
                 c.lastFocusSlot = f;
+                c.focusBooksHeard.insert(f.book);
                 if (gNetRole == NetRole::Client) FocusBooks_Mirror(f.book, f.slot, f.program);
                 return;
             }
@@ -882,6 +891,15 @@ uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& 
     return q.seq;
 }
 
+uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot& plot, const NetMicro& m) {
+    if (c.state != NetClient::State::Joined) return 0;
+    if (m.mode > 2 || (m.boxes.empty() && m.stamp.empty())) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
+    SendMsg(c, q);
+    return q.seq;
+}
+
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
@@ -1067,13 +1085,13 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
         TerrainEdit e{}; e.center = Vector3Scale(d, pf->radius + pf->elevation(d)); e.radius = 1.5f + (float)(next() % 100) / 100.0f; e.carve = true;
         edits.push_back(e);
     }
-    ApplyTerrainEdits(*p, edits.data(), edits.size());
+    ApplyTerrainEdits(*p, edits.data(), edits.size(), EditCause::Test);
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;
@@ -1101,6 +1119,16 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
+    if (c.state != NetClient::State::Joined || perk.empty()) return;
+    MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
@@ -1266,5 +1294,22 @@ TEST(CastGate, ClientCastNeedsAJoinedClientAndAValidSlot) {
     EXPECT_FALSE(NetClient_SendCastRaw(c, MsgCastRequest{ 1, 0, 0, 0 }));
     EXPECT_EQ(c.castsSent, 0);
     EXPECT_EQ(c.cast.seq, 0u);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit test (#3306): a joined client takes the Welcome's difficulty ----
+#include <gtest/gtest.h>
+TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
+    const NetRole savedRole = gNetRole; const int savedDiff = worldDifficulty;
+    gNetRole = NetRole::Client; worldDifficulty = 1;
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    MsgWelcome w; w.settings.difficulty = 2; // (NetRead accepts 0..2 here; #3300 extends the range to Easy = 3 and should add that case)
+    NetWriter wr; NetWrite(wr, w);
+    NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    EXPECT_EQ(c.state, NetClient::State::Joined);
+    EXPECT_EQ(worldDifficulty, 2);
+    gNetRole = savedRole; worldDifficulty = savedDiff;
 }
 #endif

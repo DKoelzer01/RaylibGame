@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "tools.h"
+#include "gear.h"
 
 struct PartMaterial {
     std::string id, name;
@@ -22,6 +23,15 @@ struct PartMaterial {
 
 struct ComposedClass {
     std::string id, role, toolType, weaponClass, headPart, noun;
+};
+
+// (#2232) One row of resources/data/gems.txt. status is a StatusKind word ("none", "burn", "chill", "shock", "bleed",
+// "poison"; src/space/melee.cpp maps it); the x fields multiply the copy's stat (1 = no change); mineTier is added to
+// a tool's mining tier (0 for weapons and most gems).
+struct GemDef {
+    std::string id, label, status;
+    float durability = 1.0f, damage = 1.0f, poise = 1.0f;
+    int mineTier = 0;
 };
 
 struct ComposedStats {
@@ -39,12 +49,13 @@ struct ComposedStats {
     int wear = 0;                  // strokes used (w)
     int headTier = 0;              // (#1613) the head material's tier, also for classes with no tool type (a hammer)
     std::string name;              // "Bronze pickaxe"
+    GearMods mods;  // (#3351) the live affixes of the copy (empty when none, or when it is worn out)
 };
 
 // (#1613) The quality range: hand-forging scores 75..130 (Forge_Quality); a record's q is clamped to it.
 constexpr int kComposedQualityMin = 75, kComposedQualityMax = 130;
 
-bool Composed_Load(const char* classesPath = "resources/data/composed_classes.txt", const char* materialsPath = "resources/data/part_materials.txt");
+bool Composed_Load(const char* classesPath = "resources/data/composed_classes.txt", const char* materialsPath = "resources/data/part_materials.txt", const char* gemsPath = "resources/data/gems.txt");
 bool Composed_Is(const std::string& id);                    // a composed class
 const ComposedClass* Composed_Class(const std::string& id);
 const PartMaterial* Composed_Material(const std::string& id);
@@ -74,8 +85,9 @@ AnvilStrike Composed_AnvilStrike(const std::string& heldId, const std::string& h
 // (clamped to 75..130; 100 for a plain part).
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId);
 int Composed_PartQuality(const std::string& partData);
-// (#1219) The five gems a socket takes, and a gem's words in a tooltip ("Ruby (burns)").
+// (#1219) The gems a socket takes and a gem's words in a tooltip ("Ruby (burns)"); (#2232) the gems are the rows of resources/data/gems.txt.
 bool Composed_IsGem(const std::string& id);
+const GemDef* Composed_Gem(const std::string& id); // the gem's row from gems.txt, or nullptr
 std::string Composed_GemText(const std::string& id);
 // (#1219, user 2026-11-22: a gem dropped onto a weapon in the inventory) The copy's record with that gem set in a free
 // socket; "" if it isn't a gem, the item isn't a valid composed copy, or every socket is taken.

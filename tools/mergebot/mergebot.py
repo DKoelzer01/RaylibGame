@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RaylibGame merge bot (#1744 piece 1). Polls open PRs into managed bases; no model involved."""
 import base64
-import json, os, re, sqlite3, time, urllib.request, urllib.error, glob
+import calendar, json, os, re, sqlite3, time, urllib.request, urllib.error, glob
 
 REPO = os.environ.get("REPO", "DKoelzer01/RaylibGame")
 TOKEN = os.environ["GITHUB_MERGE_TOKEN"]
@@ -137,8 +137,11 @@ def branch_pass_rate(scenario):
     for jd in glob.glob("/ci/*/*/*"):
         try:
             with open(os.path.join(jd, "meta.json")) as f:
-                if json.load(f).get("branch") not in FLAKY_BRANCHES:
-                    continue
+                m = json.load(f)
+            if m.get("branch") not in FLAKY_BRANCHES:
+                continue
+            if m.get("pc_stop"):
+                continue  # (#3648) killed by the PC game guard: not a scenario result
             with open(os.path.join(jd, "scenarios.tsv")) as f:
                 for l in f:
                     s = l.rstrip("\n").split("\t")
@@ -220,20 +223,20 @@ def evidence_shas(sha, base, depth=12):
     return out
 
 
-def runner_state(sha, base=None, pr=None):
+def runner_state(sha, base=None, pr=None, state=None):
     """('pass'|'wait', why) for the newest selfhosted.yml run on this head SHA, else on the newest ancestor head that has
     one when only merges of the base came after it."""
-    st, why = runner_state_sha(sha, base, pr)
+    st, why = runner_state_sha(sha, base, pr, state)
     if why != NO_RUN or not base:
         return st, why
     for s in evidence_shas(sha, base)[1:]:
-        st, why = runner_state_sha(s, base, pr)
+        st, why = runner_state_sha(s, base, pr, state)
         if why != NO_RUN:
             return st, "%s (ancestor head %s: only merges of %s since)" % (why, s[:8], base)
     return "wait", NO_RUN
 
 
-def runner_state_sha(sha, base=None, pr=None):
+def runner_state_sha(sha, base=None, pr=None, state=None):
     runs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=20" % (REPO, sha))["workflow_runs"]
     if not runs:
         return "wait", NO_RUN
@@ -243,6 +246,10 @@ def runner_state_sha(sha, base=None, pr=None):
         return "wait", "run %s %s" % (newest["id"], newest["status"])
     if newest["conclusion"] == "success":
         return "pass", "run %s success" % newest["id"]
+    if newest["conclusion"] in ("cancelled", "failure") and pc_stop_killed(newest["id"]):
+        if state is not None:
+            rerun_pc_stop(newest["id"], state)
+        return "wait", "run %s %s killed by pc stop (#3648)" % (newest["id"], newest["conclusion"])
     ok, flaky = ci_known_ok(newest["id"], base, pr)
     if ok:
         return "pass", "run %s only known failures%s" % (
@@ -342,7 +349,7 @@ def cycle(method, state):
                 if "runner-evidence" in labels and TRAIN and base in TRAIN_BASES:
                     log("#%s: runner-evidence is advice on a train base: the batch run tests it after the merge" % n)
                 elif "runner-evidence" in labels:
-                    st, why = runner_state(sha, base, n)
+                    st, why = runner_state(sha, base, n, state)
                     if st != "pass":
                         log("#%s: hold, runner evidence: %s" % (n, why))
                         ok = False
@@ -371,6 +378,12 @@ def cycle(method, state):
                                 log("#%s: merged now (%s, %s, CI ok green) into %s" % (n, method, st, base))
             names, ci_failed = failing_checks(sha)
             if ci_failed:
+                rs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=1" % (REPO, sha))["workflow_runs"]
+                if rs and rs[0]["status"] == "completed" and rs[0]["conclusion"] in ("cancelled", "failure") and pc_stop_killed(rs[0]["id"]):
+                    rerun_pc_stop(rs[0]["id"], state)
+                    log("#%s: pc stop kill: rerun issued, no red post (#3648)" % n)
+                    ci_failed = False
+            if ci_failed:
                 post_once(state, "%s:%s:ci" % (n, sha), "mergebot: #%s %s: CI red (%s)" % (n, pr["title"], ", ".join(names)),
                           "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)))
             if req("GET", "/repos/%s/pulls/%s" % (REPO, n)).get("mergeable_state") == "dirty":
@@ -380,17 +393,72 @@ def cycle(method, state):
             log("#%s: error %s" % (n, e))
 
 
+FIXED_LABEL = "fixed in open PR"
+# "Completes #N" is the form PRs use (user, 2026-12-04): GitHub does not close on it, so the issue stays open until its
+# fix reaches develop. The closing keywords still count for PRs written before the ruling.
+CLOSES_RE = re.compile(r"(?i)\b(?:complete[sd]?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+#(\d+)")
+
+
+def label_merged(state, now=None):
+    """(#2951) merge-pr step 4, which the bot skipped: after a PR merges into staging/ladder, its issues get
+    `fixed in open PR` until the fix reaches develop. The stop guard and my_queue skip items with that label; without it
+    a session's queue kept naming finished work (#2578, #2423 on 2026-12-01), and the session had to declare it blocked.
+    The issues are the ones the PR names with "Completes #N" (or a closing keyword: "Fixes #N", "Closes #N", "Resolves #N"), in its title
+    or body); a bare "#N" is a piece or a mention (PR #2952's title named #2918, but it was one slice of it). Left alone: closed issues, pull
+    requests, and tracking issues (sub-issues or a tracking label). Only PRs merged in the last 2 days; each PR once (state "labelled")."""
+    now = now or time.time()
+    done = state.setdefault("labelled", [])
+    for base in sorted(MANAGED):
+        for pr in req("GET", "/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=30" % (REPO, base)):
+            n, merged = pr["number"], pr.get("merged_at")
+            if not merged or n in done:
+                continue
+            if now - calendar.timegm(time.strptime(merged, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400:
+                continue
+            text = (pr.get("title") or "") + "\n" + (pr.get("body") or "")
+            for num in sorted(set(int(x) for x in CLOSES_RE.findall(text))):
+                try:
+                    iss = req("GET", "/repos/%s/issues/%s" % (REPO, num))
+                except RuntimeError as e:
+                    log("#%s: issue #%s: %s" % (n, num, e))
+                    continue
+                names = {l["name"] for l in iss.get("labels", [])}
+                if ("pull_request" in iss or iss.get("state") != "open" or FIXED_LABEL in names
+                        or any("tracking" in x.lower() for x in names)
+                        or (iss.get("sub_issues_summary") or {}).get("total", 0) > 0):
+                    continue
+                if DRY:
+                    log("#%s merged: would label #%s '%s'" % (n, num, FIXED_LABEL))
+                else:
+                    req("POST", "/repos/%s/issues/%s/labels" % (REPO, num), {"labels": [FIXED_LABEL]})
+                    log("#%s merged: labelled #%s '%s'" % (n, num, FIXED_LABEL))
+            if not DRY:
+                done.append(n)
+    del done[:-500]
+
+
 BATCH_WORKFLOW = "selfhosted.yml"
 
 
 def batch_prs(green, red):
     """PR numbers merged between two commits of a base, oldest first, from the merge commit subjects."""
+    commits = req("GET", "/repos/%s/compare/%s...%s?per_page=250" % (REPO, green, red))["commits"]
+    by_sha = {c["sha"]: c for c in commits}
+    chain = []
+    sha = red
+    while sha in by_sha:
+        c = by_sha[sha]
+        chain.append(c)
+        sha = c["parents"][0]["sha"] if c.get("parents") else None
+    chain.reverse()
     out = []
-    for c in req("GET", "/repos/%s/compare/%s...%s?per_page=250" % (REPO, green, red))["commits"]:
+    for c in chain:
         first = c["commit"]["message"].split("\n", 1)[0]
         m = re.match(r"Merge pull request #(\d+) ", first) or re.search(r"\(#(\d+)\)$", first)
         if m:
-            out.append(int(m.group(1)))
+            n = int(m.group(1))
+            if n not in out:
+                out.append(n)
     return out
 
 
@@ -408,6 +476,36 @@ def pick_culprit(prs, touches_code):
 
 def summary_saved(run_id):
     return any(os.path.exists(os.path.join(jd, "meta.json")) for jd in glob.glob("/ci/*/%s/*" % run_id))
+
+
+def pc_stop_killed(run_id):
+    """(#3648) True when a saved summary job of the run was killed during a gaming stop (its meta.json has "pc_stop": true)."""
+    for jd in glob.glob("/ci/*/%s/*" % run_id):
+        try:
+            with open(os.path.join(jd, "meta.json")) as f:
+                if json.load(f).get("pc_stop") is True:
+                    return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def rerun_pc_stop(run_id, state):
+    """(#3648) Rerun a pc-stop-killed run's failed jobs at most once per run (state key "reruns"). True when issued."""
+    seen = state.setdefault("reruns", {})
+    if seen.get(str(run_id)):
+        return False
+    seen[str(run_id)] = 1
+    if DRY:
+        log("would rerun failed jobs of run %s (pc stop)" % run_id)
+        return True
+    try:
+        req("POST", "/repos/%s/actions/runs/%s/rerun-failed-jobs" % (REPO, run_id))
+    except RuntimeError as e:
+        log("rerun of run %s failed (%s): leaving it pending" % (run_id, e))
+        return False
+    log("reran failed jobs of run %s (pc stop)" % run_id)
+    return True
 
 
 def revert_pr(n, base, run):
@@ -463,7 +561,12 @@ def train(state):
                 if r["head_branch"] == base]
         runs.sort(key=lambda r: r["created_at"])
         for r in runs:
-            if r["status"] == "completed" and r["conclusion"] in ("success", "failure") and r["id"] not in ts["judged"]:
+            if r["status"] != "completed":
+                continue
+            if r["conclusion"] in ("failure", "cancelled") and pc_stop_killed(r["id"]):
+                rerun_pc_stop(r["id"], state)  # (#3648) once per run; a second kill leaves it pending, not red
+                continue
+            if r["conclusion"] in ("success", "failure") and r["id"] not in ts["judged"]:
                 if r["conclusion"] == "failure" and not summary_saved(r["id"]):
                     continue  # the runner saves its summary a little after the run ends: judge it next cycle
                 judge_batch(base, r, ts, state)
@@ -486,6 +589,10 @@ def main():
         state = load_state()
         try:
             cycle(method, state)
+            try:
+                label_merged(state)
+            except Exception as e:
+                log("label_merged error", e)
             if TRAIN:
                 train(state)
         except Exception as e:

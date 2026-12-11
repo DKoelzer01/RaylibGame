@@ -147,6 +147,10 @@ bool Conduit_ParsePorts(const std::string& spec, std::vector<ConduitPortDef>& ou
 // Face-centre ports. EU consumers: PowerIn on all 6 faces. Generators: PowerOut on all 6. Fluid machines: FluidIn on
 // U, N, W and FluidOut on D, S, E. Flags combine.
 std::vector<ConduitPortDef> Conduit_DefaultPorts(bool eu, bool generator, bool fluid);
+// (#2559) A machine's default ports from what it does: ItemIn on the four side faces always, then PowerIn, PowerOut,
+// FluidIn, FluidOut on all six faces for each true flag. Order: ItemIn faces 0..3; PowerIn 0..5; PowerOut 0..5;
+// FluidIn 0..5; FluidOut 0..5. Each port is the face centre (u = v = 4, maxSize 4).
+std::vector<ConduitPortDef> Conduit_MachinePorts(bool powerIn, bool powerOut, bool fluidIn, bool fluidOut);
 // partFacing 0..3 rotates the faces N E S W around +y (1 = 90 degrees clockwise seen from above: N becomes E).
 CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& port);
 // (#2559) A part's ports from its cells: each declared port on every cell whose outward neighbour on that face is not in

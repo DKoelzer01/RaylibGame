@@ -50,6 +50,16 @@ bool SpellEditor_MoveNode(SpellGraph& g, int node, float x, float y);
 int SpellEditor_AddNode(SpellGraph& g, int token, float x, float y);
 bool SpellEditor_DeleteNode(SpellGraph& g, int node);        // with its wires; the root (node 0) cannot be deleted
 bool SpellEditor_DeleteWire(SpellGraph& g, int wire);
+// (#2917) Deletes the nodes with their wires (the root stays); returns how many were deleted.
+int SpellEditor_DeleteNodes(SpellGraph& g, const std::vector<int>& nodes);
+// (#2917) Moves the nodes together by (dx, dy) cells, rounded to whole cells; the step is cut so none leaves 0..255. True when any moved.
+bool SpellEditor_MoveNodes(SpellGraph& g, const std::vector<int>& nodes, float dx, float dy);
+// (#2917) Box select: every node whose rectangle overlaps the box (corners in any order, cells), in index order; the root too.
+std::vector<int> SpellEditor_NodesInRect(const SpellGraph& g, float x0, float y0, float x1, float y1);
+// (#2917) Keyboard navigation: the node nearest `from` in the direction (dx, dy) (one of them +-1, the other 0): among the
+// positioned nodes (x >= 0) other than `from` that lie ahead (along > 0) and within 45 degrees (|side| <= along),
+// the lowest along + 2 * |side| (cells, top-left corners); ties: the lower index. from out of range: the root (0) if any. -1: none.
+int SpellEditor_NeighbourNode(const SpellGraph& g, int from, int dx, int dy);
 enum class WireCheck : uint8_t { Ok, NoPin, SameNode, WrongType, Duplicate, Full };
 WireCheck SpellEditor_CanWire(const SpellGraph& g, int from, int pin, int to);   // Full: 64 wires and nothing to replace
 // Makes the wire; on a one-wire pin it replaces the old one. False (nothing changed) unless CanWire says Ok.
@@ -93,12 +103,17 @@ struct SpellDraft {
     SpellGraph graph;
     std::string inscribed;               // the slot's text when the draft was last matched against the book
     std::string baseText;                // SpellEditor_ProgramText of that text as the editor opens it
+    std::vector<std::string> undo, redo; // canonical texts (SpellEditor_ProgramText), oldest first; undo = states before the current one
 };
 // The draft of that slot, made from `inscribed` (the book's text now) on first use. When the book's text changed since
 // (an inscription landed, the server sent the slot) a draft without changes follows it; one with changes is kept.
 SpellDraft& SpellEditor_Draft(const std::string& item, uint32_t book, int slot, const std::string& inscribed);
 bool SpellEditor_HasDraft(const std::string& item, uint32_t book, int slot);
 bool SpellEditor_Dirty(const SpellDraft& d);                 // differs from what is inscribed
+constexpr int kEditorUndoMax = 50;
+void SpellEditor_Snapshot(SpellDraft& d);
+bool SpellEditor_Undo(SpellDraft& d);
+bool SpellEditor_Redo(SpellDraft& d);
 void SpellEditor_Revert(SpellDraft& d);
 // Drops the drafts of copies that left: `held` lists the (item, book) focus copies in the inventory (book 0: a plain one).
 // Returns how many dropped drafts had changes (the caller toasts "Unsaved spell changes dropped.").

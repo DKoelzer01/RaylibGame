@@ -2,6 +2,7 @@
 # 22 of ~101 idle session-hours in the 2026-11-29 audit were turns ending on "Next: X" with no tool call.
 # - Runs for topic sessions: a cwd under .claude/worktrees/ or a sibling checkout RaylibGame-<name> (lod, terrain, p10, c9, art...);
 #   the user's own session at the repo root (a folder named RaylibGame) and RAYLIBGAME_STOP_GUARD=0 stop freely.
+# - (#2966) While RaylibGame/build/stop-all-work exists (the user's pause), every session stops freely.
 # - The last assistant message names work it has not done (stop-guard-classify.ps1) -> the stop is refused with a one-line
 #   reason. A message with no announcement may end; one that does is refused unless it says the queue is finished ("every item done or blocked", "queue empty").
 # - Loop guard: at most 3 refusals in a row per session (the count resets when a stop is allowed or after 30 minutes);
@@ -9,7 +10,11 @@
 # (#2560) Queue check: stop-guard-queue.ps1. At every Stop the session's docs/queues/<area>.txt (area from build/session-area.txt or docs/queues/areas.txt; read from origin/staging) is looked at: an open item not marked (blocked and not in build/session-blocked.txt refuses the stop, whatever the message says.
 # Fails open: any error lets the stop through.
 $ErrorActionPreference = 'Stop'
+# (#2929) claude-local (the user's session on the local model, CLAUDE_LOCAL=1) stops freely
+if ($env:CLAUDE_LOCAL -eq '1') { exit 0 }
 try {
+    # (#2951) The user-level runner (tools/hooks/install-user-hooks.ps1) runs staging's copy: the project copy stands down.
+    if (-not $env:RAYLIBGAME_HOOK_RUNNER -and (Test-Path (Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'))) { exit 0 }
     . (Join-Path $PSScriptRoot 'stop-guard-classify.ps1')
     . (Join-Path $PSScriptRoot 'stop-guard-queue.ps1')
     $raw = [Console]::In.ReadToEnd()
@@ -17,6 +22,14 @@ try {
     $in = $raw | ConvertFrom-Json
     if ($env:RAYLIBGAME_STOP_GUARD -eq '0') { exit 0 }
     $cwd = ("$($in.cwd)" -replace '\\', '/')
+    # (#2966) The user's global pause: <main checkout>/build/stop-all-work lets every session stop.
+    # The main checkout is the folder above .claude/worktrees/, or RaylibGame next to a sibling RaylibGame-<name>.
+    $stopAll = $env:RAYLIBGAME_STOP_ALL_FILE   # tests
+    if (-not $stopAll) {
+        if ($cwd -match '^(.*?)/\.claude/worktrees/') { $stopAll = "$($Matches[1])/build/stop-all-work" }
+        elseif ($cwd -match '^(.*)/RaylibGame-[^/]+(/|$)') { $stopAll = "$($Matches[1])/RaylibGame/build/stop-all-work" }
+    }
+    if ($stopAll -and (Test-Path -LiteralPath $stopAll)) { exit 0 }
     # Topic sessions: Claude-made worktrees and the sibling checkouts (RaylibGame-lod, -terrain, -p10, -c9, -art...). Not the
     # user's own session at the repo root (a folder named exactly RaylibGame).
     if ($cwd -notmatch '/\.claude/worktrees/' -and $cwd -notmatch '/RaylibGame-[^/]+(/|$)') { exit 0 }
@@ -42,12 +55,19 @@ try {
     $sid = "$($in.session_id)" -replace '[^A-Za-z0-9_-]', ''
     $state = Join-Path $env:TEMP "stop-guard-$sid.count"
     $log = Join-Path $env:TEMP 'stop-guard.log'
+    # (#2951) A background tools/cw-wait.sh is watching this session's code_worker jobs: it touches its file every poll and
+    # Claude Code wakes the session when it exits, so ending the turn now is waiting, not idling. Stale (> 3 min) = dead.
+    $wait = Join-Path $env:TEMP "cw-wait-$sid.txt"
+    if ($sid -and (Test-Path -LiteralPath $wait) -and ((Get-Date) - (Get-Item -LiteralPath $wait).LastWriteTime).TotalMinutes -lt 3) {
+        Remove-Item $state -ErrorAction SilentlyContinue
+        exit 0
+    }
     $hit = Test-StopAnnounce $text
     # (#2560) The queue decides first: an open, unblocked item in the session's queue file refuses the stop whatever the
     # message says ("Queue empty." included). Unknown area, no gh or a slow lookup (budget 6 s of the hook's 10): no queue check.
     $qitem = ''
     try {
-        $area = Get-SessionArea $cwd
+        $area = Get-SessionArea $cwd "$($in.transcript_path)"
         if ($area) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $skipFile = Join-Path $cwd 'build/session-blocked.txt'
@@ -106,10 +126,14 @@ try {
     }
     Set-Content $state "$($n + 1) $size"
     Add-Content $log "$(Get-Date -Format s) $sid refused ($($n + 1)/$cap): '$hit'"
+    # (#2951) Waiting on code_worker is a legal stop, but only with a watcher that wakes the session again.
+    $waitHint = " Waiting on code_worker jobs? Run tools/cw-wait.sh <job-id>... in the background (run_in_background): you may stop while it runs and are woken when they finish."
     if ($qitem) {
-        $reason = "Your queue ($area) has an open item: $qitem. Take it now (CLAUDE.md, Don't wait). If it is blocked, add its number and the reason to build/session-blocked.txt and comment on the issue; then you may stop."
+        $reason = "Your queue ($area) has an open item: $qitem. Take it now (CLAUDE.md, Don't wait; my_queue(area=`"$area`") lists the rest). If it is blocked, add its number and the reason to build/session-blocked.txt and comment on the issue; then you may stop." + $waitHint
+    } elseif ($area) {
+        $reason = "Your last message names work you have not done ('$hit'). Do it now, or take the next item of my_queue(area=`"$area`") (CLAUDE.md, Don't wait). To stop, say which queue items are done or blocked, and on what." + $waitHint
     } else {
-        $reason = "Your last message names work you have not done ('$hit'). Do it now, or take the next Ready issue of your area (CLAUDE.md, Don't wait). To stop, say which queue items are done or blocked, and on what."
+        $reason = "Your last message names work you have not done ('$hit'). Do it now, or take the next Ready issue of your area (CLAUDE.md, Don't wait). To stop, say which queue items are done or blocked, and on what." + $waitHint
     }
     @{ decision = 'block'; reason = $reason } | ConvertTo-Json -Compress
     exit 0

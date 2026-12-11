@@ -27,6 +27,7 @@ public:
     // The network's grid and rivers. With the erosion bake (Plan 7 step 5, #359): the bake's 200 m cells, rivers from
     // ~2 km^2 of drainage (upland streams), little meander (the baked valleys already wind), and fineHeight: each
     // link's level is also held under the fine ground sampled along its curve (no bank fill holds it up any more).
+    struct BedRock { float erodibility = 1.0f, hardness = 0.0f; }; // (#2525) the stream-power multiplier (soft ~1.5, granite 0.15); 0 soft .. 1 hardest
     struct Params {
         float cell = 420.0f;            // m, target cell size
         float riverArea = 7.06e6f;      // m^2 drained before a river starts
@@ -41,6 +42,10 @@ public:
         // optional (bake-native, #903): how far the runtime moves the bake's ground at a place of bake height h (m: biomes'
         // regional reshaping after the bake, e.g. swamps pulled down to a floor 2-5 m over the sea). Levels move with it.
         std::function<float(Vector3 dir, float h)> regionalShift;
+        // optional (bake-native, #2525): the rock a river's bed lies on at dir and height h (m). With it the levels get a
+        // long profile by rock (soft reaches grade down toward the level below them, resistant beds hold theirs) and a
+        // step from a resistant bed onto a softer one is a waterfall. RAYLIBGAME_RIVER_PROFILE=0: not used (A/B).
+        std::function<BedRock(Vector3 dir, float h)> bedRock;
     };
     // height(dir): smooth land height (m above sea level) for a unit direction.
     RiverNetwork(float radius, unsigned int seed, const std::function<float(Vector3)>& height, const Params& params);
@@ -128,7 +133,7 @@ public:
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
     // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
     // lip; the river's water reaches its edge.
-    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f; }; // t: the lip's fraction along its link of linkLen m
+    struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f, depth = 0.0f; }; // t: the lip's fraction along its link of linkLen m; depth: the water's at the lip (m)
     std::vector<Fall> waterfalls() const;
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)

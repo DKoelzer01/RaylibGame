@@ -1,9 +1,11 @@
 #pragma once
 
 // Skills (#167, #883): use-based XP. Doing a thing earns its skill XP; each level gives a point to spend in that skill's
-// perk tree (resources/data/skills.txt). Perks multiply stats (+10% a rank, capped by ranks), stacking with the suit's
-// modules; a few are abilities. Skills never gate tech and have no cap. The user's answers on #167 (2026-11-18): respec with a
-// craftable item, death costs some XP toward the next level (never a level), an XP-rate world setting, 10% team sharing.
+// perk tree (resources/data/skills.txt). Each tree has six tiers, opening at skill levels 1, 15, 30, 50, 75 and 99; a node
+// is passive, keystone, ability, capstone or infinite (infinite perks open at level 100 and stack with diminishing returns).
+// Perks multiply stats (+10% a rank, capped by ranks), stacking with the suit's modules. Skills never gate tech and have
+// no cap. The user's answers on #167 (2026-11-18): respec with a craftable item, death costs some XP toward the next level
+// (never a level), an XP-rate world setting, 10% team sharing.
 //
 // The model holds no UI and no game state beyond one player's SkillState: the game feeds events (Skills_Event) and reads
 // multipliers (Skills_Stat); the Skills tab draws from it; saves and player records keep it as text lines.
@@ -15,19 +17,26 @@
 #include <unordered_map>
 #include <vector>
 
-struct SkillDef { std::string id, name; std::map<std::string, double> xp; }; // xp: per event
+enum class PerkKind { Passive, Keystone, Ability, Capstone, Infinite }; // what a node in the tree is
+enum class Loadout { Combat = 0, Work = 1 }; // the two keystone loadouts; index = (int)Loadout
+struct SkillDef { std::string id, name; std::map<std::string, double> xp; std::string group = "work"; }; // xp: per event; group: "combat" or "work"
 struct PerkDef {
     std::string id, skill, name, text;
     int tier = 1, cost = 1, ranks = 1;
     std::vector<std::string> needs;                       // perks it needs (a rank of each)
-    std::vector<std::pair<std::string, double>> effects;  // stat, per rank
+    std::vector<std::pair<std::string, double>> effects;  // stat, per rank (an infinite perk's value is its max bonus)
     std::string ability;                                  // "" none
+    PerkKind kind = PerkKind::Passive;
+    std::string family;                                   // "" = the keystone family is its skill id
 };
+struct AbilityDef { std::string id, family, kind; float stamina = 0.0f; double cooldown = 0.0; std::vector<double> params; }; // (#3433) params: the kind's numbers
 
 // One player's skills: XP per skill and perk ranks. Levels and points follow from them.
 struct SkillState {
     std::map<std::string, double> xp;                     // by skill id
     std::map<std::string, int> ranks;                     // by perk id
+    std::vector<std::string> slotted[2];                  // keystone perk ids in the Combat / Work loadout (index = (int)Loadout)
+    std::map<std::string, std::string> abilityBind; // (#3433) family -> ability perk id; empty id unbinds
     // Anti-farming (not saved): ground this player filled (a cell key) and when, so filling a hole and digging it out again
     // pays little (digging on into the same spot, a hole going down, pays in full).
     std::unordered_map<uint64_t, double> filledCells;
@@ -40,18 +49,34 @@ const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
+const std::vector<AbilityDef>& Skills_Abilities();
+const AbilityDef* Skills_FindAbility(const std::string& id); // nullptr when unknown
 
-// The curve: going from level n-1 to n costs 100 x n^1.4 XP (level 10 ~2,500; 30 ~11,700); no cap.
-double Skills_XpForLevel(int n);                          // the step to reach n (n >= 1)
-int Skills_LevelOf(double xp);                            // the level a total XP gives
+// The curve: the RuneScape curve; level 99 = 13,034,431 XP; no cap.
+double Skills_XpForLevel(int n);                          // the step to reach n (n >= 1; step(1) = 0)
+int Skills_LevelOf(double xp);                            // the level a total XP gives (1 with no XP)
 double Skills_Progress(double xp);                        // 0..1 toward the next level
-constexpr int kSkillTierLevel[3] = { 5, 15, 30 };         // tiers open at these skill levels
+constexpr int kSkillTiers = 6;                            // tiers per tree
+constexpr int kSkillTierLevel[kSkillTiers] = { 1, 15, 30, 50, 75, 99 }; // tiers open at these skill levels
+constexpr int kInfiniteLevel = 100;                       // infinite perks open at this skill level
 
 // XP. rate: the world's XP-rate setting (0.5 / 1 / 2 / 5). Returns the levels gained (for a toast).
 int Skills_AddXp(SkillState& s, const std::string& skill, double xp, double rate = 1.0);
 // An event the game counted (rock_stroke, ore_stroke, gem, chop, ...): every skill that pays for it gains its XP x n.
 // Returns the levels gained across skills; levelled (if given) gets each skill that levelled.
 int Skills_Event(SkillState& s, const std::string& event, double n = 1.0, double rate = 1.0, std::vector<std::string>* levelled = nullptr);
+// (#3358) Combat XP. There is no creature tier field: a creature's tier is its max-health band (GUESS).
+int Skills_CreatureTier(float maxHealth);   // <=15 1, <=30 2, <=50 3, <=80 4, else 5
+int Skills_DamageTier(float amount);        // a hit taken: <=8 1, <=14 2, <=24 3, <=40 4, else 5
+int Skills_WeaponTier(float baseDamage);    // a held weapon's light-hit damage: <5 1, <8 2, <12 3, <18 4, else 5
+// x1.8 per tier above 1, x3 more for an elite; targetTier + 2 < gearTier (gearTier > 0) pays 10% of that.
+double Skills_CombatXpScale(int targetTier, int gearTier, bool elite = false);
+// The combat skill a held item trains: sword, axe, greatsword -> "blades"; mace, hammer, club, maul -> "blunt"; spear -> "polearms"; knife, dagger and an EMPTY id (bare hands) -> "knives_unarmed"; any other tool -> "".
+std::string Skills_WeaponSkill(const std::string& itemId);
+// (#3359) The ranged skill a launcher class trains: Thrown and Sling -> "thrown"; Bow and Crossbow -> "bows"; Firearm -> "firearms"; Energy, Turret, Cast -> "".
+std::string Skills_LauncherSkill(int launcherClass); // a LauncherClass cast to int
+// The ranged skill the launcher fired by held item `itemId` trains (Launcher_ForItem); "" when the item is not a launcher. A thrown spear is Thrown (not Polearms).
+std::string Skills_RangedSkill(const std::string& itemId);
 // Cells are any stable key (a 1 m cell's coordinates packed); now in seconds. A fill notes its cell; a dig stroke pays
 // 0.1 of its XP in a cell this player filled within the last 10 minutes, else all of it.
 void Skills_NoteFill(SkillState& s, uint64_t cell, double now);
@@ -60,6 +85,7 @@ double Skills_DigShare(const SkillState& s, uint64_t cell, double now);
 void Skills_OnDeath(SkillState& s, double share = 0.25);
 
 int Skills_Level(const SkillState& s, const std::string& skill);
+int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
 
@@ -68,6 +94,24 @@ std::string Skills_CanBuy(const SkillState& s, const std::string& perk);
 bool Skills_Buy(SkillState& s, const std::string& perk);
 // (#920) Set while joined (main.cpp): a perk point is a request to the server (its SkillState answers), not spent here.
 inline std::function<void(const std::string& perk)> gSkillSpendRequest;
+Loadout Skills_LoadoutOf(const std::string& skill); // Combat if the skill's group is "combat", else Work
+std::string Skills_Family(const PerkDef& p); // p.family if not empty, else p.skill
+int Skills_SlotCount(const SkillState& s, Loadout l); // 2 + skills in the group with level >= 99; no maximum
+bool Skills_IsSlotted(const SkillState& s, const std::string& perk);
+std::string Skills_CanSlot(const SkillState& s, const std::string& perk); // "" when it can be slotted
+bool Skills_Slot(SkillState& s, const std::string& perk);
+bool Skills_Unslot(SkillState& s, const std::string& perk);
+std::string Skills_CanBind(const SkillState& s, const std::string& family, const std::string& perk); // "" when bindable, else why
+bool Skills_BindAbility(SkillState& s, const std::string& family, const std::string& perk);
+const std::string* Skills_BoundAbility(const SkillState& s, const std::string& family); // bound perk id, nullptr when none
+// Swapping keystones needs a crafting station, bed or camp nearby (GUESS: no such helper exists yet, so the game sets this
+// to the nearest one in metres; unset or a negative result means none).
+constexpr double kSkillSwapRange = 4.0; // m (GUESS: no camp/bed/bench helper exists yet, so any crafting station within 4 m)
+inline std::function<double()> gSkillNearestStation; // metres to the nearest crafting station, bed or camp; unset or a negative result means none
+std::string Skills_SwapBlocked(); // "" when keystones may be swapped here, else why not
+std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allowed at that distance (m; negative: no station), else why not
+bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
+inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
 
 // A stat's multiplier: 1 + the sum over perks of ranks x per rank (negative for wear: 1 - 0.1 x ranks, never below 0.1).
@@ -76,6 +120,11 @@ void Skills_Respec(SkillState& s, const std::string& skill); // every point of t
 // (Foraging); crop_yield, seed_yield (Farming); break_speed (Building); walk_speed, fall_safe (Athletics); hunger, cold
 // (Survival). All act for the local player only until the server reads them (#920).
 double Skills_Stat(const SkillState& s, const std::string& stat);
+// (#3433) A keystone drawback flag: true while a slotted keystone carries the stat (a table line
+// "effect <id> <flag> 1" on a slotted keystone). The five flags: no_block, no_parry, no_dodge_roll, no_sprint, no_charge_heavy.
+bool Skills_Flag(const SkillState& s, const std::string& flag);
+// An infinite perk's bonus at `rank`: maxBonus * (1 - 0.97^rank), 0 for rank <= 0 (the table's value is the max bonus).
+double Skills_InfiniteBonus(double maxBonus, int rank);
 
 // The world's XP rate (Q6: 0.5, 1, 2 or 5; saved with the world as "xp_rate", new worlds take the New World screen's).
 inline float worldXpRate = 1.0f;
@@ -86,6 +135,7 @@ constexpr double kTeamXpShare = 0.10;
 inline double teamXpRange = 64.0; // m
 double Skills_TeamShare(double n, double distance);
 
-// Saves and player records: "skill_xp <id> <xp>" and "perk <id> <rank>" lines.
+// Saves and player records: "skill_xp <id> <xp>", "perk <id> <rank>" and "keystone_slot <combat|work> <perk>" lines.
 std::string Skills_SaveText(const SkillState& s);
 bool Skills_LoadLine(SkillState& s, const char* line);     // true when it was one of ours
+void Skills_ValidateSlots(SkillState& s); // drops slots that are no longer valid

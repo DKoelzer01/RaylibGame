@@ -27,6 +27,8 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::DropItems: return { 6, 12 };     // (#865: Q drops one per press, a click outside the window a stack)
         case NetMsg::CreativeGive: return { 8, 20 };  // (#866: Catalog clicks and middle-clicks, a drag across the Catalog)
         case NetMsg::SkillSpend: return { 2, 6 };    // (#920: Learn clicks on the Skills tab)
+        case NetMsg::SkillSlot: return { 2, 6 };     // (#3377: Slot and Unslot clicks on the Skills tab)
+        case NetMsg::GearBench: return { 2, 6 };     // (#3353: a salvage or bench click)
         case NetMsg::BeltResync: return { 2, 8 };    // (#1735: a client asks at most once a second per plot; a few plots at once)
         case NetMsg::MapPin: return { 4, 12 };       // (#1886: clicks on the full map, right clicks removing pins)
         case NetMsg::ResearchQueue: return { 4, 12 }; // (#1886: research tab clicks, Up and Remove)
@@ -164,6 +166,7 @@ TEST(NetGuardCast, MalformedIsAViolationAndServerKindsAreRefused) {
 
 TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
-    EXPECT_EQ((int)NetMsg::SpellFx, 64);
+    EXPECT_EQ((int)NetMsg::SkillSlot, 65);
+    EXPECT_EQ((int)NetMsg::GearBench, 66);
 }
 #endif

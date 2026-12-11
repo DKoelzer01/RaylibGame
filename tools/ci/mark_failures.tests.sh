@@ -5,7 +5,13 @@
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
-verdict() { GITHUB_STEP_SUMMARY="$tmp/summary.md" bash "$root/tools/ci/mark_failures.sh" --verdict "$1" "$@" > "$tmp/out.txt" 2>&1; }
+# (#3072) A fixture known-failures list, so the "known" case doesn't depend on the live list's lines (the sweep in #3073
+# removed the #1421 join line and turned this test red on every PR): the scripts run from a copy beside the fixture.
+fx="$tmp/fixture"; mkdir -p "$fx/tools/ci"
+cp "$root/tools/ci/mark_failures.sh" "$root/tools/ci/known_list.sh" "$root/tools/ci/quarantine_list.sh" "$fx/tools/ci/"
+echo 'bench: join \([a-z]+, session          | #1421 | [fixture] the join test case below' > "$fx/tools/ci/known_failures.txt"
+: > "$fx/tools/ci/nightly_scenarios.txt"
+verdict() { KNOWN_FAILURES_LOCAL_ONLY=1 GITHUB_STEP_SUMMARY="$tmp/summary.md" bash "$fx/tools/ci/mark_failures.sh" --verdict "$1" "$@" > "$tmp/out.txt" 2>&1; }
 expect() { # name, wanted exit code, run dir
   verdict "$3"; local rc=$?
   if [ $rc -eq $2 ]; then echo "ok   $1"; else echo "FAIL $1: exit $rc, wanted $2"; sed 's/^/     /' "$tmp/out.txt"; fail=1; fi

@@ -7,12 +7,13 @@
 // player creates the world or cancels; NewWorld_Apply then sets the seed and writes the parameters beside the save,
 // right before the world is generated.
 #include "worldgenparams.h"
+#include <cstdint>
 
 struct NewWorldChoice {
     enum Kind { None, Create, Cancel } kind = None;
     unsigned int seed = 0;
     WorldGenParams params;
-    int difficulty = 1; // 0 peaceful, 1 normal, 2 hard: chosen here and kept by the world for good (#526)
+    int difficulty = 1; // 0 peaceful, 1 normal, 2 hard, 3 easy (appended after hard so old saves keep their numbers): chosen here and kept by the world for good (#526, #3278)
     float xpRate = 1.0f; // (#883) the world's skill XP rate: 0.5, 1, 2 or 5
 };
 inline constexpr float kXpRates[4] = { 0.5f, 1.0f, 2.0f, 5.0f }; // (#883) the XP rates the New World screen offers
@@ -21,6 +22,7 @@ void NewWorld_Open();               // a random seed, default parameters, the pr
 NewWorldChoice NewWorld_Draw();     // each frame while the screen is up; None until a button is pressed
 void NewWorld_Apply(const NewWorldChoice& c); // worldGen.seed, and <WorldSavePath()>.worldgen
 void NewWorld_Shutdown();           // waits for a preview build in flight (program exit)
+void NewWorld_TestCreate(uint32_t seed); // (#2279) tests: the New World screen's next frame returns Create with this seed and its current parameters, as if "Create World" was clicked
 // Tests (--test-newworld): the last preview build's time (s, < 0: none yet), and set the parameters as the sliders do.
 double NewWorld_PreviewBuildSeconds();
 void NewWorld_TestSetParams(const WorldGenParams& p);

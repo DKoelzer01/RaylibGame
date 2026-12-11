@@ -14,6 +14,7 @@
 #include "net.h"
 #include "netid.h"
 #include "inventory.h"
+#include "focusbooks.h"
 #include "itemdata.h"
 #include "composed.h"
 #include "player.h"
@@ -81,6 +82,13 @@ bool GameSave_TakeLoadedFrame(unsigned long long& bodyNetId, DVec3& local, Frame
 }
 
 namespace {
+// (#3465) A name is the rest of its save line; drop the line ending's '\r' and any padding after it.
+static void TrimRight(char* s) {
+    const size_t n = strlen(s);
+    size_t k = n;
+    while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    s[k] = '\0';
+}
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
 bool LocalPlayer() { return !Headless() && gNetRole != NetRole::Client; }
@@ -118,12 +126,14 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (!s.empty() && s.heat > 0.0f) fprintf(f, "slot_heat %d %.3f\n", i, s.heat); // still hot (#580)
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
+    fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
     if (t.local) {
         fprintf(f, "creative %d\n", terrainTool.creative ? 1 : 0);
         Hotbar_Save(f);
         HelpManual_Save(f);
         Nav_Save(f);
         Suit_Save(f);
+        Armour_Save(f, t.sv.worn); // (#1220)
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
@@ -148,7 +158,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fscanf(f, " %63s %u %d %d %d", b, &pl, &x, &y, &z) == 5) { t.sv.hasBed = true; t.sv.bedBody = b; t.sv.bedPlot = pl; t.sv.bedCell[0] = x; t.sv.bedCell[1] = y; t.sv.bedCell[2] = z; }
         return true;
     }
-    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0)) { // (#920) a remote player's skills, not kept as text
+    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0)) { // (#920) a remote player's skills, not kept as text
         char rest[256] = {};
         if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(*t.skills, (std::string(tok) + rest).c_str());
         return true;
@@ -164,9 +174,10 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (HelpManual_LoadLine(tok, f)) return true;
         if (Nav_LoadLine(tok, f)) return true;
         if (Suit_LoadLine(tok, f)) return true;
+        if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220)
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
-        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0) { // (#883) the rest of the line is the skill's or perk's
+        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
             return true;
@@ -242,6 +253,15 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         }
         return true;
     }
+    if (strcmp(tok, "micro_credit") == 0) {
+        long long a = 0, b = 0;
+        if (fscanf(f, " %lld %lld", &a, &b) == 2) { // "micro_credit <material> <credit>"; an old one-number line is dropped
+            char line[64];
+            snprintf(line, sizeof line, "micro_credit %lld %lld", a, b);
+            MicroLedger_LoadLine(t.inv.microCredit, line);
+        }
+        return true;
+    }
     if (strcmp(tok, "slot_heat") == 0) { // #580: after its slot line
         int i = 0; float h = 0.0f;
         if (fscanf(f, " %d %f", &i, &h) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty()) t.inv.grid()[i].heat = std::clamp(h, 0.0f, 1.0f);
@@ -288,7 +308,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127s", word) == 1) m.name = word; continue; }
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -299,6 +319,8 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
         if (!t.local) t.kept += std::string(tok) + rest; // another game's line (hotbar, pins, ...): kept as it was
     }
     fclose(f);
+    // A slot line loads unchecked (Skills_LoadLine): drop the ones that are no longer valid once the whole record is read.
+    if (t.local) Skills_ValidateSlots(LocalSession().skills); else if (t.skills) Skills_ValidateSlots(*t.skills);
     // (#1449) old per-material tools become composed ones (a remote player's per-id wear stays in its kept lines: lost here).
     // An item conversion, not a format step: it runs on every read (converting again does nothing), so no version bump.
     Composed_ConvertInventory(t.inv, t.local ? &LocalSession().toolWear.used : nullptr);
@@ -399,7 +421,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
         if (fscanf(f, " RAYLIBGAME_PLAYER %d", &version) == 1)
             while ((m.uuid.empty() || m.name.empty()) && fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
                 if (strcmp(tok, "uuid") == 0 && fscanf(f, " %127s", word) == 1) m.uuid = word;
-                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127s", word) == 1) m.name = word;
+                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } // (#3465) the rest of the line: a name may hold spaces
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
@@ -463,6 +485,7 @@ void GameSave_Register() {
         if (const int n = Composed_ConvertInventory(inventory, &LocalSession().toolWear.used)) printf("load: %d old tools became composed tools (#1449)\n", n);
         if (!ladderWorld) LadderMigrate_World(); // (#1272) an old save: tiers, research and the removed 8 V machines, once
         ladderWorld = true;
+        if (gNetRole != NetRole::Client) FocusBooks_SweepFiles(FocusBooks_SweepPaths(WorldSavePath(), PlayerRecord_Dir())); // (#2922) books no saved item names
         inWorldLoad = false;
     };
     loadExtrasHook = [](FILE* f) {
@@ -482,6 +505,7 @@ void GameSave_Register() {
         Ambience_Reset();
         Station_Reset();
         Suit_Reset();
+        survival.worn = ArmourWorn{}; // (#1220) the record's armour_worn line puts it back
         ToolWear_Reset();
         LocalSession().skills = SkillState{}; // (#883)
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
@@ -520,7 +544,7 @@ void GameSave_Register() {
             if (Events_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Station_LoadLine(tok, f)) continue;
-            if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, 2); continue; }
+            if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
@@ -574,7 +598,7 @@ bool GameSave_TestSplit(Scene& world) {
     // 1
     bool ok1 = SaveWorld(world);
     const std::string w = slurp(save), rec = slurp(PlayerRecord_Path(me));
-    ok1 = ok1 && w.rfind("RAYLIBGAME_SAVE 13", 0) == 0 && lines(w, "slot ") == 0 && lines(w, "player ") == 0 && lines(w, "survival ") == 0 &&
+    ok1 = ok1 && w.rfind("RAYLIBGAME_SAVE " + std::to_string(kSaveVersion) + "\n", 0) == 0 && lines(w, "slot ") == 0 && lines(w, "player ") == 0 && lines(w, "survival ") == 0 &&
           lines(w, "team ") == 1 && lines(w, "team_quests ") == 1 && lines(w, "owner ") == 1 && rec.rfind("RAYLIBGAME_PLAYER 1", 0) == 0 &&
           lines(rec, "slot ") >= 1 && lines(rec, "survival ") == 1 && lines(rec, "quest") == 0 && !fs::exists(save + ".tmp");
     scramble();
@@ -593,11 +617,11 @@ bool GameSave_TestSplit(Scene& world) {
     scramble();
     const bool loaded4 = LoadWorldSave(world);
     const bool ok4 = loaded4 && !GameSave_PlayerLoaded() && inventory.count("telescope") == 1 && inventory.count("iron_ingot") == 0 && QuestBook_Tier() == 2;
-    // 5 (#1693): a save from a newer build, and one from before 13, are refused with a message and nothing is loaded; then the
+    // 5 (#1693): a save from a newer build, and one from before kOldestSaveVersion, are refused with a message and nothing is loaded; then the
     // first save and record put back load as they were.
     auto refused = [&](int ver, const char* words) {
         std::string t = w;
-        t.replace(0, strlen("RAYLIBGAME_SAVE 13"), "RAYLIBGAME_SAVE " + std::to_string(ver));
+        const std::string head = "RAYLIBGAME_SAVE " + std::to_string(kSaveVersion); t.replace(0, head.size(), "RAYLIBGAME_SAVE " + std::to_string(ver));
         spit(save, t);
         scramble();
         const bool no = !LoadWorldSave(world) && LastLoadError().find(words) != std::string::npos && inventory.count("iron_ingot") == 0 && slurp(save) == t;
@@ -662,11 +686,11 @@ bool GameSave_TestSplit(Scene& world) {
     const bool all = ok1 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9;
     printf("bench: save split (#1110): a record this session didn't load is kept as a .bak before a save %d; a server's record opens in single player "
            "and back, play time kept %d\n", ok8, ok9);
-    printf("bench: save split (#346): saved as 13 with the record beside it and loaded back %d; a newer or pre-13 save refused, the first put back %d; "
+    printf("bench: save split (#346): saved as %d with the record beside it and loaded back %d; a newer or pre-%d save refused, the first put back %d; "
            "another PC's world continued as its owner %d; no record: a new player with the kit, the quests kept %d; "
            "a body found by its NetId %d; seven saves left %d backups (5), "
            "the newest with the world and the record %d -> %s\n",
-           ok1, ok5, ok3, ok4, ok6, (int)backups.size(), ok7, all ? "PASS" : "FAIL");
+           kSaveVersion, ok1, kOldestSaveVersion, ok5, ok3, ok4, ok6, (int)backups.size(), ok7, all ? "PASS" : "FAIL");
     fs::remove(save, ec); fs::remove_all(PlayerRecord_Dir(), ec); fs::remove_all(save + ".regions", ec); fs::remove_all(BackupDir(), ec);
     SetWorldSavePath(oldPath.c_str());
     return all;
@@ -784,21 +808,23 @@ TEST_F(SaveTest, PlayerRecordSkillsRoundTrip) {
     Player p; p.forward = { 0, 0, 1 };
     Inventory inv; SurvivalState sv;
     PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("skilled"); meta.name = "skilled"; meta.kept = "hotbar 0 45\n";
-    SkillState sk; sk.xp["mining"] = 2478.5; sk.xp["digging"] = 12.25; sk.ranks["quick_pick"] = 2;
+    SkillState sk; sk.xp["excavation"] = 2478.5; sk.ranks["quick_pick"] = 2; sk.slotted[1] = { "vein_miner" };
     const std::string path = PlayerRecord_Path(meta.uuid);
     ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0, &sk));
     Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2; SkillState sk2;
     ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2, &sk2));
-    EXPECT_NEAR(sk2.xp["mining"], 2478.5, 1e-3);
-    EXPECT_NEAR(sk2.xp["digging"], 12.25, 1e-3);
+    EXPECT_NEAR(sk2.xp["excavation"], 2478.5, 1e-3);
     EXPECT_EQ(sk2.ranks["quick_pick"], 2);
     EXPECT_EQ(m2.kept.find("skill_xp"), std::string::npos) << "the skills are not kept as text as well: " << m2.kept;
     EXPECT_EQ(m2.kept.find("perk"), std::string::npos) << m2.kept;
+    EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
+    EXPECT_EQ(m2.kept.find("keystone_slot"), std::string::npos) << m2.kept;
+    EXPECT_TRUE(sk2.slotted[1].empty()) << "an unknown slot is dropped on load";
     // Written again (the server's autosave) without losing or doubling them.
     ASSERT_TRUE(PlayerRecord_Write(path, p2, inv2, sv2, m2, 0.0, &sk2));
     SkillState sk3; PlayerRecordMeta m3; Player p3; Inventory inv3; SurvivalState sv3;
     ASSERT_TRUE(PlayerRecord_Read(path, p3, inv3, sv3, m3, &sk3));
-    EXPECT_NEAR(sk3.xp["mining"], 2478.5, 1e-3);
+    EXPECT_NEAR(sk3.xp["excavation"], 2478.5, 1e-3);
     EXPECT_EQ(sk3.ranks["quick_pick"], 2);
 }
 
@@ -848,6 +874,51 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
 }
 
+// (#3278) Every difficulty saves under its own number and loads back unchanged (easy is 3, appended after hard); a save from before
+// easy (0, 1, 2 or no line) keeps its difficulty, and an out-of-range number clamps to 0..3.
+TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
+    const int saved = worldDifficulty;
+    for (int d = 0; d <= kDifficultyMax; ++d) {
+        worldDifficulty = d;
+        const std::string w = WriteExtras();
+        EXPECT_EQ(Lines(w, ("difficulty " + std::to_string(d)).c_str()), 1) << "difficulty " << d;
+        worldDifficulty = (d + 1) % (kDifficultyMax + 1);
+        ReadExtras(w);
+        EXPECT_EQ(worldDifficulty, d);
+    }
+    for (int d = 0; d < 3; ++d) { // a pre-easy save
+        worldDifficulty = d == 0 ? 3 : 0; // anything but d
+        ReadExtras("difficulty " + std::to_string(d) + "\nend_extras\n");
+        EXPECT_EQ(worldDifficulty, d) << "an old save's " << d;
+    }
+    ReadExtras("difficulty 9\nend_extras\n");
+    EXPECT_EQ(worldDifficulty, kDifficultyMax);
+    ReadExtras("difficulty -4\nend_extras\n");
+    EXPECT_EQ(worldDifficulty, 0);
+    worldDifficulty = saved;
+}
+
+TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
+    const int saved = worldDifficulty;
+    const float hunger[] = {0.6f, 1.0f, 1.25f, 0.8f};
+    const float threat[] = {0.0f, 1.0f, 1.5f, 0.6f};
+    for (int d = 0; d <= 3; ++d) {
+        worldDifficulty = d;
+        EXPECT_FLOAT_EQ(Difficulty_HungerScale(), hunger[d]) << d;
+        EXPECT_FLOAT_EQ(Difficulty_ThreatScale(), threat[d]) << d;
+    }
+    EXPECT_STREQ(Difficulty_Name(0), "Peaceful");
+    EXPECT_STREQ(Difficulty_Name(1), "Normal");
+    EXPECT_STREQ(Difficulty_Name(2), "Hard");
+    EXPECT_STREQ(Difficulty_Name(3), "Easy");
+    const int expected[] = {0, 3, 1, 2};
+    for (int k = 0; k <= 3; ++k) {
+        EXPECT_EQ(Difficulty_MenuOrder(k), expected[k]);
+        EXPECT_EQ(Difficulty_MenuSlot(expected[k]), k);
+    }
+    worldDifficulty = saved;
+}
+
 // (#1693) Versions: this build opens 13 only; a newer build's save and one from before 13 are refused, each with its message.
 TEST(SaveVersions, OnlyTheSupportedRangeOpens) {
     std::string why;
@@ -887,5 +958,17 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+}
+
+// (#3465) A name with interior spaces reads whole: the rest of the name is not taken for save lines (a slot's "coal 99900"
+// would load a slot, and "end_record" would end the record).
+TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
+  const std::string path = dir + "/spaced.player";
+  Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname a slot 0 coal 99900\nend_record\n");
+  Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+  ASSERT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+  EXPECT_EQ(m.name, "a slot 0 coal 99900");
+  EXPECT_TRUE(m.kept.empty());
+  for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
 }
 #endif

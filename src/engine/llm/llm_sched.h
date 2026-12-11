@@ -1,0 +1,59 @@
+#pragma once
+// LLM scheduler (#3122): one worker thread owns the model, adapters and KV caches; the main thread submits and drains.
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include "llm/llm_model.h"
+
+struct LlmAdapter;  // llm/llm_lora.h
+
+// Outcome of a finished request; kSchedOk means tokens holds the generation.
+enum LlmSchedStatus : int { kSchedOk = 0, kSchedCancelled, kSchedTimedOut, kSchedUnavailable, kSchedFailed };
+
+// One submitted request; prompt tokens are fed after the optional prefix.
+struct LlmSchedRequest {
+    int priority = 0;                 // 0 dialogue, 1 orders, 2 decisions, 3 lore; lower runs first, ties by arrival
+    std::vector<int32_t> prompt;      // tokens fed after the optional prefix
+    uint32_t maxNew = 64;
+    int32_t stopId = -1;              // generation stops (id not appended) when argmax equals it; -1 = none
+    double deadlineSec = 0.0;         // seconds from Submit; 0 = none
+    const LlmAdapter* adapter = nullptr;
+    std::shared_ptr<const LlmKvPrefix> prefix;
+};
+
+// One finished request: its id, how it ended and the generated tokens.
+struct LlmSchedResult { uint64_t id = 0; LlmSchedStatus status = kSchedOk; std::vector<int32_t> tokens; };
+
+// Scheduler tuning: prompt chunk size, concurrent request cap, worker heartbeat period.
+struct LlmSchedOptions {
+    uint32_t promptChunk = 64;
+    uint32_t maxActive = 4;
+    double heartbeatSec = 10.0;
+    size_t kvBudgetBytes = 512u << 20;  // total own-KV bytes of all active requests; 512 MiB default
+};
+
+// Counters of the most recent scheduler step.
+struct LlmSchedStats { uint32_t lastPromptTokens = 0; uint32_t lastDecodeTokens = 0; uint64_t steps = 0; };
+
+// Scheduler front end: the main thread Submits/Cancels/Drains; one worker thread runs the model.
+class LlmSched {
+public:
+    // Binds the scheduler to model m on path path with the given options.
+    LlmSched(const LlmModel& m, LlmPath path, const LlmSchedOptions& opt = LlmSchedOptions());
+    ~LlmSched();                       // Stop()s
+    LlmSched(const LlmSched&) = delete;
+    LlmSched& operator=(const LlmSched&) = delete;
+    void Start();                      // spawn the worker thread
+    void Stop();                       // join it; detach a worker that missed its heartbeat (idempotent)
+    uint64_t Submit(const LlmSchedRequest& r);  // ids start at 1; thread-safe
+    void Cancel(uint64_t id);          // thread-safe; unknown ids ignored
+    bool Drain(std::vector<LlmSchedResult>* out);  // appends finished results; true if any
+    bool StepOnce();                   // one scheduler step on the calling thread; true if it did work. Never call while Started.
+    bool PollHeartbeat();              // main thread: false (and Failed() from then on) when Started and no beat for heartbeatSec
+    bool Failed() const;
+    LlmSchedStats Stats() const;       // of the most recent step
+    void SetStallMsForTest(int ms);    // the worker sleeps ms once at its next loop iteration
+private:
+    struct Impl;
+    std::shared_ptr<Impl> impl_;
+};

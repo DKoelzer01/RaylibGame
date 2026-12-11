@@ -2,6 +2,7 @@
 #include "utils/logger.h"
 #include "raylib.h"
 #include <algorithm>
+#include <cstring>
 #include <deque>
 
 namespace {
@@ -38,6 +39,10 @@ void LoadCancel_Reset() { open = false; shown = 0; }
 int LoadCancel_FramesShown() { return shown; }
 void LoadCancel_Inject(LoadCancelInput in) { injected.push_back(in); }
 void LoadCancel_Counts(int& opened, int& confirmed) { opened = opens; confirmed = confirms; }
+
+bool LoadCancel_OffersBake(const char* what) {
+    return what != nullptr && strncmp(what, "Shaping", 7) == 0;
+}
 
 bool LoadCancel_Frame(LoadCancelKind kind) {
     ++shown;
@@ -77,3 +82,14 @@ bool LoadCancel_Frame(LoadCancelKind kind) {
     if (keep || esc) { open = false; LOG_INFO("Menu", "cancel: kept waiting\n"); }
     return false;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#2279): the bake offers cancel, a cache read does not ----
+#include <gtest/gtest.h>
+
+TEST(LoadCancel, TheBakeOffersCancelButTheCacheReadDoesNot) {
+    EXPECT_TRUE(LoadCancel_OffersBake("Shaping the world (erosion)"));
+    EXPECT_FALSE(LoadCancel_OffersBake("Loading the world's terrain"));
+    EXPECT_FALSE(LoadCancel_OffersBake(nullptr));
+}
+#endif

@@ -105,6 +105,12 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
             } else if (kw == "duration" && c == TokenClass::Modifier) {   // (#2899) permille of an effect's lasting
                 t.durationMul = atoi(r.c_str());
                 if (t.durationMul < 500 || t.durationMul > 3000) { error = at + "duration is 500 to 3000 permille"; return false; }
+            } else if (kw == "seek" && c == TokenClass::Modifier) {   // (#2900) metres a bolt looks for something to turn toward
+                t.seekM = atoi(r.c_str());
+                if (t.seekM < 1 || t.seekM > 30) { error = at + "seek is 1 to 30 metres"; return false; }
+            } else if (kw == "chain" && c == TokenClass::Modifier) {   // (#2900) jumps to the next creature
+                t.chainAdd = atoi(r.c_str());
+                if (t.chainAdd < 1 || t.chainAdd > 3) { error = at + "chain is 1 to 3 jumps"; return false; }
             } else if (kw == "bounce" && c == TokenClass::Modifier) {   // (#2786, #2899) surfaces a bolt bounces off
                 t.bounceAdd = atoi(r.c_str());
                 if (t.bounceAdd < 1 || t.bounceAdd > 4) { error = at + "bounce is 1 to 4 surfaces"; return false; }
@@ -252,7 +258,7 @@ const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Fin
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 37u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
+    EXPECT_EQ(SpellTokens_All().size(), 39u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
     ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);

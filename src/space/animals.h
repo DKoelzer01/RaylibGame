@@ -35,6 +35,11 @@ void Animals_Aim(Scene& world, const PlayerInput& in); // this frame's aim and a
 bool Animals_Aiming();                    // the crosshair is on an animal (the terrain tool holds off)
 int Animals_AimedIndex();                 // the animal under the crosshair, -1 none (#1249: studying by looking)
 std::pair<std::string, std::string> Animals_SpeciesOf(int index); // its species (id, display name); empty if none
+int Animals_EliteOf(int index); // (#3355) the elite modifier id of animal `index` (0: plain or out of range)
+float Animals_HealthOf(int index); // (#3477) health of animal `index` (0 out of range)
+double Animals_XpPaidOf(int index); // (#3477) its Animal::xpPaid (0 out of range)
+void Animals_SetXpPaid(int index, double paid); // (#3477) no-op out of range
+bool Animals_SpeciesStats(const std::string& id, float& health, float& walk, float& run); // (#3093) a species row's health and walk/run speeds (m/s) from animals.txt; false when the species is unknown
 // (#1216) Melee in phases (melee.h): a swing under way (the terrain tool holds off too), its pose for the held tool (phase:
 // 1 wind-up, 2 hit window, 3 recovery; f its progress; charge 0..1 the heavy's extra pull; back: the chained light), the soft
 // lock-on (the view eases toward it; 0 none), hits landed (tests).
@@ -47,6 +52,7 @@ int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
+void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
 bool Animals_Clinging(int index);  // (#1224 tests) on a cave ceiling
 Vector3 Animals_ClingFloor(int index); // (#1224 tests) the floor under where it hangs (where it climbed from)
@@ -73,6 +79,7 @@ int Animals_Generation(int index);        // (#1226 tests) 0 whole, 1-2 split of
 const std::string& Animals_Ore(int index); // (#1226 tests) an ooze's ore
 bool Animals_Thrower(int index);
 void Animals_TestSetGroup(int index, uint64_t group, bool thrower); // (#1225 tests) make a group by hand
+int Animals_SquadBusy(uint64_t group); // (#3252 tests) the members of this group in an attack now (a thrower: throw wind-up; else wind-up through cooldown)
 void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creatures hurt by the local player (every parts-th from part; default all): they turn on it and chase
 float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
 void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
@@ -104,6 +111,7 @@ float Animals_DistanceToPlayer(uint64_t netId); // m from the local player; -1: 
 // Every species as (id, display name), in animals.txt order: the Creative tab's spawner (#529).
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)
+int Animals_MovesPicked(int kind);      // (#3092 tests) picks so far per (int)MoveKind
 int Animals_Nearest(Vector3 bodyLocal, float range);          // index or -1
 Vector3 Animals_Position(int index);                           // body-local
 // (#1221) The creature on `body` whose capsule (widened by `radius`) the segment a..b (body-local) passes through first, or
@@ -113,12 +121,14 @@ int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radi
 // in the last `window` seconds of sim time, its current place included. A joined player swings at where they saw it
 // (a round trip and their interpolation behind); the rewind is capped (kHitRewind in the server: favour the attacker, a little).
 float Animals_HitDistance(int index, Vector3 from, double window);
+bool Animals_FrontHit(int index, Vector3 from); // (#3433) attacker at body-local 'from' is within the creature's front arc; false: no such animal
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window); // (the rule; tests)
 bool Animals_Hit(int index, float damage);                     // true if it fell
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
+bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
 bool Animals_Feed(int index);                                  // with the player's food for it
 int Animals_YoungCount();
 double Animals_LastUpdateMs();
@@ -137,7 +147,7 @@ int Animals_PennedCount();                                   // near the player,
 // last heard, dropping any not heard of for 3 s. A client's swing at an animal is a request (gAnimalHitRequest); the server
 // checks it, applies the damage, and credits the drops to that player.
 inline bool gAnimalsReplicated = false;
-inline std::function<void(uint64_t netId, int flags)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind
+inline std::function<void(uint64_t netId, int flags, const std::string& item, const std::string& data)> gAnimalHitRequest; // flags (#1509): 1 heavy, 2 from behind; item + data (#3472): the held copy as its record
 // A client's feed (action 1) and take-the-product (2: shear, milk, eggs) go to the server too (slice 2).
 inline std::function<void(uint64_t netId, int action)> gAnimalUseRequest;
 // The server's other players, for the animals to mind (slice 2): flee, follow their food, hunt, bite. The host lists them each
@@ -146,7 +156,13 @@ struct AnimalTarget { uint64_t body = 0; Vector3 local{}; uint32_t session = 0; 
 inline std::vector<AnimalTarget> gAnimalTargets;
 struct DamageEvent;
 class Inventory;
-inline std::function<void(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
+struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
+inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+// (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
+inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
+inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)
+inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
 bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before); // before: the items it may change, as they were
 struct AnimalNet {
@@ -160,7 +176,6 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
 int Animals_FindNet(uint64_t netId);                                                      // index, -1 none
 bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops); // the server; true if it fell (drops filled)
 // (#1509) The same with a typed hit (resistances, poise, its status effect, as a local hit); raw: e.amount as it is (the old path).
-bool Animals_HitNetEvent(uint64_t netId, const struct DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw = false, float* dealtOut = nullptr);
-float Animals_HealthOf(int index);
+bool Animals_HitNetEvent(uint64_t netId, const struct DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw = false, float* dealtOut = nullptr, uint32_t player = 0, int combatLevel = 0, std::vector<struct InvSlot>* gear = nullptr);
 
 #endif

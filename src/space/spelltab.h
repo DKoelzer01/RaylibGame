@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct SpellGraph;
 
@@ -25,5 +26,13 @@ bool SpellTab_TestCanInscribe();                                         // the 
 bool SpellTab_TestInscribe();                                            // the Inscribe button's action; false: disabled or refused
 bool SpellTab_TestClearSlot();                                           // the Clear slot button's action
 int SpellTab_TestNodesDrawn();                                           // node cards drawn by the last frame
+void SpellTab_TestCanvasEm(float& w, float& h); // the canvas's size in em, as the last frame drew it
+void SpellTab_TestBox(float x0, float y0, float x1, float y1);
+std::vector<int> SpellTab_TestSelectedNodes();
+bool SpellTab_TestDeleteSelection();
+bool SpellTab_TestUndo();
+bool SpellTab_TestArrow(int dx, int dy, bool ctrl); // (#2917) an arrow key's action on the current draft; true when the graph changed
+void SpellTab_TestWheel(float wheel, bool shift, bool ctrl); // (#3032) a wheel notch over the canvas's centre (+ zooms in / pans left or up)
+void SpellTab_TestView(float& zoom, float& panX, float& panY); // (#3032) the canvas's zoom and its top left in cells
 
 #endif

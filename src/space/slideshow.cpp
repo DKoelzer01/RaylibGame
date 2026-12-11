@@ -2,6 +2,7 @@
 #include "menus.h"
 
 #include <raylib.h>
+#include <rlgl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -126,6 +127,10 @@ bool Slideshow_Draw(float dim) {
 }
 
 void Slideshow_Unload() {
+    // The loading screen unloads on its last frame, after this frame's slide quad was queued in rlgl's batch and before the
+    // batch is drawn: a deleted texture name is not bound by the draw, so unit 0 kept the last texture (the font atlas) and
+    // that one frame showed the atlas where the slide was. Draw what is queued first.
+    if (cur.tex.id || prev.tex.id) rlDrawRenderBatchActive();
     if (loading.valid()) { Image img = loading.get(); if (img.data) UnloadImage(img); }
     if (cur.tex.id) UnloadTexture(cur.tex);
     if (prev.tex.id) UnloadTexture(prev.tex);

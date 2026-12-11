@@ -9,7 +9,7 @@ game's source files are 27-70K tokens, more than a 32K slot holds, so whole-file
 Reads /task/task.json and /task/spec.md, works in the current directory (the repo), runs /bench/testcmd.sh for the
 `test` tool, writes /run/agent.json (stats) and /run/transcript.jsonl.
 """
-import argparse, json, os, re, subprocess, time, urllib.request
+import argparse, json, os, re, subprocess, time, urllib.request, urllib.error
 
 SYSTEM = """You are a careful C++ engineer implementing one small, fully specified change in the RaylibGame repository
 (a C++17 raylib planet game). Claude designed the change; you implement exactly the spec, nothing more.
@@ -54,6 +54,14 @@ class Agent:
         self.a = a
         self.task = json.load(open(f"{a.task}/task.json"))
         self.spec = open(f"{a.task}/spec.md").read()
+        # (#2971) worker-rules.md: the tests the spec asks for must be in the change (STRICT_TESTS=0 turns it off)
+        self.strict = os.environ.get("STRICT_TESTS", "1") != "0"
+        named = sorted({m for m in re.findall(r"TEST(?:_F)?\((\w+),\s*(\w+)\)", self.spec) if m[1] != "Name"})
+        scen = sorted(set(re.findall(r'SCENARIO\("([^"]+)"\)', self.spec)))
+        self.req_tests = [(s, n) for s, n in named if not self.in_base(rf"TEST(_F)?\({s}, *{n}\)")]
+        self.req_scen = [n for n in scen if not self.in_base(f'SCENARIO\\("{n}"')]
+        self.wants_new = bool(self.req_tests or self.req_scen) or (
+            not named and not scen and bool(re.search(r"TEST|SCENARIO|\bdef test_|unittest", self.spec)))
         self.stats = {"steps": 0, "tests": 0, "edits": 0, "edit_errors": 0, "out_of_scope": 0, "tool_errors": 0,
                       "prompt_tokens": 0, "completion_tokens": 0, "model_s": 0.0, "test_s": 0.0, "finished": False,
                       "summary": "", "stop": ""}
@@ -181,6 +189,26 @@ class Agent:
         n = sum(1 for _ in open(path, errors="replace"))
         return f"{'appended' if append else 'created'}: {path} now has {n} lines"
 
+    @staticmethod
+    def in_base(pattern):
+        """(#2971) the extended regex is already in the base commit (a fix job edits that test, it doesn't add it)."""
+        return subprocess.run(["git", "grep", "-qE", pattern, "HEAD", "--", "src", "tests", "tools"],
+                              capture_output=True).returncode == 0
+
+    def missing_tests(self):
+        """(#2971) what the spec asks for that the change doesn't add yet ([] when strict is off)."""
+        if not self.strict:
+            return []
+        subprocess.run(["git", "add", "-N", "--", "."], capture_output=True)
+        diff = subprocess.run(["git", "diff", "HEAD"], capture_output=True, text=True, errors="replace").stdout
+        added = [l for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        miss = [f"TEST({s}, {n})" for s, n in self.req_tests
+                if not any(re.search(rf"TEST(_F)?\({s},\s*{n}\)", l) for l in added)]
+        miss += [f'SCENARIO("{n}")' for n in self.req_scen if not any(f'SCENARIO("{n}"' in l for l in added)]
+        if self.wants_new and not miss and not any(re.search(r"TEST(_F)?\(|SCENARIO\(|def test_", l) for l in added):
+            miss.append("at least one new test (the spec asks for tests; the existing ones passing is not enough)")
+        return miss
+
     def t_test(self):
         if self.stats["tests"] >= self.a.max_tests:
             return f"no test runs left ({self.a.max_tests} used): call done."
@@ -189,6 +217,10 @@ class Agent:
         p = subprocess.run(["bash", "/bench/testcmd.sh", f"test-{self.stats['tests']}"], capture_output=True, text=True, errors="replace")
         self.stats["test_s"] += time.time() - t0
         out = (p.stdout + p.stderr)[-3500:]
+        if p.returncode == 0 and (miss := self.missing_tests()):
+            return (f"FAIL (run {self.stats['tests']} of {self.a.max_tests}): the test command passes, but the tests the "
+                    f"spec asks for are not in your change yet: missing {'; '.join(miss)}. Write them as the spec "
+                    f"describes, then test again.\n{out}")
         return f"{'PASS' if p.returncode == 0 else 'FAIL'} (run {self.stats['tests']} of {self.a.max_tests})\n{out}"
 
     # ---------------------------------------------------------------- model
@@ -216,6 +248,19 @@ class Agent:
             msg["_cut_off"] = True
         return msg
 
+    def chat_fit(self, messages):
+        """chat(), but a prompt over the slot's context (llama.cpp: HTTP 400 "exceeds the available context size",
+        #2926) is trimmed to half the budget and sent once more, instead of ending the job."""
+        try:
+            return self.chat(messages)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace") if e.fp else ""
+            if e.code != 400 or "exceeds the available context" not in body:
+                raise
+            self.stats["ctx_retries"] = self.stats.get("ctx_retries", 0) + 1
+            self.trim(messages, self.a.ctx_chars // 2)
+            return self.chat(messages)
+
     def trim(self, messages, budget_chars):
         """Keep the conversation under the slot's context: shorten the oldest tool results first. Only when over the
         budget, and then down to 60 % of it in one go: every edit to an early message makes llama.cpp re-process the
@@ -229,12 +274,20 @@ class Agent:
             if m["role"] == "tool" and len(m["content"]) > 200:
                 # (#2777) say what was dropped, so the model knows it read this and doesn't take the stub for the file
                 m["content"] = m["content"][:120] + "\n[older output trimmed to save context: rely on the spec and your notes, don't re-read it all]"
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                for c in m["tool_calls"]:
+                    fn = c.get("function", {})
+                    if len(fn.get("arguments", "")) > 400:
+                        fn["arguments"] = json.dumps({"_trimmed": "older tool call arguments trimmed to save context; the change is in the file"})
             i += 1
 
     def run(self):
         files = ", ".join(self.task["files"])
         user = (f"{self.spec}\n\nFiles you may edit: {files}\nThe test: {self.task['test_cmd']} "
                 f"(already in the tree; the `test` tool builds and runs it).")
+        if self.strict and (self.req_tests or self.req_scen or self.wants_new):
+            user += ("\nThe change passes only when the tests this spec asks for are in your change and pass; "
+                     "the existing tests passing is not enough.")
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
         tools = {"find": self.t_find, "body": self.t_body, "outline": self.t_outline, "grep": self.t_grep, "read": self.t_read, "edit": self.t_edit, "write": self.t_write, "test": self.t_test}
         while self.stats["steps"] < self.a.max_steps:
@@ -252,7 +305,7 @@ class Agent:
                     "lines), then call test.")})
             self.trim(messages, self.a.ctx_chars)
             try:
-                msg = self.chat(messages)
+                msg = self.chat_fit(messages)
             except Exception as e:
                 self.stats["stop"] = f"model error: {e}"
                 break
@@ -291,10 +344,12 @@ class Agent:
                     # never tested, so it had nothing to fix from
                     # (#2214) nor before any change: three pilot chunks stopped with no edit at all. After 3 refusals
                     # done is accepted (the model may truly be stuck; the session sees no_change and re-specs).
-                    if (self.stats["edits"] == 0 or self.stats["tests"] == 0) and self.stats.get("done_refused", 0) < 3:
+                    miss = self.missing_tests() if self.stats["edits"] else []
+                    if (self.stats["edits"] == 0 or self.stats["tests"] == 0 or miss) and self.stats.get("done_refused", 0) < 3:
                         self.stats["done_refused"] = self.stats.get("done_refused", 0) + 1
                         why = ("you haven't changed anything yet. Make the change the spec asks for (edit, or write for "
                                "a new file), then call test." if self.stats["edits"] == 0 else
+                               f"the tests the spec asks for are missing: {'; '.join(miss)}. Write them, then call test." if miss else
                                "you changed files but never ran the test. Call test, fix what fails, then done.")
                         messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": f"Not done yet: {why}"})
                         continue
@@ -313,6 +368,8 @@ class Agent:
                 break
         else:
             self.stats["stop"] = "max steps"
+        if self.strict:   # (#2971) the strict verdict: the test passes AND nothing is missing here
+            self.stats["missing_tests"] = self.missing_tests()
         json.dump(self.stats, open(f"{self.a.run}/agent.json", "w"), indent=2)
 
 

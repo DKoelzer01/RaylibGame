@@ -44,3 +44,6 @@ token if_ground | ig | control | If ground | cond ground
 token if_wet    | iw | control | If wet    | cond wet
 token if_dark   | id | control | If dark   | cond dark
 token if_ley    | il | control | If ley    | cond ley
+# seek <metres>: the server turns a bolt toward the caster's hint or the nearest hostile creature in that range every 6 ticks. chain <jumps>: the effect jumps to the next creature within 6 m. GUESS values.
+token seek        | sg | modifier | Seek        | factor 1500 | seek 12
+token chain       | cn | modifier | Chain       | factor 1500 | chain 2

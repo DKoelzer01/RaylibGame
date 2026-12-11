@@ -17,7 +17,7 @@ struct Event {
     long long tick = 0;
     uint32_t cast = 0;
     uint64_t seq = 0;                 // handed out in queueing order: with (tick, cast) it is the whole ordering rule
-    enum Kind : uint8_t { Fire, Release, Timeout, Arrive, Pulse } kind = Fire;
+    enum Kind : uint8_t { Fire, Release, Timeout, Arrive, Pulse, Steer } kind = Fire;
     int node = 0, trig = 0;           // Fire: the plan node; Release: the node and the index of its trigger
     uint32_t carrier = 0;             // Timeout, Arrive: the flying carrier
     CarrierEnd what = CarrierEnd::Expire;   // Arrive: how it ended
@@ -235,6 +235,31 @@ void ApplyEffects(SpellRun& r, Inst& in, int node, const SpellCtx& ctx, const Sp
     }
 }
 
+// (#2900, `chain`) After the effects struck creature `first`: they jump to the nearest creature within kSpellChainRangeM of the
+// last one not yet struck, up to n times. The same effects, the same power; players are not chained.
+void Chain(SpellRun& r, Inst& in, int node, const SpellCtx& ctx, const SpellTarget& first, const DVec3& firstAt, SpellWorldApi& api, long long tick) {
+    const PlanNode& n = in.plan->nodes[node];
+    if (n.chain <= 0 || first.kind != SpellTarget::Creature) return;
+    std::vector<uint64_t> struck{ first.id };
+    DVec3 from = firstAt;
+    for (int j = 0; j < n.chain; ++j) {
+        SpellCtx at = ctx; at.origin = from;
+        std::vector<SpellTarget> hits;
+        std::vector<DVec3> ats;
+        api.Burst(at, kSpellChainRangeM, 8 + (int)struck.size(), hits, ats);   // nearest first: the first one not struck yet
+        int pick = -1;
+        for (int i = 0; i < (int)hits.size() && pick < 0; ++i)
+            if (hits[i].kind == SpellTarget::Creature && std::find(struck.begin(), struck.end(), hits[i].id) == struck.end()) pick = i;
+        if (pick < 0) return;
+        const DVec3 where = pick < (int)ats.size() ? ats[pick] : from;
+        r.Log("t=%lld c=%u chain n=%d jump=%d tid=%llu", tick, in.id, node, j + 1, (unsigned long long)hits[pick].id);
+        SpellCtx jc = ctx; jc.origin = where; jc.target = hits[pick];
+        ApplyEffects(r, in, node, jc, hits[pick], where, api, tick);
+        struck.push_back(hits[pick].id);
+        from = where;
+    }
+}
+
 // A carrier that has met its end: `on_hit` payloads release now when it hit, `after` ones that many tenths of a second later.
 void ScheduleTriggers(SpellRun& r, Inst& in, int node, const SpellCtx& scope, const DVec3& at, const SpellTarget& target, bool hit, long long tick) {
     const PlanNode& n = in.plan->nodes[node];
@@ -257,6 +282,7 @@ void Land(SpellRun& r, Inst& in, int node, const SpellCtx& scope, CarrierEnd wha
     SpellCtx ctx = scope;
     ctx.origin = at; ctx.target = target;
     ApplyEffects(r, in, node, ctx, target, at, api, tick);
+    if (what == CarrierEnd::Creature) Chain(r, in, node, ctx, target, at, api, tick);
     ScheduleTriggers(r, in, node, scope, at, target, hit, tick);
 }
 
@@ -292,6 +318,10 @@ void Fire(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long t
             if (n.triggers[t].pulseTick <= 0) continue;
             Event pe; pe.tick = tick + n.triggers[t].pulseTick; pe.kind = Event::Pulse; pe.node = e.node; pe.trig = t; pe.carrier = cid;
             r.Push(in, pe);
+        }
+        if (n.seekM > 0) {   // (#2900) it looks for a target every few ticks while it flies
+            Event se; se.tick = tick + kSpellSeekTicks; se.kind = Event::Steer; se.node = e.node; se.carrier = cid;
+            r.Push(in, se);
         }
         return;
     }
@@ -348,6 +378,7 @@ void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long
         ctx.origin = at; ctx.target = met;
         r.Log("t=%lld c=%u pass n=%d tk=%d tid=%llu", tick, in.id, c.node, (int)met.kind, (unsigned long long)met.id);
         ApplyEffects(r, in, c.node, ctx, met, at, api, tick);
+        Chain(r, in, c.node, ctx, met, at, api, tick);
         return;
     }
     if (e.kind == Event::Timeout) {
@@ -360,7 +391,7 @@ void Settle(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long
     in.carriers.erase(it);
     r.carrierCast.erase(e.carrier);
     for (auto q = r.queue.begin(); q != r.queue.end();) {   // (#2898) pulses it can no longer give: the instance does not wait for them
-        if (q->cast == in.id && q->kind == Event::Pulse && q->carrier == e.carrier) { q = r.queue.erase(q); --in.pending; } else ++q;
+        if (q->cast == in.id && (q->kind == Event::Pulse || q->kind == Event::Steer) && q->carrier == e.carrier) { q = r.queue.erase(q); --in.pending; } else ++q;
     }
     Land(r, in, c.node, c.ctx, what, met, at, api, tick);
 }
@@ -397,6 +428,16 @@ void Pulse(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long 
     Release(r, in, rel, api, tick);
 }
 
+// (#2900) A look of a seeking bolt: it turns toward its target (the world picks it), and looks again a few ticks on while it flies.
+void Steer(SpellRun& r, Inst& in, const Event& e, SpellWorldApi& api, long long tick) {
+    const auto it = in.carriers.find(e.carrier);
+    if (it == in.carriers.end()) return;
+    const bool turned = api.Steer(e.carrier, it->second.ctx.hint, (float)in.plan->nodes[e.node].seekM);
+    r.Log("t=%lld c=%u steer n=%d cid=%u turned=%d", tick, in.id, e.node, e.carrier, turned ? 1 : 0);
+    Event next = e; next.tick = tick + kSpellSeekTicks;
+    r.Push(in, next);
+}
+
 }
 
 void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api) {
@@ -422,6 +463,7 @@ void SpellRun_Step(SpellRun& r, long long tick, SpellWorldApi& api) {
         if (e.kind == Event::Fire) { --budget; Fire(r, in, e, api, tick); }
         else if (e.kind == Event::Release) Release(r, in, e, api, tick);
         else if (e.kind == Event::Pulse) Pulse(r, in, e, api, tick);
+        else if (e.kind == Event::Steer) Steer(r, in, e, api, tick);
         else Settle(r, in, e, api, tick);
     }
     endMarked();

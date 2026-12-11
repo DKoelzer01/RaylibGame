@@ -52,7 +52,7 @@ const ProjKindSpec& Proj_Kind(ProjKind k);    // an unknown kind: the first row
 bool Proj_KindNamed(const std::string& id, ProjKind& out);
 int Proj_KindCount();
 // Whether shot `id` of `kind` breaks where it stops instead of landing (a roll from its id: the same on every run).
-bool Proj_Breaks(uint32_t id, ProjKind kind);
+bool Proj_Breaks(uint32_t id, ProjKind kind, float recoverBonus = 0.0f); // (#3433) breaks when Roll(id) < max(0, breakChance - recoverBonus)
 // One projectiles.txt line (tests); false with a reason.
 bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* error = nullptr);
 
@@ -78,6 +78,13 @@ struct ProjSpawn {
     uint8_t bounces = 0;
     // (#2786) the caller's own tag (a spell's plan node), returned in ProjHit::tag
     uint32_t tag = 0;
+    // (#3386) A launcher copy's added elemental damage (add_heat, add_cold, add_energy): flat points on top of `damage`,
+    // resisted on their own type. 0: none.
+    float addedAmount = 0.0f;
+    DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    float recoverBonus = 0.0f; // (#3433) added to the chance this shot is recovered (the shooter's recover perk); 0: the kind row's own
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
 
@@ -100,6 +107,12 @@ struct ProjHit {
     Vector3 normal{};
     // (#2786) ProjSpawn::tag
     uint32_t tag = 0;
+    // (#3386) ProjSpawn::addedAmount / addedType
+    float addedAmount = 0.0f;
+    DamageType addedType = DamageType::Heat;
+    float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    float recoverBonus = 0.0f; // (#3433) added to the chance this shot is recovered (the shooter's recover perk); 0: the kind row's own
+    std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     bool authoritative = true;
     std::string item, itemData;
 };
@@ -124,6 +137,10 @@ void Projectiles_Reset();
 int Projectiles_Count();
 // (#2767, spell carriers) Where shot `id` is now (body-local); false: no such shot (it ended, or its body unloaded).
 bool Projectiles_Where(uint32_t id, DVec3& pos);
+// (#2900, `seek`) The body shot `id` flies on (its net id, 0: no such shot) and its velocity; and a new velocity for it (its
+// clients' copies fly on from here, as after a bounce).
+uint64_t Projectiles_BodyOf(uint32_t id, Vector3* vel = nullptr);
+bool Projectiles_Steer(uint32_t id, Vector3 vel);
 int Projectiles_Events(ProjEvent what); // authoritative events of that kind so far (tests)
 
 // The integration (pure, tests): advances pos and vel by dt under `g` along -up in sub-steps; `solid(a, b)` says whether
@@ -131,6 +148,10 @@ int Projectiles_Events(ProjEvent what); // authoritative events of that kind so 
 // prev: the start of that sub-step.
 // drag: 1/s (each sub-step keeps 1 - drag x h of its speed).
 bool Proj_Integrate(DVec3& pos, Vector3& vel, Vector3 up, float g, float dt, const std::function<bool(const DVec3& a, const DVec3& b)>& solid, DVec3* prev = nullptr, float drag = 0.0f);
+// (#2918) The points of a flight, one every stepS seconds, from pos/vel, for the aim preview. g: gravity in m/s^2 along -up (up = the body-local position normalised, as Projectiles_Step), drag as ProjKindSpec::drag. Stops after lifeS seconds, at maxPoints, or on the first solid hit (the last free point is then the final entry and *hit is set). Returns the points written to out (out[0] is the start).
+int Proj_PreviewPath(DVec3 pos, Vector3 vel, float g, float drag, float lifeS, float stepS, const std::function<bool(const DVec3&, const DVec3&)>& solid, DVec3* out, int maxPoints, bool* hit = nullptr);
+// (#2918) The flight a shot would fly, for the aim preview: its row's gravity, drag and life, the ground and the parts (not creatures). out/maxPoints/hit as Proj_PreviewPath; 0 when the shot's body is unknown.
+int Proj_PreviewShot(const ProjSpawn& s, DVec3* out, int maxPoints, bool* hit = nullptr);
 // (#2786) The velocity reflected off a surface with unit normal n (unchanged when it already moves away from it).
 Vector3 Proj_Reflect(Vector3 vel, Vector3 n);
 // (#2786) A density field's outward unit normal at `at` (central differences, step h m; density >= the iso level is solid,

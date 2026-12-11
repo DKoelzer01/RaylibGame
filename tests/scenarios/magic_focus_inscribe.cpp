@@ -30,7 +30,7 @@ const char* kChill = "g1/rt@1_4,to@8_4,ch@15_4/0.0-1,1.0-2";
 struct State {
     NetClient bob;
     double t0 = 0.0;
-    int refusedBefore = 0, editsBefore = 0, slotsHeardBefore = 0;
+    int wands0 = 0, refusedBefore = 0, editsBefore = 0, slotsHeardBefore = 0;
     uint32_t book = 0;
     bool skip = false;
 } S;
@@ -62,7 +62,11 @@ SCENARIO("magic/focus-inscribe") {
             if (c.clock - S.t0 > 30.0) c.fail("bob not joined after 30 s");
             return false;
         }
-        c.check("a plain wand is given", Host_TestGive(S.bob.welcome.session, "wand", 1));
+        // (#2832) the host's save outlives a run where saves/ persists, so a run that failed after the give leaves bob a plain wand:
+        // give one only when he has none, and count the others relative to what he holds then.
+        if (Host_ItemCount(S.bob.welcome.session, "wand") < 1) c.check("a plain wand is given", Host_TestGive(S.bob.welcome.session, "wand", 1));
+        S.wands0 = Host_ItemCount(S.bob.welcome.session, "wand");
+        c.check("bob holds a plain wand", S.wands0 >= 1);
         S.refusedBefore = Host_FocusEditsRefused();
         c.check("bob asks to inscribe Chill (locked)", NetClient_SendFocusEdit(S.bob, "wand", 0, 1, kChill));
         S.t0 = c.clock;
@@ -77,7 +81,7 @@ SCENARIO("magic/focus-inscribe") {
             return false;
         }
         c.eq("no book made", FocusBooks_Count(), 0);
-        c.eq("the wand is still plain", Host_ItemCount(S.bob.welcome.session, "wand"), 1);
+        c.eq("the wand is still plain", Host_ItemCount(S.bob.welcome.session, "wand"), S.wands0);
         S.editsBefore = Host_FocusEdits();
         S.slotsHeardBefore = S.bob.focusSlotMsgs;
         c.check("bob asks to inscribe Burn into slot 1", NetClient_SendFocusEdit(S.bob, "wand", 0, 1, kBurn));
@@ -97,7 +101,7 @@ SCENARIO("magic/focus-inscribe") {
         S.book = 1;
         c.check("slot 0 keeps the starter", FocusBooks_Get(S.book, 0) == SpellGraph_Text(SpellGraph_Starter()));
         c.check("slot 1 holds Burn", FocusBooks_Get(S.book, 1) == kBurn);
-        c.eq("no plain wand left", Host_ItemCount(S.bob.welcome.session, "wand"), 0);
+        c.eq("one plain wand became the copy", Host_ItemCount(S.bob.welcome.session, "wand"), S.wands0 - 1);
         c.check("bob holds the inscribed copy", Host_HasInstance(S.bob.welcome.session, "wand", Focus_Record(S.book)));
         S.editsBefore = Host_FocusEdits();
         S.slotsHeardBefore = S.bob.focusSlotMsgs;

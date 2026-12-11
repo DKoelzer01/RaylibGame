@@ -32,20 +32,26 @@ constexpr uint8_t kKindMask = 0xE0;
 inline int CellKind(uint8_t fl) { return fl >> kKindShift; }
 inline int CellIdx(int x, int y, int z) { return x + y * kBrick + z * kBrick * kBrick; }
 inline int64_t BrickKey(int i, int j, int k) { return ((int64_t)(i + 1024) << 22) | ((int64_t)(j + 1024) << 11) | (int64_t)(k + 1024); }
+struct Brick;
+using SiteMap = std::unordered_map<int64_t, std::shared_ptr<const Brick>>;
 inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
 struct Brick {
     std::array<uint8_t, kBrick3> fill{}, flags{}; // fill: the simulated water (queries, buckets, pumps: volume is exact)
     std::array<uint8_t, kBrick3> drawn{};         // the drawn water: easing toward fill (#366), read only by the chunk mesher
     std::array<uint8_t, kBrick3> shut{}; // the share of an open cell that is ground, at its bottom (#454): holds 255 - shut, water stands at shut + fill
+    uint32_t hand[8] = {}; // (#3453) a bit a column (x + 16 y): the height surface draws it (a simple column in a brick with a tile); the mesher flags its top surface
     uint8_t kinds = 0; // bit k: some cell holds fluid of kind k
-    bool moving = false; // its water is moving (the brick is awake): thin films are drawn, not only sheets (#649)
+    bool moving = false; // its water is moving (awake, or for a hold after): its drawn current is forced, not only estimated (#649, #677)
     std::vector<int16_t> flow; // the drawn current (#677, #695): per column (x + 16 y) the solver's flow at its surface along the site's east, north (cm/s); empty: none
 };
 
 // The simulation's cell edge (m, Plan 10 W4c #642): every cell <-> metre conversion goes through it. RAYLIBGAME_FLUID_CELL
 // overrides it (A/B). A cell holds 255 fill units: CellSize()^3 m^3.
 float CellSize();
+// The thinnest water drawn as a film (fill units, ~0.5 cm; #3420): a ground-resting cell holding at least this is drawn, whether its brick is
+// awake or asleep; thinner is not. fluid.cpp redraws a cell that crosses it.
+int FilmMinFill();
 inline float CellVolume() { const float c = CellSize(); return c * c * c; }
 
 // A simulated region: a tangent frame (east, north, up: unit axes) of CellSize() cells anchored at `origin`.
@@ -53,7 +59,8 @@ struct Site {
     uint64_t body = 0;
     Vector3 origin{}, e{}, n{}, u{};
     Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f }; // body-local bounds of its bricks
-    std::unordered_map<int64_t, std::shared_ptr<const Brick>> bricks;
+    // (#472) Shared by pointer; only the publisher writes it.
+    std::shared_ptr<const SiteMap> bricks = std::make_shared<const SiteMap>();
 
     // Site coordinates of a body-local point, in cells (continuous).
     void frame(Vector3 local, float& fx, float& fy, float& fz) const {
@@ -64,8 +71,8 @@ struct Site {
         fz = (d.x * u.x + d.y * u.y + d.z * u.z) * inv;
     }
     const Brick* brick(int bi, int bj, int bk) const {
-        auto it = bricks.find(BrickKey(bi, bj, bk));
-        return it == bricks.end() ? nullptr : it->second.get();
+        auto it = bricks->find(BrickKey(bi, bj, bk));
+        return it == bricks->end() ? nullptr : it->second.get();
     }
     // A cell by site coordinates: false if no brick holds it.
     bool cell(int ci, int cj, int ck, uint8_t& fill, uint8_t& flags) const {
@@ -121,6 +128,9 @@ public:
     bool density(Vector3 p, int kind, float& wd);
     bool covered(Vector3 p) const;
     bool moving(Vector3 p) const;                 // a covered point's water is moving (its brick is awake, #649)
+    // (#3453) The height surface draws the column under a point at the water's surface (Brick::hand; the brick holding the point
+    // or the one under it, a surface can lie on a border).
+    bool handedOver(Vector3 p) const;
     // Metres of fluid in the column under a covered point (up to 8), for the shader's depth tint.
     float depthBelow(Vector3 p, int kind);
     // The surface's downhill direction (body-local, along the surface, unit) and slope (rise over run) at a point, from the

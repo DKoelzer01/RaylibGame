@@ -1,0 +1,31 @@
+---
+id: lighting.combat-melee-defense
+title: Melee phases, weapon classes, parry, dodge and shields
+kind: subsystem
+area: lighting
+topics: [combat, melee, parry, stamina, weapons]
+sources: [src/space/combat.cpp:Combat_DamageFor, src/space/melee.h:Melee_Step, src/space/melee.h:Weapon_ClassOf, src/space/melee.h:Weapon_BaseDamage, src/space/defense.h:Parry_InWindow, src/space/defense.h:Shield_Of, "#1216", "#1218", "#1776", "docs/notes/decisions.md Rulings 2026-11-24 Combat"]
+paths: [src/space/melee.cpp, src/space/melee.h, src/space/defense.cpp, src/space/defense.h, src/space/animals.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+status: reviewed
+---
+**Melee (melee.h, #1216).** A swing has phases WindUp, Hit, Recovery, timed on the 60 Hz sim clock. `Melee_Step` advances it; `Melee_SweepCapsule` finds what the arc touches. melee.h is pure logic; animals.cpp drives it for the player's swings and the creatures'.
+- Heavy attack: wind-up x1.6, damage x1.8, poise x2, stamina x1.7.
+- A follow-up can chain from 1/3 of the recovery.
+- A soft lock-on eases the view to a target (`Animals_LockOn`; picks within 12 m, kept to 16 m: `MeleeTune::kLockRange`, `kLockKeep`). Input action `Act::LockOn`, middle mouse by default per the comment in animals.cpp (the binding table was not read): it takes the creature nearest the view's centre within `kLockConeDeg` and 12 m; pressing again lets go.
+
+**Weapons.** `WeaponClass {Tools, Knife, Sword, Axe, Mace, Spear, TwoHanded}`. `Weapon_ClassOf(itemId)`, `Weapon_TypeOf`, `Weapon_BaseDamage(itemId, data)`: hands 2; a tool 3 + 3 x tier; a composed weapon from its parts. `Weapon_TimeScale` = (weight ratio)^0.35 within 0.85-1.2 (GUESS). `Weapon_GemEffect`: ruby burn, sapphire chill, amethyst shock, quartz x1.5 poise, emerald durability. `Weapon_AddedDamage` (#3368): the copy's add_heat / add_cold / add_energy affix as flat points per light hit; `Weapon_HitEvent` and the player's own swing (`MeleeFrame` in animals.cpp) put it in the `DamageEvent`'s second component (x1.8 on a heavy); a bow or sling copy reads the `ranged` rows (`Gear_ModsOf("ranged", data)`) and `Ranged_MakeShot` puts the result on the shot (#3386). `Weapon_HitEvent` builds the `DamageEvent`.
+
+**Defence (defense.h, #1218).**
+- Stamina 100; sprinting costs 8/s. Dodge: 0.45 s, 3 m, 0.2 s invulnerable, 20 stamina, on the ground only. Out of stamina: winded 1.5 s (no heavies, no dodge, walk x0.7).
+- Shields (`Shield_Of`): buckler 55 % within +-45 degrees, parry 220 ms; round (any other shield item) 75 %, +-60, 150 ms; tower 95 %, +-75, 100 ms, walk x0.7.
+- Parry (ruling 2026-11-24, #1776): an RMB tap parries, holding blocks. The test is in `Combat_DamageFor`: the tap's window (the shield's) must overlap the attack's live span `[t - hitWindow, t]`, facing it (`lighting.combat-damage`); `Parry_InWindow(blockStartedAt, now, shield)` is the plain window helper. A parried hit does no damage and costs no stamina; a parried melee attacker staggers 2 s. The window shows as a draining bar (`StatusBar_Active("parry")`).
+- `DoubleTap` detects the dodge input.
+
+**A/B switches:** `RAYLIBGAME_COMBAT2=0` (the old one-click hit, no lock-on), `RAYLIBGAME_COMBAT4=0` (no parry, dodge, sprint cost or winded state; the wooden shield as before).
+
+**Tests.** `combat/melee` (contact lands inside the hit window; lock-on toggles), `combat/parry-dodge` (parried vs blocked by timing; the PARRY bar), `combat/weapons-composed` (a crafted bronze sword fights as `WeaponClass::Sword`), `combat/poise`. Unit: `Defense.Shields`, `Defense.ParryWindow`, `Defense.DoubleTap`, 13 `Melee.*` tests (`lighting.test-map-unit-tests-combat`).
+
+**Do not:** time a phase with wall time or frame time; scenarios run the sim faster than real time on the runner.

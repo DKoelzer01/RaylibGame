@@ -1,0 +1,261 @@
+#include "llm/llm_gmask.h"
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+// Build a trie over raw bytes of tokens with type 1 or 6 and non-empty raw.
+void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out) {
+    out->nodes.clear();
+    out->nodes.push_back(GTrie::Node());  // root node
+    out->vocab = static_cast<int32_t>(t.tokens.size());
+    out->eos = t.eos;
+
+    for (size_t id = 0; id < t.tokens.size(); ++id) {
+        if (t.types[id] != 1 && t.types[id] != 6) continue;
+        if (t.raw[id].empty()) continue;
+
+        int node = 0;
+        for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+            uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+
+            // Find child with this byte via linear search.
+            int child = -1;
+            // Re-index nodes[node] fresh after any push_back.
+            auto& kids = out->nodes[node].kids;
+            for (size_t ki = 0; ki < kids.size(); ++ki) {
+                if (kids[ki].first == byte) {
+                    child = kids[ki].second;
+                    break;
+                }
+            }
+
+            if (child < 0) {
+                // Create new node.
+                child = static_cast<int>(out->nodes.size());
+                out->nodes.push_back(GTrie::Node());
+                // Re-index nodes[node] after push_back invalidated references.
+                auto& kids2 = out->nodes[node].kids;
+                // Insert (byte, child) at sorted position.
+                auto pos = std::lower_bound(kids2.begin(), kids2.end(),
+                    std::make_pair(byte, 0),
+                    [](const std::pair<uint8_t, int>& a, const std::pair<uint8_t, int>& b) {
+                        return a.first < b.first;
+                    });
+                kids2.insert(pos, std::make_pair(byte, child));
+            }
+
+            node = child;
+        }
+
+        // Push the id to the end node's ids.
+        out->nodes[node].ids.push_back(static_cast<int32_t>(id));
+    }
+}
+
+// Compute allowed[id] for every token in the vocabulary given the current match position.
+void GMask_Compute(const LlmGrammar& g, const GTrie& trie, const std::vector<int>& set, std::vector<uint8_t>* allowed) {
+    allowed->assign(trie.vocab, 0);
+
+    // Iterative DFS: stack of (node, current set).
+    std::vector<std::pair<int, std::vector<int>>> stack;
+    stack.push_back(std::make_pair(0, set));
+
+    while (!stack.empty()) {
+        // Move the top into a local, then pop_back.
+        auto entry = std::move(stack.back());
+        stack.pop_back();
+
+        int node = entry.first;
+        const std::vector<int>& curSet = entry.second;
+
+        for (size_t ki = 0; ki < trie.nodes[node].kids.size(); ++ki) {
+            uint8_t byte = trie.nodes[node].kids[ki].first;
+            int child = trie.nodes[node].kids[ki].second;
+
+            std::vector<int> next;
+            if (!Gram_Step(g, curSet, byte, &next)) continue;
+
+            // Every id in the child's ids gets allowed[id] = 1.
+            for (size_t ii = 0; ii < trie.nodes[child].ids.size(); ++ii) {
+                (*allowed)[trie.nodes[child].ids[ii]] = 1;
+            }
+            stack.push_back(std::make_pair(child, std::move(next)));
+        }
+    }
+
+    // If eos is in range and the set is accepting, allow eos.
+    if (trie.eos >= 0 && trie.eos < trie.vocab && Gram_Accepting(g, set)) {
+        (*allowed)[trie.eos] = 1;
+    }
+}
+
+// Advance by one token's bytes. Returns false when not allowed.
+bool GMask_Advance(const LlmGrammar& g, const LlmTokenizer& t, const std::vector<int>& set, int32_t id, std::vector<int>* out) {
+    // EOS handling: leaves the set as it is, succeeds only when accepting.
+    if (id == t.eos && t.eos >= 0) {
+        *out = set;
+        return Gram_Accepting(g, set);
+    }
+
+    // id must be in range with type 1 or 6.
+    if (id < 0 || id >= static_cast<int32_t>(t.tokens.size())) return false;
+    if (t.types[id] != 1 && t.types[id] != 6) return false;
+    if (t.raw[id].empty()) return false;
+
+    // Walk raw[id]'s bytes with two alternating vectors (never the same vector as in and out).
+    std::vector<int> curA = set;
+    std::vector<int> curB;
+    std::vector<int>* cur = &curA;
+    std::vector<int>* nxt = &curB;
+
+    for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+        uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+        if (!Gram_Step(g, *cur, byte, nxt)) {
+            out->clear();
+            return false;
+        }
+        // *nxt now holds the result; swap pointers so cur points to it next iteration.
+        std::swap(cur, nxt);
+    }
+
+    *out = *cur;
+    return true;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+
+class LlmGMask : public ::testing::Test {
+protected:
+    void SetUp() override {
+        Tok_FixtureParts(&tokens, &merges, &types);
+        // Find first type-3 token for eos.
+        int32_t eosId = -1;
+        for (size_t i = 0; i < types.size(); ++i) {
+            if (types[i] == 3) { eosId = static_cast<int32_t>(i); break; }
+        }
+        ASSERT_GE(eosId, 0);
+        std::string err;
+        ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, eosId, -1, &t, &err)) << err;
+        GMask_BuildTrie(t, &trie);
+    }
+
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    LlmTokenizer t;
+    GTrie trie;
+};
+
+}  // namespace
+
+TEST_F(LlmGMask, BasicAltGrammar) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" | \"ac\"", "root", &g, &err)) << err;
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+
+    std::vector<uint8_t> allowed;
+    GMask_Compute(g, trie, set, &allowed);
+
+    // At the start, every allowed token's raw must be "a", "ab" or "ac".
+    for (int id = 0; id < trie.vocab; ++id) {
+        if (allowed[id]) {
+            const std::string& raw = t.raw[id];
+            EXPECT_TRUE(raw == "a" || raw == "ab" || raw == "ac")
+                << "id " << id << " raw = " << raw;
+        }
+    }
+
+    // byteId['a'] allowed.
+    EXPECT_EQ(allowed[t.byteId['a']], 1);
+    // byteId['z'] not allowed.
+    EXPECT_EQ(allowed[t.byteId['z']], 0);
+    // eos not allowed.
+    EXPECT_EQ(allowed[trie.eos], 0);
+
+    // After GMask_Advance of byteId['a'] then byteId['c']: eos allowed, no other token.
+    std::vector<int> set1;
+    ASSERT_TRUE(GMask_Advance(g, t, set, t.byteId['a'], &set1));
+
+    std::vector<int> set2;
+    ASSERT_TRUE(GMask_Advance(g, t, set1, t.byteId['c'], &set2));
+
+    std::vector<uint8_t> allowed2;
+    GMask_Compute(g, trie, set2, &allowed2);
+
+    // eos allowed.
+    EXPECT_EQ(allowed2[trie.eos], 1);
+    // No other token allowed.
+    for (int id = 0; id < trie.vocab; ++id) {
+        if (id == trie.eos) continue;
+        EXPECT_EQ(allowed2[id], 0) << "id " << id << " should not be allowed";
+    }
+}
+
+TEST_F(LlmGMask, StarGrammar) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"x\"*", "root", &g, &err)) << err;
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+
+    std::vector<uint8_t> allowed;
+    GMask_Compute(g, trie, set, &allowed);
+
+    // eos allowed at the start (empty match is accepting).
+    EXPECT_EQ(allowed[trie.eos], 1);
+
+    // After byteId['x'].
+    std::vector<int> set1;
+    ASSERT_TRUE(GMask_Advance(g, t, set, t.byteId['x'], &set1));
+
+    std::vector<uint8_t> allowed1;
+    GMask_Compute(g, trie, set1, &allowed1);
+
+    // eos allowed after byteId['x'].
+    EXPECT_EQ(allowed1[trie.eos], 1);
+}
+
+TEST_F(LlmGMask, AdvanceFailsOnBadByte) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" | \"ac\"", "root", &g, &err)) << err;
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+
+    // GMask_Advance fails for byteId['z'] at the start.
+    std::vector<int> out;
+    EXPECT_FALSE(GMask_Advance(g, t, set, t.byteId['z'], &out));
+    EXPECT_TRUE(out.empty());
+}
+
+TEST_F(LlmGMask, ConsistencyOverVocab) {
+    LlmGrammar g;
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-c]{1,4} \"!\"", "root", &g, &err)) << err;
+
+    std::vector<int> set;
+    Gram_Start(g, &set);
+
+    std::vector<uint8_t> allowed;
+    GMask_Compute(g, trie, set, &allowed);
+
+    // For every id with types 1 or 6 and non-empty raw, allowed[id] != 0 iff GMask_Advance succeeds.
+    for (int id = 0; id < trie.vocab; ++id) {
+        if (t.types[id] != 1 && t.types[id] != 6) continue;
+        if (t.raw[id].empty()) continue;
+
+        std::vector<int> out;
+        bool advanceOk = GMask_Advance(g, t, set, static_cast<int32_t>(id), &out);
+        EXPECT_EQ(allowed[id] != 0, advanceOk)
+            << "id " << id << " raw = " << t.raw[id];
+    }
+}
+
+#endif  // RAYLIBGAME_UNIT_TESTS

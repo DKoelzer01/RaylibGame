@@ -44,7 +44,7 @@ SCENARIO("factory/rotation-sources") {
         std::vector<TerrainEdit> cut;
         for (float x = -10.0f; x <= 10.0f; x += 0.8f) { cut.push_back({ At(x, -1.0f), 1.4f, -1.0f, true }); cut.push_back({ At(x, 0.2f), 1.4f, -1.0f, true }); }
         for (int k = 0; k < 4; ++k) cut.push_back({ At(14.0f, -3.0f - 2.5f * k), 4.0f, -1.0f, true });
-        ApplyTerrainEdits(*c.body, cut.data(), cut.size());
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         Fluid::AddSource(*c.body, At(-9.5f, -2.2f), 0, 1.0f, 1.5f);
         // The wheel: cells x -1..1 (x -0.5..1 m), y -4..-2 (-2..-0.5 m: its bottom in the stream), z 0; its hub at (0, -3, 0).
         // A shaft on the hub out to z 1 (in the trench's side: parts stand in the ground).

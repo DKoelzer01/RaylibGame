@@ -82,6 +82,19 @@ stone_pickaxe    | Stone pickaxe    | tool | 140,135,130 | Mines stone, ice and 
 stone_shovel     | Stone shovel     | tool | 150,130,110 | Digs dirt, sand, gravel and snow faster and wider than bare hands.
 stone_axe        | Stone axe        | tool | 150,120,100 | Fells trees in half the swings.
 wooden_shield    | Wooden shield    | tool | 160,115, 70 | Put it in the off-hand cell (inventory) and hold RMB to block: stops three quarters of a hit from the front, for stamina.
+# (#1220) Armour pieces (composed classes): a plate, a lining and fittings in its parts; the stats come from armour_materials.txt.
+armour_head      | Armour helm      | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
+armour_chest     | Armour cuirass   | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
+armour_legs      | Armour greaves   | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
+armour_feet      | Armour boots     | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
+bronze_plate     | Bronze plate     | 64 | 205,150, 75 | Armour plate: forge it at an anvil from bronze, or assemble a piece (Tab).
+leather_plate    | Leather plate    | 64 | 140, 95, 60 | Armour plate: cut it from hide, or assemble a piece (Tab).
+fibre_lining     | Fibre lining     | 64 | 170,190,110 | Armour lining: twist plant fibre into a soft layer.
+leather_lining   | Leather lining   | 64 | 140, 95, 60 | Armour lining: a soft leather layer against the suit.
+leather_fittings | Leather fittings | 64 | 140, 95, 60 | Armour fittings: straps and buckles that hold a piece together.
+bronze_fittings  | Bronze fittings  | 64 | 205,150, 75 | Armour fittings: cast at an anvil from bronze.
+iron_fittings    | Iron fittings    | 64 | 175,170,175 | Armour fittings: forged at an anvil from iron.
+steel_fittings   | Steel fittings   | 64 | 125,128,140 | Armour fittings: forged at an anvil from steel.
 iron_pickaxe     | Iron pickaxe     | tool | 175,170,175 | Mines bauxite too; a bigger bite than stone.
 crowbar          | Crowbar          | tool | 120,118,124 | Pries open a sealed vault in a ruin (hold E on it). Kept after use.
 iron_shovel      | Iron shovel      | tool | 175,165,155 | A wider, faster shovel.
@@ -405,3 +418,8 @@ mv_heating_coil  | MV heating coil  | 64  | 200,190,140 | A nickel heating coil.
 hv_motor         | HV motor         | 64  | 170,185,200 | An HV motor: steel rods, an aluminium winding. HV machines that move have one or two.
 hv_pump          | HV pump          | 64  | 150,170,195 | An HV motor driving a valve: refineries, HV chemistry.
 hv_heating_coil  | HV heating coil  | 64  | 210,200,160 | A nickel coil on an aluminium former: the arc furnace and the HV electric furnace.
+shard_uncommon | Uncommon shard | 200 | 90,200,90   | Rarity shard salvaged from an Uncommon item. Pays for a chosen affix at the gear bench (an anvil).
+shard_rare     | Rare shard     | 200 | 80,140,240  | Rarity shard salvaged from a Rare item.
+shard_epic     | Epic shard     | 200 | 170,90,220  | Rarity shard salvaged from an Epic item.
+shard_mythic   | Mythic shard   | 200 | 240,150,40  | Rarity shard salvaged from a Mythic item.
+shard_ancient  | Ancient shard  | 200 | 230,60,60   | Rarity shard salvaged from an Ancient item.

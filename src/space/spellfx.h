@@ -14,6 +14,8 @@
 #include <vector>
 #include <raylib.h>
 
+#include "dvec3.h"
+
 class Planetoid;
 class Scene;
 
@@ -76,3 +78,7 @@ void SpellFx_Draw3D(Scene& world);
 int SpellFx_MarkCount();
 int SpellFx_MarksDrawn(); // tests: mark quads (lit and glow passes) past the view cull in the last SpellFx_Draw3D
 void SpellFx_Clear();
+// (#2918) Dots along a flight path, every spacingM metres of path length from its start (the first at distance 0, so a path
+// whose length is a whole number of spacings gets its end point too), at most maxOut; returns the count. n < 2, spacingM <= 0
+// or maxOut <= 0: 0. Pure: the aim preview draws one quad on each.
+int SpellFx_AimDots(const DVec3* pts, int n, float spacingM, DVec3* out, int maxOut);

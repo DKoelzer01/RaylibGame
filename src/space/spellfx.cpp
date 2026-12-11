@@ -1,9 +1,16 @@
 #include "spellfx.h"
 
 #include "locallights.h"
+#include "magicsight.h"
+#include "menus.h"
 #include "particles.h"
+#include "player.h"
+#include "playersession.h"
 #include "scene.h"
+#include "spellcarriers.h"
+#include "spellhost.h"
 #include "spellicons.h"
+#include "spellworld.h"
 #include "voxel.h"
 #include "worldtypes.h"
 
@@ -534,15 +541,101 @@ static void DrawWindUp(Scene& world) {
     rlEnableDepthTest();
 }
 
+int SpellFx_AimDots(const DVec3* pts, int n, float spacingM, DVec3* out, int maxOut) {
+    if (!pts || !out || n < 2 || spacingM <= 0.0f || maxOut <= 0) return 0;
+    int count = 0;
+    double next = 0.0;   // path distance of the next dot
+    double walked = 0.0; // path length up to the start of the current segment
+    for (int i = 1; i < n && count < maxOut; ++i) {
+        const double dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y, dz = pts[i].z - pts[i - 1].z;
+        const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len <= 0.0) continue;
+        while (count < maxOut && next <= walked + len + 1e-9) {
+            const double t = std::clamp((next - walked) / len, 0.0, 1.0);
+            out[count++] = DVec3(pts[i - 1].x + dx * t, pts[i - 1].y + dy * t, pts[i - 1].z + dz * t);
+            next += spacingM;
+        }
+        walked += len;
+    }
+    return count;
+}
+
+// (#2918) The aim preview: a dotted arc along the first bolt of the held focus's selected spell, from the eye to where it lands (a
+// bigger dot there). Off unless Settings > Gameplay > Spell aim preview. Additive quads facing the camera, hidden behind terrain.
+static void DrawAimPreview(Scene& world) {
+    // Dot half-sizes as angles (radians): a dot's size grows with its distance, so near and far dots look alike (a fixed 0.06 m
+    // dot 2 m out was a large square, 30 m out a hairline; capture 2026-12-04). GUESS values, tuned on 960x540 captures.
+    constexpr float kSpacingM = 1.5f, kDotHalfRad = 0.003f, kHitHalfRad = 0.008f;
+    constexpr float kNearM = 3.0f; // dots nearer the camera are skipped: they sit on the crosshair
+    constexpr Color kTint = { 200, 170, 255, 170 };                           // the wind-up's violet
+    if (!settings.aimPreview) return;
+    Player& pl = LocalSession().player;
+    if (!pl.nearest) return;
+    const std::string program = SpellHost_ProgramOf(&world, kSpellLocalCaster, MagicSight_CastSlot());
+    if (program.empty()) return;
+    SpellCtx ctx;
+    if (!SpellWorld_AimCtx(world, kSpellLocalCaster, ctx)) return;
+    DVec3 pts[128];
+    bool hit = false;
+    const int n = SpellCarriers_PreviewArc(program, ctx, pts, 128, &hit);
+    if (n < 2) return;
+    DVec3 dots[64];
+    const int nd = SpellFx_AimDots(pts, n, kSpacingM, dots, 64);
+    if (nd <= 0) return;
+    const Camera3D& cam = world.camera;
+    const Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    const Vector3 r = Vector3Normalize(Vector3CrossProduct(f, cam.up));
+    const Vector3 u = Vector3CrossProduct(r, f);
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask(); // the depth test stays on: terrain in front hides the arc
+    rlDisableBackfaceCulling();
+    BeginBlendMode(BLEND_ADDITIVE);
+    rlSetTexture(0);
+    rlBegin(RL_QUADS);
+    rlColor4ub(kTint.r, kTint.g, kTint.b, kTint.a);
+    for (int i = 0; i < nd; ++i) {
+        // Through double: exact 60 km out, the corners as small float offsets on the centre (as DrawMarks).
+        const Vector3 at = (pl.nearest->toWorldD(dots[i]) - world.renderOrigin).toFloat();
+        const float dist = Vector3Distance(at, cam.position);
+        if (dist < kNearM) continue;
+        const float h = dist * ((hit && i == nd - 1) ? kHitHalfRad : kDotHalfRad);
+        const Vector3 a = Vector3Scale(r, h), b = Vector3Scale(u, h);
+        rlVertex3f(at.x - a.x - b.x, at.y - a.y - b.y, at.z - a.z - b.z);
+        rlVertex3f(at.x + a.x - b.x, at.y + a.y - b.y, at.z + a.z - b.z);
+        rlVertex3f(at.x + a.x + b.x, at.y + a.y + b.y, at.z + a.z + b.z);
+        rlVertex3f(at.x - a.x + b.x, at.y - a.y + b.y, at.z - a.z + b.z);
+    }
+    rlEnd();
+    rlDrawRenderBatchActive();
+    EndBlendMode();
+    rlEnableBackfaceCulling();
+    rlEnableDepthMask();
+}
+
 // Called once from onDraw3DLate (main.cpp): after the glass, before the particles over the marks.
 void SpellFx_Draw3D(Scene& world) {
     DrawMarks(world);
     DrawRings(world);
     DrawWindUp(world);
+    DrawAimPreview(world);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+TEST(SpellFx, AimDotsSpaceThePathEvenly) {
+    DVec3 out[10];
+    const DVec3 line[] = { DVec3(0, 0, 0), DVec3(10, 0, 0) };
+    ASSERT_EQ(SpellFx_AimDots(line, 2, 2.5f, out, 10), 5);
+    for (int i = 0; i < 5; ++i) { EXPECT_NEAR(out[i].x, 2.5 * i, 1e-9); EXPECT_NEAR(out[i].y, 0.0, 1e-9); }
+    const DVec3 bent[] = { DVec3(0, 0, 0), DVec3(3, 0, 0), DVec3(3, 4, 0) };
+    ASSERT_EQ(SpellFx_AimDots(bent, 3, 2.0f, out, 10), 4);
+    EXPECT_NEAR(out[1].x, 2.0, 1e-9); EXPECT_NEAR(out[1].y, 0.0, 1e-9);
+    EXPECT_NEAR(out[2].x, 3.0, 1e-9); EXPECT_NEAR(out[2].y, 1.0, 1e-9);
+    EXPECT_NEAR(out[3].x, 3.0, 1e-9); EXPECT_NEAR(out[3].y, 3.0, 1e-9);
+    EXPECT_EQ(SpellFx_AimDots(line, 1, 2.5f, out, 10), 0);
+    EXPECT_EQ(SpellFx_AimDots(line, 2, 0.0f, out, 10), 0);
+    EXPECT_EQ(SpellFx_AimDots(line, 2, 2.5f, out, 2), 2);
+}
 TEST(SpellFx, LoadsTheBurstTableAndRejectsBadLines) {
     std::string err;
     ASSERT_TRUE(SpellFx_LoadText("# c\nburst bu | fire | colour ffb040 | count 24 | size 0.25\nburst bu | smoke | count 8\nburst ch | spark\n", err)) << err;

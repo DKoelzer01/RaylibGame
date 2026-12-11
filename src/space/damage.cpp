@@ -4,6 +4,18 @@
 #include <algorithm>
 #include <cstdlib>
 
+namespace {
+
+// The resisted value of one component (#3475): same resistance step as Damage_Apply, but the flat armour and the
+// 10% floor are left to the caller, which subtracts armour once from the sum and floors the total.
+float Damage_ResistedPart(float amount, DamageType type, const Resistances& res) {
+    if (amount <= 0.0f) return 0.0f;
+    const int ti = std::clamp((int)type, 0, (int)DamageType::Count - 1);
+    return amount * (1.0f - std::clamp(res.r[ti], -1.0f, 1.0f)); // (#1228) below 0: a weakness (-0.5: x1.5)
+}
+
+} // namespace
+
 using namespace StatusTune;
 
 bool Combat1_On() {
@@ -40,6 +52,16 @@ float Damage_Apply(float amount, DamageType type, const Resistances& res, bool i
     const float resisted = amount * (1.0f - std::clamp(res.r[ti], -1.0f, 1.0f)); // (#1228) below 0: a weakness (-0.5: x1.5)
     const float afterArmour = ignoresArmour ? resisted : resisted - std::max(0.0f, res.armour);
     return std::max(amount * kMinDamageShare, afterArmour);
+}
+
+float Damage_ApplyEvent(float amount, DamageType type, float extra, DamageType extraType, const Resistances& res, bool ignoresArmour) {
+    if (extra <= 0.0f) return Damage_Apply(amount, type, res, ignoresArmour);
+    // (#3475) A two-part hit: each part is resisted on its own type, the parts are summed, flat armour is subtracted
+    // once from the sum and the 10% floor applies to the total (not once per part).
+    const float rawPrimary = std::max(amount, 0.0f);
+    const float resisted = Damage_ResistedPart(amount, type, res) + Damage_ResistedPart(extra, extraType, res);
+    const float afterArmour = ignoresArmour ? resisted : resisted - std::max(0.0f, res.armour);
+    return std::max((rawPrimary + extra) * kMinDamageShare, afterArmour);
 }
 
 StatusKind Status_FromHit(DamageType type, StatusKind explicitStatus, bool heavy, bool fromBehind, bool bite) {
@@ -151,6 +173,56 @@ TEST(Damage, FormulaResistanceArmourAndFloor) {
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Heat, res), 2.0f);              // immune still takes the floor
     Resistances weak; weak.r[(int)DamageType::Blunt] = -0.5f;
     EXPECT_FLOAT_EQ(Damage_Apply(20.0f, DamageType::Blunt, weak), 30.0f);           // (#1228) a weakness: x1.5
+}
+
+// (#3368) A hit's second component: resisted on its own type, and nothing at all when there is none.
+TEST(Damage, SecondComponentIsResistedOnItsOwnType) {
+    Resistances res; res.r[(int)DamageType::Slash] = 0.2f; res.r[(int)DamageType::Heat] = 0.5f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 4.0f, DamageType::Heat, res), 10.0f); // 8 + 2
+}
+
+TEST(Damage, NoSecondComponentIsTheSameAsBefore) {
+    struct Case { float amount; DamageType type; Resistances res; bool ignoresArmour; float expect; };
+    const Case cases[] = {
+        { 20.0f, DamageType::Blunt, {}, false, 20.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), false, 7.0f },
+        { 20.0f, DamageType::Slash, [] { Resistances r; r.r[(int)DamageType::Slash] = 0.5f; r.armour = 3.0f; return r; }(), true, 10.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.armour = 100.0f; return r; }(), false, 2.0f },
+        { 20.0f, DamageType::Blunt, [] { Resistances r; r.r[(int)DamageType::Blunt] = -0.5f; return r; }(), false, 30.0f },
+    };
+    for (const Case& c : cases) {
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), Damage_Apply(c.amount, c.type, c.res, c.ignoresArmour));
+        EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), c.expect);
+    }
+}
+
+// (#3475) Flat armour applies once, on the sum of the two resisted parts, not once per part.
+TEST(Damage, ArmourAppliesOnceToTheSum) {
+    Resistances res;
+    res.armour = 3.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(6.0f, DamageType::Slash, 1.5f, DamageType::Heat, res), 4.5f); // 6 + 1.5 - 3, armour once (was 3.15)
+    res.r[(int)DamageType::Heat] = 0.5f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 4.0f, DamageType::Heat, res), 9.0f); // 10 + 2 - 3
+}
+
+// (#3475) The 10% floor applies to the total of the two parts, not once per part.
+TEST(Damage, FloorAppliesToTheTotal) {
+    Resistances res;
+    res.armour = 100.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(6.0f, DamageType::Slash, 1.5f, DamageType::Heat, res), 0.75f); // 10% of 7.5
+    res.armour = 5.0f;
+    res.r[(int)DamageType::Heat] = 1.0f; // immune: the second part contributes nothing
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 10.0f, DamageType::Heat, res), 5.0f); // 10 + 0 - 5; base code gave 6
+}
+
+// (#3475) With no second component the result is exactly Damage_Apply: armour once, as before.
+TEST(Damage, SingleComponentWithArmourUnchanged) {
+    Resistances res;
+    res.r[(int)DamageType::Slash] = 0.5f;
+    res.armour = 3.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, 0.0f, DamageType::Heat, res), 7.0f);
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, 0.0f, DamageType::Heat, res, true), 10.0f); // ignoring armour
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, -1.0f, DamageType::Heat, res), 7.0f);       // no second part
 }
 
 TEST(Damage, StatusFromHit) {

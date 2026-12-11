@@ -1,0 +1,12 @@
+# Gems (#2232, #1219): what a socket takes and what a set gem does to the copy. Adding a gem is a data line here.
+# id | label | status | durability x | damage x | poise x | mine tier
+# status: none, burn, chill, shock, bleed, poison (the StatusKind words; melee.cpp maps them). The x fields multiply
+# the copy's stat (1 = no change); the mine tier is added to a tool's mining tier (clamped 1..4); weapons have none.
+ruby | Ruby (burns) | burn | 1 | 1 | 1 | 0
+sapphire | Sapphire (chills) | chill | 1 | 1 | 1 | 0
+emerald | Emerald (+25% durability) | none | 1.25 | 1 | 1 | 0
+amethyst | Amethyst (shocks) | shock | 1 | 1 | 1 | 0
+quartz | Quartz (+50% poise damage) | none | 1 | 1 | 1.5 | 0
+peridot | Peridot (poisons) | poison | 1 | 1 | 1 | 0
+obsidian | Obsidian (+15% damage, bleeds, -15% durability) | bleed | 0.85 | 1.15 | 1 | 0
+diamond | Diamond (+50% durability, mines one tier harder) | none | 1.5 | 1 | 1 | 1

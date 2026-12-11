@@ -28,6 +28,7 @@
 // from it and the generated water at every level of detail, and the chunks the changes touch redraw their water.
 
 #include <raylib.h>
+#include "dvec3.h"
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -44,6 +45,10 @@ namespace Fluid {
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
     void Update(Scene& world, float dt);
+    // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
+    // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
+    // wall-clock world work, and against the absolute grid a pour at the same step time landed on a different tick each run.
+    void LockstepAnchor();
     // A terrain edit on a body (body-local centre, radius): wakes water there, refreshes solidity, and
     // starts a site if the edit opens space next to water. `adds`: the edit adds ground; into a river's water it
     // releases that reach (#361): the river there is simulated, fed upstream at its discharge and drained downstream,
@@ -115,7 +120,9 @@ namespace Fluid {
     float PourDropped();                                                                       // m^3 pours found no room for, in all (#766)
     // The mass ledger (#1885): m^3 the CPU side added or removed since the start, by cause. Not in it: the kernels' own
     // changes (source cells held at their level, sinks, kernel evaporation; RAYLIBGAME_FLUID_NOEVAP=1 turns evaporation off).
-    struct Ledger { double poured = 0.0, taken = 0.0, takenFree = 0.0, spring = 0.0, dried = 0.0; };
+    // displaced (#3394): ground added into wet cells pushed water into the cells beside and above; this is what found no room
+    // within reach and was lost. Volume now = poured - taken - dried - displaced (+ sources and sinks).
+    struct Ledger { double poured = 0.0, taken = 0.0, takenFree = 0.0, spring = 0.0, dried = 0.0, displaced = 0.0; };
     Ledger GetLedger();
     float FluidAt(const Planetoid& body, Vector3 local, float radius, int kind);          // m^3 of moving fluid of a kind within radius
     int KindAt(const Planetoid& body, Vector3 local, float radius);                      // the most plentiful non-water kind there, or -1
@@ -136,6 +143,7 @@ namespace Fluid {
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
         double otherVolume = 0.0;             // m^3 of other fluids (oil, ...)
         double stepMs = 0.0, maxStepMs = 0.0, meshMs = 0.0;
+        int classified = 0; double classifyMs = 0.0; // (#3511) the last step job: bricks it classified, and the wall ms that took (inside stepMs)
         long long steps = 0;
         long long dbg[4] = {};     // tests: cell changes in the last tick by kind (down, side, source refill, levelling)
         long long dbgTotal[4] = {}; // the same since the start
@@ -161,6 +169,57 @@ namespace Fluid {
     std::string DebugCell(const Planetoid& body, Vector3 local); // tests: "fill N flags SRTD"
     std::string DebugAwake();   // tests (#935): pending and awake bricks by state
     bool SteadyAt(const Planetoid& body, Vector3 local); // tests (#1131): the brick holding that point is in steady flow (#674)
+    float DrawnCurrentAt(const Planetoid& body, Vector3 local); // tests (#3417): the solver's current drawn there, m/s; -1: none published
+    // The water surface's tiles (#3450, RAYLIBGAME_WATER_HF=1; all 0 with it off): per-brick column records a later phase
+    // draws from. The check* counts are filled only with RAYLIBGAME_WATER_HF_CHECK=1 in lockstep: every tick the tile buffer is
+    // downloaded and compared with the C++ records ("GPU and C++ column records are equal").
+    struct TileStats {
+        int tiles = 0, capacity = 0;      // tiles held by bricks / the store's size (1024 growing to 4096)
+        bool onGpu = false;               // the tile buffer exists (it needs compute)
+        long long refused = 0;            // tile requests refused at 4096
+        long long syncs = 0;              // ticks the store was synced
+        long long uploadBytes = 0;        // bytes the CPU uploaded for it since the start (records, neighbour words, the flow pack's tile list)
+        long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
+        long long gpuTiles = 0;           // tiles written by the GPU's flow pack
+        long long checks = 0;             // ticks compared
+        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
+        long long mismatches = 0;         // columns whose tile record differs from the C++ record
+        long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start
+    };
+    TileStats GetTileStats();
+    // The height surface drawn from the tiles (#3451, phase 2 of #3449; waterhf.cpp): on with RAYLIBGAME_WATER_HF=1 and
+    // RAYLIBGAME_WATER_HF_DRAW=1 (both off by default).
+    bool SurfaceDrawOn();
+    // One tile to draw: its place in the tile buffer and its brick. The brick's +x, +y, +z are its site's east, north and
+    // up: "up" is the direction from the body's centre at the SITE's origin, not at the brick (a site reaches 256 m).
+    struct SurfaceTile {
+        int tile = 0;
+        uint64_t body = 0;
+        DVec3 origin{};          // the brick's low corner, body-local (doubles: tens of km from the body's centre)
+        Vector3 e{}, n{}, u{};   // the site's unit axes, body-local
+    };
+    // Main thread, for the draw: the tile buffer (a GL buffer of uint32, kTileWords a tile; 0: none) and the tiles that
+    // hold a brick, as of the last tick's sync. `tiles` stays valid until the next Update or Reset; null with the switch off.
+    struct SurfaceTiles { unsigned buffer = 0; int capacity = 0; const std::vector<SurfaceTile>* tiles = nullptr; };
+    SurfaceTiles GetSurfaceTiles();
+    // Phase 3 of #3449 (#3452; RAYLIBGAME_WATER_HF_BLEND=1 with the two switches above, default off): the height surface is
+    // drawn blended from each tile's previous records to its current ones, over the time between two ticks (one tick, 25 ms,
+    // behind the simulation). A tile written in tick `tick` blends by `alpha` (0: its previous records, 1: its current
+    // ones); a tile not written in that tick draws its current ones. Without the switch alpha is 1 for every tile.
+    bool SurfaceBlendOn();
+    struct SurfaceBlendState { uint32_t tick = 0; float alpha = 1.0f; };
+    SurfaceBlendState SurfaceBlend(); // main thread: the last synced tick and how far the clock is into the interval to the next
+    // Phase 4 of #3449 (#3453; RAYLIBGAME_WATER_HF_HANDOVER=1 with the switches above, default off): the marched mesh's top surface over
+    // the columns the height surface draws is not drawn first any more (a vertex flag, WaterField::Brick::hand), so the grid
+    // and the nearer marched water (falls, complex columns) claim their pixels in order; the flagged triangles are drawn last,
+    // only where nothing claimed the pixel (a column that stopped being simple, a tile out of range or capacity). Live: the
+    // flags are in the meshes whenever the draw switches are on, so this needs no remesh. SetSurfaceHandOver is for tests
+    // (-1: back to the environment's).
+    bool SurfaceHandOverOn();
+    void SetSurfaceHandOver(int on);
+    constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
+    constexpr uint32_t kNoTile = 0xFFFFFFFFu;
 }
 
 #endif

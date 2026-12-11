@@ -1,9 +1,11 @@
 // Combat step 2 (#1216): see melee.h.
 #include "melee.h"
 #include "composed.h"
+#include "gear.h"
 #include "tools.h"
 #include "itemdata.h"
 #include "combat.h"
+#include "rangedweapons.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -46,7 +48,7 @@ float Weapon_TimeScale(const std::string& id, const std::string& data) {
     if (!Composed_Is(id)) return 1.0f;
     const ComposedStats s = Composed_Stats(id, data), ref = Composed_Stats(id, Composed_MakeData("iron"));
     if (!s.valid || !ref.valid || ref.weight <= 0.0f) return 1.0f;
-    return std::clamp(powf(s.weight / ref.weight, 0.35f), 0.85f, 1.2f); // GUESS: the exponent and the clamp (#1219)
+    return std::clamp(powf(s.weight / ref.weight, 0.35f), 0.85f, 1.2f) / (1.0f + s.mods.get("atk_speed")); // GUESS: the exponent and the clamp (#1219)
 }
 
 WeaponSpec Weapon_SpecOf(const std::string& id, const std::string& data) {
@@ -56,22 +58,66 @@ WeaponSpec Weapon_SpecOf(const std::string& id, const std::string& data) {
     return w;
 }
 
+// (#2232) A gems.txt status word as the hit's StatusKind; "none" and anything unknown: None.
+static StatusKind GemStatusOf(const std::string& w) {
+    if (w == "burn") return StatusKind::Burn;
+    if (w == "chill") return StatusKind::Chill;
+    if (w == "shock") return StatusKind::Shock;
+    if (w == "bleed") return StatusKind::Bleed;
+    if (w == "poison") return StatusKind::Poison;
+    return StatusKind::None;
+}
+
 GemEffect Weapon_GemEffect(const std::string& id, const std::string& data) {
     GemEffect g;
     if (!Composed_Is(id)) return g;
     const ComposedStats s = Composed_Stats(id, data);
     for (const std::string& gem : s.gems) {
-        if (g.status == StatusKind::None) { // the first elemental gem sets the hit's effect (GUESS)
-            if (gem == "ruby") g.status = StatusKind::Burn;
-            else if (gem == "sapphire") g.status = StatusKind::Chill;
-            else if (gem == "amethyst") g.status = StatusKind::Shock;
-        }
-        if (gem == "quartz") g.poiseScale *= 1.5f; // GUESS
+        const GemDef* d = Composed_Gem(gem); // (#2232) the gem's row in resources/data/gems.txt
+        if (!d) continue;
+        if (g.status == StatusKind::None) g.status = GemStatusOf(d->status); // the first status gem sets the hit's effect (GUESS)
+        if (d->poise != 1.0f) g.poiseScale *= d->poise; // quartz x1.5 (GUESS)
     }
+    g.poiseScale *= 1.0f + s.mods.get("poise_dmg");
     return g;
 }
 
-DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool heavy, bool fromBehind) {
+// (#3368) The copy's added elemental damage (the add_heat, add_cold or add_energy affix, flat points per light hit): its type and amount; amount 0 when it has none. The first of heat, cold, energy that is present.
+// (#3386) A bow or sling copy reads the ranged rows through Gear_ModsOf("ranged", data).
+AddedDamage Weapon_AddedDamage(const std::string& id, const std::string& data) {
+    GearMods mods;
+    if (Composed_Is(id)) { const ComposedStats s = Composed_Stats(id, data); if (!s.valid) return {}; mods = s.mods; }
+    else if (Launcher_ForItem(id)) mods = Gear_ModsOf("ranged", data); // (#3386) a launcher copy: the `ranged` affix rows
+    else return {};
+    const float heat = mods.get("add_heat");
+    if (heat > 0.0f) return { heat, DamageType::Heat };
+    const float cold = mods.get("add_cold");
+    if (cold > 0.0f) return { cold, DamageType::Cold };
+    const float energy = mods.get("add_energy");
+    if (energy > 0.0f) return { energy, DamageType::Energy };
+    return {};
+}
+
+// (#3356) The copy's crit stats: its crit_chance affix plus the knife's base crit; crit_dmg is the bonus on the x1.5 base.
+CritStats Weapon_CritStats(const std::string& id, const std::string& data) {
+    GearMods mods;
+    if (Composed_Is(id)) { const ComposedStats s = Composed_Stats(id, data); if (s.valid) mods = s.mods; }
+    else if (Launcher_ForItem(id)) mods = Gear_ModsOf("ranged", data); // (#3386) a launcher copy: the `ranged` affix rows
+    CritStats c;
+    c.chance = mods.get("crit_chance") + (Weapon_ClassOf(id) == WeaponClass::Knife ? kKnifeBaseCrit : 0.0f);
+    c.bonus = mods.get("crit_dmg");
+    return c;
+}
+
+// (#3351) A light swing's stamina cost scaled by the copy's stamina_cost affix.
+float Weapon_StaminaScale(const std::string& id, const std::string& data) {
+    if (!Composed_Is(id)) return 1.0f;
+    const ComposedStats s = Composed_Stats(id, data);
+    if (!s.valid) return 1.0f;
+    return std::clamp(1.0f - s.mods.get("stamina_cost"), 0.5f, 1.0f);
+}
+
+DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool heavy, bool fromBehind, CritStats skillCrit) {
     DamageEvent e;
     e.amount = Weapon_BaseDamage(id, data) * (heavy ? MeleeTune::kHeavyDamage : 1.0f); // (#1509) as Melee_Damage / Melee_Poise do
     e.kind = DamageKind::Melee;
@@ -82,6 +128,13 @@ DamageEvent Weapon_HitEvent(const std::string& id, const std::string& data, bool
     const GemEffect g = Weapon_GemEffect(id, data);
     if (g.status != StatusKind::None) e.status = g.status;
     e.poise *= g.poiseScale;
+    const AddedDamage ad = Weapon_AddedDamage(id, data);
+    if (ad.amount > 0.0f) {
+        e.extraAmount = ad.amount * (heavy ? MeleeTune::kHeavyDamage : 1.0f);
+        e.extraType = ad.type;
+    } // (#3368) a heavy swing scales it like the primary (GUESS)
+    CritStats cs = Weapon_CritStats(id, data); cs.chance += skillCrit.chance; cs.bonus += skillCrit.bonus; // (#3433) plus the skill perks
+    Crit_Roll(e, cs); // (#3356) both components, heavy already included
     return e;
 }
 
@@ -144,7 +197,7 @@ MeleeStep Melee_Step(MeleeState& s, const WeaponSpec& w, const MeleeInput& in, f
             if (s.t < end - 1e-6f) break;
             // The light wind-up ends: still held, it grows into a heavy (when the stamina for it is there).
             const float extra = w.stamina * (kHeavyStamina - 1.0f);
-            if (!s.heavy && in.held && in.stamina - o.cost >= extra) {
+            if (!s.heavy && in.held && !in.noHeavy && in.stamina - o.cost >= extra) { // (#3433) keystone drawback
                 s.heavy = true; o.becameHeavy = true; o.cost += extra; ++s.heavies;
                 continue;
             }
@@ -265,6 +318,19 @@ TEST(Melee, HoldingThroughTheWindUpMakesAHeavy) {
     Melee_Step(l, w, lo, kDt); lo.pressed = false; lo.stamina = 1.0f; // the swing paid: 1 left
     RunUntil(l, w, lo, [](const MeleeState& m) { return m.phase == MeleePhase::Hit; });
     EXPECT_FALSE(l.heavy);
+}
+
+TEST(Melee, NoHeavyFlagStopsTheGrowthIntoAHeavy) { // (#3433)
+    const WeaponSpec& w = Weapon_Spec(WeaponClass::Tools);
+    MeleeState s; MeleeInput in; in.pressed = true; in.held = true; in.noHeavy = true;
+    float t = 0.0f; bool heavy = false;
+    for (int i = 0; i < 120 && s.phase != MeleePhase::Hit; ++i) {
+        const MeleeStep o = Melee_Step(s, w, in, kDt); in.pressed = false; t += kDt; heavy |= o.becameHeavy;
+    }
+    EXPECT_FALSE(heavy); // no becameHeavy
+    EXPECT_FALSE(s.heavy);
+    EXPECT_EQ(s.heavies, 0);
+    EXPECT_NEAR(t, w.windUp, kDt + 1e-4f); // the light wind-up, not the grown heavy one
 }
 
 TEST(Melee, TwoLightsChainButNotThree) {
@@ -390,7 +456,7 @@ TEST(Melee, SetGemsAddTheirEffects) { // (#1219)
     const ComposedStats b = Composed_Stats("weapon_sword", ItemData::Set(Composed_MakeData("bronze"), "j", "ruby,sapphire"));
     ASSERT_EQ(b.gems.size(), 1u);
     EXPECT_EQ(b.gems[0], "ruby");
-    EXPECT_TRUE(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).gems.empty());
+    EXPECT_TRUE(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "topaz")).gems.empty());
     // An emerald: +25% durability; the tooltip lists the gems.
     const int plain = Composed_Stats("weapon_sword", steel).durability;
     EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "emerald")).durability, (int)std::lround(plain * 1.25f));
@@ -411,6 +477,40 @@ TEST(Melee, AGemSetsInAFreeSocketOnly) { // (#1219)
     const std::string steel = Composed_SetGem("weapon_sword", Composed_SetGem("weapon_sword", Composed_MakeData("steel"), "quartz"), "emerald");
     EXPECT_EQ(ItemData::Get(steel, "j"), "quartz,emerald") << "two sockets, in order";
     EXPECT_EQ(ItemData::Get(Composed_SetGem("weapon_sword", ItemData::Set(Composed_MakeData("steel"), "j", "junk"), "ruby"), "j"), "ruby") << "junk in j= is dropped";
+}
+
+// (#2232) Every gem in gems.txt sockets and changes its stat; the old five keep their #1219 numbers and labels.
+TEST(Melee, EveryGemSocketsAndChangesAStat) {
+    ASSERT_TRUE(Composed_Load());
+    const char* gems[8] = { "quartz", "amethyst", "ruby", "sapphire", "emerald", "peridot", "obsidian", "diamond" };
+    const std::string steel = Composed_MakeData("steel"); // two sockets
+    const ComposedStats plain = Composed_Stats("weapon_sword", steel);
+    const GemEffect plainG = Weapon_GemEffect("weapon_sword", steel);
+    for (const char* g : gems) {
+        const std::string s = Composed_SetGem("weapon_sword", steel, g);
+        ASSERT_FALSE(s.empty()) << g << " sockets";
+        EXPECT_EQ(ItemData::Get(s, "j"), g);
+        const ComposedStats w = Composed_Stats("weapon_sword", s);
+        const GemEffect ge = Weapon_GemEffect("weapon_sword", s);
+        EXPECT_TRUE(w.durability != plain.durability || w.damage != plain.damage || ge.status != plainG.status || ge.poiseScale != plainG.poiseScale) << g << " changes no stat";
+    }
+    // The old five: ruby burns, sapphire chills, amethyst shocks, quartz x1.5 poise, emerald x1.25 durability.
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "ruby")).status, StatusKind::Burn);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "sapphire")).status, StatusKind::Chill);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "amethyst")).status, StatusKind::Shock);
+    EXPECT_FLOAT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "quartz")).poiseScale, 1.5f);
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "emerald")).durability, (int)std::lround(plain.durability * 1.25f));
+    EXPECT_EQ(Composed_GemText("ruby"), "Ruby (burns)");
+    EXPECT_EQ(Composed_GemText("sapphire"), "Sapphire (chills)");
+    EXPECT_EQ(Composed_GemText("emerald"), "Emerald (+25% durability)");
+    EXPECT_EQ(Composed_GemText("amethyst"), "Amethyst (shocks)");
+    EXPECT_EQ(Composed_GemText("quartz"), "Quartz (+50% poise damage)");
+    // The new three (GUESS effects): peridot poisons; obsidian bleeds, x1.15 damage, x0.85 durability; diamond x1.5 durability.
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "peridot")).status, StatusKind::Poison);
+    EXPECT_EQ(Weapon_GemEffect("weapon_sword", ItemData::Set(steel, "j", "obsidian")).status, StatusKind::Bleed);
+    EXPECT_NEAR(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian")).damage, plain.damage * 1.15f, 1e-3f);
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "obsidian")).durability, (int)std::lround(plain.durability * 0.85f));
+    EXPECT_EQ(Composed_Stats("weapon_sword", ItemData::Set(steel, "j", "diamond")).durability, (int)std::lround(plain.durability * 1.5f));
 }
 
 TEST(Melee, TheServersHitEventCarriesHeavyAndFromBehind) { // (#1509)
@@ -441,5 +541,129 @@ TEST(Melee, SoftTurnClosesOnTheTarget) {
     Vector3 f{ 0, 0, 1 };
     for (int i = 0; i < 60; ++i) f = Melee_SoftTurn(f, up, to, kDt); // a second
     EXPECT_GT(Vector3DotProduct(f, to), 0.99f);
+}
+
+TEST(Melee, AtkSpeedShortensTheSwing) { // (#3351)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string r = ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "atk_speed:50");
+    EXPECT_NEAR(Weapon_TimeScale(id, r), Weapon_TimeScale(id, sword) / 1.05f, 1e-4f);
+    EXPECT_NEAR(Weapon_SpecOf(id, r).windUp, Weapon_SpecOf(id, sword).windUp / 1.05f, 1e-4f);
+}
+
+TEST(Melee, PoiseAffixScalesTheHit) { // (#3351)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string r = ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "poise_dmg:150");
+    EXPECT_NEAR(Weapon_GemEffect(id, r).poiseScale, 1.15f, 1e-4f);
+    EXPECT_NEAR(Weapon_HitEvent(id, r).poise, Weapon_HitEvent(id, sword).poise * 1.15f, 1e-3f);
+    EXPECT_NEAR(Weapon_GemEffect(id, ItemData::Set(r, "j", "quartz")).poiseScale, 1.5f * 1.15f, 1e-4f);
+}
+
+TEST(Melee, AddedElementAffixIsTheSecondComponent) { // (#3368)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string rare = ItemData::Set(sword, "r", "2");
+    const std::string heat = ItemData::Set(rare, "a", "add_heat:2000");
+    EXPECT_NEAR(Weapon_HitEvent(id, heat).extraAmount, 2.0f, 1e-4f);
+    EXPECT_EQ(Weapon_HitEvent(id, heat).extraType, DamageType::Heat);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent(id, heat).amount, Weapon_HitEvent(id, sword).amount);
+    EXPECT_EQ(Weapon_HitEvent(id, heat).type, DamageType::Slash);
+    const std::string cold = ItemData::Set(rare, "a", "add_cold:1500");
+    EXPECT_NEAR(Weapon_HitEvent(id, cold).extraAmount, 1.5f, 1e-4f);
+    EXPECT_EQ(Weapon_HitEvent(id, cold).extraType, DamageType::Cold);
+    const std::string energy = ItemData::Set(rare, "a", "add_energy:1000");
+    EXPECT_NEAR(Weapon_HitEvent(id, energy).extraAmount, 1.0f, 1e-4f);
+    EXPECT_EQ(Weapon_HitEvent(id, energy).extraType, DamageType::Energy);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent(id, sword).extraAmount, 0.0f);
+    EXPECT_FLOAT_EQ(Weapon_HitEvent(id, rare).extraAmount, 0.0f);
+    EXPECT_NEAR(Weapon_HitEvent(id, heat, true).extraAmount, 2.0f * MeleeTune::kHeavyDamage, 1e-3f);
+}
+
+TEST(Melee, AddedElementOnALauncherCopy) { // (#3386)
+    ASSERT_TRUE(Composed_Load());
+    const std::string cold = ItemData::Set(ItemData::Set("", "r", "2"), "a", "add_cold:2000");
+    const AddedDamage bow = Weapon_AddedDamage("weapon_bow", cold);
+    EXPECT_NEAR(bow.amount, 2.0f, 1e-4f);
+    EXPECT_EQ(bow.type, DamageType::Cold);
+    EXPECT_NEAR(Weapon_AddedDamage("weapon_sling", cold).amount, 2.0f, 1e-4f);
+    EXPECT_FLOAT_EQ(Weapon_AddedDamage("weapon_bow", "").amount, 0.0f) << "a plain bow adds nothing";
+    EXPECT_FLOAT_EQ(Weapon_AddedDamage("stick_not_a_weapon", cold).amount, 0.0f) << "not a launcher, not composed";
+}
+
+TEST(Melee, StaminaScale) { // (#3351)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    EXPECT_FLOAT_EQ(Weapon_StaminaScale(id, sword), 1.0f) << "no affix";
+    EXPECT_NEAR(Weapon_StaminaScale(id, ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "stamina_cost:50")), 0.95f, 1e-4f);
+    EXPECT_NEAR(Weapon_StaminaScale(id, ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "stamina_cost:900")), 0.802f, 1e-3f)
+        << "read-clamped to 1.1 x the table's top (0.18), so 1 - 0.198";
+    EXPECT_FLOAT_EQ(Weapon_StaminaScale("iron_pickaxe", ""), 1.0f) << "not composed";
+}
+
+TEST(Melee, DamageAffixReachesTheHitEvent) { // (#3351)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string r = ItemData::Set(ItemData::Set(sword, "r", "2"), "a", "dmg_pct:100");
+    EXPECT_NEAR(Weapon_BaseDamage(id, r), 9.0f * 1.1f, 1e-3f);
+    EXPECT_NEAR(Weapon_HitEvent(id, r).amount, 9.9f, 1e-3f);
+    EXPECT_NEAR(Weapon_HitEvent(id, ItemData::Set(r, "w", "99999")).amount, 9.0f, 1e-3f) << "worn out: the affixes switch off";
+}
+
+TEST(Melee, CritKnifeHasABaseChance) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_NEAR(Weapon_CritStats("weapon_knife", Composed_MakeData("flint")).chance, kKnifeBaseCrit, 1e-6f);
+    EXPECT_FLOAT_EQ(Weapon_CritStats("weapon_sword", Composed_MakeData("flint")).chance, 0.0f) << "only knives have the base crit";
+}
+
+TEST(Melee, CritAffixesAddToTheChanceAndDamage) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string crit = ItemData::Set(sword, "a", "crit_chance:50000,crit_dmg:50000"); // both clamp at their tier max
+    const CritStats s = Weapon_CritStats("weapon_sword", crit);
+    EXPECT_GT(s.chance, 0.05f);
+    EXPECT_GT(s.bonus, 0.2f);
+}
+
+TEST(Melee, CritHitEventMultipliesBothComponents) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    const std::string crit = ItemData::Set(sword, "a", "crit_chance:50000,crit_dmg:50000,add_heat:2000");
+    const std::string plain = ItemData::Set(sword, "a", "add_heat:2000");
+    const CritStats s = Weapon_CritStats(id, crit);
+    Crit_Seed(1);
+    DamageEvent hit; bool found = false;
+    for (int i = 0; i < 400 && !found; ++i) { hit = Weapon_HitEvent(id, crit); found = hit.crit; }
+    ASSERT_TRUE(found) << "no crit in 400 hits";
+    const DamageEvent base = Weapon_HitEvent(id, plain);
+    EXPECT_NEAR(hit.amount / base.amount, kCritBaseMultiplier + s.bonus, 1e-3f);
+    EXPECT_NEAR(hit.extraAmount / base.extraAmount, kCritBaseMultiplier + s.bonus, 1e-3f);
+}
+
+TEST(Melee, CritNoneWithoutChance) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string sword = Composed_MakeData("bronze");
+    const std::string id = "weapon_sword";
+    bool any = false;
+    for (int i = 0; i < 200; ++i) any |= Weapon_HitEvent(id, sword).crit;
+    EXPECT_FALSE(any) << "no crit_chance: nothing rolls";
+    EXPECT_FLOAT_EQ(Weapon_HitEvent(id, sword).amount, Weapon_BaseDamage(id, sword));
+}
+
+TEST(Melee, CritSameSeedSameHits) { // (#3356)
+    ASSERT_TRUE(Composed_Load());
+    const std::string id = "weapon_knife", data = Composed_MakeData("flint");
+    std::vector<bool> a, b;
+    Crit_Seed(9);
+    for (int i = 0; i < 100; ++i) a.push_back(Weapon_HitEvent(id, data).crit);
+    Crit_Seed(9);
+    for (int i = 0; i < 100; ++i) b.push_back(Weapon_HitEvent(id, data).crit);
+    EXPECT_EQ(a, b) << "the shared generator repeats for a given seed";
 }
 #endif

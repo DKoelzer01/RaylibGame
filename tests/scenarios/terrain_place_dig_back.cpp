@@ -41,6 +41,7 @@ SCENARIO("terrain/place-dig-back") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         for (float side = -6.0f; side <= 12.0f; side += 6.0f) if (!AimAhead(c, side)) return false;
         terrainTool.creative = false;
+        EditCursor logAt = c.body->editLog.head(); // (#3343) the strokes below must record their cause through the game's own path
         SkillState& sk = LocalSession().skills;
         const SkillState saved = sk;
         struct Case { const char* filler; const char* tool; bool perks; };
@@ -76,6 +77,10 @@ SCENARIO("terrain/place-dig-back") {
                               after - before, natural));
         }
         sk = saved;
+        int player = 0, unknown = 0;
+        c.body->editLog.read(logAt, [&](const EditRecord& r) { player += r.cause == EditCause::Player; unknown += r.cause == EditCause::Unknown; return true; });
+        c.gt("(#3343) the place and dig strokes are in the edit log as player edits", player, 0);
+        c.eq("(#3343) no stroke recorded with an unknown cause", unknown, 0);
         return true;
     });
 }

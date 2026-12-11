@@ -36,6 +36,7 @@ namespace {
     int impactsDone = 0;
     uint32_t showerId = 0, seenShower = 0;   // showers so far (the host's count on a client); the last one this viewer saw
     int impactsAtPlayer = 0, impactsAtCentres = 0; // where the meteorites came down (tests)
+    long long lastImpactTick = -1; // the sim tick of the last meteorite that came down (the server soak, #2735)
     bool force = false;
     int streaksDrawn = 0;
 
@@ -88,15 +89,15 @@ namespace {
             if (!now && !it->fold->done.load(std::memory_order_acquire)) { ++it; continue; }
             if (now) while (!it->fold->done.load(std::memory_order_acquire)) std::this_thread::yield();
             if (!PublishTerrainFold(*body, *it->fold)) {
-                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size());
-                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits); ++it; continue; }
+                if (now) ApplyTerrainEdits(*body, it->fold->edits.data(), it->fold->edits.size(), EditCause::Crater);
+                else { it->fold = FoldTerrainEditsAsync(*body, it->fold->edits, EditCause::Crater); ++it; continue; }
             }
             if (it->stage == Landing::Stage::Crater) {
                 std::vector<TerrainEdit> foundation;
                 PlaceMeteorite(*body, it->bottom, it->rot, &foundation);
                 if (!foundation.empty()) {
-                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size());
-                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation)); it->stage = Landing::Stage::Foundation; ++it; continue; }
+                    if (now) ApplyTerrainEdits(*body, foundation.data(), foundation.size(), EditCause::Crater);
+                    else { it->fold = FoldTerrainEditsAsync(*body, std::move(foundation), EditCause::Crater); it->stage = Landing::Stage::Foundation; ++it; continue; }
                 }
             }
             if (!now) ++landedLater;
@@ -125,8 +126,8 @@ namespace {
         // The meteorite at the bottom, half sunk (its turn rolled now: the gameplay RNG's order doesn't depend on the fold).
         const Vector3 bottom = Vector3Subtract(ground, Vector3Scale(d, 1.2f + 3.5f - 0.6f));
         const uint8_t rot = (uint8_t)GameRng_Int(0, 23);
-        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }) });
-        else { ApplyTerrainEdit(body, c); PlaceMeteorite(body, bottom, rot, nullptr); }
+        if (async) landings.push_back({ (uint64_t)body.id, bottom, rot, Landing::Stage::Crater, FoldTerrainEditsAsync(body, { c }, EditCause::Crater) });
+        else { ApplyTerrainEdit(body, c, EditCause::Crater); PlaceMeteorite(body, bottom, rot, nullptr); }
         if (body.trees) body.trees->addClearing(ground, 6.0f);
         ParticleBurst dust;
         dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
@@ -156,6 +157,7 @@ int Events_PendingLandings() { return (int)landings.size(); }
 int Events_LandedLater() { return landedLater; }
 void Events_Reset() { landings.clear(); nextShower.clear(); showerFor = kAnyPlayer; showerEnd = showerStart = -1.0; showerId = 0; seenShower = 0; impactsDone = 0; streaks.clear(); glows.clear(); force = false; impactsAtCentres = impactsAtPlayer = 0; }
 bool Events_ShowerOn() { return WorldTime() < showerEnd; }
+long long Events_LastImpactTick() { return lastImpactTick; }
 void Events_ForceShower() { force = true; }
 void Events_SetLocalPlayerTimer(bool on) { localTimer = on; if (!on) nextShower.erase(kLocalPlayer); }
 int Events_PlayerTimers() { return (int)nextShower.size(); }
@@ -213,14 +215,21 @@ static void SimulateShowers(Scene& world) {
     // Where it comes down: by the player it is for (a forced one: any player on the ground, picked by the same RNG).
     std::vector<const Target*> targets;
     for (const Target& t : here) if (t.ground && (showerFor == kAnyPlayer || t.key == showerFor)) targets.push_back(&t);
-    if (targets.empty()) { printf("events: meteor %d burns up: its player isn't on the ground\n", impactsDone); return; } // unseen
+    if (targets.empty()) { // unseen; (#2735) how far up the nearest candidate was, to tell "nobody here" from "all airborne"
+        float lowest = INFINITY;
+        for (const Target& t : here)
+            if (const auto* pf = t.body ? dynamic_cast<const PlanetField*>(t.body->field.get()) : nullptr) lowest = std::min(lowest, AboveGround(*pf, t.local));
+        printf("events: meteor %d burns up: its player isn't on the ground (%zu players here, the lowest %.0f m up)\n", impactsDone, here.size(), lowest);
+        return;
+    }
     const Target& t = *targets[GameRng_Int(0, (int)targets.size() - 1)];
     const char* who = t.centre ? "an interest centre" : "the local player";
     for (int tries = 0; tries < 6; ++tries) { // where it lands changes the world: the authority rolls it (#316)
         const float dist = 80.0f + 100.0f * GameRng_Unit(), bearing = GameRng_Unit() * 2.0f * PI;
         if (Impact(world, *t.body, t.local, dist, bearing)) {
             ++(t.centre ? impactsAtCentres : impactsAtPlayer);
-            printf("events: meteor %d came down %.0f m from %s\n", impactsDone, dist, who);
+            lastImpactTick = SimTick();
+            printf("events: meteor %d came down %.0f m from %s (tick %lld)\n", impactsDone, dist, who, lastImpactTick);
             return;
         }
     }

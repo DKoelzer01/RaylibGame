@@ -1,4 +1,5 @@
 #include "magicsight.h"
+#include "menus.h"
 
 #include <algorithm>
 #include <cmath>
@@ -204,7 +205,7 @@ namespace {
             for (int i = 0; i < 6; ++i) filled[i] = !program(i).empty();
             castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
-        const bool press = in.hit(Act::Cast) || (in.hit(Act::Secondary) && Focus_CastsRmb());
+        const bool press = MagicSight_CastPress(in.hit(Act::Cast), in.down(Act::Cast), settings.holdToCast) || (Focus_CastsRmb() && MagicSight_CastPress(in.hit(Act::Secondary), in.down(Act::Secondary), settings.holdToCast));
         if (press && type >= 0) {
             if (program(castSlot).empty()) GameUI_Toast("That slot is empty.");
             else {
@@ -216,7 +217,7 @@ namespace {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
             switch ((NetCastOutcome)m.outcome) {
-                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
+                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case NetCastOutcome::NoMana:
                     // GUESS (text): the burden flag says the spell fits a full pool only without the burden surcharge.
@@ -257,7 +258,7 @@ namespace {
             for (int i = 0; i < 6; ++i) filled[i] = !SpellHost_ProgramOf(&world, kSpellLocalCaster, i).empty();
             castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
-        const bool press = in.hit(Act::Cast) || autoPress || (in.hit(Act::Secondary) && Focus_CastsRmb());
+        const bool press = autoPress || MagicSight_CastPress(in.hit(Act::Cast), in.down(Act::Cast), settings.holdToCast) || (Focus_CastsRmb() && MagicSight_CastPress(in.hit(Act::Secondary), in.down(Act::Secondary), settings.holdToCast));
         if (press) {
             const int aimed = Animals_AimedIndex();
             const uint64_t hint = aimed >= 0 ? Animals_NetId(aimed) : 0;
@@ -276,7 +277,7 @@ namespace {
                 continue;
             }
             switch (e.outcome) {
-                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); break;
+                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast("The spell frays and fizzles."); BurdenSymptoms_Shoo(); break;
                 case SpellCastOutcome::NoMana: GameUI_Toast("Not enough mana."); break;
                 case SpellCastOutcome::Interrupted:
@@ -332,6 +333,9 @@ int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
     }
     return slot;
 }
+
+// (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
+bool MagicSight_CastPress(bool hit, bool down, bool holdToCast) { return hit || (holdToCast && down); }
 
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     if (!Magic_Enabled()) return;
@@ -582,5 +586,14 @@ TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
     EXPECT_EQ(MagicSight_CastSlot(), 5);
     MagicSight_SetCastSlot(-2);
     EXPECT_EQ(MagicSight_CastSlot(), 0);
+}
+
+TEST(MagicSight, CastPressHoldsOnlyWhenAsked) {
+    // (hit,down,hold) -> expected
+    EXPECT_TRUE(MagicSight_CastPress(true, true, false));
+    EXPECT_FALSE(MagicSight_CastPress(false, true, false));
+    EXPECT_TRUE(MagicSight_CastPress(false, true, true));
+    EXPECT_FALSE(MagicSight_CastPress(false, false, true));
+    EXPECT_TRUE(MagicSight_CastPress(true, false, true));
 }
 #endif

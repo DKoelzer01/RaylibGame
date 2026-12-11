@@ -9,10 +9,13 @@
 3 src/engine/plots.cpp
 1 src/engine/plots.h
 5 src/engine/ring.cpp
-19 src/engine/scene.cpp
+22 src/engine/scene.cpp
 4 src/engine/scene.h
+4 src/engine/taa.cpp
+2 src/engine/taa.h
 2 src/engine/terraintool.cpp
 2 src/engine/trees.cpp
+1 src/engine/waterhf.cpp
 2 src/engine/wind.cpp
 1 src/engine/wind.h
 22 src/engine/world.cpp
@@ -29,6 +32,7 @@
 1 src/space/claims.cpp
 1 src/space/cliptelemetry.cpp
 1 src/space/combat.cpp
+1 src/space/damagenumbers.cpp
 6 src/space/dungeontraps.cpp
 4 src/space/events.cpp
 1 src/space/farming.cpp
@@ -56,7 +60,7 @@
 1 src/space/scenario.cpp
 4 src/space/ship.cpp
 1 src/space/shrine.cpp
-2 src/space/spellfx.cpp
+3 src/space/spellfx.cpp
 1 src/space/spellworld.cpp
 1 src/space/storage.cpp
 1 src/space/structures.cpp

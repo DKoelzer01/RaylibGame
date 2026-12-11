@@ -13,6 +13,7 @@
 #include "survival.h"
 #include "suit.h"
 #include "toolwear.h"
+#include "gearbenchplay.h"
 #include "composed.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -33,6 +34,7 @@
 #include "imgui.h"
 #include <string>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "buildtool.h"
@@ -58,6 +60,7 @@
 
 namespace {
     int gTestHoverCell = -1; // (#1449) GameUI_TestHover: a cell shown as hovered (its tooltip), for scenarios
+    int gTestHoverArmour = -1; // (#1220) GameUI_TestHoverArmour: an armour slot shown as hovered (its tooltip), for scenarios
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
@@ -696,6 +699,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 
 static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
+void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
 // (#1219 tests) A left click on inventory cell `cell` holding `held` on the cursor, through the slot rules; the cursor after it.
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell) {
@@ -755,6 +759,18 @@ bool GameUI_TestCursorStack() {
     return ok;
 }
 
+#include "geartip.h"
+// (#3351) One coloured tooltip line (a GearLine's colour is 0xRRGGBB).
+static void GearTipText(const GearLine& l) {
+    ImGui::TextColored(ImVec4(((l.rgb >> 16) & 255) / 255.0f, ((l.rgb >> 8) & 255) / 255.0f, (l.rgb & 255) / 255.0f, 1.0f), "%s", l.text.c_str());
+}
+// A composed copy or armour piece whose wear has used up its durability: its affixes are off.
+static bool GearWornOut(const std::string& id, const std::string& data) {
+    if (Armour_SlotOfClass(id) >= 0) return ArmourStatsOf(id, data).broken();
+    const ComposedStats cs = Composed_Stats(id, data);
+    return cs.valid && cs.wear >= cs.durability;
+}
+
 // The grid (#192): click a cell to pick its stack up onto the cursor, click a cell to put it down (merging the same item,
 // swapping another); right-click takes half, or with a stack held puts one down; Shift+click moves a stack between the grid
 // and the hotbar. Hover and press 1-0 to put the item on the hotbar. With a container open a click sends the stack into it.
@@ -786,9 +802,24 @@ static void DrawCell(int i, float cw, float cell) {
         }
         if (hover && cursorStack.empty()) {
             const std::string parts = Composed_PartsText(s.id, s.data); // (#1449) its own parts, quality, sockets, wear
-            if (!parts.empty())
-                ImGui::SetTooltip("%s  (%s)\n%s\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", own.c_str(), KindName(KindOf(s.id)), parts.c_str(),
-                                  d ? d->description.c_str() : "", GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+            if (!parts.empty()) {
+                // (#3351) coloured lines: the rarity header, the parts (an armour piece: its stat text), the rolled affixes, the compare lines
+                const int slot = Armour_SlotOfClass(s.id);
+                std::string otherId, otherData; // what it would replace: the worn piece of its slot, or the hotbar's selected weapon or tool
+                if (slot >= 0) { otherId = survival.worn.id[slot]; otherData = survival.worn.data[slot]; }
+                else if (inventory.preferred >= Inventory::kGrid && inventory.preferred < Inventory::kSlots && inventory.preferred != i) {
+                    otherId = grid[inventory.preferred].id; otherData = grid[inventory.preferred].data;
+                }
+                ImGui::BeginTooltip();
+                if (Gear_RarityOf(s.data) > 0) GearTipText(Gear_HeaderLine(own, s.data));
+                else ImGui::Text("%s  (%s)", own.c_str(), KindName(KindOf(s.id)));
+                ImGui::Text("%s", (slot >= 0 ? Armour_Text(s.id, s.data) : parts).c_str());
+                for (const GearLine& l : Gear_AffixLines(s.id, s.data, !GearWornOut(s.id, s.data))) GearTipText(l);
+                for (const GearLine& l : GearTip_Lines(s.id, s.data, otherId, otherData)) GearTipText(l);
+                ImGui::Text("%s\n(Shift+click: %s; 1-0: swap with that hotbar slot)", d ? d->description.c_str() : "",
+                            GameUI_ContainerOpen() ? TextFormat("into the %s", PartName(container.type)) : i < Inventory::kGrid ? "to the hotbar" : "to the grid");
+                ImGui::EndTooltip();
+            }
             else
                 ImGui::SetTooltip("%s  (%s)\n%.2f of %d per slot\n%s\n(Shift+click: %s; 1-0: swap with that hotbar slot; wheel: move one)", d ? d->name.c_str() : s.id.c_str(),
                                   KindName(KindOf(s.id)), s.amount(), StackLimit(s.id), d ? d->description.c_str() : "",
@@ -797,7 +828,9 @@ static void DrawCell(int i, float cw, float cell) {
     }
     DrawDragShare(dl, &playerGrid, i, p, q);
     if (hotbar) CellText(dl, CellFontSize(cell), ImVec2(p.x + 3, p.y + 1), IM_COL32(150, 150, 150, 255), TextFormat("%d", (i - Inventory::kGrid + 1) % 10));
-    const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 72, 78, 255);
+    const int rarity = s.empty() ? 0 : Gear_RarityOf(s.data); // (#3351) a copy above Common has its rarity's colour as its edge
+    const unsigned rgb = Gear_RarityColour(rarity);
+    const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : rarity > 0 ? IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255) : IM_COL32(70, 72, 78, 255);
     dl->AddRect(p, q, edge, 4.0f, 0, 1.0f);
     ImGui::PopID();
 }
@@ -928,6 +961,7 @@ static void DrawCrafting() {
     const bool creative = terrainTool.creative;
     if (creative) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Creative: crafting costs nothing");
     ToolWear_DrawRepairUI();
+    if (uiWorld) GearBenchPlay_DrawUI(*uiWorld); // (#3353) the gear bench: salvage, and a chosen affix on a plain copy
     static char query[64] = {};
     static CraftCat cat = CraftCat::All;
     static int pending = -1;           // a craft waiting for items pulled from chests
@@ -1514,13 +1548,15 @@ static void DrawTeamProgress() {
 }
 
 // The game window's large tab across the top: true when clicked. The selected one is lit, with an accent underline.
-// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 70%; ScreenTabFont)
+// (#1206) the screen tabs' font: one size for the row, the largest at which every name fits (down to 55%; ScreenTabFont)
 static float screenTabFont = 1.0f;
+static int screenTabsTruncated = 0; // (#2841) tabs whose name was shortened with ".." this frame
 static void ScreenTabFont(const char* const* labels, int n, float w) {
-    const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float pad = 4.0f; // (#2841) the row's tabs use 2 px of horizontal padding (ScreenTab)
     screenTabFont = 1.0f;
-    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
-    screenTabFont = std::max(0.7f, screenTabFont);
+    const float snap = 2.0f; // (#2841) a font scaled down to an exact fit measures a pixel or two wider once its glyphs snap to the pixel grid
+    for (int i = 0; i < n; ++i) screenTabFont = std::min(screenTabFont, (w - pad - snap) / std::max(1.0f, ImGui::CalcTextSize(labels[i]).x));
+    screenTabFont = std::max(0.45f, screenTabFont);
 }
 static bool ScreenTab(const char* label, const char* key, bool on, float w, float h, bool rowFont = false) {
     const ImVec4 bg = on ? ImVec4(0.20f, 0.27f, 0.37f, 1.0f) : ImVec4(0.13f, 0.17f, 0.24f, 1.0f);
@@ -1534,20 +1570,63 @@ static bool ScreenTab(const char* label, const char* key, bool on, float w, floa
     const bool shrink = rowFont && screenTabFont < 1.0f;
     if (shrink) ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * screenTabFont); // (FontSizeBase: GetFontSize is scaled already)
     const char* withKey = key && *key ? TextFormat("%s  [%s]", label, key) : label;
-    const float pad = ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (rowFont) ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, ImGui::GetStyle().FramePadding.y));
+    const float pad = rowFont ? 4.0f : ImGui::GetStyle().FramePadding.x * 2.0f;
     const bool fits = ImGui::CalcTextSize(withKey).x + pad <= w;
-    const bool clicked = ImGui::Button(TextFormat("%s##%s", fits ? withKey : label, label), ImVec2(w, h));
+    std::string shown = fits ? std::string(withKey) : std::string(label);
+    if (!fits && ImGui::CalcTextSize(label).x + pad > w) {   // (#2841) last resort: shorten the name
+        std::string s(label);
+        while (s.size() > 2 && ImGui::CalcTextSize((s + "..").c_str()).x + pad > w) s.pop_back();
+        shown = s + "..";
+        ++screenTabsTruncated;
+    }
+    const bool clicked = ImGui::Button(TextFormat("%s##%s", shown.c_str(), label), ImVec2(w, h));
     if (shrink) ImGui::PopFont();
+    if (rowFont) ImGui::PopStyleVar();
     if (on) ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x + 6, p.y + h - 4), ImVec2(p.x + w - 6, p.y + h), IM_COL32(224, 169, 64, 255));
     ImGui::PopStyleColor(4);
     return clicked;
 }
 
+// (#3032, the user: icons for Database and Close) A square button at the row's right end, drawn as an icon with its name
+// as the tooltip: the screen tabs get the width the two names took, so their font stays near the body size.
+enum class TabIcon { Database, Close };
+static bool IconTab(const char* id, TabIcon icon, const char* tip, bool on, float h) {
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.20f, 0.27f, 0.37f, 1.0f) : ImVec4(0.13f, 0.17f, 0.24f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.32f, 0.44f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.28f, 0.37f, 0.50f, 1.0f));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::Button(id, ImVec2(h, h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetTooltip("%s", tip);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 col = on || hovered ? IM_COL32(242, 245, 250, 255) : IM_COL32(158, 173, 194, 255); // the tab text's colours
+    const float cx = p.x + h * 0.5f, cy = p.y + h * 0.5f, r = h * 0.26f, t = std::max(1.5f, h * 0.06f); // px
+    if (icon == TabIcon::Close) {
+        dl->AddLine(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), col, t);
+        dl->AddLine(ImVec2(cx - r, cy + r), ImVec2(cx + r, cy - r), col, t);
+    } else { // a database: a cylinder of three stacked disks
+        const float w = r * 0.95f, e = r * 0.32f, step = r * 0.8f; // px: half width, the disks' half height, their spacing
+        const float top = cy - step, bottom = cy + step;
+        dl->AddEllipse(ImVec2(cx, top), ImVec2(w, e), col, 0.0f, 24, t);
+        for (int k = 1; k <= 2; ++k) { dl->PathEllipticalArcTo(ImVec2(cx, top + step * k), ImVec2(w, e), 0.0f, 0.0f, 3.14159265f, 12); dl->PathStroke(col, 0, t); } // the lower disks' front halves
+        dl->AddLine(ImVec2(cx - w, top), ImVec2(cx - w, bottom), col, t);
+        dl->AddLine(ImVec2(cx + w, top), ImVec2(cx + w, bottom), col, t);
+    }
+    if (on) dl->AddRectFilled(ImVec2(p.x + 6, p.y + h - 4), ImVec2(p.x + h - 6, p.y + h), IM_COL32(224, 169, 64, 255));
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+
+int GameUI_TestTabsTruncated() { return screenTabsTruncated; }
+
 // Placeholder screens for what comes later (their features are separate issues).
 // The Skills screen (#883, the design on #167): every skill on the left (level, progress, free points), the selected one's
-// perk tree on the right in its three tiers (opening at levels 5, 15 and 30), each perk with its ranks and what one rank
-// does; Learn spends the skill's points. A retraining manual takes back every point of one tree (Q1).
+// perk tree on the right in its six tiers (opening at levels 1, 15, 30, 50, 75 and 99), each perk with its ranks and what
+// one rank does; Learn spends the skill's points. A retraining manual takes back every point of one tree (Q1).
 static int skillSelected = 0;
+static float gSkillsTestScroll = -1.0f;
+void GameUI_TestSkillsScroll(float y) { gSkillsTestScroll = y; }
 static void DrawSkills() {
     SkillState& st = LocalSession().skills;
     const auto& all = Skills_All();
@@ -1575,6 +1654,7 @@ static void DrawSkills() {
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("skilltree", ImVec2(0.0f, 0.0f), true);
+    if (gSkillsTestScroll >= 0.0f) ImGui::SetScrollY(gSkillsTestScroll);
     const SkillDef& d = all[skillSelected];
     const double xp = st.xp.count(d.id) ? st.xp.at(d.id) : 0.0;
     const int level = Skills_LevelOf(xp);
@@ -1596,7 +1676,7 @@ static void DrawSkills() {
     bool any = false;
     const int kNodeCols = 3; // (4 left names and their ranks overlapping at 1080p)
     const float gap = fh * 0.6f, nodeW = (ImGui::GetContentRegionAvail().x - gap * (kNodeCols - 1)) / kNodeCols, nodeH = fh * 5.0f;
-    for (int tier = 1; tier <= 3; ++tier) {
+    for (int tier = 1; tier <= kSkillTiers; ++tier) {
         const int need = kSkillTierLevel[tier - 1];
         ImGui::TextColored(level >= need ? ImVec4(0.6f, 0.85f, 1.0f, 1.0f) : ImVec4(0.5f, 0.5f, 0.55f, 1.0f), "Tier %d  (level %d)%s", tier, need, level >= need ? "" : "  - locked");
         int col = 0;
@@ -1606,6 +1686,8 @@ static void DrawSkills() {
             const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
             const std::string why = Skills_CanBuy(st, p.id);
             const bool learned = rank > 0, full = rank >= p.ranks, canLearn = why.empty();
+            const int perkNeed = p.kind == PerkKind::Infinite ? kInfiniteLevel : need;
+            const bool slotted = p.kind == PerkKind::Keystone && Skills_IsSlotted(st, p.id);
             if (col > 0) ImGui::SameLine(0.0f, gap);
             ImGui::PushID(p.id.c_str());
             const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + nodeW, a.y + nodeH);
@@ -1624,7 +1706,7 @@ static void DrawSkills() {
             dl->AddText(ImGui::GetFont(), fh * 0.85f, ImVec2(a.x + pad, a.y + pad + fh * 1.25f), IM_COL32(190, 196, 206, 255), p.text.c_str(), nullptr, nodeW - 2.0f * pad);
             dl->PopClipRect();
             // the status row: what you can do (or why not: just "locked" under a locked tier, whose header says so) and the ranks
-            const char* status = full ? "learned" : canLearn ? "can learn" : level < need ? "locked" : why.c_str(); // (click the node: the tooltip says so)
+            const char* status = slotted ? "slotted" : full ? "learned" : canLearn ? "can learn" : level < perkNeed ? "locked" : why.c_str(); // (click the node: the tooltip says so)
             const char* ranks = TextFormat("rank %d/%d", rank, p.ranks);
             const float rw = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, ranks).x;
             dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x - pad - rw - pad, b.y), true);
@@ -1637,6 +1719,7 @@ static void DrawSkills() {
                 ImGui::TextUnformatted(p.name.c_str());
                 ImGui::TextDisabled("%s", p.text.c_str());
                 ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
+                ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
                 if (canLearn) ImGui::TextColored(ImVec4(0.9f, 0.7f, 0.25f, 1.0f), "Click to learn a rank");
                 if (!p.needs.empty()) {
                     std::string n;
@@ -1653,6 +1736,54 @@ static void DrawSkills() {
         ImGui::Spacing();
     }
     if (!any) ImGui::TextDisabled("%s's perks come in the next update; its XP and levels count already.", d.name.c_str());
+    ImGui::Separator();
+    // (#828) The Loadouts section: the two keystone loadouts (Combat and Work), each with its slotted perks and the
+    // remaining slots. For the selected skill, any Keystone with rank > 0 that is not slotted gets a Slot button.
+    ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.35f, 1.0f), "Loadouts");
+    ImGui::SameLine();
+    ImGui::TextDisabled("Combat level %d", Skills_CombatLevel(st));
+    for (int l = 0; l < 2; ++l) {
+        const Loadout loadout = (Loadout)l;
+        const char* name = l == 0 ? "Combat" : "Work";
+        ImGui::Text("%s: %zu / %d slots", name, st.slotted[l].size(), Skills_SlotCount(st, loadout));
+        for (const std::string& id : st.slotted[l]) {
+            const PerkDef* pd = Skills_FindPerk(id);
+            ImGui::Text("  %s", pd ? pd->name.c_str() : id.c_str());
+            ImGui::SameLine();
+            const std::string swapBlocked = Skills_SwapBlocked();
+            const bool disabled = !swapBlocked.empty();
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::SmallButton(TextFormat("Unslot##%s", id.c_str()))) {
+                if (gSkillSlotRequest) gSkillSlotRequest(id, false);
+                else Skills_Unslot(st, id);
+            }
+            if (ImGui::IsItemHovered()) {
+                if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
+            }
+            ImGui::EndDisabled();
+        }
+    }
+    // For the selected skill, every Keystone with rank > 0 that is not slotted gets a Slot button.
+    for (const PerkDef& p : Skills_Perks()) {
+        if (p.skill != d.id || p.kind != PerkKind::Keystone) continue;
+        const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
+        if (rank <= 0 || Skills_IsSlotted(st, p.id)) continue;
+        ImGui::Text("  %s", p.name.c_str());
+        ImGui::SameLine();
+        const std::string canSlot = Skills_CanSlot(st, p.id);
+        const std::string swapBlocked = Skills_SwapBlocked();
+        const bool disabled = !canSlot.empty() || !swapBlocked.empty();
+        ImGui::BeginDisabled(disabled);
+        if (ImGui::SmallButton(TextFormat("Slot##%s", p.id.c_str()))) {
+            if (gSkillSlotRequest) gSkillSlotRequest(p.id, true);
+            else Skills_Slot(st, p.id);
+        }
+        if (ImGui::IsItemHovered()) {
+            if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
+            else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
+        }
+        ImGui::EndDisabled();
+    }
     ImGui::Separator();
     const int spent = Skills_PointsSpent(st, d.id);
     const int manuals = (int)inventory.count("retraining_manual");
@@ -1933,6 +2064,52 @@ static void ModuleSlot(int i, float cell) {
     ImGui::PopID();
 }
 
+// An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
+// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+static void ArmourSlotUI(int slot, float cell) {
+    ImGui::PushID(2000 + slot);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const std::string worn = survival.worn.id[slot];
+    const std::string wornData = survival.worn.data[slot];
+    const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    if (click) {
+        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+            const std::string id = cursorStack.id, data = cursorStack.data;
+            ReturnCursorStack();
+            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        }
+        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+    }
+    const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
+    dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
+    if (!worn.empty()) DrawItemIcon(dl, ImVec2(p.x + cell * 0.18f, p.y + cell * 0.12f), cell * 0.64f, ItemIcons_Key(worn, wornData));
+    else { // (the slot's name, its first letter uppercased, in place of the module slots' "+")
+        const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+        const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+        const ImVec2 sz = ImGui::CalcTextSize(cap.c_str());
+        dl->AddText(ImVec2(p.x + (cell - sz.x) * 0.5f, p.y + (cell - sz.y) * 0.5f), IM_COL32(110, 120, 140, 255), cap.c_str());
+    }
+    dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
+    if (hover) {
+        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
+        else if (!worn.empty()) {
+            ImGui::BeginTooltip(); // (#3351) the rarity header and the affixes in colour
+            if (Gear_RarityOf(wornData) > 0) GearTipText(Gear_HeaderLine(Composed_DisplayName(worn, wornData), wornData));
+            ImGui::Text("%s", Armour_Text(worn, wornData).c_str());
+            for (const GearLine& l : Gear_AffixLines(worn, wornData, !GearWornOut(worn, wornData))) GearTipText(l);
+            ImGui::Text("Click: take it off");
+            ImGui::EndTooltip();
+        }
+        else {
+            const std::string letter = ArmourSlot_Name((ArmourSlot)slot);
+            const std::string cap = letter.empty() ? letter : std::string(1, (char)toupper((unsigned char)letter[0])) + letter.substr(1);
+            ImGui::SetTooltip("%s armour slot: pick up a piece and click here", cap.c_str());
+        }
+    }
+    ImGui::PopID();
+}
+
 // The turning player preview (#822). An InvisibleButton takes the mouse and the image is drawn over it (#892: as a plain
 // ImGui::Image it took no input, so IsItemActive was never true and dragging never turned the player). Dragging turns it
 // 0.012 rad a pixel.
@@ -1965,6 +2142,8 @@ static void DrawYou() {
     int fitted = 0; for (const std::string& m : Suit_Modules()) fitted += m.empty() ? 0 : 1;
     ImGui::TextDisabled("Modules %d/%d", fitted, slots);
     for (int i = 0; i < slots; ++i) { if (i % modCols) ImGui::SameLine(0.0f, 4.0f); ModuleSlot(i, cell); }
+    ImGui::TextDisabled("Armour");
+    for (int a = 0; a < kArmourSlots; ++a) { if (a % modCols) ImGui::SameLine(0.0f, 4.0f); ArmourSlotUI(a, cell); }
     if (ImGui::SmallButton("Spare parts")) ImGui::OpenPopup("##spares");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spare suits and modules you carry: wear or fit them");
     if (ImGui::BeginPopup("##spares")) { Suit_DrawCarried(); ImGui::EndPopup(); }
@@ -2008,7 +2187,9 @@ static void DrawStats() {
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
         { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
-        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
+        { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" },
+        { "Armour", TextFormat("%.1f", survival.resist.armour) },
+        { "Load", TextFormat("%s %.0f kg", LoadClass_Name(survival.loadClass), survival.loadKg) } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
     const int nRows = (int)(sizeof(rows) / sizeof(rows[0]));
@@ -2129,7 +2310,7 @@ void GameUI_Draw(Scene& world) {
         ImGui::SetNextWindowPos(ImVec2(f[0] * D.x, f[1] * D.y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(f[2] * D.x, f[3] * D.y), ImGuiCond_Always);
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, 0.45f * D.x + 120.0f * s), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room)
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(D.x, std::max(0.45f * D.x + 120.0f * s, 46.0f * ImGui::GetFontSize())), std::min(D.y, 0.45f * D.y + 80.0f * s)), D); // (the panels need room; the Spells tab needs 46 em, #2841)
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.10f, 0.14f, 0.7f)); // (#1079) the world shows through at 30%; what's in it stays opaque
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
     if (ImGui::Begin("Game window", nullptr, flags)) {
@@ -2149,7 +2330,7 @@ void GameUI_Draw(Scene& world) {
                                     { GameScreen::Research, "Research", Act::Count }, { GameScreen::Tome, "Tome", Act::Count }, { GameScreen::Spells, "Spells", Act::Count }, { GameScreen::Team, "Team", Act::Count }, { GameScreen::Statistics, "Statistics", Act::Count } }; // (#1192: Research beside Skills; #1199 Statistics last, beside the Database; #1251 the Tome beside Research, once magic is found)
         auto tabShown = [](GameScreen s) { return (s != GameScreen::Catalog || terrainTool.creative) && (s != GameScreen::Tome || TomeTab_Shown()) && (s != GameScreen::Spells || SpellTab_Shown()); };
         // (#891) tabs as large as the row allows at the doubled scale (6 at 190 x s overflowed 1080 p): the row less Database and Close
-        const float smallW = 92.0f * s, tabH = 34.0f * s; // (#913 review: "Close [Esc]" keeps its key; #1206: 102 -> 92, room for 8 tabs)
+        const float tabH = 34.0f * s, smallW = tabH; // (#3032) Database and Close are square icons (their names are tooltips)
         int nTabs = 0;
         for (const Tab& t : tabs) nTabs += tabShown(t.s);
         const float tabW = std::min(145.0f * s, (ImGui::GetContentRegionAvail().x - 2 * smallW - 6.0f * s * (nTabs + 2)) / (float)nTabs);
@@ -2159,6 +2340,7 @@ void GameUI_Draw(Scene& world) {
             for (const Tab& t : tabs) if (n < 16 && tabShown(t.s)) names[n++] = t.name;
             ScreenTabFont(names, n, tabW);
         }
+        screenTabsTruncated = 0;
         for (const Tab& t : tabs) {
             if (!tabShown(t.s)) continue;
             const char* key = t.key == Act::Count ? "" : PlayerInput_KeyName(PlayerInput_Binding(t.key));
@@ -2167,9 +2349,9 @@ void GameUI_Draw(Scene& world) {
         }
         const float right = ImGui::GetWindowContentRegionMax().x;
         ImGui::SetCursorPosX(right - 2 * smallW - 6.0f * s);
-        if (ScreenTab("Database", "", databaseOpen, smallW, tabH, true)) databaseOpen = !databaseOpen; // (#826: alt-click an item for its page)
+        if (IconTab("##database", TabIcon::Database, "Database", databaseOpen, tabH)) databaseOpen = !databaseOpen; // (#826: alt-click an item for its page)
         ImGui::SameLine(0.0f, 6.0f * s);
-        if (ScreenTab("Close", "Esc", false, smallW, tabH, true)) inventoryOpen = false;
+        if (IconTab("##close", TabIcon::Close, "Close  [Esc]", false, tabH)) inventoryOpen = false;
         ImGui::Separator();
         ImGui::BeginChild("screen", ImVec2(0, 0), false);
         gGridCell = SlotCellFor(ImGui::GetContentRegionAvail()); // (#1148) one slot size for the Inventory, Crafting and Catalog pages

@@ -21,6 +21,7 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "waterhf.h"
 #include "translucent.h"
 #include <array>
 #include <chrono>
@@ -39,6 +40,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <future>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -170,9 +172,62 @@ Planetoid* Planetoid::find(uint64_t id) {
     return it == planetoidRegistry.end() ? nullptr : it->second;
 }
 
+// A body's fingerprint samples: the CPU density field at fixed directions and heights. (#2735) On a server the 294 samples
+// of the planet took 28-46 s (up to 2.4 s one sample; -O1 sandbox), held the main thread in every join's Hello and outlasted
+// the client's 10 s connect timeout. The field never changes (edits are apart), so they are taken once per field and kept;
+// WorldFingerprint_Warm takes them on a worker before anyone joins.
+namespace {
+using FieldPtr = decltype(Planetoid::field);
+struct FingerprintSamples { std::weak_ptr<const FieldPtr::element_type> field; bool flat = false; std::vector<float> d; };
+std::mutex gFingerprintMutex;
+std::vector<FingerprintSamples> gFingerprintCache;
+std::future<void> gFingerprintWarm;
+
+std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
+    // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
+    const float sea = field->seaLevelRadius(), top = field->maxRadius();
+    const float heights[3] = { sea > 0.0f ? sea - 40.0f : top * 0.5f, sea > 0.0f ? sea + 15.0f : top * 0.75f, sea > 0.0f ? sea + 150.0f : top * 0.95f };
+    // (#1905) Directions from integer lattice points (every primitive one in [-2, 2]^3: 98), normalised with sqrtf, which
+    // IEEE rounds exactly: the same bits on every platform. The old Fibonacci sphere took them from cosf/sinf, whose
+    // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
+    // different points before the terrain was even asked.
+    auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
+    std::vector<float> out;
+    for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
+        if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
+        const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
+        for (float hgt : heights) out.push_back(field->baseDensity(Vector3Scale(dir, flat ? 0.0f : hgt)));
+    }
+    return out;
+}
+std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
+    {
+        std::lock_guard<std::mutex> lock(gFingerprintMutex);
+        for (const FingerprintSamples& c : gFingerprintCache) if (c.flat == flat && c.field.lock() == field) return c.d;
+    }
+    std::vector<float> d = TakeFingerprintSamples(field, flat);
+    std::lock_guard<std::mutex> lock(gFingerprintMutex);
+    gFingerprintCache.erase(std::remove_if(gFingerprintCache.begin(), gFingerprintCache.end(), [](const FingerprintSamples& c) { return c.field.expired(); }), gFingerprintCache.end());
+    gFingerprintCache.push_back({ field, flat, d });
+    return d;
+}
+}
+
+void WorldFingerprint_Warm(const Scene& world) {
+    std::vector<std::pair<FieldPtr, bool>> fields;
+    for (const auto& obj : world.objects)
+        if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
+    gFingerprintWarm = std::async(std::launch::async, [fields]() {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
+        printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    });
+}
+
 uint64_t WorldFingerprint(const Scene& world) {
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
     // directions and heights (no edits: that is what every machine regenerates from the seed). Float bits are hashed as is.
+    if (gFingerprintWarm.valid()) gFingerprintWarm.wait(); // (a join before the warm-up is done: its samples, not a second take)
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* data, size_t n) { const uint8_t* b = (const uint8_t*)data; for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } };
     mix(&worldGen.lastSeed, sizeof(worldGen.lastSeed));
@@ -183,23 +238,7 @@ uint64_t WorldFingerprint(const Scene& world) {
         const int kind = (int)p->kind;
         mix(&kind, sizeof(kind));
         mix(&p->radius, sizeof(p->radius));
-        // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
-        const float sea = p->field->seaLevelRadius(), top = p->field->maxRadius();
-        const float heights[3] = { sea > 0.0f ? sea - 40.0f : top * 0.5f, sea > 0.0f ? sea + 15.0f : top * 0.75f, sea > 0.0f ? sea + 150.0f : top * 0.95f };
-        // (#1905) Directions from integer lattice points (every primitive one in [-2, 2]^3: 98), normalised with sqrtf, which
-        // IEEE rounds exactly: the same bits on every platform. The old Fibonacci sphere took them from cosf/sinf, whose
-        // last bits differ between the C libraries (MinGW, glibc), so a Windows client and a Linux server could sample
-        // different points before the terrain was even asked.
-        auto gcd = [](int a, int b) { a = std::abs(a); b = std::abs(b); while (b) { const int t = a % b; a = b; b = t; } return a; };
-        for (int x = -2; x <= 2; ++x) for (int y = -2; y <= 2; ++y) for (int z = -2; z <= 2; ++z) {
-            if (gcd(gcd(x, y), z) != 1) continue; // the origin, and repeats like (2, 2, 0) of (1, 1, 0)
-            const Vector3 dir = Vector3Normalize({ (float)x, (float)y, (float)z });
-            for (float hgt : heights) {
-                const float r = p->flat ? 0.0f : hgt;
-                const float d = p->field->baseDensity(Vector3Scale(dir, r));
-                mix(&d, sizeof(d));
-            }
-        }
+        for (const float d : FingerprintSamplesOf(p->field, p->flat)) mix(&d, sizeof(d));
     }
     return h;
 }
@@ -558,6 +597,7 @@ static void SyncGrassBlockers(Planetoid& p) {
     bool changed = false;
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
     if (!changed) return;
+    PROFILE_SCOPE("grass blockers");
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         if (pl->cells.empty()) continue;
@@ -710,14 +750,24 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // was simulated but never drawn). Chunks without water add nothing.
     if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
-    ChunkBatch batch(*ctx.waterMaterial);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
+    // The height surface of near simulated water (#3451; off by default): before the chunks, so under the scene's stencil
+    // it claims its pixels and the marched surface it stands in for shows only round it.
+    // Hand-over (#3453, RAYLIBGAME_WATER_HF_HANDOVER=1): the tiles are not drawn first but among the chunks, nearest first, so a
+    // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
+    // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
+    const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    int tiles = 0;
+    if (handOver) tiles = WaterHF::Prepare(*this, ctx);
+    else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
+    ChunkBatch batch(*ctx.waterMaterial);
     batch.setUniform(ctx.waterOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
     if (ctx.bindSunLighting) ctx.bindSunLighting(ctx.waterMaterial->shader); // cliffs and builds shade the water (slots 6-7)
     Fluid::BindKindUniforms(ctx.waterMaterial->shader); // per-vertex fluid kinds (oil, ...): their colours
     RenderContext c2 = ctx;
     c2.batch = &batch;
+    c2.waterHandOver = tiles > 0;
     // Nearest first: with the stencil set up by the scene (one water layer per pixel), the closest
     // surface claims the pixel and overlapping LOD copies of the sea behind it are skipped.
     std::vector<std::pair<float, Chunk*>> order;
@@ -728,7 +778,25 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
         order.push_back({ Vector3DistanceSqr(Vector3Transform({ h, h, h }, m), ctx.cameraPos), ch });
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+    if (!c2.waterHandOver) {
+        for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+        return;
+    }
+    int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
+    std::vector<Chunk*> late; // chunks that held their flagged top surface back
+    for (auto& o : order) {
+        int to = next;
+        while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
+        if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+        if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
+    }
+    if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
+    // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
+    // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
+    for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
+    WaterHF::NoteHandOver((int)late.size(), tiles);
+    const int all = 0;
+    batch.setUniform(ctx.waterHandLoc, &all, SHADER_UNIFORM_INT);
 }
 
 void Planetoid::drawFoliage(const RenderContext& ctx) {
@@ -2161,12 +2229,35 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
     return found;
 }
 
-void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit) { ApplyTerrainEdits(p, &edit, 1); }
+void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { ApplyTerrainEdits(p, &edit, 1, cause); }
+
+uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
 
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
 static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
 
-void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
+// (#3343) One record in the body's edit log per resolved batch. Records only: nothing reads the log yet.
+static void NoteTerrainEdits(Planetoid& p, EditCause cause, const TerrainEdit* edits, size_t count,
+                             const std::unordered_set<TerrainDeltas::Key>& chunks) {
+    PROFILE_SCOPE("edits: log");
+    EditRecord r;
+    r.cause = cause;
+    r.strokes = (uint32_t)count;
+    r.bodyId = p.id;
+    r.worldTime = WorldTime();
+    if (count > 0) {
+        r.lo = r.hi = edits[0].center;
+        for (size_t i = 0; i < count; ++i) {
+            const Vector3 reach = { edits[i].radius, edits[i].radius, edits[i].radius };
+            r.lo = Vector3Min(r.lo, Vector3Subtract(edits[i].center, reach));
+            r.hi = Vector3Max(r.hi, Vector3Add(edits[i].center, reach));
+        }
+    }
+    r.setChunks(chunks);
+    p.editLog.append(std::move(r));
+}
+
+void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause) {
     if (count == 0) return;
     // Fold the strokes into the delta lattice: a new snapshot sharing every untouched chunk (the
     // old one may still be in use by worker builds).
@@ -2177,13 +2268,15 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
         for (size_t i = 0; i < count; ++i) b.apply(edits[i], *p.field, &touchedChunks);
         p.edits = b.finish();
         for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
+        NoteTerrainEdits(p, cause, edits, count, touchedChunks);
     }
     AfterTerrainEdits(p, edits, count);
 }
 
-std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits) {
+std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits, EditCause cause) {
     auto fold = std::make_shared<TerrainFold>();
     fold->edits = std::move(edits);
+    fold->cause = cause;
     fold->base = p.edits;
     // The worker holds the field and the base snapshot (both immutable), so the body may go (a world change) meanwhile.
     std::shared_ptr<const DensityField> field = p.field;
@@ -2201,7 +2294,10 @@ bool PublishTerrainFold(Planetoid& p, TerrainFold& fold) {
     PROFILE_SCOPE("edits: publish");
     p.edits = fold.result;
     for (TerrainDeltas::Key k : fold.touched) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
-    if (!fold.edits.empty()) AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+    if (!fold.edits.empty()) {
+        NoteTerrainEdits(p, fold.cause, fold.edits.data(), fold.edits.size(), fold.touched);
+        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+    }
     return true;
 }
 
@@ -2717,12 +2813,18 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
     return true;
 }
 
+// (#3532) A chunk's byte counts must fit in what is left of the file.
+static bool RegionSizesFit(int32_t densityBytes, int32_t materialBytes, long long remaining) {
+    return densityBytes > 0 && materialBytes >= 0 && (long long)densityBytes + (long long)materialBytes <= remaining;
+}
+
 static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     char magic[4];
     int32_t n = 0;
     bool ok = fread(magic, 1, 4, f) == 4 && fread(&n, 4, 1, f) == 1;
+    long long fileSize = 0; { const long at = ftell(f); fseek(f, 0, SEEK_END); fileSize = ftell(f); fseek(f, at, SEEK_SET); }
     // RGN3: run-length, deltas in 1/64 steps. RGN2 (run-length) and RGN1 (DEFLATE) stored 1/256
     // steps: scaled down on load.
     // RGN1-4 sit on the old 1 m lattice: their edits would land in the wrong place on the kVoxelSize one
@@ -2737,6 +2839,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
         if (fread(hdr, 4, v4 ? 5 : 4, f) != (size_t)(v4 ? 5 : 4) || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
         if (rle) {
@@ -2887,6 +2990,15 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
     const float side = kRegionChunks * kDeltaChunk * kVoxelSize; // metres
     const Vector3 centre{ (rx + 0.5f) * side, (ry + 0.5f) * side, (rz + 0.5f) * side };
     const float reach = side * 0.8661f + 2.0f;
+    { // (#3343) one record for the whole region: its box, no chunk list
+        EditRecord r;
+        r.cause = EditCause::RegionInstall;
+        r.bodyId = p.id;
+        r.worldTime = WorldTime();
+        r.lo = { rx * side, ry * side, rz * side };
+        r.hi = { (rx + 1) * side, (ry + 1) * side, (rz + 1) * side };
+        p.editLog.append(std::move(r));
+    }
     RequestRemesh(p, centre, reach);
     if (p.trees) p.trees->onEdit(centre, reach, p.edits);
     return true;
@@ -3591,5 +3703,55 @@ TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
     for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
     EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
+}
+
+// (#3532) A chunk header with byte counts larger than the file is refused.
+TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
+    EXPECT_TRUE(RegionSizesFit(18, 0, 18));
+    EXPECT_TRUE(RegionSizesFit(10, 8, 18));
+    EXPECT_FALSE(RegionSizesFit(19, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(10, 9, 18));
+    EXPECT_FALSE(RegionSizesFit(0x7FFFFFFF, 0x7FFFFFFF, 1000));
+    EXPECT_FALSE(RegionSizesFit(0, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(4, -1, 18));
+
+    const std::string dir = UnitTest::ScratchDir();
+
+    // A good file writes and reads back.
+    DeltaChunk c;
+    c.set(5, 100);
+    ASSERT_TRUE(WriteRegion(dir + "/good.rgn", { { TerrainDeltas::KeyOf(1, 2, 3), &c } }));
+    TerrainDeltasBuilder builderGood(TerrainDeltas{});
+    EXPECT_TRUE(ReadRegion(dir + "/good.rgn", builderGood));
+
+    // A bad file: header claims density bytes > 0x7FFFFFFF (truncated density section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 0x7FFFFFFF, 0 };
+        fwrite(hdr, 4, 5, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad));
+
+    // A bad file: header claims material bytes > 0x7FFFFFFF (truncated material section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 2, 0x7FFFFFFF };
+        fwrite(hdr, 4, 5, f);
+        const int16_t zeros[1] = { 0 };
+        fwrite(zeros, 2, 1, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad2(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
 }
 #endif

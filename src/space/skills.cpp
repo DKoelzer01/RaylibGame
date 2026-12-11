@@ -1,4 +1,6 @@
 #include "skills.h"
+#include "melee.h"
+#include "rangedweapons.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,7 +12,10 @@
 namespace {
     std::vector<SkillDef> skills;
     std::vector<PerkDef> perks;
+    std::vector<AbilityDef> abilityDefs;
     bool loaded = false;
+    // Old ids from saves made before a rename, mapped to the new id (skills.txt's legacy_skill / legacy_perk lines).
+    std::map<std::string, std::string> legacySkills, legacyPerks;
 
     // A line's fields: words, and "quoted strings" as one field.
     std::vector<std::string> Fields(const std::string& line) {
@@ -29,7 +34,7 @@ namespace {
 }
 
 bool Skills_LoadText(const std::string& text) {
-    skills.clear(); perks.clear();
+    skills.clear(); perks.clear(); abilityDefs.clear(); legacySkills.clear(); legacyPerks.clear();
     std::istringstream in(text);
     std::string line;
     bool ok = true;
@@ -37,15 +42,33 @@ bool Skills_LoadText(const std::string& text) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::vector<std::string> f = Fields(line);
         if (f.empty()) continue;
-        if (f[0] == "skill" && f.size() >= 3) skills.push_back({ f[1], f[2], {} });
+        if (f[0] == "skill" && f.size() >= 3) {
+            SkillDef d; d.id = f[1]; d.name = f[2];
+            if (f.size() >= 4) { if (f[3] != "combat" && f[3] != "work") ok = false; else d.group = f[3]; }
+            skills.push_back(std::move(d));
+        }
         else if (f[0] == "xp" && f.size() >= 4) { if (SkillDef* d = FindSkillMut(f[1])) d->xp[f[2]] = atof(f[3].c_str()); else ok = false; }
         else if (f[0] == "perk" && f.size() >= 8) {
-            PerkDef p; p.id = f[1]; p.skill = f[2]; p.tier = std::clamp(atoi(f[3].c_str()), 1, 3); p.cost = std::max(1, atoi(f[4].c_str()));
+            PerkDef p; p.id = f[1]; p.skill = f[2]; p.tier = std::clamp(atoi(f[3].c_str()), 1, kSkillTiers); p.cost = std::max(1, atoi(f[4].c_str()));
             p.ranks = std::max(1, atoi(f[5].c_str())); p.name = f[6]; p.text = f[7];
             if (!FindSkillMut(p.skill)) ok = false; else perks.push_back(std::move(p));
         } else if (f[0] == "needs" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->needs.push_back(f[2]); else ok = false; }
         else if (f[0] == "effect" && f.size() >= 4) { if (PerkDef* p = FindPerkMut(f[1])) p->effects.push_back({ f[2], atof(f[3].c_str()) }); else ok = false; }
         else if (f[0] == "ability" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->ability = f[2]; else ok = false; }
+        else if (f[0] == "kind" && f.size() >= 3) {
+            PerkDef* p = FindPerkMut(f[1]);
+            if (!p) ok = false;
+            else if (f[2] == "passive") p->kind = PerkKind::Passive;
+            else if (f[2] == "keystone") p->kind = PerkKind::Keystone;
+            else if (f[2] == "ability") p->kind = PerkKind::Ability;
+            else if (f[2] == "capstone") p->kind = PerkKind::Capstone;
+            else if (f[2] == "infinite") { p->kind = PerkKind::Infinite; p->ranks = 1000000; } // one rank per level past 100
+            else ok = false;
+        }
+        else if (f[0] == "family" && f.size() >= 3) { if (PerkDef* p = FindPerkMut(f[1])) p->family = f[2]; else ok = false; }
+        else if (f[0] == "ability_def" && f.size() >= 6) { AbilityDef d; d.id = f[1]; d.family = f[2]; d.stamina = (float)atof(f[3].c_str()); d.cooldown = atof(f[4].c_str()); d.kind = f[5]; for (size_t i = 6; i < f.size(); ++i) d.params.push_back(atof(f[i].c_str())); abilityDefs.push_back(std::move(d)); }
+        else if (f[0] == "legacy_skill" && f.size() >= 3) { if (FindSkillMut(f[2])) legacySkills[f[1]] = f[2]; else ok = false; }
+        else if (f[0] == "legacy_perk" && f.size() >= 3) { if (FindPerkMut(f[2])) legacyPerks[f[1]] = f[2]; else ok = false; }
         else ok = false;
     }
     loaded = true;
@@ -63,21 +86,44 @@ const std::vector<SkillDef>& Skills_All() { if (!loaded) Skills_Load(); return s
 const std::vector<PerkDef>& Skills_Perks() { if (!loaded) Skills_Load(); return perks; }
 const SkillDef* Skills_Find(const std::string& id) { for (const SkillDef& d : Skills_All()) if (d.id == id) return &d; return nullptr; }
 const PerkDef* Skills_FindPerk(const std::string& id) { for (const PerkDef& p : Skills_Perks()) if (p.id == id) return &p; return nullptr; }
+const std::vector<AbilityDef>& Skills_Abilities() { if (!loaded) Skills_Load(); return abilityDefs; }
+const AbilityDef* Skills_FindAbility(const std::string& id) { for (const AbilityDef& d : Skills_Abilities()) if (d.id == id) return &d; return nullptr; }
 
-double Skills_XpForLevel(int n) { return n < 1 ? 0.0 : 100.0 * std::pow((double)n, 1.4); }
+namespace {
+    // The RuneScape curve: total XP to reach level L is floor(S/4.0), S = sum over n = 1..L-1 of floor(n + 300 x 2^(n/7.0))
+    // (each term floored, summed as a double); total(1) = 0. Level 99 = 13,034,431 XP; no cap.
+    constexpr int kCurveCached = 500; // levels kept in the cache below; above it, keep summing in a loop
+    double CurveTotal(int l) { // total XP to reach level l (l >= 1); total(1) = 0
+        if (l <= 1) return 0.0;
+        static const std::vector<double> totals = [] {
+            std::vector<double> t(kCurveCached + 1, 0.0);
+            double sum = 0.0;
+            for (int n = 1; n <= kCurveCached; ++n) {
+                t[n] = std::floor(sum / 4.0);
+                if (n < kCurveCached) sum += std::floor((double)n + 300.0 * std::pow(2.0, (double)n / 7.0));
+            }
+            return t;
+        }();
+        if (l <= kCurveCached) return totals[l];
+        double sum = totals[kCurveCached] * 4.0; // the cached terms are floored: x4 undoes the floor of total(500)
+        for (int n = kCurveCached; n < l; ++n) sum += std::floor((double)n + 300.0 * std::pow(2.0, (double)n / 7.0));
+        return std::floor(sum / 4.0);
+    }
+}
 
-int Skills_LevelOf(double xp) {
-    int n = 0;
-    double need = Skills_XpForLevel(1);
-    while (xp >= need && n < 100000) { xp -= need; ++n; need = Skills_XpForLevel(n + 1); }
+double Skills_XpForLevel(int n) { return n <= 1 ? 0.0 : CurveTotal(n) - CurveTotal(n - 1); }
+
+int Skills_LevelOf(double xp) { // the largest level >= 1 whose total XP is <= xp (a skill with no XP is level 1)
+    if (xp <= 0.0) return 1;
+    int n = 1;
+    while (CurveTotal(n + 1) <= xp) ++n;
     return n;
 }
 
 double Skills_Progress(double xp) {
-    int n = 0;
-    double need = Skills_XpForLevel(1);
-    while (xp >= need && n < 100000) { xp -= need; ++n; need = Skills_XpForLevel(n + 1); }
-    return need > 0.0 ? xp / need : 0.0;
+    const int n = Skills_LevelOf(xp);
+    const double step = Skills_XpForLevel(n + 1);
+    return step > 0.0 ? (xp - CurveTotal(n)) / step : 0.0;
 }
 
 int Skills_AddXp(SkillState& s, const std::string& skill, double xp, double rate) {
@@ -98,6 +144,77 @@ int Skills_Event(SkillState& s, const std::string& event, double n, double rate,
         up += k;
     }
     return up;
+}
+
+// (#3358) Combat XP: the creature's max-health band, the hit taken, the held weapon's light-hit damage.
+int Skills_CreatureTier(float maxHealth) {
+    if (maxHealth <= 15.0f) return 1;
+    if (maxHealth <= 30.0f) return 2;
+    if (maxHealth <= 50.0f) return 3;
+    if (maxHealth <= 80.0f) return 4;
+    return 5;
+}
+
+int Skills_DamageTier(float amount) {
+    if (amount <= 8.0f) return 1;
+    if (amount <= 14.0f) return 2;
+    if (amount <= 24.0f) return 3;
+    if (amount <= 40.0f) return 4;
+    return 5;
+}
+
+int Skills_WeaponTier(float baseDamage) {
+    if (baseDamage < 5.0f) return 1;
+    if (baseDamage < 8.0f) return 2;
+    if (baseDamage < 12.0f) return 3;
+    if (baseDamage < 18.0f) return 4;
+    return 5;
+}
+
+double Skills_CombatXpScale(int targetTier, int gearTier, bool elite) {
+    double s = std::pow(1.8, std::max(1, targetTier) - 1);
+    if (elite) s *= 3.0;
+    if (gearTier > 0 && targetTier + 2 < gearTier) s *= 0.1;
+    return s;
+}
+
+std::string Skills_WeaponSkill(const std::string& itemId) {
+    if (itemId.empty()) return "knives_unarmed";
+    switch (Weapon_ClassOf(itemId)) {
+        case WeaponClass::Sword:
+        case WeaponClass::Axe:
+            return "blades";
+        case WeaponClass::Mace:
+            return "blunt";
+        case WeaponClass::Spear:
+            return "polearms";
+        case WeaponClass::Knife:
+            return "knives_unarmed";
+        case WeaponClass::TwoHanded:
+            return itemId.find("maul") != std::string::npos ? "blunt" : "blades";
+        default: // Tools
+            return "";
+    }
+}
+
+std::string Skills_LauncherSkill(int launcherClass) {
+    switch ((LauncherClass)launcherClass) {
+        case LauncherClass::Thrown:
+        case LauncherClass::Sling:
+            return "thrown";
+        case LauncherClass::Bow:
+        case LauncherClass::Crossbow:
+            return "bows";
+        case LauncherClass::Firearm:
+            return "firearms";
+        default: // Energy, Turret, Cast
+            return "";
+    }
+}
+
+std::string Skills_RangedSkill(const std::string& itemId) {
+    const Launcher* l = Launcher_ForItem(itemId);
+    return l ? Skills_LauncherSkill((int)l->cls) : std::string();
 }
 
 namespace { constexpr double kFillWindow = 600.0; } // s: ground the player filled stays "theirs" this long
@@ -127,7 +244,13 @@ void Skills_OnDeath(SkillState& s, double share) {
     }
 }
 
-int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return it == s.xp.end() ? 0 : Skills_LevelOf(it->second); }
+int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return Skills_LevelOf(it == s.xp.end() ? 0.0 : it->second); }
+
+int Skills_CombatLevel(const SkillState& s) {
+    int n = 0;
+    for (const SkillDef& d : Skills_All()) if (d.group == "combat") n += Skills_Level(s, d.id);
+    return n;
+}
 
 int Skills_PointsSpent(const SkillState& s, const std::string& skill) {
     int n = 0;
@@ -135,7 +258,7 @@ int Skills_PointsSpent(const SkillState& s, const std::string& skill) {
     return n;
 }
 
-int Skills_PointsFree(const SkillState& s, const std::string& skill) { return Skills_Level(s, skill) - Skills_PointsSpent(s, skill); }
+int Skills_PointsFree(const SkillState& s, const std::string& skill) { return std::max(0, Skills_Level(s, skill) - Skills_PointsSpent(s, skill)); }
 
 std::string Skills_CanBuy(const SkillState& s, const std::string& perk) {
     const PerkDef* p = Skills_FindPerk(perk);
@@ -143,7 +266,7 @@ std::string Skills_CanBuy(const SkillState& s, const std::string& perk) {
     auto rit = s.ranks.find(perk);
     const int rank = rit == s.ranks.end() ? 0 : rit->second;
     if (rank >= p->ranks) return "Fully learnt";
-    const int need = kSkillTierLevel[p->tier - 1];
+    const int need = p->kind == PerkKind::Infinite ? kInfiniteLevel : kSkillTierLevel[p->tier - 1];
     if (Skills_Level(s, p->skill) < need) return "Needs " + (Skills_Find(p->skill) ? Skills_Find(p->skill)->name : p->skill) + " level " + std::to_string(need);
     for (const std::string& q : p->needs) {
         auto it = s.ranks.find(q);
@@ -159,11 +282,122 @@ bool Skills_Buy(SkillState& s, const std::string& perk) {
     return true;
 }
 
+Loadout Skills_LoadoutOf(const std::string& skill) {
+    const SkillDef* d = Skills_Find(skill);
+    return d && d->group == "combat" ? Loadout::Combat : Loadout::Work;
+}
+
+std::string Skills_Family(const PerkDef& p) {
+    return p.family.empty() ? p.skill : p.family;
+}
+
+int Skills_SlotCount(const SkillState& s, Loadout l) {
+    const std::string group = l == Loadout::Combat ? "combat" : "work";
+    int n = 2;
+    for (const SkillDef& d : Skills_All())
+        if (d.group == group && Skills_Level(s, d.id) >= 99) ++n;
+    return n;
+}
+
+bool Skills_IsSlotted(const SkillState& s, const std::string& perk) {
+    return std::find(s.slotted[0].begin(), s.slotted[0].end(), perk) != s.slotted[0].end()
+        || std::find(s.slotted[1].begin(), s.slotted[1].end(), perk) != s.slotted[1].end();
+}
+
+std::string Skills_CanSlot(const SkillState& s, const std::string& perk) {
+    const PerkDef* p = Skills_FindPerk(perk);
+    if (!p) return "No such perk";
+    if (p->kind != PerkKind::Keystone) return "Only keystones can be slotted";
+    auto it = s.ranks.find(perk);
+    if (it == s.ranks.end() || it->second < 1) return "Not learnt";
+    if (Skills_IsSlotted(s, perk)) return "Already slotted";
+    const int loadout = (int)Skills_LoadoutOf(p->skill);
+    if ((int)s.slotted[loadout].size() >= Skills_SlotCount(s, (Loadout)loadout)) return "No free slot";
+    const std::string family = Skills_Family(*p);
+    for (int l = 0; l < 2; ++l)
+        for (const std::string& q : s.slotted[l]) {
+            const PerkDef* qd = Skills_FindPerk(q);
+            if (qd && Skills_Family(*qd) == family) return "Another " + family + " keystone is slotted";
+        }
+    return "";
+}
+
+bool Skills_Slot(SkillState& s, const std::string& perk) {
+    if (!Skills_CanSlot(s, perk).empty()) return false;
+    const PerkDef* p = Skills_FindPerk(perk);
+    s.slotted[(int)Skills_LoadoutOf(p->skill)].push_back(perk);
+    return true;
+}
+
+bool Skills_Unslot(SkillState& s, const std::string& perk) {
+    for (int l = 0; l < 2; ++l) {
+        auto it = std::find(s.slotted[l].begin(), s.slotted[l].end(), perk);
+        if (it != s.slotted[l].end()) {
+            s.slotted[l].erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string Skills_CanBind(const SkillState& s, const std::string& family, const std::string& perk) {
+    const PerkDef* p = Skills_FindPerk(perk);
+    if (!p) return "no such perk";
+    if (p->kind != PerkKind::Ability || p->ability.empty()) return "not an ability";
+    auto it = s.ranks.find(perk);
+    if (it == s.ranks.end() || it->second < 1) return "not learnt";
+    if (Skills_Family(*p) != family) return "wrong family";
+    return "";
+}
+
+bool Skills_BindAbility(SkillState& s, const std::string& family, const std::string& perk) {
+    if (!Skills_CanBind(s, family, perk).empty()) return false;
+    s.abilityBind[family] = perk;
+    return true;
+}
+
+const std::string* Skills_BoundAbility(const SkillState& s, const std::string& family) {
+    auto it = s.abilityBind.find(family);
+    if (it == s.abilityBind.end() || it->second.empty()) return nullptr;
+    return &it->second;
+}
+
+std::string Skills_SwapBlockedAt(double stationDist) { // metres to the nearest camp, bed or bench; negative: none nearby
+    if (stationDist < 0.0 || stationDist > kSkillSwapRange) return "Swap keystones at a camp, bed or bench";
+    return "";
+}
+
+std::string Skills_SwapBlocked() {
+    return Skills_SwapBlockedAt(gSkillNearestStation ? gSkillNearestStation() : -1.0);
+}
+
+bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why) {
+    std::string r = Skills_SwapBlockedAt(stationDist);
+    if (!r.empty()) { if (why) *why = r; return false; }
+    if (slot) {
+        r = Skills_CanSlot(s, perk);
+        if (!r.empty()) { if (why) *why = r; return false; }
+        Skills_Slot(s, perk);
+    } else {
+        if (!Skills_IsSlotted(s, perk)) { if (why) *why = "Not slotted"; return false; }
+        Skills_Unslot(s, perk);
+    }
+    Skills_ValidateSlots(s);
+    return true;
+}
+
 void Skills_Respec(SkillState& s, const std::string& skill) {
     for (auto it = s.ranks.begin(); it != s.ranks.end();) {
         const PerkDef* p = Skills_FindPerk(it->first);
-        if (p && p->skill == skill) it = s.ranks.erase(it); else ++it;
+        if (p && p->skill == skill) {
+            Skills_Unslot(s, it->first);
+            it = s.ranks.erase(it);
+        } else ++it;
     }
+}
+
+double Skills_InfiniteBonus(double maxBonus, int rank) {
+    return rank <= 0 ? 0.0 : maxBonus * (1.0 - std::pow(0.97, (double)rank));
 }
 
 double Skills_Stat(const SkillState& s, const std::string& stat) {
@@ -171,9 +405,15 @@ double Skills_Stat(const SkillState& s, const std::string& stat) {
     for (const auto& [id, r] : s.ranks) {
         const PerkDef* p = Skills_FindPerk(id);
         if (!p || r <= 0) continue;
-        for (const auto& [st, per] : p->effects) if (st == stat) m += per * std::min(r, p->ranks); // capped by the perk's ranks
+        if (p->kind == PerkKind::Keystone && !Skills_IsSlotted(s, id)) continue;
+        for (const auto& [st, per] : p->effects) if (st == stat)
+            m += p->kind == PerkKind::Infinite ? Skills_InfiniteBonus(per, r) : per * std::min(r, p->ranks); // capped by the perk's ranks
     }
     return std::max(0.1, m);
+}
+
+bool Skills_Flag(const SkillState& s, const std::string& flag) {
+    return Skills_Stat(s, flag) > 1.0; // (#3433) a drawback is written as effect <id> <flag> 1; Skills_Stat counts a keystone only while slotted
 }
 
 std::string Skills_SaveText(const SkillState& s) {
@@ -181,6 +421,8 @@ std::string Skills_SaveText(const SkillState& s) {
     char buf[160];
     for (const auto& [id, xp] : s.xp) if (xp > 0.0) { snprintf(buf, sizeof(buf), "skill_xp %s %.3f\n", id.c_str(), xp); out += buf; }
     for (const auto& [id, r] : s.ranks) if (r > 0) { snprintf(buf, sizeof(buf), "perk %s %d\n", id.c_str(), r); out += buf; }
+    for (int l = 0; l < 2; ++l) for (const std::string& id : s.slotted[l]) { snprintf(buf, sizeof(buf), "keystone_slot %s %s\n", l == 0 ? "combat" : "work", id.c_str()); out += buf; }
+    for (const auto& [fam, id] : s.abilityBind) if (!id.empty()) { snprintf(buf, sizeof(buf), "ability_bind %s %s\n", fam.c_str(), id.c_str()); out += buf; }
     return out;
 }
 
@@ -188,9 +430,60 @@ bool Skills_LoadLine(SkillState& s, const char* line) {
     char id[96] = {};
     double xp = 0.0;
     int r = 0;
-    if (sscanf(line, "skill_xp %95s %lf", id, &xp) == 2) { s.xp[id] = std::max(0.0, xp); return true; }
-    if (sscanf(line, "perk %95s %d", id, &r) == 2) { if (r > 0) s.ranks[id] = r; return true; }
+    if (sscanf(line, "skill_xp %95s %lf", id, &xp) == 2) {
+        auto it = legacySkills.find(id); // an old save's id: its XP pours into the skill it became
+        if (it != legacySkills.end()) s.xp[it->second] += std::max(0.0, xp);
+        else s.xp[id] = std::max(0.0, xp);
+        return true;
+    }
+    if (sscanf(line, "perk %95s %d", id, &r) == 2) {
+        if (r > 0) {
+            auto it = legacyPerks.find(id); // an old save's id: the rank lands on the perk it became, never below one already there
+            const std::string key = it != legacyPerks.end() ? it->second : id;
+            auto have = s.ranks.find(key);
+            s.ranks[key] = std::max(have == s.ranks.end() ? 0 : have->second, r);
+        }
+        return true;
+    }
+    char loadout[16] = {};
+    if (sscanf(line, "keystone_slot %15s %95s", loadout, id) == 2) {
+        if (strcmp(loadout, "combat") == 0) s.slotted[(int)Loadout::Combat].push_back(id);
+        else if (strcmp(loadout, "work") == 0) s.slotted[(int)Loadout::Work].push_back(id);
+        return true;
+    }
+    char fam[64] = {};
+    if (sscanf(line, "ability_bind %63s %95s", fam, id) == 2) { if (id[0]) s.abilityBind[fam] = id; else s.abilityBind.erase(fam); return true; }
     return false;
+}
+
+void Skills_ValidateSlots(SkillState& s) { // a loaded state's slots may be stale: the table changed, or a line was bogus
+    std::vector<std::string> kept[2];
+    for (int l = 0; l < 2; ++l) {
+        for (const std::string& id : s.slotted[l]) {
+            const PerkDef* p = Skills_FindPerk(id);
+            if (!p || p->kind != PerkKind::Keystone) continue; // unknown or not a keystone
+            auto it = s.ranks.find(id);
+            if (it == s.ranks.end() || it->second < 1) continue; // not learnt
+            if (Skills_LoadoutOf(p->skill) != (Loadout)l) continue; // slotted in the wrong loadout
+            if (kept[0].end() != std::find(kept[0].begin(), kept[0].end(), id)
+                || kept[1].end() != std::find(kept[1].begin(), kept[1].end(), id)) continue; // already kept
+            const std::string family = Skills_Family(*p);
+            bool sameFamily = false;
+            for (int k = 0; k < 2 && !sameFamily; ++k)
+                for (const std::string& q : kept[k]) {
+                    const PerkDef* qd = Skills_FindPerk(q);
+                    if (qd && Skills_Family(*qd) == family) { sameFamily = true; break; }
+                }
+            if (sameFamily) continue; // another keystone of the same family is already kept
+            if ((int)kept[l].size() >= Skills_SlotCount(s, (Loadout)l)) continue; // over the slots this loadout has
+            kept[l].push_back(id);
+        }
+        s.slotted[l] = kept[l];
+    }
+    for (auto it = s.abilityBind.begin(); it != s.abilityBind.end();) {
+        if (it->second.empty() || !Skills_CanBind(s, it->first, it->second).empty()) it = s.abilityBind.erase(it);
+        else ++it;
+    }
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -218,14 +511,16 @@ double XpToReach(int n) { double t = 0.0; for (int k = 1; k <= n; ++k) t += Skil
 }
 
 TEST_F(SkillsTest, CurveFollowsTheDesign) {
-    EXPECT_NEAR(Skills_XpForLevel(1), 100.0, 1e-9);
-    EXPECT_NEAR(Skills_XpForLevel(10), 2511.9, 0.5) << "level 10 ~2,500";
-    EXPECT_NEAR(Skills_XpForLevel(30), 11690.0, 15.0) << "level 30 ~11,700";
-    EXPECT_EQ(Skills_LevelOf(0.0), 0);
-    EXPECT_EQ(Skills_LevelOf(99.9), 0);
-    EXPECT_EQ(Skills_LevelOf(XpToReach(12)), 12);
-    EXPECT_EQ(Skills_LevelOf(XpToReach(12) - 0.01), 11);
-    EXPECT_NEAR(Skills_Progress(XpToReach(3) + Skills_XpForLevel(4) / 2.0), 0.5, 1e-9);
+    EXPECT_DOUBLE_EQ(XpToReach(2), 83.0);
+    EXPECT_DOUBLE_EQ(XpToReach(50), 101333.0);
+    EXPECT_DOUBLE_EQ(XpToReach(92), 6517253.0);
+    EXPECT_DOUBLE_EQ(XpToReach(99), 13034431.0) << "level 99 = 13,034,431 XP";
+    EXPECT_EQ(Skills_LevelOf(0.0), 1) << "a skill with no XP is level 1";
+    EXPECT_EQ(Skills_LevelOf(82.9), 1);
+    EXPECT_EQ(Skills_LevelOf(83.0), 2);
+    EXPECT_EQ(Skills_LevelOf(13034431.0), 99);
+    EXPECT_EQ(Skills_LevelOf(13034430.0), 98);
+    EXPECT_NEAR(Skills_Progress(83.0 + Skills_XpForLevel(3) / 2.0), 0.5, 1e-9);
     EXPECT_EQ(Skills_LevelOf(XpToReach(200)), 200) << "no cap";
 }
 
@@ -265,21 +560,22 @@ TEST_F(SkillsTest, DeathCostsProgressNeverALevel) {
 
 TEST_F(SkillsTest, PerksNeedTheTierLevelPrerequisitesAndPoints) {
     SkillState s;
-    EXPECT_EQ(Skills_CanBuy(s, "quick_pick"), "Needs Mining level 5");
+    EXPECT_EQ(Skills_CanBuy(s, "quick_pick"), ""); // tier 1 opens at level 1
     s.xp["mining"] = XpToReach(5);
-    EXPECT_EQ(Skills_PointsFree(s, "mining"), 5);
+    EXPECT_EQ(Skills_PointsFree(s, "mining"), 5) << "level 5, nothing spent";
     EXPECT_TRUE(Skills_Buy(s, "quick_pick"));
+    EXPECT_EQ(Skills_PointsFree(s, "mining"), 4);
     EXPECT_TRUE(Skills_Buy(s, "quick_pick"));
     EXPECT_TRUE(Skills_Buy(s, "quick_pick"));
     EXPECT_EQ(Skills_CanBuy(s, "quick_pick"), "Fully learnt");
-    EXPECT_EQ(Skills_PointsFree(s, "mining"), 2);
+    EXPECT_EQ(Skills_PointsFree(s, "mining"), 2) << "level 5, 3 points spent";
     EXPECT_EQ(Skills_CanBuy(s, "gem_eye"), "Needs Mining level 15") << "tier 2";
     s.xp["mining"] = XpToReach(15);
     SkillState fresh; fresh.xp["mining"] = XpToReach(15);
     EXPECT_EQ(Skills_CanBuy(fresh, "gem_eye"), "Needs Quick Pick");
     EXPECT_TRUE(Skills_Buy(s, "gem_eye"));
     EXPECT_EQ(Skills_PointsSpent(s, "mining"), 5) << "3 ranks x 1 + 1 rank x 2";
-    EXPECT_EQ(Skills_PointsFree(s, "digging"), 0) << "points belong to their own skill";
+    EXPECT_EQ(Skills_PointsFree(s, "digging"), 1) << "points belong to their own skill; level 1 gives a point";
     Skills_Respec(s, "mining");
     EXPECT_EQ(Skills_PointsFree(s, "mining"), 15);
     EXPECT_TRUE(s.ranks.empty());
@@ -296,6 +592,57 @@ TEST_F(SkillsTest, StatsMultiplyByRanksAndWearNeverDropsBelowATenth) {
     EXPECT_NEAR(Skills_Stat(s, "pick_wear"), 0.8, 1e-9);
     const double suitModule = 1.5; // (Q8) a module's multiplier and a perk's stack: both multiply
     EXPECT_NEAR(suitModule * Skills_Stat(s, "rock_speed"), 1.95, 1e-9);
+}
+
+TEST(SkillsTiers, OpenAtTheirLevels) { // six tiers per tree, plus one infinite perk per skill
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+skill hands "Hands"
+perk t1 blades 1 1 1 "T1" "x"
+perk t2 blades 2 1 1 "T2" "x"
+perk t3 blades 3 1 1 "T3" "x"
+perk t4 blades 4 1 1 "T4" "x"
+perk t5 blades 5 1 1 "T5" "x"
+perk t6 blades 6 1 1 "T6" "x"
+perk inf blades 6 1 1 "Inf" "x"
+kind inf infinite
+effect inf blade_dmg 0.15
+)"));
+    const int open[kSkillTiers] = { 1, 15, 30, 50, 75, 99 };
+    const int levels[] = { 1, 14, 15, 29, 30, 49, 50, 74, 75, 98, 99 };
+    for (int level : levels) {
+        SkillState s; s.xp["blades"] = XpToReach(level);
+        ASSERT_EQ(Skills_Level(s, "blades"), level);
+        for (int tier = 1; tier <= kSkillTiers; ++tier) {
+            const std::string id = "t" + std::to_string(tier);
+            const std::string why = Skills_CanBuy(s, id);
+            if (level >= open[tier - 1]) EXPECT_EQ(why, "") << id << " at level " << level;
+            else EXPECT_EQ(why.rfind("Needs", 0), 0u) << id << " at level " << level;
+        }
+    }
+    SkillState s99; s99.xp["blades"] = XpToReach(99);
+    EXPECT_EQ(Skills_CanBuy(s99, "inf"), "Needs Blades level 100");
+    SkillState s100; s100.xp["blades"] = XpToReach(100);
+    EXPECT_EQ(Skills_CanBuy(s100, "inf"), "");
+    EXPECT_EQ(Skills_Find("blades")->group, "combat");
+    EXPECT_EQ(Skills_Find("hands")->group, "work") << "no group field: work";
+    ASSERT_TRUE(Skills_LoadText("skill mining \"Mining\"\nperk ks mining 1 1 1 \"KS\" \"x\"\nkind ks keystone\n"));
+    EXPECT_TRUE(Skills_FindPerk("ks"));
+    EXPECT_EQ(Skills_FindPerk("ks")->kind, PerkKind::Keystone);
+}
+
+TEST(SkillsInfinite, BonusDiminishesTowardItsMax) { // 0.97^rank: each rank past the first adds a little less
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk inf blades 6 1 1 "Inf" "x"
+kind inf infinite
+effect inf blade_dmg 0.15
+)"));
+    EXPECT_DOUBLE_EQ(Skills_InfiniteBonus(0.15, 0), 0.0);
+    EXPECT_NEAR(Skills_InfiniteBonus(0.15, 10), 0.0393864, 1e-5);
+    EXPECT_NEAR(Skills_InfiniteBonus(0.15, 100), 0.142867, 1e-5);
+    SkillState s; s.xp["blades"] = XpToReach(100); s.ranks["inf"] = 10; // the table above: inf, max bonus 0.15
+    EXPECT_NEAR(Skills_Stat(s, "blade_dmg"), 1.0393864, 1e-5);
 }
 
 TEST_F(SkillsTest, SaveTextRoundTrips) {
@@ -316,7 +663,6 @@ TEST_F(SkillsTest, SaveTextRoundTrips) {
 TEST(SkillsData, TheShippedTableLoadsCleanly) {
     UnitTest::EnsureItemDB();
     EXPECT_TRUE(Skills_Load("resources/data/skills.txt"));
-    EXPECT_GE(Skills_All().size(), 8u) << "slice 1's skills";
     for (const PerkDef& p : Skills_Perks()) {
         EXPECT_NE(Skills_Find(p.skill), nullptr) << p.id;
         for (const std::string& q : p.needs) EXPECT_NE(Skills_FindPerk(q), nullptr) << p.id << " needs " << q;
@@ -326,18 +672,133 @@ TEST(SkillsData, TheShippedTableLoadsCleanly) {
 #include <set>
 TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
-    // The stats the game reads (terraintool, skillplay, buildtool, farming, suit, survival): a typo in skills.txt would
-    // be a perk that does nothing.
+    std::set<std::string> withTree;
+    // The stats the game reads (terraintool, skillplay, buildtool, farming, suit, survival): a typo in skills.txt would be a
+    // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold" };
-    std::set<std::string> withTree;
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
+        "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
+        "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
+        "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
+        "knives_unarmed_speed", "knives_unarmed_damage", "knives_unarmed_poise",
+        "shields_block", "shields_parry_window",
+        "armour_load", "armour_light_load", "armour_heavy_flat",
+        "bows_damage", "bows_draw", "firearms_damage", "firearms_poise", "thrown_damage",
+        "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
+        "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy", // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
+        "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina",
+        // (#3433) keystone hooks
+        "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
+        "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
+        "front_dmg", "blades_crit_chance", "polearms_crit_dmg", "after_dodge_dmg", "grounded_light_dmg" };
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
         for (const auto& [stat, per] : p.effects) EXPECT_TRUE(kRead.count(stat)) << p.id << ": " << stat << " is read nowhere";
         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
     }
     for (const SkillDef& s : Skills_All()) EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+}
+
+TEST(SkillsCombatData, NineTreesLoad) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown" };
+    for (const char* id : ids) {
+        const SkillDef* d = Skills_Find(id);
+        ASSERT_NE(d, nullptr) << id;
+        EXPECT_EQ(d->group, "combat") << id;
+        int count = 0;
+        for (const PerkDef& p : Skills_Perks()) if (p.skill == id) ++count;
+        EXPECT_GE(count, 2) << id << " has fewer than 2 perks";
+    }
+}
+
+TEST(SkillsCombatData, CombatLevelSumsThem) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    EXPECT_EQ(Skills_CombatLevel(s), 9) << "unstarted counts 1 per skill";
+    s.xp["blades"] = Skills_XpForLevel(2);
+    EXPECT_EQ(Skills_CombatLevel(s), 10);
+    s.xp["shields"] = Skills_XpForLevel(2) + Skills_XpForLevel(3);
+    const char* ids[] = { "blades", "blunt", "polearms", "knives_unarmed", "shields", "armour", "bows", "firearms", "thrown" };
+    int expected = 0;
+    for (const char* id : ids) expected += Skills_Level(s, id);
+    EXPECT_EQ(Skills_CombatLevel(s), expected);
+}
+
+TEST(SkillsCombatData, EventsPayTheirSkill) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    Skills_Event(s, "hit_blades", 3.24);
+    EXPECT_NEAR(s.xp["blades"], 12.96, 1e-9);
+    EXPECT_EQ(s.xp.count("shields"), 0u);
+    Skills_Event(s, "block", 1.8);
+    EXPECT_NEAR(s.xp["shields"], 5.4, 1e-9);
+    Skills_Event(s, "parry", 1.0);
+    EXPECT_NEAR(s.xp["shields"], 11.4, 1e-9);
+    Skills_Event(s, "armour_hit_heavy", 1.8);
+    EXPECT_NEAR(s.xp["armour"], 10.8, 1e-9);
+    Skills_Event(s, "armour_hit_light", 1.0);
+    EXPECT_NEAR(s.xp["armour"], 14.8, 1e-9);
+    Skills_Event(s, "hit_blunt", 1.0);
+    EXPECT_NEAR(s.xp["blunt"], 4.0, 1e-9);
+    SkillState s2;
+    Skills_Event(s2, "hit_blunt", 1.0, 2.0);
+    EXPECT_NEAR(s2.xp["blunt"], 8.0, 1e-9);
+}
+
+TEST(SkillsCombatData, StatsFromRanks) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    s.ranks["keen_edge"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "blades_damage"), 1.10, 1e-9);
+    s.ranks["light_footwork"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "blades_stamina"), 0.85, 1e-9);
+    s.ranks["plated"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "armour_heavy_flat"), 1.15, 1e-9);
+    s.ranks["parry_timing"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "shields_parry_window"), 1.065, 1e-9);
+    EXPECT_DOUBLE_EQ(Skills_Stat(s, "blunt_damage"), 1.0);
+}
+
+TEST(SkillsCombatData, SaveRoundTrip) { // (#3358)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState a;
+    a.xp["blades"] = 1234.5;
+    a.xp["armour"] = 77.0;
+    a.ranks["keen_edge"] = 3;
+    a.ranks["plated"] = 2;
+    std::string t = Skills_SaveText(a);
+    SkillState b;
+    std::istringstream in(t);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) EXPECT_TRUE(Skills_LoadLine(b, line.c_str()));
+    }
+    EXPECT_NEAR(b.xp["blades"], 1234.5, 1e-3);
+    EXPECT_NEAR(b.xp["armour"], 77.0, 1e-3);
+    EXPECT_EQ(b.ranks["keen_edge"], 3);
+    EXPECT_EQ(b.ranks["plated"], 2);
+}
+
+TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills are one tree now; old saves pour into it
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const SkillDef* e = Skills_Find("excavation");
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->group, "work");
+    EXPECT_EQ(Skills_Find("mining"), nullptr);
+    EXPECT_EQ(Skills_Find("digging"), nullptr);
+    EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
+    EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
+    EXPECT_EQ(Skills_All().size(), 16u);
+    SkillState s;
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk quick_pick 2"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk quick_spade 1"));
+    EXPECT_NEAR(s.xp["excavation"], 2490.75, 1e-3) << "both old skills' XP pours into the new one";
+    EXPECT_EQ(s.ranks["quick_pick"], 2);
+    EXPECT_EQ(s.ranks["quick_spade"], 1);
 }
 
 TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, added across perks (then times the suit's)
@@ -362,6 +823,190 @@ TEST_F(SkillsTest, TeamShareIsATenthWithinRange) { // (#920)
     EXPECT_NEAR(mate.xp["mining"], 0.1 * earner.xp["mining"], 1e-9) << "a tenth of the XP";
 }
 
+namespace {
+const char* kTestLoadouts = R"(
+skill blades "Blades" combat
+skill bows "Bows" combat
+skill blunt "Blunt" combat
+skill mining "Mining" work
+perk duellist blades 4 1 1 "Duellist" "x"
+kind duellist keystone
+effect duellist duel_stat 0.5
+perk reaver blades 4 1 1 "Reaver" "x"
+kind reaver keystone
+effect reaver duel_stat 0.7
+perk longbow bows 4 1 1 "Longbow" "x"
+kind longbow keystone
+perk vein mining 4 1 1 "Vein" "x"
+kind vein keystone
+perk blunt_ks blunt 4 1 1 "Blunt KS" "x"
+kind blunt_ks keystone
+perk keen blades 1 1 1 "Keen" "x"
+kind keen passive
+effect keen dmg 0.1
+)";
+struct SkillsLoadoutTest : ::testing::Test { void SetUp() override { ASSERT_TRUE(Skills_LoadText(kTestLoadouts)); } };
+}
+
+TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
+    SkillState s;
+    EXPECT_EQ(Skills_SlotCount(s, Loadout::Combat), 2);
+    EXPECT_EQ(Skills_SlotCount(s, Loadout::Work), 2);
+    s.xp["blades"] = XpToReach(99);
+    EXPECT_EQ(Skills_SlotCount(s, Loadout::Combat), 3);
+    EXPECT_EQ(Skills_SlotCount(s, Loadout::Work), 2);
+
+    s.ranks["duellist"] = 1;
+    EXPECT_TRUE(Skills_Slot(s, "duellist"));
+    EXPECT_TRUE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_NEAR(Skills_Stat(s, "duel_stat"), 1.5, 1e-9);
+    EXPECT_TRUE(Skills_Unslot(s, "duellist"));
+    EXPECT_FALSE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_NEAR(Skills_Stat(s, "duel_stat"), 1.0, 1e-9);
+
+    s.ranks["reaver"] = 1;
+    EXPECT_EQ(Skills_CanSlot(s, "reaver"), "");
+    EXPECT_TRUE(Skills_Slot(s, "duellist"));
+    EXPECT_EQ(Skills_CanSlot(s, "reaver"), "Another blades keystone is slotted");
+    EXPECT_TRUE(Skills_Unslot(s, "duellist"));
+    EXPECT_EQ(Skills_CanSlot(s, "reaver"), "");
+    EXPECT_TRUE(Skills_Slot(s, "reaver"));
+    s.ranks["reaver"] = 0;
+    EXPECT_EQ(Skills_CanSlot(s, "reaver"), "Not learnt");
+    EXPECT_EQ(Skills_CanSlot(s, "keen"), "Only keystones can be slotted");
+
+    SkillState s2;
+    s2.ranks["duellist"] = 1; s2.ranks["longbow"] = 1; s2.ranks["vein"] = 1;
+    EXPECT_TRUE(Skills_Slot(s2, "duellist"));
+    EXPECT_TRUE(Skills_Slot(s2, "longbow"));
+    EXPECT_EQ(Skills_CanSlot(s2, "vein"), "");
+    EXPECT_TRUE(Skills_Slot(s2, "vein"));
+
+    SkillState s3;
+    s3.ranks["duellist"] = 1; s3.ranks["longbow"] = 1; s3.ranks["blunt_ks"] = 1;
+    EXPECT_TRUE(Skills_Slot(s3, "duellist"));
+    EXPECT_TRUE(Skills_Slot(s3, "longbow"));
+    EXPECT_EQ(Skills_CanSlot(s3, "blunt_ks"), "No free slot");
+
+    Skills_Respec(s3, "blades");
+    EXPECT_FALSE(Skills_IsSlotted(s3, "duellist"));
+    EXPECT_TRUE(Skills_IsSlotted(s3, "longbow"));
+}
+
+TEST_F(SkillsLoadoutTest, FlagIsTrueOnlyWhileASlottedKeystoneCarriesIt) { // (#3433)
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+perk drawback blades 4 1 1 "Drawback" "x"
+kind drawback keystone
+effect drawback no_parry 1
+)"));
+    SkillState s;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // not learnt
+    s.ranks["drawback"] = 1;
+    EXPECT_FALSE(Skills_Flag(s, "no_parry")); // learnt, not slotted
+    ASSERT_TRUE(Skills_Slot(s, "drawback"));
+    EXPECT_TRUE(Skills_Flag(s, "no_parry")); // a slotted keystone carries it
+    EXPECT_FALSE(Skills_Flag(s, "no_block")); // another flag: the keystone does not carry it
+    EXPECT_TRUE(Skills_Unslot(s, "drawback"));
+    EXPECT_FALSE(Skills_Flag(s, "no_parry"));
+}
+
+TEST_F(SkillsLoadoutTest, BadSlotsAreDroppedAfterALoad) {
+    SkillState s;
+    s.ranks["duellist"] = 1; s.ranks["reaver"] = 1; s.ranks["longbow"] = 1; s.ranks["blunt_ks"] = 1; s.ranks["keen"] = 1; // vein 0
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat duellist"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat reaver"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat keen"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat nope"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat duellist"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat longbow"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot combat blunt_ks"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot work vein"));
+    ASSERT_TRUE(Skills_LoadLine(s, "keystone_slot work longbow"));
+    Skills_ValidateSlots(s);
+    // reaver: same family as duellist; keen: not a keystone; nope: unknown; the second duellist: a duplicate;
+    // blunt_ks: over the 2 combat slots. Work: vein not learnt; longbow already kept and the wrong loadout.
+    EXPECT_EQ(s.slotted[0], (std::vector<std::string>{ "duellist", "longbow" }));
+    EXPECT_TRUE(s.slotted[1].empty());
+
+    SkillState good; // a valid state comes back unchanged
+    good.ranks["duellist"] = 1; good.ranks["longbow"] = 1; good.ranks["vein"] = 1;
+    good.slotted[0] = { "duellist", "longbow" };
+    good.slotted[1] = { "vein" };
+    Skills_ValidateSlots(good);
+    EXPECT_EQ(good.slotted[0], (std::vector<std::string>{ "duellist", "longbow" }));
+    EXPECT_EQ(good.slotted[1], (std::vector<std::string>{ "vein" }));
+}
+
+namespace {
+const char* kTestSlotNet = R"(
+skill blades "Blades" combat
+skill mining "Mining"
+perk duellist blades 1 1 1 "Duellist" "x"
+kind duellist keystone
+perk reaver blades 1 1 1 "Reaver" "y"
+kind reaver keystone
+perk keen blades 1 1 3 "Keen" "z"
+)";
+struct SkillsSlotNetTest : ::testing::Test { void SetUp() override { ASSERT_TRUE(Skills_LoadText(kTestSlotNet)); } };
+}
+
+TEST_F(SkillsSlotNetTest, SwapBlockedAtUsesTheRange) { // (#3377) the swap range, given the distance in metres
+    EXPECT_FALSE(Skills_SwapBlockedAt(-1.0).empty()) << "negative: no camp, bed or bench nearby";
+    EXPECT_TRUE(Skills_SwapBlockedAt(2.0).empty());
+    EXPECT_TRUE(Skills_SwapBlockedAt(kSkillSwapRange).empty()) << "the range itself still counts";
+    EXPECT_FALSE(Skills_SwapBlockedAt(kSkillSwapRange + 0.1).empty());
+}
+
+TEST_F(SkillsSlotNetTest, ApplySlotRules) {
+    SkillState s;
+    s.ranks["duellist"] = 1; s.ranks["keen"] = 2;
+    std::string why;
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", true, 6.0, &why));
+    EXPECT_EQ(why, Skills_SwapBlockedAt(6.0));
+    EXPECT_FALSE(Skills_IsSlotted(s, "duellist")) << "too far from a camp, bed or bench: nothing slotted";
+    EXPECT_TRUE(Skills_ApplySlot(s, "duellist", true, 3.0));
+    EXPECT_TRUE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_FALSE(Skills_ApplySlot(s, "keen", true, 3.0, &why));
+    EXPECT_FALSE(Skills_IsSlotted(s, "keen")) << "not a keystone";
+    EXPECT_FALSE(Skills_ApplySlot(s, "reaver", true, 3.0, &why));
+    EXPECT_EQ(why, "Not learnt");
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", false, 6.0));
+    EXPECT_TRUE(Skills_IsSlotted(s, "duellist")) << "too far: it stays slotted";
+    EXPECT_TRUE(Skills_ApplySlot(s, "duellist", false, 3.0));
+    EXPECT_FALSE(Skills_IsSlotted(s, "duellist"));
+    EXPECT_FALSE(Skills_ApplySlot(s, "duellist", false, 3.0, &why));
+    EXPECT_EQ(why, "Not slotted");
+}
+
+TEST(SkillsMigration, OldSkillsPourIntoTheNewOne) {
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill excavation "Excavation"
+perk quick_pick excavation 1 1 3 "Quick Pick" "x"
+perk wide_scoop excavation 2 2 2 "Wide Scoop" "x"
+legacy_skill mining excavation
+legacy_skill digging excavation
+legacy_perk old_scoop wide_scoop
+)"));
+    SkillState s;
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
+    ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk quick_pick 2"));
+    ASSERT_TRUE(Skills_LoadLine(s, "perk old_scoop 1"));
+    EXPECT_NEAR(s.xp["excavation"], 2490.75, 1e-3) << "both old skills' XP pours into the new one";
+    EXPECT_EQ(s.xp.count("mining"), 0u);
+    EXPECT_EQ(s.xp.count("digging"), 0u);
+    EXPECT_EQ(s.ranks["quick_pick"], 2) << "an id that maps nowhere loads as it is";
+    EXPECT_EQ(s.ranks["wide_scoop"], 1);
+    EXPECT_EQ(s.ranks.count("old_scoop"), 0u);
+}
+
+TEST(SkillsMigration, LegacyLineNeedsTheNewIdDefined) {
+    EXPECT_TRUE(Skills_LoadText("skill excavation \"Excavation\"\nlegacy_skill mining excavation\n"));
+    EXPECT_FALSE(Skills_LoadText("skill digging \"Digging\"\nlegacy_skill mining excavation\n")) << "excavation is not defined";
+    EXPECT_FALSE(Skills_LoadText("skill digging \"Digging\"\nlegacy_perk old_scoop wide_scoop\n")) << "wide_scoop is not defined";
+}
+
 #include "terraintool.h"
 #include "voxel.h"
 TEST(TerrainToolPerks, StrokeScaleFollowsTheMaterialAndTool) { // (#1043) shared by the local stroke and the server's check
@@ -384,5 +1029,175 @@ TEST(TerrainToolPerks, StrokeScaleFollowsTheMaterialAndTool) { // (#1043) shared
     TerrainTool_ScaleYield(y, 2.0f, 1.5f);
     EXPECT_FLOAT_EQ(y.items["granite"], 1.5f);
     EXPECT_FLOAT_EQ(y.items["dirt"], 1.0f);
+}
+
+TEST(SkillsCombat, CreatureTierBands) {
+    EXPECT_EQ(Skills_CreatureTier(6.0f), 1);
+    EXPECT_EQ(Skills_CreatureTier(15.0f), 1);
+    EXPECT_EQ(Skills_CreatureTier(20.0f), 2);
+    EXPECT_EQ(Skills_CreatureTier(40.0f), 3);
+    EXPECT_EQ(Skills_CreatureTier(60.0f), 4);
+    EXPECT_EQ(Skills_CreatureTier(200.0f), 5);
+}
+
+TEST(SkillsCombat, DamageTierBands) {
+    EXPECT_EQ(Skills_DamageTier(8.0f), 1);
+    EXPECT_EQ(Skills_DamageTier(10.0f), 2);
+    EXPECT_EQ(Skills_DamageTier(20.0f), 3);
+    EXPECT_EQ(Skills_DamageTier(30.0f), 4);
+    EXPECT_EQ(Skills_DamageTier(80.0f), 5);
+}
+
+TEST(SkillsCombat, WeaponTierBands) {
+    EXPECT_EQ(Skills_WeaponTier(4.0f), 1);
+    EXPECT_EQ(Skills_WeaponTier(9.0f), 3);
+    EXPECT_EQ(Skills_WeaponTier(12.0f), 4);
+    EXPECT_EQ(Skills_WeaponTier(30.0f), 5);
+}
+
+TEST(SkillsCombat, XpScale) {
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 0), 1.0);
+    EXPECT_NEAR(Skills_CombatXpScale(3, 3), 3.24, 1e-9);
+    EXPECT_NEAR(Skills_CombatXpScale(3, 3, true), 9.72, 1e-9);
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 4), 0.1);
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(2, 4), 1.8) << "exactly 2 below is not capped";
+    EXPECT_DOUBLE_EQ(Skills_CombatXpScale(1, 0), 1.0) << "gear 0 never capped";
+}
+
+TEST(SkillsCombat, WeaponSkill) {
+    EXPECT_EQ(Skills_WeaponSkill("weapon_sword"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_greatsword"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("stone_axe"), "blades");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_mace"), "blunt");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_maul"), "blunt");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_spear"), "polearms");
+    EXPECT_EQ(Skills_WeaponSkill("weapon_knife"), "knives_unarmed");
+    EXPECT_EQ(Skills_WeaponSkill(""), "knives_unarmed");
+    EXPECT_EQ(Skills_WeaponSkill("tool_pickaxe"), "");
+}
+
+TEST(SkillsCombat, RangedSkillMapping) {
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Thrown), "thrown");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Sling), "thrown");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Bow), "bows");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Crossbow), "bows");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Firearm), "firearms");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Energy), "");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Turret), "");
+    EXPECT_EQ(Skills_LauncherSkill((int)LauncherClass::Cast), "");
+
+    EXPECT_EQ(Skills_RangedSkill("weapon_bow"), "bows");
+    EXPECT_EQ(Skills_RangedSkill("weapon_sling"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("throwing_stone"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("weapon_spear"), "thrown");
+    EXPECT_EQ(Skills_RangedSkill("weapon_sword"), "");
+    EXPECT_EQ(Skills_RangedSkill(""), "");
+}
+
+TEST(SkillsCombatData, RangedEventsAndStats) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+
+    SkillState s;
+    Skills_Event(s, "hit_bows", 1.8);
+    EXPECT_NEAR(s.xp["bows"], 7.2, 1e-9);
+    Skills_Event(s, "kill_bows", 1.0);
+    EXPECT_NEAR(s.xp["bows"], 13.2, 1e-9);
+    Skills_Event(s, "hit_firearms", 1.0);
+    EXPECT_NEAR(s.xp["firearms"], 4.0, 1e-9);
+    Skills_Event(s, "hit_thrown", 1.0);
+    EXPECT_NEAR(s.xp["thrown"], 4.0, 1e-9);
+    Skills_Event(s, "kill_thrown", 1.0);
+    EXPECT_NEAR(s.xp["thrown"], 10.0, 1e-9);
+    EXPECT_EQ(s.xp.count("blades"), 0u);
+
+    s.ranks["steady_aim"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "bows_damage"), 1.10, 1e-9);
+
+    s.ranks["quick_draw"] = 5;
+    s.ranks["quiver_discipline"] = 10;
+    EXPECT_NEAR(Skills_Stat(s, "bows_draw"), 1.0 + 0.15 + 0.20, 1e-9);
+
+    s.ranks["strong_arm"] = 10;
+    s.ranks["precision_toss"] = 9;
+    EXPECT_NEAR(Skills_Stat(s, "thrown_damage"), 1.38, 1e-9);
+
+    s.ranks["ball_weight"] = 5;
+    EXPECT_NEAR(Skills_Stat(s, "firearms_poise"), 1.20, 1e-9);
+
+    EXPECT_DOUBLE_EQ(Skills_Stat(s, "blunt_damage"), 1.0);
+}
+
+TEST(SkillsData, AbilityDefsParseFromTable) { // (#3433) slice B: ability_def lines land in the table
+    ASSERT_TRUE(Skills_LoadText("skill blades \"Blades\" combat\nability_def whirlwind blades 30 8.0 spin 1.2 1.8\n"));
+    ASSERT_EQ(Skills_Abilities().size(), 1u);
+    const AbilityDef& d = Skills_Abilities()[0];
+    EXPECT_EQ(d.id, "whirlwind");
+    EXPECT_EQ(d.family, "blades");
+    EXPECT_EQ(d.kind, "spin");
+    EXPECT_FLOAT_EQ(d.stamina, 30.0f);
+    EXPECT_DOUBLE_EQ(d.cooldown, 8.0);
+    ASSERT_EQ(d.params.size(), 2u);
+    EXPECT_DOUBLE_EQ(d.params[0], 1.2);
+    EXPECT_DOUBLE_EQ(d.params[1], 1.8);
+    EXPECT_NE(Skills_FindAbility("whirlwind"), nullptr);
+    EXPECT_EQ(Skills_FindAbility("nope"), nullptr);
+    EXPECT_FALSE(Skills_LoadText("ability_def whirlwind blades")) << "a short ability_def is not ok";
+    // Reload the real table so later tests never see the swap.
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_NE(Skills_FindAbility("seismic_slam"), nullptr);
+    EXPECT_NE(Skills_FindAbility("leap"), nullptr);
+}
+
+TEST(SkillsBind, BindsRoundTripAndValidate) { // (#3433) slice B: ability_bind save/load and validate
+    const char* tbl = R"(
+skill blades "Blades" combat
+perk whirlwind_ks blades 1 1 1 "Whirlwind" "An ability"
+kind whirlwind_ks ability
+ability whirlwind_ks whirlwind
+family whirlwind_ks blades
+ability_def whirlwind blades 30 8.0 spin 1.2 1.8
+skill blunt "Blunt" combat
+perk blunt_ks blunt 1 1 1 "Blunt KS" "Blunt keystone"
+kind blunt_ks keystone
+)";
+    ASSERT_TRUE(Skills_LoadText(tbl));
+
+    SkillState s;
+    s.ranks["whirlwind_ks"] = 1;
+    EXPECT_EQ(Skills_CanBind(s, "blades", "whirlwind_ks"), "");
+    EXPECT_TRUE(Skills_BindAbility(s, "blades", "whirlwind_ks"));
+    ASSERT_NE(Skills_BoundAbility(s, "blades"), nullptr);
+    EXPECT_EQ(*Skills_BoundAbility(s, "blades"), "whirlwind_ks");
+
+    std::string saved = Skills_SaveText(s);
+    EXPECT_NE(saved.find("ability_bind blades whirlwind_ks"), std::string::npos);
+
+    SkillState s2;
+    EXPECT_TRUE(Skills_LoadLine(s2, "ability_bind blades whirlwind_ks"));
+    ASSERT_NE(Skills_BoundAbility(s2, "blades"), nullptr);
+    EXPECT_EQ(*Skills_BoundAbility(s2, "blades"), "whirlwind_ks");
+
+    // Refusals
+    SkillState s3;
+    s3.ranks["whirlwind_ks"] = 1;
+    EXPECT_FALSE(Skills_BindAbility(s3, "blunt", "whirlwind_ks")) << "wrong family";
+    SkillState s4;
+    EXPECT_FALSE(Skills_BindAbility(s4, "blades", "whirlwind_ks")) << "not learnt";
+    SkillState s5;
+    s5.ranks["blunt_ks"] = 1;
+    EXPECT_FALSE(Skills_BindAbility(s5, "blunt", "blunt_ks")) << "passive/keystone not an ability";
+
+    // Stale: reload table without the perk lines; ValidateSlots drops the bind
+    ASSERT_TRUE(Skills_LoadText(R"(
+skill blades "Blades" combat
+skill blunt "Blunt" combat
+)"));
+    SkillState s6;
+    s6.abilityBind["blades"] = "whirlwind_ks";
+    Skills_ValidateSlots(s6);
+    EXPECT_EQ(Skills_BoundAbility(s6, "blades"), nullptr) << "stale bind dropped";
+
+    // Reload the real table so later tests never see the swap
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
 }
 #endif

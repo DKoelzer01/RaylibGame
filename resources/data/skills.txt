@@ -1,29 +1,37 @@
-# Skills (#167, #883): use-based XP, a perk point per level, trees in three tiers. Never gates tech; no level cap.
+# Skills (#167, #883): use-based XP, a perk point per level, trees in six tiers. Never gates tech; no level cap.
 # The user's answers (2026-11-18): about +10% per rank, capped by ranks; perks and suit modules stack; death costs some XP
 # toward the next level (never a level); respec with a craftable item; an XP-rate world setting.
 #
-#   skill <id> "<name>"                          a skill (the tab lists them in this order)
+#   skill <id> "<name>" [group]                  a skill (the tab lists them in this order; group: combat or work, default work)
 #   xp <skill> <event> <xp>                      XP per event (the events the game counts: see skills.h)
-#   perk <id> <skill> <tier 1-3> <cost> <ranks> "<name>" "<what one rank does>"
+#   perk <id> <skill> <tier 1-6> <cost> <ranks> "<name>" "<what one rank does>"
 #   needs <perk> <perk it needs>                 a prerequisite (its first rank)
 #   effect <perk> <stat> <per rank>              a stat multiplier: 1 + ranks x per rank (stats: skills.h)
 #   ability <perk> <ability id>                  an action with its own key (slice 3)
-# Tiers open at skill level 5, 15 and 30.
+#   kind <perk> <passive|keystone|ability|capstone|infinite>   what the node is
+#   family <perk> <id>                           the keystone family (default: the skill)
+#   legacy_skill <old> <new>                     an old save's skill id: its XP pours into the new one
+#   legacy_perk <old> <new>                      an old save's perk id: its rank lands on the new one
+# Tiers are 1-6, opening at skill level 1, 15, 30, 50, 75 and 99; infinite perks open at 100, and an infinite perk's effect
+# value is its max bonus (bonus = max x (1 - 0.97^rank)).
 
-skill mining "Mining"
-skill digging "Digging"
+skill excavation "Excavation" work
 skill woodcutting "Woodcutting"
 skill foraging "Foraging"
 skill farming "Farming"
 skill building "Building"
 skill athletics "Athletics"
 skill survival "Survival"
+# Saves from before the merge (#167) load their Mining and Digging XP into Excavation, summed; perk ids did not change
+# so learnt perks carry over.
+legacy_skill mining excavation
+legacy_skill digging excavation
 
 # ---- XP per event (slice 1: the events counted today) ----
-xp mining rock_stroke 1
-xp mining ore_stroke 3
-xp mining gem 25
-xp digging soil_stroke 1
+xp excavation rock_stroke 1
+xp excavation ore_stroke 3
+xp excavation gem 25
+xp excavation soil_stroke 1
 xp woodcutting chop 2
 xp woodcutting tree_felled 10
 xp foraging bush 3
@@ -37,38 +45,39 @@ xp athletics soft_landing 5
 xp survival night 40
 xp survival eat 2
 
-# ---- Mining's tree (slice 1) ----
-perk quick_pick mining 1 1 3 "Quick Pick" "Rock strokes 10% faster"
+# ---- Excavation's rock tree (slice 1) ----
+perk quick_pick excavation 1 1 3 "Quick Pick" "Rock strokes 10% faster"
 effect quick_pick rock_speed 0.10
-perk ore_sense mining 1 1 3 "Ore Sense" "10% more ore per stroke"
+perk ore_sense excavation 1 1 3 "Ore Sense" "10% more ore per stroke"
 effect ore_sense ore_yield 0.10
-perk light_hands mining 1 1 2 "Light Hands" "Picks wear 10% slower"
+perk light_hands excavation 1 1 2 "Light Hands" "Picks wear 10% slower"
 effect light_hands pick_wear -0.10
-perk gem_eye mining 2 2 2 "Gem Eye" "Gem formations show in the suit's ore scan, 32 m a rank"
+perk gem_eye excavation 2 2 2 "Gem Eye" "Gem formations show in the suit's ore scan, 32 m a rank"
 needs gem_eye ore_sense
 effect gem_eye gem_sense 1
-perk vein_follower mining 2 2 2 "Vein Follower" "Ore strokes 15% faster"
+perk vein_follower excavation 2 2 2 "Vein Follower" "Ore strokes 15% faster"
 needs vein_follower quick_pick
 effect vein_follower ore_speed 0.15
-perk stone_skin mining 2 1 2 "Stone Mason" "10% more stone of the rock's own kind"
+perk stone_skin excavation 2 1 2 "Stone Mason" "10% more stone of the rock's own kind"
 effect stone_skin stone_yield 0.10
-perk deep_core mining 3 3 1 "Deep Core" "Rock strokes reach 15% farther"
+perk deep_core excavation 3 3 1 "Deep Core" "Rock strokes reach 15% farther"
 needs deep_core vein_follower
 effect deep_core rock_radius 0.15
-perk ground_slam mining 3 3 1 "Ground Slam" "An ability: one wide stroke (slice 3)"
+perk ground_slam excavation 3 3 1 "Ground Slam" "An ability: one wide stroke (slice 3)"
 needs ground_slam deep_core
 ability ground_slam ground_slam
 
 # ---- The other trees (#919, slice 2a): each stat is read where it acts (skills.h lists them) ----
-# Digging: soil strokes (a shovel or hands on dirt, sand, clay, gravel), the carve's size there, shovel and hoe wear.
-perk quick_spade digging 1 1 3 "Quick Spade" "Soil strokes 10% faster"
+# Excavation's soil tree: soil strokes (a shovel or hands on dirt, sand, clay, gravel), the carve's size there, shovel and
+# hoe wear.
+perk quick_spade excavation 1 1 3 "Quick Spade" "Soil strokes 10% faster"
 effect quick_spade soil_speed 0.10
-perk steady_haft digging 1 1 2 "Steady Haft" "Shovels and hoes wear 10% slower"
+perk steady_haft excavation 1 1 2 "Steady Haft" "Shovels and hoes wear 10% slower"
 effect steady_haft shovel_wear -0.10
-perk wide_scoop digging 2 2 2 "Wide Scoop" "Soil strokes carve 10% wider"
+perk wide_scoop excavation 2 2 2 "Wide Scoop" "Soil strokes carve 10% wider"
 needs wide_scoop quick_spade
 effect wide_scoop soil_radius 0.10
-perk earth_mover digging 3 3 1 "Earth Mover" "Soil strokes 15% faster again"
+perk earth_mover excavation 3 3 1 "Earth Mover" "Soil strokes 15% faster again"
 needs earth_mover wide_scoop
 effect earth_mover soil_speed 0.15
 # Woodcutting: chops at trunks and bushes, logs per felled tree, axe wear.
@@ -114,6 +123,8 @@ effect light_landing fall_safe 0.10
 perk marathon athletics 2 2 1 "Marathon" "Walk 10% faster again"
 needs marathon long_stride
 effect marathon walk_speed 0.10
+perk spring athletics 2 1 5 "Spring" "Jump height +3% a rank"
+effect spring jump_speed 0.03
 perk cats_feet athletics 3 3 1 "Cat's Feet" "Landings are safe 20% faster again"
 needs cats_feet light_landing
 effect cats_feet fall_safe 0.20
@@ -125,3 +136,208 @@ effect thick_skin cold -0.15
 perk hardy survival 2 2 1 "Hardy" "Hunger 15% slower again"
 needs hardy iron_stomach
 effect hardy hunger -0.15
+
+# ---- Combat skills (#3358 slice A): melee and defence. Stats are "<skill>_<what>"; animals.cpp and combat.cpp read them. ----
+skill blades "Blades" combat
+skill blunt "Blunt" combat
+skill polearms "Polearms" combat
+skill knives_unarmed "Knives and Unarmed" combat
+skill shields "Shields" combat
+skill armour "Armour" combat
+xp blades hit_blades 4
+xp blades kill_blades 6
+xp blunt hit_blunt 4
+xp blunt kill_blunt 6
+xp polearms hit_polearms 4
+xp polearms kill_polearms 6
+xp knives_unarmed hit_knives_unarmed 4
+xp knives_unarmed kill_knives_unarmed 6
+xp shields block 3
+xp shields parry 6
+xp armour armour_hit_light 4
+xp armour armour_hit_medium 5
+xp armour armour_hit_heavy 6
+perk keen_edge blades 1 1 10 "Keen Edge" "Blade damage +2% a rank"
+effect keen_edge blades_damage 0.02
+perk light_footwork blades 1 1 5 "Light Footwork" "Blade swings cost 3% less stamina a rank"
+effect light_footwork blades_stamina -0.03
+perk balanced_grip blades 1 1 5 "Balanced Grip" "Blade swings 2% faster a rank"
+effect balanced_grip blades_speed 0.02
+perk wide_arc blades 2 1 4 "Wide Arc" "Blade sweep 5% wider a rank"
+effect wide_arc blades_arc 0.05
+perk lunge_step blades 2 1 5 "Lunge Step" "Dodges carry 5% farther a rank"
+effect lunge_step dodge_distance 0.05
+perk iron_wrist blades 3 1 10 "Iron Wrist" "Blade poise damage +3% a rank"
+effect iron_wrist blades_poise 0.03
+perk unbroken blades 4 1 8 "Unbroken" "Blade poise damage +3% a rank"
+effect unbroken blades_poise 0.03
+perk duellist blades 4 1 1 "Duellist" "A parry refunds 15 stamina; plain blocks give no protection"
+kind duellist keystone
+family duellist blades
+effect duellist parry_refund 1
+effect duellist no_block 1
+perk reaver blades 4 1 1 "Reaver" "Your hits make the target bleed; you cannot parry"
+kind reaver keystone
+family reaver blades
+effect reaver bleed_on_hit 1
+effect reaver no_parry 1
+perk blade_discipline blades 4 1 10 "Blade Discipline" "Blade crit chance +0.5% a rank"
+effect blade_discipline blades_crit_chance 0.005
+perk sharpened_steel blades 4 1 10 "Sharpened Steel" "Damage against armoured targets +3% a rank"
+effect sharpened_steel armoured_dmg 0.03
+perk executioners_eye blades 4 1 10 "Executioner's Eye" "Damage to targets under half health +2% a rank"
+effect executioners_eye half_health_dmg 0.02
+perk executioner blades 5 1 1 "Executioner" "+50% damage to targets under 30% health, -15% otherwise"
+kind executioner keystone
+family executioner blades
+effect executioner low_health_dmg 0.5
+effect executioner not_low_health_dmg -0.15
+perk heavy_hand blunt 1 1 10 "Heavy Hand" "Blunt damage +2% a rank"
+effect heavy_hand blunt_damage 0.02
+perk bone_breaker blunt 1 1 5 "Bone Breaker" "Blunt poise damage +4% a rank"
+effect bone_breaker blunt_poise 0.04
+perk steady_swing blunt 1 1 5 "Steady Swing" "Blunt swings cost 3% less stamina a rank"
+effect steady_swing blunt_stamina -0.03
+perk rhythm blunt 2 1 4 "Rhythm" "Blunt swings 4% faster a rank"
+effect rhythm blunt_speed 0.04
+perk dense_head blunt 4 1 10 "Dense Head" "Blunt damage +3% a rank"
+effect dense_head blunt_damage 0.03
+perk anvil_stance blunt 4 1 10 "Anvil Stance" "Blunt poise damage +3% a rank"
+effect anvil_stance blunt_poise 0.03
+perk endurance blunt 5 1 7 "Endurance" "Blunt swings cost 3% less stamina a rank"
+effect endurance blunt_stamina -0.03
+perk tempo_crusher blunt 4 1 1 "Tempo Crusher" "Blunt poise damage +25%; you cannot charge heavies"
+kind tempo_crusher keystone
+family tempo_crusher blunt
+effect tempo_crusher blunt_poise 0.25
+effect tempo_crusher no_charge_heavy 1
+perk point_first polearms 1 1 10 "Point First" "Polearm damage +2% a rank"
+effect point_first polearms_damage 0.02
+perk long_reach polearms 1 1 5 "Long Reach" "Polearm reach +4% a rank"
+effect long_reach polearms_reach 0.04
+perk spear_sweep polearms 2 1 5 "Sweep" "Polearm sweep 4% wider a rank"
+effect spear_sweep polearms_arc 0.04
+perk high_jump polearms 2 1 5 "High Jump" "Jump height +4% a rank"
+effect high_jump jump_speed 0.04
+perk haft_strike polearms 3 1 10 "Haft Strike" "Polearm poise damage +3% a rank"
+effect haft_strike polearms_poise 0.03
+perk vault polearms 3 1 1 "Vault" "Dodges carry 50% farther"
+effect vault dodge_distance 0.5
+perk reach_training polearms 4 1 10 "Reach Training" "Polearm reach +3% a rank"
+effect reach_training polearms_reach 0.03
+perk dragoon polearms 4 1 1 "Dragoon" "Attacks in the air or right after a jump or dodge +60%; grounded light attacks -25%"
+kind dragoon keystone
+family dragoon polearms
+effect dragoon after_dodge_dmg 0.6
+effect dragoon grounded_light_dmg -0.25
+effect dragoon jump_speed 0.3
+perk deadly_points polearms 5 1 10 "Deadly Points" "Polearm crit damage +3% a rank"
+effect deadly_points polearms_crit_dmg 0.03
+perk knife_quick_hands knives_unarmed 1 1 5 "Quick Hands" "Knife and fist swings 2% faster a rank"
+effect knife_quick_hands knives_unarmed_speed 0.02
+perk fists_of_stone knives_unarmed 1 1 5 "Fists of Stone" "Knife and unarmed damage +4% a rank"
+effect fists_of_stone knives_unarmed_damage 0.04
+perk iron_knuckles knives_unarmed 2 1 5 "Iron Knuckles" "Knife and unarmed poise damage +5% a rank"
+effect iron_knuckles knives_unarmed_poise 0.05
+perk hardened_hands knives_unarmed 3 1 6 "Hardened Hands" "Knife and unarmed damage +3% a rank"
+effect hardened_hands knives_unarmed_damage 0.03
+perk cut_deep knives_unarmed 4 1 10 "Cut Deep" "Knife and unarmed crit damage +3% a rank"
+effect cut_deep knives_unarmed_crit_dmg 0.03
+perk footpad knives_unarmed 4 1 10 "Footpad" "Move speed +2% a rank"
+effect footpad walk_speed 0.02
+perk assassin knives_unarmed 4 1 1 "Assassin" "Back hits always crit; attacks from the front -30%"
+kind assassin keystone
+family assassin knives_unarmed
+effect assassin backhit_crit 1
+effect assassin front_dmg -0.3
+perk brawler knives_unarmed 4 1 1 "Brawler" "Knife and unarmed attacks cost no stamina; you cannot block"
+kind brawler keystone
+family brawler knives_unarmed
+effect brawler free_melee_stamina 1
+effect brawler no_block 1
+perk swiftness knives_unarmed 5 1 10 "Swiftness" "Knife and fist swings 2% faster a rank"
+effect swiftness knives_unarmed_speed 0.02
+perk acrobat knives_unarmed 5 1 5 "Acrobat" "Dodges cost 5% less stamina a rank"
+effect acrobat dodge_stamina -0.05
+perk venom_blade knives_unarmed 5 1 1 "Venom Blade" "Every knife hit poisons; knife damage -15%"
+kind venom_blade keystone
+family venom_blade knives_unarmed
+effect venom_blade poison_on_knife 1
+effect venom_blade knives_unarmed_damage -0.15
+perk firm_stance shields 1 1 10 "Firm Stance" "Shields stop 1% more of a blocked hit a rank"
+effect firm_stance shields_block 0.01
+perk parry_timing shields 1 1 5 "Parry Timing" "The parry window is 1.3% longer a rank (about 6 ms)"
+effect parry_timing shields_parry_window 0.013
+perk fortress shields 4 1 10 "Fortress" "Shields stop 1% more of a blocked hit a rank"
+effect fortress shields_block 0.01
+perk aegis shields 4 1 1 "Aegis" "A blocked hit stops 25% more of its damage; you cannot dodge-roll"
+kind aegis keystone
+family aegis shields
+effect aegis shields_block 0.25
+effect aegis no_dodge_roll 1
+perk conditioning armour 1 1 10 "Conditioning" "Armour load costs 2% less stamina a rank"
+effect conditioning armour_load -0.02
+perk nimble armour 2 1 5 "Nimble (light)" "In light armour, load costs 3% less stamina a rank"
+effect nimble armour_light_load -0.03
+perk plated armour 2 1 5 "Plated (heavy)" "In heavy armour, flat armour +3% a rank"
+effect plated armour_heavy_flat 0.03
+perk fleet armour 4 1 10 "Fleet" "Move speed +2% a rank"
+effect fleet walk_speed 0.02
+perk iron_hide armour 4 1 10 "Iron Hide" "In heavy armour, flat armour +2% a rank"
+effect iron_hide armour_heavy_flat 0.02
+perk living_fortress armour 4 1 1 "Living Fortress" "Light hits cannot stagger you; you cannot sprint"
+kind living_fortress keystone
+family living_fortress armour
+effect living_fortress light_stagger_immune 1
+effect living_fortress no_sprint 1
+# ---- Combat skills (#3359): ranged. Stats "<skill>_<what>": damage, draw (bows), poise (firearms). ranged.cpp reads them. ----
+skill bows "Bows" combat
+skill firearms "Firearms" combat
+skill thrown "Thrown" combat
+xp bows hit_bows 4
+xp bows kill_bows 6
+xp firearms hit_firearms 4
+xp firearms kill_firearms 6
+xp thrown hit_thrown 4
+xp thrown kill_thrown 6
+perk steady_aim bows 1 1 10 "Steady Aim" "Bow damage +2% a rank"
+effect steady_aim bows_damage 0.02
+perk quick_draw bows 1 1 5 "Quick Draw" "Bows draw 3% faster a rank"
+effect quick_draw bows_draw 0.03
+perk quiver_discipline bows 3 1 10 "Quiver Discipline" "Bows draw 2% faster a rank"
+effect quiver_discipline bows_draw 0.02
+perk powder_care firearms 1 1 5 "Powder Care" "Firearm damage +2% a rank"
+effect powder_care firearms_damage 0.02
+perk ball_weight firearms 2 1 5 "Ball Weight" "Firearm poise damage +4% a rank"
+effect ball_weight firearms_poise 0.04
+perk strong_arm thrown 1 1 10 "Strong Arm" "Thrown damage +2% a rank"
+effect strong_arm thrown_damage 0.02
+perk precision_toss thrown 3 1 9 "Precision" "Thrown damage +2% a rank"
+effect precision_toss thrown_damage 0.02
+# ---- Combat skills (#3433 PR 2): the tier 1-3 nodes whose stat has a hook. Stats "<skill>_<what>": backhit (hit on a creature facing away), crit_chance and crit_dmg (added to the weapon's own crit), speed (projectile speed), recover (added to the chance a shot is recovered); armour_<class>_stamina_regen (combat.cpp). All numbers GUESS. ----
+perk backstab knives_unarmed 1 1 10 "Backstab" "Back-hit damage +4% a rank"
+effect backstab knives_unarmed_backhit 0.04
+perk vital_points knives_unarmed 2 1 5 "Vital Points" "Knife and unarmed crit chance +1% a rank"
+effect vital_points knives_unarmed_crit_chance 0.01
+perk ambush knives_unarmed 3 1 5 "Ambush" "Knife and unarmed crit damage +6% a rank"
+effect ambush knives_unarmed_crit_dmg 0.06
+perk arrow_saver bows 1 1 5 "Arrow Saver" "Arrows are recovered 3% more often a rank"
+effect arrow_saver bows_recover 0.03
+perk light_shafts bows 2 1 4 "Light Shafts" "Arrows fly 4% faster a rank"
+effect light_shafts bows_speed 0.04
+perk recovery thrown 1 1 5 "Recovery" "Thrown weapons are recovered 4% more often a rank"
+effect recovery thrown_recover 0.04
+perk shot_placement firearms 3 1 10 "Shot Placement" "Firearm crit chance +0.5% a rank"
+effect shot_placement firearms_crit_chance 0.005
+perk balanced armour 2 1 5 "Balanced (medium)" "In medium armour, stamina regen +2% a rank"
+effect balanced armour_medium_stamina_regen 0.02
+
+# ---- Ability defs (#3433 PR 4b): the six tree abilities. All numbers GUESS (user confirms). ----
+# ability_def <id> <family> <stamina> <cooldown s> <kind> <params...>: spin <dur s> <dmg mult>; flurry <count> <interval s>; heavy <dmg mult> <poise mult>; wave <radius m> <poise mult>; rush <speed mult> <dur s>; leap <range m>
+ability_def whirlwind blades 30 8.0 spin 1.2 1.8
+ability_def seismic_slam blunt 25 10.0 wave 4.0 2.0
+ability_def spear_flurry polearms 20 6.0 flurry 5 0.3
+ability_def haymaker knives_unarmed 25 9.0 heavy 1.5 3.0
+ability_def shield_charge shields 30 10.0 rush 2.0 0.6
+ability_def leap polearms 20 8.0 leap 6.0
+

@@ -1,8 +1,8 @@
-# Progression queue (#2466): first is next
-#2508 large-boiler light/smoke check: fix in PR #2641
-#2393 Magic P10: mana mixer and infusion coil (P2 #2388 and P3 #2389 are merged in staging)
-#1401 a joined player sees a vessel's run line: PR #2570, mark ready when CI is green
-#2559 the rest (conduit any-slot follow-ups)
-#1402 Magic P6
-#1348 Magic P7
-#2497 factory/summary-ingame and #2422 factory/rotation flakes (~10% of runner runs)
+# Retired 2026-12-08: kept for history; what is next is in docs/project/roadmap.md (see docs/queues/README.md).
+# Progression queue (#2466): first is next (groomed by pilot 2 coordinator 2026-12-07)
+#3044 --test-quests fails on staging (nightly regression): pilot 2 subagent
+#3045 --test-tools fails on staging (nightly regression): pilot 2 subagent
+#3046 --test-machines fails on staging: the kiln's iron_ore craft no longer makes an ingot
+#2559 the rest: port declarations in machines.txt and placement checked against declared ports (settle the data design with Art first)
+#2497 factory/summary-ingame: fix #2705 merged, 6/6 since; re-check at 20 runs and confirm the known_failures line
+#2508 large-boiler light/smoke checks: passing since 12-01; re-check at ~20 runs

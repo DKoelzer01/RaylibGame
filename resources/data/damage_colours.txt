@@ -1,0 +1,8 @@
+# Damage number colours (#3388). type | hex RRGGBB. One row per DamageType plus "unknown" (damage whose type is not known: a joined client's damage taken). Okabe-Ito-leaning so heat and pierce stay apart for red-green colour vision.
+blunt | D0D0D0
+slash | F0E442
+pierce | 7FD6B0
+heat | FF6A2B
+cold | 56B4E9
+energy | E08AD0
+unknown | FFFFFF
