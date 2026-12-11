@@ -11,6 +11,8 @@ flat in int fragKind;          // fluid kind (fluids.txt; 0 water)
 in vec4 fragFlow;              // the current (#361): xyz direction (body-aligned), w speed m/s (0: still water)
 in vec3 fragFlowW;             // its direction in world (render) space, as fragNormal
 in float fragGen;              // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
+in float fragHF;               // (#3453) 1: the top surface of a column the height surface draws (a vertex flag, water.vs)
+uniform int hfMode;            // (#3453) 0: all of it; 1: not the flagged surface (the grid draws it, first claim wins); 2: only that (the pass for pixels nothing claimed)
 
 uniform vec3 viewPos;
 uniform vec3 sunDir;           // towards the sun
@@ -134,6 +136,8 @@ uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, c
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
+    if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
+    if (hfMode == 2 && fragHF < 0.99) discard;
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the

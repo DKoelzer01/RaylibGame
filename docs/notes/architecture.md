@@ -79,6 +79,18 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   still draws everything, and the stencil lets the grid (drawn first) show where both are. Not yet: blending between
   ticks (phase 3), films drawn themselves (phase 5). C++ twin `WaterHF::CornerAt`; scenario `water/height-surface` reads
   the drawn vertices back (transform feedback) and compares.
+- Water hand-over (#3453, phase 4 of #3449; `RAYLIBGAME_WATER_HF_HANDOVER=1` with the draw switches, default off; `Fluid::SetSurfaceHandOver`
+  for tests). The published brick carries `hand` (a bit per column: simple and the brick holds a tile; fluid.cpp `handOverMask`,
+  from the CPU records, so a store out of tiles leaves the column to the marched mesh); `MeshChunkWater` flags a vertex when
+  its column's bit is set and its gradient normal faces up (texcoord y + 0.125, `ChunkMeshData::waterHandVerts`; the flags
+  are in every mesh built while the draw switches are on, so the switch needs no remesh). A change of a column's bit makes
+  a published copy of the brick and, with the switch on, redraws the chunks over it. `drawTransparent` then draws the
+  tiles among the chunks, nearest first (`WaterHF::Prepare` / `DrawTiles`; a nearer marched fall or complex column claims its
+  pixels before a pond behind it, one water layer a pixel by the stencil), chunk water inside the tiles' range draws with
+  `hfMode` 1 (`water.fs` drops fragments whose three vertices are flagged), and the chunks that did draw again with `hfMode`
+  2 afterwards: the flagged surface only where nothing claimed the pixel. That second pass is the fallback for a stale flag
+  (the column stopped being simple), a tile out of view or out of capacity (4096) and a buffer that cannot be a texture:
+  never a hole. Scenario `water/height-surface-handover` (water coverage of four draws within a few per cent).
 - Fly camera (#1436): on the frame its follow mode flips (spinning frame <-> centred at 2 radii) or its reference body
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).

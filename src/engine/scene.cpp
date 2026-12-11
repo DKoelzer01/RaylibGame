@@ -1061,6 +1061,7 @@ void Scene::drawScene(int gamestate) {
             ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
             ctx.waterClipLoc = GetShaderLocation(ws, "chunkClipMax");
             ctx.waterOccluderLoc = GetShaderLocation(ws, "sunOccluder");
+            ctx.waterHandLoc = GetShaderLocation(ws, "hfMode");
         };
         prepareWater();
         if (!farBodies.empty() || farExtra) {
