@@ -185,6 +185,7 @@ namespace Fluid {
         long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
         long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
         long long mismatches = 0;         // columns whose tile record differs from the C++ record
+        long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start
     };
     TileStats GetTileStats();
     // The height surface drawn from the tiles (#3451, phase 2 of #3449; waterhf.cpp): on with RAYLIBGAME_WATER_HF=1 and
@@ -209,6 +210,14 @@ namespace Fluid {
     bool SurfaceBlendOn();
     struct SurfaceBlendState { uint32_t tick = 0; float alpha = 1.0f; };
     SurfaceBlendState SurfaceBlend(); // main thread: the last synced tick and how far the clock is into the interval to the next
+    // Phase 4 of #3449 (#3453; RAYLIBGAME_WATER_HF_HANDOVER=1 with the switches above, default off): the marched mesh's top surface over
+    // the columns the height surface draws is not drawn first any more (a vertex flag, WaterField::Brick::hand), so the grid
+    // and the nearer marched water (falls, complex columns) claim their pixels in order; the flagged triangles are drawn last,
+    // only where nothing claimed the pixel (a column that stopped being simple, a tile out of range or capacity). Live: the
+    // flags are in the meshes whenever the draw switches are on, so this needs no remesh. SetSurfaceHandOver is for tests
+    // (-1: back to the environment's).
+    bool SurfaceHandOverOn();
+    void SetSurfaceHandOver(int on);
     constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
     constexpr uint32_t kNoTile = 0xFFFFFFFFu;
 }

@@ -39,6 +39,22 @@ namespace WaterHF {
     // The water pass, before the body's chunk water (under the pass's stencil the first water fragment claims a pixel, so
     // the grid shows where both draw): the body's tiles within range, nearest first. Needs ctx.waterSurfaceShader.
     void Draw(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4]);
+    // Phase 4 (#3453): the same draw in pieces, so the tiles and the chunks' water claim pixels in one nearest-first order
+    // (world.cpp drawTransparent). Prepare works the body's tiles in range and view out, nearest first, and returns their count
+    // (0: nothing to draw, the buffer cannot be a texture, or no shader); TileDist2 is tile i's squared distance (render space) to
+    // the camera; DrawTiles draws tiles [first, last) with the shader and buffer set up each call (it leaves no shader enabled).
+    // HandOverRange: the distance (m) within which a tile is drawn.
+    int Prepare(const Planetoid& body, const RenderContext& ctx);
+    float TileDist2(int i);
+    void DrawTiles(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4], int first, int last);
+    float HandOverRange();
+    // Tests (#3453): draw only the nearest `n` tiles (a store that ran out of tiles, in effect; -1: all), and what the hand-over
+    // did: frames it ran, chunk water draws that held their flagged surface back (each drawn again in the second pass) and
+    // tiles drawn among the chunks.
+    void SetTileLimit(int n);
+    struct HandOverCounts { long long frames = 0, held = 0, tiles = 0; };
+    HandOverCounts GetHandOverCounts();
+    void NoteHandOver(int held, int tiles); // world.cpp, once a frame the hand-over ran
     struct Totals { long long frames = 0, tiles = 0, vertices = 0; int rangeMetres = 0; }; // Draw calls that drew, tiles and vertices submitted since the start
     Totals GetTotals();
 

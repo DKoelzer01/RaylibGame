@@ -209,6 +209,7 @@ struct Brick {
     bool tileNew = false;           // the tile was handed out since the last upload: its previous records are set with its current ones
     bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
     long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
+    uint32_t hand[8] = {};          // (#3453) a bit a column: simple and the brick holds a tile (the height surface draws it); WaterField::Brick::hand
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
 inline int Height(const Brick* b, int i) { return b->shut[i] + b->fill[i]; } // where its water stands, in 255ths of the cell
@@ -1261,6 +1262,7 @@ struct TileStore {
     // Fluid::GetTileStats
     long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0, gpuTiles = 0;
     long long checks = 0, checkedTiles = 0, checkedGpu = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
+    long long handFlips = 0;          // (#3453) columns whose hand-over bit changed
 } T;
 
 inline void TileHeadDirty(int t) { if (!T.headQueued[t]) { T.headQueued[t] = 1; T.headDirty.push_back(t); } }
@@ -1528,6 +1530,7 @@ void RunJob() {
         int box[8][7]; int boxes = 0; // per 8^3 octant: cell range (x0 y0 z0 x1 y1 z1, brick-local) and the largest change
         bool settledNow = false, flip = false;
         bool records = false; // its column records were computed this publish (#3450)
+        bool flip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1737,6 +1740,33 @@ void RunJob() {
                 bx[0] = c0[o][0]; bx[1] = c0[o][1]; bx[2] = c0[o][2]; bx[3] = c1[o][0]; bx[4] = c1[o][1]; bx[5] = c1[o][2]; bx[6] = mag[o];
             }
     };
+    // (#3453) A brick's hand-over mask: the columns the height surface draws (simple, and the brick holds a tile, so a full store
+    // leaves them to the marched mesh). It rides in the published copy for the mesher's vertex flag. A published copy is made
+    // when it changed and none was (its cells did not), and with the hand-over on the chunks over the changed columns redraw
+    // at once: their flags are stale otherwise. (A stale flag is not a hole: the flagged triangles are drawn where nothing
+    // else claims the pixel, scene.cpp.)
+    auto handOverMask = [&](PubOut& out) {
+        Brick& b = *out.b;
+        uint32_t m[8] = {};
+        if (b.tile >= 0 && b.rec.size() == 256)
+            for (int col = 0; col < 256; ++col)
+                if (FluidKernel::ColClass(b.rec[col]) == FluidKernel::kColSimple) m[col >> 5] |= 1u << (col & 31);
+        bool flip = false;
+        int x0 = B, y0 = B, x1 = -1, y1 = -1;
+        for (int col = 0; col < 256; ++col)
+            if (((m[col >> 5] ^ b.hand[col >> 5]) >> (col & 31)) & 1u) {
+                flip = true; ++T.handFlips;
+                x0 = std::min(x0, col & 15); x1 = std::max(x1, col & 15); y0 = std::min(y0, col >> 4); y1 = std::max(y1, col >> 4);
+            }
+        std::copy(m, m + 8, b.hand);
+        if (!out.pb && flip && out.s->index < (int)prev->sites.size()) {
+            const auto& old = prev->sites[out.s->index].bricks;
+            const auto it = old.find(out.key);
+            if (it != old.end()) out.pb = std::make_shared<WaterField::Brick>(*it->second);
+        }
+        if (out.pb) std::copy(m, m + 8, out.pb->hand);
+        if (flip && out.pb && Fluid::SurfaceHandOverOn()) { out.flip = true; out.flipBox[0] = x0; out.flipBox[1] = y0; out.flipBox[2] = x1; out.flipBox[3] = y1; }
+    };
     {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
@@ -1754,6 +1784,7 @@ void RunJob() {
             for (PubOut& out : outs) {
                 out.b->recDirty = false;
                 if (out.records) TileAfterRecords(*out.b);
+                if (Fluid::SurfaceDrawOn()) handOverMask(out);
             }
         }
     }
@@ -1786,6 +1817,11 @@ void RunJob() {
             Vector3 dlo, dhi;
             ps.cellBounds(b.bi * B + bx[0] - 1, b.bj * B + bx[1] - 1, b.bk * B + bx[2] - 1, b.bi * B + bx[3] + 2, b.bj * B + bx[4] + 2, b.bk * B + bx[5] + 2, dlo, dhi);
             dirty.push_back({ out.s->body, dlo, dhi, bx[6] });
+        }
+        if (out.flip) { // (#3453) the whole brick height over the columns whose hand-over changed: the surface may sit anywhere in it
+            Vector3 dlo, dhi;
+            ps.cellBounds(b.bi * B + out.flipBox[0] - 1, b.bj * B + out.flipBox[1] - 1, b.bk * B - 1, b.bi * B + out.flipBox[2] + 2, b.bj * B + out.flipBox[3] + 2, b.bk * B + B + 1, dlo, dhi);
+            dirty.push_back({ out.s->body, dlo, dhi, 255 });
         }
     }
     if (snap) WaterField::Publish(std::move(snap), std::move(dirty));
@@ -2723,12 +2759,21 @@ Fluid::TileStats Fluid::GetTileStats() {
     s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles; s.gpuTiles = T.gpuTiles;
     s.checks = T.checks; s.checkedTiles = T.checkedTiles; s.checkedGpuTiles = T.checkedGpu;
     s.checkedColumns = T.checkedColumns; s.checkedSimple = T.checkedSimple; s.checkedComplex = T.checkedComplex; s.mismatches = T.mismatches;
+    s.handFlips = T.handFlips;
     return s;
 }
 
 bool Fluid::SurfaceDrawOn() { static const bool on = TilesOn() && EnvFlag("RAYLIBGAME_WATER_HF_DRAW"); return on; }
 
 bool Fluid::SurfaceBlendOn() { static const bool on = SurfaceDrawOn() && EnvFlag("RAYLIBGAME_WATER_HF_BLEND"); return on; }
+
+static std::atomic<int> gHandOverSet{ -1 }; // tests: -1 the environment's, else 0 / 1
+bool Fluid::SurfaceHandOverOn() {
+    static const bool env = EnvFlag("RAYLIBGAME_WATER_HF_HANDOVER");
+    const int set = gHandOverSet.load(std::memory_order_relaxed);
+    return SurfaceDrawOn() && (set < 0 ? env : set != 0);
+}
+void Fluid::SetSurfaceHandOver(int on) { gHandOverSet.store(on, std::memory_order_relaxed); }
 
 // The simulation clock against the last two syncs: the data a sync made current is drawn from the previous records at its
 // own time and reaches the current ones when the next sync is due (the interval between the last two stands for it).

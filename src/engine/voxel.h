@@ -605,6 +605,7 @@ struct ChunkMeshData {
     // a water-only rebuild needs (set when the chunk touches simulated water).
     uint64_t waterSeq = 0;
     bool waterOnly = false;
+    int waterHandVerts = 0; // vertices flagged as the top surface of a column the height surface draws (#3453; texcoord y + 0.125)
     std::shared_ptr<const ChunkWaterCache> waterCache;
 };
 

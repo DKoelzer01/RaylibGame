@@ -60,6 +60,7 @@ public:
     // Water (#360): the snapshot its water mesh was meshed from, what a water-only rebuild needs (chunks next to
     // simulated water only), and the redraw state (world.cpp: dirty from published changes, rebuilt while drawn).
     uint64_t waterSeq = 0;
+    int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
     std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
@@ -73,7 +74,10 @@ public:
     // `model` = the chunk's full model matrix (Planetoid::chunkModel: translation in double).
     void drawChunk(const RenderContext& ctx, const Matrix& model);
     void drawChunkDepth(const RenderContext& ctx, const Matrix& model);
-    void drawWater(const RenderContext& ctx, const Matrix& model);  // with ctx.batch bound to the water material
+    // With ctx.batch bound to the water material. pass 0: the water, holding back the flagged top surface (hfMode 1) when
+    // ctx.waterHandOver and the chunk lies within the height surface's range (then true: pass 1 draws what is left of it);
+    // pass 1: only that flagged surface, for the pixels nothing else claimed (#3453).
+    bool drawWater(const RenderContext& ctx, const Matrix& model, int pass = 0);
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
     void uploadTranslucent(const ChunkMeshData& data); // (#2581)
 

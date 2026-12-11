@@ -10,6 +10,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -345,33 +346,65 @@ WaterHF::Corner WaterHF::CornerAt(const uint32_t* tiles, int capacity, int tile,
 
 WaterHF::Totals WaterHF::GetTotals() { Totals t = G.totals; t.rangeMetres = (int)kRange; return t; }
 
-void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4]) {
-    if (!ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return;
+// The body's tiles in range and in view, nearest first. They are placed from an anchor (the first tile's low corner), whose
+// render-space position the body works out in doubles; a tile's offset from it (a site reaches 256 m) is a float.
+static std::vector<std::pair<float, int>> gOrder; // (distance squared to the tile's centre, index in the draw list)
+static DVec3 gAnchor{};
+static Matrix gModel{};
+
+float WaterHF::HandOverRange() { return kRange; }
+
+static std::atomic<int> gTileLimit{ -1 };
+static WaterHF::HandOverCounts gHandOverCounts;
+void WaterHF::SetTileLimit(int n) { gTileLimit.store(n, std::memory_order_relaxed); }
+WaterHF::HandOverCounts WaterHF::GetHandOverCounts() { return gHandOverCounts; }
+void WaterHF::NoteHandOver(int held, int tiles) { ++gHandOverCounts.frames; gHandOverCounts.held += held; gHandOverCounts.tiles += tiles; }
+
+int WaterHF::Prepare(const Planetoid& body, const RenderContext& ctx) {
+    gOrder.clear();
+    if (!ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return 0;
     const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
-    if (!st.buffer || !st.tiles || st.tiles->empty()) return;
+    if (!st.buffer || !st.tiles || st.tiles->empty()) return 0;
+    if (G.maxTexels < 0) { G.maxTexels = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &G.maxTexels); }
+    if ((long long)st.capacity * kTileWords > (long long)G.maxTexels) return 0; // BindTiles logs it when a draw asks
     const std::vector<Fluid::SurfaceTile>& tiles = *st.tiles;
-    const float cs = WaterField::CellSize(), half = 8.0f * cs;
-    // The body's tiles in range and in view, nearest first. They are placed from an anchor (the first tile's low corner),
-    // whose render-space position the body works out in doubles; a tile's offset from it (a site reaches 256 m) is a float.
-    static std::vector<std::pair<float, int>> order;
-    order.clear();
-    DVec3 anchor{};
-    Matrix model{};
+    const float half = 8.0f * WaterField::CellSize();
     bool have = false;
     for (int i = 0; i < (int)tiles.size(); ++i) {
         const Fluid::SurfaceTile& t = tiles[i];
         if (t.body != body.id) continue;
-        if (!have) { have = true; anchor = t.origin; model = body.localModel(anchor, ctx.renderOrigin); }
-        const Vector3 off = (t.origin - anchor).toFloat();
-        const Vector3 centre = Vector3Transform(Vector3Add(off, Vector3Scale(Vector3Add(Vector3Add(t.e, t.n), t.u), half)), model);
+        if (!have) { have = true; gAnchor = t.origin; gModel = body.localModel(gAnchor, ctx.renderOrigin); }
+        const Vector3 off = (t.origin - gAnchor).toFloat();
+        const Vector3 centre = Vector3Transform(Vector3Add(off, Vector3Scale(Vector3Add(Vector3Add(t.e, t.n), t.u), half)), gModel);
         const float r = half * 1.7320508f * body.scale;
         const float d2 = Vector3DistanceSqr(centre, ctx.cameraPos);
         if (d2 > (kRange + r) * (kRange + r)) continue;
         if (frustumCullingEnabled && ctx.frustum && !ctx.frustum->sphereVisible(centre, r)) continue;
-        order.push_back({ d2, i });
+        gOrder.push_back({ d2, i });
     }
-    if (order.empty()) return;
-    std::sort(order.begin(), order.end());
+    std::sort(gOrder.begin(), gOrder.end());
+    const int limit = gTileLimit.load(std::memory_order_relaxed);
+    if (limit >= 0 && (int)gOrder.size() > limit) gOrder.resize(limit);
+    return (int)gOrder.size();
+}
+
+float WaterHF::TileDist2(int i) { return gOrder[i].first; }
+
+void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4]) {
+    const int n = Prepare(body, ctx);
+    if (n > 0) DrawTiles(body, ctx, sunOccluder, 0, n);
+}
+
+void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4], int first, int last) {
+    (void)body;
+    last = std::min(last, (int)gOrder.size());
+    if (first >= last || !ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return;
+    const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
+    if (!st.buffer || !st.tiles || st.tiles->empty()) return;
+    const std::vector<Fluid::SurfaceTile>& tiles = *st.tiles;
+    const float cs = WaterField::CellSize();
+    const DVec3 anchor = gAnchor;
+    const Matrix model = gModel;
     MakeGrid();
     if (!BindTiles(st)) { UnbindTiles(); return; }
 
@@ -400,8 +433,8 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
     const auto wrap = [period](double v) { return (float)(fmod(fmod(v, period) + period, period)); };
     rlEnableVertexArray(G.vao);
-    for (const auto& o : order) {
-        const Fluid::SurfaceTile& t = tiles[o.second];
+    for (int k = first; k < last; ++k) {
+        const Fluid::SurfaceTile& t = tiles[gOrder[k].second];
         const Vector3 off = (t.origin - anchor).toFloat();
         const Vector3 tex = { wrap(t.origin.x), wrap(t.origin.y), wrap(t.origin.z) };
         rlSetUniform(locTile, &t.tile, RL_SHADER_UNIFORM_INT, 1);
@@ -416,10 +449,10 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     glActiveTexture(GL_TEXTURE0 + kTilesUnit);
     UnbindTiles();
     rlDisableShader();
-    if (ctx.drawCalls) *ctx.drawCalls += (int)order.size();
-    ++G.totals.frames;
-    G.totals.tiles += (long long)order.size();
-    G.totals.vertices += (long long)order.size() * kTileVertices;
+    if (ctx.drawCalls) *ctx.drawCalls += last - first;
+    if (first == 0) ++G.totals.frames;
+    G.totals.tiles += last - first;
+    G.totals.vertices += (long long)(last - first) * kTileVertices;
 }
 
 WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float radius, float alpha, bool keepTops) {
