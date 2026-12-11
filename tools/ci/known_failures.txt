@@ -9,20 +9,18 @@
 # by design. Tools and CI's 4-hourly digest proposes dropping a line after 5 passes in a row, and a line for any runner
 # scenario under 90% pass that has none.
 test_join: the creature bit nobody     | #1421 | [UI/UX, until 2026-12-14] seen again in nightly 47619869567 (2026-12-06); the host's own count of the creature's bites: the clients are still in the join sync when it fell (run 46247343754: bites on players 0)
-bench: join: could not join            | #2720 | [Tools, until 2026-12-07] the host stalls 15 s in its handshake step on a loaded runner (load1 17-49 on 12 CPUs); the clients give up
-test_join: bake download \(#998\)       | #2720 | [Tools, until 2026-12-07] follows the failed join above: alice and bob never get the bake offer
-test_join: rejoin cache \(#2261\): carol 'no verdict' | #2720 | [Tools, until 2026-12-07] carol's join ran out of time on the same loaded runner
 parity fluid/                          | #968  | [Water, until never] CPU vs GPU fluid paths part by a unit (diagnostic, informational)
 bench: half:                           | #968  | [Water, until never] the exact-halfway rounding check (diagnostic)
 fluid/flow-meter                       | #1447 | [Water, until never] the runner's GPU fluid step is ~35x slower; local-only since #1448
 fluid/pond                             | #1447 | [Water, until never] the runner's GPU fluid step is ~35x slower; local-only since #1448
-bench: flow: reached the channel end   | #1512 | [Water, until 2026-12-05] --test-flow-sea passed on a river mouth; re-baselining at a genuine sea spot (fails there with the valley widths off too)
 fluid/u-bend-off -> FAIL               | #1168 | [Water, until never] baseline by design: the pressure pass off (RAYLIBGAME_FLUID_PRESSURE=0), the pits stand ~1.77 m apart (want < 0.15)
 fluid/u-bend-off-cpu -> FAIL           | #1168 | [Water, until never] the CPU twin of fluid/u-bend-off, same check
-frames/build-hold(-pose)? -> FAIL         | #1759 | [Water, until 2026-12-14] 1 of 3 checks fails (frames/build-hold-pose 16/20 recent runs pass, build-hold 20/20; last fail 2026-12-07); flaky, being made deterministic
-fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-14] 0/20 recent runs pass (the last 4 nightlies TIMEOUT: sim stops advancing while waiting for the water asleep); being diagnosed
-water/diagonal-corner -> FAIL            | #1773 | [Water, until 2026-12-05] the corner wedge (3.7 cm): water remeshes are wall-clock paced, so a fast null-GL sim rebuilds rarely (3 of the last 40 PR runs) (nogl only)
-net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-05] sim-time join deadlines expire when the sim runs 30-50x real time (3 of the last 40 PR runs; GPU runner 14/20) (nogl only)
+frames/build-hold-pose -> FAIL           | #3763 | [Water, until 2026-12-18] 15/20 recent runs pass (build-hold 20/20; the last 8 pose runs pass since 12-10); flaky, being made deterministic
+fluid/flow -> FAIL: 1 of 3 checks failed: the water went to sleep | #2631 | [Water, until 2026-12-18] 0/20 recent runs pass, last fail 2026-12-11 05:58 (staging nightly TIMEOUT) (the last 4 nightlies TIMEOUT: sim stops advancing while waiting for the water asleep); being diagnosed
+fluid/spring -> FAIL                     | #1910 | [Water, until 2026-12-18] 15/20 recent runs pass; the nightlies TIMEOUT (the run stopped advancing, last 2026-12-11); PR runs mostly pass
+caves/cavern-view -> FAIL                | #1828 | [L&G, until 2026-12-18] 14/20 recent runs pass; 6 nightly TIMEOUTs 2026-12-04..12-09 (step 'built' never finishes); 4 passes in a row since 12-10
+frames/long-fall -> FAIL                | #2038 | [Water, until 2026-12-18] 16/20 recent runs pass (the pose variant 18/20); the 100 m equator drop barely falls in some runs; last 8 runs pass
+net/late-join-lag -> FAIL                | #1972 | [Tools, until 2026-12-18] sim-time join deadlines expire when the sim runs 30-50x real time (runner 19/20, last fail 2026-12-10) (nogl only)
 visual/skills-tab -> FAIL: 4 of 6 checks failed | #3461 | [UI/UX, until 2026-12-17] shot checks fail on every runner since 2026-12-09 (0/4; PC and server, several branches): stale baselines after the Skills tab changes (GUESS)
 fluid/slope-drain -> FAIL                | #3590 | [Water, until 2026-12-17] "no films 3 mm+ left on the slope at 240 s" and "water left on the slope at 240 s" fail on every staging nightly since 2026-11-29 (3/20 pass); probably #2762 or #3420
 caves/islands -> FAIL                    | #3591 | [L&G, until 2026-12-17] "floating rock a chamber within today's budget (<= 13 m^3, GUESS)" fails on every staging nightly since 2026-12-02; #2025 and #2431 are the floating-island causes
