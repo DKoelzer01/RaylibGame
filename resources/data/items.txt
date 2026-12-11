@@ -423,3 +423,9 @@ shard_rare     | Rare shard     | 200 | 80,140,240  | Rarity shard salvaged from
 shard_epic     | Epic shard     | 200 | 170,90,220  | Rarity shard salvaged from an Epic item.
 shard_mythic   | Mythic shard   | 200 | 240,150,40  | Rarity shard salvaged from a Mythic item.
 shard_ancient  | Ancient shard  | 200 | 230,60,60   | Rarity shard salvaged from an Ancient item.
+# (#3790) Gear unlocked by research nodes: the rifle (T4 combat), the energy shield module (T5 combat),
+# the diving suit (T6 core, the seafloor survey) and the survey scanner (T6 exploration). GUESS: the colours.
+rifle | Rifle | tool | 120,110,95 | A T4 rifle from the rifles research: loud, long-range, heavy.
+shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive module from the energy shield research.
+diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
+survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).

@@ -337,3 +337,11 @@ mv_heating_coil 1    = nickel_wire 8, steel_screw 1
 hv_motor 1           = steel_rod 2, aluminium_wire 8, aluminium_plate 1
 hv_pump 1            = hv_motor 1, valve 1, cable 2, steel_screw 2
 hv_heating_coil 1    = nickel_wire 8, aluminium_plate 1, steel_screw 1
+
+# (#3790) Research-unlocked gear: the rifle (T4), the energy shield module (T5), the diving suit and the
+# survey scanner (T6). GUESS: every count and input; tier materials only (T4 steel/copper/basic circuits,
+# T5 aluminium and good circuits, T6 titanium and advanced circuits).
+rifle 1 = steel_plate 2, copper_wire 4, basic_circuit 1
+shield_module 1 = aluminium_plate 2, good_circuit 1, steel_plate 2
+diving_suit 1 = titanium_plate 2, aluminium_plate 2, glass 2
+survey_scanner 1 = advanced_circuit 2, titanium_plate 1, glass 3
