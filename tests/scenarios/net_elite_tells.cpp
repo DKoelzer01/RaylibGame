@@ -1,5 +1,7 @@
 // net/elite-tells (#3622): eight elite hornhides (ids 1..8, Animals_TestMakeElite) and one plain hornhide pinned 2 m from bob;
 // bob decodes each elite id from the MsgAnimals flags he recorded; no wind-up bit on pinned idle animals.
+// Out of scope: only the flag bits replicate (docs/project/design/gear-rarity.md, PR C), so the elites' effects (shield, split
+// pieces, venom) and the drawn tint are not checked on the client; there is no tell event to check.
 #include "scenario.h"
 #include "animals.h"
 #include "creatures.h"
