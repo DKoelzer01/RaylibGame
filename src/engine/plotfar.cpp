@@ -235,14 +235,15 @@ void FarBakeTile(const std::vector<FarQuad>& quads, const FarFrame& frame, Int3 
         // The face is outward-wound when (du x dv) . nb > 0; flip it otherwise so the emitted
         // geometric normal points along nb (body space).
         bool flip = dot < 0.0;
-        // Emit two triangles: (p0,p1,p2) and (p0,p2,p3), flipped if needed.
+        // Emit two triangles split along the p0-p3 diagonal: (p0,p1,p3) and (p0,p3,p2),
+        // reversed when flip is set; the old p0-p2 split left the region near p1 and p3 uncovered.
         const DVec3* tri[6];
         if (!flip) {
-            tri[0] = &p0; tri[1] = &p1; tri[2] = &p2;
-            tri[3] = &p0; tri[4] = &p2; tri[5] = &p3;
-        } else {
-            tri[0] = &p0; tri[1] = &p2; tri[2] = &p1;
+            tri[0] = &p0; tri[1] = &p1; tri[2] = &p3;
             tri[3] = &p0; tri[4] = &p3; tri[5] = &p2;
+        } else {
+            tri[0] = &p0; tri[1] = &p3; tri[2] = &p1;
+            tri[3] = &p0; tri[4] = &p2; tri[5] = &p3;
         }
         for (int i = 0; i < 6; ++i) {
             const DVec3& p = *tri[i];
@@ -569,6 +570,109 @@ TEST(PlotFarBake, InwardWoundFaceIsFlippedToo) {
         EXPECT_NEAR(out.nrm[i], nb.x, 1e-4f);
         EXPECT_NEAR(out.nrm[i + 1], nb.y, 1e-4f);
         EXPECT_NEAR(out.nrm[i + 2], nb.z, 1e-4f);
+    }
+}
+
+TEST(PlotFarBake, QuadTrianglesCoverTheWholeQuad) {
+    // du twice dv (0.5 m and 0.25 m): the two emitted triangles must cover the full rectangle, not
+    // just the p0-p2 half, with both faces still wound outward.
+    FarFrame f;
+    f.origin = Vector3{ 0, 0, 0 };
+    f.east = Vector3{ 1, 0, 0 };
+    f.up = Vector3{ 0, 1, 0 };
+    f.north = Vector3{ 0, 0, -1 };
+    f.originD = DVec3(0.0, 0.0, 0.0);
+    FarQuad q;
+    q.origin = Vector3{ 0, 0, 0 };
+    q.du = Vector3{ 0.5f, 0, 0 };
+    q.dv = Vector3{ 0, 0.25f, 0 };
+    q.normal = Vector3{ 0, 0, 1 };
+    q.color = { 255, 0, 0, 255 };
+    q.tile = FarTileOfD(DVec3(0.25, 0.125, 0.0));
+    FarMeshData out;
+    FarBakeTile({ q }, f, q.tile, out);
+    ASSERT_EQ(out.pos.size(), 18u);
+    ASSERT_EQ(out.nrm.size(), 18u);
+
+    const DVec3 du = DVec3(q.du);
+    const DVec3 dv = DVec3(q.dv);
+    const DVec3 corner = f.originD + DVec3(f.east) * (double)q.origin.x + DVec3(f.up) * (double)q.origin.y + DVec3(f.north) * (double)q.origin.z;
+    const double crx = du.y * dv.z - du.z * dv.y;
+    const double cry = du.z * dv.x - du.x * dv.z;
+    const double crz = du.x * dv.y - du.y * dv.x;
+    const double quadArea = std::sqrt(crx * crx + cry * cry + crz * crz); // m^2
+
+    // The baked positions are tile-relative floats.
+    const double ax = (double)q.tile.x * (double)kFarTileM;
+    const double ay = (double)q.tile.y * (double)kFarTileM;
+    const double az = (double)q.tile.z * (double)kFarTileM;
+    DVec3 v[6];
+    for (int i = 0; i < 6; ++i) {
+        v[i] = DVec3((double)out.pos[i * 3 + 0] + ax,
+                     (double)out.pos[i * 3 + 1] + ay,
+                     (double)out.pos[i * 3 + 2] + az);
+    }
+
+    auto area = [](const DVec3& a, const DVec3& b, const DVec3& c) {
+        const DVec3 ab = b - a, ac = c - a;
+        const double cx = ab.y * ac.z - ab.z * ac.y;
+        const double cy = ab.z * ac.x - ab.x * ac.z;
+        const double cz = ab.x * ac.y - ab.y * ac.x;
+        return 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+    };
+
+    // 1. The two triangle areas cover the whole quad area.
+    EXPECT_NEAR(area(v[0], v[1], v[2]) + area(v[3], v[4], v[5]), quadArea, 1e-4);
+
+    // 2. X lies strictly inside one triangle. With the old p0-p2 split X is on edge p1-p2, so a
+    //    point on an edge does not count.
+    const DVec3 X = corner + du * 0.9 + dv * 0.1;
+    // Barycentric weights with the standard cross-product formulas.
+    auto barycentric = [&](const DVec3& a, const DVec3& b, const DVec3& c) {
+        const DVec3 ab = b - a, ac = c - a, ax_ = X - a;
+        const DVec3 cross_ab_ac = { ab.y * ac.z - ab.z * ac.y,
+                                     ab.z * ac.x - ab.x * ac.z,
+                                     ab.x * ac.y - ab.y * ac.x };
+        const double denom2 = cross_ab_ac.x * cross_ab_ac.x + cross_ab_ac.y * cross_ab_ac.y + cross_ab_ac.z * cross_ab_ac.z;
+        if (denom2 < 1e-12) return std::make_tuple(-1.0, -1.0, -1.0); // degenerate
+        
+        // w1 = area(a, X, c) / area(a, b, c)
+        const DVec3 cross_ax_ac = { ax_.y * ac.z - ax_.z * ac.y,
+                                     ax_.z * ac.x - ax_.x * ac.z,
+                                     ax_.x * ac.y - ax_.y * ac.x };
+        const double w1 = (cross_ax_ac.x * cross_ab_ac.x + cross_ax_ac.y * cross_ab_ac.y + cross_ax_ac.z * cross_ab_ac.z) / denom2;
+        
+        // w2 = area(a, b, X) / area(a, b, c)
+        const DVec3 cross_ab_ax = { ab.y * ax_.z - ab.z * ax_.y,
+                                     ab.z * ax_.x - ab.x * ax_.z,
+                                     ab.x * ax_.y - ab.y * ax_.x };
+        const double w2 = (cross_ab_ax.x * cross_ab_ac.x + cross_ab_ax.y * cross_ab_ac.y + cross_ab_ax.z * cross_ab_ac.z) / denom2;
+        
+        const double w0 = 1.0 - w1 - w2;
+
+        return std::make_tuple(w0, w1, w2);
+    };
+
+    bool inside = false;
+    for (int t = 0; t < 2; ++t) {
+        auto [w0, w1, w2] = barycentric(v[t * 3], v[t * 3 + 1], v[t * 3 + 2]);
+        if (w0 > 1e-6 && w1 > 1e-6 && w2 > 1e-6) inside = true;
+    }
+    EXPECT_TRUE(inside) << "X does not lie strictly inside either triangle";
+
+    // 3. Each triangle is wound with its pushed normal.
+    for (int t = 0; t < 2; ++t) {
+        const DVec3& a = v[t * 3];
+        const DVec3& b = v[t * 3 + 1];
+        const DVec3& c = v[t * 3 + 2];
+        const DVec3 ab = b - a, ac = c - a;
+        const DVec3 geom = { ab.y * ac.z - ab.z * ac.y,
+                             ab.z * ac.x - ab.x * ac.z,
+                             ab.x * ac.y - ab.y * ac.x };
+        const DVec3 n((double)out.nrm[t * 9 + 0],
+                      (double)out.nrm[t * 9 + 1],
+                      (double)out.nrm[t * 9 + 2]);
+        EXPECT_GT(geom.x * n.x + geom.y * n.y + geom.z * n.z, 0.0) << "triangle " << t;
     }
 }
 #endif
