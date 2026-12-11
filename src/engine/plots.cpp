@@ -2331,6 +2331,116 @@ TEST(PlotSectionRing, FreshCursorReadsLost) {
     EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 1, 0, 0 }), 1);
 }
 
+// (#3652) A wrapped ring (1025 entries in the 1024 one): a cursor older than the oldest entry held reads lost and
+// visits nothing; a cursor at the current version still gets the next change.
+TEST(PlotSectionRing, WrappedRingLosesCursorOlderThanOldest) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    for (int i = 0; i < 1025; ++i) // distinct interior cells of section (0,0,0): one ring entry per place
+        ASSERT_GE(p.place({ PartType::Cube, { 1 + i % 14, 1 + (i / 14) % 14, 1 + i / 196 }, 0, 0 }), 0);
+    SectionCursor c; c.seen = 1; // the first place's version: older than the oldest held entry (2)
+    std::vector<Int3> keys;
+    auto read = [&]() { keys.clear(); return p.readSections(c, [&](Int3 k) { keys.push_back(k); }); };
+    SectionRead r = read();
+    EXPECT_TRUE(r.lost);
+    EXPECT_EQ(r.delivered, 0u);
+    EXPECT_EQ(keys.size(), 0u);
+    EXPECT_EQ(c.seen, p.version);
+    ASSERT_GE(p.place({ PartType::Cube, { 14, 14, 7 }, 0, 0 }), 0); // an interior cell unused above
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 1u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
+}
+
+// (#3652) remove delivers what it touched like place: an interior cell's section, a face cell's two, each once.
+TEST(PlotSectionRing, RemoveDeliversTouchedSections) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    const int a = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    const int b = p.place({ PartType::Cube, { 15, 5, 5 }, 0, 0 }); // face cell: sections (0,0,0) and (1,0,0)
+    ASSERT_GE(a, 0); ASSERT_GE(b, 0);
+    SectionCursor c;
+    std::vector<Int3> keys;
+    auto read = [&]() { keys.clear(); return p.readSections(c, [&](Int3 k) { keys.push_back(k); }); };
+    EXPECT_TRUE(read().lost) << "fresh cursor";
+    ASSERT_TRUE(p.remove(a));
+    SectionRead r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 1u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
+    ASSERT_TRUE(p.remove(b));
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 2u);
+    EXPECT_EQ(keys.size(), 2u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 1, 0, 0 }), 1);
+}
+
+// (#3652) retype delivers its footprint's sections; a retype to the part's own type is refused, touches nothing.
+TEST(PlotSectionRing, RetypeDeliversTouchedSections) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    const int a = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    ASSERT_GE(a, 0);
+    SectionCursor c;
+    std::vector<Int3> keys;
+    auto read = [&]() { keys.clear(); return p.readSections(c, [&](Int3 k) { keys.push_back(k); }); };
+    EXPECT_TRUE(read().lost);
+    ASSERT_TRUE(p.retype(a, PartType::Ladder)); // same single-cell footprint as Cube
+    SectionRead r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 1u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
+    EXPECT_FALSE(p.retype(a, PartType::Ladder));
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 0u);
+    EXPECT_EQ(keys.size(), 0u);
+}
+
+// (#3652) addBelt and removeBelt raise ringFloor with the version bump, touching no section; a refused
+// removeBelt changes nothing.
+TEST(PlotSectionRing, BeltEditsRaiseRingFloor) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    SectionCursor c;
+    auto read = [&]() { return p.readSections(c, [](Int3) {}); };
+    ConduitRun run; run.material = "basic"; run.points = { { 2, 0, 4 }, { 30, 0, 4 }, { 30, 0, 20 } };
+    EXPECT_EQ(p.addBelt(run), 1);
+    EXPECT_TRUE(read().lost) << "fresh cursor";
+    ConduitRun run2; run2.material = "basic"; run2.points = { { 2, 8, 4 }, { 2, 8, 30 } };
+    EXPECT_EQ(p.addBelt(run2), 2);
+    EXPECT_TRUE(read().lost) << "below the new ringFloor";
+    SectionRead r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 0u); // a belt touches no section
+    EXPECT_TRUE(p.removeBelt(1));
+    EXPECT_TRUE(read().lost) << "removeBelt raised the floor too";
+    EXPECT_FALSE(p.removeBelt(99));
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 0u);
+}
+
+// (#3652) PlotSet::adopt bumps the version and sets ringFloor to it: a cursor at the pre-adopt version reads lost.
+TEST(PlotSectionRing, AdoptRaisesRingFloor) {
+    auto pl = std::make_unique<Plot>();
+    pl->up = { 0, 1, 0 }; pl->east = { 1, 0, 0 }; pl->north = { 0, 0, 1 };
+    ASSERT_GE(pl->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0); // version 1
+    PlotSet set;
+    Plot* p = set.adopt(std::move(pl)); // version 2, ringFloor 2
+    ASSERT_NE(p, nullptr);
+    SectionCursor c; c.seen = 1; // the version before the adopt
+    std::vector<Int3> keys;
+    auto read = [&]() { keys.clear(); return p->readSections(c, [&](Int3 k) { keys.push_back(k); }); };
+    SectionRead r = read();
+    EXPECT_TRUE(r.lost);
+    EXPECT_EQ(r.delivered, 0u);
+    EXPECT_EQ(c.seen, p->version);
+    ASSERT_GE(p->place({ PartType::Cube, { 7, 5, 5 }, 0, 0 }), 0);
+    r = read();
+    EXPECT_FALSE(r.lost);
+    EXPECT_EQ(r.delivered, 1u);
+    EXPECT_EQ((int)std::count(keys.begin(), keys.end(), Int3{ 0, 0, 0 }), 1);
+}
+
 // (#3652) The section cell index the fluid snapshot reader walks: the cells place made, nullptr for a key
 // with no section, and the entry stays with an empty list after a remove.
 TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
