@@ -4417,6 +4417,77 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     inventory.clear();
     Combat_Reset();
 }
+
+// (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
+// it would lie on the ground; with no player body here it is simply not added, and the grid keeps what it had).
+TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 50; } // every cell holds half a stone: no free cell
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9302;
+        a.rng = 12345;
+        InvSlot st; st.id = "stone"; st.centi = 100; st.data = "unit-record-2";
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    int changed = 0;
+    for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
+    EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
+    EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#3555) A server's kill: the thief's record rides to the gear list whole; the drops never carry a record-less copy.
+TEST(AnimalThief, ServerKillCarriesTheRecordToGear) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    const auto makeThief = [& thorn] { // setup of LocalKillKeepsTheRecordAndHeat, netId 9303
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9303;
+        a.rng = 12345;
+        InvSlot st; st.id = "stone"; st.centi = 100; st.data = "unit-record-3";
+        a.carried.push_back(st);
+        animals.push_back(a);
+    };
+    makeThief();
+    std::vector<std::pair<std::string, int>> drops; // the species drops (raw_meat, hide) land here too
+    std::vector<InvSlot> gear;
+    Kill(0, &drops, false, 0, 0, &gear);
+    bool inGear = false;
+    for (const InvSlot& g : gear) if (g.id == "stone" && g.data == "unit-record-3") inGear = true;
+    EXPECT_TRUE(inGear) << "the record must come back whole in the gear list";
+    for (const auto& d : drops) EXPECT_NE(d.first, "stone") << "a record-less copy in the drops";
+    makeThief(); // a second thief: the same kill with no gear list
+    std::vector<std::pair<std::string, int>> drops2;
+    Kill(0, &drops2, false, 0, 0, nullptr); // no gear list: the record lies where the thief fell
+    for (const auto& d : drops2) EXPECT_NE(d.first, "stone");
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
