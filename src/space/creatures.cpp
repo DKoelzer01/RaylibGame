@@ -1434,6 +1434,27 @@ void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, floa
     if (!parried && !dodged) Move_NoteHit(m, dealt, raw);
 }
 
+void Mind_Plan(const MindPlanIn& in, MindPlanOut* out) {
+    out->order.clear();
+    out->nextCursor = in.cursor;
+    if (in.count <= 0 || in.engaged == nullptr) return;
+    const int cursor = std::max(0, std::min(in.cursor, in.count - 1));
+    const double cost = in.perMindMs > 0.0 ? in.perMindMs : MindSched::kDefaultMindMs;
+    const int fits = (int)(in.budgetMs / cost); // how many minds the budget pays for
+    const int active = std::max(0, std::min(std::min(in.maxActive, fits), in.count));
+    const int engagedCap = std::max(0, std::min(in.maxEngaged, active));
+    int engaged = 0;
+    for (int k = 0; k < in.count && engaged < engagedCap; ++k) { // engaged first, so a fight never waits
+        const int m = (cursor + k) % in.count;
+        if (in.engaged[m]) { out->order.push_back(m); ++engaged; }
+    }
+    for (int k = 0; k < in.count && (int)out->order.size() < active; ++k) {
+        const int m = (cursor + k) % in.count;
+        if (!in.engaged[m]) out->order.push_back(m);
+    }
+    out->nextCursor = (cursor + (int)out->order.size()) % in.count; // the cut minds come first next frame
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -3708,5 +3729,55 @@ TEST(Creatures, EliteOptOut) {
         }
     }
     file.close();
+}
+
+TEST(Creatures, MindPlanBudgetCutsAndTheCursorMoves) { // (#3689)
+    uint8_t eng[100] = {};
+    int runs[100] = {};
+    MindPlanIn in;
+    in.count = 100;
+    in.engaged = eng;
+    in.perMindMs = 1.0;
+    in.budgetMs = 2.0;
+    for (int f = 0; f < 50; ++f) {
+        MindPlanOut out;
+        Mind_Plan(in, &out);
+        ASSERT_EQ((int)out.order.size(), 2);
+        ASSERT_EQ(out.nextCursor, (in.cursor + 2) % 100);
+        for (int m : out.order) ++runs[m];
+        in.cursor = out.nextCursor;
+    }
+    for (int m = 0; m < 100; ++m) EXPECT_EQ(runs[m], 1) << "mind " << m;
+}
+
+TEST(Creatures, MindPlanEngagedRunFirstAndAreCapped) { // (#3689)
+    uint8_t eng[300] = {};
+    for (int k = 0; k < 300; ++k) eng[k] = (k % 6 == 0) ? 1 : 0;
+    MindPlanIn in;
+    in.count = 300;
+    in.engaged = eng;
+    in.perMindMs = 0.01;
+    in.budgetMs = 10.0; // cursor 0
+    MindPlanOut out;
+    Mind_Plan(in, &out);
+    ASSERT_EQ((int)out.order.size(), 200); // kMaxActive
+    for (int i = 0; i < 30; ++i) EXPECT_EQ(eng[out.order[i]], 1) << "entry " << i; // kMaxEngaged, all engaged
+    int nEngaged = 0;
+    for (int m : out.order) if (eng[m]) ++nEngaged;
+    EXPECT_EQ(nEngaged, 30);
+}
+
+TEST(Creatures, MindPlanFewMindsAllDecideEveryFrame) { // (#3689)
+    uint8_t eng[12] = {};
+    MindPlanIn in;
+    in.count = 12;
+    in.engaged = eng;
+    in.perMindMs = 0.05;
+    in.budgetMs = 2.0; // cursor 0
+    MindPlanOut out;
+    Mind_Plan(in, &out);
+    ASSERT_EQ((int)out.order.size(), 12);
+    for (int i = 0; i < 12; ++i) EXPECT_EQ(out.order[i], i) << "entry " << i;
+    EXPECT_EQ(out.nextCursor, 0);
 }
 #endif
