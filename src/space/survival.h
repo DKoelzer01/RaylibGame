@@ -84,6 +84,7 @@ struct SurvivalState {
     // landed) is the block. parryReadyAt: the next tap that can parry (a short recovery after each).
     bool rmbHeld = false, parrying = false, parryLanded = false;
     double rmbDownAt = -1e9, parryStartedAt = -1e9, parryReadyAt = 0.0;
+    double lastParryTapAt = -1e9; int parrySpam = 0; // (#3688) repeat-tap anti-spam (combat.cpp)
     float windedLeft = 0.0f;                                  // s winded left (ran out of stamina: no heavies, no dodge, slow walk)
     bool staminaEmpty = false;                                // at 0 last step (the winded state starts once per emptying)
     float dodgeInvuln = 0.0f;                                 // s of a dodge's invulnerability left
