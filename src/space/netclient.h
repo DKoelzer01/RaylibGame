@@ -88,6 +88,7 @@ struct NetClient {
     std::unordered_map<uint32_t, std::deque<std::pair<uint32_t, PlayerStateQ>>> snapHistory;
     int snapshots = 0, snapUndecodable = 0;
     int animalMsgs = 0;                          // (#334) animal snapshots heard
+    std::unordered_map<uint64_t, uint8_t> animalFlags; // (#3622) the last MsgAnimals flags per netId heard: the elite bits and the wind-up bit (net/elite-tells reads them; recorded even when this process also hosts)
     int creatureFxMsgs = 0;                      // (#1343, #1364) creature shot and event messages heard
     int playerShotsHeard = 0;                    // (#1222) players' shots among them (kinds past the creature rows)
     int damageTaken = 0; float lastDamage = 0.0f; bool lastDamageBlocked = false; // (#334) hits on our player from the server
@@ -194,6 +195,8 @@ uint32_t NetClient_RequestPart(NetClient& c, const class Planetoid& body, const 
 // (#1429 PR 3) Ask the server to form (the wrench) or unform a multiblock controller. Returns its seq (0: not sent). The verdict
 // comes back as a PlotEdit (op Form) to everyone, or a chat line with the problem.
 uint32_t NetClient_RequestForm(NetClient& c, const class Planetoid& body, const class Plot& plot, int partIndex, bool formed);
+// (#3405) a microblock edit request (boxes of bits, or a stamp name); 0 if not joined or empty
+uint32_t NetClient_RequestMicro(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct NetMicro& m);
 // (#2054) Ask the server to lay a belt run (removeId 0) or take up belt removeId. Returns its seq (0: not sent). It comes
 // back as a PlotEdit (BeltAdd / BeltRemove) to everyone, or a PartRefused (and a chat line when the run doesn't fit).
 uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const class Plot& plot, const struct ConduitRun& run, int removeId);
@@ -236,7 +239,7 @@ bool NetClient_SendTomeUnlock(NetClient& c, const std::string& page);
 uint32_t NetClient_Cast(NetClient& c, uint32_t book, int slot, uint64_t hint, int predictedWindupMs = kCastPredictedWindupMs);
 // Tests: one CastRequest as given, below the gate (the server's Busy and NetGuard are reached this way).
 bool NetClient_SendCastRaw(NetClient& c, const MsgCastRequest& m); // (#2592) write a tome page for the team: the server decides, TomePages answers
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()); // (#334) a swing at an animal: the server checks and applies it; flags (#1509): 1 heavy, 2 from behind
 void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
@@ -244,6 +247,7 @@ void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, cons
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)

@@ -35,7 +35,7 @@ struct Proj {
     DVec3 trail[kTrailSamples];
     double trailT[kTrailSamples] = {};
     int trailN = 0;
-    std::vector<int> passed;   // (#2899) creatures it flew through (a listener said Continue): not hit twice
+    std::vector<uint64_t> passed;   // (#2899, #3558) net ids of creatures it flew through (a listener said Continue): not hit twice; a net id survives a kill shifting the list
 };
 std::vector<Proj> shots;
 std::map<uint8_t, std::function<ProjNext(const ProjHit&)>> listeners;
@@ -97,6 +97,8 @@ ProjNext Tell(const Proj& p, ProjEvent what, const DVec3& pos, const DVec3& from
     h.item = p.s.item; h.itemData = p.s.itemData; h.normal = normal;
     h.addedAmount = p.s.addedAmount; h.addedType = p.s.addedType;
     h.critChance = p.s.critChance; h.critBonus = p.s.critBonus;
+    h.recoverBonus = p.s.recoverBonus;
+    h.launcher = p.s.launcher;
     return it->second(h);
 }
 }
@@ -263,7 +265,7 @@ bool Projectiles_Steer(uint32_t id, Vector3 vel) {
 }
 int Projectiles_Events(ProjEvent what) { return gEvents[(int)what]; }
 
-bool Proj_Breaks(uint32_t id, ProjKind kind) { return Roll(id) < Proj_Kind(kind).breakChance; }
+bool Proj_Breaks(uint32_t id, ProjKind kind, float recoverBonus) { return Roll(id) < std::max(0.0f, Proj_Kind(kind).breakChance - recoverBonus); }
 
 void Projectiles_Step(Scene& world, float dt) {
     (void)world;
@@ -287,6 +289,7 @@ void Projectiles_Step(Scene& world, float dt) {
             ProjEvent what = ProjEvent::Terrain;
             uint32_t session = 0;
             int creature = -1;
+            uint64_t creatureNet = 0;   // (#3558) the hit creature's net id, read at detection: the listener may kill it before the push below
             // Each sub-step: the ground, the parts, then (on the owning side) what it may hit: the players (the local one
             // from the feet up, the remote ones as the animals see them) or the creatures.
             auto solid = [&](const DVec3& a, const DVec3& b) {
@@ -320,7 +323,10 @@ void Projectiles_Step(Scene& world, float dt) {
                 if (p.s.targets & kProjHitsCreatures) {
                     Vector3 at;
                     const int i = Animals_SegmentHit(body->name, af, bf, spec.radius, &at);
-                    if (i >= 0 && std::find(p.passed.begin(), p.passed.end(), i) == p.passed.end()) { what = ProjEvent::Creature; creature = i; hitPos = DVec3(at); return true; }
+                    if (i >= 0) {
+                        const uint64_t nid = Animals_NetId(i);   // (#3558) read now: the listener may kill it before the push below
+                        if (nid == 0 || std::find(p.passed.begin(), p.passed.end(), nid) == p.passed.end()) { what = ProjEvent::Creature; creature = i; creatureNet = nid; hitPos = DVec3(at); return true; }
+                    }
                 }
                 return false;
             };
@@ -337,7 +343,7 @@ void Projectiles_Step(Scene& world, float dt) {
                     --p.s.bounces;
                     if (p.s.authoritative) Animals_FxShot(p.s.id, p.s.body, p.s.pos, p.s.vel, p.s.kind, p.s.owner); // a host's clients fly on from here
                 } else if (hard || next != ProjNext::Continue) gone = true;
-                else if (what == ProjEvent::Creature) { p.passed.push_back(creature); if (p.s.pierce > 0) --p.s.pierce; }   // (#2899)
+                else if (what == ProjEvent::Creature) { if (creatureNet != 0) p.passed.push_back(creatureNet); if (p.s.pierce > 0) --p.s.pierce; }   // (#2899, #3558)
             }
             if (!gone && spec.look == ProjLook::Bolt) { // (#2770) the trail's history: shift in the newest
                 for (int i = std::min(p.trailN, kTrailSamples - 1); i > 0; --i) { p.trail[i] = p.trail[i - 1]; p.trailT[i] = p.trailT[i - 1]; }
@@ -634,6 +640,15 @@ TEST(Projectiles, TheBreakRollIsDeterministicAndNearItsChance) {
     int broke = 0;
     for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke; EXPECT_EQ(Proj_Breaks(id, k), Proj_Breaks(id, k)); }
     EXPECT_NEAR(broke / 2000.0, Proj_Kind(k).breakChance, 0.04);
+}
+
+TEST(Projectiles, RecoverBonusLowersBreaks) { // (#3433)
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
+    int broke0 = 0, broke1 = 0;
+    for (uint32_t id = 1; id <= 2000; ++id) { if (Proj_Breaks(id, k)) ++broke0; if (Proj_Breaks(id, k, 1.0f)) ++broke1; }
+    EXPECT_GT(broke0, 0);
+    EXPECT_EQ(broke1, 0);
 }
 
 TEST(Projectiles, ReflectOffAFloorAndAWall) {

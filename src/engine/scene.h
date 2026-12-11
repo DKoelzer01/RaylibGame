@@ -62,6 +62,9 @@ class Scene {
         HotShader lighting{ "resources/lighting.vs", "resources/lighting.fs" };
         HotShader depth{ "resources/depth.vs", "resources/depth.fs" };
         HotShader water{ "resources/water.vs", "resources/water.fs" };
+        // The height surface of near simulated water (#3451, waterhf.h): its own vertex stage, water.fs unchanged. Loaded
+        // only with Fluid::SurfaceDrawOn() (off by default); it gets every uniform `water` gets.
+        HotShader waterSurface{ "resources/water_surface.vs", "resources/water.fs" };
         HotShader grass{ "resources/grass.vs", "resources/grass.fs" };
         HotShader trees{ "resources/trees.vs", "resources/trees.fs" };
         HotShader treeDepth{ "resources/trees.vs", "resources/tree_depth.fs" }; // trees and bushes in the shadow pass (fading with distance, #541)

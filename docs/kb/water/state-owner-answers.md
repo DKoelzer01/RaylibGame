@@ -44,3 +44,7 @@ Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec
   per site, a smaller release radius. Needs a design comment on the issue before a spec.
 - Thin sheets stalling under column flow, and whether that keeps `fluid/flow` awake on the runner (#2631): a
   hypothesis from reading. First step: a kernel unit test of a thin sheet on a slope.
+
+Update 2026-12-10: the user did confirm "all lakes infinite now" (docs/notes/decisions.md, "Answers to the open questions",
+2026-12-08 13:55 UTC, item 15). Wherever this card says the user has not confirmed it, read it as confirmed. A #2526 design
+spike proposes one finite reservoir per lake; that conflicts with the ruling and is a question for the user, not a plan.

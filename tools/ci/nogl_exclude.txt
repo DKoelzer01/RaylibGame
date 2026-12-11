@@ -2,10 +2,17 @@
 # GPU path (fluid compute, readbacks). tools/ci/nogl_scenarios.sh skips them; selfhosted.yml still runs them.
 # Measured 2026-11-27 on the deweyserver sandbox, staging f25503b2; GPU pass rates from scenario_history.
 factory/rotation-sources   # the stream never reaches the wheel (0 RPM); GPU 20/20
+fluid/column-records       # (#3450) compares the GPU's tile buffer with the C++ records: no buffer without compute
+fluid/column-records-cpu   # (#3450) the same buffer, uploaded
 fluid/u-bend               # 1 of 5 checks; GPU 2/2
 fluid/u-bend-cpu           # 1 of 5 checks; GPU 2/2
 water/film-on-tiles        # 1 of 3 checks; GPU 20/20
-world/spawn-by-water       # 1 of 5 checks; GPU 15/16
+water/height-surface       # (#3451) reads the drawn grid back (transform feedback over the tile buffer): needs GL and compute
+water/height-surface-blend # (#3452) the same readback at five blends: needs GL and compute
+water/height-surface-handover       # (#3453) reads the screen back (water pixels) with the tile buffer drawn: needs GL and compute
+water/height-surface-handover-look  # (#3453) a recording; a screen read: needs GL and compute
+water/height-surface-handover-shore # (#3453) the same on the planet's shore
+world/spawn-by-water      # 1 of 5 checks; GPU 15/16
 # Baselines that fail by design everywhere (#1168: the pressure pass off, the U-bend never levels); the runner skips
 # them by tag and known_failures.txt lists them (#2034).
 fluid/u-bend-off           # 1 of 5 checks by design

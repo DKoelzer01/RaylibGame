@@ -22,7 +22,4 @@ Do not turn it back on to "make lakes drainable": the volume is far beyond what 
 water comes from ponds (`pondOfCell`; with terrain option B from the 50 m routing, #2039 in decisions.md).
 (The 486,000 m^3 figure is the code comment's; not re-measured.)
 
-Against the ruling? decisions.md (Plan 4) says small lakes and ponds are finite once disturbed. The owner's reading
-(2026-12-04): the code is deliberate; ponds carry the ruling's intent (small standing water that drains), small lakes
-wait for a simulation that can hold their volume. The user has not confirmed that reading: a spec that needs a
-drainable lake asks first.
+Against the ruling? Settled: the user ruled on 2026-12-08 that all lakes are infinite and only ponds drain (decisions.md "Answers to the open questions", item 15), replacing the Plan 4 line on small finite lakes. The code is right; do not make lakes drainable.

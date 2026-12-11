@@ -6,7 +6,7 @@ Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-2
 - Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
   changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
   check; real defects found there come back here to adjust the path.
-- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Session restart threshold: ~180K context for topic sessions (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`); subagents hand off near 120K, coordinators restart at 250K, `--autocompact 300000` is the safety net (#3584).
 - Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
 
 Player and building (2026-11-14)
@@ -114,6 +114,10 @@ Water (Plan 4, user answers)
   with marching cubes on the fill amounts. Replaces the per-column span design.
 - Fluid cells are 0.25 m by default (user, 2026-11-17, #714); `RAYLIBGAME_FLUID_CELL=1` is the old 1 m grid (opt-in).
   A save records its cell size; sites saved at another size are dropped on load (their simulated water starts over).
+- Fluid damping and the sub-unit carry are on by default (user, 2026-12-09 and 2026-12-10, #3437, #2762): `FLUID_DAMP=0` and
+  `FLUID_CARRY=0` turn them off. The damping adds 12 /s (a GUESS, tuned on fluid/displaced, stream-draw and leak) of friction to column pairs that
+  flow against their head difference; with the carry on, 2 /s left a closed pool ringing at +-2 cm for good. A brick whose
+  columns carry a net current (>= 5 cm/s) no longer settles, even with its levels held: settling dropped the momentum.
 
 Rulings 2026-11-19 to 2026-11-21 (user)
 - Order: Plan 11 body frames (#667) is P0; the research/tech tree (#1030) follows it. Combat 5-8 (#1219-#1222) are built in
@@ -530,6 +534,34 @@ the earlier playtest batches is in git history and the closed issues.
 - Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
   (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
 
+## Water: thin water keeps a visibility floor (user, 2026-12-10 06:15 CST, #3446)
+- Opacity and tint follow the thickness behind each pixel, but thin water must still SHOW (the first version faded opacity to 0 with
+  thickness: a poured puddle was nearly invisible and a 40 cm bowl read as dry). Ruling: keep the soft edge (opacity fades to nothing
+  only in the last ~1 cm of thickness), every wet pixel keeps a floor of opacity (0.6, which darkens the ground under it as wet), a floor
+  of sky reflection (12%, from a still surface seen from above at 2%) and the full sun glint; the opacity ramp is 1.2 cm long instead of
+  ~20 cm, so 40 cm is clearly water. Drawing only (`resources/water.fs`: `kEdgeFade`, `kWetAlpha`, `kWetFresnel`, all GUESS values).
+  Scenario `water/film-alpha` now asserts the film changes the picture by at least 8/255 and a third of the pool's change.
+
+## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
+The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
+and an env switch (#3450 to #3455).
+- Hybrid surface: where a brick column is simple (one supported run with open air above) a height surface built on the GPU
+  draws it; falling water, undersides, roofed water, two layers in one brick, far levels of detail and generated water stay
+  on the marched mesh. The model stays "a sparse 3D cell simulation, not a column height field": this is drawing only.
+- Range: near only, where level-0 chunks are (about 40-56 m, GUESS; from the live level-of-detail factor).
+- One tick (25 ms) of latency from blending between the last two ticks is accepted; no extrapolation.
+- The #366 rise ease is dropped for height-surface columns (the blend replaces it); the slow drain stays for shallow columns
+  only (under about 6 cm). To be judged on the phase 3 capture.
+- Default on after phase 4 and a playtest; phases 1-3 are opt-in (`RAYLIBGAME_WATER_HF=1`).
+- Tile capacity: 1024 tiles growing to 4096 (GUESS); over capacity a brick falls back to the marched mesh, nothing disappears.
+- Films are drawn at their true thickness on the terrain in phase 5 (the ~5 cm lift of the 2026-12-09 film ruling then goes for
+  those columns).
+- The miplands corner rule (`reczkok/miplands`, MIT) is ported with its copyright and permission notice in the shader header
+  and a line in the third-party notices.
+- A new test rule: "GPU and C++ column records are equal". The per-column record the GPU packs (`fluid_flowpack.comp`) and its
+  C++ twin (`FluidKernel::ColumnRecord`) are integer-only and must return the same word for the same cells (scenario
+  `fluid/column-records`). It is a drawing rule: a mismatch is cosmetic, not a parity failure of the simulation.
+
 ## The `ladder` branch is retired (user, 2026-11-29, #2381)
 
 - `ladder` was merged into `staging` (#2381, merge commit c47746bd) and deleted. All work branches from and targets `staging`; there is no staging -> ladder sync (#2331 closed as superseded). Merge bot bases on deweyserver still need the user's OK to change.
@@ -793,3 +825,22 @@ question with options; GUESS numbers in the designs are not rulings.
 4. Softness against the crisp low-poly look: judge the first TAA capture (phase B2, at 100 % scale) before the upscaling
    step (B4) is built.
 5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
+
+## Combat XP scales by damage (user, 2026-12-10 06:20 CST, #3477)
+
+Combat XP (melee and ranged share the path) scales by the damage dealt. A hit pays the fight's XP times the share of the
+creature's max health it took (overkill does not count); the kill pays the rest, so a whole fight pays about what it did
+before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `skillplay.h`): a fight pays
+`SkillPlay_MeleeXp x kFightHits (5)`, hits pay `kHitShare` (0.6) of it, the kill 0.4; the hit share paid per creature is capped
+(`Animal::xpPaid`) so a healer cannot be farmed. Melee now pays a `kill_<skill>` event too.
+
+## Combat: armour once on a two-part hit (user, 2026-12-10, #3475)
+- A hit with a second component (added elemental damage, #3368): each component is resisted on its own type's
+  resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
+  total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
+  its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.
+
+## Knowledge-card proposals: staging or develop facts only (user, 2026-12-10 22:37 CST, #3642)
+- Delegates send kb_propose only for facts that hold on staging or develop. A fact true only on a feature branch stays in
+  the report (`branch <name>: re-propose after merge`); tool complaints go in "Not done / blocked". Reason: the
+  2026-12-10 review (PRs #3637-#3641) rejected 40+ branch-only proposals that had filled the 200-proposal cap.

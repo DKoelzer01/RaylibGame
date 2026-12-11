@@ -68,6 +68,23 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     return r;
 }
 
+// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
+// perf/ measures frame and pass times, and the draw is most of what they time.
+static bool NeedsPictures(const ScenarioDef& d) {
+    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
+    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
+    return false;
+}
+
+// (#3408) RAYLIBGAME_SCENARIO_PICTURES=skip on a runner that can't draw (the PC runner, WSL D3D12); =only in the server
+// GPU job, which runs those. Unset or any other value: every match runs.
+static bool PictureFilterKeeps(const char* mode, bool needsPictures) {
+    if (!mode) return true;
+    if (strcmp(mode, "skip") == 0) return !needsPictures;
+    if (strcmp(mode, "only") == 0) return needsPictures;
+    return true;
+}
+
 namespace {
 
 struct Entry { std::string name, file; ScenarioBuild build; };
@@ -108,8 +125,9 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
     std::vector<std::string> parts;
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
     const std::set<std::string> skip = SkipList();
+    const char* pic = getenv("RAYLIBGAME_SCENARIO_PICTURES");
     std::vector<ScenarioDef> out;
-    std::string skipped;
+    std::string skipped, leftPic;
     for (ScenarioDef& d : AllDefs()) {
         bool named = false, byTag = false;
         for (const std::string& p : parts) {
@@ -117,9 +135,11 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
             else if (p == "all" || (p.rfind("tag:", 0) == 0 && d.hasTag(p.substr(4)))) byTag = true;
         }
         if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
+        if ((named || byTag) && !PictureFilterKeeps(pic, NeedsPictures(d))) { leftPic += (leftPic.empty() ? "" : ", ") + d.name; continue; }
         if (named || byTag) out.push_back(std::move(d));
     }
     if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
+    if (!leftPic.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_PICTURES=%s (#3408): %s\n", pic, leftPic.c_str());
     return out;
 }
 
@@ -450,14 +470,6 @@ ScenarioRegistrar::ScenarioRegistrar(const char* name, const char* file, Scenari
 }
 
 bool Scenario_Active() { return R.active; }
-
-// (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
-// perf/ measures frame and pass times, and the draw is most of what they time.
-static bool NeedsPictures(const ScenarioDef& d) {
-    if (d.needsRender || d.legacyDrives || d.hasTag("visual")) return true;
-    for (const char* area : { "visual/", "light/", "perf/" }) if (d.name.rfind(area, 0) == 0) return true;
-    return false;
-}
 
 void Scenario_PrepareArgs(int& argc, char**& argv) {
     std::string sel, outDir;
@@ -814,10 +826,10 @@ uint64_t WaterHash() {
     for (const WaterField::Site& site : snap->sites) {
         h = Fnv(h, &site.body, sizeof site.body);
         std::vector<int64_t> keys;
-        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        for (const auto& kv : *site.bricks) keys.push_back(kv.first);
         std::sort(keys.begin(), keys.end());
         for (const int64_t k : keys) {
-            const WaterField::Brick& b = *site.bricks.at(k);
+            const WaterField::Brick& b = *site.bricks->at(k);
             h = Fnv(h, &k, sizeof k);
             h = Fnv(h, b.fill.data(), b.fill.size());
             h = Fnv(h, b.flags.data(), b.flags.size());
@@ -1079,5 +1091,14 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+// (#3408) The PC runner skips scenarios that look at the screen; the server GPU job runs only those.
+TEST(ScenarioPictures, FilterModes) {
+    EXPECT_TRUE(PictureFilterKeeps(nullptr, true));
+    EXPECT_TRUE(PictureFilterKeeps("", false));
+    EXPECT_FALSE(PictureFilterKeeps("skip", true));
+    EXPECT_TRUE(PictureFilterKeeps("skip", false));
+    EXPECT_TRUE(PictureFilterKeeps("only", true));
+    EXPECT_FALSE(PictureFilterKeeps("only", false));
 }
 #endif
