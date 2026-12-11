@@ -28,6 +28,7 @@
 #include "lightlevel.h"
 #include "toolwear.h" // (#1226) an ooze corrodes tools
 #include "skillplay.h" // (#3358) the held item's skill multipliers on the swing
+#include "ability.h" // (#3433) the active ability's window, cooldown and numbers
 #include "claims.h"
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
@@ -2715,7 +2716,11 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         gMeleeSpec.reach *= (float)SkillPlay_MeleeStat(si, "reach");
         gMeleeSpec.arcDeg *= (float)SkillPlay_MeleeStat(si, "arc");
     }
-    const WeaponSpec& w = gMeleeSpec;
+    if (!gAbility.active.empty() && now > gAbility.activeUntil) gAbility = AbilityRuntime{}; // (#3433) the window is over
+    const bool abFast = Ability_Active(gAbility, now, "spin") || Ability_Active(gAbility, now, "flurry");
+    WeaponSpec fastSpec = gMeleeSpec; // (#3433) a copy at half the timing inside the window (GUESS)
+    if (abFast) { fastSpec.windUp *= 0.5f; fastSpec.hit *= 0.5f; fastSpec.recovery *= 0.5f; }
+    const WeaponSpec& w = abFast ? fastSpec : gMeleeSpec;
     const bool live = here && !player.flyMode && in.enabled && !buildTool.active && !survival.dead;
     if (!here || survival.dead || player.flyMode) { gMelee = MeleeState{}; gLockNet = 0; gLockScreen = { -1.0f, -1.0f }; return; }
     const Vector3 eye = here->toLocal(world.camera.position);
@@ -2768,6 +2773,18 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     mi.interrupted = survival.shocks != gMeleeShocks || survival.staggers != gMeleeStaggers; // a shock or (#1217) a stagger
     gMeleeShocks = survival.shocks; gMeleeStaggers = survival.staggers;
     mi.stamina = survival.stamina;
+    if (live && in.hit(Act::Ability)) { // (#3433) cast the family's bound ability; wave pulses in a later chunk, rush/leap not wired yet
+        const std::string fam = Skills_WeaponSkill(terrainTool.heldTool); // bare hands -> "knives_unarmed"
+        const AbilityDef* d = Ability_DefOf(LocalSession().skills, fam);
+        AbilityCheck ck = Ability_CanCast(gAbility, d, survival.stamina, now);
+        if (!d) GameUI_Toast((fam.empty() ? "No ability for this weapon" : "No ability bound to " + fam).c_str());
+        else if (!ck.ok) GameUI_Toast(ck.why.c_str());
+        else {
+            survival.stamina = std::max(0.0f, survival.stamina - d->stamina * survival.staminaScale);
+            survival.staminaUsedAt = now;
+            if (Ability_Start(gAbility, *d, now)) gMelee = MeleeState{}; // the window starts its swing now
+        }
+    }
     const MeleeStep o = Melee_Step(gMelee, w, mi, dt);
     survival.hyperArmour = Combat3_On() && Melee_HyperArmour(gMelee, w); // (#1217) hits don't stagger this wind-up
     if (o.cost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - o.cost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
@@ -2806,6 +2823,11 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
         e.poise = Melee_Poise(gMelee, w);
         e.amount *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "damage"); // (#3358) the held item's skill perks the blow
         e.poise *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "poise");
+        if (Ability_Active(gAbility, now)) { // (#3433) the active ability's numbers
+            const AbilityDef* ad = Skills_FindAbility(gAbility.active);
+            if (ad->kind == "spin" && ad->params.size() >= 2) e.amount *= (float)ad->params[1]; // whirlwind: damage mult
+            if (ad->kind == "heavy" && ad->params.size() >= 2) { e.amount *= (float)ad->params[0]; e.poise *= (float)ad->params[1]; e.heavy = true; } // haymaker
+        }
         { const GemEffect ge = Weapon_GemEffect(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#1219) set gems
           if (ge.status != StatusKind::None) e.status = ge.status;
           e.poise *= ge.poiseScale; }
