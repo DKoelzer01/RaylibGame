@@ -3713,11 +3713,21 @@ std::vector<std::string> Factory::ReadSaved(FILE* f) {
     std::vector<std::string> lines;
     int n = 0;
     if (fscanf(f, " machines %d", &n) != 1) return lines; // none here (older saves)
-    char line[4096];
-    if (!fgets(line, sizeof line, f)) return lines; // rest of the header line
+    // (#3469) A whole line, however long: a chest of items with records passes 4096 characters, and a line read in two
+    // pieces counted as two machines, leaving the block's last line for the next reader (the world load stopped there).
+    auto wholeLine = [f](std::string& s) {
+        s.clear();
+        char piece[4096];
+        while (fgets(piece, sizeof piece, f)) {
+            s += piece;
+            if (!s.empty() && s.back() == '\n') break;
+        }
+        return !s.empty();
+    };
+    std::string s;
+    if (!wholeLine(s)) return lines; // rest of the header line
     for (int i = 0; i < n; ++i) {
-        if (!fgets(line, sizeof line, f)) break;
-        std::string s = line;
+        if (!wholeLine(s)) break;
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
         lines.push_back(s);
     }
@@ -6200,5 +6210,27 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     EXPECT_FALSE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "a new layout: a new snapshot";
     clearSync();
     MbReset();
+}
+
+// (#3469) A machine line longer than the reader's 4096-character buffer (a chest of items with records) is one line, and
+// the reader stops after the block: the next reader (the fluid block) finds its own word.
+TEST(Factory, ReadSavedKeepsLinesLongerThanItsBuffer) {
+    // (a named temp file: MinGW's tmpfile() writes to the drive root, which a normal user may not)
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_readsaved_3469.txt").string();
+    FILE* f = fopen(path.c_str(), "w+b");
+    ASSERT_NE(f, nullptr);
+    const std::string longLine(5000, 'a');
+    fprintf(f, "machines 2\n%s\nsecond 1 2\nwater 0\n", longLine.c_str());
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], longLine);
+    EXPECT_EQ(lines[1], "second 1 2");
+    char tok[16] = {};
+    EXPECT_EQ(fscanf(f, " %15s", tok), 1);
+    EXPECT_STREQ(tok, "water");
+    fclose(f);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
 }
 #endif
