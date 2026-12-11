@@ -2994,16 +2994,15 @@ static void UpdatePartSnaps(Scene& world) {
         if (prev) for (size_t i = 0; i < prev->plots.size(); ++i) indexOf[prev->plots[i].id] = i;
         std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets; // moved above the loop
         for (const auto& pl : p->plots->plots) {
-            PlotSnap ps = BuildPlotSnap(*pl);
-            auto it = indexOf.find(ps.id);
+            auto it = indexOf.find(pl->id);
             const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
-            if (was && was->version == ps.version) ps.solid = was->solid; // (#3652) unchanged: share the set, no diff
+            if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
             else {
+                PlotSnap ps = BuildPlotSnap(*pl); // (#3652) only a new or changed plot is diffed
                 for (const Int3& c : *ps.solid) if (!was || !was->solid->count(c)) NoteBucket(buckets, ps, c, true);
                 if (was) for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
+                snap->plots.push_back(std::move(ps));
             }
-            snap->plots.push_back(std::move(ps));
-            snap->plots.push_back(std::move(ps));
         }
         std::unordered_set<uint32_t> nowIds;
         for (const PlotSnap& ps : snap->plots) nowIds.insert(ps.id);
