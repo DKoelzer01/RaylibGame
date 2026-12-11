@@ -58,8 +58,8 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
 - **Pin how a scenario reaches its screen:** the hook or flag that opens it (e.g. a `*_TestCreate(seed)` hook), never
   "start a New World" left open. A bench flag such as `--test-menus` drives its own flow and is not an entry point (run 7).
 - **Window-only checks are the reviewer's:** the sandbox is headless; anything that needs a drawn screen (menus, the
-  bake screen, captures) is run by the reviewer on the PC. code_worker never compiles scenario files (kb proposal #25):
-  a chunk's `test_cmd` covers unit tests, and the reviewer builds and runs the scenario.
+  bake screen, captures) is run by the reviewer on the PC. code_worker's usual `test_cmd` covers unit tests; it can run a headless scenario
+  as `test_cmd` (card tools-and-ci.gotcha-code-worker-runs-scenarios), but the reviewer runs anything that needs a window.
 - **Never delete or reset shared state:** caches (the erosion bake cache), saves, other sessions' build dirs.
 - **One behaviour per run:** a UI wiring task with many design points is split by gesture or step (run 5 had 8).
 
@@ -88,7 +88,10 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
    sections the envelope names. (A reader with a checkout uses `git show <base>:path`.)
 3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
 4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
-5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting.
+5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting. Only facts that
+   hold on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report,
+   marked `branch <name>: re-propose after merge`, and is not proposed. Tool complaints (spec_lint, caps) are not
+   facts either: report them in "Not done / blocked".
 6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
    held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
    batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
@@ -108,7 +111,7 @@ What and why; what would unblock it.
 ## Escalations
 Questions only the coordinator or user can answer, each with the delegate's recommendation.
 ## New facts learned            (required; "none" is an answer)
-- <fact> -> kb_propose #<proposal id> (or: corrects <card id>)
+- <fact> -> kb_propose #<proposal id> (or: corrects <card id>; or: branch <name>: re-propose after merge)
 ## Cards that misled me
 - <card id>: what was wrong (also proposed as a correction)
 ```
