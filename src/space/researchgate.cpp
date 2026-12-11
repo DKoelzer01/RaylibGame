@@ -44,6 +44,7 @@ const Index& Idx() {
 }
 
 std::map<int, TierMilestone> milestones;
+std::set<int> milestoneGateTiers; // (#3770) tiers whose gate line says milestones
 
 std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -153,6 +154,7 @@ bool ResearchGate_TomeBlocksRecipe(const std::string& output) {
 
 bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error) {
     std::map<int, TierMilestone> out;
+    std::set<int> gateTiers;
     std::istringstream in(text);
     int lineNo = 0, tier = -1;
     for (std::string raw; std::getline(in, raw);) {
@@ -165,6 +167,15 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
             if (tier < 0 || cols.size() < 2) { error = "tiers.txt line " + std::to_string(lineNo) + ": a milestone line outside a tier"; return false; }
             MilestoneLine ml;
             ml.text = cols.size() > 2 ? cols[2] : "";
+            ml.track = cols.size() > 3 ? cols[3] : "TEC"; // (#3770) optional 4th column: the track
+            if (ml.track != "TEC" && ml.track != "MAG" && ml.track != "EXP" && ml.track != "CIV") {
+                error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': no such track (TEC, MAG, EXP, CIV)";
+                return false;
+            }
+            if (cols.size() > 4) { // (#3770) the reserved latch flag column: "latch" (default) or "persistent"
+                if (cols[4] != "latch" && cols[4] != "persistent") { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': the latch flag is latch or persistent"; return false; }
+                ml.persistent = cols[4] == "persistent";
+            }
             // Options separated by " or "; the first names the kind, later ones may leave it out ("throughput lv_pack 9 10").
             std::string spec = cols[1], kind;
             size_t at = 0;
@@ -173,10 +184,11 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 std::istringstream os(spec.substr(at, orAt == std::string::npos ? std::string::npos : orAt - at));
                 std::vector<std::string> w;
                 for (std::string x; os >> x;) w.push_back(x);
-                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find")) { kind = w[0]; w.erase(w.begin()); }
-                if (kind.empty() || w.empty()) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': deliver, build or find what?"; return false; }
+                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
+                if (kind.empty() || (w.empty() && kind != "core")) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': deliver, build, find or core what?"; return false; } // (#3770)
+                if (kind == "core" && !w.empty()) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': core takes no argument"; return false; } // (#3770)
                 MilestoneOption o;
-                o.kind = kind; o.what = w[0];
+                o.kind = kind; o.what = w.empty() ? "" : w[0]; // (#3770) core takes no argument
                 if (kind == "deliver") o.count = w.size() > 1 ? atoi(w[1].c_str()) : 0;
                 if (kind == "build" && o.what == "throughput") {
                     o.item = w.size() > 1 ? w[1] : "";
@@ -190,11 +202,19 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
             TierMilestone& tm = out[tier];
             tm.tier = tier;
             tm.lines.push_back(ml);
+        } else if (cols[0] == "gate") { // (#3770) "gate | milestones" under a tier; default "gate | tasks"
+            if (tier < 0) { error = "tiers.txt line " + std::to_string(lineNo) + ": a gate line outside a tier"; return false; }
+            if (cols.size() != 2) { error = "tiers.txt line " + std::to_string(lineNo) + ": a gate line takes one value: tasks or milestones"; return false; }
+            if (cols[1] == "milestones") {
+                if (tier == 0) { error = "tiers.txt line " + std::to_string(lineNo) + ": tier 0 ends on tasks"; return false; }
+                gateTiers.insert(tier);
+            } else if (cols[1] != "tasks") { error = "tiers.txt line " + std::to_string(lineNo) + ": gate: tasks or milestones"; return false; }
         } else if (cols[0] != "task" && cols.size() >= 4) {
             tier = atoi(cols[0].c_str()); // a tier's header line: "3 | Steel | ..."
         }
     }
     milestones = std::move(out);
+    milestoneGateTiers = std::move(gateTiers); // (#3770) committed only on success: a failed parse leaves the old table
     return true;
 }
 
@@ -208,8 +228,12 @@ void ResearchGate_InstallDisassembly() { // (#1427 L7c) an item's ladder tier fo
     gDisassemblyExclude = [](const std::string& item) { return Survival_IsFood(item); };
 }
 
-void ResearchGate_InstallTierGate() { // (#1271 L6b-2) tiers 3-7 close on their research milestone as well as their tasks (the gate on)
-    gQuestTierGate = [](int tier) { return !ResearchGate_On() || tier < kFirstMilestoneTier || tier > kLastMilestoneTier || (tier > kRequiredMilestoneTier && !ResearchGate_Milestone(tier)) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); };
+void ResearchGate_InstallTierGate() { // (#1271 L6b-2) tiers 3-7 close on their research milestone as well as their tasks; (#3770) a milestones tier closes on its count alone
+    gQuestTierGate = [](int tier) {
+        if (!ResearchGate_On()) return true;
+        if (ResearchGate_TierGatesOnMilestones(tier)) return !ResearchGate_Milestone(tier) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); // (#3770) the switch: N of the tier's lines; a switched tier with no table stays on tasks
+        return tier < kFirstMilestoneTier || tier > kLastMilestoneTier || (tier > kRequiredMilestoneTier && !ResearchGate_Milestone(tier)) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier);
+    };
 }
 
 bool ResearchGate_LoadMilestones(const char* path) {
@@ -227,11 +251,14 @@ const TierMilestone* ResearchGate_Milestone(int tier) {
     auto it = milestones.find(tier);
     return it == milestones.end() ? nullptr : &it->second;
 }
+bool ResearchGate_TierGatesOnMilestones(int tier) { return milestoneGateTiers.count(tier) > 0; } // (#3770)
+// (#3770) N milestone lines open a milestones tier: 2 in phase I (T1-T3), 3 in phase II (T4-T6), 4 in phases III-V (T7+).
+int ResearchGate_MilestoneNeed(int tier) { return tier <= 3 ? 2 : tier <= 6 ? 3 : 4; }
 
 std::string ResearchGate_ValidateMilestones() {
     std::string out;
     for (const auto& [tier, m] : milestones)
-        if (tier < kFirstMilestoneTier || tier > kLastMilestoneTier) out += "tier " + std::to_string(tier) + ": a milestone (only tiers 3-8 have them; tiers 0-2 end on tasks)\n";
+        if (tier > kLastMilestoneTier || (tier < kFirstMilestoneTier && !ResearchGate_TierGatesOnMilestones(tier))) out += "tier " + std::to_string(tier) + ": a milestone (only tiers 3-8 have them; tiers 0-2 end on tasks)\n";
     for (int tier = kFirstMilestoneTier; tier <= kLastMilestoneTier; ++tier) {
         const TierMilestone* m = ResearchGate_Milestone(tier);
         if (!m) { if (tier <= kRequiredMilestoneTier) out += "tier " + std::to_string(tier) + ": no milestone\n"; continue; } // (tier 8 is optional)
@@ -246,9 +273,11 @@ std::string ResearchGate_ValidateMilestones() {
                     else if (o.what != "lab_node" && o.what != "rocket_on_pad") out += where + "no such build (lab_node, throughput, rocket_on_pad)\n";
                 } else if (o.kind == "find") { find = true; if (!KnownFind(o.what)) out += where + "no such find\n"; }
             }
-        if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
-        if (!build) out += "tier " + std::to_string(tier) + ": the milestone has no working build\n";
-        if (!find) out += "tier " + std::to_string(tier) + ": the milestone has no find\n";
+        if (!ResearchGate_TierGatesOnMilestones(tier)) { // (#3770) a milestones tier takes any mix of lines
+            if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
+            if (!build) out += "tier " + std::to_string(tier) + ": the milestone has no working build\n";
+            if (!find) out += "tier " + std::to_string(tier) + ": the milestone has no find\n";
+        }
     }
     return out;
 }
@@ -260,7 +289,18 @@ bool ResearchGate_CoreDone(const ResearchState& s, int tier) {
 
 bool ResearchGate_MilestoneMet(const ResearchState& s, int tier) {
     const TierMilestone* m = ResearchGate_Milestone(tier);
-    if (!m || !ResearchGate_CoreDone(s, tier)) return false;
+    if (!m) return false;
+    if (ResearchGate_TierGatesOnMilestones(tier)) { // (#3770) the switch: N of the tier's lines, any mix, team-wide
+        const bool core = ResearchGate_CoreDone(s, tier); // a core line counts passively: no marking hook, Done never un-completes
+        int met = 0;
+        for (int l = 0; l < (int)m->lines.size(); ++l) {
+            bool ok = s.milestoneDone.count({ tier, l }) > 0; // latched on the first pass
+            for (const MilestoneOption& o : m->lines[l].options) if (o.kind == "core" && core) ok = true;
+            if (ok) ++met;
+        }
+        return met >= ResearchGate_MilestoneNeed(tier);
+    }
+    if (!ResearchGate_CoreDone(s, tier)) return false; // (a tasks tier: today's rule)
     for (int l = 0; l < (int)m->lines.size(); ++l) if (!s.milestoneDone.count({ tier, l })) return false;
     return true;
 }
@@ -278,7 +318,8 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
     std::string s;
     for (const MilestoneOption& o : l.options) {
         if (!s.empty()) s += " or ";
-        if (o.kind == "deliver") s += "deliver " + std::to_string(o.count) + " " + o.what;
+        if (o.kind == "core") s += "research the tier's core"; // (#3770)
+        else if (o.kind == "deliver") s += "deliver " + std::to_string(o.count) + " " + o.what;
         else if (o.kind == "build" && o.what == "throughput") s += "make " + std::to_string(o.count) + " " + o.item + " a minute for " + std::to_string(o.minutes) + " minutes";
         else s += o.kind + " " + o.what;
     }
@@ -487,5 +528,185 @@ TEST(ResearchGate, ThroughputNeedsTheMeanAndNoWeakMinute) {
     MilestoneLine l;
     l.options = { { "build", "throughput", "basic_circuit", 15, 10 }, { "build", "throughput", "lv_pack", 9, 10 } };
     EXPECT_EQ(ResearchGate_LineLabel(l), "make 15 basic_circuit a minute for 10 minutes or make 9 lv_pack a minute for 10 minutes");
+}
+
+// (#3770) The optional 4th milestone column names the track; a "gate | milestones" line under a tier switches it off tasks.
+TEST(ResearchGate, TrackColumnAndGateLineParse) {
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "1 | Copper | - | text\n"
+        "    gate | milestones\n"
+        "    milestone | deliver copper_ingot 20 | twenty | MAG\n"
+        "    milestone | find coal_seam | a find | EXP\n"
+        "2 | Bronze | - | text\n"
+        "    gate | tasks\n"
+        "    milestone | deliver bronze_plate 10 | ten\n"
+        "3 | Steam | - | text\n"
+        "    milestone | deliver steel_plate 50 | fifty | TEC\n", error)) << error;
+    EXPECT_TRUE(ResearchGate_TierGatesOnMilestones(1));
+    EXPECT_FALSE(ResearchGate_TierGatesOnMilestones(2)) << "\"gate | tasks\" is the default";
+    EXPECT_FALSE(ResearchGate_TierGatesOnMilestones(3)) << "no gate line at all";
+    const TierMilestone* t1 = ResearchGate_Milestone(1);
+    ASSERT_NE(t1, nullptr);
+    ASSERT_EQ(t1->lines.size(), 2u);
+    EXPECT_EQ(t1->lines[0].track, "MAG");
+    EXPECT_EQ(t1->lines[1].track, "EXP");
+    const TierMilestone* t2 = ResearchGate_Milestone(2);
+    ASSERT_NE(t2, nullptr);
+    EXPECT_EQ(t2->lines[0].track, "TEC") << "no track column";
+    const TierMilestone* t3 = ResearchGate_Milestone(3);
+    ASSERT_NE(t3, nullptr);
+    EXPECT_EQ(t3->lines[0].track, "TEC");
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, BadTrackAndGateValuesAreRefused) {
+    std::string error;
+    ASSERT_FALSE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    milestone | find coal_seam | f | ROGUE\n", error)) << error;
+    EXPECT_NE(error.find("no such track"), std::string::npos) << error;
+    ASSERT_FALSE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | banana\n", error)) << error;
+    EXPECT_NE(error.find("gate: tasks or milestones"), std::string::npos) << error;
+    ASSERT_FALSE(ResearchGate_LoadMilestonesText("    gate | milestones\n", error)) << error;
+    EXPECT_NE(error.find("outside a tier"), std::string::npos) << error;
+    ASSERT_FALSE(ResearchGate_LoadMilestonesText("0 | Primitive | - | text\n    gate | milestones\n", error)) << error;
+    EXPECT_NE(error.find("tier 0 ends on tasks"), std::string::npos) << error;
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A milestones tier takes any mix of lines: no delivery, working build or find is asked for.
+TEST(ResearchGate, GateSwitchAllowsMilestonesAtTiers1And2) {
+    std::string error;
+    const std::string text = "1 | Copper | - | text\n"
+                             "    gate | milestones\n"
+                             "    milestone | find coal_seam | a find\n"
+                             "3 | Steam | - | text\n"
+                             "    gate | milestones\n"
+                             "    milestone | find coal_seam | a find\n";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(text, error)) << error;
+    const std::string v = ResearchGate_ValidateMilestones();
+    EXPECT_EQ(v.find("tier 1: a milestone"), std::string::npos) << v;
+    EXPECT_EQ(v.find("tier 3: the milestone has no delivery"), std::string::npos) << v;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    milestone | find coal_seam | a find\n"
+                                                "3 | Steam | - | text\n    milestone | find coal_seam | a find\n", error)) << error;
+    const std::string tasks = ResearchGate_ValidateMilestones();
+    EXPECT_NE(tasks.find("tier 1: a milestone"), std::string::npos) << tasks;
+    EXPECT_NE(tasks.find("tier 3: the milestone has no delivery"), std::string::npos) << tasks;
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, ShippedTiersStayTasksAndTec) {
+    ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
+    for (int t = 0; t <= 8; ++t) EXPECT_FALSE(ResearchGate_TierGatesOnMilestones(t)) << "the shipped tiers.txt has no gate line";
+    for (int t = 0; t <= 8; ++t) {
+        const TierMilestone* m = ResearchGate_Milestone(t);
+        if (!m) continue;
+        for (const MilestoneLine& l : m->lines) EXPECT_EQ(l.track, "TEC") << "tier " << t;
+    }
+}
+
+TEST(ResearchGate, CoreKindParsesAndLabels) {
+    std::string error;
+    // core: no argument, alone or beside the other kinds in one line's alternatives.
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "1 | Copper | - | text\n"
+        "    milestone | core or deliver copper_ingot 5 | five or the core\n"
+        "    milestone | core | the tier's core research\n", error));
+    const TierMilestone* t1 = ResearchGate_Milestone(1);
+    ASSERT_NE(t1, nullptr);
+    ASSERT_EQ(t1->lines.size(), 2u);
+    ASSERT_EQ(t1->lines[0].options.size(), 2u);
+    EXPECT_EQ(t1->lines[0].options[0].kind, "core");
+    EXPECT_EQ(t1->lines[0].options[0].what, "");
+    EXPECT_EQ(t1->lines[0].options[1].kind, "deliver");
+    EXPECT_EQ(t1->lines[0].options[1].count, 5);
+    EXPECT_EQ(t1->lines[0].options[1].what, "copper_ingot");
+    EXPECT_EQ(t1->lines[1].options[0].kind, "core");
+    // The label when a line has no text:
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[1]), "research the tier's core");
+    // core takes no argument:
+    EXPECT_FALSE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    milestone | core steel | x\n", error));
+    EXPECT_NE(error.find("core takes no argument"), std::string::npos) << error;
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A milestones-switched tier needs N of its lines, any mix, no core research.
+TEST(ResearchGate, AMilestonesSwitchTierCountsNOfItsLines) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "3 | Steam | - | text\n"
+        "    gate | milestones\n"
+        "    milestone | deliver steel_plate 50 | a | TEC\n"
+        "    milestone | deliver iron_plate 50 | b | MAG\n"
+        "    milestone | deliver copper_plate 50 | c | EXP\n", error)) << error;
+    EXPECT_EQ(ResearchGate_MilestoneNeed(3), 2);
+    EXPECT_EQ(ResearchGate_MilestoneNeed(4), 3);
+    EXPECT_EQ(ResearchGate_MilestoneNeed(7), 4);
+    ResearchState s;
+    EXPECT_FALSE(ResearchGate_MilestoneMet(s, 3)) << "0 of 2";
+    s.milestoneDone.insert({ 3, 0 });
+    EXPECT_FALSE(ResearchGate_MilestoneMet(s, 3)) << "1 of 2";
+    s.milestoneDone.insert({ 3, 2 });
+    EXPECT_TRUE(ResearchGate_MilestoneMet(s, 3)) << "2 of 3, any track";
+    ResearchState back;
+    ASSERT_TRUE(back.FromText(s.Text()));
+    EXPECT_EQ(back.milestoneDone, s.milestoneDone) << "the latch survives the save lines";
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A line latches on the first pass: marking it twice keeps one entry.
+TEST(ResearchGate, ALatchPassesOnceAndStaysDone) {
+    ResearchState s;
+    Mark(s, 3, 0, "test");
+    Mark(s, 3, 0, "test");
+    Mark(s, 4, 1, "test");
+    EXPECT_EQ(s.milestoneDone.size(), 2u);
+    EXPECT_EQ(s.milestoneDone.count({ 3, 0 }), 1u);
+    EXPECT_EQ(s.milestoneDone.count({ 4, 1 }), 1u);
+}
+
+// (#3770) The reserved 5th column parses (default "latch") and is never read in step 1.
+TEST(ResearchGate, PersistentFlagParsesAndStaysReserved) {
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "3 | Steam | - | text\n"
+        "    milestone | deliver steel_plate 50 | a | TEC\n"
+        "    milestone | deliver iron_plate 50 | b | TEC | persistent\n"
+        "    milestone | deliver copper_plate 50 | c | TEC | latch\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(3);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->lines.size(), 3u);
+    EXPECT_FALSE(m->lines[0].persistent) << "no column: the default";
+    EXPECT_TRUE(m->lines[1].persistent);
+    EXPECT_FALSE(m->lines[2].persistent) << "\"latch\": the default";
+    EXPECT_FALSE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | deliver steel_plate 50 | a | TEC | whenever\n", error)) << error;
+    EXPECT_NE(error.find("latch or persistent"), std::string::npos) << error;
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A tasks tier keeps today's rule: the core research done and every line done.
+TEST(ResearchGate, TasksTierGateBehavesExactlyAsToday) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    const std::string tasks = "3 | Steam | - | text\n"
+                              "    milestone | deliver steel_plate 50 | a\n"
+                              "    milestone | deliver iron_plate 50 | b\n";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(tasks, error)) << error;
+    ResearchState s;
+    s.milestoneDone.insert({ 3, 0 });
+    s.milestoneDone.insert({ 3, 1 });
+    EXPECT_FALSE(ResearchGate_MilestoneMet(s, 3)) << "a tasks tier still needs the core research";
+    for (const ResearchNode& n : Research_Nodes()) if (n.tier == 3 && n.core) s.done.insert(n.id);
+    EXPECT_TRUE(ResearchGate_MilestoneMet(s, 3)) << "core done and every line";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    gate | milestones\n"
+                              "    milestone | deliver steel_plate 50 | a\n"
+                              "    milestone | deliver iron_plate 50 | b\n", error)) << error;
+    ResearchState s2;
+    s2.milestoneDone.insert({ 3, 0 });
+    s2.milestoneDone.insert({ 3, 1 });
+    EXPECT_TRUE(ResearchGate_MilestoneMet(s2, 3)) << "2 of 2, the core not required";
+    EXPECT_FALSE(ResearchGate_MilestoneMet(ResearchState(), 3)) << "0 of 2";
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 #endif

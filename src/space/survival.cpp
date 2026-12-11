@@ -511,6 +511,10 @@ namespace {
         return cols;
     }
 
+    // (#3770) A tier header: 4+ columns and not a line ResearchGate_LoadMilestonesText owns ("task", "milestone" -- which
+    // gained the optional track column -- or "gate").
+    bool IsTierHeader(const std::vector<std::string>& cols) { return cols.size() >= 4 && cols[0] != "task" && cols[0] != "milestone" && cols[0] != "gate"; }
+
     void LoadTiers() {
         if (!tiers.empty()) return;
         FILE* f = fopen("resources/data/tiers.txt", "r");
@@ -533,7 +537,7 @@ namespace {
                 t.n = got >= 3 ? n : 1.0;
                 t.text = cols[2];
                 tiers.back().tasks.push_back(t);
-            } else if (cols.size() >= 4) {
+            } else if (IsTierHeader(cols)) { // (#3770)
                 tiers.push_back({ cols[1], cols[2], cols[3], {} });
             }
         }
@@ -1002,5 +1006,13 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
     QuestBook_NoteMade("unit_test_nothing_asks", 5.0);
     EXPECT_DOUBLE_EQ(team.made["unit_test_nothing_asks"], 0.0) << "nobody asks for it: not recorded";
     QuestBook_Select(nullptr);
+}
+
+// (#3770) The book's tiers.txt reader must not read a milestone's track column or a gate line as a tier header.
+TEST(Survival, TierHeaderCheckSkipsMilestoneAndGateLines) {
+    EXPECT_TRUE(IsTierHeader({ "3", "Steam", "vacuum_tube", "text" }));
+    EXPECT_FALSE(IsTierHeader({ "milestone", "deliver steel_plate 50", "text", "TEC" }));
+    EXPECT_FALSE(IsTierHeader({ "gate", "milestones" }));
+    EXPECT_FALSE(IsTierHeader({ "task", "get coal 1", "text" }));
 }
 #endif
