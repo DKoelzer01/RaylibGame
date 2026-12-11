@@ -32,6 +32,8 @@ constexpr uint8_t kKindMask = 0xE0;
 inline int CellKind(uint8_t fl) { return fl >> kKindShift; }
 inline int CellIdx(int x, int y, int z) { return x + y * kBrick + z * kBrick * kBrick; }
 inline int64_t BrickKey(int i, int j, int k) { return ((int64_t)(i + 1024) << 22) | ((int64_t)(j + 1024) << 11) | (int64_t)(k + 1024); }
+struct Brick;
+using SiteMap = std::unordered_map<int64_t, std::shared_ptr<const Brick>>;
 inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
 struct Brick {
@@ -57,7 +59,8 @@ struct Site {
     uint64_t body = 0;
     Vector3 origin{}, e{}, n{}, u{};
     Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f }; // body-local bounds of its bricks
-    std::unordered_map<int64_t, std::shared_ptr<const Brick>> bricks;
+    // (#472) Shared by pointer; only the publisher writes it.
+    std::shared_ptr<const SiteMap> bricks = std::make_shared<const SiteMap>();
 
     // Site coordinates of a body-local point, in cells (continuous).
     void frame(Vector3 local, float& fx, float& fy, float& fz) const {
@@ -68,8 +71,8 @@ struct Site {
         fz = (d.x * u.x + d.y * u.y + d.z * u.z) * inv;
     }
     const Brick* brick(int bi, int bj, int bk) const {
-        auto it = bricks.find(BrickKey(bi, bj, bk));
-        return it == bricks.end() ? nullptr : it->second.get();
+        auto it = bricks->find(BrickKey(bi, bj, bk));
+        return it == bricks->end() ? nullptr : it->second.get();
     }
     // A cell by site coordinates: false if no brick holds it.
     bool cell(int ci, int cj, int ck, uint8_t& fill, uint8_t& flags) const {
