@@ -1365,3 +1365,35 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
   fluid, lake-test and gates tasks.
 - **Overhangs keep the 2026-11-29 ruling:** a noise field plus placed alcoves (steps 6-7).
+
+## Spell reload and cast-delay rules (user, 2026-12-11, #3695 (sum or max for focus delay and recharge))
+
+- **Reload waits max(cast delay, recharge),** as in Noita, not the sum; the spell editor shows the real wait.
+- **Two Noita loopholes closed:** a trigger's payload delay counts toward its step's wind-up, and the recharge timer
+  lives on the focus item, so swapping items can't skip it.
+- **Modifiers never cross a trigger:** each trigger starts a fresh shot state (modifier -> bolt(on_hit) -> burst leaves
+  the burst unmodified).
+
+## Multiplayer rules (user, 2026-12-11, #309 (multiplayer ADR), #3685, #3697, #323)
+
+- **Time warp is per vehicle:** a rocket in flight warps its own trip along its orbit while the world stays at 1x for
+  everyone else. Replaces proposal 6 in `docs/multiplayer.md`. Tick rates stay as built (60 Hz sim, 30 Hz player
+  snapshots).
+- **No special PvP spell caps** (#3697 closed): the existing rule stays (with PvP on, spells hurt other teams only, never
+  inside the target's own claim).
+- **Latency-fair parries, defender wins (capped):** the server timestamps inputs and widens the parry window by the
+  defender's latency, up to about 150 ms (GUESS) (#3685).
+- **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
+  testing; IP and dedicated servers stay (#323).
+
+## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
+
+- **T7-T9 are milestone tiers** in the phase I-II shape: 5 milestones per route per tier, any 4 open the next tier.
+  The draft's lists are accepted (tier hours 22, 19, 19, GUESS); they become data rows when the milestone system
+  (#3770) reaches those tiers.
+- **Finishing a planet (T10-T14) = its chain:** 6 milestones per planet across the routes (signature machine running,
+  local intermediate shipped home, a magic rite, a boss or deep site, a survey or relic site, a colony outpost); any 4
+  finish it and unlock its export.
+- **Late research packs are per planet** (Space Age style). Terra's core voltage research (EV..UV) accepts any planet
+  pack of the current pool, so any two planets reach the end; each planet's own branch needs its own pack.
+- **Terra milestones in phase IV are optional extras:** they speed research and give rewards; they don't open tiers.
