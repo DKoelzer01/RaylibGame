@@ -1368,4 +1368,39 @@ TEST_F(PlayerCollideCacheTest, UnrecordedPointerChangeDropsAll) {
     EXPECT_FALSE(cc.valid[0]);
     EXPECT_EQ(cc.edits, body->edits.get());
 }
+
+// (#3438) a recorded dig drops only entries inside its box; kept entries still equal a fresh
+// TerrainSurfaceDistance; a fill at the antipode reaches none; a lost cursor or an unrecorded
+// edits swap drops everything.
+TEST_F(PlayerCollideCacheTest, BothPathsAgreeOnEveryKeptEntry) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    cc.edits = body->edits.get();
+    const Vector3 dirs[4] = { { 0, 72, 0 }, { 72, 0, 0 }, { 0, 0, 72 }, { -72, 0, 0 } };
+    auto ok = [&](int i, float& d) { Vector3 n; return TerrainSurfaceDistance(*body, dirs[i], d, n); };
+    for (int i = 0; i < 4; ++i) { // mean surface 0.72 * radius = 72 m
+        float d; ASSERT_TRUE(ok(i, d));
+        cc.centre[i] = dirs[i]; cc.dist[i] = d; cc.valid[i] = true;
+    }
+    ApplyTerrainEdit(*body, TerrainEdit{ Vector3{ 0, 72, 0 }, 5.0f, -1.0f }, EditCause::Test); // dig, record 1
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    for (int i = 1; i < 4; ++i) { // ~95 m from the dig box: kept, still correct
+        ASSERT_TRUE(cc.valid[i]);
+        float d; ASSERT_TRUE(ok(i, d)); EXPECT_FLOAT_EQ(cc.dist[i], d);
+    }
+    ApplyTerrainEdit(*body, TerrainEdit{ Vector3{ 0, -72, 0 }, 5.0f, 1.0f }, EditCause::Test); // fill, record 2
+    player.refreshCollideCache();
+    for (int i = 1; i < 4; ++i) {
+        ASSERT_TRUE(cc.valid[i]);
+        float d; ASSERT_TRUE(ok(i, d)); EXPECT_FLOAT_EQ(cc.dist[i], d);
+    }
+    player.editCursor.next = 1000; // ahead of the log: lost, resync, drop all
+    player.refreshCollideCache();
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(cc.valid[i]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+    body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: drop all
+    player.refreshCollideCache();
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(cc.valid[i]);
+}
 #endif
