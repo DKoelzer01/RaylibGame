@@ -303,18 +303,18 @@ struct PlotSnap {
     uint32_t id = 0, version = 0;
     Vector3 origin{}, east{}, up{}, north{}, centre{};
     float radius = 0.0f;                 // a sphere around its solid cells (body-local), for a quick reject
-    std::unordered_set<Int3> solid;      // plot cells whose shape holds the cell's centre
+    std::shared_ptr<const std::unordered_set<Int3>> solid; // (#3652) shared with the previous snapshot while the version is unchanged
     bool cellSolid(Vector3 q) const {
         const Vector3 d = Vector3Subtract(q, origin);
         const Int3 c{ (int)floorf(Vector3DotProduct(d, east) / kCellSize), (int)floorf(Vector3DotProduct(d, up) / kCellSize), (int)floorf(Vector3DotProduct(d, north) / kCellSize) };
-        return solid.count(c) > 0;
+        return solid->count(c) > 0;
     }
 };
 struct PartSolid {
     std::vector<PlotSnap> plots;
     bool solidAt(Vector3 c) const {
         for (const PlotSnap& p : plots) {
-            if (p.solid.empty() || Vector3DistanceSqr(c, p.centre) > (p.radius + 1.0f) * (p.radius + 1.0f)) continue;
+            if (p.solid->empty() || Vector3DistanceSqr(c, p.centre) > (p.radius + 1.0f) * (p.radius + 1.0f)) continue;
             if (p.cellSolid(c)) return true;
             // Probes inside the fluid cell, 0.35 of its edge from the centre along the plot's axes (#694: a fixed 0.35 m reached past
             // 0.25 m cells - water stood off every block face and a 1 m hole in a block dam passed ~9% of its flow).
@@ -334,12 +334,12 @@ struct PartSolid {
     // ground share of an open fluid cell counts part tops too, or a film on a tile stood at the cell's floor, inside the tile.
     bool near(Vector3 c, float margin) const {
         for (const PlotSnap& p : plots)
-            if (!p.solid.empty() && Vector3DistanceSqr(c, p.centre) <= (p.radius + margin) * (p.radius + margin)) return true;
+            if (!p.solid->empty() && Vector3DistanceSqr(c, p.centre) <= (p.radius + margin) * (p.radius + margin)) return true;
         return false;
     }
     bool pointSolid(Vector3 q) const {
         for (const PlotSnap& p : plots)
-            if (!p.solid.empty() && Vector3DistanceSqr(q, p.centre) <= (p.radius + 1.0f) * (p.radius + 1.0f) && p.cellSolid(q)) return true;
+            if (!p.solid->empty() && Vector3DistanceSqr(q, p.centre) <= (p.radius + 1.0f) * (p.radius + 1.0f) && p.cellSolid(q)) return true;
         return false;
     }
 };
@@ -2945,6 +2945,39 @@ int Fluid::KindByName(const std::string& id) {
 // Build parts (#391), main thread: each body's plots are copied into an immutable PartSolid when a plot's version
 // changes; the cells that became solid or open are sent as terrain-edit commands (2 m buckets), so the bricks there
 // are reclassified, a site starts where parts go into water, and solid added into a river releases the reach (#361).
+static PlotSnap BuildPlotSnap(const Plot& pl) {
+    PlotSnap ps;
+    ps.id = pl.id; ps.version = pl.version;
+    ps.origin = pl.origin.toFloat(); ps.east = pl.east; ps.up = pl.up; ps.north = pl.north;
+    Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
+    std::unordered_set<Int3> cells;
+    for (const auto& [cell, ref] : pl.cells) {
+        bool in = ref.shape.full;
+        if (!in) { // a sloped or cut shape: solid where it holds the cell's centre
+            in = true;
+            for (int k = 0; k < ref.shape.planes; ++k) in = in && Vector3DotProduct(ref.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref.shape.d[k];
+        }
+        if (!in) continue;
+        cells.insert(cell);
+        const Vector3 c = pl.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize });
+        lo = Vector3Min(lo, c); hi = Vector3Max(hi, c);
+    }
+    ps.solid = std::make_shared<const std::unordered_set<Int3>>(std::move(cells));
+    // Every plot keeps an entry, an empty one too: the version check above compares them one to one (an
+    // emptied plot left out made the counts differ for good, and the whole snapshot was rebuilt every tick).
+    if (ps.solid->empty()) { ps.centre = ps.origin; ps.radius = 0.0f; } // solidAt skips it
+    else {
+        ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+        ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize;
+    }
+    return ps;
+}
+static void NoteBucket(std::unordered_map<int64_t, std::pair<Vector3, bool>>& buckets, const PlotSnap& ps, const Int3& cell, bool added) {
+    const Vector3 c = Vector3Add(ps.origin, Vector3Add(Vector3Add(Vector3Scale(ps.east, (cell.x + 0.5f) * kCellSize), Vector3Scale(ps.up, (cell.y + 0.5f) * kCellSize)), Vector3Scale(ps.north, (cell.z + 0.5f) * kCellSize)));
+    const int64_t k = Key((int)floorf(c.x / 2.0f), (int)floorf(c.y / 2.0f), (int)floorf(c.z / 2.0f));
+    auto it = buckets.find(k);
+    if (it == buckets.end()) buckets[k] = { c, added }; else it->second.second = it->second.second || added;
+}
 static void UpdatePartSnaps(Scene& world) {
     for (auto& o : world.objects) {
         Planetoid* p = dynamic_cast<Planetoid*>(o.get());
@@ -2956,52 +2989,25 @@ static void UpdatePartSnaps(Scene& world) {
                 same = old->second->plots[i].id == p->plots->plots[i]->id && old->second->plots[i].version == p->plots->plots[i]->version;
         if (same) continue;
         auto snap = std::make_shared<PartSolid>();
-        for (const auto& pl : p->plots->plots) {
-            PlotSnap ps;
-            ps.id = pl->id; ps.version = pl->version;
-            ps.origin = pl->origin.toFloat(); ps.east = pl->east; ps.up = pl->up; ps.north = pl->north;
-            Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
-            for (const auto& [cell, ref] : pl->cells) {
-                bool in = ref.shape.full;
-                if (!in) { // a sloped or cut shape: solid where it holds the cell's centre
-                    in = true;
-                    for (int k = 0; k < ref.shape.planes; ++k) in = in && Vector3DotProduct(ref.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref.shape.d[k];
-                }
-                if (!in) continue;
-                ps.solid.insert(cell);
-                const Vector3 c = pl->toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize });
-                lo = Vector3Min(lo, c); hi = Vector3Max(hi, c);
-            }
-            // Every plot keeps an entry, an empty one too: the version check above compares them one to one (an
-            // emptied plot left out made the counts differ for good, and the whole snapshot was rebuilt every tick).
-            if (ps.solid.empty()) { ps.centre = ps.origin; ps.radius = 0.0f; } // solidAt skips it
-            else {
-                ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f);
-                ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize;
-            }
-            snap->plots.push_back(std::move(ps));
-        }
-        // What changed: solid cells added or removed, per plot, as edit commands bucketed to 2 m.
-        std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets;
-        auto note = [&](const PlotSnap& ps, const Int3& cell, bool added) {
-            const Vector3 c = Vector3Add(ps.origin, Vector3Add(Vector3Add(Vector3Scale(ps.east, (cell.x + 0.5f) * kCellSize), Vector3Scale(ps.up, (cell.y + 0.5f) * kCellSize)), Vector3Scale(ps.north, (cell.z + 0.5f) * kCellSize)));
-            const int64_t k = Key((int)floorf(c.x / 2.0f), (int)floorf(c.y / 2.0f), (int)floorf(c.z / 2.0f));
-            auto it = buckets.find(k);
-            if (it == buckets.end()) buckets[k] = { c, added }; else it->second.second = it->second.second || added;
-        };
         const PartSolid* prev = old != partSnaps.end() ? old->second.get() : nullptr;
-        for (const PlotSnap& ps : snap->plots) {
-            const PlotSnap* was = nullptr;
-            if (prev) for (const PlotSnap& q : prev->plots) if (q.id == ps.id) was = &q;
-            for (const Int3& c : ps.solid) if (!was || !was->solid.count(c)) note(ps, c, true);
-            if (was) for (const Int3& c : was->solid) if (!ps.solid.count(c)) note(ps, c, false);
-        }
-        if (prev)
-            for (const PlotSnap& q : prev->plots) {
-                bool kept = false;
-                for (const PlotSnap& ps : snap->plots) kept = kept || ps.id == q.id;
-                if (!kept) for (const Int3& c : q.solid) note(q, c, false); // a whole plot gone
+        std::unordered_map<uint32_t, size_t> indexOf; // (#3652) plot id -> index in the previous snapshot: no linear match
+        if (prev) for (size_t i = 0; i < prev->plots.size(); ++i) indexOf[prev->plots[i].id] = i;
+        std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets; // moved above the loop
+        for (const auto& pl : p->plots->plots) {
+            auto it = indexOf.find(pl->id);
+            const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
+            if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
+            else {
+                PlotSnap ps = BuildPlotSnap(*pl); // (#3652) only a new or changed plot is diffed
+                for (const Int3& c : *ps.solid) if (!was || !was->solid->count(c)) NoteBucket(buckets, ps, c, true);
+                if (was) for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
+                snap->plots.push_back(std::move(ps));
             }
+        }
+        std::unordered_set<uint32_t> nowIds;
+        for (const PlotSnap& ps : snap->plots) nowIds.insert(ps.id);
+        if (prev) for (const PlotSnap& q : prev->plots)
+            if (!nowIds.count(q.id)) for (const Int3& c : *q.solid) NoteBucket(buckets, q, c, false); // a whole plot gone
         partSnaps[p->id] = snap;
         if (old == partSnaps.end() && buckets.size() > 4096) continue; // a load: nothing moved yet, sites classify with it
         std::lock_guard<std::mutex> c(cmdMx);
@@ -3858,6 +3864,52 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <functional>
+#include "unit_helpers.h"
+namespace {
+struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n, anchors 10 m apart along +x, no parts
+    Planetoid* body; Scene& world;
+    SnapRig(int n) : world(UnitTest::FieldOnlyScene()) {
+        world.objects.clear();
+        auto* b = new Planetoid("snap", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+        b->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+        b->plots = std::make_unique<PlotSet>();
+        for (int i = 0; i < n; ++i) b->plots->createAt((uint32_t)i + 1, { 10.0f * (i + 1), 0.0f, 0.0f });
+        world.objects.push_back(std::unique_ptr<Object>(b)); body = b;
+    }
+};
+}
+TEST(PartSnaps, OnePlotEditKeepsTheOtherSnapshotsAndCommands) {
+    SnapRig rig(50);
+    for (auto& pl : rig.body->plots->plots) ASSERT_GE(pl->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    UpdatePartSnaps(rig.world);
+    auto before = partSnaps[rig.body->id];
+    ASSERT_NE(before, nullptr);
+    { std::lock_guard<std::mutex> c(cmdMx); commands.clear(); }
+    Plot* edited = rig.body->plots->byId(7);
+    ASSERT_GE(edited->place(Part{ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 0); // a Cube is one cell: no collision
+    UpdatePartSnaps(rig.world);
+    auto after = partSnaps[rig.body->id];
+    ASSERT_NE(after, nullptr);
+    PlotSnap ref = BuildPlotSnap(*edited); // the full-rebuild reference for the edited plot
+    for (size_t i = 0; i < before->plots.size(); ++i) {
+        if (edited->id == before->plots[i].id) EXPECT_EQ(*after->plots[i].solid, *ref.solid);
+        else EXPECT_EQ(after->plots[i].solid.get(), before->plots[i].solid.get()); // (#3652) the same set object
+    }
+    // the emitted commands equal the full-rebuild reference: bucket diff of the edited plot's old and new sets
+    size_t wi = 0; while (before->plots[wi].id != edited->id) ++wi;
+    std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets;
+    for (const Int3& c : *ref.solid) if (!before->plots[wi].solid->count(c)) NoteBucket(buckets, ref, c, true);
+    for (const Int3& c : *before->plots[wi].solid) if (!ref.solid->count(c)) NoteBucket(buckets, ref, c, false);
+    std::vector<int64_t> wantK; std::vector<float> wantM;
+    for (const auto& kv : buckets) { wantK.push_back(kv.first); wantM.push_back(kv.second.second ? 1.0f : 0.0f); }
+    std::sort(wantK.begin(), wantK.end()); std::sort(wantM.begin(), wantM.end());
+    std::vector<int64_t> gotK; std::vector<float> gotM;
+    { std::lock_guard<std::mutex> c(cmdMx);
+      for (const Command& cm : commands) { ASSERT_EQ(cm.kind, 0); ASSERT_EQ(cm.body, rig.body->id);
+          gotK.push_back(Key((int)floorf(cm.c.x / 2.0f), (int)floorf(cm.c.y / 2.0f), (int)floorf(cm.c.z / 2.0f))); gotM.push_back(cm.m3); } }
+    std::sort(gotK.begin(), gotK.end()); std::sort(gotM.begin(), gotM.end());
+    EXPECT_EQ(gotK, wantK); EXPECT_EQ(gotM, wantM);
+}
 // #1425: at 30 FPS two 60 Hz sim steps pass between jobs, so 33 ms is due at each start: the job must run the 1 tick plus the
 // remainder it carries, and over a second the ticks run must match real time (40), where one tick a start gave 30.
 TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
