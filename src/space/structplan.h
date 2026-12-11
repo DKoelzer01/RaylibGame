@@ -156,7 +156,7 @@ void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingS
 // (#3244 P0) Relief infrastructure: the steps, plinths and posts around a building, run between props and wear.
 uint8_t SpOrientXY(Int3 lx, Int3 ly); // first o in 0..23 whose Orientation(o) column 0 equals lx and column 1 equals ly (column k = {m[k], m[3+k], m[6+k]}, as SlopeOrientFacing reads columns 1 and 2); 255 if none
 struct SpOcc { std::set<std::array<int, 3>> cells; };
-bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside); // false and nothing added if any Plot::Footprint cell of part is in occ, or (outside true) any cell's bu (floor(x/2), floor(z/2)) is inside a volume rect of m (SpCellIn(m.volumes[v], bx, bz)); else push_back part and role and insert its cells
+bool SpTryAdd(SpBuilt& out, SpOcc& occ, const SpMass& m, Part part, SpRole role, bool outside, int u); // false and nothing added if any Plot::Footprint cell of part is in occ, or (outside true) any cell's bu (floor(x/u), floor(z/u)) is inside a volume rect of m; else push_back part and role and insert its cells
 void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, const SiteBrief& brief, SpBuilt& out); // relief steps, run between props and wear
 void StructPlan_LogTrimToPlanks(SpBuilt& out); // (#3244 part 11) small trim shapes of oak_log become oak_planks (no end grain)
 

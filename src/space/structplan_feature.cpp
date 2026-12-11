@@ -13,9 +13,6 @@
 namespace {
 uint8_t FeatureMaterial(const std::string& item) { return (uint8_t)std::max(0, BuildMaterialForItem(item.c_str())); }
 
-// (#3563) cell -> bu index, floor.
-static int SpBuIdx(int c, int u) { return c >= 0 ? c / u : -((-c + u - 1) / u); }
-
 // 1 + the highest footprint cell y of the role's parts inside V's cell rect; -1 if there are none.
 int RoleTopBase(const SpBuilt& out, SpRole role, const SpRect& V, int u) {
     int top = -1;
