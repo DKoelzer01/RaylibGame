@@ -260,7 +260,8 @@ Rulings 2026-11-23 (user)
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
 - Progression walkthrough (#1694): all 3 accepted (~7 h to the first EBF; time costs measured from one 20-min recording
-  of T1-T2 play; report-only).
+  of T1-T2 play; report-only). *(~7 h superseded 2026-12-10 by "Game scope: routes, pillars and length": first EBF at
+  about 45-50 h.)*
 - Logistics (#1695): all 5 accepted: tubes on the conduit sub-grid; storage without type limits; one logistics step per
   tier; cross-plot storage later at EV; the slowest belt sets the budget.
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
@@ -654,6 +655,8 @@ docs/plans/magic-pass-2.md section 8, Q1-Q9: **all as recommended.**
 - Q6 three plain focus items in v1. Q7 hold P15 until #1695's tubes are designed; runes are the short hop (the plot or
   64 m, 1 Aether measure a stack). Q8 electric magic machines follow the #1427 variant rule; mana-driven ones have one
   form. Q9 the owner split as proposed.
+- *Superseded 2026-12-11 by "Magic as a full route": Q5, magic goes on by default now; Q7, sending runes wait until
+  the tubes are built, not only designed.*
 - The values marked GUESS in that plan (8 measures a jar, 4 pedestals, one call a day, 64 m, 1 measure a stack) stand as
   defaults until changed. (Step 6 of that plan, spells, was replaced by the spell grammar #2578.)
 
@@ -689,7 +692,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
 
 ## Vision and project source of truth (user, 2026-12-08 ~01:35, relayed by the audit session; `docs/project/`)
-- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now.
+- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now. *(Superseded 2026-12-10 by
+  "Game scope: routes, pillars and length": exploration and civ building join as pillars.)*
 - The working title is **Ringbound**, everywhere (plan pages that say Planetoid are out of date).
 - The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic.
 - One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
@@ -698,7 +702,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 
 ## Civilization, history and humanoid minds (user, 2026-12-08 02:42, #3146 Q1-Q6 "yes to all"; plan `Z:\claude-media\notes\research\2026-12-08-civilization-and-mind-hierarchy-plan.md`)
 - **Q1:** humanoid daily life (jobs, schedules, errands) runs on the one #3089/#3086 picker; the civilization levels
-  only weight it. No separate utility AI.
+  only weight it. No separate utility AI. *(Bent 2026-12-11 until N1 lands: settler-lite bodies run on a rules
+  schedule, see "Civ route: first slice and civ milestones".)*
 - **Q2:** today's peoples are towns descended from the colony's survivors plus bandit clans; the native civilization
   is gone (ruins, artifacts, myths). Scale (data, tuned in playtest): 10-15 towns, 40-80 hamlets and camps, 3-6
   factions, a village 1-3 km from spawn, at most 30 NPC bodies in a loaded town.
@@ -724,7 +729,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
   network.
 - **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
-  a tier without the player (#3181, #1030).
+  a tier without the player (#3181, #1030). *(Superseded 2026-12-11 by "Civ route: first slice and civ milestones": a
+  civ advances only through a triggered act, never offscreen; its tier advance is a ceremony.)*
 - **Builders and blueprints (user, 07:22):** colony builders build blueprint ghosts from colony storage (#3198) and
   design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
   believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
@@ -852,3 +858,140 @@ before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `
 ## Combat abilities: default key is the apostrophe (user, 2026-12-11 02:20 CST, #3433)
 
 Act::Ability (cast the bound ability of the held weapon family) defaults to the apostrophe key; rebindable in Settings > Keys.
+
+## Game scope: routes, pillars and length (user, 2026-12-10 06:40-06:53, #3661 (record the 2026-12-10 scope rulings); review `Z:\claude-media\notes\research\2026-12-10-cohesion-review.md` and `-5-pacing-300-500h.md`)
+- **Routes, not a spine.** Every gate gets several routes; no style is the required spine. Four tracks: tech, magic,
+  explore+combat, civ building. "Magic never gates tech" stays; tech no longer gates magic either.
+- **Mirror rule:** no style's core progression requires another style's machines.
+- **Pillars:** exploration and civ building become pillars; the in-game model stack stays a pillar (confirmed 06:50).
+  Supersedes "ten pillars confirmed" (2026-12-08).
+- **Length:** 300-500 h to complete; a phase is a few logical tiers of 50-100 h. Five phases, 300 h for now: I Hearth and
+  steam (T0-T3) 30 h, II Power (T4-T6) 40 h, III Leaving (T7-T9) 80 h, IV Worlds (T10-T13) 90 h, V Threshold (T14-T15)
+  60 h. Phases I-II and phase V's +10 h are the user's; the III-V bands are revisited once T8-T15 has design.
+  Per-tier hours (GUESS, review r3): T0-T3 3/7/9/11, T4-T6 12/13/15, T7-T9 30/25/25, T10-T13 25/22/22/21, T14-T15 30/30.
+- **First EBF at about 45-50 h** (inside T5). Supersedes "~7 h to the first EBF" (2026-11-23, #1694 (progression
+  walkthrough)) and the walkthrough's cumulative minute budget (T0 10 ... first EBF 420 min).
+- **Multiplayer:** a team sharing progress and so dividing the hours is acceptable; targets do not scale with team size.
+- **"No grind" redefined:** hours come from building, mastering and exploring; no step asks for the same hand action
+  repeated beyond a stated count once an alternative exists (the walkthrough's flag: 300 hand-gathered items). Raising
+  hand-gather counts is never a source of hours.
+- The win condition was left open that day; answered 2026-12-11 (next entry).
+
+## Win condition: the Vigil crisis (user, 2026-12-11, #3662 (define what finishes the game))
+- **Four answers.** Completion is resolving the crisis of the Vigil relic. Any one answer resolves it: fold it away
+  (tech), seal it (magic), destroy it (combat), negotiate (civ). No style is required at the ending.
+- **Trigger:** the crisis starts when a player first reaches and touches the relic (T14). Nothing starts on a clock or
+  on reaching a tier.
+- **Fail state:** none by default. Unresolved, the crisis escalates (storms, guardian raids on bases, ley surges) up to a
+  ceiling and holds there. A world-creation setting adds a real fail state (details to design).
+- **Story: light framing.** A few authored beats (a message when the relic wakes, a short sequence at the resolution);
+  still no campaign. Amends "no story campaign" slightly.
+- **The Vigil gates the first jump** (user, later 2026-12-11): resolving the crisis, by any answer, is what opens the
+  first interstellar jump. Amends Plan 13's "the first jump ends the main ladder" (space.md).
+- Still to design (phase V, with #3663 and #3664 (design phases III-IV)): what each answer needs per track, escalation
+  and its ceiling, the fail-state setting, and how the answers fit endgame.md.
+
+## Tier gates: milestones from any track (user, 2026-12-11, #3663 (every tier gate opens on N milestones); drafts `Z:\claude-media\notes\design\2026-12-11-keystones-phase1-draft.md` and `-phase2-draft.md`)
+- **Naming:** tier gates are **milestones**. The drafts and early comments say "keystone"; skills.md keeps "keystone"
+  for slotted skill-tree perks. The existing tiers.txt milestone lines (deliver, build, find, core research) become
+  tech-track milestones, and #3770 (milestone system) extends that code.
+- **Gate rule:** a tier opens when the team has completed N milestones of that tier, from any tracks in any mix. A
+  milestone is an authored achievement: a working build (tech), a great rite (magic), a boss, deep site or trial rank
+  (explore+combat), a settlement stage (civ). No marks currency and no graded standing measures: the review's marks
+  proposal (pacing note section 4) is superseded.
+- **N by phase:** 2 in phase I (T1-T3), 3 in phase II (T4-T6), 4 in phases III-V (T7-T15). Each track offers at least N
+  per tier, so one track alone always suffices (drafts offer N+1, for choice inside a track).
+- **What opening gives:** the tier opens for every track and the whole team; each track's own content still needs its
+  own steps (research nodes, rites, materials). When any route opens a tier, the team gets that tier's lab and pack
+  recipe so research can start.
+- **T0 is the shared tutorial, tech only** (Stone Age; building and crafting). It keeps its task-list gate. The four
+  tracks start at T1; magic's first contact moves from T3 to T1.
+- **Core research** no longer opens a tier; it gates only that tier's recipes and machines. "Tier core researched" is
+  one tech milestone.
+- **Latching:** milestones latch (done once, team-wide) in the early tiers. Later tiers may use persistent milestones
+  (a setup that must stay true), chosen per milestone when those tiers are designed. Phase II: a persistent milestone
+  latches after **30 minutes of real play time** held with the setup loaded; one persistent milestone per track at T4
+  and T5, up to two at T6; the rest latch on completion.
+- **Rollout:** a tier switches from today's gate (tasks, research, milestone parts, finds) to the milestone count only
+  when all four tracks are designed AND playable for it. Until then today's gates stay. Phase I goes first; civ has
+  nothing built, so its first slice (#3774 (civ route phase I)) unblocks it.
+- **Phase II placements:** deep caves below 500 m open at T5 (the thermal regulator recipe moves to MV parts, #3789
+  (thermal regulator recipe is T4)); rank-1 trial at T5, first lair boss at T6. Depth, outposts, hunts and
+  quests/bounties are the main explore+combat drivers; trials and bosses are one milestone each, not the spine.
+- **Supersedes in part:** the 2026-11-20 ladder rules "T0-2 task milestones; research from T3 ... milestones need
+  research, delivery, working build and find" (now one tech milestone each, toward a count) and the walkthrough
+  budgets (2026-11-23).
+
+## Civ route: first slice and civ milestones (user, 2026-12-11, #3181 (colony management), #3774; design `Z:\claude-media\notes\design\2026-12-11-civ-first-slice.md`)
+- **Settler-lite stopgap:** about 10-12 simple settler bodies on a rules schedule (sleep, eat, work, idle), host-run,
+  saved and replicated. N1 (#3167 (humanoid NPC bodies)) later replaces the body and keeps the rules. Bends the
+  2026-12-08 #3146 Q1 ruling (humanoid daily life only through the #3089/#3086 picker) until N1 lands.
+- **Arrival:** settlers are found in the world (a stranded survivor, a camp) or sent by a storyteller event (#3080
+  (event director)). Beds and needs decide whether they stay; free beds alone draw no one.
+- **Work and the triggered-act rule:** settlers live in the base and work machines. Civ milestones and civ tier
+  advancement never happen offscreen or while the player is away. Civs get their own tech and magic progression that
+  mirrors the regular one: mostly autonomous, guided by the player, who can step in by hand.
+- **Completion:** a civ milestone completes automatically while the player is present (conditions hold in a loaded
+  area with the player nearby), with no claim step. A civ's own tier or phase advance is a **ceremony**: the player
+  calls a gathering, settlers assemble in the council or main room, and it completes after a short scene.
+  Supersedes "colonists never advance a tier without the player" (2026-12-08, Colony management above).
+- **Trader v0:** a caravan on an event, a fixed goods table per tier, a barter UI (#3781). It gates no tier. The
+  economy (#3079 (village economy)) comes later.
+- **Civ milestones, phase I** (counts and durations GUESS): T1 Hamlet (3 settlers housed), Workshop (a workshop room
+  with a settler working it), Fed and safe (3 settlers' needs met for 2 in-game days); T2 Village (6 housed), Water and
+  mill (fed by a mill for 3 days), Harvest (settlers bring in a field harvest; replaced Market day); T3 Council room (a
+  council room role, not a town-hall block), Steam settlement (a settler runs a steam machine), Kitchen and library
+  (both rooms present and staffed).
+- **Order:** #3181's order (N1, H3, S1 first) is resequenced: rooms (#3189), settler-lite, needs and arrival first.
+  Civ T4-T6 milestones need N1's larger towns, so **N1 is pulled forward** to follow the phase I slice.
+
+## Magic as a full route (user, 2026-12-11, #3771 (magic route through phase I))
+1. **Identity:** magic is the power of place (ley lines, weather, geology; strongest where you settle and read the
+   world). It has analogues of tech results, can be sped up at the cost of strain and burden, and leans to player
+   utility and creativity.
+2. **On by default now:** drop the `RAYLIBGAME_MAGIC` gate and fix problems from playtests. Supersedes pass 2 Q5 "on by
+   default only after the user playtests it" (2026-12-01).
+3. **T1-T3 content:** re-gate what exists (T1 magic sight, First Sight page, hand circle; T2 research table, hand
+   siphon, shrine; T3 siphon-fed circle; early aspects from sight study), plus a plain wand and starter spell at T1,
+   plus new magic tools so the magic route needs no tech. **Drawn glyphs come back** (the fantasy prototype's seal
+   recogniser, commit 9c347ef2) for rituals and runes (#3793). Supersedes "drawn-glyph magic is out of scope".
+4. **Rituals (#1259):** circle rituals first: small chalk-circle or shrine rituals at T2 (one effect, reagents,
+   strain); the infusion altar (#2397) comes at T5 as the larger, pipe-fed form.
+5. **Wards (#2409):** pipe-fed area buffs at T6 (smelting, growth, light, stasis) as a persistent milestone, with more
+   variety now and more in later tiers, tied to defence, offence, utility, mobility and quality of life.
+6. **Sending runes (#2398):** on hold until tubes (#1695 (item logistics and storage)) are built; tube work moves
+   forward in the queue. Tightens pass 2 Q7 ("hold until tubes are designed").
+7. **Power:** the magic-only route's machines are completely disconnected from tech (no electricity, no tech parts).
+   Magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional, give extra benefits, and unlock only
+   after progressing both systems.
+8. **Late magic (T7-T15):** a ley-grid arc (a planet-wide ley network) combined with spell mastery; the Vigil seal at
+   T14 draws on both.
+
+## Glyphs and wards (user, 2026-12-11, #3793 (drawn glyphs for rituals and runes))
+1. Draw a new glyph freehand (mouse or stick) on the ground, a surface or a circle; once learned it can be quick-picked
+   from a list (also the gamepad and accessibility path).
+2. A composable grammar: a small vocabulary from tome pages (aspects; verbs such as bind, push, hold, draw; modifiers).
+   A ritual, rune or ward is a combination, in the spirit of the spell grammar (#2578).
+3. Precision: pass/fail first (a rough glyph works); a cleaner drawing gives a small bonus (less strain or more
+   strength); a quick-picked glyph counts as average.
+4. Circle form, sigil + rings: centre = aspect sigil, first ring = verb, outer rings = modifiers (range, strength,
+   duration, target). More rings, more power and more strain.
+5. Ink and wand: crafted inks (chalk for T1 practice and weak circles, essence-infused inks per aspect, used up per
+   glyph) make permanent circles and runes on surfaces; a wand draws quick temporary glyphs that fade, spending mana.
+6. Forbidden magic: glyphs drawn on living things (creatures, yourself, settlers) are taboo: strong effects, heavy
+   burden, and settlers or factions react.
+7. New ward kinds join smelting, growth, light and stasis: keep-out (defence), smite (offence: an aspect bolt at
+   hostiles), updraft/path (mobility), tidy and keep (QoL: gathers drops, stops spoiling, keeps weather off).
+8. Spread T3-T6: hand-charged simple forms early (keep-out and tidy at T3, path at T4); pipe-fed stronger forms with
+   smite at T5-T6; more kinds later. Wards are drawn glyph circles like rituals.
+
+## Conflicts from the rulings docs pass (user, 2026-12-11, relayed by the coordinator; PR #3800 (record the 2026-12-10/11 design rulings))
+- **Magi-tech machines (#3794 (magic-only machines and magi-tech)):** every EU-powered magic machine (distillery,
+  transmutation chamber LV/MV, mana mixer, infusion coil, mana dynamo) becomes magi-tech: it stays EU-powered behind
+  the both-routes gate. The magic-only route gets new essence and ley machines instead.
+- **Light spoilage, #3802 (light food spoilage):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
+  and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
+  stays out.
+- **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
+  condition: the Vigil crisis"; space.md amended).
+- The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.

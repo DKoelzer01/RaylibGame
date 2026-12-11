@@ -1,8 +1,10 @@
 # Magic crafting and essence
 
 State: Flagged (features.md, 2026-12-08). Area: progression (spells and the adventure side: ui-ux).
-Flag: RAYLIBGAME_MAGIC=1 turns it on (off by default; `Magic_Enabled()`, src/space/magic.cpp). Tracking: #1001 (magic
-design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409 (wards).
+Flag: RAYLIBGAME_MAGIC=1 turns it on (off by default; `Magic_Enabled()`, src/space/magic.cpp). Ruling 2026-12-11:
+magic goes on by default now and the gate is dropped; problems are fixed from playtests (decisions.md, "Magic as a full
+route"). Tracking: #1001 (magic design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409
+(wards), #3771 (magic route through phase I), #3793 (drawn glyphs for rituals and runes).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):
 - Magic Design (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf (sections 0-14 and the pass 2 summary)
@@ -17,6 +19,17 @@ Nothing on the core path to the rocket needs magic, but magic and tech convert i
 and magic plus tech together give the best yields. Magic is found in the world, then learned by studying things. This
 file covers mana, essence, alchemy, machines, transmutation, strain and burden, rituals and the tome; the spell grammar
 is in spells.md and the looks in magic-visuals.md. (source: Magic Design sections 0-1)
+
+**Ruling 2026-12-11 (decisions.md, "Magic as a full route", "Glyphs and wards"):** magic is no longer optional beside
+tech; it is a full route that can open every tier through magic milestones (#3663 (tier gates open on N milestones)).
+It is the power of place (ley lines, weather, geology). The magic-only route's machines use no electricity and no tech
+parts; magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional extras that unlock only after both
+systems progress. Late magic (T7-T15) is a planet-wide ley grid plus spell mastery, and the Vigil seal at T14 draws on
+both. Drawn glyphs return for rituals, runes and wards (sigil + rings circles, inks and a wand). "Nothing on the core
+path needs magic" still holds for tech; magic now needs no tech either. Ruling 2026-12-11 (#3794 (magic-only
+machines and magi-tech)): the EU-powered machines in the table below (distillery, transmutation chamber LV/MV, mana
+mixer, infusion coil, mana dynamo) all become magi-tech: they stay EU-powered behind the both-routes gate. The
+magic-only route gets new essence and ley machines instead.
 
 ## Design
 Principles (section 0): mana comes from the simulated world (geology, water, heat, weather, geodes); plain English
@@ -89,6 +102,12 @@ Machines and crafting (pass 2 section 2.1)
   cleansing draught (~8 planned, 6 built).
 - Wards: smelting (Magma, around a chest), growth (Life, farmland), light (no darkness spawns), stasis (Still, no
   spoilage). Weather calling (late ritual). Familiars later, after the creature framework.
+- Ruling 2026-12-11 (#2409, #3793): wards are drawn glyph circles. New kinds: keep-out (defence), smite (offence, an
+  aspect bolt at hostiles), updraft/path (mobility), tidy and keep (gathers drops, stops spoiling, keeps weather off).
+  Hand-charged simple forms early (keep-out and tidy at T3, path at T4); pipe-fed stronger forms with smite at T5-T6;
+  the T6 pipe-fed ward is a persistent milestone. Rituals start as small chalk-circle or shrine rituals at T2; the
+  altar (T5) is the larger pipe-fed form. Sending runes wait until the tubes (#1695) are built. Mana dynamo and the
+  other mana-EU machines are magi-tech: optional, unlocked after progressing both systems.
 
 Strain and burden (section 6)
 - Strain: from big spells, hand transmutation and rituals; drains over minutes (faster in bed); high strain raises
@@ -164,8 +183,10 @@ Keystones:
 - The keystone draft (2026-12-11, magic rows quoted in #3771) put "first contact complete" in T3; the 2026-12-11
   #3663 ruling moves first contact to T1 - magic_t1_page and the Arcane steps a0-a5 carry it, and the freed T3
   slot takes magic_t3_sight. The other eight draft keystones are kept, with the ids above.
-- decisions.md has no entry for the 2026-12-11 #3663 rulings (checked 2026-12-11); recording them is upkeep, not
-  done here.
+- The 2026-12-11 #3663 and #3771 rulings are now in decisions.md ("Tier gates: milestones from any track", "Magic as
+  a full route"). "Keystone" in this section means the tier-gate milestone (naming ruling 2026-12-11); skills.md keeps
+  "keystone" for skill perks. The #3771 rulings add to T1 a plain wand, a starter spell and magic tools so the route
+  needs no tech; the small ritual (T2) is a chalk-circle or shrine ritual.
 - "No fixed gate" (2026-11-19) is unchanged: tier placement says where content is reachable; every discovery route
   still satisfies first contact.
 - Unchanged: the yield order (2026-11-22 #1614: hybrid 0.35 < tech 0.5 = magic 0.5 < hand 1.0), the four-branch
@@ -195,7 +216,13 @@ Keystones:
   in-game day, rain or clear); Q5 first slice P7, P1, P4, U1, U4, U3, flag on by default only after Dewey playtests it;
   Q6 three plain focus items in v1; Q7 hold P15 until #1695's tubes are designed (runes: plot or 64 m, 1 Aether measure
   a stack); Q8 electric magic machines follow #1427 tier variants, mana-driven ones have one form; Q9 owner split as
-  proposed. The GUESS values stand as defaults until changed. This ruling is not yet in decisions.md.
+  proposed. The GUESS values stand as defaults until changed. Recorded in decisions.md (2026-12-08). Q5 and Q7
+  superseded 2026-12-11 (below).
+- 2026-12-11 (#3771, #3793; decisions.md "Magic as a full route", "Glyphs and wards"): magic on by default now; magic
+  a full route with its own tech-free machines, magi-tech optional; T1-T3 re-gated plus a wand, starter spell and magic
+  tools at T1; drawn glyphs back (freehand or quick-picked, a composable grammar, sigil + rings, inks and wand, taboo
+  glyphs on living things); circle rituals at T2, altar at T5; wards spread T3-T6 with new kinds; sending runes wait for
+  built tubes; late magic is a ley grid plus spell mastery.
 - Superseded by pass 2: Magic Design section 3.2 "mana pipes carry one kind like a fluid" (now jars plus
   jar-into-tank); section 10 steps 6 and 9-12 (now the pass 2 task table).
 
@@ -233,7 +260,8 @@ evidence):
 | U12 wards | #2409 | open |
 | U13 weather calling | #2410 | open, held by Q4 |
 U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: still off by default on
-staging (code_grep 2026-12-08); Q5 keeps it off until Dewey playtests the first slice.
+staging (code_grep 2026-12-08); Q5 kept it off until Dewey playtested the first slice, superseded 2026-12-11: turn
+it on now. P15 is held until the tubes (#1695) are built (2026-12-11).
 
 ## Open questions
 - The 2026-12-01 pass 2 ruling is recorded: decisions.md "Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)"; features.md says "pass 2 answered 2026-12-01, recorded" (checked 2026-12-11).

@@ -91,6 +91,9 @@ Interstellar (tier 15)
   jump: a charge-up, a few minutes' transit, arrival at the new star's edge; distances between stars not simulated.
 - A dozen reachable stars at first (guess). The first jump ends the main ladder; after it the stars are a sandbox.
   Multiplayer: several systems per server, only occupied ones simulated.
+- Ruling 2026-12-11 (decisions.md, "Win condition: the Vigil crisis"): the Vigil gates the first jump. Resolving the
+  Vigil crisis, by any of its four answers (fold, seal, destroy, negotiate), is what opens the first interstellar jump;
+  the stars stay a sandbox after it. "The relic teaches a fold drive" is the tech answer's path, not the only one.
 
 Technical constraints
 - Each landable body needs its own field at Terra's quality; the erosion bake (~80 s for Terra, measured) runs in the
@@ -122,7 +125,7 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   Terra orbits it, light from its position, eclipses, a year of ~24 game days, seasons later; short transfers (20-60
   game minutes); in multiplayer the server warps only when every player is on rails or asleep; one destination per tier
   (8-15); Vigil's relic teaches a fold drive; generated star systems as the open-ended late game; the first jump ends
-  the main ladder.
+  the main ladder. *(Amended 2026-12-11: resolving the Vigil crisis opens the first jump; see above.)*
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one
