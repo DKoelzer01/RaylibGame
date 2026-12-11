@@ -844,3 +844,7 @@ before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `
 - Delegates send kb_propose only for facts that hold on staging or develop. A fact true only on a feature branch stays in
   the report (`branch <name>: re-propose after merge`); tool complaints go in "Not done / blocked". Reason: the
   2026-12-10 review (PRs #3637-#3641) rejected 40+ branch-only proposals that had filled the 200-proposal cap.
+
+## Combat abilities: default key is the apostrophe (user, 2026-12-11 02:20 CST, #3433)
+
+Act::Ability (cast the bound ability of the held weapon family) defaults to the apostrophe key; rebindable in Settings > Keys.

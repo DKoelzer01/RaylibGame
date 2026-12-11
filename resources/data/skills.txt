@@ -332,3 +332,12 @@ effect shot_placement firearms_crit_chance 0.005
 perk balanced armour 2 1 5 "Balanced (medium)" "In medium armour, stamina regen +2% a rank"
 effect balanced armour_medium_stamina_regen 0.02
 
+# ---- Ability defs (#3433 PR 4b): the six tree abilities. All numbers GUESS (user confirms). ----
+# ability_def <id> <family> <stamina> <cooldown s> <kind> <params...>: spin <dur s> <dmg mult>; flurry <count> <interval s>; heavy <dmg mult> <poise mult>; wave <radius m> <poise mult>; rush <speed mult> <dur s>; leap <range m>
+ability_def whirlwind blades 30 8.0 spin 1.2 1.8
+ability_def seismic_slam blunt 25 10.0 wave 4.0 2.0
+ability_def spear_flurry polearms 20 6.0 flurry 5 0.3
+ability_def haymaker knives_unarmed 25 9.0 heavy 1.5 3.0
+ability_def shield_charge shields 30 10.0 rush 2.0 0.6
+ability_def leap polearms 20 8.0 leap 6.0
+
