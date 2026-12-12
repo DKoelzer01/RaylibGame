@@ -1413,6 +1413,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   of sim state so lockstep holds; momentum feedback (the flow kept is the flow sent) once a check confirms it's
   missing; still water sleeps once its surface is flat within 5 cm, counted in sim steps; the sub-unit carry (#2762)
   is the default. Baselines are re-recorded once for all of these, after the speed work.
+- **Sim results and baselines may change freely during the fluid rework (11:56 CST):** the whole fluid sim is being
+  reworked, so changed behaviour, re-recorded goldens and rebaselined water scenarios need no user OK. Still bring
+  the user design choices (what water should do), not result shifts.
 - **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
   flow meter keep working (#3650).
 
