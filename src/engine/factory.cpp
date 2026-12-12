@@ -3084,6 +3084,7 @@ void Factory::Stop() {
 }
 
 void Factory::Reset() {
+    { std::lock_guard<std::mutex> s(simMutex); pendingMoved.clear(); } // (#3839) a machine carried from the old world must not park under the new world's layout at the same (body, plot, part); sim-thread-only state, under simMutex, taken before queueMutex (SimLoop takes simMutex, then queueMutex).
     { std::lock_guard<std::mutex> lock(cacheChargeMutex); cacheCharge.clear(); } // (#2072)
     std::lock_guard<std::mutex> q(queueMutex);
     resetRequested = true;
@@ -4194,6 +4195,43 @@ TEST(Factory, AMoveMachinesCarriesStateAndBackWithoutRefund) {
     const std::pair<uint64_t, uint64_t> first = run(), second = run();
     EXPECT_EQ(second.first, first.first) << "(7, 92) the same on both runs";
     EXPECT_EQ(second.second, first.second) << "(7, 93) the same on both runs";
+}
+
+// (#3839) Reset drops parked carried state: a layout at the same (body, plot, part) after Reset starts empty.
+TEST(Factory, AResetDropsParkedCarriedMachines) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 92; L.version = 1;
+    const Part pt = RotationPlot_PartAt(PartType::Macerator, { 3, 0, 0 }, 0);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(pt, fp);
+    std::vector<Int3> cells;
+    for (const auto& c : fp) cells.push_back(c.first);
+    L.machines.push_back({ 3, PartType::Macerator }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    int buckets = 0;
+    InsertInto(FindPlot(7, 92)->machines[FindPlot(7, 92)->byPart.at(3)], tables.item("stone"), 64, false, buckets);
+    // Carry it as the sim loop does: queue, drain, park in pendingMoved.
+    Factory::MoveMachines(7, 92, 7, 93, { 3 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    ASSERT_FALSE(pendingMoved.empty()) << "the macerator's state is parked under (7, 93, 3)";
+    Factory::Reset(); // a new world
+    EXPECT_TRUE(pendingMoved.empty()) << "Reset drops the parked state";
+    LayoutMsg L2{};
+    L2.body = 7; L2.plot = 93; L2.version = 1;
+    L2.machines.push_back({ 3, PartType::Macerator }); L2.machineCells.push_back(cells); L2.machineVariant.push_back("");
+    ApplyLayout(L2);
+    PlotSim* ps = FindPlot(7, 93);
+    ASSERT_TRUE(ps) << "the new layout made its plot";
+    auto it = ps->byPart.find(3);
+    ASSERT_TRUE(it != ps->byPart.end()) << "the macerator is at part 3";
+    const Machine& m = ps->machines[it->second];
+    EXPECT_EQ(CountItems(m.in.data(), InSlots(m), tables.item("stone")), 0) << "it starts empty, not with the old world's stone";
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
+    { std::lock_guard<std::mutex> q(queueMutex); resetRequested = false; }
 }
 
 // (#1734) The rotation-age machines on shaft power: the trip hammer hammers blooms into ingots, the mixer stirs copper and
