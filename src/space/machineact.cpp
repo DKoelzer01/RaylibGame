@@ -25,7 +25,7 @@ void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string
     else Factory::Insert(body, plot, part, item, count, 0, centi);
 }
 
-void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data) {
+void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data, int64_t fresh) {
     if (!data.empty()) { // (#1446 2b) one item with its record into that chest slot
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 8, item, slot, data); return; }
         Factory::InsertSlot(body, plot, part, item, 1, slot, 0, 0, data);
@@ -37,7 +37,7 @@ void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::st
         gMachineRequest(body, plot, part, 8, item, count, slot, 0);
         return;
     }
-    Factory::InsertSlot(body, plot, part, item, count, slot, 0, centi);
+    Factory::InsertSlot(body, plot, part, item, count, slot, 0, centi, {}, fresh);
 }
 
 void MachineAct_Take(uint64_t body, uint32_t plot, int part, const std::string& item, int count) {
@@ -84,12 +84,12 @@ void MachineAct_Update() {
             const int cell = inventory.countInstances(t.item) > t.base ? inventory.findInstance(t.item, t.data) : -1;
             if (cell >= 0) {
                 const InvSlot one = inventory.takeInstance(cell);
-                if (sink) { sink(one.id, 1, one.heat, one.data); ++cursorMoves; } else inventory.addInstance(one.id, one.data, one.heat);
+                if (sink) { sink(one.id, 1, one.heat, one.data, one.freshLeft); ++cursorMoves; } else inventory.addInstance(one.id, one.data, one.heat);
                 cursorTakes.erase(cursorTakes.begin() + i);
                 continue;
             }
         } else if (inventory.count(t.item) >= t.base + t.count) {
-            if (sink && inventory.removeAmount(t.item, t.count)) { sink(t.item, t.count, 0.0f, std::string()); ++cursorMoves; }
+            if (sink && inventory.removeAmount(t.item, t.count)) { sink(t.item, t.count, 0.0f, std::string(), -1); ++cursorMoves; }
             cursorTakes.erase(cursorTakes.begin() + i);
             continue;
         }

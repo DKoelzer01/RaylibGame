@@ -18,7 +18,7 @@ void MachineAct_SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit); /
 void MachineAct_SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode); // (#1271 L6c) an assembler: 0 assembles, 1 disassembles. Joined: action 11.
 void MachineAct_SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item); // (#1271 L6c) a machine's recipe choice ("": any). Joined: action 12.
 // (#862) As Insert, into one storage slot of a chest (a machine routes it as Insert does). Joined: action 8.
-void MachineAct_InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, int centi = 0, const std::string& data = {}); // data (#1446): that one item, record and all
+void MachineAct_InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // data (#1446): that one item, record and all; fresh (#3802): ticks the stack carries, -1 = untracked
 // (#862) `count` of item out of a chest into the inventory (the scroll wheel's pull). Joined: action 9.
 void MachineAct_Take(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count);
 // One slot of a machine's screen: to the inventory, or (cursorCount >= 0) onto the cursor (0: all). Joined: always to the
