@@ -23,6 +23,7 @@ struct State {
     bool poured = false;
     float queuedSoil = 0, queuedRock = 0; // m^3 each pour queued (Fluid::Pour)
     long long tick0 = -1; // fluid ticks when the pour was queued (ticks run at 40 Hz: kTickSeconds = 0.025 s)
+    bool built = false; double builtAt = 0.0; // the patches were built at scenario time builtAt s: the build runs once, not every tick
 } S;
 
 // A point `dx` east, `dy` up and `dz` north of `base` (body-local).
@@ -63,29 +64,40 @@ SCENARIO("water/soak-dry") {
     s.step("build the caps and pens", 90.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        S = State{};
-        // The patches stand at the player's own spot: the field's surface under that direction.
-        const Vector3 homeDir = Vector3Normalize(c.body->toLocalD(player.position).toFloat());
-        const Vector3 feet = Vector3Scale(homeDir, c.field->radius + c.field->elevation(homeDir));
-        S.up = Vector3Normalize(feet);
-        S.e = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
-        S.n = Vector3CrossProduct(S.up, S.e);
-        S.soil = At(feet, 0, 0, 4); S.rock = At(feet, 0, 0, 9);
-        S.poured = false; S.tick0 = -1;
-        c.note(TextFormat("player height above surface: %.2f m", Vector3Length(c.body->toLocalD(player.position).toFloat()) - Vector3Length(feet)));
-        // Per patch P, with the body-local frame e (east), up, n (north): the cap of ground painted on it, then the pen cut
-        // out of that cap, so what the patch holds stands on the painted ground and inside its own walls.
-        const struct { Vector3 P; int paint; } patch[] = { { S.soil, 5 }, { S.rock, 0 } }; // paint 5: Gravel, a soft soil; 0: Rock
-        for (const auto& P : patch) {
-            const Vector3 e = S.e, up = S.up, n = S.n;
-            // A box edit's radius is the bounding reach (the half extents' length): it sets the dirty-chunk and fluid bounds.
-            TerrainEdit fill{ At(P.P, 0, 0.25f, 0), 2.7f, -1.0f, false, false, true, P.paint, false, false, true, Vector3{ 1.75f, 0.75f, 1.75f }, e, up, n };
-            TerrainEdit cut{ At(P.P, 0, 0.975f, 0), 1.5f, -1.0f, true, false, false, -1, false, false, true, Vector3{ 1.0f, 0.375f, 1.0f }, e, up, n };
-            ApplyTerrainEdits(*c.body, &fill, 1, EditCause::Test);
-            ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
+        if (!S.built) {
+            S = State{};
+            // The patches stand at the player's own spot: the surface under that spot (the field's elevation there sits 38.6 m
+            // under the player, so it is found by a ray from 2 m above the player).
+            const Vector3 pl = c.body->toLocalD(player.position).toFloat();
+            const Vector3 upv = Vector3Normalize(pl);
+            const Ray ray{ c.body->toWorld(Vector3Add(pl, Vector3Scale(upv, 2.0f))), Vector3Negate(c.body->dirToWorld(upv)) };
+            TerrainHit hit;
+            const bool got = RaycastTerrain(c.world, ray, 100.0f, hit) && hit.planetoid == c.body;
+            c.check("ground under the player", got);
+            if (!got) return true;
+            const Vector3 feet = hit.local;
+            S.up = Vector3Normalize(feet);
+            S.e = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            S.n = Vector3CrossProduct(S.up, S.e);
+            S.soil = At(feet, 0, 0, 4); S.rock = At(feet, 0, 0, 9);
+            S.poured = false; S.tick0 = -1;
+            c.note(TextFormat("player height above surface: %.2f m", Vector3Length(pl) - Vector3Length(feet)));
+            // Per patch P, with the body-local frame e (east), up, n (north): the cap of ground painted on it, then the pen cut
+            // out of that cap, so what the patch holds stands on the painted ground and inside its own walls.
+            const struct { Vector3 P; int paint; } patch[] = { { S.soil, 5 }, { S.rock, 0 } }; // paint 5: Gravel, a soft soil; 0: Rock
+            for (const auto& P : patch) {
+                const Vector3 e = S.e, up = S.up, n = S.n;
+                // A box edit's radius is the bounding reach (the half extents' length): it sets the dirty-chunk and fluid bounds.
+                TerrainEdit fill{ At(P.P, 0, 0.25f, 0), 2.7f, -1.0f, false, false, true, P.paint, false, false, true, Vector3{ 1.75f, 0.75f, 1.75f }, e, up, n };
+                TerrainEdit cut{ At(P.P, 0, 0.975f, 0), 1.5f, -1.0f, true, false, false, -1, false, false, true, Vector3{ 1.0f, 0.375f, 1.0f }, e, up, n };
+                ApplyTerrainEdits(*c.body, &fill, 1, EditCause::Test);
+                ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
+            }
+            S.built = true; S.builtAt = c.t;
+            return false;
         }
         c.waitingFor("the patches built (an idle world)");
-        return c.t > 2.0 && WorldIdle();
+        return c.t > S.builtAt + 2.0 && WorldIdle();
     });
     s.step("pour, measure at 5 s", 150.0, [](ScenarioCtx& c) {
         c.waitingFor("5 s of fluid time after the pour");
