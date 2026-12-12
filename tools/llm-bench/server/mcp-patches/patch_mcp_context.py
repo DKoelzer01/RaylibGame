@@ -4,7 +4,7 @@ one section), issue_get (an issue's fields, body and last comments), code_grep f
 server.py: the tools code_body, docs_section, issue_get (+ board fields) and capture_stats (numbers per capture frame,
 so the image is fetched only when they look wrong). Idempotent.
 Usage: python3 patch_mcp_context.py server.py rglib.py"""
-import sys
+import os, sys
 sp, lp = sys.argv[1], sys.argv[2]
 s, l = open(sp).read(), open(lp).read()
 
@@ -262,7 +262,7 @@ def capture_stats(capture: str, ctx: Context, max_frames: int = 40) -> dict:
     (sky vs ground), and the change from the previous frame. `flags` lists what looks wrong: a frozen capture, blank or
     near-uniform frames (camera inside terrain, nothing drawn), black or magenta frames, sudden jumps. No flags does
     not prove a visual fix: still look at the contact sheet (media_get) before claiming one; use these numbers to pick
-    the frames worth fetching (media_get with frame=N)."""
+    the frames worth fetching (media_get with frame=N). The gate verdict and the baseline diff against the newest older capture with the same name run by default (#3716)."""
     from PIL import Image as PImage, ImageChops, ImageStat
     caller(ctx, "capture_stats", {"capture": capture})
     d = _capture_dir(capture)
@@ -271,7 +271,7 @@ def capture_stats(capture: str, ctx: Context, max_frames: int = 40) -> dict:
         raise ToolError("no frame_*.png in that capture")
     step = max(1, -(-len(frames) // max(2, min(max_frames, 120))))
     pick = frames[::step]
-    rows, flags, prev, deltas = [], [], None, []
+    rows, flags, prev, deltas, stats = [], [], None, [], []
     for name in pick:
         im = PImage.open(os.path.join(d, name)).convert("RGB")
         size = im.size
@@ -290,6 +290,7 @@ def capture_stats(capture: str, ctx: Context, max_frames: int = 40) -> dict:
         if delta is not None:
             deltas.append(delta)
         f = int(name[6:10])
+        stats.append({"mean": st.mean[0], "std": st.stddev[0], "black": black, "white": white, "magenta": magenta})
         rows.append(f"f{f:04d} luma {st.mean[0]:5.1f}±{st.stddev[0]:4.1f} black {100 * black:4.1f}% white {100 * white:4.1f}% "
                     f"magenta {100 * magenta:4.1f}% top/bottom {top:5.1f}/{bot:5.1f}" + ("" if delta is None else f" Δ {delta:4.1f}%"))
         if st.mean[0] < 20:  # a night scene has little spread too: say dark rather than "nothing drawn"
@@ -304,13 +305,27 @@ def capture_stats(capture: str, ctx: Context, max_frames: int = 40) -> dict:
             flags.append(f"f{f:04d} jumps {delta:.0f}% from the previous frame: a cut, a teleport or a flash")
     if len(deltas) >= 3 and max(deltas) < 0.02:  # PNG frames are lossless: a still scene measures 0.00; one small moving object ~0.05+
         flags.insert(0, f"frozen: no frame changes more than {max(deltas):.2f}% (the game stalled, or the camera and scene never moved)")
+    gate = capture_gate(stats, deltas)
+    rel = os.path.relpath(d, MEDIA).replace(os.sep, "/")
+    day, name = rel.split("/", 1)
+    base = find_baseline(os.path.join(MEDIA, "raylib-captures"), day, name)
+    frac = changed_fraction(d, base) if base else None
     return {"capture": os.path.relpath(d, MEDIA).replace(os.sep, "/"), "frames": len(frames), "sampled": len(pick),
             "frame_size": f"{size[0]}x{size[1]}", "sheet": os.path.exists(os.path.join(d, "sheet.png")),
-            "flags": flags[:20] or ["none"], "per_frame": rows}''', 1)
+            "flags": flags[:20] or ["none"],
+            "gate": {"pass": not gate, "failures": gate or ["none"]},
+            "baseline": ({"compared_to": os.path.relpath(base, MEDIA).replace(os.sep, "/"),
+                          "changed_fraction": round(frac, 4) if frac is not None else None} if base else
+                         {"compared_to": None, "note": "no earlier capture with this name"}),
+            "per_frame": rows}''', 1)
     old = '''"gh_ci_summary", "my_queue",\n}'''
     assert s.count(old) == 1
     s = s.replace(old, '''"gh_ci_summary", "my_queue",\n    "code_body", "docs_section", "issue_get", "capture_stats",\n}''', 1)
     s = s.replace('version="0.12.0"', 'version="0.13.0"', 1)
+    gate_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_gate.py")).read()
+    anchor = "@mcp.tool()\ndef capture_stats("
+    assert s.count(anchor) == 1
+    s = s.replace(anchor, gate_src.rstrip() + "\n\n\n" + anchor, 1)
     open(sp, "w").write(s)
     print("server patched")
 else:
