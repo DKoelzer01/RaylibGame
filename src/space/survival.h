@@ -189,6 +189,8 @@ inline std::function<void(const std::string& item, int count)> gQuestReward;
 inline std::function<void(const std::string& text)> gQuestNews;
 // (#1271 L6b-2) Whether a tier may close beyond its tasks (the research milestone of tiers 3-7); unset: tasks alone.
 inline std::function<bool(int tier)> gQuestTierGate;
+// (#3770) Whether a tier gates on its milestone count instead of its tasks; unset: tasks gate it, as today.
+inline std::function<bool(int tier)> gQuestTierOnMilestones;
 void QuestBook_Update();
 void QuestBook_NotePlaced(const std::string& item);
 void QuestBook_NoteMade(const std::string& item, double n = 1.0); // (#1728) a machine of this book finished n of item

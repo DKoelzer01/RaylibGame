@@ -655,7 +655,8 @@ void QuestBook_Update() {
     while (Q().tier < (int)tiers.size()) {
         Tier& t = tiers[Q().tier];
         bool open;
-        if (t.tasks.empty()) {
+        if (gQuestTierOnMilestones && gQuestTierOnMilestones(Q().tier)) open = true; // (#3770) a milestones tier: gQuestTierGate below decides
+        else if (t.tasks.empty()) {
             open = t.gate != "-" && (ObtainedTotal(t.gate) > 0.0 || (!Q().ownObtained && inventory.count(t.gate) > 0) || Q().placed.count(t.gate));
         } else {
             open = true;
