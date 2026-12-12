@@ -199,6 +199,8 @@ const char* BeltTool_Item(const ConduitRun& run) {
     return mat ? mat->item.c_str() : "conveyor";
 }
 
+const char* BeltTool_ModeLabel(bool tubeMode) { return tubeMode ? "TUBE" : "BELT"; }
+
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why) {
     if (TubeMode()) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; if (run.material.empty()) run.material = kTubeMaterial; }
     else { run.kind = ConduitKind::Belt; run.size = kBeltWidth; if (run.material.empty()) run.material = kBeltMaterial; }
@@ -518,16 +520,17 @@ void BeltTool_Draw3D(Scene& world) {
 void BeltTool_DrawHUD() {
     const int cx = GetScreenWidth() / 2;
     const char* item = "conveyor";
-    if (const ConduitMaterial* mat = Conduit_Materials().find(kBeltMaterial)) item = mat->item.c_str();
+    if (const ConduitMaterial* mat = Conduit_Materials().find(TubeMode() ? kTubeMaterial : kBeltMaterial)) item = mat->item.c_str();
+    const char* mode = BeltTool_ModeLabel(TubeMode());
     const char* line;
     Color col = SKYBLUE;
     if (drag.on && planned.points.size() >= 2) {
         const int cost = BeltTool_Cost(planned);
-        line = TextFormat("BELT  %.1f cells  (%d %s, have %d)%s%s", Conduit_Length(planned) / 8.0f, cost, item, inventory.count(item),
+        line = TextFormat("%s  %.1f cells  (%d %s, have %d)%s%s", mode, Conduit_Length(planned) / 8.0f, cost, item, inventory.count(item),
                           plannedCheck.ok ? "" : "  -  ", plannedCheck.ok ? "" : plannedCheck.why.c_str());
         if (!plannedCheck.ok) col = Ui().bad;
     } else {
-        line = TextFormat("BELT  (1 %s a cell, have %d)", item, inventory.count(item));
+        line = TextFormat("%s  (1 %s a cell, have %d)", mode, item, inventory.count(item));
     }
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, col);
     DrawText(drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
@@ -652,6 +655,12 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
     buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
     BeltTool_ForgetWorld();
+}
+
+// (#1695) The HUD's mode word.
+TEST(BeltTool, ModeLabelSaysTubeOnlyInTubeMode) {
+    EXPECT_EQ(std::string(BeltTool_ModeLabel(true)), "TUBE");
+    EXPECT_EQ(std::string(BeltTool_ModeLabel(false)), "BELT");
 }
 
 #endif

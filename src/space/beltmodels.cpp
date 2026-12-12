@@ -28,6 +28,7 @@ constexpr float kChevronEvery = 4.0f;              // slots: a chevron every hal
 constexpr float kItemSize = 0.09f;                 // m: items ride 1/4 cell (0.125 m) apart at the closest
 constexpr float kDrawRange = 96.0f, kItemRange = 48.0f, kIconRange = 20.0f; // m from the camera
 const Color kSlab{ 44, 44, 48, 255 }, kRail{ 118, 122, 128, 255 }, kChevron{ 214, 176, 48, 255 };
+const Color kTube{ 78, 112, 108, 255 }; // (#1695) distinct from the belt colours
 
 BeltDrawStats stats;
 
@@ -91,6 +92,10 @@ void SlotBox(Vector3 lo, Vector3 hi, Color c) {
     IB_Cube(Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot), Vector3Scale(Vector3Subtract(hi, lo), kSlot), c);
 }
 
+struct TubeBox { CInt3 lo, hi; }; // (#1695) one tube segment: the box [lo, hi) in slots
+
+std::vector<TubeBox> TubeBoxes(const ConduitRun& run);
+
 // One run: per segment the slab and its two rails, then the chevrons (scrolling `phase` slots along the flow). An inner
 // corner point gets the slab's square; the outer rail runs on around it, the inner one stops short.
 void DrawRun(const ConduitRun& run, float phase, Vector3 camPlot) {
@@ -148,6 +153,40 @@ void DrawRun(const ConduitRun& run, float phase, Vector3 camPlot) {
     }
 }
 
+// One box per consecutive point pair of a run (#1695): the pair's axis runs [lo, hi), the other two axes are
+// centred (size / 2 either side of the centreline, as Conduit_Slots' block); fewer than two points: no boxes.
+std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
+    std::vector<TubeBox> boxes;
+    for (size_t i = 0; i + 1 < run.points.size(); ++i) {
+        const CInt3 a = run.points[i], b = run.points[i + 1];
+        int axis = -1, diffs = 0;
+        for (int k = 0; k < 3; ++k) if (Get(a, k) != Get(b, k)) { axis = k; ++diffs; }
+        if (diffs != 1) continue;
+        CInt3 lo = a, hi = a;
+        if (axis == 0) { lo.x = std::min(a.x, b.x); hi.x = std::max(a.x, b.x); }
+        else if (axis == 1) { lo.y = std::min(a.y, b.y); hi.y = std::max(a.y, b.y); }
+        else { lo.z = std::min(a.z, b.z); hi.z = std::max(a.z, b.z); }
+        for (int k = 0; k < 3; ++k) if (k != axis) {
+            if (k == 0) { lo.x = a.x - run.size / 2; hi.x = lo.x + run.size; }
+            else if (k == 1) { lo.y = a.y - run.size / 2; hi.y = lo.y + run.size; }
+            else { lo.z = a.z - run.size / 2; hi.z = lo.z + run.size; }
+        }
+        boxes.push_back({ lo, hi });
+    }
+    return boxes;
+}
+
+// A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range.
+void DrawTubeRun(const ConduitRun& run, Vector3 camPlot) {
+    for (const TubeBox& t : TubeBoxes(run)) {
+        const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
+        const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
+        if (Vector3Distance(Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot), camPlot) > kDrawRange) continue;
+        SlotBox(lo, hi, kTube);
+        stats.segments++;
+    }
+}
+
 } // namespace
 
 const BeltDrawStats& Belts_LastStats() { return stats; }
@@ -185,6 +224,7 @@ void Belts_Draw3D(Scene& world) {
             rlMultMatrixf(MatrixToFloat(model));
             IB_SetBuried(st.buried);
             for (const ConduitRun& run : plot->belts) {
+                if (run.kind == ConduitKind::Tube) { DrawTubeRun(run, camPlot); stats.runs++; continue; } // (#1695)
                 const ConduitMaterial* mat = Conduit_Materials().find(run.material);
                 // The factory's clock (pauses with the game): 1/64 cell a tick -> slots, wrapped in double before the float
                 const float phase = (float)std::fmod(clock * (mat ? mat->speed : 0) / kBeltSub, (double)kChevronEvery);
@@ -256,3 +296,23 @@ void Belts_DrawIcons(Scene&) {
     rlEnableBackfaceCulling();
     decalPlots.clear();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(BeltModels, TubeBoxesAreTheSizeSquareRoundEachSegment) {
+    ConduitRun run;
+    run.kind = ConduitKind::Tube;
+    run.size = 2; // slots
+    run.points = { { 6, 0, 4 }, { 40, 0, 4 } };
+    std::vector<TubeBox> boxes = TubeBoxes(run);
+    ASSERT_EQ(boxes.size(), 1u);
+    EXPECT_EQ(boxes[0].lo.x, 6);  EXPECT_EQ(boxes[0].hi.x, 40);
+    EXPECT_EQ(boxes[0].lo.y, -1); EXPECT_EQ(boxes[0].hi.y, 1);
+    EXPECT_EQ(boxes[0].lo.z, 3);  EXPECT_EQ(boxes[0].hi.z, 5);
+    run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // a corner
+    boxes = TubeBoxes(run);
+    ASSERT_EQ(boxes.size(), 2u);
+    EXPECT_EQ(boxes[1].lo.z, 0);  EXPECT_EQ(boxes[1].hi.z, 16);
+}
+#endif

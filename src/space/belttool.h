@@ -53,6 +53,8 @@ constexpr const char* kBeltMaterial = "basic";      // conduits.txt: the belt a 
 constexpr const char* kTubeMaterial = "tube"; // (#1695) the material a tube run is laid with (conduits.txt)
 constexpr int kTubeWidth = 2;   // (#1695) a tube run's size in slots
 constexpr int kTubeVariant = 1; // (#1695) buildTool.variant when the hotbar's tube item is selected (no PartType is a tube)
+// (#1695) The HUD's mode word: "TUBE" when the tube item is armed, "BELT" otherwise.
+const char* BeltTool_ModeLabel(bool tubeMode);
 int BeltTool_Cost(const ConduitRun& run);           // conveyor items (conduits.txt's basic belt)
 const char* BeltTool_Item(const ConduitRun& run);   // the item BeltTool_Cost counts
 // (#2054) Joined to a server: the tool asks it to lay `run` (removeId 0) or take up belt `removeId`; the server checks,
