@@ -2207,4 +2207,66 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
     }
     printf("ErosionLakes: %d dry basins (cap 8.25 m), deepest %.2f m\n", dry, deepest);
 }
+
+// The plain priority flood over the stored heights (no jitter, no breach) the dry-basin TEST (#3677) checks against:
+// h and the sea-rule outlet flags (erosion.cpp:1221) come back filled in, refFill is the water level per cell (m).
+static void LakeReferenceFlood(const PlanetErosion& b, std::vector<float>& h, std::vector<uint8_t>& outlet, std::vector<float>& refFill) {
+    const int G = b.flowCells();
+    h.assign(G, 0.0f);
+    outlet.assign(G, 0);
+    refFill.assign(G, 0.0f);
+    for (int g = 0; g < G; ++g) {
+        h[g] = b.flowHeight(g);
+        const Vector3 d = b.flowDir(g);
+        outlet[g] = (h[g] <= 0.0f || (fabsf(d.y) > 0.86f && h[g] < 3.0f)) ? 1 : 0; // the sea rule, erosion.cpp:1221
+    }
+    std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>, std::greater<>> pq;
+    std::vector<uint8_t> seen(G, 0);
+    int nb[8];
+    for (int g = 0; g < G; ++g) if (outlet[g]) { refFill[g] = h[g]; seen[g] = 1; pq.emplace(h[g], g); }
+    while (!pq.empty()) {
+        const int c = pq.top().second; pq.pop();
+        b.flowNeighbours(c, nb);
+        for (int k = 0; k < 8; ++k) {
+            const int o = nb[k];
+            if (o < 0 || seen[o]) continue;
+            seen[o] = 1;
+            refFill[o] = std::max(h[o], refFill[c]);
+            pq.emplace(refFill[o], o);
+        }
+    }
+}
+
+// #3677, #3850: the 5 m, 0.08-rad depression's catchment (~1.8e5 m^2) and pit cells (> 12) pass the pond rule's limits,
+// so the bake breaches its rim (~5 m < kBreach 8 m, erosion.cpp:1230) instead of filling it; the stored breach cut
+// drains it in the reference flood too. 0.15 m = partial 0.1 m-grid residue.
+TEST(ErosionLakes, DryBasinFixtureStaysDryInBakeAndReference) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 pit = Vector3Normalize(Vector3{ -0.72f, 0.42f, 0.55f });
+    const auto land = [&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u)
+                     + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 5.0f * std::max(0.0f, 1.0f - Vector3Distance(d, pit) / 0.08f);
+        return h;
+    };
+    b.build(land, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+    std::vector<float> h, refFill; std::vector<uint8_t> outlet;
+    LakeReferenceFlood(b, h, outlet, refFill);
+    std::vector<uint8_t> inPit(b.flowCells(), 0);
+    int cells = 0, filledInPit = 0;
+    for (int g = 0; g < b.flowCells(); ++g)
+        if (Vector3Distance(b.flowDir(g), pit) <= 0.10f) { inPit[g] = 1; ++cells; }
+    ASSERT_GT(cells, 30) << cells << " footprint cells";
+    for (const auto& fc : b.filledCells()) if (inPit[fc.first]) ++filledInPit;
+    float wet = 0.0f;
+    for (int g = 0; g < b.flowCells(); ++g)
+        if (inPit[g] && !outlet[g]) wet = std::max(wet, refFill[g] - h[g]);
+    printf("ErosionLakes: dry basin: %d cells, %d filled, wet %.3f m\n", cells, filledInPit, wet);
+    EXPECT_EQ(filledInPit, 0) << "bake filled the dry basin";
+    EXPECT_LE(wet, 0.15f) << "reference lake in the fixture's basin";
+}
 #endif
