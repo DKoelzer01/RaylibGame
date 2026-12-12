@@ -610,6 +610,7 @@ bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<in
 #include "llm/llm_format.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_adapter.h"
 
 namespace {
 
@@ -1427,6 +1428,74 @@ TEST_F(LlmForward, RowsAdapterMatchesAloneRun) {
         ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvAlone, t, &alone, nullptr, &ad)) << "token " << t;
         EXPECT_EQ(std::memcmp(rowsOut[0].data(), alone.data(), alone.size() * sizeof(float)), 0) << "token " << t;
     }
+}
+
+// A .rba adapter loaded from file bytes must change the rows output: both runs feed the SAME
+// tokens {259, 264, 10} on fresh KVs (same 3-token history) and differ only in the adapter.
+TEST_F(LlmForward, RowsWithFileLoadedAdapter) {
+    // Synth_Rba seed 1 = the fixture model's seed, so its base_hash equals Llm_ModelHash(file).
+    std::string err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    RbmFile adapterFile;
+    ASSERT_TRUE(Rbm_Parse(rba.data(), rba.size(), true, &adapterFile, &err)) << err;
+    LlmAdapter adapter;
+    ASSERT_TRUE(Llm_AdapterLoad(adapterFile, model, Llm_ModelHash(file), &adapter, &err)) << err;
+    EXPECT_NE(adapter.id, 0u);
+
+    // The loaded delta is not all zeros.
+    bool anyNonzero = false;
+    for (uint32_t l = 0; l < model.nLayers && !anyNonzero; ++l) {
+        for (uint32_t s = 0; s < 7 && !anyNonzero; ++s) {
+            const LlmLoraMat& m = adapter.layers[l][s];
+            ASSERT_TRUE(m.present) << "layer " << l << " slot " << s;
+            ASSERT_EQ(m.a.quant, static_cast<uint32_t>(kRbmF32));
+            const float* pa = reinterpret_cast<const float*>(m.a.data);
+            const float* pb = reinterpret_cast<const float*>(m.b.data);
+            for (uint64_t i = 0; i < m.a.rowLen * m.a.rows; ++i) if (pa[i] != 0.0f) { anyNonzero = true; break; }
+            for (uint64_t i = 0; i < m.b.rowLen * m.b.rows; ++i) if (pb[i] != 0.0f) { anyNonzero = true; break; }
+        }
+    }
+    EXPECT_TRUE(anyNonzero) << "the loaded adapter's low-rank delta is all zeros";
+
+    // Adapted run: rows with adapter id 1, KV accumulates 3 tokens; each row bit-equal to
+    // Llm_ForwardToken with the same adapter on its own KV fed the same sequence.
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvTok;
+    Llm_KvInit(model, &kvTok);
+    const std::vector<const LlmAdapter*> table{&adapter};
+    std::vector<std::vector<float>> rowsOut;
+    std::vector<float> lastAdapted;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {1}, table, &rowsOut)) << "token " << t;
+        ASSERT_EQ(rowsOut.size(), 1u);
+        lastAdapted = rowsOut[0];
+        std::vector<float> tok;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvTok, t, &tok, nullptr, &adapter)) << "token " << t;
+        ASSERT_EQ(lastAdapted.size(), tok.size());
+        EXPECT_EQ(std::memcmp(lastAdapted.data(), tok.data(), tok.size() * sizeof(float)), 0) << "token " << t;
+    }
+    ASSERT_EQ(kvs[0].len, 3u);
+
+    // Base run: the SAME tokens with adapter id 0 on its own fresh KV.
+    std::vector<LlmKv> kvsBase(1);
+    Llm_KvInit(model, &kvsBase[0]);
+    std::vector<std::vector<float>> baseOut;
+    std::vector<float> lastBase;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvsBase, {t}, {0}, {}, &baseOut)) << "token " << t;
+        lastBase = baseOut[0];
+    }
+    ASSERT_EQ(kvsBase[0].len, 3u);
+
+    // Mutation check: if Llm_AdapterLoad returned a zero adapter (all-zero lora_a/lora_b),
+    // Llm_LoraAdd would add exactly 0.0, the two runs would be bit-identical (maxDiff == 0)
+    // and this assertion would fail.
+    ASSERT_EQ(lastAdapted.size(), lastBase.size());
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < lastAdapted.size(); ++i) maxDiff = std::max(maxDiff, std::fabs(lastAdapted[i] - lastBase[i]));
+    EXPECT_GT(maxDiff, 1e-6f) << "the file-loaded adapter had no effect on the rows output";
 }
 
 TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
