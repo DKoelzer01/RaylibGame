@@ -23,3 +23,5 @@ fractions (`centi`), item records (`data`) and summary caps. No ruling or commen
 
 **What to do.** A spec that adds sim state says whether it goes into `StateHash` (golden hashes then change). Do not
 cite a matching hash as proof for state it skips; assert that state directly in the test.
+
+**Two hashes (2026-12-12).** The anon per-plot `StateHash(ps)` covers machines, item nets (credit, round-robin), `rotAcc`, `alt`, the rotation hash, belts (`Belt_Checksum`) and drills (deposit, depBudget, gradeCarry, tooClose); it has no positions and no deposit pools. The aggregate `Factory::StateHash` sorts the per-plot hashes by (body, plot) and also mixes `Factory::depositLeft`. So two plots with the same layout hash identically per plot (only the keys differ), and a per-region table built from `StateHash(ps)` excludes drill residue (`depositLeft`), which varies with tick order.

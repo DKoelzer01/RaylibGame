@@ -60,3 +60,5 @@ the job themselves.
 
 Do not: add `pull_request` (`tools-and-ci.invariant-no-pr-trigger-on-runner`); reorder or reword the four
 `--scenario tag:` lists without static check 5 in mind (`tools-and-ci.invariant-scenario-one-runner-step`).
+
+**Two more scenario steps (#3408, #3537; added 2026-12-12).** "GPU fluid scenarios" runs the GPU twins of fluid scenarios on the server GPU (the cpu job sets `RAYLIBGAME_SCENARIO_GPU_FLUID: skip`; the step fails with "the listing found none" when its list is empty). "Drawing scenarios" runs with `RAYLIBGAME_SCENARIO_PICTURES: only`: the scenarios that need to draw, which a runner that cannot draw (the PC runner, WSL D3D12, sets `skip`) leaves out. A new fluid or drawing scenario must be tagged so that exactly one of these steps picks it up; check 5 of `tools/ci/static_checks.sh` covers the tag lists.

@@ -117,7 +117,7 @@ ConduitCatalog Conduit_ParseMaterials(const std::string& text, std::vector<std::
         const std::vector<std::string> parts = Split(line, '|');
         const std::vector<std::string> head = Words(parts[0]);
         ConduitMaterial m;
-        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>' or 'belt <id>'"); continue; }
+        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>', 'belt <id>' or 'tube <id>'"); continue; }
         m.id = head[1];
         bool ok = true;
         for (size_t i = 1; i < parts.size() && ok; ++i) {
@@ -130,12 +130,12 @@ ConduitCatalog Conduit_ParseMaterials(const std::string& text, std::vector<std::
             else if (kv[0] == "volts" && m.kind == ConduitKind::Cable) m.volts = n;
             else if (kv[0] == "flow" && m.kind == ConduitKind::Pipe) m.flow = n;
             else if (kv[0] == "maxtemp" && m.kind == ConduitKind::Pipe) m.maxTempC = n;
-            else if (kv[0] == "speed" && m.kind == ConduitKind::Belt) m.speed = n;
+            else if (kv[0] == "speed" && (m.kind == ConduitKind::Belt || m.kind == ConduitKind::Tube)) m.speed = n;
             else { err("unknown field '" + kv[0] + "' for this kind"); ok = false; }
         }
         if (!ok) continue;
         if (m.item.empty()) { err("missing 'item'"); continue; }
-        if (m.kind == ConduitKind::Belt && m.speed < 1) { err("a belt needs 'speed' of at least 1"); continue; }
+        if ((m.kind == ConduitKind::Belt || m.kind == ConduitKind::Tube) && m.speed < 1) { err("a belt or a tube needs 'speed' of at least 1"); continue; }
         if (m.unitsPerItem < 1) { err("'units' must be at least 1"); continue; }
         if (cat.find(m.id)) { err("duplicate material '" + m.id + "'"); continue; }
         cat.mats.push_back(m);
@@ -581,6 +581,26 @@ TEST(Conduit, TheGameFileParses) {
     EXPECT_EQ(cat.find("iron")->flow, 40);
     EXPECT_EQ(cat.find("iron")->maxTempC, 250);
     EXPECT_EQ(cat.find("iron")->item, "pipe");
+    ASSERT_NE(cat.find("tube"), nullptr) << "(#3812) the game file declares the tube material";
+    EXPECT_TRUE(cat.find("tube")->kind == ConduitKind::Tube);
+    EXPECT_EQ(cat.find("tube")->speed, 4);
+}
+
+TEST(Conduit, ParseTubeMaterial) {
+    std::vector<std::string> errors;
+    ConduitCatalog cat = Conduit_ParseMaterials("tube t | item tube | units 8 | speed 4\n", &errors);
+    EXPECT_TRUE(errors.empty());
+    ASSERT_EQ(cat.mats.size(), 1u);
+    EXPECT_TRUE(cat.mats[0].kind == ConduitKind::Tube);
+    EXPECT_EQ(cat.mats[0].id, "t");
+    EXPECT_EQ(cat.mats[0].item, "tube");
+    EXPECT_EQ(cat.mats[0].unitsPerItem, 8);
+    EXPECT_EQ(cat.mats[0].speed, 4);
+    std::vector<std::string> e2;
+    EXPECT_EQ(Conduit_ParseMaterials("tube t | item tube | units 8\n", &e2).mats.size(), 0u) << "a tube needs speed";
+    std::vector<std::string> e4;
+    EXPECT_EQ(Conduit_ParseMaterials("belt basic | item conveyor | units 8 | speed 6\ntube basic | item tube | units 8 | speed 4\n", &e4).mats.size(), 1u);
+    EXPECT_EQ(e4.size(), 1u);
 }
 
 TEST(Conduit, BadMaterialLinesError) {

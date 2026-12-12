@@ -23,8 +23,9 @@ Planet scenarios:
 - `water/river-dry` (tags `water`, `terrain`, `local`): samples river points every 10 m within 2 km. Checks
   only that river points exist. `RAYLIBGAME_RIVER_PROBE="lat lon"` adds notes.
 - `water/river-on-ground` (tags `world`, `water`, `terrain`): field queries within 6 km. Asserts river bed more
-  than 3 m over the ground at < 0.5% of points, falls hanging or on a ledge < 0.1 of the falls, box-notch fall
-  sides < 20% (GUESS budgets). Runs on the runner by `tag:world`.
+  than 3 m over the ground at < 0.5% of points and falls hanging or on a ledge < 0.1 of the falls (GUESS budgets);
+  it also checks that sampled river points exist near the start. There is no box-notch check. Planet-wide fall
+  metrics are notes only (#2525). Runs on the runner by `tag:world`.
 - `water/shore-dig` (tags `water`, `visual`): three pits 0.5, 3 and 6 m inland of the waterline. Checks only a
   shore within 4 km. `SHOREDBG` adds cell notes.
 - `water/beach` (tags `water`, `light`): a shore view for a person; the same check.
