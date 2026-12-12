@@ -88,7 +88,7 @@ static void BuildRide(ScenarioDef& s) {
         if (S.ride >= 120) { S.stepped = SimTick(); return true; }
         const DVec3 feet = S.start + S.up * 5.0 + S.east * (10.0 * (double)S.ride / 60.0);
         c.world.camera.position = (b->toWorldD(feet) - c.world.renderOrigin).toFloat(); // (the rider's view: as a player's is)
-        S.p->position = c.world.camera.position; // (the craft carries the player: main.cpp's player.position = ship.position)
+        S.p->position = b->toWorldD(feet); // (the craft carries the player: main.cpp's player.position = ship.position)
         S.p->velocity = b->dirToWorld(S.east * 10.0f);
         NetClient_AboardStep(S.cl, c.world, *S.p, PlayerInput::None());
         ++S.ride;
