@@ -1,5 +1,5 @@
 #!/bin/bash
-# (#3715) Planted-failure check, slice 1: each fault must turn its guarded scenario's verdict to FAIL when
+# (#3715) Planted-failure check, slices 1-2: each fault must turn its guarded scenario's verdict to FAIL when
 # RAYLIBGAME_PLANT names it, and the scenario must PASS without it (a scenario that passes with its fault
 # planted guards nothing, #3435). The faults (one branch each in the code) and the guard each must break:
 #   combat-damage-half       Combat_DamageFor halves every hit -> combat/armour-damage ("blunt 8 lands whole")
@@ -10,8 +10,8 @@
 #   saves-load-drops-machine-state  LoadSaved drops machine contents -> saves/roundtrip ("the same after a load")
 #
 #   tools/ci/planted_failures.sh GAME [OUTDIR]   GAME: the game binary ($GAME when no argument); OUTDIR default build/planted-failures
-# The verdict is each run's log line "scenario: NAME -> PASS|FAIL" (a single-name run's exit code does not carry
-# the verdict, #2137); a missing verdict counts as wrong. Exit 0 only when all 12 runs match.
+# The verdict is each run's log line "scenario: NAME -> PASS|FAIL" (read from the log, not the exit code;
+# a single-name run exits non-zero on FAIL too); a missing verdict counts as wrong. Exit 0 only when all 12 runs match.
 set -uo pipefail
 game="${1:-${GAME:-}}"
 [ -n "$game" ] || { echo "planted: usage: planted_failures.sh GAME [OUTDIR]" >&2; exit 2; }
