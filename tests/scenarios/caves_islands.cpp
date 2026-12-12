@@ -70,6 +70,14 @@ SCENARIO("caves/islands") {
         std::string h;
         for (int b = 0; b < 8; ++b) h += std::to_string(r.byHeight[b]) + (b < 7 ? " " : "");
         c.note("floating m^3 by height from the chamber centre, -28..+28 m in 7 m bins: " + h);
+        // (#2025) Where in the chamber the floating rock sits: by height above the floor and below the dome top (7
+        // bands of 4 m, clamped at the ends), and by the nearest cave feature of each voxel (caveislands.cpp).
+        std::string fl, cl, ft;
+        for (int b = 0; b < 7; ++b) { fl += std::to_string(r.byFloor[b]) + (b < 6 ? " " : ""); cl += std::to_string(r.byCeil[b]) + (b < 6 ? " " : ""); }
+        for (int b = 0; b < 5; ++b) ft += std::to_string(r.byFeature[b]) + (b < 4 ? " " : "");
+        c.note("floating m^3 above the chamber floor, 0..28 m in 7 bands of 4 m: " + fl);
+        c.note("floating m^3 below the chamber dome top, the same bands: " + cl);
+        c.note("floating m^3 by nearest feature (boulder column sheet-slab tunnel-wall other): " + ft);
         c.check("enough chambers to judge (>= 10)", r.chambers >= kMinChambers, std::to_string(r.chambers));
         const double perChamber = r.chambers > 0 ? (double)r.volume / r.chambers : 0.0;
         c.metric("floating rock a chamber (m^3)", perChamber, "m^3");
