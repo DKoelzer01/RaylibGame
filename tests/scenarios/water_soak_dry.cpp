@@ -46,8 +46,8 @@ SCENARIO("water/soak-dry") {
         return true;
     });
     s.step("pour on the soil patch", 30.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
+        c.waitingFor("an idle world and the fluid's edit commands done");
+        if (c.T < 1.0 || !WorldIdle() || !Fluid::Asleep()) return false;
         S.v0 = Fluid::GetStats().volume;
         S.l0 = Fluid::GetLedger();
         S.queuedSoil = Fluid::Pour(*c.body, Vector3Add(S.soil, { 0.0f, 3.5f, 0.0f }), 0.25f);
