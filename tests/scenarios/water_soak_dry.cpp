@@ -31,18 +31,18 @@ SCENARIO("water/soak-dry") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        S.soil = Vector3Add(feet, { 6.0f, -2.4f, 0.0f });
-        S.rock = Vector3Add(feet, { 14.0f, -2.4f, 0.0f });
+        S.soil = Vector3Add(feet, { 0.0f, -2.4f, 6.0f });
+        S.rock = Vector3Add(feet, { 0.0f, -2.4f, 14.0f });
         TerrainEdit e{};
         e.radius = 3.0f;
         e.strength = 1.0f;
         e.fill = true;
         e.center = S.soil;
         e.paint = (int)VoxelMaterial::Gravel;
-        if (!getenv("DBG_NOEDIT")) ApplyTerrainEdit(*c.body, e, EditCause::Test);
+        ApplyTerrainEdit(*c.body, e, EditCause::Test);
         e.center = S.rock;
         e.paint = (int)VoxelMaterial::Rock;
-        if (!getenv("DBG_NOEDIT")) ApplyTerrainEdit(*c.body, e, EditCause::Test);
+        ApplyTerrainEdit(*c.body, e, EditCause::Test);
         return true;
     });
     s.step("pour on the soil patch", 30.0, [](ScenarioCtx& c) {
