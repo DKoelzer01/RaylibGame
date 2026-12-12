@@ -124,6 +124,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         const InvSlot& s = t.inv.grid()[i];
         if (!s.empty()) fprintf(f, "slot %d %s %lld\n", i, s.id.c_str(), (long long)s.centi);
         if (!s.empty() && s.heat > 0.0f) fprintf(f, "slot_heat %d %.3f\n", i, s.heat); // still hot (#580)
+        if (!s.empty() && s.freshLeft != -1) fprintf(f, "slot_fresh %d %lld\n", i, (long long)s.freshLeft); // (#3802)
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
     fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
@@ -265,6 +266,11 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
     if (strcmp(tok, "slot_heat") == 0) { // #580: after its slot line
         int i = 0; float h = 0.0f;
         if (fscanf(f, " %d %f", &i, &h) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty()) t.inv.grid()[i].heat = std::clamp(h, 0.0f, 1.0f);
+        return true;
+    }
+    if (strcmp(tok, "slot_fresh") == 0) { // (#3802) after its slot line
+        int i = 0; long long v = -1;
+        if (fscanf(f, " %d %lld", &i, &v) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty()) t.inv.grid()[i].freshLeft = v;
         return true;
     }
     if (strcmp(tok, "item") == 0) {
@@ -970,5 +976,27 @@ TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
   EXPECT_EQ(m.name, "a slot 0 coal 99900");
   EXPECT_TRUE(m.kept.empty());
   for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
+}
+
+TEST_F(SaveTest, PlayerRecordKeepsFreshness) {
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; inv.add("berries", 2); inv.add("stone", 3);
+    SurvivalState sv;
+    int berryCell = -1, stoneCell = -1;
+    for (int i = 0; i < Inventory::kCells; ++i) {
+        if (inv.grid()[i].id == "berries") berryCell = i;
+        else if (inv.grid()[i].id == "stone") stoneCell = i;
+    }
+    ASSERT_GE(berryCell, 0); ASSERT_GE(stoneCell, 0);
+    inv.grid()[berryCell].freshLeft = 123456;
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("fresh"); meta.name = "fresh";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    EXPECT_NE(Slurp(path).find("slot_fresh"), std::string::npos);
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(inv2.grid()[berryCell].freshLeft, 123456);
+    EXPECT_EQ(inv2.grid()[stoneCell].freshLeft, -1);
+    EXPECT_EQ(m2.kept.find("slot_fresh"), std::string::npos);
 }
 #endif

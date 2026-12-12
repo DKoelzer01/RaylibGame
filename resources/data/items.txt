@@ -29,6 +29,8 @@ vacuum_tube     | Vacuum tube     | 200 | 210,200,150 | The first circuit elemen
 basic_circuit   | Basic circuit   | 200 |  60,140, 70 | Circuit board for LV machines.
 lv_hull         | LV machine hull |  20 | 130,132,140 | Steel casing for LV machines.
 conveyor        | Conveyor        | 999 |  60, 62, 66 | Moves items between machines (build part).
+# (#3812) tube: GUESS - stack and colour mirror conveyor; the tube conduit item (docs/notes/plans/tubes-build-steps.md step 2).
+tube | Tube | 999 | 150,150,160 | Moves item packets between machines (build part).
 cable           | Copper cable    | 999 | 184,110, 60 | Carries power between machines (build part).
 pipe            | Water pipe      | 999 |  96,116,140 | Carries water from a water pump to outlets (build part: join them face to face).
 water_outlet    | Water outlet    | 999 |  60,120,190 | Pours out the water a pump sends down its pipes (build part).
@@ -309,8 +311,8 @@ helium3            | Helium-3           |   999 | 200,232,255 | Fusion fuel: a t
 nickel_iron_ore    | Nickel-iron        |   999 | 150,140,120 | Metal straight from ring rocks: the arc furnace splits it into nickel and iron.
 superconductor     | Superconductor     |   999 | 120,160,230 | Platinum wire cooled by ice: carries current without loss (EV machines).
 ev_hull            | EV machine hull    |    20 | 170,175,190 | Titanium-alloy casing laced with superconductor, for EV (2048 V) machines.
-fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | EV generator (2048 V): burns helium-3.
-mass_driver        | Mass driver        |    20 | 160,170,190 | EV: fires cargo capsules to orbit along a magnetic rail.
+fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (8192 V): burns helium-3.
+mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
 # Biome resources (Plan 5 B)
@@ -432,3 +434,4 @@ rifle | Rifle | tool | 120,110,95 | A T4 rifle from the rifles research: loud, l
 shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive module from the energy shield research.
 diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
 survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).
+rot | Rot | 999 | 122, 100, 62 | Rotten leftovers. (#3802)

@@ -221,7 +221,9 @@ public:
     float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
+    // (#3812) Tube runs are placed here too, through addRun.
     std::vector<ConduitRun> belts;
+    int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
 
