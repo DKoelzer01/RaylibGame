@@ -13,6 +13,7 @@
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
 #include "eliteshield.h" // (#3355) EliteShield_Absorb
+#include "uipalette.h"   // (#1017) UiRoles: the telegraph colour the sentinel's eye ramps from
 #include "particles.h"  // (#3355 PR C) Particles_Emit: the elite's rising tell puff
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
@@ -3069,12 +3070,18 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
 // pairs; bipeds alternate) with knees bending on the back swing; the head dips to graze; resting folds the
 // legs and lowers the body; the tail sways. Box() draws one part rotated about its own top (a joint).
 static inline void DrawCubeB(Vector3 p, float w, float h, float l, Color c) { IB_Cube(p, { w, h, l }, c); } // batched, lit (instancebatch.h)
+// (#1017) The eye's colour follows the palette: the mode's telegraph colour at rest, ramping to white-hot as the shot charges.
+static Color SentinelEye_Colour(float charge) {
+    charge = std::clamp(charge, 0.0f, 1.0f);
+    const Color t = UiRoles().telegraph;
+    return { 255, (unsigned char)(t.g + (255 - t.g) * charge), (unsigned char)(t.b + (255 - t.b) * charge * charge), 255 };
+}
 // (#1228) A ruin sentinel's eye: dull red to white-hot as a shot charges (the telegraph). Also over its .glb (#2672).
 static void SentinelEye(const Species& s, const Animal& a) {
     const Vector3 sz = s.size;
     const CreatureSpec* tc = Creature_Spec(s.id);
     const float charge = a.throwWindAt >= 0.0 && tc ? std::clamp((float)((simClock - a.throwWindAt) / std::max(0.1f, tc->throwWindUp)), 0.0f, 1.0f) : 0.0f;
-    const Color eye = { 255, (unsigned char)(60 + 195 * charge), (unsigned char)(40 + 200 * charge * charge), 255 };
+    const Color eye = SentinelEye_Colour(charge);
     DrawCubeB({ 0, sz.y * 0.72f, sz.x * 0.36f }, sz.z * 0.22f, sz.y * 0.1f, sz.x * 0.04f, eye);
 }
 
@@ -4458,6 +4465,25 @@ TEST(AnimalElite, TellColourAndShade) {
     EXPECT_NEAR(mixed.r, 135, 1); EXPECT_NEAR(mixed.g, 65, 1); EXPECT_NEAR(mixed.b, 65, 1); EXPECT_EQ(mixed.a, 255);
     EXPECT_FLOAT_EQ(ElitePulse(0.0f), 0.5f);
     EXPECT_NEAR(ElitePulse(PI / 6.0f), 1.0f, 1e-3f);
+}
+
+// (#1017) The sentinel eye's ramp: the mode's telegraph colour at rest, white-hot when the shot is charged.
+TEST(AnimalTelegraph, EyeRampGoesFromThePaletteColourToWhite) {
+    const Color rest = SentinelEye_Colour(0.0f);
+    EXPECT_EQ(rest.r, 255);
+    EXPECT_EQ(rest.g, UiRoles().telegraph.g);
+    EXPECT_EQ(rest.b, UiRoles().telegraph.b);
+    const Color hot = SentinelEye_Colour(1.0f);
+    EXPECT_EQ(hot.g, 255);
+    EXPECT_EQ(hot.b, 255);
+    UiPalette_Set(ColorVision::RedGreen);
+    const Color rg = SentinelEye_Colour(0.0f);
+    EXPECT_EQ(rg.g, 94); EXPECT_EQ(rg.b, 0); // the vermillion telegraph
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_EQ(SentinelEye_Colour(-1.0f).g, rest.g); // clamped: no further back
+    EXPECT_EQ(SentinelEye_Colour(-1.0f).b, rest.b);
+    EXPECT_EQ(SentinelEye_Colour(2.0f).g, hot.g); // clamped: no further charged
+    EXPECT_EQ(SentinelEye_Colour(2.0f).b, hot.b);
 }
 
 // (#3555) A thief killed locally gives its stolen slot back whole.
