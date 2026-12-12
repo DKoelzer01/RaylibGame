@@ -137,9 +137,9 @@ static void BuildRide(ScenarioDef& s) {
         if (S.cl.state != NetClient::State::Joined) { c.fail("the client lost the server"); return true; }
         const long long exitEnd = S.stepped + 30, settleEnd = S.stepped + 60;
         c.waitingFor("30 on-foot steps, then 30 ticks to settle");
-        for (; S.stepped < exitEnd; ++S.stepped) {
+        for (bool first = true; S.stepped < exitEnd; ++S.stepped, first = false) {
             NetClient_Step(S.cl, c.world, *S.p, PlayerInput::None()); // (the first one carries the exit spot's pose)
-            c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
+            if (first) c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
         }
         if (S.stepped < settleEnd) return false; // (the host works the steps off and the last state settles on the spot)
         uint64_t sb = 0; DVec3 sl{};
