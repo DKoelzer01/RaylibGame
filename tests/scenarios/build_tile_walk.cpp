@@ -65,7 +65,10 @@ void PlaceOnFloor(ScenarioCtx& c, float x, float z) {
 void BuildTileWalk(ScenarioDef& s, ScenarioWorld world);
 SCENARIO("build/tile-walk") { BuildTileWalk(s, ScenarioWorld::Sandbox); }
 // On the planet, 60 km from its centre, where a plot's positions pass through float transforms (#1732's playtest).
-SCENARIO("build/tile-walk-planet") { BuildTileWalk(s, ScenarioWorld::Planet); }
+SCENARIO("build/tile-walk-planet") {
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the planet walk's ground
+    BuildTileWalk(s, ScenarioWorld::Planet);
+}
 
 void BuildTileWalk(ScenarioDef& s, ScenarioWorld world) {
     s.tags = { "world", "build", "physics" };
