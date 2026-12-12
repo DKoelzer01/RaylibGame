@@ -423,6 +423,29 @@ bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, c
     return true;
 }
 
+bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
+                        const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                        std::vector<std::vector<float>>* logitsOut) {
+    if (!logitsOut) return false;
+    const size_t R = kvs.size();
+    if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
+    // All ids validated before the first row runs: a bad id must not leave a half-advanced cache set.
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        if (id != 0 && (id > adapters.size() || adapters[id - 1] == nullptr)) return false;
+    }
+    logitsOut->assign(R, std::vector<float>());
+    bool allOk = true;
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        const LlmAdapter* ad = nullptr;
+        if (id != 0) ad = adapters[id - 1];
+        // A failed row leaves its logits empty (never resized); later rows still run.
+        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) allOk = false;
+    }
+    return allOk;
+}
+
 int32_t Llm_Argmax(const float* v, size_t n) {
     // Lowest index wins ties; a NaN can never satisfy `>`, so it never wins.
     int32_t best = -1;
@@ -1443,5 +1466,29 @@ TEST_F(LlmForward, RowsBadArgsFail) {
     EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259, 264}, ids0, none, &out));
     EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259}, {1}, none, &out));
     EXPECT_EQ(kvs[0].len, 0u);
+}
+
+TEST_F(LlmForward, RowsRefMatchesSoloRuns) {
+    // Mixed adapter ids 1, 2, 0: each row bit-equal to the token run alone.
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeFixedAdapter(model, 22, &bufsB);
+    LlmKv kv[3];
+    for (int i = 0; i < 3; ++i) Llm_KvInit(model, &kv[i]);
+    std::vector<LlmKv*> kvs{&kv[0], &kv[1], &kv[2]};
+    std::vector<const LlmAdapter*> table{&adA, &adB};
+    const int32_t toks[3] = {259, 264, 10};
+    std::vector<std::vector<float>> rowsOut;
+    const std::vector<int32_t> tokVec(toks, toks + 3);
+    ASSERT_TRUE(Llm_ForwardRowsRef(model, kLlmPathRef, kvs, tokVec, {1, 2, 0}, table, &rowsOut));
+    LlmAdapter* aloneAd[] = {&adA, &adB, nullptr};
+    for (int i = 0; i < 3; ++i) {
+        LlmKv alone;
+        Llm_KvInit(model, &alone);
+        std::vector<float> want;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &alone, toks[i], &want, nullptr, aloneAd[i])) << "row " << i;
+        ASSERT_EQ(rowsOut[i].size(), want.size()) << "row " << i;
+        EXPECT_EQ(std::memcmp(rowsOut[i].data(), want.data(), want.size() * sizeof(float)), 0);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

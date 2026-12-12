@@ -55,6 +55,12 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
 bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
                      const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
                      std::vector<std::vector<float>>* logitsOut);
+
+// R rows, one decode step each, KV caches owned by the caller (pointers); row r feeds tokens[r] to kvs[r], adapter
+// adapters[adapterIds[r]-1] (0 = none). Validated first; a failed row leaves its logits empty; true only if all succeeded.
+bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
+                        const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                        std::vector<std::vector<float>>* logitsOut);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
 // Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed.
