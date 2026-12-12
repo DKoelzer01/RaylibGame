@@ -1,0 +1,21 @@
+---
+id: water.contract-brick-kernel-state
+title: Brick state contract for the persistent CPU slots: Brick* keys, faces/carry/press readers, zeroFaces, gmask
+kind: contract
+area: water
+topics: [fluids, cpu-tick, cpu-slots, bricks]
+sources: [src/engine/fluid.cpp:Site::ensure, src/engine/fluid.cpp:Fluid::Reset, src/engine/fluid.cpp:Fluid::HeadAt, src/engine/fluid.cpp:CpuTickPersistent, src/engine/fluid.cpp:GpuTick, src/engine/fluidkernel.cpp:FluidKernel::BeginTick, "#3651"]
+paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-12 af46558e kb-cards
+status: draft
+---
+Rules a persistent-slot CPU path (`RAYLIBGAME_CPU_SLOTS`, #3651) relies on:
+
+- **Stable key:** a `Brick*` stays valid across ticks. Bricks are `unique_ptr`s created only by `Site::ensure` and never erased individually; they die in `Fluid::Reset` (`sites.clear()`). A slot table keyed by `Brick*` must be cleared in `Reset` (`CpuSlotTableClear`) before the sites die. This breaks only if bricks stop living until Reset.
+- **Readers of the kernel vectors:** `faces` is read by the next pack and by publish's flow copy (only when `colFlow` is empty, i.e. columns off). `carry` is read only by the pack. `press` is read by `Fluid::HeadAt` and GPU paths; with `gCpuSlots` and pressure on, `HeadAt` reads the grid `pr` row instead of `b->press` while a slot is held. `fill`/`flags` must always be unpacked: publish snapshots, query helpers, drying and every host writer read `b->fill`.
+- **Clears:** every transition to `active = false` clears faces and carry; publish settle sets `zeroFaces = true` unconditionally and `GpuTick` sets it too, so a re-acquired slot packs zeros exactly like a fresh pack. No download is needed at release for faces/carry.
+- **gmask relay:** `BeginTick` hard-codes `gcur = 0`; carry-history words 0,1 are the last substep, 4,5 the one before (words 2,3 are rewritten before any read). The CPU pack relays `cpuMask[0..3]` into words {0,1,0,0,2,3} and unpack reverses via `gcur` and `(gcur+2)%3`. A refactor of the pack/unpack glue must reproduce this relay for bit-identity.
+
+**Not:** do not hold a `Brick*` past `Fluid::Reset`, and do not skip the `fill`/`flags` unpack.
