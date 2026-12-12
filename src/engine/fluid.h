@@ -138,6 +138,10 @@ namespace Fluid {
     void Save(FILE* f, uint64_t bodyId);
     void Load(FILE* f, uint64_t bodyId);
 
+    // (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash: sites sorted by
+    // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
+    uint64_t StateHash();
+
     struct Stats {
         int sites = 0, bricks = 0, activeBricks = 0, basinBricks = 0, settled = 0; // basinBricks: holding a pond's (finite) water
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
