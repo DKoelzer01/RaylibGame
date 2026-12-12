@@ -116,6 +116,12 @@ struct ScenarioCtx {
     void camera(Vector3 eyeLocal, Vector3 targetLocal, Vector3 upLocal);
 };
 
+// (#3435) A net scenario found its host not listening. On a build without GameNetworkingSockets that is a skip (the harness
+// has no SKIP verdict: one passing check, said plainly). On a build with it the host failed to start (network init, or its
+// port is taken by another game): the scenario fails. The caller then ends its step as before.
+void Scenario_NotListening(ScenarioCtx& c);
+const char* Scenario_NotListeningFailure(bool netAvailable); // the failure reason, or nullptr when it is a skip (unit-tested)
+
 struct ScenarioStep {
     std::string name;
     double deadline = 60.0;                   // on ScenarioCtx::clock: sim seconds after the step began, less any held by
