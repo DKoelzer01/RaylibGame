@@ -71,13 +71,6 @@ SCENARIO("water/shallow-leftovers") {
     });
 
     s.step("report", 5.0, [](ScenarioCtx& c) {
-        for (int ix = -16; ix <= 16; ++ix)
-            for (int iz = -16; iz <= 16; ++iz)
-                for (int k = -2; k <= 6; ++k) {
-                    const Vector3 p = { S.at.x + ix * 0.25f, S.gy + 0.1f + k * 0.25f, S.at.z + iz * 0.25f };
-                    const int f = WaterField::CellFill(*WaterField::Current(), c.body->id, p, 0);
-                    if (f > 0) c.note(TextFormat("DBG fill %d at dx %.2f dy %.2f dz %.2f", f, ix * 0.25f, p.y - S.gy, iz * 0.25f));
-                }
         c.gt("leftovers were present (max films)", S.maxFilms, 0);
         c.eq("no films left (cells)", S.films, 0);
         c.lt("specks left (cells)", S.specks, 3);
