@@ -94,6 +94,7 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
 // -1: unknown (no copy); 1e4: nothing drawn behind (sky). The copy may be multisampled-resolved or at another size than the
 // window: only the uv from ssrViewProj is used, never the window's pixel coordinates.
 uniform int thickOn;           // 1: opacity and tint follow the thickness; 0: the old shading (RAYLIBGAME_WATER_THICKNESS=0)
+uniform int filmDrape; // 1: the edge fade widens to the thickness one pixel spans (RAYLIBGAME_WATER_FILM_DRAPE=1, #3420)
 float rayThickness(float dist) {
     if (ssrOn == 0) return -1.0;
     vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
@@ -155,7 +156,10 @@ void main()
     if (thickOn != 0 && fragKind == 0 && !below) {
         float ray = rayThickness(dist);
         float vd = max(fragDepth, 0.0);
-        thin = smoothstep(0.0, kEdgeFade, ray >= 0.0 ? ray : vd);
+        float thick = ray >= 0.0 ? ray : vd;
+        float edgeFade = kEdgeFade;
+        if (filmDrape != 0) edgeFade = max(kEdgeFade, max(abs(dFdx(thick)), abs(dFdy(thick)))); // (#3420) widen the fade to the thickness a pixel spans: the cell-quantised edge aliases into teeth otherwise (#635, #1091)
+        thin = smoothstep(0.0, edgeFade, thick);
         wet = 1.0;
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
