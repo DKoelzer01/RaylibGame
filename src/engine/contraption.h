@@ -21,6 +21,9 @@ class Plot;
 // Breadth-first over pl.partAt(); each part is visited at most once.
 std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_list<int> axes);
 
+constexpr double kPistonSpeedM = 0.5; // (#3839 C1d) piston extension speed, m/s
+constexpr double kPistonMaxM = 1.0;   // (#3839 C1d) piston extension limit, m
+
 // (#3839) One assembled body: the plot it was gathered from, the driving part's index and the part
 // indices it carries. It does not move yet: C1 gathers and releases.
 struct Contraption {
@@ -28,6 +31,10 @@ struct Contraption {
     int anchor = -1;        // the driving part's index in that plot
     std::vector<int> parts; // the part indices it carries, sorted ascending (ConnectedParts' result)
     bool assembled = false; // false once Disassemble has run
+    int axis = 1;           // (#3839 C1d) piston push axis (0=x, 1=y, 2=z)
+    int dir = 1;            // (#3839 C1d) sign along axis, from the orientation
+    double extension = 0.0; // (#3839 C1d) metres extended, 0..kPistonMaxM (double: planet scale)
+    bool powered = false;   // (#3839 C1d) rotation part adjacent at last Assemble/Update
 };
 
 // (#3839) Gather around `anchor`: out gets plotId, anchor and ConnectedParts(pl, anchor, axes);
@@ -38,8 +45,11 @@ bool Contraption_Assemble(Plot& pl, int anchor, std::initializer_list<int> axes,
 bool Contraption_Disassemble(Plot& pl, Contraption& c);
 // (#3839) The registered bodies, in assembly order.
 const std::vector<Contraption>& Contraption_All();
-// (#3839) Stubs until the movement chunk: Update inert; Save writes nothing; LoadLine always false.
-void Contraption_Update(float dt);
+// (#3839 C1d) Advance assembled bodies from pl: powered extends toward kPistonMaxM, unpowered
+// retracts at kPistonSpeedM m/s; a dead anchor releases.
+void Contraption_Update(Plot& pl, float dt);
+// (#3839 C1d) Save writes one "contraption ..." line per registered body; LoadLine parses one such
+// line and registers the body. The save-file wiring comes with C1e.
 void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
 

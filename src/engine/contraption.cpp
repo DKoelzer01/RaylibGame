@@ -2,6 +2,7 @@
 #include "contraption.h"
 
 #include <algorithm>
+#include <sstream>
 #include <vector>
 
 #include "plots.h"
@@ -16,6 +17,30 @@ bool Conducts(const Part& p) {
     if (fp.empty()) return false;
     for (const auto& c : fp) if (!c.second.full) return false;
     return true;
+}
+
+// (#3839 C1d) The piston's facing: its local +z through Orientation(p.orient) (row-major, v'=M v),
+// the image of +z being column 2. Writes the plot axis (0/1/2) and its sign (+1/-1).
+void PistonFacing(const Part& p, int& axis, int& dir) {
+    const int* M = Orientation(p.orient);
+    const int v[3] = { M[2], M[5], M[8] };
+    int found = -1, sign = 1, nz = 0;
+    for (int i = 0; i < 3; ++i) if (v[i]) { ++nz; found = i; sign = v[i] > 0 ? 1 : -1; }
+    if (nz == 1) { axis = found; dir = sign; } else { axis = 1; dir = 1; }
+}
+
+// (#3839 C1d) True when a face-neighbour of any cell of the anchor's footprint is a rotation part.
+bool PistonPowered(const Plot& pl, int anchor) {
+    if (anchor < 0 || anchor >= (int)pl.parts.size() || pl.parts[anchor].type == PartType::Count) return false;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(pl.parts[anchor], fp);
+    static const Int3 dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (const auto& cell : fp)
+        for (const Int3& d : dirs) {
+            const int n = pl.partAt({ cell.first.x + d.x, cell.first.y + d.y, cell.first.z + d.z });
+            if (n >= 0 && n < (int)pl.parts.size() && pl.parts[n].type != PartType::Count && IsRotationPart(pl.parts[n].type)) return true;
+        }
+    return false;
 }
 
 } // namespace
@@ -56,6 +81,10 @@ bool Contraption_Assemble(Plot& pl, int anchor, std::initializer_list<int> axes,
     out.anchor = anchor;
     out.parts = ConnectedParts(pl, anchor, axes); // the c1 function above: never redefine it here
     out.assembled = !out.parts.empty();
+    if (out.assembled && pl.parts[anchor].type == PartType::Piston) { // (#3839 C1d) piston state
+        PistonFacing(pl.parts[anchor], out.axis, out.dir);
+        out.powered = PistonPowered(pl, anchor);
+    }
     if (out.assembled) gContraptions.push_back(out);
     return out.assembled;
 }
@@ -76,11 +105,54 @@ bool Contraption_Disassemble(Plot& pl, Contraption& c) {
 
 const std::vector<Contraption>& Contraption_All() { return gContraptions; }
 
-void Contraption_Update(float dt) { (void)dt; } // stub (#3839): the bodies move later
+void Contraption_Update(Plot& pl, float dt) {
+    // (#3839 C1d) Advance this plot's bodies: a piston extends at kPistonSpeedM when powered and
+    // retracts twice as fast when not; a dead anchor releases the body. Disassemble erases entry i,
+    // so continue without ++i.
+    for (size_t i = 0; i < gContraptions.size();) {
+        Contraption& c = gContraptions[i];
+        if (c.plotId != pl.id) { ++i; continue; }
+        const bool alive = c.anchor >= 0 && c.anchor < (int)pl.parts.size()
+            && pl.parts[c.anchor].type != PartType::Count;
+        if (!alive) { Contraption_Disassemble(pl, c); continue; }
+        if (pl.parts[c.anchor].type == PartType::Piston) {
+            c.powered = PistonPowered(pl, c.anchor);
+            c.extension += (c.powered ? kPistonSpeedM : -2.0 * kPistonSpeedM) * (double)dt;
+            if (c.extension < 0.0) c.extension = 0.0;
+            if (c.extension > kPistonMaxM) c.extension = kPistonMaxM;
+        }
+        ++i;
+    }
+}
 
-void Contraption_Save(FILE* f) { (void)f; } // stub (#3839): no save-format change
+void Contraption_Save(FILE* f) {
+    // (#3839 C1d) One line per registered body; the save-file wiring comes with C1e.
+    for (const Contraption& c : gContraptions) {
+        fprintf(f, "contraption %u %d %d %d %.6f %d", c.plotId, c.anchor, c.axis, c.dir,
+                c.extension, (int)c.parts.size());
+        for (int p : c.parts) fprintf(f, " %d", p);
+        fprintf(f, "\n");
+    }
+}
 
-bool Contraption_LoadLine(const std::string& line) { (void)line; return false; } // stub: nothing matches
+bool Contraption_LoadLine(const std::string& line) {
+    // (#3839 C1d) Parse one "contraption ..." line and register the body: assembled true, powered
+    // false (the next Update recomputes it). False for any other or malformed line.
+    std::istringstream is(line);
+    std::string tag;
+    if (!(is >> tag) || tag != "contraption") return false;
+    Contraption c;
+    unsigned pid = 0;
+    int n = 0;
+    if (!(is >> pid >> c.anchor >> c.axis >> c.dir >> c.extension >> n)) return false;
+    if (n < 0 || n > 4096) return false;
+    c.plotId = pid;
+    c.parts.assign((size_t)n, 0);
+    for (int i = 0; i < n; ++i) if (!(is >> c.parts[(size_t)i])) return false;
+    c.assembled = true;
+    gContraptions.push_back(c);
+    return true;
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <string>
@@ -152,7 +224,7 @@ TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
     EXPECT_FALSE(Contraption_Disassemble(pl, c)) << "already gone";
 
     // the stubs are inert
-    Contraption_Update(0.5f);
+    Contraption_Update(pl, 0.5f);
     FILE* f = tmpfile();
     ASSERT_NE(f, nullptr);
     Contraption_Save(f);
@@ -193,5 +265,84 @@ TEST(Contraption, AssembleThenDisassembleReturnsTheSameIndices) {
     ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0, 1 }, d));
     EXPECT_EQ(d.parts, (std::vector<int>{ 0, 1 })) << PartsStr(d.parts);
     EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+}
+
+TEST(Contraption, AssembleRecordsPistonFacingAndPower) {
+    Plot pl; pl.id = 21;
+    EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(pl.place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 2);
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 2 }, c)) << PartsStr(c.parts);
+    EXPECT_EQ(c.parts, (std::vector<int>{ 0, 1 })) << PartsStr(c.parts);
+    EXPECT_EQ(c.axis, 2); EXPECT_EQ(c.dir, 1); // orient 0 faces +z
+    EXPECT_TRUE(c.powered); // the shaft at (0,0,1) is a rotation part
+    EXPECT_DOUBLE_EQ(c.extension, 0.0);
+    EXPECT_TRUE(pl.remove(2));
+    EXPECT_FALSE(PistonPowered(pl, 0)) << "no rotation neighbour left";
+    ASSERT_TRUE(Contraption_Disassemble(pl, c));
+    EXPECT_EQ(Contraption_All().size(), 0u);
+}
+
+TEST(Contraption, UpdateExtendsPoweredPistonRettractsAndReleasesDeadAnchor) {
+    Plot pl; pl.id = 31;
+    EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1); // rotation neighbour: powered
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 2 }, c)) << PartsStr(c.parts);
+    EXPECT_EQ(c.parts, (std::vector<int>{ 0 })) << "the shaft does not conduct";
+    Contraption_Update(pl, 1.0f);
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5); // kPistonSpeedM * 1 s
+    Contraption_Update(pl, 2.0f);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 1.0) << "clamped at kPistonMaxM";
+    EXPECT_TRUE(pl.remove(1)); // no rotation neighbour left: retracts
+    Contraption_Update(pl, 0.5f);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5);
+    Contraption_Update(pl, 1.0f);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.0);
+    Contraption_Update(pl, 1.0f);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.0) << "never below 0";
+    EXPECT_TRUE(pl.remove(0)); // dead anchor: the body releases
+    Contraption_Update(pl, 0.5f);
+    EXPECT_EQ(Contraption_All().size(), 0u);
+}
+
+TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
+    Plot pl; pl.id = 42;
+    EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 2); // powered: extends
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0 }, c)) << PartsStr(c.parts);
+    Contraption_Update(pl, 1.0f); // registry entry extends to 0.5 (kPistonSpeedM * 1 s)
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Contraption_Save(f);
+    fflush(f);
+    rewind(f);
+    char buf[256];
+    ASSERT_NE(fgets(buf, sizeof buf, f), nullptr);
+    EXPECT_STREQ(buf, "contraption 42 0 2 1 0.500000 2 0 1\n");
+    EXPECT_EQ(fgets(buf, sizeof buf, f), nullptr) << "one line per body";
+    fclose(f);
+    ASSERT_TRUE(Contraption_Disassemble(pl, c));
+    ASSERT_EQ(Contraption_All().size(), 0u);
+    EXPECT_TRUE(Contraption_LoadLine("contraption 42 0 2 1 0.500000 2 0 1"));
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    const Contraption& r = Contraption_All()[0];
+    EXPECT_EQ(r.plotId, 42u);
+    EXPECT_EQ(r.anchor, 0);
+    EXPECT_EQ(r.axis, 2); EXPECT_EQ(r.dir, 1);
+    EXPECT_DOUBLE_EQ(r.extension, 0.5);
+    EXPECT_EQ(r.parts, (std::vector<int>{ 0, 1 })) << PartsStr(r.parts);
+    EXPECT_TRUE(r.assembled);
+    EXPECT_FALSE(r.powered) << "the next Update recomputes it";
+    EXPECT_FALSE(Contraption_LoadLine("contraption 42 0 2 1")) << "incomplete";
+    EXPECT_FALSE(Contraption_LoadLine("plot 42"));
+    EXPECT_FALSE(Contraption_LoadLine(""));
+    Contraption loaded; loaded.plotId = 42; loaded.anchor = 0;
+    EXPECT_TRUE(Contraption_Disassemble(pl, loaded));
+    EXPECT_EQ(Contraption_All().size(), 0u);
 }
 #endif
