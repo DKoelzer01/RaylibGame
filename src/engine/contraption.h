@@ -46,7 +46,7 @@ bool Contraption_Disassemble(Plot& pl, Contraption& c);
 // (#3839) The registered bodies, in assembly order.
 const std::vector<Contraption>& Contraption_All();
 // (#3839 C1d) Advance assembled bodies from pl: powered extends toward kPistonMaxM, unpowered
-// retracts at kPistonSpeedM m/s; a dead anchor releases.
+// retracts at twice kPistonSpeedM (1.0 m/s with kPistonSpeedM 0.5); a dead anchor releases.
 void Contraption_Update(Plot& pl, float dt);
 // (#3839 C1d) Save writes one "contraption ..." line per registered body; LoadLine parses one such
 // line and registers the body. The save-file wiring comes with C1e.

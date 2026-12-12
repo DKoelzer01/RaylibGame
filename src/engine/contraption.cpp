@@ -167,6 +167,16 @@ std::string PartsStr(const std::vector<int>& v) {
 }
 } // namespace
 
+// (#3839) gContraptions is one process-wide registry, so a test that leaves a body behind breaks the
+// next one. Every test clears it first and last; Disassemble needs no plot, only a matching id/anchor.
+static void ClearContraptionRegistry() {
+    while (!Contraption_All().empty()) {
+        Contraption c = Contraption_All()[0];
+        Plot pl;
+        if (!Contraption_Disassemble(pl, c)) break; // no match: never spin on a stuck entry
+    }
+}
+
 TEST(Contraption, ConnectedPartsWalksFacesStopsAndDeadAnchors) {
     Plot pl;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0); // the anchor: one full cell at the origin
@@ -195,6 +205,7 @@ TEST(Contraption, ConnectedPartsWalksFacesStopsAndDeadAnchors) {
 // (#3839) Assemble gathers a registered body; a dead anchor gathers nothing; Disassemble drops the
 // entry and clears the body; the stubs are inert.
 TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
+    ClearContraptionRegistry();
     Plot pl;
     pl.id = 7;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
@@ -232,12 +243,14 @@ TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
     fclose(f);
     EXPECT_FALSE(Contraption_LoadLine("contraption 7 0 0 1"));
     EXPECT_FALSE(Contraption_LoadLine(""));
+    ClearContraptionRegistry();
 }
 
 // (#3839) Assemble, Disassemble, assemble again: the parts never left the grid, so they keep the same
 // plot indices the whole time and the second gather returns the identical index set; dropping one
 // carried part changes the set exactly by that index.
 TEST(Contraption, AssembleThenDisassembleReturnsTheSameIndices) {
+    ClearContraptionRegistry();
     Plot pl;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
     EXPECT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
@@ -265,9 +278,11 @@ TEST(Contraption, AssembleThenDisassembleReturnsTheSameIndices) {
     ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0, 1 }, d));
     EXPECT_EQ(d.parts, (std::vector<int>{ 0, 1 })) << PartsStr(d.parts);
     EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+    ClearContraptionRegistry();
 }
 
 TEST(Contraption, AssembleRecordsPistonFacingAndPower) {
+    ClearContraptionRegistry();
     Plot pl; pl.id = 21;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
     EXPECT_EQ(pl.place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
@@ -282,9 +297,11 @@ TEST(Contraption, AssembleRecordsPistonFacingAndPower) {
     EXPECT_FALSE(PistonPowered(pl, 0)) << "no rotation neighbour left";
     ASSERT_TRUE(Contraption_Disassemble(pl, c));
     EXPECT_EQ(Contraption_All().size(), 0u);
+    ClearContraptionRegistry();
 }
 
 TEST(Contraption, UpdateExtendsPoweredPistonRettractsAndReleasesDeadAnchor) {
+    ClearContraptionRegistry();
     Plot pl; pl.id = 31;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
     EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1); // rotation neighbour: powered
@@ -306,9 +323,11 @@ TEST(Contraption, UpdateExtendsPoweredPistonRettractsAndReleasesDeadAnchor) {
     EXPECT_TRUE(pl.remove(0)); // dead anchor: the body releases
     Contraption_Update(pl, 0.5f);
     EXPECT_EQ(Contraption_All().size(), 0u);
+    ClearContraptionRegistry();
 }
 
 TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
+    ClearContraptionRegistry();
     Plot pl; pl.id = 42;
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
     EXPECT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
@@ -344,5 +363,6 @@ TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
     Contraption loaded; loaded.plotId = 42; loaded.anchor = 0;
     EXPECT_TRUE(Contraption_Disassemble(pl, loaded));
     EXPECT_EQ(Contraption_All().size(), 0u);
+    ClearContraptionRegistry();
 }
 #endif
