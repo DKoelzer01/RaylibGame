@@ -1049,4 +1049,20 @@ TEST_F(InventoryTest, FoodStacksAgeAndTurnToRot) {
     EXPECT_EQ(inv.grid()[0].centi, 800);
     gFoodShelfDays = saved;
 }
+
+// (#3665) The tier-9 machine hull is IV (8192 V): the id, the name and every recipe say iv_hull.
+TEST(ItemDBData, IvHullReplacesEvHull) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("iv_hull"), nullptr) << "(#3665) the IV machine hull loads";
+    EXPECT_EQ(db.find("iv_hull")->name, "IV machine hull");
+    EXPECT_EQ(db.find("ev_hull"), nullptr) << "(#3665) the EV hull id is gone";
+    for (const Recipe& r : db.recipes()) {
+        EXPECT_NE(r.output, "ev_hull") << "(#3665) no recipe outputs ev_hull";
+        for (const auto& in : r.inputs) EXPECT_NE(in.first, "ev_hull") << "(#3665) no recipe inputs ev_hull";
+    }
+    const ItemDef* fr = db.find("fusion_reactor");
+    ASSERT_NE(fr, nullptr) << "(#3665) the fusion reactor loads";
+    EXPECT_NE(fr->description.find("8192"), std::string::npos) << "(#3665) the fusion reactor is an IV (8192 V) generator";
+}
 #endif
