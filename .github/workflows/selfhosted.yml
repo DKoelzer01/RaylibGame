@@ -938,6 +938,52 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # (#3589, user 2026-12-10) The unit tests under AddressSanitizer + UBSan, in the nightly only (not per PR: the build is cold-slow
+  # and the run takes ~4 min in six shards). Report-only (continue-on-error): two low-severity UBSan findings are known
+  # (#3589 lists them); gate it once they are fixed. Not in `passed`' needs, so it never holds back the commit's status.
+  sanitizers:
+    name: Unit tests under ASan + UBSan (nightly, report-only)
+    needs: [plan, package]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.tier == 'full' && github.event_name == 'schedule' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Art models from the runner's LFS cache (#2882)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
+      - name: Paths and version
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build game_tests with RAYLIBGAME_SANITIZE (own build folder under the slot's out/)
+        timeout-minutes: 60
+        run: |
+          SAN="$OUT/san"; mkdir -p "$SAN"
+          cmake -S . -B "$SAN/build" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DRAYLIBGAME_FAST_BUILD=ON -DRAYLIBGAME_HEADLESS=ON -DRAYLIBGAME_SANITIZE=ON -DGAME_OUTPUT_DIR="$SAN/bin"
+          bash tools/ci/compile_slot.sh -- cmake --build "$SAN/build" -j "$BUILD_JOBS" --target game_tests
+      - name: Run in six shards (ArtModel.RigLoadTime excluded, it is a wall-clock test)
+        timeout-minutes: 40
+        run: |
+          set +e
+          bash tools/ci/sanitizer_run.sh "$OUT/san/bin/game_tests" "$RUN/sanitizers" | tee "$RUN/sanitizers-summary.txt"
+          rc=${PIPESTATUS[0]}
+          { echo "### Sanitizers (ASan + UBSan, report-only)"; echo '```'; cat "$RUN/sanitizers-summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Upload the sanitizer logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizer-logs
+          path: ${{ env.RUN }}/sanitizers/
+          retention-days: 7
+          if-no-files-found: ignore
+
   # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the CPU and GPU jobs' marks) covers
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
