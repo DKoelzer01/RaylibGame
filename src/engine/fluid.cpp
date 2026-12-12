@@ -247,6 +247,20 @@ int SettleDrift(const Brick& b) {
     return maxd > kSettleDiff && over <= kSettleOutliers && maxd <= 4 * kSettleDiff ? kSettleDiff : maxd;
 }
 
+// (#3895) Water with air below it: nothing under it to stand on, so nothing can remove it (a fall
+// needs the brick below processed; evaporation and the dry pass need ground). A brick holding one
+// must not settle: asleep, its fill is frozen and the droplet hangs for good.
+bool HoldsAirborne(const Brick& b) {
+    for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
+        const int i = Idx(x, y, z);
+        if (!b.fill[i] || (b.flags[i] & (kSolid | kSource))) continue;
+        const int bf = z > 0 ? b.fill[Idx(x, y, z - 1)] : (b.nbr[4] ? b.nbr[4]->fill[Idx(x, y, B - 1)] : 0);
+        const int bg = z > 0 ? b.flags[Idx(x, y, z - 1)] : (b.nbr[4] ? b.nbr[4]->flags[Idx(x, y, B - 1)] : 0);
+        if (!bf && !(bg & kSolid)) return true;
+    }
+    return false;
+}
+
 
 bool cpuNbrDirty = false;
 
@@ -1697,7 +1711,7 @@ void RunJob() {
                     if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && gpuMode && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
                     // A brick whose columns carry a net current (flowing: above kSteadyNet, 5 cm/s, GUESS) does not settle even when
                     // its levels held (#3437): settling drops its momentum (zeroFaces) and a stream in its levels is not at rest.
-                    else if (maxd <= kSettleDiff && volumeHeld && !flowing) {
+                    else if (maxd <= kSettleDiff && volumeHeld && !flowing && !HoldsAirborne(b)) {
                         b.active = false; b.idle = kSleepSteps + 1; b.settled = true; b.steady = false; out.settledNow = true;
                         b.faces.clear(); b.carry.clear(); b.zeroFaces = true; // at rest: no momentum (#855: as a GPU slot given back and taken again)
                         // and no current drawn on a sleeping pool (#3417); a stream that sleeps while it still flows (lockstep has no
@@ -1707,7 +1721,11 @@ void RunJob() {
                     else b.steady = false;
                     b.check = b.fill; b.checkStep = stepCount; b.winTicks = b.winFlow = 0; b.winColN = 0; std::fill(b.winCol.begin(), b.winCol.end(), 0); b.checkVol = b.statVolume + b.statOther;
                 }
-            } else { b.checkStep = -1; b.steady = false; }
+            } else { b.checkStep = -1; b.steady = false;
+                // (#3895) A brick that slept holding a droplet wakes; the kernel only runs on awake bricks. Inline
+                // the fields, not Touch(): publishBrick runs on worker threads and Touch's wakeTouch stat is not atomic.
+                if (b.statWet > 0.0f && HoldsAirborne(b)) { b.active = true; b.idle = 0; b.changed = true; b.settled = false; b.steady = false; }
+            }
             // The drawn water eases toward the simulated: 40% of the way a tick (25 ms), so a cell the water reaches fills in
             // over ~0.15 s instead of appearing whole (#366: water read as packets jumping a metre at a time). Solid cells follow
             // at once. A brick keeps publishing while it eases. Only the mesher reads the eased copy (WaterField::Brick::drawn);
@@ -5237,5 +5255,48 @@ TEST(Fluid, SoakDryStepSoilsFilmsThinEveryPass) {
     EXPECT_TRUE(DryStep(3, true, false));
     EXPECT_TRUE(DryStep(3, false, true));   // (#3681) on soil with RAYLIBGAME_SOAK: every pass
     EXPECT_TRUE(DryStep(9, false, true));
+}
+
+namespace {
+// (#3895) One ready brick at (0,0,0), NoGround, solid ring on the bottom row (i < B * B) around the
+// open cell Idx(8,8,0) holding fill 8: nbr[4] is null and no ground dries or evaporates the droplet.
+// stepCount = 200 keeps levelling off. The test pops the site.
+Brick* AirborneRig() {
+    auto site = std::make_unique<Site>();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    auto up = std::make_unique<Brick>();
+    up->bi = up->bj = up->bk = 0;
+    ReclassRig::Classify(*site, *up, NoGround(), false);
+    for (int i = 0; i < B3; ++i) if (i != Idx(8, 8, 0) && i < B * B) up->flags[i] |= kSolid;
+    up->fill[Idx(8, 8, 0)] = 8;
+    Brick* b = up.get();
+    b->ready = true;
+    site->bricks[Key(0, 0, 0)] = std::move(up);
+    sites.push_back(std::move(site));
+    stepCount = 200;
+    return b;
+}
+} // namespace
+
+TEST(FluidSettle, BrickHoldingAnAirborneDropletDoesNotSettle) {
+    Brick* b = AirborneRig();
+    b->active = true;
+    b->check = b->fill;
+    b->checkStep = stepCount - kSettleSteps; // window closes at publish: 201 - 20 >= 180
+    RunJob();
+    sites.pop_back();
+    EXPECT_FALSE(b->settled) << "a droplet with air below must not freeze mid-air (#3895)";
+    EXPECT_TRUE(b->active);
+    EXPECT_EQ(8, (int)b->fill[Idx(8, 8, 0)]);
+}
+
+TEST(FluidSettle, ABrickThatSleptHoldingAnAirborneDropletIsWoken) {
+    Brick* b = AirborneRig();
+    b->active = false; b->settled = true; // slept through the settle rule holding the droplet
+    RunJob();
+    sites.pop_back();
+    EXPECT_TRUE(b->active) << "a sleeping brick holding a droplet must wake (#3895)";
+    EXPECT_FALSE(b->settled);
+    EXPECT_EQ(8, (int)b->fill[Idx(8, 8, 0)]);
 }
 #endif
