@@ -309,8 +309,8 @@ helium3            | Helium-3           |   999 | 200,232,255 | Fusion fuel: a t
 nickel_iron_ore    | Nickel-iron        |   999 | 150,140,120 | Metal straight from ring rocks: the arc furnace splits it into nickel and iron.
 superconductor     | Superconductor     |   999 | 120,160,230 | Platinum wire cooled by ice: carries current without loss (EV machines).
 ev_hull            | EV machine hull    |    20 | 170,175,190 | Titanium-alloy casing laced with superconductor, for EV (2048 V) machines.
-fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | EV generator (2048 V): burns helium-3.
-mass_driver        | Mass driver        |    20 | 160,170,190 | EV: fires cargo capsules to orbit along a magnetic rail.
+fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (8192 V): burns helium-3.
+mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
 # Biome resources (Plan 5 B)
