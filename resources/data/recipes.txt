@@ -29,6 +29,8 @@ blast_furnace 1   = bronze_plate 8, any_stone 16, clay 8
 vacuum_tube 1     = glass 1, copper_wire 2, steel_plate 1
 basic_circuit 1   = vacuum_tube 2, copper_wire 4, steel_plate 1
 lv_hull 1         = steel_plate 6, steel_screw 4
+# (#3812) tube at LV: GUESS cost, per docs/notes/plans/tubes-build-steps.md step 2 open question 1.
+tube 2 = steel_plate 2, glass 1
 generator 1       = lv_hull 1, copper_wire 4, steel_plate 4
 electric_furnace 1 = lv_hull 1, lv_heating_coil 2, basic_circuit 1, cable 2
 macerator 1       = lv_hull 1, lv_motor 1, basic_circuit 2

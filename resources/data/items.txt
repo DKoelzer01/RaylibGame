@@ -29,6 +29,8 @@ vacuum_tube     | Vacuum tube     | 200 | 210,200,150 | The first circuit elemen
 basic_circuit   | Basic circuit   | 200 |  60,140, 70 | Circuit board for LV machines.
 lv_hull         | LV machine hull |  20 | 130,132,140 | Steel casing for LV machines.
 conveyor        | Conveyor        | 999 |  60, 62, 66 | Moves items between machines (build part).
+# (#3812) tube: GUESS - stack and colour mirror conveyor; the tube conduit item (docs/notes/plans/tubes-build-steps.md step 2).
+tube | Tube | 999 | 150,150,160 | Moves item packets between machines (build part).
 cable           | Copper cable    | 999 | 184,110, 60 | Carries power between machines (build part).
 pipe            | Water pipe      | 999 |  96,116,140 | Carries water from a water pump to outlets (build part: join them face to face).
 water_outlet    | Water outlet    | 999 |  60,120,190 | Pours out the water a pump sends down its pipes (build part).
