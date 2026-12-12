@@ -692,7 +692,11 @@ struct Pass {
                 if (units <= 0) continue;
                 __atomic_fetch_sub(&g.delta[giver], units, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
-                if (const int w = g.watchOf[slot]; w >= 0) g.flux[((size_t)w * 4096 + local) * 4 + (k & 1)] += (aGives ? units : -units) * (k < 2 ? 1 : -1);
+                // The flow readout (#392): both cells, as the GPU twin does; a cell may sit in another slot than the planner.
+                const int along = (aGives ? units : -units) * (k < 2 ? 1 : -1);
+                for (const int cell : { giver, taker }) {
+                    if (const int w = g.watchOf[cell / 4096]; w >= 0) __atomic_fetch_add(&g.flux[((size_t)w * 4096 + cell % 4096) * 4 + (k & 1)], along, __ATOMIC_RELAXED);
+                }
             }
             return;
         }
