@@ -66,6 +66,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
   its task done with the decision in the note, plus follow-up tasks in the asking lane.
 - **See it:** http://192.168.4.29:8787/queue/coordinators.html (one row per lane). Server config, including `off` to stop
   all pulling: `~/mcp-stack/data/lanes.json` (Infrastructure's).
+- **Lane coordinators are dispatchers (user, 2026-12-11, board #500, #3856):** a coordinator's turns only queue delegate
+  envelopes (kind build, at most 3 chunks; the delegate writes the specs and queues the code_worker batch), start and
+  route subagents, and update lane tasks. It does not read diffs, CI logs or captures and does not edit, apply or push.
+  After a batch finishes, ONE slot-held subagent per task reviews the delegate report and diffs, applies the batch, pushes,
+  opens or updates the PR, merges staging in, labels, and handles CI failures and captures; its result goes on the lane task
+  and the PR. A wrong diff goes back to a delegate as a new envelope, never to a hand fix (#3623: subagents only review).
+  Before each subagent: `slot_acquire` / `slot_claim`; one code subagent at a time; `slot_release` when it ends. Keep 2-3
+  delegates in flight.
 
 ## Subagents (full text; the thresholds and one-task rule are in CLAUDE.md)
 
