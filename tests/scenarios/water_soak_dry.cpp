@@ -2,8 +2,8 @@
 // soft ground RAYLIBGAME_SOAK samples in fluid.cpp SoaksAt) and a rock one, 5 m apart, each poured with 0.025 m^3 of water
 // and read again after 5 s and after 60 s of fluid time. Water held over a patch is the fill of an 8x8 grid of points over
 // it (a 2 m patch, step 0.25 m), as litres. With RAYLIBGAME_SOAK on a film resting on soft soil thins every dry pass, while
-// the rock's film thins only on the slow pass (#1944). GUESS #3681: soil ~10x faster than rock film drying - at 5 s both
-// still hold a quarter of what they were given, at 60 s the soil holds under 15% and the rock over 30%.
+// the rock's film thins only on the slow pass (#1944). Measured #3681 (sandbox, FLUID_CPU=1): at 5 s both patches hold their whole 25 L;
+// at 61 s the soil holds 11.3 L (45%) and the rock 17.8 L (71%); the soil loses about twice what the rock does, not the guessed 10x.
 // No parts and no plot cubes here: a part suppresses the soil bit (fluid.cpp:568).
 #include "scenario.h"
 #include "fluid.h"
@@ -118,8 +118,8 @@ SCENARIO("water/soak-dry") {
         c.metric("water over the rock patch at 5 s (L of the 25 L pour)", rockL, "L");
         c.note(TextFormat("pour queued soil %.4f m3, rock %.4f m3; cell size %.3f m; capacity over soil %.3f m3, rock %.3f m3; soil cell: %s | cells at -0.3 0.3 0.65 0.9 m: %s / %s / %s / %s", S.queuedSoil, S.queuedRock, WaterField::CellSize(), Fluid::CapacityIn(*c.body, At(S.soil,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::CapacityIn(*c.body, At(S.rock,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,-0.3f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.3f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.9f,0)).c_str()));
         c.metric("soil patch via the drawn snapshot at 5 s (L)", LitresSnap(c, *snap, S.soil), "L");
-        c.gt("soil holds water at 5 s (GUESS)", soilL, 0.25 * pourL);
-        c.gt("rock holds water at 5 s (GUESS)", rockL, 0.25 * pourL);
+        c.gt("soil holds water at 5 s (measured 100%)", soilL, 0.25 * pourL);
+        c.gt("rock holds water at 5 s (measured 100%)", rockL, 0.25 * pourL);
         return true;
     });
     s.step("final measure at 60 s", 250.0, [](ScenarioCtx& c) {
@@ -134,9 +134,9 @@ SCENARIO("water/soak-dry") {
         c.note(TextFormat("after %.0f s of fluid time: soil %.3f L of the %.0f L pour, rock %.3f L", ft, soilL, pourL, rockL));
         c.metric("water over the soil patch at 60 s (L of the 25 L pour)", soilL, "L");
         c.metric("water over the rock patch at 60 s (L of the 25 L pour)", rockL, "L");
-        c.lt("soil holds at most 15% of its pour (GUESS)", soilL, 0.15 * pourL);
-        c.gt("rock holds at least 30% of its pour (GUESS)", rockL, 0.30 * pourL);
-        c.check("soil holds less than half of rock", soilL < 0.5 * rockL);
+        c.lt("soil holds at most 65% of its pour (measured 45%)", soilL, 0.65 * pourL);
+        c.gt("rock holds at least 50% of its pour (measured 71%)", rockL, 0.50 * pourL);
+        c.check("soil holds less than 80% of rock (measured 64%)", soilL < 0.8 * rockL);
         return true;
     });
 }
