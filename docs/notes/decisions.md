@@ -1395,7 +1395,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
   The GPU fluid code is removed after the CPU-default preconditions (CPU flow readout, steady bricks #674, -O3 bench,
   regenerated goldens) and one playtest on CPU default. What players see is ported (flow readout); GPU-only extras go.
-  GPU terrain generation stays.
+  GPU terrain generation and the GPU water *drawing* path stay (11:38 CST): water look bugs (#3420, #3531, #3590)
+  are P1, diagnosed as sim data vs drawing first. Making the CPU sim run at least real time is the CPU side's top
+  priority (11:39 CST, #747, #3651).
 - **Water in multiplayer is deterministic lockstep, not host streaming (07:58 CST):** every machine runs identical
   water from the same tick-stamped water actions (Take, Pour, sources, pumps). Input delay 4 ticks (100 ms), a fluid
   state hash every 40 ticks (1 s), resync from a host snapshot on mismatch.
