@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/e
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-12 879ace52 p2-122
 status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per
@@ -28,6 +28,8 @@ machines -> status ticks -> wake nets and belts of changed machines -> conveyor 
 **Main thread side.** `Factory::Sync(Scene&)` sends a `LayoutMsg` when a plot's `version` or its formed-structure list
 changes, and hands finished results to the inventory. `ApplyLayout` keeps a machine's state when its part index and type
 match; a removed machine's contents are refunded to the player (fluid items are not).
+
+**Layout edits are not periodic.** `ApplyLayout` runs only from the layout queue when the player edits a plot; layout-derived sim state is rebuilt only on those edits (belts by `BuildBelts`, `src/engine/factory.cpp`, which filters runs with `kind == ConduitKind::Belt`), and a machine's contents may be refunded or dropped across a rebuild.
 
 **Locks.** `simMutex` (sim state, held for a tick), `queueMutex` (main-to-sim queues), `viewMutex` (views and results).
 
