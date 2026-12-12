@@ -5481,6 +5481,28 @@ TEST(Factory, ScrapSmeltsIntoAnIronIngot) {
     EXPECT_TRUE(found) << "no machine recipe turns scrap into an iron ingot";
 }
 
+TEST(Factory, ChitinPlatePressesFromChitin) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    // (#3667) the hand recipe: three chitin, like a leather plate's three hide
+    ASSERT_NE(itemDB.find("chitin_plate"), nullptr) << "items.txt has no chitin_plate";
+    ASSERT_NE(itemDB.find("chitin"), nullptr) << "items.txt has no chitin";
+    int hand = 0;
+    for (const ::Recipe& r : itemDB.recipes())
+        if (r.output == "chitin_plate") for (const auto& in : r.inputs) if (in.first == "chitin") hand += in.second;
+    EXPECT_EQ(hand, 3) << "recipes.txt has no chitin_plate 1 = chitin 3";
+    // the press: two chitin, less than the hand
+    bool found = false;
+    for (const auto& r : tables.recipes) {
+        if (r.machine != PartType::Press) continue;
+        int plate = 0, chitin = 0;
+        for (const Stack& o : r.out) if (o.item >= 0 && tables.name(o.item) == "chitin_plate") plate += o.count;
+        for (const Stack& s : r.in) if (s.item >= 0 && tables.name(s.item) == "chitin") chitin += s.count;
+        if (plate > 0) { found = true; EXPECT_EQ(plate, 1); EXPECT_EQ(chitin, 2); EXPECT_LT(chitin, hand); }
+    }
+    EXPECT_TRUE(found) << "no machine recipe makes chitin_plate in the mechanical press";
+}
+
 // (#1473) The material column's alloys (#1614): each has a machine recipe, made in a machine of its tier or earlier (the
 // kiln is tier 1, the blast furnace tier 3, the arc furnace HV), and the ore chains give every metal they need.
 // (#1614 PR 1, structure: fails CI, unlike the cost report) Every component shape of every metal (a materials.txt form that

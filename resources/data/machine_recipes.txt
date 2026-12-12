@@ -367,3 +367,6 @@ lv_assembler     | mv_heating_coil 1  | nickel_wire 8, steel_screw 1 | 160 | 32 
 lv_assembler     | hv_motor 1         | steel_rod 2, aluminium_wire 8, aluminium_plate 1 | 240 | 128 | HV
 lv_assembler     | hv_pump 1          | hv_motor 1, valve 1, cable 2, steel_screw 2 | 280 | 128 | HV
 lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_screw 1 | 200 | 96 | HV
+
+# GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
+mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
