@@ -45,6 +45,7 @@
 #include "station.h"
 #include "saveversion.h"
 #include "savemigrate.h"
+#include "plots.h"      // (#3540) PartPalette_V13Line, the line the 13 -> 14 step inserts
 
 #include <raylib.h>
 #include <algorithm>
@@ -949,11 +950,42 @@ TEST(SaveVersions, TheChainRunsFromAnOlderVersionToTheCurrentOne) {
     EXPECT_EQ(Save_UpgradeNote(ctx), "Save upgraded from version " + std::to_string(kSaveVersion));
     ctx.drop("a"); ctx.drop("b");
     EXPECT_EQ(Save_UpgradeNote(ctx), "Save upgraded from version " + std::to_string(kSaveVersion) + "; dropped: a, b");
-    if (kSaveVersion == kOldestSaveVersion) {
-        MigrateContext c2;
-        EXPECT_FALSE(Save_Migrate(kSaveVersion - 1, lines, c2, error)) << "no step from a version before the oldest";
-        EXPECT_FALSE(error.empty());
-    }
+}
+
+// (#3540) The step the chain above never reaches: 13 -> 14 puts the frozen part order after the camera line.
+TEST(SaveVersions, AVersion13FileGetsItsPaletteLineAndTheNewHeader) {
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 13", "seed 42", "camera 1 2 3", "body 0" };
+    MigrateContext ctx;
+    std::string error;
+    ASSERT_EQ(kSaveVersion, 14) << "a new save version: add its migration step to this test";
+    EXPECT_TRUE(Save_Migrate(13, lines, ctx, error)) << error;
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_EQ(lines[0], "RAYLIBGAME_SAVE 14");
+    EXPECT_EQ(lines[1], "seed 42");
+    EXPECT_EQ(lines[2], "camera 1 2 3");
+    EXPECT_EQ(lines[3], std::string(PartPalette_V13Line()));
+    EXPECT_EQ(lines[4], "body 0");
+    EXPECT_EQ(ctx.from, 13);
+    EXPECT_EQ(ctx.to, kSaveVersion);
+    EXPECT_TRUE(error.empty());
+}
+
+// A 13 file with no camera line is not a world file this step knows: it fails rather than writing a palette line nowhere.
+TEST(SaveVersions, AVersion13FileWithNoCameraLineFailsWithAMessage) {
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 13", "seed 42" };
+    MigrateContext ctx;
+    std::string error;
+    EXPECT_FALSE(Save_Migrate(13, lines, ctx, error));
+    EXPECT_NE(error.find("migration from version 13 failed"), std::string::npos) << error;
+}
+
+// One step below the oldest version there is nothing to run, so the chain stops with its message.
+TEST(SaveVersions, NoStepFromBeforeTheOldestVersion) {
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE " + std::to_string(kOldestSaveVersion - 1), "camera 1 2 3" };
+    MigrateContext ctx;
+    std::string error;
+    EXPECT_FALSE(Save_Migrate(kOldestSaveVersion - 1, lines, ctx, error));
+    EXPECT_NE(error.find("no migration from version"), std::string::npos) << error;
 }
 
 // A record from a newer build is not read (its next save keeps it as a .bak, #1110); a current one is.
