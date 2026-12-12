@@ -2614,6 +2614,35 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
         }
         for (auto& [key, extra] : makeN) {
             long long left = extra;
+            // (#3897) A composed key: one copy a slot with its record, the maker's out slots first, the chests the overflow.
+            if (left > 0 && Composed_Is(tables.name(key.second))) {
+                const std::string name = tables.name(key.second);
+                for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
+                    Machine& m = ps.machines[nodes[k].mi];
+                    if (netOf(nodes[k].mi) != key.first) continue;
+                    const Recipe& r = tables.recipes[nodes[k].recipe];
+                    bool makes = false;
+                    for (const Stack& s : r.out) if (s.item == key.second) makes = true;
+                    if (!makes) continue;
+                    std::vector<std::string> parts;
+                    for (const Stack& p : r.in) parts.push_back(tables.name(p.item));
+                    const std::string dataFirst = Composed_FromParts(name, parts, m.quality);
+                    if (dataFirst.empty()) break; // no record: the plain path below places it
+                    const std::string dataRest = m.quality == 100 ? dataFirst : Composed_FromParts(name, parts, 100);
+                    m.quality = 100; // (#1446 2c) used once
+                    bool firstUsed = false;
+                    for (int q = 0; q < kSlots && left > 0; ++q) if (m.out[q].count <= 0) {
+                        m.out[q] = Stack{}; m.out[q].item = key.second; m.out[q].count = 1; m.out[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
+                    }
+                    for (int mi = 0; mi < nm && left > 0; ++mi) {
+                        Machine& c = ps.machines[mi];
+                        if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
+                        for (int q = 0; q < kChestSlots && left > 0; ++q) if (c.in[q].count <= 0) {
+                            c.in[q] = Stack{}; c.in[q].item = key.second; c.in[q].count = 1; c.in[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
+                        }
+                    }
+                }
+            }
             for (int mi = 0; mi < nm && left > 0; ++mi) {
                 Machine& c = ps.machines[mi];
                 if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
@@ -5464,6 +5493,61 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
     const Machine& back = ps->machines[ps->byPart.at(1)];
     std::vector<std::string> loaded; for (int i = 0; i < kSlots; ++i) if (!back.out[i].data.empty()) loaded.push_back(back.out[i].data);
     EXPECT_EQ(loaded, recs) << "the save keeps each copy's record";
+    tables.recipes.resize(nRecipes);
+    recipesOf[(int)r.machine].pop_back();
+    for (int item : wanted) wants[item] = 0;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear();
+}
+// (#3897) The summary places a composed output one copy a slot with its record, the maker's own slots first, the chests the overflow.
+TEST(Factory, ASummarySimMakesComposedOutputsWithRecords) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const size_t nRecipes = tables.recipes.size();
+    decltype(tables.recipes)::value_type r; r.machine = PartType::LvAssembler; r.ticks = 20; r.eu = 1;
+    r.in = { Stack{ tables.item("bronze_pick_head"), 1 }, Stack{ tables.item("wood_handle"), 1 } };
+    r.out = { Stack{ tables.item("tool_pickaxe"), 1 } };
+    r.tier = MachineTiers_Tiered(r.machine) ? MachineTiers_First(r.machine) : MachineTiers_ForVolts(Def(r.machine).volts); // (as LoadRecipes sets it)
+    tables.recipes.push_back(r);
+    recipesOf[(int)r.machine].push_back((int)nRecipes); // (the caches LoadRecipes builds)
+    std::vector<uint8_t>& wants = wantsOf[(int)r.machine];
+    std::vector<int> wanted;
+    for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
+    const LayoutMsg L = OracleLayout(7, { { PartType::Generator, 0, 0 }, { PartType::LvAssembler, 3, 0 }, { PartType::Chest, 6, 0 } }, Row(3, 7, 2), Row(0, 4, -1));
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    Machine& gen = ps->machines[ps->byPart.at(0)];
+    Machine& asm1 = ps->machines[ps->byPart.at(1)];
+    Machine& chest = ps->machines[ps->byPart.at(2)];
+    int b = 0;
+    InsertInto(gen, tables.item("coal"), 16, true, b);
+    // (#1498) a pick head with a record in the chest: the conveyor would offer it to the assembler (which takes pick heads)
+    chest.in[0] = Stack{}; chest.in[0].item = tables.item("bronze_pick_head"); chest.in[0].count = 1; chest.in[0].data = "h=bronze;w=3";
+    InsertInto(asm1, tables.item("bronze_pick_head"), 9, false, b);
+    InsertInto(asm1, tables.item("wood_handle"), 9, false, b);
+    asm1.pick = tables.item("tool_pickaxe"); asm1.quality = 106;
+    // (#3897) Straight into the summary sim: 8 crafts a minute; the generator's cap set so power never scales it.
+    ps->mode = PlotSim::Mode::Summary; ps->modeSince = 0; ps->lastAdvance = 0;
+    asm1.capPerWindow[(int)nRecipes] = 8;
+    gen.euCap = 100000;
+    AdvanceSummary(*ps, 0, kCapTicks); // rate 8*1000000/1200 = 6666 crafts/tick, dt = 1200: 7 crafts
+    std::vector<std::string> recs; int plain = 0;
+    for (int i = 0; i < kSlots; ++i) if (asm1.out[i].count > 0 && asm1.out[i].item == tables.item("tool_pickaxe")) { EXPECT_EQ(asm1.out[i].count, 1) << "one copy a slot"; EXPECT_FALSE(asm1.out[i].data.empty()) << "every copy carries its record"; recs.push_back(asm1.out[i].data); }
+    ASSERT_EQ(recs.size(), 4u) << "four slots, one copy each";
+    EXPECT_EQ(ItemData::Get(recs[0], "h"), "bronze");
+    EXPECT_EQ(ItemData::Get(recs[0], "g"), "wood");
+    EXPECT_EQ(ItemData::GetInt(recs[0], "q", 100), 106) << "first copy carries the machine's quality";
+    for (size_t i = 1; i < recs.size(); ++i) EXPECT_EQ(ItemData::GetInt(recs[i], "q", 100), 100) << "quality is used once";
+    std::vector<std::string> chestRecs;
+    for (int i = 0; i < kChestSlots; ++i) if (chest.in[i].item == tables.item("tool_pickaxe")) { if (chest.in[i].data.empty()) ++plain; else chestRecs.push_back(chest.in[i].data); }
+    EXPECT_EQ(plain, 0) << "no plain tool in the chest";
+    ASSERT_EQ(chestRecs.size(), 3u) << "three overflow copies";
+    for (const std::string& d : chestRecs) { EXPECT_EQ(ItemData::Get(d, "h"), "bronze"); EXPECT_EQ(ItemData::Get(d, "g"), "wood"); EXPECT_EQ(ItemData::GetInt(d, "q", 100), 100); }
+    EXPECT_EQ(CountItems(chest.in.data(), kChestSlots, tables.item("tool_pickaxe")), 0);
+    EXPECT_EQ(CountItems(asm1.out, kSlots, tables.item("tool_pickaxe")), 0) << "CountItems never sees a copy";
+    EXPECT_EQ(asm1.quality, 100) << "quality used once";
+    EXPECT_EQ(CountItems(asm1.in.data(), InSlots(asm1), tables.item("bronze_pick_head")), 2) << "7 crafts took 7 of the 9";
     tables.recipes.resize(nRecipes);
     recipesOf[(int)r.machine].pop_back();
     for (int item : wanted) wants[item] = 0;
