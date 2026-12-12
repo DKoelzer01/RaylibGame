@@ -1693,37 +1693,41 @@ static bool MbStart(PlotSim& ps, Machine& c, bool& outFull) {
     std::vector<int> ins;
     MbHatchesOf(ps, c, kHatchItemIn, ins);
     auto pooled = [&](int item) { int n = 0; for (int h : ins) n += CountItems(ps.machines[h].in.data(), kSlots, item); return n; };
-    for (int ri : recipesOf[(int)c.mbMachine]) {
-        const Recipe& r = tables.recipes[ri];
-        if (MachineTiers_Steps(c.tier, r.tier) < 0 || RecipeLocked(r) || r.in.empty()) continue;
-        bool have = true;
-        for (const Stack& s : r.in) have &= pooled(s.item) >= s.count;
-        if (!have) continue;
-        Machine::MbJob job; job.recipe = ri;
-        // (#2253) outputs by chance: rolled against the controller's carry as a single machine rolls them (#2211), the
-        // carry kept only if the job starts
-        std::map<int, int> carry = c.chanceCarry;
-        for (const Stack& s : r.chance) {
-            const int u = carry[s.item] + s.count;
-            carry[s.item] = u % kChanceUnit;
-            if (u >= kChanceUnit) { Stack w; w.item = s.item; w.count = u / kChanceUnit; job.lucky.push_back(w); }
-        }
-        if (!MbReserve(ps, c, r, job)) { outFull = true; continue; }
-        if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); c.chanceCarry = std::move(carry); }
-        for (const Stack& s : r.in) { // claimed now, from the hatches in order
-            int need = s.count;
-            for (int h : ins) {
-                if (need <= 0) break;
-                Machine& hm = ps.machines[h];
-                const int k = std::min(need, CountItems(hm.in.data(), kSlots, s.item));
-                if (k <= 0) continue;
-                TakeItems(hm.in.data(), kSlots, s.item, k);
-                need -= k; hm.dirty = true;
+    // (#3005) The chosen alternate first, as a single machine does (#2072); another alternate's rows never run, and the
+    // base rows are the fallback when the chosen one's inputs are short. pass 0: the chosen rows; pass 1: the base rows.
+    for (int pass = 0; pass < 2; ++pass)
+        for (int ri : recipesOf[(int)c.mbMachine]) {
+            const Recipe& r = tables.recipes[ri];
+            if (MachineTiers_Steps(c.tier, r.tier) < 0 || RecipeLocked(r) || r.in.empty()) continue;
+            if (pass == 0 ? !(c.alt >= 0 && r.alt == c.alt) : r.alt >= 0) continue;
+            bool have = true;
+            for (const Stack& s : r.in) have &= pooled(s.item) >= s.count;
+            if (!have) continue;
+            Machine::MbJob job; job.recipe = ri;
+            // (#2253) outputs by chance: rolled against the controller's carry as a single machine rolls them (#2211), the
+            // carry kept only if the job starts
+            std::map<int, int> carry = c.chanceCarry;
+            for (const Stack& s : r.chance) {
+                const int u = carry[s.item] + s.count;
+                carry[s.item] = u % kChanceUnit;
+                if (u >= kChanceUnit) { Stack w; w.item = s.item; w.count = u / kChanceUnit; job.lucky.push_back(w); }
             }
+            if (!MbReserve(ps, c, r, job)) { outFull = true; continue; }
+            if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); c.chanceCarry = std::move(carry); }
+            for (const Stack& s : r.in) { // claimed now, from the hatches in order
+                int need = s.count;
+                for (int h : ins) {
+                    if (need <= 0) break;
+                    Machine& hm = ps.machines[h];
+                    const int k = std::min(need, CountItems(hm.in.data(), kSlots, s.item));
+                    if (k <= 0) continue;
+                    TakeItems(hm.in.data(), kSlots, s.item, k);
+                    need -= k; hm.dirty = true;
+                }
+            }
+            c.jobs.push_back(std::move(job));
+            return true;
         }
-        c.jobs.push_back(std::move(job));
-        return true;
-    }
     return false;
 }
 // The structures' work this step: jobs progress and finish into their reserved room, then the controllers take turns to start.
@@ -3395,7 +3399,10 @@ bool Factory::SetAlt(uint64_t body, uint32_t plot, int part, const std::string& 
         if (at == altIds.end()) return false;
         a = (int)(at - altIds.begin());
         bool here = false;
-        for (int ri : recipesOf[(int)m.type]) here |= tables.recipes[ri].alt == a;
+        // (#3005) a formed structure's controller owns its structure machine's rows (MbStart runs them); unformed it keeps
+        // its own type, which has no rows.
+        const int rowsType = (m.type == PartType::MbController && m.mbFormed) ? (int)m.mbMachine : (int)m.type;
+        for (int ri : recipesOf[rowsType]) here |= tables.recipes[ri].alt == a;
         if (!here) return false; // not this machine's
     }
     if (m.alt == a) return true;
@@ -5761,6 +5768,54 @@ TEST(Factory, AFormedStructureRunsParallelRecipesFromItsPooledHatches) {
     EXPECT_EQ(CountItems(M(1).in.data(), kSlots, tables.item("coal")) + CountItems(M(2).in.data(), kSlots, tables.item("coal")), 0) << "inputs claimed at the start";
     for (int t = 0; t < coke->ticks + 5; ++t) TickPlot(ps, 1, made, active);
     EXPECT_EQ(CountItems(M(3).out, kSlots, coke->out[0].item), 2 * coke->out[0].count) << "both finished into the output hatch in one recipe's time";
+    EXPECT_TRUE(M(0).jobs.empty());
+    MbReset();
+}
+
+// (#3005) A formed structure starts its alt row only when the controller chose that alternate, and prefers the chosen
+// alternate like a single machine (#2072): with the alternate's inputs short, the base rows run as before.
+TEST(Factory, AStructureRunsItsChosenAlternateOnlyWhenChosen) {
+    LoadRecipes();
+    MbReset();
+    const auto* base = RecipeFor(PartType::CokeOven, "coal");
+    ASSERT_TRUE(base);
+    ASSERT_LT(base->alt, 0) << "RecipeFor's first coal row is the base one";
+    int packedIdx = -1;
+    for (int ri : recipesOf[(int)PartType::CokeOven]) if (tables.recipes[ri].alt >= 0) packedIdx = ri;
+    ASSERT_GE(packedIdx, 0);
+    const auto& packed = tables.recipes[packedIdx];
+    // machine_recipes.txt: base coal 2 -> coke 1 per 600 ticks (line 21); packed_coke coal 5 -> coke 3 per 1200 (line 150)
+    ASSERT_EQ(base->in[0].count, 2); ASSERT_EQ(base->out[0].count, 1); ASSERT_EQ(base->ticks, 600);
+    ASSERT_EQ(packed.in[0].count, 5); ASSERT_EQ(packed.out[0].count, 3); ASSERT_EQ(packed.ticks, 1200);
+    const std::vector<std::pair<PartType, uint8_t>> parts = { { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } };
+    ApplyLayout(MbLayout(7, parts, { MbOf(0, PartType::CokeOven, 1, { 1, 2 }) }));
+    PlotSim& ps = *FindPlot(9, 7);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    const int coal = tables.item("coal"), cokeId = tables.item("coke");
+    long long made = 0; int active = 0;
+    int b = 0;
+    // 3 coal: the base craft claims 2, leaving 1 - it cannot start again, so every count below is exact.
+    InsertInto(M(1), coal, 3, false, b);
+    for (int t = 0; t < base->ticks + 5; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).out, kSlots, cokeId), 1) << "the base row ran while no alternate was chosen";
+    EXPECT_EQ(CountItems(M(1).in.data(), kSlots, coal), 1);
+    EXPECT_TRUE(M(0).jobs.empty());
+    // The controller chooses the alternate (on the unfixed code SetAlt refuses: a controller has no rows of its own).
+    EXPECT_TRUE(Factory::SetAlt(9, 7, 0, "packed_coke"));
+    // Chosen but inputs short (2 coal < 5): the base rows run as before, like a single machine (#2072).
+    InsertInto(M(1), coal, 1, false, b);
+    for (int t = 0; t < base->ticks + 5; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).out, kSlots, cokeId), 2) << "the base row is the fallback while the alternate is short";
+    EXPECT_EQ(CountItems(M(1).in.data(), kSlots, coal), 0);
+    // Chosen with its inputs: the packed_coke row starts first, and the base one no longer runs.
+    InsertInto(M(1), coal, 5, false, b);
+    TickPlot(ps, 1, made, active);
+    ASSERT_EQ((int)M(0).jobs.size(), 1);
+    EXPECT_EQ(M(0).jobs[0].recipe, packedIdx) << "the chosen alternate starts first";
+    EXPECT_EQ(CountItems(M(1).in.data(), kSlots, coal), 0) << "its 5 coal claimed at the start";
+    for (int t = 0; t < packed.ticks + 5; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).out, kSlots, cokeId), 5) << "1 + 1 + 3 coke: the two base crafts and the packed one";
+    EXPECT_EQ(CountItems(M(1).in.data(), kSlots, coal), 0);
     EXPECT_TRUE(M(0).jobs.empty());
     MbReset();
 }
