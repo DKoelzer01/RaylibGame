@@ -60,7 +60,7 @@ int Difficulty_MenuSlot(int d) { return d == 0 ? 0 : d == 3 ? 1 : d == 1 ? 2 : d
 // ---------------------------------------------------------------------------------------------
 
 namespace {
-    struct Food { float value = 0.0f; bool raw = false; bool cure = false; }; // cure (#1374): cures poison, eaten even when full
+    struct Food { float value = 0.0f; bool raw = false; bool cure = false; int shelfDays = 0; }; // cure (#1374): cures poison, eaten even when full
     std::unordered_map<std::string, Food> foods;
     bool foodsLoaded = false;
 
@@ -74,8 +74,9 @@ namespace {
             if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
             char id[64] = {}, flag[32] = {};
             float v = 0.0f;
-            // "id | value | raw/cure" (the third column optional)
-            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n]", id, &v, flag) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0 };
+            // "id | value | raw/cure | shelf days" (the third column optional; #3802: the fourth column is the shelf days)
+            int days = 0;
+            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n] | %d", id, &v, flag, &days) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0, days > 0 ? days : 0 };
         }
         fclose(f);
     }
@@ -159,6 +160,8 @@ float Survival_HeatStep(float heat, int level, int rating, float dt) {
 }
 bool Survival_IsFood(const std::string& id) { LoadFoods(); return foods.count(id) > 0; }
 float Survival_FoodValue(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0.0f : it->second.value; }
+int Survival_ShelfDays(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0 : it->second.shelfDays; }
+namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDays; } } gShelfHook; } // (#3802)
 
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
@@ -1028,6 +1031,27 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
     QuestBook_NoteMade("unit_test_nothing_asks", 5.0);
     EXPECT_DOUBLE_EQ(team.made["unit_test_nothing_asks"], 0.0) << "nobody asks for it: not recorded";
     QuestBook_Select(nullptr);
+}
+
+// (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
+TEST(Survival, FoodShelfLifeAndRotItem) {
+    EXPECT_EQ(Survival_ShelfDays("berries"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 20);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 2);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 60);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 8);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 28);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 10);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 40);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 40);
+    EXPECT_EQ(Survival_ShelfDays("stone"), 0);
+    EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
+    EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
+    ASSERT_TRUE(gFoodShelfDays);
+    EXPECT_EQ(gFoodShelfDays("berries"), 4);
+    EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("rot"), nullptr);
 }
 
 // (#3770) The book's tiers.txt reader must not read a milestone's track column or a gate line as a tier header.

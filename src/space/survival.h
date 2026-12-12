@@ -128,6 +128,7 @@ struct SuitStats; class Inventory;
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
+int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
 void Survival_OnLanding(float impactSpeed);   // fall damage
 void Survival_Respawn(Scene& world);
 // #337: the same for a given player (a server's remote players: local false - no UI, sounds, quests, rocket or ship; the weather
