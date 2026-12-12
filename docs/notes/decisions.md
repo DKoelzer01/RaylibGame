@@ -1395,7 +1395,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
   The GPU fluid code is removed after the CPU-default preconditions (CPU flow readout, steady bricks #674, -O3 bench,
   regenerated goldens) and one playtest on CPU default. What players see is ported (flow readout); GPU-only extras go.
-  GPU terrain generation stays.
+  GPU terrain generation and the GPU water *drawing* path stay (11:38 CST): water look bugs (#3420, #3531, #3590)
+  are P1, diagnosed as sim data vs drawing first. Making the CPU sim run at least real time is the CPU side's top
+  priority (11:39 CST, #747, #3651).
 - **Water in multiplayer is deterministic lockstep, not host streaming (07:58 CST):** every machine runs identical
   water from the same tick-stamped water actions (Take, Pour, sources, pumps). Input delay 4 ticks (100 ms), a fluid
   state hash every 40 ticks (1 s), resync from a host snapshot on mismatch.
@@ -1406,6 +1408,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   water actions from the host.
 - **Soil soak keeps its measured rate** (soil ~2x rock, #3681) until a playtest says otherwise; soak thins only
   settled films; it turns on by default once measured on the CPU default path.
+- **Sim rules from the miplands review (11:55 CST; `Z:\claude-media\notes\water\2026-12-12-miplands-deep-review.md`):**
+  thin films evaporate below a set depth (mass is no longer exactly conserved for films; accepted), as a pure function
+  of sim state so lockstep holds; momentum feedback (the flow kept is the flow sent) once a check confirms it's
+  missing; still water sleeps once its surface is flat within 5 cm, counted in sim steps; the sub-unit carry (#2762)
+  is the default. Baselines are re-recorded once for all of these, after the speed work.
+- **Sim results and baselines may change freely during the fluid rework (11:56 CST):** the whole fluid sim is being
+  reworked, so changed behaviour, re-recorded goldens and rebaselined water scenarios need no user OK. Still bring
+  the user design choices (what water should do), not result shifts.
 - **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
   flow meter keep working (#3650).
 
