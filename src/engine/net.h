@@ -27,7 +27,11 @@ bool Net_Available();                                  // built with ENABLE_GNS
 bool Net_Init(std::string& error);                     // once; false (with a reason) if the library won't start
 void Net_Shutdown();
 bool Net_Host(uint16_t port);                          // listen for connections on every local address
-uint32_t Net_Connect(const char* address);             // "ip:port"; a connection handle, 0 on a bad address
+uint32_t Net_Connect(const char* address);             // "ip:port" or "steam:<id>"; a connection handle, 0 on a bad address (#323)
+// (#323) The lobby pair (host/listen, client/connect) is stubbed in every build (see net.cpp).
+uint64_t Net_ParseSteamAddress(const char* address);   // "steam:<digits>" gives the id, 0 otherwise (pure logic, every build)
+bool Net_HostLobby(uint64_t lobbyId);                  // host: listen for P2P connections from lobby members
+uint32_t Net_ConnectLobby(uint64_t hostSteamId);       // client: P2P connect; a handle, 0 on failure
 void Net_Poll();                                       // run callbacks: accepts, connects, disconnects
 bool Net_IsConnected(uint32_t conn);
 // (#1868) Incoming connections that came up since the last call (appended): the server admits or refuses each at once.

@@ -29,6 +29,10 @@ option(ENABLE_TRACY "Build with the Tracy profiler client (connect with tracy-pr
 # (Net_Available() false).
 option(ENABLE_GNS "Build with GameNetworkingSockets (multiplayer transport) from GNS_ROOT" OFF)
 set(GNS_ROOT "${CMAKE_SOURCE_DIR}/deps/gns/install" CACHE PATH "GameNetworkingSockets + protobuf built by tools/build_gns.sh (ENABLE_GNS only)")
+# Steam integration (#323 slice 1): Windows only. The user downloads the Steamworks SDK into gitignored
+# deps/steamworks. Off: src/engine/steam.* builds as stubs. GNS and Steam cannot be on together.
+option(ENABLE_STEAM "Build with the Steamworks SDK (Steam lobbies and invites) from STEAMWORKS_SDK" OFF)
+set(STEAMWORKS_SDK "${CMAKE_SOURCE_DIR}/deps/steamworks" CACHE PATH "Steamworks SDK root containing public/steam/steam_api_c.h (ENABLE_STEAM only)")
 set(GAME_OUTPUT_DIR "${CMAKE_SOURCE_DIR}" CACHE PATH "Where game.exe is written (default: repo root, which is also the working directory they expect)")
 # Logging (#514): OFF compiles every LOG_* macro to nothing (arguments not evaluated, no strings in the binary, no
 # log.txt) for shipping builds. RAYLIBGAME_LOG_MIN strips the levels below it at compile time (the runtime level,
@@ -159,6 +163,22 @@ if(ENABLE_GNS)
         target_link_libraries(engine PUBLIC OpenSSL::Crypto dl pthread)
     endif()
 endif()
+if(ENABLE_STEAM)
+    if(NOT WIN32)
+        message(FATAL_ERROR "ENABLE_STEAM is Windows-only (#323 slice 1)")
+    endif()
+    if(ENABLE_GNS)
+        message(FATAL_ERROR "ENABLE_GNS and ENABLE_STEAM cannot be combined: both provide the multiplayer network layer (#323)")
+    endif()
+    if(NOT EXISTS "${STEAMWORKS_SDK}/public/steam/steam_api_c.h")
+        message(FATAL_ERROR "ENABLE_STEAM: STEAMWORKS_SDK (${STEAMWORKS_SDK}) needs public/steam/steam_api_c.h: download the Steamworks SDK into deps/steamworks")
+    endif()
+    target_include_directories(engine PUBLIC "${STEAMWORKS_SDK}/public")
+    target_compile_definitions(engine PUBLIC RAYLIBGAME_STEAM)
+    set(STEAM_API_DLL "${STEAMWORKS_SDK}/redist/win64/steam_api64.dll")
+    target_link_libraries(engine PUBLIC "${STEAM_API_DLL}") # the DLL is linked directly
+    file(WRITE "${GAME_OUTPUT_DIR}/steam_appid.txt" "480") # (#323) Valve's test app id for now
+endif()
 # Steam Audio (#1020, #1292): loaded at run time (src/engine/steamaudio.cpp), so building needs only its vendored headers.
 # tools/fetch_steamaudio.sh puts phonon.dll in deps/steamaudio; when it is there (at configure time) the game build copies
 # it next to the exe. Without it the game uses its own panning.
@@ -221,6 +241,10 @@ function(add_game target dir)
     if(WIN32 AND EXISTS "${STEAMAUDIO_DLL}") # (#1292) Steam Audio next to the exe (it is found there first)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${STEAMAUDIO_DLL}" "${GAME_OUTPUT_DIR}/phonon.dll" VERBATIM)
+    endif()
+    if(ENABLE_STEAM) # (#323) steam_api64.dll next to the exe
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${STEAM_API_DLL}" "${GAME_OUTPUT_DIR}/steam_api64.dll" VERBATIM)
     endif()
     # Assets load relative to the working directory: put the exe at the repo root.
     set_target_properties(${target} PROPERTIES
