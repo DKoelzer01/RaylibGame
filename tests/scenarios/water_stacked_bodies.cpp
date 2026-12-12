@@ -11,6 +11,7 @@
 #include "buildtool.h"
 #include "voxel.h"
 #include "world.h"
+#include <raymath.h>
 #include <algorithm>
 #include <memory>
 
@@ -28,6 +29,8 @@ struct State {
 Vector3 at(float x, float y, float z) { return S.plot->toBody({ x, y, z }); } // plot metres -> body-local
 constexpr int kFloor = 8; // the pen's cells across (4 m)
 float Ground() { return S.base.y * kCellSize; } // the ground the plot's cell (0,0,0) stands on (plot metres)
+// The plot's axes in body-local space: the plot stands on a sphere, so the box VolumeIn reads must follow its tilt.
+Vector3 axis(float x, float y, float z) { return Vector3Normalize(Vector3Subtract(at(x, y, z), at(0, 0, 0))); }
 // Pour 6 x 0.5 m^3 (one a second), then wait 20 s of fluid time from the moment the pour is in the ledger.
 bool PourAndSettle(ScenarioCtx& c, int& pours, const char* which) {
     if (c.t >= S.nextPour && pours < 6) {
@@ -83,7 +86,7 @@ SCENARIO("water/stacked-bodies") {
         auto fillAt = [&](float x, float z, float h) { return WaterField::CellFill(*WaterField::Current(), c.body->id, at(x, gy + h, z), 0); };
         // A box over the pen's inside (6 x 6 cells = 3 x 3 m; half extents), 0 to 1.8 m over the ground: the two bodies together.
         const double held = Fluid::VolumeIn(*c.body, at((S.base.x + 4) * kCellSize, gy + 0.8f, (S.base.z + 4) * kCellSize),
-                                           { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1.5f, 1.0f, 1.5f });
+                                           axis(1, 0, 0), axis(0, 1, 0), axis(0, 0, 1), { 1.5f, 1.0f, 1.5f });
         c.near("volume held after two stacked pours (m^3)", held, 6.0, 0.25);
         const float cx = (S.base.x + 4) * kCellSize, cz = (S.base.z + 4) * kCellSize;
         for (float h = 1.4f; h > 0.0f; h -= 0.05f) // the topmost wet cell down the stack's middle (m over the ground)
@@ -91,6 +94,7 @@ SCENARIO("water/stacked-bodies") {
         c.gt("stack stands at depth (m)", S.depth, 0.4);
         c.lt("stack stays below the wall top (m)", S.depth, 1.4);
         c.metric("volume held (m^3)", held, "m^3", false);
+        c.metric("fluid volume in the world (m^3)", Fluid::GetStats().volume, "m^3", false);
         return true;
     });
 }
