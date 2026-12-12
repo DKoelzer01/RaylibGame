@@ -112,7 +112,7 @@ inline SeedStats Measure(unsigned seed, float radius) {
     st.spawnSec = std::chrono::duration<double>(ts1 - ts0).count();
     st.spawnElev = field.elevation(spawn);
     st.spawnBiome = field.biomeAt(spawn, st.spawnElev);
-    // (spawnScore stays 0: PlanetField::spawnScore - the batch's chunk 1 - is not in this tree, so there is nothing to call)
+    st.spawnScore = field.spawnScore(spawn);
     // Report-only copies of the spawn probe's water and ore scans (PlanetField::spawnScore): what lies around the start.
     // The tangent basis at spawn, as SpawnRingDirs uses (any pole: the scan ignores which).
     const Vector3 tan1 = Vector3Normalize(Vector3CrossProduct(spawn, { 0, 1, 0 }));
