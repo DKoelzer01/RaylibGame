@@ -55,7 +55,7 @@ SCENARIO("water/soak-dry") {
     });
     s.step("soak 60 s of fluid time on soil", 100.0, [](ScenarioCtx& c) {
         if (S.tick0 < 0) {
-            c.waitingFor("the pour in the simulation");
+            c.waitingFor(TextFormat("the pour in the simulation (queued %.2f, poured %.3f)", S.queuedSoil, Fluid::GetLedger().poured - S.l0.poured));
             if (Fluid::GetLedger().poured - S.l0.poured < 0.20) return false;
             S.tick0 = Fluid::GetStats().ticks;
         }
