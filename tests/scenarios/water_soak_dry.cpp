@@ -23,7 +23,7 @@ double FluidT() { return (double)(Fluid::GetStats().ticks - S.tick0) * 0.025; }
 }
 SCENARIO("water/soak-dry") {
     s.tags = { "water", "fluid" };
-    s.env = { { "RAYLIBGAME_SOAK", "1" }, { "FLUID_CPU", "1" } };
+    s.env = { { "RAYLIBGAME_SOAK", "1" } };
     s.world = ScenarioWorld::Sandbox; // flat ground: body-local +y is up
     s.args = { "--day" };
     s.timeout = 380.0;
@@ -46,11 +46,11 @@ SCENARIO("water/soak-dry") {
         return true;
     });
     s.step("pour on the soil patch", 30.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world and the fluid's edit commands done");
-        if (c.T < 1.0 || !WorldIdle() || !Fluid::Asleep()) return false;
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
         S.v0 = Fluid::GetStats().volume;
         S.l0 = Fluid::GetLedger();
-        S.queuedSoil = Fluid::Pour(*c.body, Vector3Add(S.soil, { 0.0f, 3.5f, 0.0f }), 0.25f);
+        S.queuedSoil = Fluid::Pour(*c.body, Vector3Add(S.soil, { 0.0f, 3.2f, 0.0f }), 0.25f);
         return true;
     });
     s.step("soak 60 s of fluid time on soil", 100.0, [](ScenarioCtx& c) {
@@ -72,7 +72,7 @@ SCENARIO("water/soak-dry") {
         S.v0 = Fluid::GetStats().volume;
         S.l0 = Fluid::GetLedger();
         S.tick0 = -1; // the tick grid restarts per step (#3427)
-        S.queuedRock = Fluid::Pour(*c.body, Vector3Add(S.rock, { 0.0f, 3.5f, 0.0f }), 0.25f);
+        S.queuedRock = Fluid::Pour(*c.body, Vector3Add(S.rock, { 0.0f, 3.2f, 0.0f }), 0.25f);
         return true;
     });
     s.step("soak 60 s of fluid time on rock", 100.0, [](ScenarioCtx& c) {
