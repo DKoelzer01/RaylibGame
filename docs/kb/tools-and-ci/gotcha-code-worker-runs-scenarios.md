@@ -8,15 +8,24 @@ sources: ["tools/llm-bench/bin/testcmd.sh", "CMakeLists.txt tests/scenarios glob
 paths: [tools/llm-bench/bin/testcmd.sh, CMakeLists.txt, src/space/scenario.cpp]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-10 e832bc73 kb-review
+verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
 status: draft
 ---
 The older delegate rule "code_worker never compiles scenario files" (kb proposal #25, docs/protocol.md) is stale: a
 test_cmd of the form `$GAME --seed 42 --scenario area/name` is a supported check. In `testcmd.sh` a command with $GAME
 and a scenario is KIND scenario or mixed: it does the full game build (the scenario .cpp files are globbed into the game
 exe), takes a shared lock on the GPU lock file, runs the command, and takes the verdict from `results.json` under
-/run/scenario-out, or from log lines `scenario: <name> -> PASS|FAIL`; a single-name run exits 0 even on FAIL (#2137), so
-the file decides. Per the delegate that observed it (2026-12-09, not re-run): the command runs under `timeout 600`, so a
-scenario's own timeout must fit (planet scenarios took 30-350 s), `c.grab` is a no-op without rendering so grab-based
-scenarios are safe headless, and a test_cmd that runs no test (`--help`, `--scenario-list`, `--version`) is refused (#2926):
-give the chunk a real scenario or unit test.
+/run/scenario-out, or from log lines `scenario: <name> -> PASS|FAIL`; the file decides, and since the #2137 fix a
+single-name run's exit code carries that verdict too: a FAIL exits 1 (`src/space/scenario.cpp`,
+`return R.verdict == "PASS" ? 0 : 1;`), so the job reports tests_fail (tested by `tools/ci/nogl_scenarios.sh`, shard 1's
+self-test: harness/exit-code with its failure switch on), and the exit codes are also documented in
+`tools-and-ci.contract-scenario-harness`; the comment at `tools/llm-bench/bin/testcmd.sh:38` still describes the pre-fix
+behaviour (a stale comment, not corrected here). Per the delegate that observed it (2026-12-09, not re-run): the command
+runs under `timeout 600`, so a scenario's own timeout must fit (planet scenarios took 30-350 s), `c.grab` is a no-op
+without rendering so grab-based scenarios are safe headless, and a test_cmd that runs no test (`--help`,
+`--scenario-list`, `--version`) is refused (#2926): give the chunk a real scenario or unit test.
+
+No save file is checked in: `saves/` holds no `.sav` on staging, and a `--host` scenario makes its save at runtime -
+`tests/scenarios/net_creative_fly.cpp` passes `--host saves/scenario-net-creative-fly.sav`, the file's comment saying the
+game hosts (it needs a GameNetworkingSockets build; without one the scenario notes SKIP and passes). So do not list save
+files in a chunk's files: they are generated, not base content.
