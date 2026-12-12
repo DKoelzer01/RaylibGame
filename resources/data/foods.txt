@@ -1,16 +1,16 @@
-# Foods: item | food value (the bar is 0-100) | flag (optional: raw = may make you sick; cure = cures poison, eaten even when full)
+# Foods: item | food value (the bar is 0-100) | flag (optional: raw = may make you sick; cure = cures poison, eaten even when full) | shelf days (#3802: "-" = not food-storable)
 # Eat from the hotbar (hover an item in the inventory, press 1-0 to bind it).
-berries        | 4
-bitterroot     | 2  | cure
-roots          | 6
-roasted_roots  | 15
-bread          | 25
-raw_meat       | 8  | raw
-cooked_meat    | 30
-raw_cod        | 6  | raw
-raw_trout      | 6  | raw
-raw_catfish    | 7  | raw
-cooked_fish    | 24
-egg            | 10
-milk           | 12
-cactus         | 3
+berries        | 4  | - | 2
+bitterroot     | 2  | cure | 30
+roots          | 6  | - | 30
+roasted_roots  | 15 | - | 20
+bread          | 25 | - | 10
+raw_meat       | 8  | raw | 1
+cooked_meat    | 30 | - | 4
+raw_cod        | 6  | raw | 1
+raw_trout      | 6  | raw | 1
+raw_catfish    | 7  | raw | 1
+cooked_fish    | 24 | - | 4
+egg            | 10 | - | 14
+milk           | 12 | - | 5
+cactus         | 3  | - | 20
