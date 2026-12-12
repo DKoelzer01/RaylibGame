@@ -8,7 +8,7 @@ sources: [src/space/survival.cpp:QuestBook_Update, src/space/survival.cpp:LoadTi
 paths: [resources/data/tiers.txt, src/space/survival.cpp, src/space/researchgate.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-12 879ace52 p2-122
 status: draft
 ---
 **Gate column.** Header lines are `N | name | gate item | hint`. `QuestBook_Update` (`src/space/survival.cpp`) reads the gate
@@ -24,4 +24,4 @@ alternatives) read columns 1 and 2 by position. (2) `LoadTiers` (`survival.cpp`)
 and blank lines.
 
 **Consequence.** A trailing column is safe only while neither parser's positional indices shift; inserting before column
-2 or 3 breaks both. Unit tests read the shipped file from the repo root, so a format change must keep it loadable by both.
+2 or 3 breaks both. Unit tests read the shipped file from the repo root, so a format change must keep it loadable by both. The milestone loaders differ: `ResearchGate_LoadMilestonesText` commits the parsed milestones and `milestoneGateTiers` only when the parse succeeds and never validates; `ResearchGate_LoadMilestones` validates after loading, prints the problems, and still returns true; restoring the shipped table is the argless `LoadMilestones()`.
