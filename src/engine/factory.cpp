@@ -2365,7 +2365,13 @@ long long Scaled(long long v, long long num, long long den) { return den <= 0 ? 
 void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
     if (t1 <= t0) return;
     const int nm = (int)ps.machines.size(), nets = (int)ps.itemNets.size() + nm; // a machine on no conveyor is a net of its own
-    auto netOf = [&](int mi) { const int n = ps.machines[mi].itemNet; return n >= 0 && n < (int)ps.itemNets.size() ? n : (int)ps.itemNets.size() + mi; };
+    auto isMb = [&](int mi) { const Machine& m = ps.machines[mi]; return m.type == PartType::MbController && m.mbFormed; };
+    auto netOf = [&](int mi) { if (isMb(mi)) return (int)ps.itemNets.size() + mi; const int n = ps.machines[mi].itemNet; return n >= 0 && n < (int)ps.itemNets.size() ? n : (int)ps.itemNets.size() + mi; };
+    auto takePool = [&](int mi, int item, long long n) { long long left = n; std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchItemIn, hs); for (int h : hs) { Machine& hm = ps.machines[h]; const long long a = std::min(left, (long long)CountItems(hm.in.data(), kSlots, item)); if (a > 0) { TakeItems(hm.in.data(), kSlots, item, (int)a); hm.dirty = true; left -= a; } } return left; };
+    // (#1763 3/3) A formed controller takes its EU through its energy hatch's power net, so its node joins the power solve.
+    auto nodePn = [&](int mi) { if (!isMb(mi)) return ps.machines[mi].powerNet; std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchEnergy, hs); for (int h : hs) if (ps.machines[h].powerNet >= 0) return ps.machines[h].powerNet; return -1; };
+    auto nodeEu = [&](int mi) { const Machine& m = ps.machines[mi]; return Def(m.type).power == Power::Eu || (isMb(mi) && Def(m.mbMachine).power == Power::Eu); };
+    auto nodeVolts = [&](int mi) { return isMb(mi) ? MachineTiers_Volts(ps.machines[mi].tier) : VoltsOf(ps.machines[mi]); };
     auto fuelOf = [&](int fuel) { auto it = fuelTicks.find(fuel); return it != fuelTicks.end() ? it->second : 200; };
     long long t = t0, logCrafts = 0;
     int segment = 0;
@@ -2379,6 +2385,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) chestStock[{ netOf(mi), m.in[i].item }] += m.in[i].count; // (#1446) never an item with data
                 continue;
             }
+            if (isMb(mi)) { std::vector<int> ins; MbHatchesOf(ps, ps.machines[mi], kHatchItemIn, ins); for (int h : ins) { Machine& hm = ps.machines[h]; for (int i = 0; i < kSlots; ++i) if (hm.in[i].count > 0 && Plain(hm.in[i])) own[mi][hm.in[i].item] += hm.in[i].count; } continue; }
             for (int i = 0; i < InSlots(m); ++i) if (m.in[i].count > 0 && Plain(m.in[i])) own[mi][m.in[i].item] += m.in[i].count;
             if (m.fuel.count > 0) own[mi][m.fuel.item] += m.fuel.count;
         }
@@ -2391,6 +2398,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (int mi = 0; mi < nm; ++mi) if (ps.machines[mi].type == PartType::Chest && netOf(mi) == net) r += roomFor(ps.machines[mi].in.data(), kChestSlots, item);
             return chestRoom[key] = r;
         };
+        auto outRoom = [&](int mi, int item) { if (!isMb(mi)) return roomFor(ps.machines[mi].out, kSlots, item); std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchItemOut, hs); long long r = 0; for (int h : hs) r += roomFor(ps.machines[h].out, kSlots, item); return r; };
+        auto placeOut = [&](int mi, int item, long long left) { if (!isMb(mi)) return left - AddItems(ps.machines[mi].out, kSlots, item, (int)left); std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchItemOut, hs); for (int h : hs) { if (left <= 0) break; left -= AddItems(ps.machines[h].out, kSlots, item, (int)left); ps.machines[h].dirty = true; } return left; };
         // The nodes and the generators, at their caps.
         std::vector<SumNode> nodes;
         std::vector<SumGen> gens;
@@ -2416,7 +2425,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                     for (int f : def.fuels) if (n.fuelItem < 0 && chestStock.count({ netOf(mi), f })) n.fuelItem = f;
                     if (n.fuelItem < 0) continue;
                 }
-                if (def.power == Power::Eu && (m.powerNet < 0 || VoltsOf(m) < ps.powerNets[m.powerNet].voltage)) continue;
+                if (nodeEu(mi) && (nodePn(mi) < 0 || nodeVolts(mi) < ps.powerNets[nodePn(mi)].voltage)) continue;
                 nodes.push_back(n);
             }
         }
@@ -2435,9 +2444,9 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             // Power: a net's consumers share its generators' supply (the TickPlot rule: everyone slows equally).
             for (size_t pn = 0; pn < ps.powerNets.size(); ++pn) {
                 long long demand = 0, supply = 0;
-                for (const SumNode& n : nodes) if (ps.machines[n.mi].powerNet == (int)pn && Def(ps.machines[n.mi].type).power == Power::Eu) { const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
+                for (const SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) { const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
                 for (const SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) supply += Scaled(g.eu, g.scale, kFix);
-                if (demand > supply) for (SumNode& n : nodes) if (ps.machines[n.mi].powerNet == (int)pn && Def(ps.machines[n.mi].type).power == Power::Eu) scaleNode(n, supply, demand);
+                if (demand > supply) for (SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) scaleNode(n, supply, demand);
                 const long long used = std::min(demand, supply);
                 for (SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply));
             }
@@ -2468,13 +2477,13 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 long long fromRoomless = 0;
                 for (const SumNode& n : nodes) {
                     if (netOf(n.mi) != key.first) continue;
-                    for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && roomFor(ps.machines[n.mi].out, kSlots, s.item) <= 0) fromRoomless += n.rate * s.count;
+                    for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) fromRoomless += n.rate * s.count;
                 }
                 if (fromRoomless <= 0) continue;
                 const long long take = std::max(0LL, w - (p - fromRoomless));
                 for (SumNode& n : nodes) {
                     if (netOf(n.mi) != key.first) continue;
-                    for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && roomFor(ps.machines[n.mi].out, kSlots, s.item) <= 0) { scaleNode(n, take, fromRoomless); break; }
+                    for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) { scaleNode(n, take, fromRoomless); break; }
                 }
             }
             // The conveyor budget: 8 items/s a network.
@@ -2507,7 +2516,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             const long long room = chestRoomFor(key.first, key.second);
             if (room > 0) { dt = std::min(dt, room * kFix / (p - w)); continue; }
             for (int mi = 0; mi < nm; ++mi) if (netOf(mi) == key.first && ownMake[mi].count(key.second) && ownMake[mi][key.second] > 0)
-                dt = std::min(dt, roomFor(ps.machines[mi].out, kSlots, key.second) * kFix / ownMake[mi][key.second]);
+                dt = std::min(dt, outRoom(mi, key.second) * kFix / ownMake[mi][key.second]);
         }
         dt = std::max(1LL, dt);
         // Apply the segment: crafts (whole ones, the rest carried), their inputs (own slots first, then what the net made,
@@ -2569,7 +2578,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
         for (size_t g = 0; g < gens.size(); ++g) {
             long long eu = 0, euAll = 0, supply = 0;
             const int pn = ps.machines[gens[g].mi].powerNet;
-            for (size_t k = 0; k < nodes.size(); ++k) if (Def(ps.machines[nodes[k].mi].type).power == Power::Eu && ps.machines[nodes[k].mi].powerNet == pn) { const Recipe& r = tables.recipes[nodes[k].recipe]; euAll += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
+            for (size_t k = 0; k < nodes.size(); ++k) if (nodeEu(nodes[k].mi) && nodePn(nodes[k].mi) == pn) { const Recipe& r = tables.recipes[nodes[k].recipe]; euAll += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
             for (const SumGen& o : gens) if (ps.machines[o.mi].powerNet == pn) supply += Scaled(o.eu, o.scale, kFix);
             eu = Scaled(euAll, Scaled(gens[g].eu, gens[g].scale, kFix), std::max(1LL, supply));
             const long long per = (long long)std::max(1, Def(ps.machines[gens[g].mi].type).euOut) * fuelOf(gens[g].fuelItem);
@@ -2589,7 +2598,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (crafts[k] <= 0) continue;
             const Recipe& r = tables.recipes[nodes[k].recipe];
             const int mi = nodes[k].mi;
-            for (const Stack& s : r.in) { const long long left = takeFrom(mi, s.item, crafts[k] * s.count); if (left) fromNet[{ netOf(mi), s.item }] += left; ps.stats.items[s.item].used.add(crafts[k] * s.count); }
+            for (const Stack& s : r.in) { const long long left = isMb(mi) ? takePool(mi, s.item, crafts[k] * s.count) : takeFrom(mi, s.item, crafts[k] * s.count); if (left && !isMb(mi)) fromNet[{ netOf(mi), s.item }] += left; ps.stats.items[s.item].used.add(crafts[k] * s.count); }
             if (nodes[k].fuelItem >= 0) { const long long nf = (crafts[k] * r.ticks + fuelOf(nodes[k].fuelItem) - 1) / fuelOf(nodes[k].fuelItem); const long long left = takeFrom(mi, nodes[k].fuelItem, nf); if (left) fromNet[{ netOf(mi), nodes[k].fuelItem }] += left; ps.stats.items[nodes[k].fuelItem].used.add(nf); }
             for (const Stack& s : r.out) { makeN[{ netOf(mi), s.item }] += crafts[k] * s.count; ps.stats.items[s.item].made.add(crafts[k] * s.count); }
             for (const Stack& s : r.chance) { // (#1734) outputs by chance: the machine's carry, as when it runs near
@@ -2620,7 +2629,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const std::string name = tables.name(key.second);
                 for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
                     Machine& m = ps.machines[nodes[k].mi];
-                    if (netOf(nodes[k].mi) != key.first) continue;
+                    if (netOf(nodes[k].mi) != key.first || isMb(nodes[k].mi)) continue;
                     const Recipe& r = tables.recipes[nodes[k].recipe];
                     bool makes = false;
                     for (const Stack& s : r.out) if (s.item == key.second) makes = true;
@@ -2651,9 +2660,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 c.dirty = true;
             }
             for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
-                Machine& m = ps.machines[nodes[k].mi];
                 if (netOf(nodes[k].mi) != key.first) continue;
-                for (const Stack& s : tables.recipes[nodes[k].recipe].out) if (s.item == key.second && left > 0) left = AddItems(m.out, kSlots, key.second, (int)left);
+                for (const Stack& s : tables.recipes[nodes[k].recipe].out) if (s.item == key.second && left > 0) left = placeOut(nodes[k].mi, key.second, left);
             }
         }
         for (Machine& m : ps.machines) { m.dirty = true; m.asleep = false; } // (back near, everything looks again)
@@ -6029,6 +6037,63 @@ TEST(Factory, AnEnergyHatchSharedByTwoStructuresSlowsBothEvenly) {
     const long long eu = used.total + used.acc;
     EXPECT_LE(eu, 32LL * ticks) << "the hatch passed no more than the generator's 32 EU/t";
     EXPECT_GE(eu, 32LL * ticks * 9 / 10) << "and nearly all of it (the demand is twice that)";
+    MbReset();
+}
+
+// (#1763 3/3) A formed controller's summary node takes its EU through its energy hatch's power net: its generator burns.
+TEST(Factory, AFormedStructureSummaryNodeTakesEuThroughItsEnergyHatch) {
+    LoadRecipes();
+    MbReset();
+    const auto* iron = RecipeFor(PartType::Macerator, "iron_ore");
+    ASSERT_TRUE(iron);
+    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (&tables.recipes[i] == iron) ri = i; ASSERT_GE(ri, 0);
+    ApplyLayout(MbLayout(4, { { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut }, { PartType::MbHatch, kHatchEnergy }, { PartType::Generator, kHatchNone } }, { MbOf(0, PartType::Macerator, 1, { 1, 2, 3 }, 0) }, Row(6, 8, -1)));
+    PlotSim& ps = *FindPlot(9, 4);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(1), tables.item("iron_ore"), 256, false, b);
+    InsertInto(M(4), tables.item("coal"), 64, true, b);
+    M(0).capPerWindow[ri] = 64; // measured crafts
+    M(4).euCap = 1000000; // a generator's euCap is measured near; set it as the summary-generator test sets gen.euCap
+    AdvanceSummary(ps, 0, kCapTicks);
+    EXPECT_GT(ps.stats.items[tables.item("coal")].used.total + ps.stats.items[tables.item("coal")].used.acc, 0) << "its EU from the generator";
+    MbReset();
+}
+
+// (#1763 2/3) A formed controller's summary node puts its outputs into its pooled output hatches.
+TEST(Factory, AFormedStructureSummaryNodePutsOutputsInItsHatches) {
+    LoadRecipes();
+    MbReset();
+    const auto* iron = RecipeFor(PartType::Macerator, "iron_ore"); ASSERT_TRUE(iron);
+    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (&tables.recipes[i] == iron) ri = i; ASSERT_GE(ri, 0);
+    ApplyLayout(MbLayout(4, { { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut }, { PartType::MbHatch, kHatchEnergy }, { PartType::Generator, kHatchNone } }, { MbOf(0, PartType::Macerator, 1, { 1, 2, 3 }, 0) }, Row(6, 8, -1)));
+    PlotSim& ps = *FindPlot(9, 4);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(1), tables.item("iron_ore"), 256, false, b);
+    InsertInto(M(4), tables.item("coal"), 64, true, b); // generator fuel: the node's EU comes through its energy hatch's power net
+    M(4).euCap = 1000000; // as the TakesEu test sets it
+    M(0).capPerWindow[ri] = 64; // measured crafts
+    AdvanceSummary(ps, 0, kCapTicks);
+    EXPECT_GT(CountItems(M(2).out, kSlots, iron->out[0].item), 0) << "outputs to its output hatch";
+    MbReset();
+}
+
+// (#1763) A formed controller becomes one machine node that draws inputs only from its pooled item-input hatches.
+TEST(Factory, AFormedStructureSummaryNodeDrawsInputsFromItsHatches) {
+    LoadRecipes(); MbReset();
+    const auto* iron = RecipeFor(PartType::Macerator, "iron_ore"); ASSERT_TRUE(iron);
+    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (&tables.recipes[i] == iron) ri = i; ASSERT_GE(ri, 0);
+    ApplyLayout(MbLayout(4, { { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut }, { PartType::MbHatch, kHatchEnergy }, { PartType::Generator, kHatchNone } }, { MbOf(0, PartType::Macerator, 1, { 1, 2, 3 }, 0) }, Row(6, 8, -1)));
+    PlotSim& ps = *FindPlot(9, 4);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(1), tables.item("iron_ore"), 256, false, b);
+    InsertInto(M(4), tables.item("coal"), 64, true, b); // generator fuel: the node's EU comes through its energy hatch's power net
+    M(4).euCap = 1000000; // as the TakesEu test sets it
+    M(0).capPerWindow[ri] = 64; // measured crafts
+    AdvanceSummary(ps, 0, kCapTicks);
+    EXPECT_LT(CountItems(M(1).in.data(), kSlots, tables.item("iron_ore")), 256) << "inputs from its input hatch";
     MbReset();
 }
 
