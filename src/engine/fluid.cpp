@@ -461,6 +461,52 @@ static bool DryStep(int f, bool filmThin, bool soilSoak) {
     if (f <= 2) return true;
     return filmThin || soilSoak;
 }
+// (#3895) which dry-pass gate (publishBrick's film-dry block, #454/#1944) holds a cell; order mirrors the pass.
+static const char* DiagDryGate(int f, bool film, bool filmThin, bool soilCell, bool ground, bool waterOver) {
+    const int shallowUnits = (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize());
+    if (!film && (!filmThin || f >= shallowUnits)) return "pool";
+    if (!ground) return "noground";
+    if (!DryStep(f, filmThin, soilCell)) return "drystep";
+    if (!film && waterOver) return "waterover";
+    if (f <= 2) return "speck";
+    return "dries";
+}
+// (#3895) one line for cell (x,y,z) of b: fill, kind, shut, soil bit, film, gate, below/above, four neighbour fills.
+static void FluidDiagCell(const Brick& b, int x, int y, int z, bool filmThin, std::string& out) {
+    const int i = Idx(x, y, z);
+    const int f = b.fill[i];
+    const bool film = f < kindMinSpread[CellKind(b.flags[i])];
+    const bool soilCell = ((b.soil[i >> 6] >> (i & 63)) & 1) != 0;
+    const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
+                                                                : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
+    const bool waterOver = z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0;
+    const int below = z > 0 ? (int)b.fill[Idx(x, y, z - 1)] : (b.nbr[4] ? (int)b.nbr[4]->fill[Idx(x, y, B - 1)] : -1);
+    const int above = z + 1 < B ? (int)b.fill[Idx(x, y, z + 1)] : (b.nbr[5] ? (int)b.nbr[5]->fill[Idx(x, y, 0)] : -1);
+    const int nx = b.nbr[0] ? (int)b.nbr[0]->fill[Idx(B - 1, y, z)] : -1;
+    const int px = b.nbr[1] ? (int)b.nbr[1]->fill[Idx(0, y, z)] : -1;
+    const int ny = b.nbr[2] ? (int)b.nbr[2]->fill[Idx(x, B - 1, z)] : -1;
+    const int py = b.nbr[3] ? (int)b.nbr[3]->fill[Idx(x, 0, z)] : -1;
+    char line[256];
+    snprintf(line, sizeof(line), "[fluid-diag] cell (%d,%d,%d) fill=%d kind=%d shut=%d soil=%d film=%d gate=%s below=%d above=%d nbr=%d,%d,%d,%d\n",
+             x, y, z, f, CellKind(b.flags[i]), (int)b.shut[i], (int)soilCell, (int)film,
+             DiagDryGate(f, film, filmThin, soilCell, ground, waterOver), below, above, nx, px, ny, py);
+    out += line;
+}
+// (#3895) the brick line, then one per wet cell (fill > 0, not kSolid or kSource, :1623); nothing if no water.
+static void FluidDiagBrick(const Brick& b, bool filmThin, std::string& out) {
+    int units = 0;
+    for (int i = 0; i < B3; ++i)
+        if (b.fill[i] && !(b.flags[i] & (kSolid | kSource))) units += b.fill[i];
+    if (!units) return;
+    char line[192];
+    snprintf(line, sizeof(line), "[fluid-diag] brick (%d,%d,%d) units=%d active=%d settled=%d winTicks=%d winColN=%d\n",
+             b.bi, b.bj, b.bk, units, (int)b.active, (int)b.settled, b.winTicks, b.winColN);
+    out += line;
+    for (int z = 0; z < B; ++z)
+        for (int y = 0; y < B; ++y)
+            for (int x = 0; x < B; ++x)
+                if (b.fill[Idx(x, y, z)] && !(b.flags[Idx(x, y, z)] & (kSolid | kSource))) FluidDiagCell(b, x, y, z, filmThin, out);
+}
 void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     const PlanetField* pf = ref.pf;
     const float sea = pf ? pf->seaLevelRadius() : 0.0f;
@@ -1592,6 +1638,7 @@ void RunJob() {
         bool settledNow = false, flip = false;
         bool records = false; // its column records were computed this publish (#3450)
         bool handFlip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
+        std::string diag; // (#3895) RAYLIBGAME_FLUID_DIAG lines for this brick (empty when off)
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1605,6 +1652,7 @@ void RunJob() {
     const bool filmDry = gFilmDryDue.exchange(false); // (#454) this publish dries sleeping bricks' specks (Update sets it every 2 s)
     static int dryPasses = 0; // (#1944) the job's; GPU and CPU count the same passes
     const bool filmThin = filmDry && ++dryPasses % kFilmThinEvery == 0; // and every 20 s thins their films a unit
+    static const bool fluidDiag = EnvFlag("RAYLIBGAME_FLUID_DIAG"); // (#3895) what holds leftover water; off by default
     auto publishBrick = [&](PubOut& out) {
             Brick& b = *out.b;
             // (#454) Films dry in sleeping bricks too: a film under the spread limit never moves, and the kernels' evaporation
@@ -1613,6 +1661,7 @@ void RunJob() {
             // less go, every 20 s films and shallow puddles on the ground lose a unit (#1944). Deeper pools stay.
             static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // (tests: water accounting)
             static const bool soilSoak = EnvFlag("RAYLIBGAME_SOAK"); // (#3681) off: films dry as before
+            if (fluidDiag) FluidDiagBrick(b, filmThin, out.diag); // (#3895) before the dry pass: the gates see the fill it sees
             if (!b.active && !noEvap && filmDry) {
                 bool dried = false;
                 const int shallowUnits = (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize()); // (#1944)
@@ -1851,6 +1900,7 @@ void RunJob() {
             }
         }
     }
+    if (fluidDiag) { for (const PubOut& out : outs) fputs(out.diag.c_str(), stdout); fflush(stdout); } // (#3895) lines in brick order, after the parallel pass
     std::vector<std::shared_ptr<WaterField::SiteMap>> pubMaps(sites.size());
     for (PubOut& out : outs) {
         const Brick& b = *out.b;
@@ -5237,5 +5287,30 @@ TEST(Fluid, SoakDryStepSoilsFilmsThinEveryPass) {
     EXPECT_TRUE(DryStep(3, true, false));
     EXPECT_TRUE(DryStep(3, false, true));   // (#3681) on soil with RAYLIBGAME_SOAK: every pass
     EXPECT_TRUE(DryStep(9, false, true));
+}
+
+TEST(FluidLeftoverDiag, SettledDeepColumnReportsBothGates) {
+    Brick b; // (#3895) settled brick, 2 cells deep: deep cell waterover, film above noground
+    b.active = false; b.settled = true;
+    b.fill[Idx(2, 3, 4)] = 30;      // deep cell: not a film (30 >= kindMinSpread 10), water over it
+    b.fill[Idx(2, 3, 5)] = 5;       // film cell above: 5 < 10
+    b.flags[Idx(2, 3, 3)] = kSolid; // the ground below the column
+    std::string out;
+    FluidDiagBrick(b, true, out);   // filmThin = true
+    EXPECT_NE(out.find("[fluid-diag] brick (0,0,0) units=35 active=0 settled=1 winTicks=0 winColN=0\n"), std::string::npos);
+    EXPECT_NE(out.find("cell (2,3,4) fill=30"), std::string::npos);
+    EXPECT_NE(out.find("gate=waterover"), std::string::npos);
+    EXPECT_NE(out.find("cell (2,3,5) fill=5"), std::string::npos);
+    EXPECT_NE(out.find("gate=noground"), std::string::npos);
+}
+
+TEST(FluidLeftoverDiag, WaterOnShutBedHasNoGround) {
+    Brick b; // (#3895) film cell on a ground-share bed (shut > 0, not kSolid): ground gate sees no ground
+    b.fill[Idx(1, 1, 2)] = 5;
+    b.shut[Idx(1, 1, 1)] = 120; // the bed: partly ground, flags 0 (not kSolid)
+    std::string out;
+    FluidDiagBrick(b, false, out);
+    EXPECT_NE(out.find("[fluid-diag] brick (0,0,0) units=5 active=1 settled=0 winTicks=0 winColN=0\n"), std::string::npos);
+    EXPECT_NE(out.find("cell (1,1,2) fill=5 kind=0 shut=0 soil=0 film=1 gate=noground below=0 above=0"), std::string::npos);
 }
 #endif
