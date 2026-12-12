@@ -1385,6 +1385,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   defender's latency, up to about 150 ms (GUESS) (#3685).
 - **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
   testing; IP and dedicated servers stay (#323).
+- **Multiplayer is as seamless as single player (user, 2026-12-12, #3907):** practically every "currently host only"
+  behaviour gets fixed so joined players get the same game (e.g. food spoiling, #3906; flares, #2079). Don't park a
+  host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
+  batch. Host authority itself and server admin commands stay with the host.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
