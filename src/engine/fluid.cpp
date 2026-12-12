@@ -16,6 +16,7 @@
 #include "simclock.h"
 #include "glcaps.h"
 #include "gputimer.h"
+#include "plantedfault.h"
 #include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -3667,6 +3668,7 @@ static void CrustLava() {
     static long long nextScan = 0;
     if (gCrustTicks < nextScan) return;
     nextScan = gCrustTicks + kCrustEveryTicks;
+    if (PlantedFault("fluid-lava-no-crust")) return; // (#3715) planted fault: lava touching water never crusts
     int lava = -1;
     for (int k = 0; k < (int)kinds.size(); ++k) if (kinds[k].id == "lava") lava = k;
     if (lava < 0) return;

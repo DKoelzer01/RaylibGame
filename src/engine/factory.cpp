@@ -22,6 +22,7 @@
 #include "simclock.h"
 #include "scene.h"
 #include "envflag.h"
+#include "plantedfault.h"
 #include <raymath.h>
 
 #include <raylib.h>
@@ -3827,6 +3828,7 @@ std::vector<std::string> Factory::ReadSaved(FILE* f) {
 
 void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) {
     LoadRecipes();
+    if (PlantedFault("saves-load-drops-machine-state")) return; // (#3715) planted fault: the load drops what the machines hold
     std::lock_guard<std::mutex> lock(simMutex);
     for (const std::string& line : lines) {
         std::stringstream ss(line);
