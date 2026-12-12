@@ -1412,6 +1412,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   unclaimed open); the host validates and runs plans.
 - **Order:** site stage (inside building round 3, #3563), work orders, roads, bridges, machine groups, dams, production
   lines. Design now; the rest builds after round 3.
+- **Who plans, by phase (G1-G7 on #3981):** phase I, designed plans come only from NPCs (the model is reached only
+  through them), plus simple non-AI marked orders (flatten, dig, clear) for colonists; phase II, drones build
+  blueprints but plan nothing; phase III, a planner machine plans without NPCs, limited by a compute budget from the
+  storage network plus energy, and its layouts are plain. Quality order: the player's blueprints, then skilled NPCs,
+  then the planner machine.
+- **Roles:** builders design non-tech work and build every plan; engineers design tech and install machines;
+  arcanists (name TBD) design magic structures and works and enchant them. Skill and style traits shape NPC designs.
+  These are colony job kinds in #3181, not a separate system.
 
 ## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
 
