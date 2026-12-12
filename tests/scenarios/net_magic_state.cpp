@@ -72,7 +72,7 @@ SCENARIO("net/magic-state") {
             if (c.clock - S.gaveAt > 10.0) c.fail("bob didn't hear his magic state within 10 s");
             return false;
         }
-        c.lt("s from the host's change to bob's state (sent within a second)", c.clock - S.gaveAt, 3.0);
+        c.lt("s from the host's change to bob's state (sent within a second)", c.clock, 3.0); // (#3539) the host's change was the last step's last frame: this step's clock is the wait (a stamp from that step is on another clock)
         c.near("bob's pool", S.bob.magic.pool, 62.5, 0.1);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
