@@ -1418,7 +1418,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   storage network plus energy, and its layouts are plain. Quality order: the player's blueprints, then skilled NPCs,
   then the planner machine.
 - **Roles:** builders design non-tech work and build every plan; engineers design tech and install machines;
-  arcanists (name TBD) design magic structures and works and enchant them. Skill and style traits shape NPC designs.
+  artificers design magic structures and works and enchant them. Skill and style traits shape NPC designs.
   These are colony job kinds in #3181, not a separate system.
 
 ## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
