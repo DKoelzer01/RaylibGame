@@ -738,6 +738,7 @@ static void NetClient_SendSteps(NetClient& c) {
         if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
         MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
         s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
+        s.aboard = it->aboard; // (#3701) a rider's seat pose, flagged
         m.steps.push_back(s);
     }
     NetWriter w; NetWrite(w, m);
