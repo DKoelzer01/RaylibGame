@@ -1,5 +1,6 @@
 // water/shallow-leftovers: 0.1 m^3 poured on flat sandbox ground; the shallow leftovers must not persist.
 // Asserts within 300 s of fluid time: no film left (CellFill>=3), at most 2 speck cells (CellFill 1-2), under 1 L held.
+// (#3895) the wait stops when the leftover volume stays under 0.0005 m^3 for 5 s, or at 300 s.
 #include "scenario.h"
 #include "fluid.h"
 #include "waterfield.h"
@@ -14,7 +15,7 @@ struct State {
     double gy = 0;
     long long tick0 = -1;
     Fluid::Ledger l0{};
-    double v0 = 0, nextSample = 2.0, filmZeroAt = -1;
+    double v0 = 0, nextSample = 2.0, filmZeroAt = -1, lowSince = -1;
     int films = -1, specks = -1, samples = 0, maxFilms = 0;
 } S;
 }
@@ -61,12 +62,32 @@ SCENARIO("water/shallow-leftovers") {
                     else if (f >= 1) ++S.specks;
                 }
             }
+            // (#3895) local up is ~61 deg off world y: the plane at y=gy+0.1 crosses the wet layer in a thin strip.
+            // Also scan a box around S.at (+-2 m x/z, +-1.25 m y, 0.25 m steps); a shared cell counts twice.
+            for (int ix = -8; ix <= 8; ++ix) {
+                for (int iy = -5; iy <= 5; ++iy) {
+                    for (int iz = -8; iz <= 8; ++iz) {
+                        const Vector3 p = { S.at.x + ix * 0.25f, S.at.y + iy * 0.25f, S.at.z + iz * 0.25f };
+                        const int f = WaterField::CellFill(*WaterField::Current(), c.body->id, p, 0);
+                        if (f >= 3) ++S.films;
+                        else if (f >= 1) ++S.specks;
+                    }
+                }
+            }
             S.maxFilms = std::max(S.maxFilms, S.films);
             if (S.films == 0 && S.filmZeroAt < 0) S.filmZeroAt = t;
         }
-        if ((S.filmZeroAt >= 0 && t - S.filmZeroAt >= 10.0)) return true;
+        // (#3895) stop on the water, not films==0 + 10 s: the dry pass removes one unit per 2 s, so ~0.016 m^3
+        // was still held at films==0. Volume only falls; the 5 s hold is a margin.
+        const double left = Fluid::GetStats().volume - S.v0;
+        if (left < 0.0005) {
+            if (S.lowSince < 0) S.lowSince = t;
+            else if (t - S.lowSince >= 5.0) return true;
+        } else {
+            S.lowSince = -1;
+        }
         if (t >= 300.0) return true;
-        c.waitingFor(TextFormat("fluid time %.0f s, films %d, specks %d", t, S.films, S.specks));
+        c.waitingFor(TextFormat("fluid time %.0f s, left %.4f m^3, films %d, specks %d", t, left, S.films, S.specks));
         return false;
     });
 
