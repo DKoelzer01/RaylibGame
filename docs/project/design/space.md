@@ -60,7 +60,7 @@ UV):
 - 8 Orbit and Luna: stations, the pressure-seal module, Luna landings, regolith and helium-3, ring mining. Milestone: a
   crewed station with a working module.
 - 9 The Belt: interplanetary transfers, the manoeuvre planner, asteroid capture and mining; EV. Milestone: a Belt outpost.
-- 10 Tempest and fusion: gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
+- 10 First wave (Tempest, Ashfall, Glacies in any order): gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
 - 11 Ashfall: heat and thirst gear, thorium and lithium; LuV. Milestone: a self-sufficient Ashfall base.
 - 12 the cold worlds: Frost (submersibles, vents) and Glacies; ZPM. 13 Cinder: heat-shielded landers; UV.
 - 14 Vigil: the relic, its guardians, the interstellar research line. 15 Interstellar: the first jump.
