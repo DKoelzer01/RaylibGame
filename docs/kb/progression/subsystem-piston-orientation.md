@@ -5,7 +5,7 @@ kind: subsystem
 area: progression
 topics: [orientation, rotation, piston]
 sources: [src/engine/plots.h:IsRotationPart, src/engine/plots.cpp:Orientation, src/engine/rotationplot.cpp:RotationPlot_Describe, "#3839", "#1269"]
-paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/rotationplot.cpp, src/engine/rotationplot.h]
+paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/contraption.cpp, src/engine/rotationplot.cpp, src/engine/rotationplot.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-12 2514bd7c delegate-p2-3893
@@ -14,6 +14,8 @@ status: draft
 The piston (#3839) is data only on staging: `Piston`, the last PartType before Count, "extends a body with rotation
 power" — no orientation behaviour for it yet; the PartPiston test in src/engine/plots.cpp pins its position, save
 names and footprint. Orientation lives on the part: `Part::orient` (uint8_t, 0..23), src/engine/plots.h.
+
+The `Part` struct (src/engine/plots.h) carries no powered or state field, so `Piston` has no powered state of its own on staging. The rotation network's real state lives in the factory's `RotationPlot` (src/engine/rotationplot.cpp) and is unreachable from src/engine/contraption.cpp, which sees only a `Plot`. A plot-local power approximation for a piston is therefore face-adjacency plus `IsRotationPart`: any face-neighbour of any footprint cell of the anchor (`Plot::Footprint`, and `Plot::partAt`, which returns -1 for an empty cell) whose type satisfies `IsRotationPart`. True rotation-network power needs factory-side plumbing; a shaft that is adjacent but not turning still counts as powered under this approximation.
 
 `Orientation(int index)` (src/engine/plots.cpp) is one of the 24 axis-aligned rotations: a 3x3 row-major integer
 matrix, index 0 the identity. `RotateOrientation(index, axis)` turns a further 90 degrees about plot axis 0/1/2.

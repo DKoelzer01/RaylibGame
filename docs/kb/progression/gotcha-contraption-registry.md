@@ -15,7 +15,7 @@ status: draft
 
 **Cause.** The registry is a file-scope static in src/engine/contraption.cpp: `static std::vector<Contraption>
 gContraptions` — the registered bodies, in assembly order (#3839). `Contraption_Assemble` fills `out.parts` with
-`ConnectedParts` and pushes the body when `assembled`; `Contraption_Disassemble(Plot&, Contraption&)` erases the first
+`ConnectedParts`, sets `out.assembled = !out.parts.empty()` and only then `push_back`s a copy into `gContraptions` — so any per-body state (e.g. a piston's axis or power) must be filled in before that push for the registered copy to carry it. File-local helpers live in the anonymous namespace at the top of the file (precedent: `Conducts()`), which the same-file unit tests can call directly. `Contraption_Disassemble(Plot&, Contraption&)` erases the first
 entry whose plotId and anchor match, clears its parts and returns whether it found one; `Contraption_All()` hands out
 the const vector; `Contraption_Update`, `Contraption_Save` and `Contraption_LoadLine` are stubs. The unit tests that
 read the registry are in the same file (its RAYLIBGAME_UNIT_TESTS block), so no other translation unit can see it.
