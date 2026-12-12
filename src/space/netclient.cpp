@@ -365,6 +365,7 @@ namespace {
                     std::vector<std::pair<int, std::string>> anvils; anvils.reserve(s.anvils.size()); // (#3913) the piece drawn on each anvil
                     for (const auto& a : s.anvils) anvils.push_back({ (int)a.first, a.second });
                     Factory::SetRemoteAnvils(b->id, s.plot, anvils);
+                    Factory::SetRemoteStalled(b->id, s.plot, std::vector<int>(s.stalled.begin(), s.stalled.end()), std::vector<int>(s.unpowered.begin(), s.unpowered.end())); // (#3914)
                 }
                 return;
             }

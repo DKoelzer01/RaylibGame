@@ -725,6 +725,7 @@ std::map<Factory::MachineKey, MachineView> remoteViews;
 std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
 FactoryStats stats;
 
 std::thread simThread;
@@ -3975,13 +3976,13 @@ std::vector<std::pair<int, std::string>> Factory::AnvilWorkpieces(uint64_t body,
 }
 std::vector<int> Factory::StalledParts(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> v(viewMutex);
-    if (remoteMode) return {}; // (not replicated yet: a joined client hears only working and idle)
+    if (remoteMode) { auto it = remoteStalledByPlot.find({ body, plot }); return it == remoteStalledByPlot.end() ? std::vector<int>{} : it->second; } // (#3914) the host's list
     auto it = stalledByPlot.find({ body, plot });
     return it == stalledByPlot.end() ? std::vector<int>{} : it->second;
 }
 std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> v(viewMutex);
-    if (remoteMode) return {}; // (not replicated yet, as StalledParts)
+    if (remoteMode) { auto it = remoteUnpoweredByPlot.find({ body, plot }); return it == remoteUnpoweredByPlot.end() ? std::vector<int>{} : it->second; } // (#3914) the host's list
     auto it = unpoweredByPlot.find({ body, plot });
     return it == unpoweredByPlot.end() ? std::vector<int>{} : it->second;
 }
@@ -3989,6 +3990,7 @@ void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
+    remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -4006,6 +4008,11 @@ void Factory::SetRemoteAnvils(uint64_t body, uint32_t plot, const std::vector<st
     std::lock_guard<std::mutex> v(viewMutex);
     remoteAnvilsByPlot[{ body, plot }] = anvils; // (#3913) the host's whole list replaces the plot's
 }
+void Factory::SetRemoteStalled(uint64_t body, uint32_t plot, const std::vector<int>& stalled, const std::vector<int>& unpowered) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    remoteStalledByPlot[{ body, plot }] = stalled;
+    remoteUnpoweredByPlot[{ body, plot }] = unpowered;
+} // (#3914) the host's whole lists replace the plot's
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&) { return cursorSink; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -4949,6 +4956,23 @@ TEST(Factory, AJoinedClientDrawsTheHostsAnvilWorkpiece) {
     EXPECT_EQ(Factory::Workpiece(7, 95, 3), "iron_bloom");
     Factory::SetRemote(false);
     EXPECT_EQ(Factory::Workpiece(7, 94, 3), "") << "offline again: the local sim, and nothing on it";
+}
+
+// (#3914) A joined client hears the host's stalled and unpowered parts for each plot; the host's whole lists replace the
+// plot's, and another plot's lists never leak in.
+TEST(Factory, AJoinedClientHearsTheHostsStalledAndUnpoweredParts) {
+    Factory::SetRemote(true);
+    EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "no list yet";
+    Factory::SetRemoteStalled(7, 94, { 3, 8 }, { 8 });
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 3, 8 }));
+    EXPECT_EQ(Factory::UnpoweredParts(7, 94), (std::vector<int>{ 8 }));
+    Factory::SetRemoteStalled(7, 94, { 5 }, {});
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "whole lists replace the plot's";
+    EXPECT_TRUE(Factory::UnpoweredParts(7, 94).empty());
+    Factory::SetRemoteStalled(7, 95, { 3 }, { 3 });
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "another plot stays its own";
+    Factory::SetRemote(false);
+    EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "offline again";
 }
 
 // (#2071) Drills share their deposit's finite pool: two miners 20 m apart mine a 20-unit pool at grade 1.5 (30 ore between

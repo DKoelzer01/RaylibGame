@@ -615,6 +615,7 @@ namespace {
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStalledSent, machineUnpoweredSent; // (#3914) (session, (body, plot)) -> the stalled / unpowered lists last sent
     // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
     // message to that player. When it says yes, `sent` and `last` become what the message carries.
     bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
@@ -622,6 +623,7 @@ namespace {
         sent = parts; last = now;
         return true;
     }
+    bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -729,9 +731,13 @@ namespace {
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
                     std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
                     auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
-                    if (!StatesOut(sent, parts, lastAnvils, anvils)) continue;
+                    std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
+                    std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
+                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }];
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); if (!workOut && !stalledOut && !unpoweredOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
+                    s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     SendMsg(conn, s);
                 }
             }
@@ -3785,6 +3791,15 @@ TEST(HostServer, MachineStatesGoOutWhenTheAnvilsChange) {
     EXPECT_TRUE(StatesOut(sent, parts2, last, none)) << "only the parts changed";
     EXPECT_EQ(sent, parts2) << "the parts last sent are recorded";
     EXPECT_FALSE(StatesOut(sent, parts2, last, none)) << "and nothing goes out again";
+}
+
+// (#3914) A plot's stalled or unpowered list going out again when that list changed since the last message.
+TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
+    std::vector<int> sent{ 3, 8 };
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3, 8 })) << "unchanged: no message";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
