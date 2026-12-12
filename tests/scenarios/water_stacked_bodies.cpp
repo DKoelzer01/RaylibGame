@@ -39,7 +39,8 @@ bool PourAndSettle(ScenarioCtx& c, int& pours, const char* which) {
     if (S.tick0 < 0 && Fluid::GetLedger().poured - S.l0.poured >= 2.85) S.tick0 = Fluid::GetStats().ticks;
     const double ft = S.tick0 < 0 ? 0.0 : (double)(Fluid::GetStats().ticks - S.tick0) * 0.025;
     c.waitingFor(TextFormat("fluid time %.0f of 20 s since %s pour (m^3 poured %.2f)", ft, which, Fluid::GetLedger().poured - S.l0.poured));
-    return S.tick0 >= 0 && ft >= 20.0;
+    // The fluid tick counter stops once every brick sleeps (a settled pool), so asleep after 5 s counts as the 20 s too.
+    return S.tick0 >= 0 && (ft >= 20.0 || (ft >= 5.0 && Fluid::Asleep()));
 }
 }
 

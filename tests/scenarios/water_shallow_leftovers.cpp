@@ -14,7 +14,7 @@ struct State {
     double gy = 0;
     long long tick0 = -1;
     Fluid::Ledger l0{};
-    double v0 = 0, nextSample = 10.0, filmZeroAt = -1;
+    double v0 = 0, nextSample = 2.0, filmZeroAt = -1;
     int films = -1, specks = -1, samples = 0, maxFilms = 0;
 } S;
 }
@@ -45,7 +45,9 @@ SCENARIO("water/shallow-leftovers") {
             S.tick0 = Fluid::GetStats().ticks;
         }
         const double t = (double)(Fluid::GetStats().ticks - S.tick0) * 0.025;
-        if (t >= S.nextSample) {
+        // The tick counter stops once every brick sleeps: a sleeping pool is final, so take a last sample and report it.
+        const bool asleep = t >= 2.0 && Fluid::Asleep();
+        if (t >= S.nextSample || asleep) {
             S.nextSample += 5.0;
             ++S.samples;
             S.films = 0;
@@ -62,7 +64,7 @@ SCENARIO("water/shallow-leftovers") {
             S.maxFilms = std::max(S.maxFilms, S.films);
             if (S.films == 0 && S.filmZeroAt < 0) S.filmZeroAt = t;
         }
-        if (S.filmZeroAt >= 0 && t - S.filmZeroAt >= 10.0) return true;
+        if (asleep || (S.filmZeroAt >= 0 && t - S.filmZeroAt >= 10.0)) return true;
         if (t >= 300.0) return true;
         c.waitingFor(TextFormat("fluid time %.0f s, films %d, specks %d", t, S.films, S.specks));
         return false;
