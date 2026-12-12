@@ -15,6 +15,7 @@
 #include <sstream>
 
 ItemDB itemDB;
+int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
 // (inventory: the local PlayerSession's, src/space/playersession.cpp, #313)
 
 namespace {
@@ -300,15 +301,26 @@ static float MixHeat(int64_t a, float ha, int64_t b, float hb) {
     return a + b > 0 ? (float)(((double)a * ha + (double)b * hb) / (double)(a + b)) : 0.0f;
 }
 
+static int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
+    if (fa < 0) return fb;
+    if (fb < 0) return fa;
+    return a + b > 0 ? (int64_t)(((double)a * fa + (double)b * fb) / (double)(a + b)) : -1; }
+
 void Inventory::cool(float dt) {
     if (dt <= 0.0f) return;
     for (InvSlot& s : slots) if (s.heat > 0.0f) s.heat = std::max(0.0f, s.heat - dt / kCoolSeconds);
 }
 
+void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
+        if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
+
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit) {
     if (amount <= 0.0 || id.empty()) return 0.0;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
+    const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
+    const int64_t fresh = fdays > 0 ? fdays * Inventory::kTicksPerDay : -1;
     // Tools and blocks come in whole units.
     int64_t left = KindOf(id) == ItemKind::Resource ? ToCenti(amount) : (int64_t)floor(amount + 1e-6) * 100;
     const int64_t cap = (int64_t)StackLimit(id) * 100;
@@ -317,7 +329,7 @@ double Inventory::addAmount(const std::string& id, double amount, float heat, bo
         if (left <= 0) break;
         if (s.empty() || s.id != id || s.hasData()) continue; // (#1446) plain stacks only
         const int64_t put = std::min(left, cap - s.centi);
-        if (put > 0) { s.heat = MixHeat(s.centi, s.heat, put, heat); s.centi += put; left -= put; }
+        if (put > 0) { s.freshLeft = MixFresh(s.centi, s.freshLeft, put, fresh); s.heat = MixHeat(s.centi, s.heat, put, heat); s.centi += put; left -= put; }
     }
     // Then empty cells: tools first take an empty hotbar cell (they go to hand, as the old hotbar bound new tools), the
     // rest fill the main grid and only then the hotbar (#209).
@@ -326,7 +338,7 @@ double Inventory::addAmount(const std::string& id, double amount, float heat, bo
             InvSlot& s = slots[i];
             if (!s.empty()) continue;
             const int64_t put = std::min(left, cap);
-            s.id = id; s.centi = put; s.heat = heat; s.data.clear(); left -= put;
+            s.id = id; s.centi = put; s.heat = heat; s.data.clear(); s.freshLeft = fresh; left -= put;
         }
     };
     const bool tool = KindOf(id) == ItemKind::Tool;
@@ -503,6 +515,7 @@ void Inventory::swapSlots(int a, int b) {
         const int64_t cap = (int64_t)StackLimit(from.id) * 100;
         const int64_t put = std::min(from.centi, cap - to.centi);
         to.heat = MixHeat(to.centi, to.heat, put, from.heat); // #580
+        to.freshLeft = MixFresh(to.centi, to.freshLeft, put, from.freshLeft); // (#3802)
         to.centi += put; from.centi -= put;
         if (from.centi <= 0) from = InvSlot{};
         return;
@@ -513,11 +526,14 @@ void Inventory::swapSlots(int a, int b) {
 void Inventory::sort() {
     std::unordered_map<std::string, int64_t> total;
     std::unordered_map<std::string, double> heatSum; // #580: each item keeps its average heat
+    std::unordered_map<std::string, int64_t> freshCenti; // (#3802) tracked hundredths per item
+    std::unordered_map<std::string, double> freshSum;    // (#3802) amount x ticks left, per item
     std::vector<InvSlot> own;                          // (#1446) items with data: each keeps its cell's contents, first in id order
     for (int k = 0; k < kGrid; ++k) {
         if (slots[k].empty()) continue;
         if (slots[k].hasData()) { own.push_back(slots[k]); continue; }
         total[slots[k].id] += slots[k].centi; heatSum[slots[k].id] += (double)slots[k].centi * slots[k].heat; // the hotbar stays as it is
+        if (slots[k].freshLeft >= 0) { freshCenti[slots[k].id] += slots[k].centi; freshSum[slots[k].id] += (double)slots[k].centi * slots[k].freshLeft; } // (#3802)
     }
     std::stable_sort(own.begin(), own.end(), [](const InvSlot& x, const InvSlot& y) { return x.id < y.id; });
     std::vector<std::pair<std::string, int64_t>> items(total.begin(), total.end());
@@ -536,6 +552,7 @@ void Inventory::sort() {
         for (int64_t left = it.second; left > 0 && i < (size_t)kGrid; ++i) {
             const int64_t put = std::min(left, cap);
             slots[i].id = it.first; slots[i].centi = put; slots[i].heat = it.second > 0 ? (float)(heatSum[it.first] / (double)it.second) : 0.0f; left -= put;
+            slots[i].freshLeft = freshCenti[it.first] > 0 ? (int64_t)(freshSum[it.first] / (double)freshCenti[it.first]) : -1; // (#3802)
         }
     }
 }
@@ -985,5 +1002,35 @@ TEST_F(InventoryTest, AddInstanceFailsWhenNoCellIsFree) {
     EXPECT_EQ(inv.addInstance("stone", "n=extra"), -1);
     EXPECT_TRUE(inv.overflowed);
     EXPECT_TRUE(inv.grid()[Inventory::kOffHand].empty()) << "never into the off hand";
+}
+
+// (#3802) Food stacks carry the days left on the shelf; when they run out the stack turns to rot.
+TEST_F(InventoryTest, FoodStacksAgeAndTurnToRot) {
+    int (*saved)(const std::string&) = gFoodShelfDays;
+    gFoodShelfDays = [](const std::string& id) { return id == "berries" ? 2 : 0; };
+    Inventory inv;
+    inv.addAmount("berries", 2);
+    EXPECT_EQ(inv.grid()[0].centi, 200);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 2 * Inventory::kTicksPerDay);
+    inv.grid()[1] = { "berries", 400 };
+    inv.grid()[1].freshLeft = Inventory::kTicksPerDay;
+    inv.swapSlots(1, 0);
+    EXPECT_EQ(inv.grid()[0].centi, 600) << "(2 * 2 days + 1 day) / 3 = 5/3 days";
+    EXPECT_EQ(inv.grid()[0].freshLeft, 96000);
+    inv.grid()[2] = { "berries", 200 }; // untracked: no shelf days of its own
+    inv.swapSlots(2, 0);
+    EXPECT_EQ(inv.grid()[0].centi, 800);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 96000) << "an untracked stack keeps what it joined";
+    inv.addAmount("stone", 5);
+    EXPECT_EQ(inv.grid()[1].id, "stone");
+    EXPECT_EQ(inv.grid()[1].freshLeft, -1);
+    inv.spoil(Inventory::kTicksPerDay);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 24000);
+    inv.spoil(24000);
+    EXPECT_EQ(inv.grid()[0].id, "rot");
+    EXPECT_EQ(inv.grid()[0].freshLeft, -1);
+    EXPECT_FLOAT_EQ(inv.grid()[0].heat, 0.0f);
+    EXPECT_EQ(inv.grid()[0].centi, 800);
+    gFoodShelfDays = saved;
 }
 #endif

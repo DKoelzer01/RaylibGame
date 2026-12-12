@@ -60,10 +60,10 @@ UV):
 - 8 Orbit and Luna: stations, the pressure-seal module, Luna landings, regolith and helium-3, ring mining. Milestone: a
   crewed station with a working module.
 - 9 The Belt: interplanetary transfers, the manoeuvre planner, asteroid capture and mining; EV. Milestone: a Belt outpost.
-- 10 Tempest and fusion: gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
-- 11 Ashfall: heat and thirst gear, thorium and lithium; LuV. Milestone: a self-sufficient Ashfall base.
-- 12 the cold worlds: Frost (submersibles, vents) and Glacies; ZPM. 13 Cinder: heat-shielded landers; UV.
-- 14 Vigil: the relic, its guardians, the interstellar research line. 15 Interstellar: the first jump.
+- 10 First wave (Tempest, Ashfall, Glacies and the other first-wave worlds, in any order; names are not tiers): gas skimming, the fusion reactor, radiation shielding; IV. Milestone: a running reactor.
+- 11 First wave, one world done: heat, thirst and cold gear, thorium and lithium; LuV. Milestone: a self-sufficient base on a first-wave world.
+- 12 First wave, a second world done, the late wave opens; ZPM. 13 Late wave (Cinder and others): heat-shielded landers; UV. Voltage stays on Terra, so planet order never changes it.
+- 14 Late wave, a second world done. 15 Vigil: the relic, its guardians, the precursor gate. The first interstellar jump is an untiered epilogue opened by resolving the Vigil.
 - Ruling 2026-12-11 (#3664 (design phases III-IV), #3665 (tier renumbering and voltages); decisions.md "Phases III-IV:
   milestones, numbering and voltages"): one voltage per tier, EV T9, IV T10, LuV T11, ZPM T12, UV T13 (was LuV T12,
   ZPM T13, nothing at T11); the fusion reactor moves from EV to IV (T10). tiers.txt T8-T13 are rewritten to these

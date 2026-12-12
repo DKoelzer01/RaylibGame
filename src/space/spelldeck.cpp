@@ -1,4 +1,5 @@
 #include "spelldeck.h"
+#include <algorithm>
 
 DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r) {
     if (!r.alive) return DeckReason::Dead;
@@ -32,7 +33,7 @@ void Deck_Finish(FocusDeck& d, long long tick, bool noMana, int stepCount, int d
     d.winding = false;
     if (noMana) { d.readyTick = tick + kDeckRetryTicks; return; }   // the pool was too small: nothing spent, the step stays
     ++d.pos;
-    if (d.pos >= stepCount) { d.pos = 0; d.readyTick = tick + Deck_Ticks(rechargeMs); }
+    if (d.pos >= stepCount) { d.pos = 0; d.readyTick = tick + Deck_Ticks(std::max(delayMs, rechargeMs)); }   // (#3695) the wait after the last step is the longer of the two, like Noita
     else d.readyTick = tick + Deck_Ticks(delayMs);
 }
 
@@ -88,6 +89,14 @@ TEST(SpellDeck, DeckAdvancesAndRecharges) {
     Deck_Finish(d, 179, false, 2, 350, 1200);
     EXPECT_EQ(d.pos, 0) << "the last step wraps";
     EXPECT_EQ(d.readyTick, 251) << "the recharge, not the delay";
+}
+
+TEST(SpellDeck, LastStepWaitsTheLongerOfDelayAndRecharge) {
+    FocusDeck d;
+    ASSERT_EQ(Deck_Begin(d, Req()), DeckReason::None);
+    Deck_Finish(d, 129, false, 1, 900, 300);   // (#3695) a focus whose delay outlasts its recharge
+    EXPECT_EQ(d.pos, 0);
+    EXPECT_EQ(d.readyTick, 183) << "129 + Deck_Ticks(max(900, 300)) = 129 + 54, not 129 + 18";
 }
 
 TEST(SpellDeck, SlotSwitchResetsPositionNotReadyTick) {

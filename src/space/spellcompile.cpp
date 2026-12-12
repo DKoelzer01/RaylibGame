@@ -334,6 +334,7 @@ struct Compiler {
             }
         for (auto a = kinds.begin(); a != kinds.end(); ++a) for (auto b = std::next(a); b != kinds.end(); ++b) if (Mana_Cancels(*a, *b)) ++st.dissonancePairs;
         st.windupMs = std::min(2000, (350 + 80 * (st.casts - 1)) * f.windupPermille / 1000);
+        int afterMs = 0;   // (#3695) the longest payload delay of this step, in ms
 
         std::vector<int> tick(plan.nodes.size(), 0);
         for (int i = st.first; i < st.first + st.count; ++i) {
@@ -345,12 +346,13 @@ struct Compiler {
                 for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers) {
                     if (std::find(tr.children.begin(), tr.children.end(), i) == tr.children.end()) continue;
                     if (tr.pulseTick > 0) base = tick[pn.parent] + std::min(tr.pulseTick, life);   // (#2898) in flight, from the launch
-                    else if (tr.token == tokAfter) base += tr.param * kSpellTenthTicks;
+                    else if (tr.token == tokAfter) { base += tr.param * kSpellTenthTicks; afterMs = std::max(afterMs, tr.param * 100); }
                 }
             }
             tick[i] = base + pn.delayTicks;
             st.lastTick = std::max(st.lastTick, tick[i] + pn.lifeTicks);
         }
+        st.windupMs = std::min(2000, st.windupMs + afterMs);   // (#3695) the payload delay is part of the wind-up, cap as before
     }
 
     bool Run() {
@@ -773,6 +775,14 @@ TEST(SpellCompile, LastTickOfANestedAfter) {
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.steps[0].lastTick, 60) << "one second of after, 6 ticks a tenth";
     EXPECT_EQ(r.plan.nodes[0].triggers[0].param, 10);
+}
+
+TEST(SpellCompile, PayloadDelayCountsIntoWindup) {
+    LoadAll();
+    const Result r = Compile(Graph("g1/rt,to,bu,af:10,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Focus("scepter"));
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps[0].casts, 2);
+    EXPECT_EQ(r.plan.steps[0].windupMs, 1559) << "(350 + 80) x 1.3 = 559 plus the after 1 s payload delay (#3695)";
 }
 
 TEST(SpellCompile, DumpIsStable) {
