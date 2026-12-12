@@ -21,8 +21,10 @@ int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
+// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
+// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
-    return !IsShape(t) && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
+    return !IsShape(t) && t != PartType::ValleyRoof && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
 } // namespace
 
@@ -902,6 +904,18 @@ TEST(ItemDBExtra, MagicItemsAddWithoutReplacing) {
     EXPECT_EQ(db.items().size(), withMagic) << "known ids are kept, not added twice";
     EXPECT_EQ(db.find("stone")->name, stoneName);
     EXPECT_FALSE(db.loadExtra("resources/data/no_such_file.txt"));
+}
+
+// (#3727) ValleyRoof is a build piece costed in the build material, not a placeable block item: its cost item
+// (stone_brick, PartCostItem's default) must stay a Resource, or the half-item chisel refund in net/micro-place
+// truncates to zero.
+TEST(ItemDBPartCost, BuildMaterialStaysResource) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const char* item = PartCostItem(PartType::ValleyRoof);
+    ASSERT_STREQ(item, "stone_brick") << "ValleyRoof is costed in build material 0";
+    ASSERT_NE(db.find(item), nullptr);
+    EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "a build piece's cost item must not become a Block";
 }
 
 TEST(ItemDBData, EveryRecipeItemResolves) {
