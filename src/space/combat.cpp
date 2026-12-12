@@ -21,6 +21,8 @@
 #include "armour.h"
 #include "skillplay.h"
 #include "skills.h"
+#include "melee.h"
+#include "menus.h" // (#3684) settings.hitStop and settings.shakeIntensity
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -616,26 +618,76 @@ bool Combat_Drop(PlayerSession& s, const InvSlot& stack) {
 
 int Combat_DroppedPiles() { return (int)graves.size() - Combat_GraveCount(); }
 
-// Hit feel (#165), the local view only: the camera shakes for 0.3 s after a hit, up to 6 cm at 20 damage, and the
-// held tool freezes for 70 ms (a hit-stop the simulation never sees). Reduce motion turns both off.
-static constexpr double kShakeTime = 0.3, kHitStopTime = 0.07;
-static constexpr float kShakeAmplitude = 0.06f; // m
+// (#3684) Trauma camera shake, local view only: hits add trauma (0..1 by damage), trauma decays, the camera
+// shakes with smooth noise on small yaw/pitch/roll offsets, amplitude trauma^2 times the intensity scale.
+// Tuning numbers are GUESS: the reviewer plays it before merging.
+static constexpr float kTraumaDecay = 1.4f;     // (#3684) trauma lost per second (GUESS: full drains in ~0.7 s)
+static constexpr float kShakeMaxAngle = 0.010f; // (#3684) rad per axis at trauma 1, Normal (GUESS: ~0.6 deg)
+static constexpr float kShakeScales[4] = { 0.0f, 0.5f, 1.0f, 1.5f }; // (#3684) Off, Low, Normal, High (GUESS)
 
+// (#3684) Trauma state and math, pure so a unit test pins it: add clamps trauma to 0..1, step decays it linearly,
+// offset(t) is smooth noise (two sines, in [-1,1]) per axis times kShakeMaxAngle * scale * trauma^2.
+struct TraumaShake {
+    float trauma = 0.0f, scale = 1.0f; // trauma 0..1; scale: the intensity setting's multiplier (0: off)
+    void add(float v) { trauma = std::clamp(trauma + v, 0.0f, 1.0f); }
+    void step(float dt) { trauma = std::max(0.0f, trauma - kTraumaDecay * dt); }
+    Vector3 offset(float t) const {
+        auto noise = [](float x, float f1, float f2, float ph) { return 0.6f * sinf(x * f1 + ph) + 0.4f * sinf(x * f2 + 2.7f * ph); }; // rad/s below (GUESS)
+        const float a = kShakeMaxAngle * scale * trauma * trauma;
+        return Vector3{ a * noise(t, 71.0f, 97.0f, 0.3f), a * noise(t, 53.0f, 89.0f, 1.7f), a * noise(t, 61.0f, 83.0f, 2.9f) }; // x yaw, y pitch, z roll (rad)
+    }
+};
+
+static TraumaShake gTrauma;                              // (#3684) the local player's trauma; Combat_Reset clears it
+static double gTraumaAt = -1e9, gTraumaHitAt = -1e9;      // (#3684) last stepped sim time; last hit taken seen
+
+// Hit feel (#165, #3684), the local view only: hits taken add trauma (0..1 by damage) that decays over time;
+// the camera shakes with smooth noise on small yaw/pitch/roll offsets, amplitude trauma^2 times the intensity
+// setting (Reduce motion or Off still turns it off). Combat_HitStop below freezes the held tool (the sim never sees it).
 void Combat_ShakeCamera(Scene& world, const PlayerSession& s, bool reduceMotion) {
-    const double t = SimTime() - s.survival.lastHitAt;
-    if (reduceMotion || t < 0.0 || t > kShakeTime || s.survival.lastHitStrength <= 0.0f) return;
-    const float a = kShakeAmplitude * s.survival.lastHitStrength * (float)(1.0 - t / kShakeTime);
+    const double now = SimTime();
+    gTrauma.step((float)std::clamp(now - gTraumaAt, 0.0, 0.1)); // this frame's dt, capped after a pause
+    gTraumaAt = now;
+    if (s.survival.lastHitAt > gTraumaHitAt && s.survival.lastHitStrength > 0.0f) { // a hit taken since the last frame
+        gTraumaHitAt = s.survival.lastHitAt;
+        gTrauma.add(s.survival.lastHitStrength); // trauma by damage: lastHitStrength is 0..1 (20 damage = 1, set at combat.cpp:285)
+    }
+    gTrauma.scale = kShakeScales[std::clamp(settings.shakeIntensity, 0, 3)];
+    if (reduceMotion || gTrauma.scale <= 0.0f || gTrauma.trauma <= 0.0f) return;
+    const Vector3 o = gTrauma.offset((float)now); // rad, small angles: x yaw, y pitch, z roll
+    const float dist = Vector3Distance(world.camera.position, world.camera.target);
     const Vector3 fwd = Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position));
     const Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, world.camera.up));
-    const float tt = (float)t;
-    const Vector3 off = Vector3Add(Vector3Scale(right, a * sinf(tt * 71.0f)), Vector3Scale(world.camera.up, a * 0.7f * sinf(tt * 53.0f + 1.3f)));
-    world.camera.position = Vector3Add(world.camera.position, off);
-    world.camera.target = Vector3Add(world.camera.target, off);
+    const Vector3 up = Vector3Normalize(Vector3CrossProduct(right, fwd));
+    const Vector3 turned = Vector3Add(fwd, Vector3Add(Vector3Scale(right, o.x), Vector3Scale(up, o.y))); // small-angle turn
+    world.camera.target = Vector3Add(world.camera.position, Vector3Scale(Vector3Normalize(turned), dist));
+    world.camera.up = Vector3Normalize(Vector3Add(world.camera.up, Vector3Scale(right, o.z))); // roll tilt
+}
+
+// (#3684) The hit-stop's length in seconds. GUESS: a 40 ms floor, +2 ms per damage point, +15 ms per kg, capped at
+// 160 ms; the intensity setting scales it (Off 0, Low 0.5, Normal 1, High 1.5).
+static float HitStopSeconds(float damage, float massKg, int intensity) {
+    const float f[4] = { 0.0f, 0.5f, 1.0f, 1.5f };
+    const float ms = std::clamp(40.0f + damage * 2.0f + massKg * 15.0f, 40.0f, 160.0f);
+    return ms * 0.001f * f[std::clamp(intensity, 0, 3)];
+}
+
+// (#3684) Held item's mass in kg: composed -> Composed_Stats weight (#1220); else class poise x 0.1 (GUESS).
+static float HeldMassKg(const PlayerSession& s) {
+    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
+    if (const ComposedClass* cc = Composed_Class(h.id))
+        if (cc->role == "weapon" || cc->role == "both") return Composed_Stats(h.id, h.data).weight;
+    return Weapon_Spec(Weapon_ClassOf(h.id)).poise * 0.1f;
 }
 
 bool Combat_HitStop(const PlayerSession& s, bool reduceMotion) {
-    const double t = SimTime() - s.survival.lastHitAt, dealt = SimTime() - s.survival.lastDealtAt; // (#1216) and hits landed
-    return !reduceMotion && ((t >= 0.0 && t < kHitStopTime && s.survival.lastHitStrength > 0.0f) || (dealt >= 0.0 && dealt < kHitStopTime));
+    if (reduceMotion) return false;
+    const double t = SimTime() - s.survival.lastHitAt, dealt = SimTime() - s.survival.lastDealtAt; // (#1216)
+    const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
+    // (#3684) Hit landed: held weapon's damage and mass; hit taken: strength (20 damage = 1, survival.h:75).
+    const float durDealt = HitStopSeconds(Weapon_BaseDamage(h.id, h.data), HeldMassKg(s), settings.hitStop);
+    const float durTaken = HitStopSeconds(s.survival.lastHitStrength * 20.0f, 0.0f, settings.hitStop);
+    return (t >= 0.0 && t < durTaken && s.survival.lastHitStrength > 0.0f) || (dealt >= 0.0 && dealt < durDealt);
 }
 
 void Combat_DrawGraves(Scene& world) {
@@ -696,7 +748,7 @@ void Combat_DrawGraves(Scene& world) {
     }
 }
 
-void Combat_Reset() { graves.clear(); graveCounter = 0; dropCounter = 0; }
+void Combat_Reset() { graves.clear(); graveCounter = 0; dropCounter = 0; gTrauma = TraumaShake{}; gTraumaAt = -1e9; gTraumaHitAt = -1e9; } // (#3684) a new world: no trauma
 
 // (#1730) A pile's or grave's item as one save token: "id", or "id|record" for an item with its own data (ItemData
 // records hold no spaces or '|'; older saves have only the id, so they still load).
@@ -1598,5 +1650,62 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
     Combat_RefreshArmour(sv, 0.0f);
     const DamageResult r2 = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
+}
+
+// (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.
+TEST(Combat, HitStopScalesWithDamageAndMass) {
+    EXPECT_NEAR(HitStopSeconds(0.0f, 0.0f, 2), 0.040f, 1e-6f);      // dagger tap: the floor
+    EXPECT_NEAR(HitStopSeconds(3.0f, 0.5f, 2), 0.0535f, 1e-6f);     // knife: 40 + 6 + 7.5 ms
+    EXPECT_NEAR(HitStopSeconds(30.0f, 3.0f, 2), 0.145f, 1e-6f);     // hammer: 40 + 60 + 45 ms
+    EXPECT_LT(HitStopSeconds(3.0f, 0.5f, 2), HitStopSeconds(30.0f, 3.0f, 2));
+    EXPECT_NEAR(HitStopSeconds(100.0f, 10.0f, 2), 0.160f, 1e-6f);   // the cap
+    EXPECT_FLOAT_EQ(HitStopSeconds(30.0f, 3.0f, 0), 0.0f);          // Off
+    EXPECT_NEAR(HitStopSeconds(30.0f, 3.0f, 1), 0.0725f, 1e-6f);    // Low: half
+    EXPECT_NEAR(HitStopSeconds(30.0f, 3.0f, 3), 0.2175f, 1e-6f);    // High: x1.5
+}
+
+TEST(Combat, HitStopLongerPause) { // (#3684) heavy weapon pause outlives the old fixed 70 ms; empty hands don't
+    UnitTest::EnsureItemDB();
+    const int saved = settings.hitStop;
+    settings.hitStop = 3; // High
+    PlayerSession s;
+    s.survival.lastDealtAt = SimTime() - 0.09; // 90 ms ago
+    EXPECT_FALSE(Combat_HitStop(s, false)); // empty hands: 77 ms, over
+    s.inventory.grid()[Inventory::kGrid + s.hotbar.selected] = InvSlot{ "iron_hammer", 1 };
+    EXPECT_TRUE(Combat_HitStop(s, false));  // hammer: 2.0 kg (Mace poise 20); 111 ms, still in
+    settings.hitStop = saved;
+}
+
+// (#3684) Trauma shake: add clamps to 0..1, decay is linear and floors at 0; the scale table is Off/Low/Normal/High.
+TEST(TraumaShake, AddClampsAndDecaysLinearly) {
+    TraumaShake x;
+    x.add(0.6f); EXPECT_NEAR(x.trauma, 0.6f, 1e-6f);
+    x.add(0.8f); EXPECT_NEAR(x.trauma, 1.0f, 1e-6f);            // clamps at 1
+    x.step(0.5f); EXPECT_NEAR(x.trauma, 1.0f - kTraumaDecay * 0.5f, 1e-5f); // linear decay
+    x.step(10.0f); EXPECT_NEAR(x.trauma, 0.0f, 1e-6f);          // floors at 0
+    x.add(-1.0f); EXPECT_NEAR(x.trauma, 0.0f, 1e-6f);           // add never goes below 0
+    EXPECT_FLOAT_EQ(kShakeScales[0], 0.0f); EXPECT_FLOAT_EQ(kShakeScales[1], 0.5f);
+    EXPECT_FLOAT_EQ(kShakeScales[2], 1.0f); EXPECT_FLOAT_EQ(kShakeScales[3], 1.5f);
+}
+TEST(TraumaShake, OffsetIsSquaredTraumaSmoothNoise) {
+    TraumaShake x; // scale 1
+    EXPECT_NEAR(Vector3Length(x.offset(0.7f)), 0.0f, 1e-6f); // no trauma: no shake
+    x.add(1.0f);
+    const Vector3 full = x.offset(0.7f);
+    EXPECT_LE(Vector3Length(full), 2.0f * kShakeMaxAngle);          // noise in [-1,1]: |offset| <= sqrt(3)*kShakeMaxAngle
+    x.step(10.0f); x.add(0.5f);
+    const Vector3 half = x.offset(0.7f);
+    EXPECT_NEAR(Vector3Length(half), Vector3Length(full) * 0.25f, 1e-4f); // squared: half trauma, quarter amplitude
+    x.scale = 0.5f;
+    EXPECT_NEAR(Vector3Length(x.offset(0.7f)), Vector3Length(half) * 0.5f, 1e-4f); // scale is linear
+    EXPECT_LT(Vector3Distance(x.offset(0.701f), x.offset(0.7f)), 0.05f * kShakeMaxAngle); // smooth: 1 ms barely moves it
+}
+TEST(TraumaShake, ResetClearsTraumaState) { // (#3684) a new world starts with no shake
+    gTrauma.add(1.0f); gTrauma.scale = 1.5f; gTraumaAt = 5.0; gTraumaHitAt = 4.0;
+    Combat_Reset();
+    EXPECT_FLOAT_EQ(gTrauma.trauma, 0.0f);
+    EXPECT_FLOAT_EQ(gTrauma.scale, 1.0f);
+    EXPECT_DOUBLE_EQ(gTraumaAt, -1e9);
+    EXPECT_DOUBLE_EQ(gTraumaHitAt, -1e9);
 }
 #endif
