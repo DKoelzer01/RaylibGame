@@ -914,6 +914,22 @@ TEST(ItemDBData, EveryRecipeItemResolves) {
     }
 }
 
+TEST(ItemDBData, TubeItemAndRecipeLoad) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("tube"), nullptr) << "the tube item loads";
+    EXPECT_EQ(db.find("tube")->name, "Tube");
+    const Recipe* r = nullptr;
+    for (const Recipe& rc : db.recipes()) if (rc.output == "tube") r = &rc;
+    ASSERT_NE(r, nullptr) << "the tube recipe loads";
+    EXPECT_EQ(r->outputCount, 2);
+    ASSERT_EQ(r->inputs.size(), 2u);
+    int steel = 0, glass = 0;
+    for (const auto& in : r->inputs) { if (in.first == "steel_plate") steel = in.second; if (in.first == "glass") glass = in.second; }
+    EXPECT_EQ(steel, 2);
+    EXPECT_EQ(glass, 1);
+}
+
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
 TEST_F(InventoryTest, ItemsWithDataStaySeparateAndAreNeverSpent) {
     Inventory inv;
