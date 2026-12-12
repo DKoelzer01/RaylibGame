@@ -2706,20 +2706,24 @@ bool LodQuiet(const Brick& b) {
     for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && o->changed) return false;
     return true;
 }
-// (#3757) Focus: the player's body-local metres. Fluid::Update sets it on the main thread before the step job is
-// submitted (none runs then); the job reads it under simMx and never reads the world.
-struct { uint64_t body = 0; DVec3 local{}; bool set = false; } gCpuFocus;
+std::vector<Fluid::Focus> gCpuFoci;
+std::function<std::vector<Fluid::Focus>()> gCpuFocusSource; // set once by the host, main thread only
 bool gCpuFar = EnvFlag("RAYLIBGAME_CPU_FAR"); // far bricks step every 4th tick: off by default (#3757)
 double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
-// Far when the centre is over kFarMetres from the focus, on the focus's body. Guards as LodQuiet: a changed brick,
-// or one beside a changed brick, is never skipped.
+// (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
-    if (!gCpuFar || !gCpuFocus.set || s.body != gCpuFocus.body) return false;
-    if (b.changed || b.displace) return false;
+    if (!gCpuFar) return false;
+    bool onBody = false;
+    for (const Fluid::Focus& f : gCpuFoci) {
+        if (f.body != s.body) continue;
+        onBody = true;
+        const Vector3 c = s.cellPoint((float)(b.bi * B + B / 2), (float)(b.bj * B + B / 2), (float)(b.bk * B + B / 2));
+        if ((DVec3((double)c.x, (double)c.y, (double)c.z) - f.local).length() <= kFarMetres) return false;
+    }
+    if (!onBody || b.changed || b.displace) return false;
     for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && o->changed) return false;
-    const Vector3 c = s.cellPoint((float)(b.bi * B + B / 2), (float)(b.bj * B + B / 2), (float)(b.bk * B + B / 2));
-    return (DVec3((double)c.x, (double)c.y, (double)c.z) - gCpuFocus.local).length() > kFarMetres;
+    return true;
 }
 std::vector<Brick*> cpuOwners;      // slot index -> brick, null when free
 std::vector<Site*> cpuOwnerSites;   // slot index -> its site, for gRoot
@@ -3209,8 +3213,8 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
     // (#3757) Bench focus: RAYLIBGAME_BENCH_FOCUS_OFFSET (metres, 0 = no focus) sits this far +x from the basin centre.
     const char* foEnv = getenv("RAYLIBGAME_BENCH_FOCUS_OFFSET");
     const double focusOff = foEnv ? atof(foEnv) : 0.0;
-    if (focusOff > 0.0) { gCpuFocus.body = 0; gCpuFocus.local = DVec3(12.0 + focusOff, 0.0, 0.0); gCpuFocus.set = true; }
-    else gCpuFocus.set = false; // unset or <= 0: no focus, the run is unchanged
+    if (focusOff > 0.0) { gCpuFoci = { { 0, DVec3(12.0 + focusOff, 0.0, 0.0) } }; }
+    else gCpuFoci.clear(); // unset or <= 0: no focus, the run is unchanged
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
     bool massOk = true;
@@ -3241,7 +3245,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
-    gCpuFocus.set = false;
+    gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
     res.farSkippedMean = (double)farSum / ticksRun;
@@ -3839,9 +3843,10 @@ void Fluid::Update(Scene& world, float dt) {
         return;
     }
     if (gpuMode) { std::lock_guard<std::mutex> lock(simMx); GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul); } // 120 a second, as before
-    // (#3757) Focus: the player's body-local position, main thread, before the job is submitted (3519 guarantees none runs).
-    if (player.nearest) { gCpuFocus.body = player.nearest->id; gCpuFocus.local = player.nearest->toLocalD(player.position); gCpuFocus.set = true; }
-    else gCpuFocus.set = false;
+    // (#3757) Focus: the local player and the joined players, main thread, before the job is submitted.
+    gCpuFoci.clear();
+    if (player.nearest) gCpuFoci.push_back({ player.nearest->id, player.nearest->toLocalD(player.position) });
+    if (gCpuFocusSource) for (const Fluid::Focus& f : gCpuFocusSource()) gCpuFoci.push_back(f);
     (void)world;
     { std::lock_guard<std::mutex> c(cmdMx); jobCommands.swap(commands); } // this tick's commands: those issued before it (#814)
     running = true;
@@ -3854,6 +3859,8 @@ void Fluid::Update(Scene& world, float dt) {
     // is a given tick's, not whichever the job reached by then (#814: identical simulations, different measurements).
     if (lockstep) WaitIdle();
 }
+
+void Fluid::SetFocusSource(std::function<std::vector<Focus>()> source) { gCpuFocusSource = std::move(source); }
 
 void Fluid::BindKindUniforms(const Shader& shader) {
     // water.fs: per fluid kind (a chunk vertex's second texcoord) its colour (sRGB) + opacity, and glow (lava).
@@ -4932,20 +4939,20 @@ TEST(FluidCpuLod, QuietBrickIsSkippedYetWokenByWaterPressingOnIt) {
 
 TEST(FluidCpuFar, FarDamBreakConservesMass) {
     gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
-    gCpuFocus.body = 0; gCpuFocus.local = DVec3(200, 0, 0); gCpuFocus.set = true; // metres, body-local: 200 m east of the rig
+    gCpuFoci = { { 0, DVec3(200, 0, 0) } }; // metres, body-local: 200 m east of the rig
     LodRig rig;
     rig.Wet(0); // dam break: the west brick full, the others dry; every brick is far, stepped every 4th tick
     const long long total0 = rig.Total();
     rig.Run(200);
     EXPECT_EQ(rig.Total(), total0) << "conservation: a far-skipped brick is not stepped, never dropped";
     EXPECT_GT(cpuFarSkipped, 0) << "the far bricks were skipped";
-    gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+    gCpuFar = false; gCpuSlots = false; gCpuFoci.clear(); CpuSlotTableClear();
 }
 
 TEST(FluidCpuFar, FarSkippedBrickFillsWhenWaterPressesOnIt) {
     for (bool p : { false, true }) {
         gCpuSlots = p; gCpuFar = true; cpuFarSkipped = 0;
-        gCpuFocus.body = 0; gCpuFocus.local = DVec3(200, 0, 0); gCpuFocus.set = true;
+        gCpuFoci = { { 0, DVec3(200, 0, 0) } };
         LodRig rig;
         rig.Wet(0); // dam break; the middle brick is far and skipped on 3 ticks of 4
         const long long total0 = rig.Total();
@@ -4955,18 +4962,33 @@ TEST(FluidCpuFar, FarSkippedBrickFillsWhenWaterPressesOnIt) {
         long long mid = 0;
         for (uint8_t f : rig.bs[1]->fill) mid += f;
         EXPECT_GT(mid, 0) << "water pressed on the skipped brick and it filled, persistent=" << p;
-        gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+        gCpuFar = false; gCpuSlots = false; gCpuFoci.clear(); CpuSlotTableClear();
     }
 }
 
 TEST(FluidCpuFar, FocusBesideTheBricksSkipsNothing) {
     gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
-    gCpuFocus.body = 0; gCpuFocus.local = DVec3(6, 2, 2); gCpuFocus.set = true; // the middle brick's centre: every brick within kFarMetres
+    gCpuFoci = { { 0, DVec3(6, 2, 2) } }; // the middle brick's centre: every brick within kFarMetres
     LodRig rig;
     rig.Wet(0);
     rig.Run(50);
     EXPECT_EQ(cpuFarSkipped, 0) << "focus within 96 m of every brick: nothing far-skipped";
-    gCpuFar = false; gCpuSlots = false; gCpuFocus.set = false; CpuSlotTableClear();
+    gCpuFar = false; gCpuSlots = false; gCpuFoci.clear(); CpuSlotTableClear();
+}
+
+TEST(FluidCpuFar, ABrickNearOneOfTwoFociIsStepped) {
+    gCpuFar = true; gCpuFoci = { { 0, DVec3(200, 0, 0) }, { 0, DVec3(100, 2, 2) } };
+    LodRig rig;
+    for (int bi = 0; bi < 3; ++bi) {
+        rig.bs[bi]->changed = false; rig.bs[bi]->displace = false;
+        for (int fc = 0; fc < 6; ++fc) if (Brick* o = rig.bs[bi]->nbr[fc]) o->changed = false;
+    }
+    EXPECT_FALSE(FarSkip(*rig.sp, *rig.bs[2]));
+    EXPECT_FALSE(FarSkip(*rig.sp, *rig.bs[1]));
+    EXPECT_TRUE(FarSkip(*rig.sp, *rig.bs[0]));
+    gCpuFoci = { { 0, DVec3(200, 0, 0) } };
+    EXPECT_TRUE(FarSkip(*rig.sp, *rig.bs[2]));
+    gCpuFar = false; gCpuFoci.clear();
 }
 
 // (#3650) The bench scene conserves its water over 50 ticks on every path the bench A/Bs: default, slots, slots +
