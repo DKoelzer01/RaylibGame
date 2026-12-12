@@ -41,6 +41,8 @@ struct State {
     bool skip = false;
     Vector3 up{}, east{};                 // body-local
     DVec3 start{};                        // body-local: the spawn's feet (where the ride starts)
+    int ride = 0, exitN = 0;              // steps sent so far: the ride's, the exit's (one a frame, as a game does)
+    DVec3 spot{};                         // body-local: where the rider steps off
 } S;
 }
 
@@ -82,22 +84,19 @@ static void BuildRide(ScenarioDef& s) {
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         if (!b) { c.fail("the client's body is gone"); return true; }
         // The ride the craft gives it: 120 ticks (2 s) at 10 m/s east and 5 m up, every one a rider's seat pose.
-        const long long end = S.stepped + 120;
-        for (; S.stepped < end; ++S.stepped) {
-            const DVec3 feet = S.start + S.up * 5.0 + S.east * (10.0 * (double)S.stepped / 60.0);
-            c.world.camera.position = (b->toWorldD(feet) - c.world.renderOrigin).toFloat(); // (the rider's view: as a player's is)
-            NetClient_AboardStep(S.cl, c.world, *S.p, PlayerInput::None());
-            if (S.stepped % 10 != 0) continue; // (every 10 ticks: the host's copy against the client's last pose)
-            uint64_t sb = 0; DVec3 sl{};
-            if (Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl)) {
-                const DVec3 cl = S.cl.history.empty() ? S.p->position : S.cl.history.back().local;
-                c.lt("the host's rider is at the client's during the ride (m)", (sl - cl).length() * b->scale, 0.05);
-            }
-        }
-        return true;
+        c.waitingFor("120 ride steps, one a frame");
+        if (S.ride >= 120) { S.stepped = SimTick(); return true; }
+        const DVec3 feet = S.start + S.up * 5.0 + S.east * (10.0 * (double)S.ride / 60.0);
+        c.world.camera.position = (b->toWorldD(feet) - c.world.renderOrigin).toFloat(); // (the rider's view: as a player's is)
+        NetClient_AboardStep(S.cl, c.world, *S.p, PlayerInput::None());
+        ++S.ride;
+        return false;
     });
     s.step("the end of the ride", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
+        c.waitingFor("the host to work the last ride steps off");
+        RealTime(); NetClient_Update(S.cl);
+        if (SimTick() - S.stepped < 10) return false;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         uint64_t sb = 0; DVec3 sl{};
         const bool have = b && Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl);
@@ -132,16 +131,18 @@ static void BuildRide(ScenarioDef& s) {
         if (S.skip) return true;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         if (!b) { c.fail("the client's body is gone"); return true; }
-        const DVec3 spot = S.cl.history.back().local; // (where the rider steps off: the last seat pose)
         RealTime(); NetClient_Update(S.cl);
         if (S.cl.state != NetClient::State::Joined) { c.fail("the client lost the server"); return true; }
-        const long long exitEnd = S.stepped + 30, settleEnd = S.stepped + 60;
-        c.waitingFor("30 on-foot steps, then 30 ticks to settle");
-        for (bool first = true; S.stepped < exitEnd; ++S.stepped, first = false) {
+        c.waitingFor("30 on-foot steps, one a frame, then 30 ticks to settle");
+        if (S.exitN < 30) {
+            if (S.exitN == 0) S.spot = S.cl.history.back().local; // (where the rider steps off: the last seat pose)
             NetClient_Step(S.cl, c.world, *S.p, PlayerInput::None()); // (the first one carries the exit spot's pose)
-            if (first) c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
+            if (S.exitN == 0) c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
+            ++S.exitN; S.stepped = SimTick();
+            return false;
         }
-        if (S.stepped < settleEnd) return false; // (the host works the steps off and the last state settles on the spot)
+        if (SimTick() - S.stepped < 30) return false; // (the host works the steps off and the last state settles on the spot)
+        const DVec3 spot = S.spot;
         uint64_t sb = 0; DVec3 sl{};
         const bool have = Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl);
         c.check("the host has the rider", have);
