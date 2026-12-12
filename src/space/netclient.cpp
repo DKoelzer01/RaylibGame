@@ -360,7 +360,12 @@ namespace {
                 MsgMachineStates s;
                 if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
                 ++c.machineStates;
-                if (Planetoid* b = Planetoid::findNet(s.body)) Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                if (Planetoid* b = Planetoid::findNet(s.body)) {
+                    Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                    std::vector<std::pair<int, std::string>> anvils; anvils.reserve(s.anvils.size()); // (#3913) the piece drawn on each anvil
+                    for (const auto& a : s.anvils) anvils.push_back({ (int)a.first, a.second });
+                    Factory::SetRemoteAnvils(b->id, s.plot, anvils);
+                }
                 return;
             }
             case NetMsg::BeltSnapshot: { // (#1735) a near plot's belts to replay from

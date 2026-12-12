@@ -724,6 +724,7 @@ bool remoteMode = false;                                            // (#332) a 
 std::map<Factory::MachineKey, MachineView> remoteViews;
 std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
+std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
 FactoryStats stats;
 
 std::thread simThread;
@@ -2688,6 +2689,14 @@ void FillCableView() {
     cableView.demand = (float)net.demand / (float)net.ticks;
 }
 
+// (#3913) The item an anvil shows: its finished piece, else the last one put on; -1 when bare.
+int AnvilPiece(const Machine& m) {
+    int item = -1;
+    for (int i = 0; i < kSlots && item < 0; ++i) if (!Empty(m.out[i])) item = m.out[i].item;
+    for (int i = InSlots(m) - 1; i >= 0 && item < 0; --i) if (!Empty(m.in[i])) item = m.in[i].item;
+    return item;
+}
+
 void FillView(const PlotSim& ps, int part, MachineView& v) {
     v = MachineView{};
     auto it = ps.byPart.find(part);
@@ -3013,10 +3022,8 @@ void SimLoop() {
                             stalled.push_back(m.part);
                             if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); // (#2773) the unpowered look
                         }
-                        if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it: the finished piece first, else the last put on
-                            int item = -1;
-                            for (int i = 0; i < kSlots && item < 0; ++i) if (!Empty(m.out[i])) item = m.out[i].item;
-                            for (int i = InSlots(m) - 1; i >= 0 && item < 0; --i) if (!Empty(m.in[i])) item = m.in[i].item;
+                        if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
+                            const int item = AnvilPiece(m);
                             if (item >= 0) anvils.push_back({ m.part, item });
                         }
                         if (m.type != PartType::Chest) continue;
@@ -3894,7 +3901,12 @@ void Factory::Drain(uint64_t body, uint32_t plot, int part, const std::string& i
 
 std::string Factory::Workpiece(uint64_t body, uint32_t plot, int part) {
     std::lock_guard<std::mutex> v(viewMutex);
-    if (remoteMode) return std::string(); // (#1613) not replicated yet: a joined client sees a bare anvil (the MP pass, #1691)
+    if (remoteMode) { // (#3913) the piece the host sent for this plot's anvils
+        auto it = remoteAnvilsByPlot.find(std::make_pair(body, plot));
+        if (it == remoteAnvilsByPlot.end()) return std::string();
+        for (const auto& a : it->second) if (a.first == part) return a.second;
+        return std::string();
+    }
     auto it = anvilView.find(std::make_tuple(body, plot, part));
     return it == anvilView.end() ? std::string() : tables.name(it->second);
 }
@@ -3946,6 +3958,13 @@ std::vector<int> Factory::WorkingParts(uint64_t body, uint32_t plot) {
     auto it = workingByPlot.find({ body, plot });
     return it == workingByPlot.end() ? std::vector<int>{} : it->second;
 }
+// (#3913) The anvils of a near plot with the piece each shows (part, item name): what the host sends in MachineStates.
+std::vector<std::pair<int, std::string>> Factory::AnvilWorkpieces(uint64_t body, uint32_t plot) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& a : anvilView) if (std::get<0>(a.first) == body && std::get<1>(a.first) == plot) out.push_back({ std::get<2>(a.first), tables.name(a.second) });
+    return out;
+}
 std::vector<int> Factory::StalledParts(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> v(viewMutex);
     if (remoteMode) return {}; // (not replicated yet: a joined client hears only working and idle)
@@ -3961,7 +3980,7 @@ std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
 void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
-    remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear();
+    remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -3974,6 +3993,10 @@ void Factory::SetRemoteWorking(uint64_t body, uint32_t plot, const std::vector<i
     for (int p : was) remoteWorking.erase(WorkingKey(body, plot, p));
     was = parts;
     for (int p : parts) remoteWorking.insert(WorkingKey(body, plot, p));
+}
+void Factory::SetRemoteAnvils(uint64_t body, uint32_t plot, const std::vector<std::pair<int, std::string>>& anvils) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    remoteAnvilsByPlot[{ body, plot }] = anvils; // (#3913) the host's whole list replaces the plot's
 }
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&) { return cursorSink; }
 
@@ -4899,6 +4922,25 @@ TEST(Factory, AJoinedClientReadsACachesChargeFromTheHostsView) {
     EXPECT_NEAR(Factory::CacheCharged(9, 7, 1), 50.0f * small->capEUt / small->eu, 1e-4) << "the host's charge";
     Factory::SetRemote(false);
     EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 7, 1), 0.0f) << "offline again: the local sim";
+}
+
+// (#3913) A joined client draws each anvil's workpiece as the host sent it for its plot; the plot's whole list is
+// replaced by the next MachineStates, and another plot's list never leaks in.
+TEST(Factory, AJoinedClientDrawsTheHostsAnvilWorkpiece) {
+    Factory::SetRemote(true);
+    EXPECT_EQ(Factory::Workpiece(7, 94, 3), "") << "no list yet: a bare anvil";
+    Factory::SetRemoteAnvils(7, 94, { { 3, "iron_bloom" }, { 5, "tool_pickaxe" } });
+    EXPECT_EQ(Factory::Workpiece(7, 94, 3), "iron_bloom");
+    EXPECT_EQ(Factory::Workpiece(7, 94, 5), "tool_pickaxe");
+    EXPECT_EQ(Factory::Workpiece(7, 94, 8), "") << "not on this plot's list";
+    Factory::SetRemoteAnvils(7, 94, { { 3, "iron_ingot" } });
+    EXPECT_EQ(Factory::Workpiece(7, 94, 3), "iron_ingot") << "the host's whole list replaces the plot's";
+    EXPECT_EQ(Factory::Workpiece(7, 94, 5), "") << "and drops its others";
+    Factory::SetRemoteAnvils(7, 95, { { 3, "iron_bloom" } });
+    EXPECT_EQ(Factory::Workpiece(7, 94, 3), "iron_ingot") << "another plot's list stays its own";
+    EXPECT_EQ(Factory::Workpiece(7, 95, 3), "iron_bloom");
+    Factory::SetRemote(false);
+    EXPECT_EQ(Factory::Workpiece(7, 94, 3), "") << "offline again: the local sim, and nothing on it";
 }
 
 // (#2071) Drills share their deposit's finite pool: two miners 20 m apart mine a 20-unit pool at grade 1.5 (30 ore between
