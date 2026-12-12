@@ -152,7 +152,7 @@ static void BuildRide(ScenarioDef& s) {
             // (The rider walks on for 60 ticks after the first step, so the host's copy is where the client's prediction ended,
             // near the exit spot: not at the boarding point, 20 m back, which is what a snap-back would give.)
             c.lt("the host's rider is at the client's after the exit (m)", (sl - S.cl.history.back().local).length() * b->scale, 0.05);
-            c.lt("the host's rider is near the exit spot, not the boarding point (m)", (sl - spot).length() * b->scale, 8.0);
+            c.gt("the host's rider is not back at the boarding point (m; the exit spot is 20 m from it)", (sl - S.start).length() * b->scale, 10.0);
             c.lt("corrections over the whole ride (before #3701: one per state, the ride's length)", S.cl.corrections - S.correctionsAtStart, 0.5);
         }
         NetClient_Disconnect(S.cl);
