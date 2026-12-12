@@ -1353,6 +1353,25 @@ void PlanetErosion::routeFinal(int threads) {
         }
     }
     route(true, false);
+    // #3850: the B faces' filled levels flood the stored surface h0 (the corner wear is not stored on B), same outlets and jitter.
+    std::vector<float> hfStored(G, 0.0f);
+    if (bFace >= 0) {
+        RadixHeap heap;
+        std::fill(seen.begin(), seen.end(), 0);
+        for (int g = 0; g < G; ++g) if (outlet[g]) { hfStored[g] = h0[g]; seen[g] = 1; heap.push(RadixHeap::Key(h0[g], g)); }
+        int nb[8];
+        while (!heap.empty()) {
+            const int c = (int)(uint32_t)heap.pop();
+            nbs(c, nb);
+            for (int k = 0; k < 8; ++k) {
+                const int o = nb[k];
+                if (o < 0 || seen[o]) continue;
+                seen[o] = 1;
+                hfStored[o] = std::max(h0[o], hfStored[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)));
+                heap.push(RadixHeap::Key(hfStored[o], o));
+            }
+        }
+    }
     // Classes, the filled cells, and the incision (channel cells off the filled surface, by their drainage).
     flow.assign(G, 0);
     filled.clear();
@@ -1363,7 +1382,9 @@ void PlanetErosion::routeFinal(int threads) {
         flow[g] = (uint8_t)((outlet[g] ? 15 : (dirK[g] & 15)) | (cls << 4));
         if (outlet[g]) continue;
         cut[g] = h0[g] - h[g]; // the corners worn above
-        if (hf[g] - h[g] > 0.05f) filled.push_back({ g, hf[g] });
+        // #3850: on the B faces the wear is not stored (cut[g] = breachCut[g]): flood the stored surface h0.
+        const float lvl = isB(g) ? hfStored[g] : hf[g], ground = isB(g) ? h0[g] : h[g];
+        if (lvl - ground > 0.05f) filled.push_back({ g, lvl });
         else if (cls > 0) cut[g] += IncisionDepth(flowArea(g));
         // #1988: no groove on the B face. Its grid is the smooth coarse surface, where 50 m D4/D8 paths run straight, and
         // a cut along them showed as ruled lines and staircases (on A the refined valleys hide the path). Rivers keep
@@ -2098,7 +2119,7 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
 
 // #3677: the bake's filled levels. An independent priority flood over the stored heights agrees with every filled cell
 // within a bound the flood's own jitter (5e-3 m per step, erosion.cpp:1267) and the grid's 0.1 m quantization (erosion.cpp:70)
-// set, except at one cell (#3850): there the bake's level sits 1 m under every neighbour's stored height. kTol covers it.
+// set. (#3850: the B faces' corner wear is not stored, so their levels used to flood the worn surface; they flood h0 now.)
 TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
     const float R = 3000.0f;
     const ErosionParams p;
@@ -2151,6 +2172,7 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
         for (int c = fc.first; c >= 0 && !outlet[c] && C <= G; c = recv[c]) ++C; // capped at G + 1: a cycle never reaches an outlet
         C = std::min(C, G);
         const float bound = C * 5e-3f + 0.1f; // m: jitter at most 5e-3 m per step (erosion.cpp:1267), grid 0.1 m (erosion.cpp:70)
+        EXPECT_LE(W, bound) << "cell " << fc.first << " bake " << fc.second << " ref " << refFill[fc.first] << " chain " << C;
         if (W > bound) { // the bound does not hold here: the cell's neighbours' stored heights, as the finding's context
             b.flowNeighbours(fc.first, nb);
             float lo = 1e30f, hi = -1e30f;
@@ -2160,13 +2182,7 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
         if (W > worstW) { worstW = W; worstB = bound; worstCell = fc.first; worstC = C; worstBake = fc.second; worstRef = refFill[fc.first]; }
     }
     printf("ErosionLakes: worst %.3f m cell %d bake %.3f ref %.3f chain %d bound %.3f\n", worstW, worstCell, worstBake, worstRef, worstC, worstB);
-    // The measured worst: W 0.997 m at cell 48973 over chain C 29 (bound 0.245 m); every other cell is within 0.045 m.
-    // Likely cause (#3850, not verified): the bake's corner wear lowers a cell before the final flood and B faces do not
-    // store it, so the filled level comes from a surface the stored heights lack.
-    const float kTol = 1.15f; // #3677: a fixed guard (measured worst 0.997 m + 0.15 margin); a tolerance taken from the run itself could never fail
-    for (const auto& fc : b.filledCells()) {
-        EXPECT_NEAR(fc.second, refFill[fc.first], kTol) << "cell " << fc.first << " bake " << fc.second << " ref " << refFill[fc.first];
-    }
+    // #3850 fixed: the per-cell bound holds for every filled cell; the worst was 0.997 m at cell 48973 (bound 0.245).
     // Dry-basin check: 8-neighbour components of cells that are not outlets, stand above the breached floor and the
     // reference fill sits above them by more than 0.1 m (<= 0.1 m: breached / sea floor). A basin whose whole span sits
     // under a baked cell is the bake's own work; the rest must still drain to an outlet inside kBreach (8 m,
