@@ -331,7 +331,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
 
 int ResearchGate_HandIn() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier)) ? ResearchGate_Milestone(tier) : nullptr; // (#3770) a switched tier is marked wherever it is
     if (!m) return 0;
     ResearchState& s = TeamMut();
     int done = 0;
@@ -355,11 +355,11 @@ int ResearchGate_HandIn() {
 
 void ResearchGate_MarkBuild(const std::string& what) {
     ResearchState& s = TeamMut();
-    for (int tier = 3; tier <= 7; ++tier)
-        if (const TierMilestone* m = ResearchGate_Milestone(tier))
-            for (int l = 0; l < (int)m->lines.size(); ++l)
-                for (const MilestoneOption& o : m->lines[l].options)
-                    if (o.kind == "build" && o.what == what) Mark(s, tier, l, m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
+    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-7
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
 }
 
 bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int minutes) {
@@ -375,7 +375,7 @@ bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int 
 // Every 10 s: the current tier's throughput lines, from the statistics' per-minute buckets (machine crafts only).
 void CheckThroughput() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier)) ? ResearchGate_Milestone(tier) : nullptr; // (#3770) a switched tier is marked wherever it is
     if (!m) return;
     ResearchState& s = TeamMut();
     bool any = false;
@@ -792,5 +792,22 @@ TEST(ResearchGate, MilestonesTierOpensOnItsCountNotItsTasks) {
     gQuestTierGate = prevGate;
     gQuestNews = prevNews;
     ResearchGate_LoadMilestones();
+}
+
+TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    const std::string build = "    milestone | build lab_node | a build\n";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n" + build, error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkBuild("lab_node");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 1u) << "switched tier 1 marked";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n" + build, error)) << error; // (no gate line: tasks)
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkBuild("lab_node");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 0u) << "unswitched tier 1 not marked";
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 #endif
