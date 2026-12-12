@@ -1408,6 +1408,11 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   water actions from the host.
 - **Soil soak keeps its measured rate** (soil ~2x rock, #3681) until a playtest says otherwise; soak thins only
   settled films; it turns on by default once measured on the CPU default path.
+- **Sim rules from the miplands review (11:55 CST; `Z:\claude-media\notes\water\2026-12-12-miplands-deep-review.md`):**
+  thin films evaporate below a set depth (mass is no longer exactly conserved for films; accepted), as a pure function
+  of sim state so lockstep holds; momentum feedback (the flow kept is the flow sent) once a check confirms it's
+  missing; still water sleeps once its surface is flat within 5 cm, counted in sim steps; the sub-unit carry (#2762)
+  is the default. Baselines are re-recorded once for all of these, after the speed work.
 - **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
   flow meter keep working (#3650).
 
