@@ -273,9 +273,10 @@ namespace Factory {
     std::vector<int> WorkingParts(uint64_t bodyId, uint32_t plotId);
     std::vector<std::pair<int, std::string>> AnvilWorkpieces(uint64_t bodyId, uint32_t plotId); // (#3913) a near plot's anvils and the piece each shows
     // (#1243) The machines on a near plot stopped for a reason now (no power, overvoltage, output full, no fuel, no water;
-    // not plain idle): machine sounds' stall cues. Local simulation only (empty on a joined client).
+    // not plain idle): machine sounds' stall cues. A joined client gets both lists from the host (#3914).
     std::vector<int> StalledParts(uint64_t bodyId, uint32_t plotId);
-    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look). Local simulation only.
+    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look); as StalledParts, a joined
+    // client gets it from the host (#3914).
     std::vector<int> UnpoweredParts(uint64_t bodyId, uint32_t plotId);
     // Client: the server's views stand in for the simulation (which then runs no ticks): View / Working read these.
     void SetRemote(bool remote);
@@ -283,6 +284,7 @@ namespace Factory {
     void SetRemoteView(const MachineKey& key, const MachineView& view);
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
     void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
+    void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)
