@@ -58,6 +58,14 @@ std::string Net_RemoteAddress(uint32_t conn);           // "ip:port" of the othe
 // default NetConditions below (seed kept), so a run replays.
 void Net_SetFakeConditions(int lagMs, float lossPercent);
 
+// (#3702) Deliberate send limits; the GNS arm applies the buffer one.
+struct NetSendLimits {
+    int32_t sendBufferBytes = 0;        // send buffer, bytes
+    int32_t sendRateMinBytesPerSec = 0; // send-rate floor, bytes per second
+    int32_t sendRateMaxBytesPerSec = 0; // send-rate ceiling, bytes per second
+};
+NetSendLimits Net_SendLimits();
+
 
 // Simulated network conditions (#347, tests only): latency, jitter, loss and reordering applied to what this process
 // sends, per connection or as the default for every one. Deterministic (its own seeded RNG), so a run replays.
