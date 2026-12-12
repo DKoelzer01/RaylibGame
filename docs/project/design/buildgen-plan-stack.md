@@ -1,6 +1,6 @@
 # Structure planning stack (design, #3981 step 1)
 
-This document is the first half of the structure planning stack design for #3981 step 1: the plan kinds and what
+This document is part of the structure planning stack design for #3981 step 1: the plan kinds and what
 each one carries, the shared site stage that all kinds use, and, per kind, what can be reused from the existing
 building code and what has to be written new.
 
@@ -89,11 +89,43 @@ The interface is:
 
 The caller queues the edits; the stage never writes.
 
+### The depot-outcrop case (#3980)
+
+The steampunk depot capture (#3980) shows the case: a rocky outcrop intersects a surface building. The building
+cuts through the outcrop correctly, but the outcrop's top is left sitting on the roof. In surface site mode the
+terrain above the roof is cleared within the clearAbove height, inside the footprint plus a margin, after the
+footprint and shell are decided and before parts are placed, so no natural terrain intersects the building.
+
+clearAbove is a per-roof-type flag with a height. The clearAbove header field (section 1) and the Site_Edits
+clearAbove float parameter above are two views of one per-roof-type table lookup (roof type -> clearAbove flag
+and height). This table-lookup reading does not close open question 1 (section 8); it stays open.
+
+Vaults and factories built into the side of a mountain have clearAbove off: they do not cut a giant box above
+their roof. Buildings out in an open area have it on.
+
+| Site mode  | clearAbove | Why |
+| ---------- | ---------- | --- |
+| surface    | on         | per-roof-type flag and height |
+| embedded   | off        | cut in, keep the overburden |
+| hanging    | off        | hangs from an overhang |
+| cave wall  | off        | cut into a cave wall |
+| underground| off        | fully underground ruin |
+
+The suggested mode for the outcrop case is surface.
+
 ### Wiring
 
 BuildSite (src/space/structures.cpp:1049) already makes the plot parts and one TerrainEdit snapshot (#1778): the
 pad cuts floor+0.5..+2 m over footprint+1 m (#164), interior air, doorway cuts and mound fills. The site stage
 joins the same snapshot, so saves and replication are unchanged.
+- Blueprints (all kinds): plan -> Blueprint_Place ghosts (blueprint.h) -> built from stock. Blueprint_UpdateGhosts:
+  one ghost within kGhostReach 8 m per step (~4/s, "later: drones"). Ghosts save with the world.
+
+## 3. Per-kind reuse vs new
+
+The rulings S1-S19 and G1-G7 are decided, so each entry below only says what exists today and what has to be
+written new for that kind.
+
 - Building: the v2 chain is reused. New: clearAbove, Generate(plan), text I/O.
 - Structure (towers, walls, monuments): a new generator. It reuses the shell parts (Column, Wall), the
   BuildingStyle palette and ValidateParts-style checks.
@@ -106,20 +138,6 @@ joins the same snapshot, so saves and replication are unchanged.
 - Terrain order: reuses TerrainTool (terraintool.h: dig yield, TerrainTool_PlaceCost filler 2/m^3). Orders cost
   labour and yield materials: dug material and ores go to colony storage, and fill draws from storage (S). The
   labour is colonists early, then drones, excavators and tunnel borers.
-- Blueprints (all kinds): plan -> Blueprint_Place ghosts (blueprint.h) -> built from stock. Blueprint_UpdateGhosts:
-  one ghost within kGhostReach 8 m per step (~4/s, "later: drones"). Ghosts save with the world.
-
-## Project invariants (a change that breaks one is rejected)
-
-- Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body's localModel); render-space floats are
-  relative to world.renderOrigin.
-- GL calls only on the main thread. The factory sim stays deterministic (integer math, fixed order).
-- Match the surrounding style: comments say why, numbers carry units. No debug prints, no commented-out code, no
-  unrelated changes.
-- No save-format or network-protocol changes and no new public headers unless the spec lists them.
-- Use the spec's exact values, names, conditions and inputs. Never simplify, rename, reorder or replace them,
-  even if you think another value is better: if the spec looks wrong, implement it as written and say so in the
-  done summary.
 
 ## 4. Who plans (G1-G7)
 
@@ -139,7 +157,7 @@ design wins on everything but effort.
 
 Roles are colony job kinds from #3181, not a separate system. Builders design non-tech plans and build every
 plan. Engineers design tech and install machines. Artificers design magic structures and works, and enchant
-(the user named artificer on 2026-12-12, #3181 comment; earlier drafts used arcanist).
+(the user named artificer on 2026-12-12, #3181 comment).
 
 The #3181 mapping ties the planning roles to the job kinds: job kind = (plan kind x role). There is no code yet
 (backlog), and work priorities come from the picker (#3089). Two interfaces sit on top of the jobs. The planner
