@@ -4198,6 +4198,45 @@ void Fluid::Save(FILE* f, uint64_t bodyId) {
     for (const auto& [i, v] : set) fprintf(f, "%d %.4f\n", i, v);
 }
 
+// (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash (factory.cpp:3706):
+// sites sorted by (body, index), each site's bricks sorted by key (the brick map iterates in hash order), FNV-1a 64.
+// Independent of iteration order and worker count. Not hashed: GPU pool slots (slot, slotNeeded, hadSlot, zeroFaces,
+// upload), draw/publish state (changed, drawn*, disp*, colFlow, drawnFlow, flowStep, movingStep, steady, win*,
+// checkVol), stats (stat*), levelling marks (lvlSeen, lvlLeaf, lvlPass, lvlBody), soil, column records (rec*, tile*,
+// hand); springs/releases are out of step 1's scope. Hash only: no behaviour change.
+uint64_t Fluid::StateHash() {
+    WaitIdle();
+    std::lock_guard<std::mutex> lock(simMx); // between ticks, as Save
+    const auto F = [](uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull; };
+    std::vector<std::pair<std::pair<uint64_t, int>, uint64_t>> bySite;
+    for (const auto& sp : sites) {
+        uint64_t h = 1469598103934665603ull;
+        std::vector<int64_t> keys;
+        for (const auto& kv : sp->bricks) keys.push_back(kv.first);
+        std::sort(keys.begin(), keys.end());
+        for (int64_t k : keys) {
+            const Brick& b = *sp->bricks.at(k);
+            h = F(h, (uint64_t)k);
+            for (int i = 0; i < B3; ++i)
+                for (uint64_t v : { (uint64_t)b.fill[i], (uint64_t)b.flags[i], (uint64_t)b.target[i], (uint64_t)b.shut[i] }) h = F(h, v);
+            for (uint64_t v : { (uint64_t)b.ready, (uint64_t)b.keepFill, (uint64_t)b.displace, (uint64_t)b.basin, (uint64_t)b.reach, (uint64_t)b.active, (uint64_t)b.settled, (uint64_t)b.idle, (uint64_t)b.cpuFarAge, (uint64_t)b.checkStep, (uint64_t)b.sinkRelease, (uint64_t)b.blockRelease, (uint64_t)b.blocked }) h = F(h, v);
+            for (int i = 0; i < 4; ++i) h = F(h, b.cpuMask[i]);
+            for (int i = 0; i < B3; ++i) h = F(h, b.check[i]);
+            h = F(h, b.lost.size());
+            for (const Brick::Lost& o : b.lost) for (uint64_t v : { (uint64_t)o.cell, (uint64_t)o.units, (uint64_t)o.kind }) h = F(h, v);
+            h = F(h, b.carry.size()); for (int16_t v : b.carry) h = F(h, v);
+            h = F(h, b.press.size()); for (int32_t v : b.press) h = F(h, v);
+            h = F(h, b.faces.size());
+            for (const FluidKernel::Vec4& f : b.faces) { unsigned w[4]; memcpy(w, &f, sizeof w); for (unsigned x : w) h = F(h, x); }
+        }
+        bySite.push_back({ { sp->body, sp->index }, h });
+    }
+    std::sort(bySite.begin(), bySite.end()); // the site list's order depends on when each site was first seen
+    uint64_t h = 1469598103934665603ull;
+    for (const auto& [key, sh] : bySite) for (uint64_t v : { key.first, (uint64_t)key.second, sh }) h = F(h, v);
+    return h;
+}
+
 void Fluid::Load(FILE* f, uint64_t bodyId) {
     int n = 0;
     if (fscanf(f, " water %d", &n) != 1) return;
@@ -5314,5 +5353,39 @@ TEST(FluidLeftoverDiag, WaterOnShutBedHasNoGround) {
     FluidDiagBrick(b, false, out);
     EXPECT_NE(out.find("[fluid-diag] brick (0,0,0) units=5 active=1 settled=0 winTicks=0 winColN=0\n"), std::string::npos);
     EXPECT_NE(out.find("cell (1,1,2) fill=5 kind=0 shut=0 soil=0 film=1 gate=noground below=0 above=0"), std::string::npos);
+}
+
+// (#333): two identically built rigs hash equal before and after 30 CPU ticks, a second call is stable, and one
+// changed cell changes the hash. Rig pattern as FluidCpuSlots / LodRig.
+TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallIsStable) {
+    auto run = [](bool tweak) {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        if (tweak) bs[1]->fill[Idx(3, 4, 8)] = 128;
+        sites.push_back(std::move(site));
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        const uint64_t h2 = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return std::array<uint64_t, 3>{ h0, h1, h2 };
+    };
+    const std::array<uint64_t, 3> a = run(false), b = run(false), c = run(true);
+    EXPECT_EQ(a[0], b[0]) << "identical worlds hash equal";
+    EXPECT_EQ(a[1], b[1]) << "and after 30 CPU ticks";
+    EXPECT_NE(a[0], c[0]) << "one changed cell differs";
+    EXPECT_EQ(a[1], a[2]) << "a second call is stable";
 }
 #endif
