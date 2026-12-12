@@ -241,6 +241,11 @@ bool LlmSched::Impl::StepOnce() {
     });
 
     std::vector<std::unique_ptr<Seq>> keep;
+    // 7c (#3125): every decode row of this step goes into ONE Llm_ForwardRowsRef call; borrowed Seq* stay
+    // valid (moving a unique_ptr does not move the Seq).
+    std::vector<Seq*> rows;
+    std::vector<int32_t> rowTok;
+    std::vector<size_t> rowKeep;  // index into keep of each row's Seq
     for (auto& s : active) {
         // a. Init KV if needed.
         if (!s->inited) {
@@ -284,15 +289,47 @@ bool LlmSched::Impl::StepOnce() {
             Finish(*s, kSchedOk);
             continue;
         }
-        if (!Llm_ForwardToken(m, path, &s->kv, tok, &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-            Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);  // the flag stops it between layers
-            continue;
-        }
         keep.push_back(std::move(s));
+        rowKeep.push_back(keep.size() - 1);
+        rows.push_back(keep.back().get());
+        rowTok.push_back(tok);
+    }
+
+    if (!rows.empty()) {
+        std::vector<LlmKv*> kvs(rows.size());
+        std::vector<uint32_t> ids(rows.size());
+        std::vector<const LlmAdapter*> table;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            kvs[i] = &rows[i]->kv;
+            ids[i] = 0;
+            if (rows[i]->req.adapter) {
+                auto it = std::find(table.begin(), table.end(), rows[i]->req.adapter);
+                if (it == table.end()) {
+                    table.push_back(rows[i]->req.adapter);
+                    it = table.end() - 1;
+                }
+                ids[i] = static_cast<uint32_t>(it - table.begin()) + 1;
+            }
+        }
+
+        std::vector<std::vector<float>> rowsOut;
+        Llm_ForwardRowsRef(m, path, kvs, rowTok, ids, table, &rowsOut);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            Seq* s = rows[i];
+            const bool cancelled = s->cancel && s->cancel->load();
+            if (cancelled || rowsOut[i].empty()) {
+                // The rows call passes no cancel flag: a cancel landing during the batch is caught here.
+                Finish(*s, cancelled ? kSchedCancelled : kSchedFailed);
+                keep[rowKeep[i]].reset();
+                continue;
+            }
+            s->logits = std::move(rowsOut[i]);
+        }
     }
 
     // 3. Prefill: take the first seq in keep with fed < prompt.size() (keep stays in order).
     for (size_t ki = 0; ki < keep.size(); ++ki) {
+        if (!keep[ki]) continue;  // a decode row finished (cancelled or failed) in step 2
         auto& s = keep[ki];
         if (s->fed >= s->req.prompt.size()) continue;
 
@@ -446,6 +483,33 @@ static void RunAll(LlmSched& s, std::vector<LlmSchedResult>* res, std::vector<ui
         }
         if (!worked) break;
     }
+}
+
+// Mirrors MakeFixedAdapter, which lives in llm_forward.cpp's anonymous namespace and cannot be shared across files.
+LlmAdapter MakeSchedAdapter(const LlmModel& m, uint64_t tag, std::vector<std::vector<float>>* bufs) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn;
+    const uint32_t qDim = m.nHeads * m.headDim, kvDim = m.nKvHeads * m.headDim;
+    const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden}, {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+    LlmAdapter ad; ad.rank = 2; ad.scale = 0.5f;
+    ad.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const uint32_t in = dims[s][0], out = dims[s][1];
+            bufs->emplace_back(2u * in);
+            size_t i = 0;
+            for (float& v : bufs->back()) v = 0.01f * static_cast<float>((i++ + tag) % 7 + 1);
+            bufs->emplace_back(out * 2u);
+            i = 0;
+            for (float& v : bufs->back()) v = 0.02f * static_cast<float>((i++ + tag) % 5 + 1);
+            LlmMat a, b;
+            a.data = reinterpret_cast<const uint8_t*>(bufs->at(bufs->size() - 2).data());
+            b.data = reinterpret_cast<const uint8_t*>(bufs->back().data());
+            a.quant = b.quant = 0; a.rowLen = in; a.rows = 2; a.rowBytes = static_cast<uint64_t>(in) * 4;
+            b.rowLen = 2; b.rows = out; b.rowBytes = 8;
+            ad.layers[l][s].a = a; ad.layers[l][s].b = b; ad.layers[l][s].present = true;
+        }
+    }
+    return ad;
 }
 
 }  // namespace
@@ -856,6 +920,40 @@ TEST_F(LlmSchedTest, SharedPrefixMatchesFresh) {
     std::vector<int32_t> ref;
     ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, {259, 264, 10, 300, 7, 12}, 4, -1, &ref));
     EXPECT_EQ(results[0].tokens, ref);
+}
+
+TEST_F(LlmSchedTest, MixedBatchMatchesSoloRuns) {
+    // #3125 step 7c: three requests stepped together (ids 1, 2 with adapters, id 3 without) must give each
+    // sequence token-for-token what the same request alone in its own scheduler gives.
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeSchedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeSchedAdapter(model, 22, &bufsB);
+    LlmSchedRequest r[3];
+    r[0].prompt = {259, 264};
+    r[1].prompt = {264, 10};
+    r[2].prompt = {10, 259};
+    for (int i = 0; i < 3; ++i) {
+        r[i].maxNew = 6;
+        r[i].adapter = (i == 0) ? &adA : ((i == 1) ? &adB : nullptr);
+    }
+    LlmSched mixed(model, kLlmPathRef);
+    for (int i = 0; i < 3; ++i) mixed.Submit(r[i]);
+    std::vector<LlmSchedResult> mixedRes;
+    std::vector<uint64_t> order;
+    RunAll(mixed, &mixedRes, &order);
+    ASSERT_EQ(order.size(), 3u);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(mixedRes[i].id, static_cast<uint64_t>(i + 1));
+        ASSERT_EQ(mixedRes[i].status, kSchedOk);
+        LlmSched solo(model, kLlmPathRef);
+        solo.Submit(r[i]);
+        std::vector<LlmSchedResult> soloRes;
+        std::vector<uint64_t> soloOrder;
+        RunAll(solo, &soloRes, &soloOrder);
+        ASSERT_EQ(soloRes.size(), 1u);
+        ASSERT_EQ(soloRes[0].status, kSchedOk);
+        EXPECT_EQ(mixedRes[i].tokens, soloRes[0].tokens) << "sequence " << (i + 1);
+    }
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
