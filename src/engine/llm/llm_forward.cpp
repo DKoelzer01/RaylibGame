@@ -82,6 +82,13 @@ void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
     Llm_KvInitSized(m, kv, m.ctx < 4096u ? m.ctx : 4096u, q8);
 }
 
+void Llm_KvTruncate(LlmKv* kv, uint32_t len) {
+    const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
+    if (len < plen) len = plen;
+    if (len > kv->len) len = kv->len;
+    kv->len = len;
+}
+
 // The LoRA delta for one slot of one layer, on the same buffers as that slot's Llm_MatVec. Null adapter or a layer the
 // adapter does not cover is a no-op (Llm_LoraAdd itself also no-ops on !present).
 static inline void LoraAt(const LlmAdapter* ad, uint32_t l, uint32_t slot, LlmPath path, const float* x, float* y) {
@@ -393,6 +400,25 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
         Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
         logitsLast->resize(m.vocab);
         Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
+    }
+    return true;
+}
+
+bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
+                     const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                     std::vector<std::vector<float>>* logitsOut) {
+    if (!kvs || !logitsOut) return false;
+    const size_t R = kvs->size();
+    if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
+    logitsOut->assign(R, std::vector<float>());
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        const LlmAdapter* ad = nullptr;
+        if (id != 0) {
+            if (id > adapters.size() || adapters[id - 1] == nullptr) return false;
+            ad = adapters[id - 1];
+        }
+        if (!Llm_ForwardToken(m, path, &(*kvs)[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) return false;
     }
     return true;
 }
@@ -1207,6 +1233,54 @@ TEST_F(LlmForward, KvQ8PrefixSharedEqualsFresh) {
     EXPECT_EQ(std::memcmp(logits.data(), freshLogits.data(), logits.size() * sizeof(float)), 0);
 }
 
+// A rolled-back tail must not change the result: the rows the next tokens write overwrite the stale ones, so the
+// truncated run is bit-equal to a fresh run of the same sequence. Truncation clamps to the prefix and never extends.
+TEST_F(LlmForward, KvTruncateRollsBackTail) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12}, T{5, 400, 9};
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    ASSERT_EQ(pre.len, 3u);
+
+    // Build the three prefix positions, run a tail, roll it back, then run the tail that counts: the discarded
+    // rows are overwritten by Llm_ForwardToken, so the cache ends up as if the stale tail had never run.
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    kv.prefix = std::make_shared<const LlmKvPrefix>(pre);
+    kv.len = pre.len;
+    std::vector<float> logits;
+    for (int32_t t : S) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+    Llm_KvTruncate(&kv, pre.len);
+    ASSERT_EQ(kv.len, 3u);
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+
+    LlmKv fresh;
+    std::vector<float> refLogits;
+    RunSequence(model, kLlmPathRef, std::vector<int32_t>{259, 264, 10, 5, 400, 9}, &refLogits, &fresh, nullptr);
+    ASSERT_EQ(logits.size(), refLogits.size());
+    EXPECT_EQ(std::memcmp(logits.data(), refLogits.data(), logits.size() * sizeof(float)), 0);
+
+    // Clamped to the prefix (a shared prefix is never truncated) and never extends past the current length.
+    Llm_KvTruncate(&kv, 1u);
+    ASSERT_EQ(kv.len, 3u);
+    Llm_KvTruncate(&kv, 999u);
+    ASSERT_EQ(kv.len, 3u);
+
+    // With no prefix the floor is zero: the whole own tail is fair game.
+    LlmKv plain;
+    Llm_KvInit(model, &plain);
+    for (int32_t t : P) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &plain, t, &logits, nullptr)) << "token " << t;
+    }
+    ASSERT_EQ(plain.len, 3u);
+    Llm_KvTruncate(&plain, 2u);
+    ASSERT_EQ(plain.len, 2u);
+}
+
 // The key is the identity of the whole run: same weights, same adapter (id, weights hash, rank, scale), same tokens.
 TEST_F(LlmForward, KvPrefixKeyIdentity) {
     const std::vector<int32_t> P{259, 264, 10};
@@ -1271,5 +1345,103 @@ TEST_F(LlmForward, CancelStopsBetweenLayers) {
     ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &fresh, 259, &plain, nullptr, nullptr, nullptr));
     ASSERT_EQ(logits.size(), plain.size());
     EXPECT_EQ(std::memcmp(logits.data(), plain.data(), logits.size() * sizeof(float)), 0);
+}
+
+TEST_F(LlmForward, RowsIdZeroMatchesBase) {
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvBase;
+    Llm_KvInit(model, &kvBase);
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {0}, {}, &rowsOut)) << "token " << t;
+        std::vector<float> base;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvBase, t, &base, nullptr, nullptr)) << "token " << t;
+        ASSERT_EQ(rowsOut[0].size(), 512u);
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), base.data(), base.size() * sizeof(float)), 0) << "token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvBase.len);
+}
+
+LlmAdapter MakeFixedAdapter(const LlmModel& m, uint64_t tag, std::vector<std::vector<float>>* bufs) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn;
+    const uint32_t qDim = m.nHeads * m.headDim, kvDim = m.nKvHeads * m.headDim;
+    const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden}, {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+    LlmAdapter ad; ad.rank = 2; ad.scale = 0.5f;
+    ad.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const uint32_t in = dims[s][0], out = dims[s][1];
+            bufs->emplace_back(2u * in);
+            size_t i = 0;
+            for (float& v : bufs->back()) v = 0.01f * static_cast<float>((i++ + tag) % 7 + 1);
+            bufs->emplace_back(out * 2u);
+            i = 0;
+            for (float& v : bufs->back()) v = 0.02f * static_cast<float>((i++ + tag) % 5 + 1);
+            LlmMat a, b;
+            a.data = reinterpret_cast<const uint8_t*>(bufs->at(bufs->size() - 2).data());
+            b.data = reinterpret_cast<const uint8_t*>(bufs->back().data());
+            a.quant = b.quant = 0; a.rowLen = in; a.rows = 2; a.rowBytes = static_cast<uint64_t>(in) * 4;
+            b.rowLen = 2; b.rows = out; b.rowBytes = 8;
+            ad.layers[l][s].a = a; ad.layers[l][s].b = b; ad.layers[l][s].present = true;
+        }
+    }
+    return ad;
+}
+
+TEST_F(LlmForward, RowsAdapterMatchesAloneRun) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 7, &bufs);
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvAlone;
+    Llm_KvInit(model, &kvAlone);
+    std::vector<const LlmAdapter*> table{&ad};
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {1}, table, &rowsOut)) << "token " << t;
+        std::vector<float> alone;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvAlone, t, &alone, nullptr, &ad)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), alone.data(), alone.size() * sizeof(float)), 0) << "token " << t;
+    }
+}
+
+TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeFixedAdapter(model, 22, &bufsB);
+    std::vector<LlmKv> kvs(2);
+    Llm_KvInit(model, &kvs[0]);
+    Llm_KvInit(model, &kvs[1]);
+    LlmKv kvA, kvB;
+    Llm_KvInit(model, &kvA);
+    Llm_KvInit(model, &kvB);
+    std::vector<const LlmAdapter*> table{&adA, &adB};
+    for (int32_t t : {259, 264, 10}) {
+        std::vector<std::vector<float>> rowsOut;
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t, t}, {1, 2}, table, &rowsOut)) << "token " << t;
+        ASSERT_EQ(rowsOut.size(), 2u);
+        std::vector<float> aloneA, aloneB;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvA, t, &aloneA, nullptr, &adA)) << "token " << t;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &aloneB, nullptr, &adB)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), aloneA.data(), aloneA.size() * sizeof(float)), 0) << "row 0 token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[1].data(), aloneB.data(), aloneB.size() * sizeof(float)), 0) << "row 1 token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvA.len);
+    EXPECT_EQ(kvs[1].len, kvB.len);
+}
+
+TEST_F(LlmForward, RowsBadArgsFail) {
+    // Validation fails before any row runs: no cache is advanced.
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    const std::vector<uint32_t> ids0{0};
+    const std::vector<const LlmAdapter*> none;
+    std::vector<std::vector<float>> out;
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, nullptr, {259}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259, 264}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259}, {1}, none, &out));
+    EXPECT_EQ(kvs[0].len, 0u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -85,6 +85,7 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 - **Coordinator lanes (user, 2026-12-11, #3653):** a coordinator or planner session calls deweyserver `lane_join(lane,
   name)` first and again after every compaction; its state is what that returns. Work comes from `task_next`; lanes pull
   issues labelled `lane-ready` (not the PR label `ready`). Rules: "Coordinator lanes" in `sessions.md`.
+- **Lane coordinators are dispatchers (user, 2026-12-11, #3856):** they queue delegate envelopes, start subagents and update lane tasks; they never read diffs, CI logs or captures, and never edit, apply or push. A slot-held subagent per task reviews, applies and pushes. Details: "Lane coordinators are dispatchers" in `sessions.md`.
 - Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
   constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
@@ -138,3 +139,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   Ready issue of your area. A revertible choice with a recommendation is yours (comment on pinned issue #2479); anything
   irreversible or outward-facing is held for the user. Reports end with: what was done, PR numbers, evidence, what's next,
   board changes ("#N -> field"), decisions needed. Messages: send only what someone needs; no acknowledgements of FYIs.
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** a question only the user can answer is never
+  left in your own window. Send it to the Planner (a `planner` lane task via `lane_task_add`, or a message to the
+  "Planner" session) with the issue, the options, your recommendation and what it blocks; post it on the issue too, then
+  carry on with other work. The Planner keeps the list, answers what rulings already settle, brings the rest to the user
+  as cards, and sends each answer back to you and onto the issue. Detail: `sessions.md` ("Do not wait").

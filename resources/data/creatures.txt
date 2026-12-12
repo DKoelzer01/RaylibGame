@@ -61,3 +61,6 @@ ruin_sentinel | construct | aggro=territorial elite=0 firesafe=0 range=20 chase=
 # its player gets away (burdensymptoms.cpp). Never spawned by the world. It always leaves Rot essence, often Void (GUESS: the
 # doc says Aether, a mana kind with no essence of its own). All numbers GUESS.
 shade | undead | aggro=predator elite=0 firesafe=0 range=60 chase=80 angry=30 sight=80 darksight=1 hearing=20 damage=4 reach=1.5 windup=0.8 cooldown=1.8 knock=2 type=cold immune=bleed,poison say_windup=reaches_for_you say_hit=chills_you essence=rot:1:1,void:1:0.5 mind=beast
+# Settler (#3776 slice 1): a villager of a settlement. It never fights (damage 0, angry 0) and never bolts (aggro=territorial,
+# retreat 0.5 unused: it is calm); when it rests the schedule says so (no sleeps= key, settlersched.h).
+settler    | villager    | aggro=territorial firesafe=0 range=12 chase=20 angry=0 retreat=0.5 threat=0 sight=14 darksight=0 hearing=10 damage=0 reach=1.4 windup=0.5 cooldown=1.0

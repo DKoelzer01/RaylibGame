@@ -10,9 +10,11 @@
 #include "damagenumbers.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
+#include "settlers.h"   // (#3776 slice 1) Settler_GoalsFor: the settlement's beds, tables and workstations
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
 #include "eliteshield.h" // (#3355) EliteShield_Absorb
+#include "uipalette.h"   // (#1017) UiRoles: the telegraph colour the sentinel's eye ramps from
 #include "particles.h"  // (#3355 PR C) Particles_Emit: the elite's rising tell puff
 #include "magic.h"     // (#2405) Magic_Enabled: essence drops
 #include "subtitles.h" // (#1635) the telegraph captions
@@ -602,7 +604,15 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
     return cache[body.name] = pf.findSpawnDir(body.seed);
 }
 
-void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up) {
+constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+
+// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
+    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+    return true;
+}
+
+void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
     Vector3 east, north;
@@ -632,6 +642,7 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
             Animals_Spawn(world, body, s.id, at, n);
         }
 }
@@ -1741,7 +1752,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             const PlanetField* cf = b ? dynamic_cast<const PlanetField*>(b->field.get()) : nullptr;
             if (!cf || (here && k == 0 && player.flyMode)) continue; // (the local player flying: no herds under the camera)
             const float d = Vector3Length(c.local);
-            if (d > 1.0f && d - cf->radius < 400.0f) SpawnHerds(world, *b, *cf, Vector3Scale(c.local, 1.0f / d));
+            std::vector<DVec3> players; // (#3692) every player on this body, body-local metres
+            for (const InterestCentre& pc : centres) if (pc.body == b->id) players.push_back(DVec3(pc.local));
+            if (d > 1.0f && d - cf->radius < 400.0f) SpawnHerds(world, *b, *cf, Vector3Scale(c.local, 1.0f / d), players);
         }
     }
     const double now = WorldTime();
@@ -2406,6 +2419,26 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // A planned route (#253): head for its next point while the goal stays put (within 6 m) and the route is fresh.
         // Fleeing, the goal is a point 25 m on away from the threat.
         a.planWait = std::max(0.0f, a.planWait - step);
+        // (#3776 slice 1) The schedule, not the brain, says where a settler goes. The clock's hour comes from the body's
+        // own turn (max |spin|, rad/s -> seconds per day -> hours), the goals from its first plot (settlers.h).
+        // GUESS: settlersched.h (Duty, Schedule_Hour, Schedule_Duty, Schedule_Goal) is not in the tree yet, so the day
+        // below is local until that header lands: sleep 22:00-06:00, eat 07:00-08:00 and 18:00-19:00, work 08:00-18:00.
+        if (cs && cs->id == "settler") { // (cs is null for a species with no creatures.txt row)
+            const SettlerGoals& goals = Settler_GoalsFor(*body);
+            const float spin = std::max({ fabsf(body->spin.x), fabsf(body->spin.y), fabsf(body->spin.z) });
+            const double dayLength = spin > 1e-6f ? 360.0 / (double)spin : 1200.0; // (s for one turn; 1200 s as elsewhere with no spin)
+            const double hour = fmod(simClock / dayLength * 24.0, 24.0);
+            const bool sleep = hour < 6.0 || hour >= 22.0, eat = (hour >= 7.0 && hour < 8.0) || (hour >= 18.0 && hour < 19.0), work = !sleep && !eat;
+            const std::vector<Vector3>& kind = sleep ? goals.bed : eat ? goals.table : work ? goals.work : goals.bed;
+            Vector3 goal = curPos; // no point of that kind: it stays where it is
+            float best = 1e30f;
+            for (size_t k = 0; k < kind.size(); ++k) { // the nearest, `i` breaking ties the same way every frame
+                const float d = Vector3Distance(kind[k], curPos) + (float)(k % 64 == i % 64 ? 0 : 1e-6);
+                if (d < best) { best = d; goal = kind[k]; }
+            }
+            if (sleep || Vector3Distance(goal, curPos) < 1.0f) { a.state = State::Rest; steer = false; speed = 0.0f; }
+            else { a.state = State::Walk; toward = Vector3Subtract(goal, curPos); steer = true; speed = s.walk; }
+        }
         const Vector3 goalPt = !steer ? curPos : a.state == State::Flee && Vector3Length(toward) > 1e-3f
             ? Vector3Add(curPos, Vector3Scale(Vector3Normalize(toward), 25.0f)) : Vector3Add(curPos, toward);
         if (!a.path.empty()) {
@@ -3069,12 +3102,18 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
 // pairs; bipeds alternate) with knees bending on the back swing; the head dips to graze; resting folds the
 // legs and lowers the body; the tail sways. Box() draws one part rotated about its own top (a joint).
 static inline void DrawCubeB(Vector3 p, float w, float h, float l, Color c) { IB_Cube(p, { w, h, l }, c); } // batched, lit (instancebatch.h)
+// (#1017) The eye's colour follows the palette: the mode's telegraph colour at rest, ramping to white-hot as the shot charges.
+static Color SentinelEye_Colour(float charge) {
+    charge = std::clamp(charge, 0.0f, 1.0f);
+    const Color t = UiRoles().telegraph;
+    return { 255, (unsigned char)(t.g + (255 - t.g) * charge), (unsigned char)(t.b + (255 - t.b) * charge * charge), 255 };
+}
 // (#1228) A ruin sentinel's eye: dull red to white-hot as a shot charges (the telegraph). Also over its .glb (#2672).
 static void SentinelEye(const Species& s, const Animal& a) {
     const Vector3 sz = s.size;
     const CreatureSpec* tc = Creature_Spec(s.id);
     const float charge = a.throwWindAt >= 0.0 && tc ? std::clamp((float)((simClock - a.throwWindAt) / std::max(0.1f, tc->throwWindUp)), 0.0f, 1.0f) : 0.0f;
-    const Color eye = { 255, (unsigned char)(60 + 195 * charge), (unsigned char)(40 + 200 * charge * charge), 255 };
+    const Color eye = SentinelEye_Colour(charge);
     DrawCubeB({ 0, sz.y * 0.72f, sz.x * 0.36f }, sz.z * 0.22f, sz.y * 0.1f, sz.x * 0.04f, eye);
 }
 
@@ -3739,6 +3778,14 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = 3; AimAfterErase(5); EXPECT_EQ(aimed, 3);  // a later one: unchanged
     aimed = -1; AimAfterErase(0); EXPECT_EQ(aimed, -1);
     aimed = saved;
+}
+
+TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+    const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
@@ -4460,6 +4507,25 @@ TEST(AnimalElite, TellColourAndShade) {
     EXPECT_NEAR(ElitePulse(PI / 6.0f), 1.0f, 1e-3f);
 }
 
+// (#1017) The sentinel eye's ramp: the mode's telegraph colour at rest, white-hot when the shot is charged.
+TEST(AnimalTelegraph, EyeRampGoesFromThePaletteColourToWhite) {
+    const Color rest = SentinelEye_Colour(0.0f);
+    EXPECT_EQ(rest.r, 255);
+    EXPECT_EQ(rest.g, UiRoles().telegraph.g);
+    EXPECT_EQ(rest.b, UiRoles().telegraph.b);
+    const Color hot = SentinelEye_Colour(1.0f);
+    EXPECT_EQ(hot.g, 255);
+    EXPECT_EQ(hot.b, 255);
+    UiPalette_Set(ColorVision::RedGreen);
+    const Color rg = SentinelEye_Colour(0.0f);
+    EXPECT_EQ(rg.g, 94); EXPECT_EQ(rg.b, 0); // the vermillion telegraph
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_EQ(SentinelEye_Colour(-1.0f).g, rest.g); // clamped: no further back
+    EXPECT_EQ(SentinelEye_Colour(-1.0f).b, rest.b);
+    EXPECT_EQ(SentinelEye_Colour(2.0f).g, hot.g); // clamped: no further charged
+    EXPECT_EQ(SentinelEye_Colour(2.0f).b, hot.b);
+}
+
 // (#3555) A thief killed locally gives its stolen slot back whole.
 TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     Combat_Reset();
@@ -4576,6 +4642,14 @@ TEST(AnimalMind, EngagedIsATargetOrCombat) { // (#3689)
     a.hurtPending = false;
     a.lastDecideAt = -1.0; // never decided
     EXPECT_TRUE(Mind_Engaged(a)) << "never decided: engaged";
+}
+// (#3776 slice 1) The settler row of animals.txt: a species of its own, and calm (not wild, so it never bolts at 25 m).
+TEST(AnimalSettler, TheSettlerRowLoads) {
+    LoadSpecies();
+    const int i = SpeciesIndex("settler");
+    ASSERT_GE(i, 0);
+    EXPECT_FALSE(species[i].wild);
+    EXPECT_FALSE(species[i].hostile);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

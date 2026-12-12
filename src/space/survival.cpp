@@ -418,6 +418,13 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
 }
 
 static float hudS = 1.0f; // (#827) the interface size, for the vitals
+
+// (#1017) The vitals bar colours follow the colour vision setting: 0 O2, 1 PWR, 2 HP, 3 FOOD.
+static Color VitalColour(int role) {
+    const RolePalette& r = UiRoles();
+    return role == 0 ? r.o2 : role == 1 ? r.pwr : role == 2 ? r.hp : r.food;
+}
+
 static void Bar(int x, int y, int w, const char* label, float value, Color c, bool warn) {
     const int bh = (int)(16 * hudS);
     DrawRectangle(x, y, w, bh, Fade(BLACK, 0.55f));
@@ -435,10 +442,10 @@ void Survival_DrawHUD() {
     const int wO2 = (int)((180.0f + 80.0f * std::min(Suit_Stats().oxygen, 2.5f)) * s), wPwr = (int)((180.0f + 80.0f * std::min(Suit_Stats().power, 2.5f)) * s), w260 = (int)(260 * s);
     // Full oxygen in breathable air (#277): no O2 bar and no "BREATHABLE AIR" label; the rows close up from the bottom.
     const bool showO2 = !(survival.oxygen >= 99.9f && survival.breathable && !survival.underwater);
-    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, { 90, 200, 255, 255 }, survival.oxygen < 20.0f);
-    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, { 250, 210, 70, 255 }, survival.power < 15.0f); // hidden with no battery pack (#217)
-    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, { 230, 70, 70, 255 }, survival.health < 30.0f);
-    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, { 120, 200, 90, 255 }, survival.food < 15.0f);
+    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, VitalColour(0), survival.oxygen < 20.0f);
+    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, VitalColour(1), survival.power < 15.0f); // hidden with no battery pack (#217)
+    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, VitalColour(2), survival.health < 30.0f);
+    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, VitalColour(3), survival.food < 15.0f);
     // Stamina (#165): spent by blocks; only while it is below full, under the others.
     const bool showSta = survival.stamina < 99.9f;
     if (showSta) Bar(x, y + (int)(88 * s), w260, "STA", survival.stamina, { 235, 235, 235, 255 }, survival.stamina < 20.0f);
@@ -514,6 +521,10 @@ namespace {
         return cols;
     }
 
+    // (#3770) A tier header: 4+ columns and not a line ResearchGate_LoadMilestonesText owns ("task", "milestone" -- which
+    // gained the optional track column -- or "gate").
+    bool IsTierHeader(const std::vector<std::string>& cols) { return cols.size() >= 4 && cols[0] != "task" && cols[0] != "milestone" && cols[0] != "gate"; }
+
     void LoadTiers() {
         if (!tiers.empty()) return;
         FILE* f = fopen("resources/data/tiers.txt", "r");
@@ -536,7 +547,7 @@ namespace {
                 t.n = got >= 3 ? n : 1.0;
                 t.text = cols[2];
                 tiers.back().tasks.push_back(t);
-            } else if (cols.size() >= 4) {
+            } else if (IsTierHeader(cols)) { // (#3770)
                 tiers.push_back({ cols[1], cols[2], cols[3], {} });
             }
         }
@@ -932,6 +943,21 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(10.0f, 55.0f), 2);
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
 }
+
+// (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.
+TEST(Survival, VitalColoursFollowThePalette) {
+    const Color o2 = VitalColour(0), pwr = VitalColour(1), hp = VitalColour(2), food = VitalColour(3);
+    const RolePalette& r = UiRoles();
+    EXPECT_EQ(o2.r, r.o2.r); EXPECT_EQ(o2.g, r.o2.g); EXPECT_EQ(o2.b, r.o2.b); EXPECT_EQ(o2.a, r.o2.a);
+    EXPECT_EQ(pwr.r, r.pwr.r); EXPECT_EQ(pwr.g, r.pwr.g); EXPECT_EQ(pwr.b, r.pwr.b); EXPECT_EQ(pwr.a, r.pwr.a);
+    EXPECT_EQ(hp.r, r.hp.r); EXPECT_EQ(hp.g, r.hp.g); EXPECT_EQ(hp.b, r.hp.b); EXPECT_EQ(hp.a, r.hp.a);
+    EXPECT_EQ(food.r, r.food.r); EXPECT_EQ(food.g, r.food.g); EXPECT_EQ(food.b, r.food.b); EXPECT_EQ(food.a, r.food.a);
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_EQ(VitalColour(2).r, 213); EXPECT_EQ(VitalColour(2).g, 94); // the vermillion hp
+    EXPECT_EQ(VitalColour(3).r, 86); // the sky food
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_EQ(VitalColour(2).r, 230); EXPECT_EQ(VitalColour(2).g, 70); EXPECT_EQ(VitalColour(2).b, 70); EXPECT_EQ(VitalColour(2).a, 255);
+}
 TEST(Survival, HeatBarFillsIn3MinOneShortAnd30sTwoShortAndCoolsTwiceAsFast) {
     auto run = [](float heat, int level, int rating, float seconds) {
         for (int f = 0; f < (int)(seconds * 60.0f + 0.5f); ++f) heat = Survival_HeatStep(heat, level, rating, 1.0f / 60.0f);
@@ -1026,5 +1052,13 @@ TEST(Survival, FoodShelfLifeAndRotItem) {
     EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
     UnitTest::EnsureItemDB();
     EXPECT_NE(itemDB.find("rot"), nullptr);
+}
+
+// (#3770) The book's tiers.txt reader must not read a milestone's track column or a gate line as a tier header.
+TEST(Survival, TierHeaderCheckSkipsMilestoneAndGateLines) {
+    EXPECT_TRUE(IsTierHeader({ "3", "Steam", "vacuum_tube", "text" }));
+    EXPECT_FALSE(IsTierHeader({ "milestone", "deliver steel_plate 50", "text", "TEC" }));
+    EXPECT_FALSE(IsTierHeader({ "gate", "milestones" }));
+    EXPECT_FALSE(IsTierHeader({ "task", "get coal 1", "text" }));
 }
 #endif

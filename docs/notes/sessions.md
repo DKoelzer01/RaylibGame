@@ -66,6 +66,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
   its task done with the decision in the note, plus follow-up tasks in the asking lane.
 - **See it:** http://192.168.4.29:8787/queue/coordinators.html (one row per lane). Server config, including `off` to stop
   all pulling: `~/mcp-stack/data/lanes.json` (Infrastructure's).
+- **Lane coordinators are dispatchers (user, 2026-12-11, board #500, #3856):** a coordinator's turns only queue delegate
+  envelopes (kind build, at most 3 chunks; the delegate writes the specs and queues the code_worker batch), start and
+  route subagents, and update lane tasks. It does not read diffs, CI logs or captures and does not edit, apply or push.
+  After a batch finishes, ONE slot-held subagent per task reviews the delegate report and diffs, applies the batch, pushes,
+  opens or updates the PR, merges staging in, labels, and handles CI failures and captures; its result goes on the lane task
+  and the PR. A wrong diff goes back to a delegate as a new envelope, never to a hand fix (#3623: subagents only review).
+  Before each subagent: `slot_acquire` / `slot_claim`; one code subagent at a time; `slot_release` when it ends. Keep 2-3
+  delegates in flight.
 
 ## Subagents (full text; the thresholds and one-task rule are in CLAUDE.md)
 
@@ -171,6 +179,18 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
+  questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
+  idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
+  answer to the Planner:
+  - **How:** `lane_task_add(lane="planner", title="<question>", issue=N, details=...)`, or a cross-session message to
+    "Planner" when no lane task fits. Give the issue, 2-4 options, your recommendation first, what it blocks and since
+    when. Post the same question on the issue.
+  - **Then:** carry on with other work; never end a turn waiting for the answer.
+  - **The Planner:** keeps the open-question list, answers from `decisions.md` and earlier rulings where it can, batches the
+    rest into the user's cards, records each answer on the issue (and `decisions.md` in its next docs pass), and sends it
+    back to the asking session or lane task.
+  - Still held for the user in their own words: merges to develop/main, deletions, spending, anything irreversible.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is

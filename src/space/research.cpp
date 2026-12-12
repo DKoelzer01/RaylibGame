@@ -125,7 +125,7 @@ std::string ResearchState::Text() const {
     if (!queue.empty()) { s += "queue"; for (const std::string& q : queue) s += " " + q; s += "\n"; }
     for (const auto& [id, units] : progress) if (units > 0) s += "progress " + id + " " + std::to_string(units) + "\n";
     if (insight > 0.0) { char b[64]; snprintf(b, sizeof b, "insight %.3f\n", insight); s += b; }
-    for (const auto& [tier, line] : milestoneDone) s += "milestone " + std::to_string(tier) + " " + std::to_string(line) + "\n"; // (#1271)
+    for (const auto& [tier, line] : milestoneDone) s += "milestone " + std::to_string(tier) + " " + std::to_string(line) + "\n"; // (#1271) the lines met; (#3770) the save step adds milestone ids T<tier>-<TRACK>-<n> and the persistent flag -- until then the latch is this (tier, line) set, kept per team in memory
     if (ladderMigrated) s += "ladder_migrated\n"; // (#1272)
     return s;
 }
