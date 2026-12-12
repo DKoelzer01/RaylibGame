@@ -137,7 +137,7 @@ static void BuildRide(ScenarioDef& s) {
         if (S.cl.state != NetClient::State::Joined) { c.fail("the client lost the server"); return true; }
         c.waitingFor("30 on-foot steps, one a frame, then 30 ticks to settle");
         if (S.exitN < 30) {
-            if (S.exitN == 0) S.spot = S.cl.history.back().local; // (where the rider steps off: the last seat pose)
+            if (S.exitN == 0) { S.spot = S.cl.history.back().local; S.p->velocity = {}; } // (where the rider steps off: the last seat pose; stepping off at rest)
             NetClient_Step(S.cl, c.world, *S.p, PlayerInput::None()); // (the first one carries the exit spot's pose)
             if (S.exitN == 0) c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
             ++S.exitN; S.stepped = SimTick();
@@ -149,7 +149,10 @@ static void BuildRide(ScenarioDef& s) {
         const bool have = Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl);
         c.check("the host has the rider", have);
         if (have) {
-            c.lt("the host's rider is at the exit spot (m)", (sl - spot).length() * b->scale, 0.05);
+            // (The rider walks on for 60 ticks after the first step, so the host's copy is where the client's prediction ended,
+            // near the exit spot: not at the boarding point, 20 m back, which is what a snap-back would give.)
+            c.lt("the host's rider is at the client's after the exit (m)", (sl - S.cl.history.back().local).length() * b->scale, 0.05);
+            c.lt("the host's rider is near the exit spot, not the boarding point (m)", (sl - spot).length() * b->scale, 8.0);
             c.lt("corrections over the whole ride (before #3701: one per state, the ride's length)", S.cl.corrections - S.correctionsAtStart, 0.5);
         }
         NetClient_Disconnect(S.cl);
