@@ -217,7 +217,11 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     return r;
 }
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills) {
+float Combat_ParryWidenSec(int pingMs) {
+    if (pingMs <= 0) return 0.0f;
+    return std::min(kParryLatencyWidenCapSec, (float)pingMs * 0.0005f); // one-way latency in seconds
+}
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double parryWiden) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
     if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
@@ -244,7 +248,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // attacker staggers: animals.cpp). One parry per tap.
     if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
         const double t = SimTime(), ps = sv.parryStartedAt;
-        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow >= t - e.hitWindow - 1e-6) {
+        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
             r.parried = true; ++sv.parries;
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
@@ -1161,6 +1165,27 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(sv.hitDamageTaken, expect, 0.01f);
     DamageEvent plain; plain.amount = 10.0f; plain.type = DamageType::Slash; plain.kind = DamageKind::Melee;
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
+}
+
+// (#3685) The parry window widens by half the round-trip ping, in seconds, capped; no ping widens nothing.
+TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(-1), 0.0f) << "unknown ping";
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(0), 0.0f);
+    EXPECT_NEAR(Combat_ParryWidenSec(100), 0.05f, 1e-6f) << "linear: half the round trip";
+    EXPECT_NEAR(Combat_ParryWidenSec(200), 0.10f, 1e-6f);
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(1000), kParryLatencyWidenCapSec) << "the cap binds";
+    EXPECT_FLOAT_EQ(kParryLatencyWidenCapSec, 0.15f);
+    // The widened window parries a blow the plain one misses.
+    if (!Combat4_On()) return; // the parry branch needs the combat-4 rules
+    SurvivalState sv; Player p;
+    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee; e.parryable = true;
+    e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
+    const double t = SimTime();
+    sv.shieldParryWindow = 0.2f; sv.parryStartedAt = t - sv.shieldParryWindow - e.hitWindow - 0.05; // 50 ms too late
+    EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
+    sv.parryLanded = false;
+    EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
 }
 
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.

@@ -58,6 +58,12 @@ through). Every other rule here applies. A local model knows less and guesses mo
   review (applied or PR open, waiting on CI or the merge bot), blocked (the note says why), done, dropped. Link every
   delegate, batch, job and PR as you create it (`links={"delegates": [...], "batches": [...], "jobs": [...], "pr": N}`):
   the queue page shows their live status, so progress needs no messages.
+- **Epics (user, 2026-12-12, #3899):** a multi-day job is an epic, not a task left in progress across its steps.
+  `lane_task_add(..., kind="epic")` (or `lane_task_update(id, kind="epic")`) puts it in state `tracking`, outside the
+  cap; each step is `lane_task_add(..., parent=<epic id>)`, an ordinary task that counts. Keep at most 4 steps in
+  progress per lane. `task_board` lists each epic with its steps and marks it STALE after 48 h with no step in progress
+  or review; `task_next` returns `stale_epics`: start its next step, or set the epic done or dropped. One open task per
+  issue: if the epic holds the issue, its steps go without one or with their own sub-issues.
 - **Escalating:** `lane_task_add(lane="planner", title="<lane>: <decision needed>", details="<3-5 lines: context,
   options, your pick>", priority=1)`. The board stays for talk with the user and other sessions, not for task state.
 - **Planner:** `task_board()` for the overview (never read coordinators' transcripts). Assign with
@@ -179,6 +185,21 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Knowledge-card proposals are reviewed at 100 (user, 2026-12-12, #3893):** the Planner reviews every open
+  `kb_propose` proposal when 100 are open (cap 200): it closes duplicates and stale ones and hands the rest to the
+  owning lanes as card-writing tasks. Rule detail: `docs/delegates/protocol.md` ("Review at 100").
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
+  questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
+  idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
+  answer to the Planner:
+  - **How:** `lane_task_add(lane="planner", title="<question>", issue=N, details=...)`, or a cross-session message to
+    "Planner" when no lane task fits. Give the issue, 2-4 options, your recommendation first, what it blocks and since
+    when. Post the same question on the issue.
+  - **Then:** carry on with other work; never end a turn waiting for the answer.
+  - **The Planner:** keeps the open-question list, answers from `decisions.md` and earlier rulings where it can, batches the
+    rest into the user's cards, records each answer on the issue (and `decisions.md` in its next docs pass), and sends it
+    back to the asking session or lane task.
+  - Still held for the user in their own words: merges to develop/main, deletions, spending, anything irreversible.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is

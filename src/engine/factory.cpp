@@ -69,7 +69,7 @@ namespace {
 
 // (#1102) centi: hundredths of one more item (0-99), the player inventory's resolution: chests keep fractions (0.4 dirt);
 // a slot holding only a fraction is not empty. Machines craft and conveyors move whole items only.
-struct Stack { int item = -1, count = 0, centi = 0; std::string data; }; // (#1446 2b) data: one item's own record (a chest holds it, one a slot; automation never moves it)
+struct Stack { int item = -1, count = 0, centi = 0; std::string data; int64_t freshLeft = -1; }; // (#1446 2b) data: one item's own record (a chest holds it, one a slot; automation never moves it)
 inline bool Plain(const Stack& s) { return s.data.empty(); }
 inline bool Empty(const Stack& s) { return s.count <= 0 && s.centi <= 0; }
 // #580: results taken from a heating machine's output carry this bit on their item index: they reach the inventory hot.
@@ -1292,6 +1292,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "drng" && k < s.size()) m.disRng = (uint32_t)strtoul(s[k++].c_str(), nullptr, 10);
                 else if (tag == "dc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.disCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, 99); k += 2; }
                 else if (tag == "cc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.chanceCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, kChanceUnit - 1); k += 2; } // (#2211)
+                else if (tag == "fr" && k + 1 < s.size()) { const int i = atoi(s[k].c_str()); if (i >= 0 && i < InSlots(m)) m.in[i].freshLeft = atoll(s[k + 1].c_str()); k += 2; }
                 else if (tag == "sum") ps->loadedSummary = true; // (#1302) it was in the summary sim: its caps follow
                 else if (tag == "cap" && k + 2 < s.size()) { // a cap, kept only if that recipe is still this machine's with that output
                     const int r = atoi(s[k].c_str()); const std::string out = s[k + 1]; const int c = atoi(s[k + 2].c_str()); k += 3;
@@ -2004,6 +2005,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (m.hatch == kHatchEnergy && m.status != MachineStatus::Overvoltage) m.status = m.received > 0 ? MachineStatus::Working : MachineStatus::Idle;
             continue;
         }
+        if (Def(m.type).power == Power::Storage) { // (#3802) chest food ages; 1 factory tick = 3 sim ticks
+            const int64_t decay = 3 * dt;
+            for (int i = 0; i < InSlots(m); ++i) { Stack& st = m.in[i]; if (Empty(st)) continue;
+                const int days = gFoodShelfDays ? gFoodShelfDays(tables.name(st.item)) : 0;
+                if (days <= 0) continue;
+                if (st.freshLeft < 0) st.freshLeft = (int64_t)days * Inventory::kTicksPerDay; // lazy fill, no decay this tick
+                else if ((st.freshLeft -= decay) <= 0) { st.item = tables.item("rot"); st.freshLeft = -1; } }
+            continue; }
         const MachineDef& def = Def(m.type);
         if (def.power == Power::Generator || def.power == Power::Battery || def.power == Power::Storage) {
             // A generator on no network still lights: a boiler warms up and banks its fire (#229).
@@ -3737,6 +3746,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
             for (const auto& [id, c] : m.disCarry) if (c > 0) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
             for (const auto& [id, c] : m.chanceCarry) if (c > 0) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
+            for (int i = 0; i < InSlots(m); ++i) if (!Empty(m.in[i]) && m.in[i].freshLeft != -1) fprintf(f, " fr %d %lld", i, (long long)m.in[i].freshLeft); // (#3802)
             for (const Machine::MbJob& j : m.jobs) // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
                 if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) {
                     fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
@@ -6420,5 +6430,52 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     EXPECT_FALSE(Factory::BeltSteps(9, 7, snap.epoch, sent, 64, steps, first, sum)) << "a new layout: a new snapshot";
     clearSync();
     MbReset();
+}
+
+TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(5, { { PartType::Chest, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    Machine& chest = ps->machines[0];
+    const int meat = tables.item("raw_meat"), rot = tables.item("rot");
+    int b = 0;
+    // Pin freshLeft, tick, check decay (3 * 1 = 3)
+    InsertInto(chest, meat, 4, false, b);
+    ps->machines[0].in[0].freshLeft = 3000;
+    long long made = 0; int active = 0;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2997);
+    // Pin freshLeft = 2, tick -> becomes rot
+    ps->machines[0].in[0].freshLeft = 2;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].item, rot);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, -1);
+    // Lazy fill: fresh meat with no freshLeft gets filled to kTicksPerDay * days
+    ps->machines[0].in[0] = Stack{};
+    InsertInto(chest, meat, 2, false, b);
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000); // raw_meat 2 days, lazy fill
+    // Save round trip
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_fresh_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    bool foundFr = false;
+    for (const std::string& l : lines) if (l.find(" fr 0 ") != std::string::npos) foundFr = true;
+    EXPECT_TRUE(foundFr) << "saved line contains fr 0";
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout);
+    ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000);
+    plots.clear(); plotIndexDirty = true;
 }
 #endif

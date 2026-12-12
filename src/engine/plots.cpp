@@ -1818,9 +1818,9 @@ Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
     return plots.back().get();
 }
 
-int Plot::addBelt(ConduitRun run) {
-    run.kind = ConduitKind::Belt;
-    run.size = kBeltWidth;
+int Plot::addRun(ConduitRun run) {
+    if (run.kind != ConduitKind::Belt && run.kind != ConduitKind::Tube) return 0;
+    if (run.kind == ConduitKind::Belt) run.size = kBeltWidth;
     if (!Conduit_ValidRun(run, nullptr)) return 0;
     int id = 1;
     for (const ConduitRun& b : belts) id = std::max(id, b.id + 1);
@@ -1829,6 +1829,11 @@ int Plot::addBelt(ConduitRun run) {
     ++version;
     ringFloor = version; // (#3652) a belt touches no section: older cursors read lost
     return id;
+}
+
+int Plot::addBelt(ConduitRun run) {
+    run.kind = ConduitKind::Belt;
+    return addRun(std::move(run));
 }
 
 bool Plot::removeBelt(int id) {
@@ -1960,7 +1965,7 @@ bool PlotSet::load(FILE* f) {
             if (fscanf(f, " formed %d", &nf) != 1 || nf < 0) return false;
             for (int k = 0; k < nf; ++k) { int idx = 0; if (fscanf(f, " %d", &idx) != 1) return false; p->formed.push_back(idx); }
         }
-        if (hasBelts) { // (#1735 PR 3) a run per line; a run that is no valid belt any more is dropped
+        if (hasBelts) { // (#1735 PR 3) a run per line; a run that is no valid belt or tube any more is dropped
             int nb = 0;
             char line[4096];
             if (fscanf(f, " belts %d", &nb) != 1 || nb < 0 || !fgets(line, sizeof line, f)) return false; // (the rest of that line)
@@ -1969,7 +1974,7 @@ bool PlotSet::load(FILE* f) {
             std::vector<ConduitRun> runs;
             if (!Conduit_LoadRuns(text, runs, nullptr)) return false;
             for (ConduitRun& r : runs)
-                if (r.kind == ConduitKind::Belt && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
+                if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
         }
         if (hasMicro) { // (#3405) a cell a line; the parts are placed already, so no bit meets a part's shape here
@@ -2227,6 +2232,33 @@ TEST(PlotBelts, AddRemoveSaveLoad) {
         EXPECT_TRUE(got[i].kind == ConduitKind::Belt);
         EXPECT_TRUE(got[i].points == want[i].points) << "run " << want[i].id;
     }
+}
+
+TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 5; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    ConduitRun a; a.kind = ConduitKind::Tube; a.material = "tube"; a.size = 2;
+    a.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addRun(a), 1);
+    EXPECT_TRUE(plot->belts.back().kind == ConduitKind::Tube);
+    PlotSet set; set.plots.push_back(std::move(plot));
+    FILE* f = fopen("plot_tube_test.tmp", "w"); ASSERT_NE(f, nullptr); set.save(f); fclose(f);
+    PlotSet back;
+    f = fopen("plot_tube_test.tmp", "r"); ASSERT_NE(f, nullptr); ASSERT_TRUE(back.load(f)); fclose(f);
+    std::remove("plot_tube_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_TRUE(got[0].kind == ConduitKind::Tube);
+    ConduitRun b; b.kind = ConduitKind::Tube; b.material = "tube"; b.size = 2;
+    b.points = { { 16, 0, 4 }, { 32, 0, 4 } };
+    ConduitOccupancy occ; std::map<int, ConduitRun> runs;
+    for (const ConduitRun& r : got) { occ.add(r); runs[r.id] = r; }
+    const ConduitPlaceResult res = Conduit_CheckPlace(b, occ, runs, nullptr, {});
+    EXPECT_TRUE(res.ok) << res.why;
+    ASSERT_EQ(res.joinsRuns.size(), 1u);
+    EXPECT_EQ(res.joinsRuns[0], 1);
 }
 
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen

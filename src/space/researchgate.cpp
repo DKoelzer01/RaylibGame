@@ -530,6 +530,41 @@ TEST(ResearchGate, ThroughputNeedsTheMeanAndNoWeakMinute) {
     EXPECT_EQ(ResearchGate_LineLabel(l), "make 15 basic_circuit a minute for 10 minutes or make 9 lv_pack a minute for 10 minutes");
 }
 
+TEST(ResearchGate, TheShippedTiersEightToTenArePlan13) {
+    std::ifstream f("resources/data/tiers.txt");
+    ASSERT_TRUE(f.good()) << "tests run from the repo root";
+    std::stringstream ss;
+    ss << f.rdbuf();
+    EXPECT_EQ(QuestBook_TierCount(), 11) << "tiers 0-10 only";
+    EXPECT_EQ(std::string(QuestBook_TierName(8)), "Orbit and Luna");
+    EXPECT_EQ(std::string(QuestBook_TierName(9)), "The Belt");
+    EXPECT_EQ(std::string(QuestBook_TierName(10)), "First wave");
+    EXPECT_EQ(std::string(QuestBook_TierName(11)), "") << "no tier >= 11";
+    std::vector<std::string> got[3]; // the task specs of tiers 8, 9, 10, in file order
+    int tier = -1;
+    std::string line;
+    std::istringstream lines(ss.str());
+    while (std::getline(lines, line)) {
+        const size_t bar = line.find('|');
+        if (bar == std::string::npos) continue;
+        const size_t a = line.find_first_not_of(" \t");
+        if (a == std::string::npos || line[a] == '#') continue;
+        const size_t h = line.substr(a, bar - a).find_last_not_of(" \t");
+        if (h == std::string::npos) continue;
+        const std::string first = line.substr(a, h + 1);
+        if (first[0] >= '0' && first[0] <= '9') tier = atoi(first.c_str());
+        else if (first == "task" && tier >= 8 && tier <= 10) {
+            const size_t bar2 = line.find('|', bar + 1);
+            const std::string spec = line.substr(bar + 1, (bar2 == std::string::npos ? line.size() : bar2) - bar - 1);
+            const size_t b = spec.find_first_not_of(" \t");
+            if (b != std::string::npos) got[tier - 8].push_back(spec.substr(b, spec.find_last_not_of(" \t") - b + 1));
+        }
+    }
+    EXPECT_EQ(got[0], (std::vector<std::string>{ "visit ring", "visit moon", "get anorthite 16", "get helium3 2" }));
+    EXPECT_EQ(got[1], (std::vector<std::string>{ "get nickel_iron_ore 8", "get platinum_ingot 2", "get iridium_ingot 1", "get superconductor 8" }));
+    EXPECT_EQ(got[2], (std::vector<std::string>{ "place fusion_reactor", "place mass_driver", "get launched_capsule 1" }));
+}
+
 // (#3770) The optional 4th milestone column names the track; a "gate | milestones" line under a tier switches it off tasks.
 TEST(ResearchGate, TrackColumnAndGateLineParse) {
     std::string error;

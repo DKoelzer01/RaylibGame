@@ -26,3 +26,5 @@ passed 42% vs 81%). code_worker runs the same lint on submit, returns the proble
 in the job folder. It does not refuse jobs (yet).
 
 Do not: treat "ok" as correct. It checks form, not whether the change is right; read every diff.
+
+**More lint behaviour (session-claims, 2026-12-11).** `spec_lint` and code_worker refuse a spec over 6000 characters (a size warn above about 2500). The files rule fires for a file not on the checked branch unless the spec has the literal phrase "create <basename>" ("create plotfar.h"); "Create TWO new files: src/engine/plotfar.h" does not match, and a chunk that edits a file an earlier chunk of the same batch creates still warns (advisory: say the file was created earlier in the batch). `TEST(Suite, Name)` syntax anywhere in the spec, even in an insertion anchor, counts as a test the chunk must add; if it already exists the verdict drops to warn, so name anchors bare ("after the KeystoneBlockCost test").
