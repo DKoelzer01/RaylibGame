@@ -64,8 +64,8 @@ SCENARIO("water/soak-dry") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
-        // The surface is the field's spawn direction at its radius, not the player's position.
-        const Vector3 homeDir = c.field->findSpawnDir(c.body->seed);
+        // The patches stand at the player's own spot: the field's surface under that direction.
+        const Vector3 homeDir = Vector3Normalize(c.body->toLocalD(player.position).toFloat());
         const Vector3 feet = Vector3Scale(homeDir, c.field->radius + c.field->elevation(homeDir));
         S.up = Vector3Normalize(feet);
         S.e = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
