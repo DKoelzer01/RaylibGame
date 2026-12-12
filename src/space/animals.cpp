@@ -602,7 +602,15 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
     return cache[body.name] = pf.findSpawnDir(body.seed);
 }
 
-void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up) {
+constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+
+// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
+    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+    return true;
+}
+
+void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
     Vector3 east, north;
@@ -632,6 +640,7 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
             Animals_Spawn(world, body, s.id, at, n);
         }
 }
@@ -1741,7 +1750,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             const PlanetField* cf = b ? dynamic_cast<const PlanetField*>(b->field.get()) : nullptr;
             if (!cf || (here && k == 0 && player.flyMode)) continue; // (the local player flying: no herds under the camera)
             const float d = Vector3Length(c.local);
-            if (d > 1.0f && d - cf->radius < 400.0f) SpawnHerds(world, *b, *cf, Vector3Scale(c.local, 1.0f / d));
+            std::vector<DVec3> players; // (#3692) every player on this body, body-local metres
+            for (const InterestCentre& pc : centres) if (pc.body == b->id) players.push_back(DVec3(pc.local));
+            if (d > 1.0f && d - cf->radius < 400.0f) SpawnHerds(world, *b, *cf, Vector3Scale(c.local, 1.0f / d), players);
         }
     }
     const double now = WorldTime();
@@ -3739,6 +3750,14 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = 3; AimAfterErase(5); EXPECT_EQ(aimed, 3);  // a later one: unchanged
     aimed = -1; AimAfterErase(0); EXPECT_EQ(aimed, -1);
     aimed = saved;
+}
+
+TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+    const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
