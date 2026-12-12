@@ -98,6 +98,15 @@ void Net_ResetTraffic() { traffic.clear(); }
 // #327's test call: the default conditions, through the seeded layer (it was GNS's global fake lag and loss: not seedable).
 void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = defaultCond; c.lagMs = (float)lagMs; c.lossPct = lossPercent; Net_SetConditions(c); }
 
+// (#3702) Deliberate send limits (#1033: the buffer filled during the join sync). Rates are GUESS; tune under
+// Net_SetFakeConditions. Buffer value is #776's (kept).
+namespace netlimits {
+constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024;        // 8 MiB per connection (kept from #776)
+constexpr int32_t kSendRateMinBytesPerSec = 64 * 1024;       // GUESS: 64 KiB/s floor
+constexpr int32_t kSendRateMaxBytesPerSec = 2 * 1024 * 1024; // GUESS: 2 MiB/s ceiling, above the 1 MiB/s join-sync budget
+}
+NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes, netlimits::kSendRateMinBytesPerSec, netlimits::kSendRateMaxBytesPerSec }; }
+
 // Applies the conditions; true when the message was handled (held or dropped) instead of sent now.
 [[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable) {
     ReadEnv();
@@ -189,7 +198,7 @@ bool Net_Init(std::string& error) {
     ReadEnv(); // simulated conditions from the environment (#347)
     // A bigger send buffer (#776): the default 512 KB refused reliable sends outright when it filled (a join sync streams
     // megabytes), and they were lost. Senders that stream also hold back on Net_PendingBytes.
-    SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, 8 * 1024 * 1024);
+    SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, Net_SendLimits().sendBufferBytes);
     pollGroup = SteamNetworkingSockets()->CreatePollGroup();
     initialised = true;
     return true;
@@ -379,5 +388,14 @@ TEST(Net, SteamAddressConnectReturnsZero) {
     EXPECT_EQ(Net_Connect("steam:123"), 0u);
     EXPECT_EQ(Net_Connect("steam:"), 0u);
     EXPECT_EQ(Net_Connect("10.0.0.1:27015"), 0u);
+}
+// (#3702) The send limits are deliberate: the buffer is #776's 8 MiB, the rates are pinned guesses with a floor below the ceiling.
+TEST(Net, SendLimitsAreDeliberate) {
+    const NetSendLimits l = Net_SendLimits();
+    EXPECT_EQ(l.sendBufferBytes, 8 * 1024 * 1024);
+    EXPECT_EQ(l.sendRateMinBytesPerSec, 64 * 1024);
+    EXPECT_EQ(l.sendRateMaxBytesPerSec, 2 * 1024 * 1024);
+    EXPECT_LT(l.sendRateMinBytesPerSec, l.sendRateMaxBytesPerSec);
+    EXPECT_GT(l.sendBufferBytes, 0);
 }
 #endif
