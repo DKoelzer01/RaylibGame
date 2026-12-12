@@ -1390,6 +1390,29 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
   batch. Host authority itself and server admin commands stay with the host.
 
+## Structure planning stack (user, 2026-12-12, #3981; full table S1-S19 on the issue)
+
+- **Five plan kinds** share one site/terrain-edit stage, validation and builder: Building, Structure (towers, walls,
+  monuments), Linear (roads, bridges, pipes, rails, power lines), Machine group (factory requests), Terrain work order
+  (dig, flatten, strip mine, tunnel, fill). Site modes (surface, embedded, hanging, cave wall, underground, #3980)
+  apply to every kind.
+- **One plan, three builders:** world generation places it instantly; a blueprint ghost the player or colonists build
+  from storage (#3198); a builder NPC drafts it from a prompt. Requests: pick and mark, or prompt; always a ghost
+  preview with cost and time first.
+- **Work orders cost labour and yield materials** (dug material and ores go to colony storage; fill uses storage).
+  Labour is colonists early, then builder drones, excavators and tunnel borers at later tiers.
+- **Roads are graded** (cut and fill, switchbacks, surface by tier) and hand off to bridges or tunnels; **bridges** pick
+  their form by span and era; **dams hold real water**; world generation lays roads between towns by history, with
+  older ones worn.
+- **Factory requests:** machine groups first (siting, placement, routing), goal-based production lines later. The
+  planner's own layouts are **deliberately simple**, and it **prefers the player's saved blueprints**: "it doesn't
+  replace human ingenuity"; player designs win on everything but effort.
+- **The model writes intent plus layout hints;** rules check and correct every hint and do the final geometry; the
+  rule writer works without the model. **Multiplayer is claim-based** (own claim yes, others' with permission,
+  unclaimed open); the host validates and runs plans.
+- **Order:** site stage (inside building round 3, #3563), work orders, roads, bridges, machine groups, dams, production
+  lines. Design now; the rest builds after round 3.
+
 ## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
 
 - **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
