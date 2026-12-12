@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
-enum SettlementRole { kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCount };
+enum SettlementRole { kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCouncil, kRoleCount };
 struct FurnitureEntry { PartType type; SettlementRole role; };
 constexpr FurnitureEntry kFurniture[] = { // data-driven
     { PartType::Bed, kRoleBedroom },
@@ -17,6 +17,8 @@ constexpr FurnitureEntry kFurniture[] = { // data-driven
     { PartType::Bloomery, kRoleWorkshop }, { PartType::ForgeHammer, kRoleWorkshop },
     { PartType::Cauldron, kRoleKitchen }, { PartType::Campfire, kRoleKitchen },
     { PartType::ResearchTable, kRoleLibrary }, { PartType::Chest, kRoleStorage },
+    { PartType::Table, kRoleKitchen }, { PartType::Bench, kRoleWorkshop }, // (#3775) appended
+    { PartType::Shelf, kRoleLibrary }, { PartType::Seat, kRoleCouncil },
 };
 struct SettlementRoom {
     std::vector<Int3> members;

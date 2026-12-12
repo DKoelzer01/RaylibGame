@@ -206,6 +206,10 @@ cooked_fish      | Cooked fish      |   999 | 210,160,100 | Fish roasted over a 
 fence            | Fence            | block | 130,95,60   | A 1 m wooden panel. Animals can't cross it: build a pen.
 gate             | Gate             | block | 165,120,70  | A fence panel you can walk through; animals can't.
 bed              | Bed              |    5 | 150,62,52   | Build it (hotbar, then place) and right-click it: you respawn at your bed while it stands.
+table | Table | block | 150,110,70 | A wooden table: in a sealed room it feeds the kitchen; with seats around it the room becomes a council room.
+shelf | Shelf | block | 160,115,70 | A wooden shelf: a sealed room with a shelf is a library.
+bench | Bench | block | 146,108,68 | A workbench: a sealed room with a bench is a workshop.
+seat | Seat | block | 158,112,66 | A seat: two seats around a table outvote the table's kitchen role.
 shrine           | Shrine           |    5 | 176,170,200 | Place it and stand within 16 m: burden symptoms pause there, and each night spent in its ward removes 10 burden. (Magic: RAYLIBGAME_MAGIC)
 hatch            | Hatch            | block | 150,156,164 | A station door, 1 m square. Place it in a wall opening; right-click to open or shut it. Shut, it holds the room's air; open, you walk through and the air goes with you.
 airlock          | Airlock          | block | 196,150,70  | A station door with an interlock: it will not open while another airlock within 3 m is open. Put two 1 m apart and you cannot open both at once.
