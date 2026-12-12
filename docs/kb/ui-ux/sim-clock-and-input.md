@@ -8,12 +8,12 @@ sources: [src/engine/simclock.h, src/engine/playerinput.h, src/space/playersessi
 paths: [src/engine/simclock.h, src/engine/playerinput.h, src/engine/playerinput.cpp, src/space/playersession.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe ui-ux-session
-status: reviewed
+verified: 2026-12-12 879ace52 kb-new-cards-ui-build
+status: draft
 ---
 **Sim clock** (`src/engine/simclock.h`): gameplay advances in fixed steps of `SimDt() = 1/60` s (`kSimHz = 60`), at most `kSimMaxSteps = 6` steps a frame (extra time is dropped and counted in `gSimDropped`, #2734). `SimTime() = gSimTick / kSimHz`, `SimTick()`, `SimAlpha()` (the fraction into the next step; the camera interpolates by it). `SimClock_BeginFrame(frameDt)` and `SimClock_EndStep()` are called by the main loop. A frame can contain zero sim steps. The player's 120 Hz collision substeps run inside each step. Benches, streaming and UI timing keep `GetTime()`.
 
-**PlayerInput** (`src/engine/playerinput.h`): gameplay reads a `PlayerInput { enabled, held, pressed, released, look, wheel, slot }` where held/pressed/released are bit sets over `enum class Act` (Forward ... SpellNext, then Count; unit test `PlayerInputSpellKeys.PrevAndNextAreTheLastTwoActionsOnTheBrackets` pins the last two, so a new action goes before them). Helpers `down(Act)`, `hit(Act)`, `up(Act)`. `PlayerInput_Step()` is the input for the current sim step; `PlayerInput_Frame()` is for per-frame tools (mouse look is per frame). `PlayerInput_BeginFrame` and `PlayerInput_EndStep` bracket them.
+**PlayerInput** (`src/engine/playerinput.h`): gameplay reads a `PlayerInput { enabled, held, pressed, released, look, wheel, slot }` where held/pressed/released are bit sets over `enum class Act` (Forward ... SpellNext, then Count; the Act tail is pinned twice: unit test `PlayerInputSpellKeys.PrevAndNextAreTheLastTwoActionsOnTheBrackets` (src/engine/playerinput.cpp:189) pins SpellPrev/SpellNext as the last two, and a `static_assert` at src/space/menus.cpp:329 pins all four (MagicSight == Count-5, Cast == Count-4, SpellPrev == Count-3, SpellNext == Count-2); a new action goes before them and must update both pins). Helpers `down(Act)`, `hit(Act)`, `up(Act)`. `PlayerInput_Step()` is the input for the current sim step; `PlayerInput_Frame()` is for per-frame tools (mouse look is per frame). `PlayerInput_BeginFrame` and `PlayerInput_EndStep` bracket them.
 
 **Bindings (#821):** `settings.txt` lines `bind <action> <code>`; mouse buttons are `kMouseBinding = 1000` + button. `PlayerInput_Binding`, `PlayerInput_SetBinding`, `PlayerInput_ResetBindings`, `PlayerInput_ActLabel`, `PlayerInput_BindingPressed`. Spell keys: `Act::Cast` on the backslash key (and right click while a focus is held, #2596), `Act::SpellPrev`/`SpellNext` on `[` and `]`, `Act::MagicSight` on Y, `Act::LockOn` on the middle button, `Act::Dodge` unbound, `Act::Chat` on Enter.
 
