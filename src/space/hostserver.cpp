@@ -1164,6 +1164,14 @@ namespace {
         }
     }
     uint32_t ConnOf(uint32_t session); // (below)
+    // (#3685) The parry-window widening a remote defender gets: from its connection's measured ping (ms, round trip,
+    // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
+    float Host_ParryWidenFor(uint32_t session) {
+        const uint32_t c = ConnOf(session);
+        NetQueueStatus q;
+        if (!c || !Net_QueueStatus(c, q)) return 0.0f;
+        return Combat_ParryWidenSec(q.pingMs);
+    }
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
@@ -1303,7 +1311,7 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills); // (#337; #3433: the remote's perks)
+            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
             for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
@@ -3870,6 +3878,15 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
     remotes.erase(id);
+}
+
+TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
+    // (#3685) No session: no connection, no widening.
+    EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
+    // A session with a connection but no transport (unit tests never init GameNetworkingSockets): ping unknown, 0.
+    const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
+    EXPECT_FLOAT_EQ(Host_ParryWidenFor(id), 0.0f) << "connection, unknown ping";
+    sessions.pop_back();
 }
 
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.

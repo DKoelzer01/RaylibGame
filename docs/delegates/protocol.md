@@ -119,6 +119,11 @@ Questions only the coordinator or user can answer, each with the delegate's reco
 A report without "New facts learned" is incomplete. The coordinator reviews the proposals (`kb_proposals`) and closes
 each one (`kb_proposal_close`); accepted ones become cards in the next docs/kb PR.
 
+**Review at 100 (user, 2026-12-12, #3893):** when 100 proposals are open (the cap is 200), the Planner reviews all of
+them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
+lane tasks (by area; one docs PR per lane), which verify session-claims, write the cards and close each proposal as
+merged or rejected. The server adds a `planner` lane task when the open count reaches 100.
+
 ## 4. Who may do what
 Delegates run as a `delegate-N` MCP identity: every read-only tool (lookups, `spec_lint`, the `kb_*` reads,
 `kb_propose`) and code_worker within a budget; the exact list, the budget and the launcher's flags are in

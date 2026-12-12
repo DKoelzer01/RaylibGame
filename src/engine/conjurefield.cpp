@@ -3,6 +3,8 @@
 #include "world.h"
 #include "worldtypes.h"
 
+#include "spelleditbudget.h"
+
 #include <raymath.h>
 #include <algorithm>
 #include <utility>
@@ -20,7 +22,18 @@ std::vector<Field> gFields;
 uint32_t gNextId = 1;
 ConjuredFieldSink gSink;
 
+// The budget's apply: resolve the body by NetId (it may be gone while the edit waited), apply, then the sink.
+void ApplyDeferred(uint64_t netId, const TerrainEdit& e) {
+    Planetoid* body = Planetoid::findNet(netId);
+    if (!body) return;
+    ApplyTerrainEdit(*body, e, EditCause::Conjure);
+    if (gSink) gSink(*body, e);
+}
+struct BudgetRegistrar { BudgetRegistrar() { SpellEditBudget::SetApply(&ApplyDeferred); } };
+BudgetRegistrar gBudgetRegistrar;
+
 void Apply(Planetoid& body, const TerrainEdit& e) {
+    if (!SpellEditBudget::Allow()) { SpellEditBudget::Defer(body.netId, e); return; } // (#3696) over the frame budget: defer, order kept
     ApplyTerrainEdit(body, e, EditCause::Conjure);
     if (gSink) gSink(body, e);
 }
@@ -39,6 +52,8 @@ uint32_t ConjuredField_Conjure(Planetoid& body, Vector3 centre, float radius, do
 }
 
 int ConjuredField_Update(double now) {
+    SpellEditBudget::BeginFrame(); // (#3696) new frame: the per-frame spell-edit budget resets
+    SpellEditBudget::Drain();      // last frame's deferred edits first, in order, so the edit order never changes
     int expired = 0;
     // In the order they were conjured: overlapping fields unfill in a fixed order on every machine (the host's edits).
     for (size_t i = 0; i < gFields.size();) {
@@ -70,4 +85,28 @@ double ConjuredField_ExpiresAt(uint32_t id) {
     return -1.0;
 }
 
-void ConjuredField_Clear() { gFields.clear(); }
+void ConjuredField_Clear() { gFields.clear(); SpellEditBudget::Clear(); }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+#include <memory>
+TEST(ConjuredField, FieldEditsOverTheFrameBudgetDeferAndDrainInOrder) {
+    SpellEditBudget::Clear();
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body->netId = 424242; // findNet scans the registry by netId (world.cpp:246)
+    int sinkCalls = 0;
+    ConjuredField_SetSink([&sinkCalls](const Planetoid&, const TerrainEdit&) { ++sinkCalls; });
+    const int cap = SpellEditBudget::kMaxEditsPerFrame;
+    const int n = cap + 8;
+    SpellEditBudget::BeginFrame();
+    for (int i = 0; i < n; ++i) ConjuredField_Conjure(*body, Vector3{ (float)(i * 20), 0.0f, 0.0f }, 1.0f, 5.0, 0.0);
+    EXPECT_EQ(sinkCalls, cap); // the first cap fills applied at once; the last 8 deferred
+    ConjuredField_Update(5.0);
+    EXPECT_EQ(sinkCalls, 2 * cap); // the 8 fills drained, then cap - 8 unfills applied; 16 unfills deferred
+    EXPECT_EQ(ConjuredField_Count(), 0);
+    ConjuredField_Update(6.0);
+    EXPECT_EQ(sinkCalls, 2 * n); // the drain finished: every edit applied, in order
+    ConjuredField_SetSink(nullptr);
+    ConjuredField_Clear();
+}
+#endif
