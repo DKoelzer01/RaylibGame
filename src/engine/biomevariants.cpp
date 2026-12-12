@@ -178,6 +178,18 @@ bool BiomeVariants_Parse(const std::string& text, BiomeVariantTable& out, std::s
                 ++n;
             }
             if (n == 0 || !d.hasSpecies()) return fail(lineNo, "species needs at least one '<name> <weight>' with weight > 0");
+        } else if (key == "fog") { // (#3713)
+            std::string v[3], extra;
+            ls >> v[0] >> v[1] >> v[2] >> extra;
+            for (int i = 0; i < 3; ++i)
+                if (v[i] == "-" || !Bound(v[i], 1.0f, d.fogColor[i]) || d.fogColor[i] < 0.0f || d.fogColor[i] > 1.0f)
+                    return fail(lineNo, "fog takes '<r> <g> <b>' (linear numbers 0..1)");
+            if (!extra.empty()) return fail(lineNo, "fog takes '<r> <g> <b>' (three values)");
+        } else if (key == "fogDensity") { // (#3713)
+            std::string v, extra;
+            ls >> v >> extra;
+            if (!extra.empty() || v == "-" || !Bound(v, 1.0f, d.fogDensity) || d.fogDensity < 0.0f || d.fogDensity > 4.0f)
+                return fail(lineNo, "fogDensity takes one multiplier 0..4 (1 = the base haze's share)"); // 4: GUESS, the tuning cap
         } else {
             return fail(lineNo, "unknown key '" + key + "'");
         }
@@ -487,6 +499,24 @@ TEST(BiomeVariants, Tints) {
     EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  tint 1 1 1\n", t, &err));
     EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  tint 1 - 1  1 1 1\n", t, &err));
     EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  tint 1 1 9  1 1 1\n", t, &err));
+}
+
+// (#3713) Fog keys: absent means -1 defaults; a variant takes its own; bad lines fail.
+TEST(BiomeVariants, FogKeysDefaultToNoHaze) {
+    BiomeVariantTable t;
+    std::string err;
+    ASSERT_TRUE(BiomeVariants_Parse(AllBases() + "variant forest.mist\n  fog 0.8 0.85 0.9\n  fogDensity 2\n", t, &err)) << err;
+    const int m = t.find("forest.mist"), b = t.find("forest.base");
+    EXPECT_FLOAT_EQ(t.defs[m].fogColor[0], 0.8f);
+    EXPECT_FLOAT_EQ(t.defs[m].fogColor[2], 0.9f);
+    EXPECT_FLOAT_EQ(t.defs[m].fogDensity, 2.0f);
+    EXPECT_FLOAT_EQ(t.defs[b].fogColor[0], -1.0f);
+    EXPECT_FLOAT_EQ(t.defs[b].fogDensity, -1.0f);
+    EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  fog 1.2 0 0\n", t, &err));
+    EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  fog 1 1\n", t, &err));
+    EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  fog - - -\n", t, &err));
+    EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  fogDensity 5\n", t, &err));
+    EXPECT_FALSE(BiomeVariants_Parse(AllBases() + "variant forest.x\n  fogDensity 2 2\n", t, &err));
 }
 
 // (#2032) The climate code the shaders decode (biometint.glsl): the step, the variant id and the moisture survive.
