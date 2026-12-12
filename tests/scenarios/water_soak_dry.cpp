@@ -75,8 +75,9 @@ SCENARIO("water/soak-dry") {
         const struct { Vector3 P; int paint; } patch[] = { { S.soil, 5 }, { S.rock, 0 } }; // paint 5: Gravel, a soft soil; 0: Rock
         for (const auto& P : patch) {
             const Vector3 e = S.e, up = S.up, n = S.n;
-            TerrainEdit fill{ At(P.P, 0, 0.25f, 0), 0.0f, -1.0f, false, false, true, P.paint, false, false, true, Vector3{ 1.75f, 0.75f, 1.75f }, e, up, n };
-            TerrainEdit cut{ At(P.P, 0, 0.975f, 0), 0.0f, -1.0f, true, false, false, -1, false, false, true, Vector3{ 1.0f, 0.375f, 1.0f }, e, up, n };
+            // A box edit's radius is the bounding reach (the half extents' length): it sets the dirty-chunk and fluid bounds.
+            TerrainEdit fill{ At(P.P, 0, 0.25f, 0), 2.7f, -1.0f, false, false, true, P.paint, false, false, true, Vector3{ 1.75f, 0.75f, 1.75f }, e, up, n };
+            TerrainEdit cut{ At(P.P, 0, 0.975f, 0), 1.5f, -1.0f, true, false, false, -1, false, false, true, Vector3{ 1.0f, 0.375f, 1.0f }, e, up, n };
             ApplyTerrainEdits(*c.body, &fill, 1, EditCause::Test);
             ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
         }
