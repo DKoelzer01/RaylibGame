@@ -98,6 +98,10 @@ struct Grid {
     // substep runs every cell (BeginTick seeds the masks instead; FLUID_CPU_FULLFIRST=1 keeps the full first substep).
     std::vector<uint32_t> gmask;  // slot * 6 + substep * 2 + word
     std::vector<uint64_t> gon;    // per slot
+    // CPU flux readout (#3650): watchOf per slot is its flux block (-1: not watched); flux per watched block
+    // 4096*4 ints: net fill units across the cell's faces this substep, signed along +axis (0 x, 1 y, 2 z up).
+    std::vector<int> watchOf;
+    std::vector<int> flux;
     int gcur = 0;
     bool groupsFull = true;
     void resize(int slots);       // keeps nothing
