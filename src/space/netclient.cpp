@@ -36,6 +36,7 @@
 #include "player.h"
 #include "scene.h"
 #include "simclock.h"
+#include "audio.h"
 #include "worldtypes.h"
 #include "world.h"
 #include <raymath.h>
@@ -101,6 +102,26 @@ namespace {
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
+    }
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
+    // own edit; NewPlot/Micro have no single cell -> silent. NetPartOp: netproto.h:408.
+    static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
+        if (session == ownSession || session == 0) return 0;
+        switch (op) {
+            case NetPartOp::Place: case NetPartOp::BeltAdd: return 1;
+            case NetPartOp::Form: return formed ? 1 : 2;
+            case NetPartOp::Remove: case NetPartOp::BeltRemove: return 2;
+            default: return 0; // NewPlot, Micro, unknown
+        }
+    }
+    // (#3916) World centre of a plot cell: fluid.cpp:3443 pattern.
+    static DVec3 EditCellWorld(const Planetoid& p, const Plot& plot, const Int3& cell) {
+        return p.toWorldD(DVec3(plot.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize })));
+    }
+    // (#3916) Audible range: 48 m from the listener.
+    static bool EditCueAudible(const DVec3& at) {
+        return Vector3Distance(at.toFloat(), Audio_GetListener().pos.toFloat()) <= 48.0f;
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -222,6 +243,16 @@ namespace {
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
+                const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
+                DVec3 at{};
+                bool have = false;
+                if (cue) {
+                    if (e.op == NetPartOp::Place) { at = EditCellWorld(*p, *plot, { e.part.x, e.part.y, e.part.z }); have = true; }
+                    else if (e.op == NetPartOp::Form || e.op == NetPartOp::Remove) {
+                        if (e.partIndex < plot->parts.size()) { const Int3 o = plot->parts[e.partIndex].origin; at = EditCellWorld(*p, *plot, o); have = true; }
+                    }
+                    // Belt ops: no single cell -> silent.
+                }
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
@@ -233,6 +264,10 @@ namespace {
                 } else if (e.op == NetPartOp::Micro) {
                     plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
+                // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
+                // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
+                if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -1316,5 +1351,28 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(c.state, NetClient::State::Joined);
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+TEST(NetClientEditSounds, OwnSessionAndServerAreSilent) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 5), 0); // own session: predicted already
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 0, 7), 0); // server's own edit
+}
+TEST(NetClientEditSounds, RemoteOpsMapToBuildAndDig) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltAdd, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, true, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Remove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltRemove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, false, 5, 7), 2); // unform = removal
+    EXPECT_EQ(EditCueOf(NetPartOp::NewPlot, false, 5, 7), 0);
+    EXPECT_EQ(EditCueOf(NetPartOp::Micro, false, 5, 7), 0);
+}
+TEST(NetClientEditSounds, CullBeyond48Metres) {
+    Audio_SetListener(DVec3(Vector3{0,0,0}), Vector3{0,1,0}, Vector3{0,0,1});
+    EXPECT_TRUE(EditCueAudible(DVec3(Vector3{10,0,0})));
+    EXPECT_FALSE(EditCueAudible(DVec3(Vector3{60,0,0})));
 }
 #endif
