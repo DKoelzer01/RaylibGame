@@ -84,6 +84,7 @@ constexpr const char* kPartSaveNames[] = {
     "Hatch", "Airlock", // (#1275)
     "Piston", // (#3839) last type, enum order.
     "Table", "Shelf", "Bench", "Seat", // (#3775) appended
+    "ValleyRoof", // (#3727) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -204,6 +205,7 @@ const char* PartName(PartType t) {
         case PartType::Snare: return "snare";
         case PartType::Bed: return "bed";
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
+        case PartType::ValleyRoof: return "valley roof"; // (#3727)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -678,6 +680,14 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int z = 0; z < n; ++z) out.push_back({ { 0, 0, z }, full });
             break;
         }
+        case PartType::ValleyRoof: { // (#3727) one cell: union of two 45-degree roof wedges, valley line along x at z = 0.5
+            CellShape s; s.full = false; s.planes = 2;
+            s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;   // wedge 0: y + z <= 0.5
+            s.n[1] = { 0, 1, -1 }; s.d[1] = -0.5f; // wedge 1: y - z <= -0.5
+            s.unioned = true;
+            out.push_back({ { 0, 0, 0 }, s });
+            break;
+        }
         default: break;
     }
 }
@@ -1064,9 +1074,13 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
     out.clear();
     // The cube's faces clipped by the shape's planes, then the caps on those planes (as Plot::buildSection meshes them).
     for (int f = 0; f < 6; ++f) {
-        std::vector<Vector3> poly = CubeFace(f);
-        for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
-        if (poly.size() >= 3) out.push_back(poly);
+        const int clips = (shape.unioned && shape.planes >= 2) ? shape.planes : 1; // (#3727)
+        for (int cl = 0; cl < clips; ++cl) {
+            std::vector<Vector3> poly = CubeFace(f);
+            if (clips == 1) for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
+            else Clip(poly, shape.n[cl], shape.d[cl]);
+            if (poly.size() >= 3) out.push_back(poly);
+        }
     }
     for (int i = 0; i < shape.planes; ++i) {
         const Vector3 n = Vector3Normalize(shape.n[i]);
@@ -1077,7 +1091,10 @@ void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& o
         std::vector<Vector3> poly = { Vector3Add(o, Vector3Add(Vector3Scale(t, -3), Vector3Scale(b, -3))), Vector3Add(o, Vector3Add(Vector3Scale(t, 3), Vector3Scale(b, -3))),
                                       Vector3Add(o, Vector3Add(Vector3Scale(t, 3), Vector3Scale(b, 3))), Vector3Add(o, Vector3Add(Vector3Scale(t, -3), Vector3Scale(b, 3))) };
         for (int f = 0; f < 6; ++f) Clip(poly, kFaceN[f], f & 1 ? 1.0f : 0.0f);
-        for (int j = 0; j < shape.planes; ++j) if (j != i) Clip(poly, shape.n[j], shape.d[j]);
+        for (int j = 0; j < shape.planes; ++j) if (j != i) { // (#3727) a union cap stops where the other wedge takes over
+            if (shape.unioned) Clip(poly, Vector3Scale(shape.n[j], -1.0f), -shape.d[j]);
+            else Clip(poly, shape.n[j], shape.d[j]);
+        }
         if (poly.size() >= 3) out.push_back(poly);
     }
 }
@@ -1360,26 +1377,30 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
         // opaque face behind a glass neighbour, which is seen through it.
         for (int f = 0; f < 6; ++f) {
-            std::vector<Vector3> poly = CubeFace(f);
-            for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
-            if (poly.size() < 3) continue;
-            if (PolyArea(poly) > 0.999f) {
-                CellShape ns;
-                const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
-                if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
+            const int clips = (shape.unioned && shape.planes >= 2) ? shape.planes : 1; // (#3727)
+            for (int cl = 0; cl < clips; ++cl) {
+                std::vector<Vector3> poly = CubeFace(f);
+                if (clips == 1) for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
+                else Clip(poly, shape.n[cl], shape.d[cl]);
+                if (poly.size() < 3) continue;
+                if (PolyArea(poly) > 0.999f) {
+                    CellShape ns;
+                    const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
+                    if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
+                }
+                const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
+                Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
+                const Vector3 faceMid = Vector3Add(cellLo, polyCentre(poly));
+                if (partAo && poly.size() == 4) {
+                    // (#933) A quad's fan runs along the 0-2 diagonal; when the other pair of corners is the less occluded one,
+                    // start the fan one corner on so the diagonal joins those (else the AO spreads into a wedge over the quad).
+                    float ao[4];
+                    for (int k = 0; k < 4; ++k) ao[k] = cornerAo(Vector3Add(cellLo, poly[k]), faceMid, kFaceN[f]);
+                    if (ao[1] + ao[3] > ao[0] + ao[2]) std::rotate(poly.begin(), poly.begin() + 1, poly.end());
+                }
+                EmitPoly(poly, kFaceN[f], base, fc, pos, nrm, col);
+                pushSkyVerts(faceMid, kFaceN[f]);
             }
-            const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
-            Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
-            const Vector3 faceMid = Vector3Add(cellLo, polyCentre(poly));
-            if (partAo && poly.size() == 4) {
-                // (#933) A quad's fan runs along the 0-2 diagonal; when the other pair of corners is the less occluded one,
-                // start the fan one corner on so the diagonal joins those (else the AO spreads into a wedge over the quad).
-                float ao[4];
-                for (int k = 0; k < 4; ++k) ao[k] = cornerAo(Vector3Add(cellLo, poly[k]), faceMid, kFaceN[f]);
-                if (ao[1] + ao[3] > ao[0] + ao[2]) std::rotate(poly.begin(), poly.begin() + 1, poly.end());
-            }
-            EmitPoly(poly, kFaceN[f], base, fc, pos, nrm, col);
-            pushSkyVerts(faceMid, kFaceN[f]);
         }
         // Caps on the cutting planes.
         for (int i = 0; i < shape.planes; ++i) {
@@ -1394,7 +1415,10 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 const Vector3 fn = kFaceN[f];
                 Clip(poly, fn, f & 1 ? 1.0f : 0.0f); // inside the unit cube: x <= 1 / -x <= 0 ...
             }
-            for (int j = 0; j < shape.planes; ++j) if (j != i) Clip(poly, shape.n[j], shape.d[j]);
+            for (int j = 0; j < shape.planes; ++j) if (j != i) { // (#3727) a union cap stops where the other wedge takes over
+                if (shape.unioned) Clip(poly, Vector3Scale(shape.n[j], -1.0f), -shape.d[j]);
+                else Clip(poly, shape.n[j], shape.d[j]);
+            }
             EmitPoly(poly, n, base, color, pos, nrm, col);
             if (!poly.empty()) pushSkyVerts(Vector3Add(cellLo, polyCentre(poly)), n); else pushSky(cellSky);
         }
@@ -1629,6 +1653,21 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
 static Vector3 ClosestInCell(Vector3 q, Int3 c, const CellShape& s) {
     const Vector3 lo = { (float)c.x, (float)c.y, (float)c.z };
     auto clampBox = [&](Vector3 v) { return Vector3{ std::clamp(v.x, lo.x, lo.x + 1), std::clamp(v.y, lo.y, lo.y + 1), std::clamp(v.z, lo.z, lo.z + 1) }; };
+    if (s.unioned && s.planes >= 2) { // (#3727) union of wedges: the nearer of the two wedges' closest points
+        auto closestWedge = [&](int w) {
+            Vector3 pw = clampBox(q);
+            for (int it = 0; it < 3; ++it) {
+                const Vector3 n = s.n[w];
+                const float dd = s.d[w] + Vector3DotProduct(n, lo); // plane in plot cell units
+                const float over = Vector3DotProduct(n, pw) - dd;
+                if (over > 0.0f) pw = clampBox(Vector3Subtract(pw, Vector3Scale(n, over / Vector3DotProduct(n, n))));
+            }
+            return pw;
+        };
+        const Vector3 a = closestWedge(0), b = closestWedge(1);
+        const Vector3 da = Vector3Subtract(q, a), db = Vector3Subtract(q, b);
+        return Vector3LengthSqr(da) <= Vector3LengthSqr(db) ? a : b;
+    }
     Vector3 p = clampBox(q);
     for (int it = 0; it < 3; ++it)
         for (int i = 0; i < s.planes; ++i) {
@@ -2149,6 +2188,19 @@ TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
     EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
 }
 
+TEST(PlotValleyRoof, UnionCollidesOnTheNearerWedge) {
+    Plot pl; pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    ASSERT_GE(pl.place({ PartType::ValleyRoof, { 5, 5, 5 }, 0, 0 }), 0);
+    Vector3 n;
+    Vector3 p = { 5.5f, 5.55f, 5.0f }; // 0.05 above the roof face, near the high side
+    EXPECT_TRUE(pl.collideCells(p, 0.2f, n, nullptr, 0.0f));
+    EXPECT_GT(p.y, 5.55f) << "pushed up out of the roof";
+    EXPECT_LT(p.y, 5.8f) << "no runaway push";
+    EXPECT_NEAR(n.x, 0.0f, 1e-3f); EXPECT_NEAR(n.y, 1.0f, 1e-3f); EXPECT_NEAR(n.z, 0.0f, 1e-3f);
+    Vector3 q = { 5.5f, 5.9f, 5.0f }; // 0.4 above: outside the radius, no hit
+    EXPECT_FALSE(pl.collideCells(q, 0.2f, n, nullptr, 0.0f));
+}
+
 // (#2733) The cost the box saves: sphere and ray queries against 200 plots 1-5 km away cost about what they cost against none.
 TEST(PlotBounds, FarPlotsCostNextToNothing) {
     std::vector<std::unique_ptr<Plot>> plots;
@@ -2316,7 +2368,7 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
 }
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
-    EXPECT_EQ((int)PartType::Seat, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Count - 1); // (#3727)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -2324,6 +2376,44 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     PartCells(PartType::Shelf, cells); // static in this file
     ASSERT_EQ(cells.size(), 1u);
     EXPECT_TRUE(cells[0].second.full);
+}
+
+TEST(PartValleyRoof, UnionShapeNameAndOneCell) {
+    EXPECT_STREQ(PartName(PartType::Seat), "seat");
+    EXPECT_STREQ(PartName(PartType::ClaimBanner), "claim banner");
+    EXPECT_STREQ(PartName(PartType::ClaimBanner2), "bronze claim banner");
+    EXPECT_STREQ(PartName(PartType::ValleyRoof), "valley roof");
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::ValleyRoof, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_TRUE(cells[0].first == (Int3{ 0, 0, 0 }));
+    const CellShape& s = cells[0].second;
+    EXPECT_FALSE(s.full); EXPECT_EQ(s.planes, 2); EXPECT_TRUE(s.unioned);
+    EXPECT_FLOAT_EQ(s.n[0].y, 1.0f); EXPECT_FLOAT_EQ(s.n[0].z, 1.0f); EXPECT_FLOAT_EQ(s.d[0], 0.5f);
+    EXPECT_FLOAT_EQ(s.n[1].y, 1.0f); EXPECT_FLOAT_EQ(s.n[1].z, -1.0f); EXPECT_FLOAT_EQ(s.d[1], -0.5f);
+}
+
+TEST(CellShapeFaces, UnionValleyEmitsBothWedgesAndTrimmedCaps) {
+    CellShape s; s.full = false; s.planes = 2;
+    s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;
+    s.n[1] = { 0, 1, -1 }; s.d[1] = -0.5f;
+    s.unioned = true;
+    std::vector<std::vector<Vector3>> polys;
+    CellShapeFaces(s, polys);
+    EXPECT_EQ(polys.size(), 10u); // 8 cube-face polygons + 2 caps
+    float area = 0.0f; int on0 = 0, on1 = 0;
+    for (const std::vector<Vector3>& poly : polys) {
+        area += PolyArea(poly); // static in this file
+        bool p0 = true, p1 = true;
+        for (const Vector3& v : poly) {
+            if (fabsf(v.y + v.z - 0.5f) > 1e-4f) p0 = false;
+            if (fabsf(v.y - v.z + 0.5f) > 1e-4f) p1 = false;
+        }
+        if (p0) { on0++; for (const Vector3& v : poly) EXPECT_LE(v.z, 0.5f + 1e-4f); }
+        if (p1) { on1++; for (const Vector3& v : poly) EXPECT_GE(v.z, 0.5f - 1e-4f); }
+    }
+    EXPECT_EQ(on0, 1); EXPECT_EQ(on1, 1); // one cap per plane, trimmed to its half
+    EXPECT_NEAR(area, 3.9142136f, 1e-3f); // cube faces 2.5 + the two slope caps sqrt(2)
 }
 
 // (#3564) The dirty-section count a parts-scale scenario reads: every part dirties the sections of the cells it takes and
