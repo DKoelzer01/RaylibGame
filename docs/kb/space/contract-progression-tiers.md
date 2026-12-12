@@ -9,7 +9,7 @@ sources: [resources/data/tiers.txt, resources/data/research.txt, src/space/rocke
 paths: [resources/data/tiers.txt, resources/data/research.txt, src/space/rocket.cpp, src/space/researchgate.cpp, src/space/survival.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-12 33c3f7b8 Space
 status: reviewed
 ---
 **Who owns what.** The ladder, research (tier 7 rocket nodes in `research.txt`) and their checks are
@@ -30,10 +30,13 @@ sets `reachedOrbit` when aboard with telemetry periapsis above 35,000 m, `visite
 `BodyKind::Moon`, `visitedRing` within 2 radii of any asteroid that is not the start body. "lifesupport" counts
 canisters loaded (`Rocket_LoadAir`), not minutes.
 
-**Progression promises:** milestone kinds are a fixed set. `build` accepts only lab_node, throughput and
+**Progression promises:** milestone kinds are a fixed set: deliver, build, find and `core` (the tier's core research
+done, no argument; #3836). `build` accepts only lab_node, throughput and
 rocket_on_pad; `find` ids come from the list `kFinds` in researchgate.cpp (coal_seam, crystal_sample, vent_sample,
-seafloor_survey, moon_survey, sounding_rocket). Milestones are allowed on tiers 3 to 8 only, each with a deliver, a
-build and a find line (`space.gotcha-milestone-tiers`).
+seafloor_survey, moon_survey, sounding_rocket). Milestones are allowed on tiers 3 to 8, and below tier 3 only on a
+tier that carries the indented `gate | milestones` switch line (#3770 step 1, #3836); an unswitched tier's milestone
+needs a deliver, a build and a find line, a switched tier opens on N of any mix of lines instead
+(`space.gotcha-milestone-tiers`).
 
 **Target:** the ruling. Tiers 8 to 10 in `tiers.txt` are older placeholders; rewriting them is Space's work under
 #1276 and #1279, with Progression.
