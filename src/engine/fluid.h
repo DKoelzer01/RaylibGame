@@ -227,7 +227,7 @@ namespace Fluid {
     void SetSurfaceHandOver(int on);
     constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
     constexpr uint32_t kNoTile = 0xFFFFFFFFu;
-    // CPU fluid timing bench (#3650; game.exe --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake): a
+    // CPU fluid timing bench (#3650; game.exe --bench-fluid-cpu [TICKS] [REPEATS] [BRICKS=36] / --bench-fluid-cpu-lake): a
     // deterministic 24 x 24 m basin (6 x 6 bricks of 4 m at 0.25 m cells), ground under row 0, water rows 1-12 (3 m)
     // at fill 255, built straight through the sim - no world, no window, no GPU. Dam break (lake = false): west 3
     // columns wet, east 3 dry; lake: every brick wet, undisturbed. CpuTick(3) timed with a steady clock around the
@@ -239,7 +239,7 @@ namespace Fluid {
         bool massOk = false;                          // every repeat ended with its own start's water
         bool slots = false, lod = false;              // the two switches as the run saw them
     };
-    CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats);
+    CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats, int bricks = 36);
 
     // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
     // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed

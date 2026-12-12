@@ -3189,33 +3189,34 @@ private:
     float top; // m: the ground's top over the site's origin
 };
 constexpr int kbenchN = 6, kbenchWaterTop = 12; // 6 x 6 bricks of 4 m = 24 x 24 m; water rows 1-12 = 3 m (#3650)
-// The bench site: kbenchN x kbenchN bricks on BenchGround, the wet ones (lake: all; dam break: the west kbenchN / 2
+// The bench site: n x n (default 6) bricks on BenchGround, the wet ones (lake: all; dam break: the west n / 2
 // columns) filled to 255 over their open cells from row 1 up, wired over the grid. The site joins the sim's list, so
 // CpuTick runs it as any site's bricks.
-std::unique_ptr<Site> BenchScene(bool lake) {
+std::unique_ptr<Site> BenchScene(bool lake, int bricks = kbenchN * kbenchN) {
+    const int n = std::max(2, (int)std::ceil(std::sqrt((double)std::max(bricks, 1))));
     auto site = std::make_unique<Site>();
     site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
     Site& s = *site;
-    Brick* bs[kbenchN][kbenchN]; // [bi][bj], west to east, south to north
+    std::vector<std::vector<Brick*>> bs(n, std::vector<Brick*>(n)); // [bi][bj], west to east, south to north
     BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
-    for (int bj = 0; bj < kbenchN; ++bj)
-        for (int bi = 0; bi < kbenchN; ++bi) {
+    for (int bj = 0; bj < n; ++bj)
+        for (int bi = 0; bi < n; ++bi) {
             auto up = std::make_unique<Brick>();
             up->bi = bi; up->bj = bj;
             uint8_t faces = 0;
             up->keepFill = false; up->displace = false;
             ::Classify(s, *up, ref, faces);
-            if (lake || bi < kbenchN / 2)
+            if (lake || bi < n / 2)
                 for (int z = 1; z <= kbenchWaterTop; ++z)
                     for (int y = 0; y < B; ++y)
                         for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
             bs[bi][bj] = up.get();
             s.bricks[Key(bi, bj, 0)] = std::move(up);
         }
-    for (int bj = 0; bj < kbenchN; ++bj)
-        for (int bi = 0; bi < kbenchN; ++bi) {
-            if (bi + 1 < kbenchN) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; } // east and back
-            if (bj + 1 < kbenchN) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+    for (int bj = 0; bj < n; ++bj)
+        for (int bi = 0; bi < n; ++bi) {
+            if (bi + 1 < n) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; } // east and back
+            if (bj + 1 < n) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
             bs[bi][bj]->ready = true; bs[bi][bj]->active = true;
         }
     return site;
@@ -3266,7 +3267,7 @@ std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
 // Public API
 // ---------------------------------------------------------------------------------------------
 
-Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
+Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int bricks) {
     Fluid::CpuBenchResult res;
     res.slots = gCpuSlots; res.lod = gCpuLod; // the switches as the run saw them (the bench honours them, #3650)
     // (#3757) Bench focus: RAYLIBGAME_BENCH_FOCUS_OFFSET (metres, 0 = no focus) sits this far +x from the basin centre.
@@ -3276,12 +3277,13 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats) {
     else gCpuFoci.clear(); // unset or <= 0: no focus, the run is unchanged
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
+    if (bricks < 4) bricks = 4;
     bool massOk = true;
     long long awakeSum = 0, skippedSum = 0, farSum = 0;
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
-        std::unique_ptr<Site> scene = BenchScene(lake);
+        std::unique_ptr<Site> scene = BenchScene(lake, bricks);
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
@@ -3827,6 +3829,16 @@ static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep gri
 static long long gLockstepLast = -1;   // the last lockstep tick run
 void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
 
+// (#747) the one line naming the fluid path, printed once at the first tick's decision: the bench report could not
+// prove which path a run took (FLUID_CPU is read once, in Update's decided block).
+static bool gFluidPathPrinted = false;
+static void LogFluidPath(FILE* out = stdout) { // (the test passes a temp file: stdout is a macro on MinGW)
+    if (gFluidPathPrinted) return;
+    gFluidPathPrinted = true;
+    fprintf(out, "[fluid] path=%s\n", gpuMode ? "gpu" : "cpu");
+    fflush(out);
+}
+
 void Fluid::Update(Scene& world, float dt) {
     CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
@@ -3861,7 +3873,7 @@ void Fluid::Update(Scene& world, float dt) {
     {
         std::lock_guard<std::mutex> lock(simMx); // free: no job is running
         static bool decided = false;
-        if (!decided) { decided = true; gpuMode = !EnvFlag("FLUID_CPU") && GpuInit(); }
+        if (!decided) { decided = true; gpuMode = !EnvFlag("FLUID_CPU") && GpuInit(); LogFluidPath(); }
         if (TilesOn()) { // (#3450) the water surface's tiles: the last publish's uploads, before this tick's dispatch
             TilesSync();
             static const bool check = EnvFlag("RAYLIBGAME_WATER_HF_CHECK") && lockstep;
@@ -5117,6 +5129,35 @@ TEST(FluidCpuBench, FocusOffsetFarSkipsEveryBrickAndConservesMass) {
 #else
     unsetenv("RAYLIBGAME_BENCH_FOCUS_OFFSET");
 #endif
+}
+
+// (#747) The optional BRICKS argument scales the scene: 100 bricks leave at least 90 awake, the 6 x 6 default stays
+// in 30..40, and the water is still conserved.
+TEST(FluidCpuBench, BrickCountKnobScalesAwakeBricks) {
+    const Fluid::CpuBenchResult big = Fluid::RunCpuBench(false, 2, 1, 100);
+    EXPECT_GE(big.awakeMean, 90.0);
+    EXPECT_TRUE(big.massOk);
+    EXPECT_EQ(big.ms.size(), (size_t)2);
+    const Fluid::CpuBenchResult def = Fluid::RunCpuBench(false, 2, 1);
+    EXPECT_GE(def.awakeMean, 30.0);
+    EXPECT_LE(def.awakeMean, 40.0);
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
+    // (#747) the path line: "[fluid] path=cpu" for the CPU kernel, printed once however often it is asked.
+    FILE* tmp = std::tmpfile();
+    ASSERT_NE(tmp, nullptr);
+    gFluidPathPrinted = false;
+    gpuMode = false;
+    LogFluidPath(tmp);
+    LogFluidPath(tmp); // the second call must not print again
+    fflush(tmp);
+    rewind(tmp);
+    char buf[128] = { 0 };
+    const size_t got = fread(buf, 1, sizeof(buf) - 1, tmp);
+    fclose(tmp);
+    EXPECT_EQ(std::string(buf, got), std::string("[fluid] path=cpu\n"));
 }
 
 // Ground added into a brick with no room anywhere (every cell full, no neighbour brick): all the displaced water is counted
