@@ -39,10 +39,10 @@ SCENARIO("water/soak-dry") {
         e.fill = true;
         e.center = S.soil;
         e.paint = (int)VoxelMaterial::Gravel;
-        ApplyTerrainEdit(*c.body, e, EditCause::Test);
+        if (!getenv("DBG_NOEDIT")) ApplyTerrainEdit(*c.body, e, EditCause::Test);
         e.center = S.rock;
         e.paint = (int)VoxelMaterial::Rock;
-        ApplyTerrainEdit(*c.body, e, EditCause::Test);
+        if (!getenv("DBG_NOEDIT")) ApplyTerrainEdit(*c.body, e, EditCause::Test);
         return true;
     });
     s.step("pour on the soil patch", 30.0, [](ScenarioCtx& c) {
