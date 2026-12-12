@@ -499,6 +499,12 @@ namespace {
     bool V2Ready() { return ready && Audio_V2(); }
 }
 
+// (#1003) The procedural dispatch, opened up so Audio_HasProcedural can ask it (the anonymous namespace above
+// otherwise hides it from the rest of the file).
+namespace {
+    bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
+}
+
 bool Audio_V2() {
     static const bool on = [] { const char* e = getenv("RAYLIBGAME_AUDIO_V2"); return e && e[0] == '1'; }();
     return on;
@@ -715,6 +721,12 @@ int Audio_Sound(const char* name) {
     return table.back().missing ? -1 : (int)table.size() - 1;
 }
 
+bool Audio_HasProcedural(const char* name) {
+    if (!name || !*name) return false;
+    std::vector<float> scratch; // the dispatch is the single source of truth: never a copied name list
+    return MakeProceduralLoop(name, scratch);
+}
+
 void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume, float pitch, const AudioAttenuation& att) {
     if (!ready || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
     if (!Audio_V2()) { // the old engine: 2D, quieter with distance
@@ -873,3 +885,71 @@ DVec3 Audio_DebugEmitterPos(int e) {
     const AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr;
     return em ? em->pos : DVec3{};
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#1003): the procedural registry ----
+#include "unit_helpers.h"
+
+TEST(AudioRegistry, HasProceduralTrueForDispatchNames) {
+    const char* yes[] = { "hum", "test_noise", "wind", "water", "gas_hiss",
+        "step_stone", "step_water", "bed_forest_day", "bed_cold", "bed_shore", "bed_rain",
+        "thunder_near", "thunder_far", "drip", "hum_fire", "mech_gears", "machine_click",
+        "music_pad_day", "music_danger", "creature_idle_beast", "creature_telegraph_construct" };
+    for (const char* n : yes) EXPECT_TRUE(Audio_HasProcedural(n)) << n;
+}
+
+TEST(AudioRegistry, HasProceduralFalseForUnknownNames) {
+    EXPECT_FALSE(Audio_HasProcedural(nullptr));
+    EXPECT_FALSE(Audio_HasProcedural(""));
+    EXPECT_FALSE(Audio_HasProcedural("no_such_sound"));
+    EXPECT_FALSE(Audio_HasProcedural("step_marble"));
+    EXPECT_FALSE(Audio_HasProcedural("bed_nonsense"));
+    EXPECT_FALSE(Audio_HasProcedural("machine_nope"));
+    EXPECT_FALSE(Audio_HasProcedural("creature_idle_dragon"));
+}
+
+#include <fstream>
+#include <sstream>
+
+TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
+    // (#1003) Every name the shipped data files ask for must resolve, so a typo fails here instead of logging
+    // "no sound" at runtime (Audio_Sound).
+    std::vector<std::string> names;
+    {
+        std::ifstream f("resources/data/ambience.txt");
+        if (!f.is_open()) GTEST_SKIP() << "run from the repo root";
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back(); // CRLF checkouts
+            const size_t first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') continue; // blank and comment lines carry no names
+            std::stringstream ss(line);
+            std::string token;
+            std::vector<std::string> tokens;
+            while (ss >> token) tokens.push_back(token);
+            if (tokens.empty()) continue;
+            if (tokens[0].rfind("@", 0) == 0 && tokens.size() > 1) names.push_back(tokens[1]); // "@rain bed_rain": the layer's sound is token 1
+            else if (tokens.size() > 2) { names.push_back(tokens[1]); names.push_back(tokens[2]); } // "biome day night volume"
+        }
+    }
+    {
+        std::ifstream f("resources/data/music.txt");
+        if (!f.is_open()) GTEST_SKIP() << "run from the repo root";
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') continue;
+            std::stringstream ss(line);
+            std::string kind, name;
+            if (!(ss >> kind >> name)) continue;
+            if (kind != "piece") continue; // "piece <name> <places...>": the places are biomes, not sounds
+            names.push_back(name);
+        }
+    }
+    ASSERT_FALSE(names.empty()) << "no sound names read from the data files";
+    for (const std::string& name : names)
+        EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
+            << "unresolved sound name: " << name;
+}
+#endif // RAYLIBGAME_UNIT_TESTS

@@ -41,6 +41,9 @@ int Audio_Sound(const char* name);
 // piece of music) rather than the procedural fallback. 0 / false for no such sound.
 float Audio_SoundSeconds(int sound);
 bool Audio_SoundFromFile(int sound);
+// (#1003) True when the procedural dispatch (MakeProceduralLoop in audio.cpp) has a synth for this name:
+// what Audio_Sound synthesises when resources/audio has no file for it. Pure CPU: no device; works with audio off.
+bool Audio_HasProcedural(const char* name);
 // One-shots at a place (the old engine: a 2D sound with the distance's gain).
 void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume = 1.0f, float pitch = 1.0f, const AudioAttenuation& att = {});
 void Audio_PlaySound(int sound, AudioBus bus, AudioPriority priority, float volume = 1.0f, float pitch = 1.0f);
