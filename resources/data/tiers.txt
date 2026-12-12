@@ -85,14 +85,14 @@
     milestone | deliver advanced_circuit 20 | Hand in 20 advanced circuits at a lab
     milestone | build throughput titanium_plate 45 10 or throughput hv_pack 24 10 | Make 45 titanium plates or 24 HV packs a minute, for 10 minutes
     milestone | find seafloor_survey     | Survey the sea floor for ilmenite and titanium sands (diving gear)
-7 | Rocketry         | cockpit          | Build a rocket on a plot: rocket engines under fuel tanks, a guidance computer and a cockpit on top (landing legs soften touchdowns). Load rocket fuel (I), board (E), throttle up (Shift) and fly to orbit: 35 km up and fast sideways.
+7 | Rocketry         | cockpit          | Build a rocket on a plot: rocket engines under fuel tanks, a guidance computer and a cockpit on top (landing legs soften touchdowns). Load rocket fuel (I), board (E), throttle up (Shift) and fly to orbit: 40 km up and fast sideways.
     task | get rocket_engine 1    | Craft a rocket engine
     task | get fuel_tank 1        | Craft a fuel tank
     task | get guidance_computer 1 | Craft a guidance computer
     task | get cockpit 1          | Craft a cockpit
     task | get rocket_fuel 5      | Refine rocket fuel
     task | do lifesupport 1        | Load oxygen canisters into the rocket (I): its air outside the atmosphere
-    task | orbit                  | Fly a rocket to orbit (35 km up, fast sideways)
+    task | orbit                  | Fly a rocket to orbit (40 km up, fast sideways)
     task | do rocket_landed 1      | Bring a rocket back down (aboard, P: the autopilot deorbits and lands)
 # (#1271) Tier 7's milestone
     milestone | deliver rocket_fuel 100  | Hand in 100 rocket fuel at a lab

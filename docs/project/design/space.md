@@ -28,7 +28,7 @@ What existed when the plan was written (bodies.txt): Terra (planet, 60 km, day 1
 500 km from Terra, day 24 h), the Ring (60,000 rocks, 50 km from Terra, 3 km wide, 60 m thick), asteroids Goliath,
 Bastion and Pebble (220-420 m, 48-52 km out). The sun was a fixed direction. Rockets (`rocket.cpp`): a build plot with
 cockpit, engines, tanks, guidance computer; launch check for thrust-to-weight and delta-v; Kepler coasting in doubles;
-orbit at 35 km is the tier 7 task. Stations (`station.cpp`): a deployed core on an exact Kepler orbit; rockets dock (their
+orbit at 40 km (raised from 35 km, #3693) is the tier 7 task. Stations (`station.cpp`): a deployed core on an exact Kepler orbit; rockets dock (their
 plot joins) and undock. Telescope and suits (oxygen, modules; vacuum is height above the air).
 
 Solar system
