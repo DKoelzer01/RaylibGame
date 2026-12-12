@@ -187,6 +187,8 @@ wool             | Wool             |   999 | 235,235,225 | Shorn from woolbacks
 hide             | Hide             |   999 | 160,110,70  | From plains runners and hornhides. Leather for suits.
 feather          | Feather          |   999 | 230,220,210 | From cluckers.
 chitin           | Chitin           |   999 | 190,185,160 | Plates from a tunnel lurker's shell: light, hard armour; the chitin set is the lightest there is.
+# GUESS (#3667): chitin plate for the chitin armour set (armour_materials.txt); a resource stack like chitin, its colour.
+chitin_plate | Chitin plate | 999 | 190,185,160 | Armour plate cut from tunnel-lurker chitin: the light armour set's plate. Three chitin by hand, or two pressed in a mechanical press.
 scrap            | Scrap            |   999 | 140,130,115 | Bits of old tools and metal a cave scavenger carried. A furnace smelts two scrap into an iron ingot.
 map_fragment     | Map fragment     |   999 | 210,190,140 | A torn page of an old mine map: it marks the way to a dungeon. (Reading it comes with the dungeons, #719.)
 shears           | Shears           |  tool | 180,180,190 | Shear a woolback for wool (look at it, O).

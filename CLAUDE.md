@@ -139,3 +139,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   Ready issue of your area. A revertible choice with a recommendation is yours (comment on pinned issue #2479); anything
   irreversible or outward-facing is held for the user. Reports end with: what was done, PR numbers, evidence, what's next,
   board changes ("#N -> field"), decisions needed. Messages: send only what someone needs; no acknowledgements of FYIs.
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** a question only the user can answer is never
+  left in your own window. Send it to the Planner (a `planner` lane task via `lane_task_add`, or a message to the
+  "Planner" session) with the issue, the options, your recommendation and what it blocks; post it on the issue too, then
+  carry on with other work. The Planner keeps the list, answers what rulings already settle, brings the rest to the user
+  as cards, and sends each answer back to you and onto the issue. Detail: `sessions.md` ("Do not wait").
