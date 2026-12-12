@@ -255,4 +255,10 @@ namespace Fluid {
     PublishBenchResult RunPublishBench(int bricksPerSide, int ticks);
 }
 
+// The env switches that change fluid sim results (#333): the allowlist a future
+// host/client handshake will send. Audit: docs/notes/fluid-sim-switches.md.
+// value: the raw getenv text, or "" when unset (the read site's default applies).
+struct FluidSimSwitch { std::string name; std::string value; };
+std::vector<FluidSimSwitch> Fluid_SimSwitches();
+
 #endif
