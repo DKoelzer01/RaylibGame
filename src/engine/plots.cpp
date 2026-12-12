@@ -83,6 +83,7 @@ constexpr const char* kPartSaveNames[] = {
     "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
     "Hatch", "Airlock", // (#1275)
     "Piston", // (#3839) last type, enum order.
+    "Table", "Shelf", "Bench", "Seat", // (#3775) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -202,6 +203,7 @@ const char* PartName(PartType t) {
         case PartType::Torch: return "torch";
         case PartType::Snare: return "snare";
         case PartType::Bed: return "bed";
+        case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -317,6 +319,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
         case PartType::Meteorite: return "nickel_iron_ore"; // what it is made of (breaking it gives more: buildtool.cpp, #177)
@@ -466,6 +469,8 @@ static Color PartColor(PartType t) {
         case PartType::Torch: return { 120, 85, 55, 255 };
         case PartType::Snare: return { 150, 120, 80, 255 };
         case PartType::Bed: return { 150, 62, 52, 255 }; // a red blanket (#800)
+        case PartType::Table: return { 150, 110, 70, 255 }; case PartType::Shelf: return { 160, 115, 70, 255 }; // (#3775)
+        case PartType::Bench: return { 146, 108, 68, 255 }; case PartType::Seat: return { 158, 112, 66, 255 };
         case PartType::ClaimBanner: return { 190, 70, 60, 255 }; case PartType::ClaimBanner2: return { 205, 140, 70, 255 }; // (#343) by tier
         case PartType::ClaimBanner3: return { 150, 160, 175, 255 }; case PartType::ClaimBanner4: return { 205, 180, 215, 255 };
         case PartType::Meteorite: return { 70, 62, 58, 255 };
@@ -530,6 +535,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Torch: return PatLog; // the shaft; machinemodels draws the flame
         case PartType::Snare: return PatPlanks; // a low wooden frame; machinemodels draws the noose and a catch
         case PartType::Bed: return PatPlanks; // a wooden frame (#800)
+        case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: return PatPlanks; // (#3775)
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
@@ -556,6 +562,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::RuinCache: // (#2072) a 0.5 m strongbox (every kind, for now)
         case PartType::Bellows: case PartType::Anvil: // (#1271 L2) one cell each
         case PartType::Piston: // (#3839) one cell (1x1x1)
+        case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat: // (#3775) one cell each
             out.push_back({ { 0, 0, 0 }, full }); break;
         case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::HandCrank: case PartType::Windmill: { // (#1269) the whole cell, but not "full":
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 1.0f; // they are drawn turning, so a neighbour keeps its face
@@ -2298,8 +2305,7 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
 
-TEST(PartPiston, PistonIsLastBeforeCountWithItemAndRecipe) {
-    EXPECT_EQ((int)PartType::Piston, (int)PartType::Count - 1) << "last type before Count";
+TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
     UnitTest::EnsureItemDB();
@@ -2307,6 +2313,17 @@ TEST(PartPiston, PistonIsLastBeforeCountWithItemAndRecipe) {
     bool rec = false;
     for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "piston");
     EXPECT_TRUE(rec) << "no recipe piston";
+}
+
+TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
+    EXPECT_EQ((int)PartType::Seat, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
+    EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
+    EXPECT_STREQ(PartCostItem(PartType::Table), "table");
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::Shelf, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_TRUE(cells[0].second.full);
 }
 
 // (#3564) The dirty-section count a parts-scale scenario reads: every part dirties the sections of the cells it takes and
