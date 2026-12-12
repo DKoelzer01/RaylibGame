@@ -1033,7 +1033,8 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
                 else biome = f.biomeAt(dir, e);
             }
             const BiomeFlora flora = FloraOf(biome, vdef);
-            const float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes, pStone = pStoneBase * flora.stones;
+            float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes; const float pStone = pStoneBase * flora.stones;
+            if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; } // #1936: scale trees and bushes down so stones keep their share
             if (st) { st->pTree += pTree; st->pBush += pBush; st->pStone += pStone; st->variant = plantVariant; }
             const bool tree = roll < pTree;
             const bool stone = !tree && roll >= pTree + pBush && roll < pTree + pBush + pStone;

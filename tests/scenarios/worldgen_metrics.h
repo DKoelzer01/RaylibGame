@@ -13,6 +13,7 @@
 //   bake hash          PlanetErosion::hash (low 32 bits as a metric, the full hash as a note): stable unless the bake changes
 //   spawn              findSpawnDir's elevation and biome (the start #1883 will score)
 #pragma once
+#include "ores.h"
 #include "scenario.h"
 #include "voxel.h"
 #include "world.h"
@@ -47,6 +48,10 @@ struct SeedStats {
     int slope[kSlopeBins] = {};
     float spawnElev = 0;
     Biome spawnBiome = Biome::Ocean;
+    float spawnScore = 0;                    // (#1883) the start spot's score, 0..~55 pts
+    float spawnWaterM = -1;                  // the nearest fresh water's distance (m); -1: none within the probe's 300 m
+    std::vector<int> spawnOreKinds;          // the ore kinds under the start (ores.txt rows)
+    double spawnSec = 0;                     // findSpawnDir's wall-clock time (s)
 };
 
 inline SeedStats Measure(unsigned seed, float radius) {
@@ -101,9 +106,35 @@ inline SeedStats Measure(unsigned seed, float radius) {
         for (int b = 0; b < (int)Biome::Count; ++b) st.biome[b] += p.biome[b];
         for (int b = 0; b < kSlopeBins; ++b) st.slope[b] += p.slope[b];
     }
+    const auto ts0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
     const Vector3 spawn = field.findSpawnDir(seed);
+    const auto ts1 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+    st.spawnSec = std::chrono::duration<double>(ts1 - ts0).count();
     st.spawnElev = field.elevation(spawn);
     st.spawnBiome = field.biomeAt(spawn, st.spawnElev);
+    // (spawnScore stays 0: PlanetField::spawnScore - the batch's chunk 1 - is not in this tree, so there is nothing to call)
+    // Report-only copies of the spawn probe's water and ore scans (PlanetField::spawnScore): what lies around the start.
+    // The tangent basis at spawn, as SpawnRingDirs uses (any pole: the scan ignores which).
+    const Vector3 tan1 = Vector3Normalize(Vector3CrossProduct(spawn, { 0, 1, 0 }));
+    const Vector3 tan2 = Vector3CrossProduct(tan1, spawn);
+    for (float r = 50.0f; r <= 300.0f && st.spawnWaterM < 0; r += 50.0f)
+        for (int k = 0; k < 8 && st.spawnWaterM < 0; ++k) {
+            const float a = k * PI / 4.0f;
+            const Vector3 tang = Vector3Normalize(Vector3Add(Vector3Scale(tan1, cosf(a)), Vector3Scale(tan2, sinf(a))));
+            const Vector3 p = Vector3Normalize(Vector3Add(spawn, Vector3Scale(tang, r / field.radius)));
+            if (field.waterSourceAt(p).kind >= 1) st.spawnWaterM = r;
+        }
+    const float e = st.spawnElev;
+    for (float d = 5.0f; d <= 40.0f; d += 5.0f) {
+        const int k = field.oreKind(Vector3Scale(spawn, field.radius + e - d), d);
+        if (k < 0) continue;
+        const OreDef* o = Ores_Get(k); // the tier kinds by id in ores.txt, as PlanetField::spawnScore reads them
+        if (!o) continue;
+        if (o->id != "iron" && o->id != "copper" && o->id != "tin" && o->id != "coal") continue;
+        bool seen = false;
+        for (int n : st.spawnOreKinds) if (n == k) { seen = true; break; }
+        if (!seen) st.spawnOreKinds.push_back(k);
+    }
     st.sampleSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(); // wall-clock: a timing metric
     return st;
 }
@@ -128,6 +159,18 @@ inline void Report(ScenarioCtx& c, const SeedStats& st) {
     for (int b = 0; b < kSlopeBins; ++b) c.metric(p + "slope " + SlopeBinName(b) + " deg", 100.0 * st.slope[b] / land, "% of land", false);
     for (int b = (int)Biome::Jungle; b < (int)Biome::Count; ++b) c.metric(p + BiomeName((Biome)b), 100.0 * st.biome[b] / land, "% of land", false);
     c.metric(p + "spawn elevation", st.spawnElev, "m", false);
+    c.metric(p + "spawn score", st.spawnScore, "", false);
+    c.metric(p + "spawn search time", st.spawnSec * 1000.0, "ms", false);
+    c.note(p + (st.spawnWaterM >= 0 ? "nearest fresh water " + std::to_string((int)st.spawnWaterM) + " m"
+                                    : "nearest fresh water: none within 300 m"));
+    std::string ores;
+    for (int k : st.spawnOreKinds) {
+        const char* n = PlanetField::OreKindName(k);
+        if (!n) continue;
+        if (!ores.empty()) ores += ", ";
+        ores += n;
+    }
+    c.note(p + (ores.empty() ? "spawn ores: none within 40 m" : "spawn ores " + ores));
     c.note(p + "spawn biome " + BiomeName(st.spawnBiome));
 }
 
