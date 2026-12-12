@@ -9,6 +9,7 @@
 #include "spellhost.h"
 #include "focusbooks.h"
 #include "foci.h"
+#include "fluid.h"
 #include "envflag.h"
 #include "research.h"
 #include "gputimer.h"
@@ -3276,6 +3277,19 @@ namespace {
     }
 }
 
+// (#3924) Joined players' feet in Host_ListPlayers order; Host_SpellCaster gives netId, Site::body is Planetoid::id,
+// so findNet translates.
+static std::vector<Fluid::Focus> HostFluidFoci() {
+    std::vector<Fluid::Focus> foci;
+    for (const HostPlayer& p : Host_ListPlayers()) {
+        if (!p.online) continue;
+        HostSpellCaster c;
+        if (!Host_SpellCaster(p.session, c) || c.body == 0) continue;
+        if (Planetoid* b = Planetoid::findNet(c.body)) foci.push_back(Fluid::Focus{ b->id, DVec3(c.feet.x, c.feet.y, c.feet.z) });
+    }
+    return foci;
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -3319,6 +3333,7 @@ bool Host_Start(uint16_t port, std::string& status) {
         const Claim* c = team ? Claims_At(body, local.toFloat()) : nullptr;
         return c && c->team == team;
     };
+    Fluid::SetFocusSource(HostFluidFoci); // (#3924) the far-skip focus follows every player
     if (!Net_Available()) { status = "built without ENABLE_GNS: the world runs, nobody can connect"; return false; }
     std::string err;
     if (!Net_Init(err)) { status = "network init failed: " + err; return false; }
@@ -4175,5 +4190,41 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
     lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
+}
+
+// (#3924) Joined sessions' feet in Host_ListPlayers order; offline sessions and sessions with no body are left out.
+TEST(HostFluidFoci, JoinedSessionsFeetInFixedOrder) {
+    Planetoid bodyA("fociA", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    Planetoid bodyB("fociB", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    bodyA.netId = 924001;
+    bodyB.netId = 924002;
+
+    const uint32_t idA = 0xF39241u;
+    const uint32_t idB = 0xF39242u;
+    const uint32_t idOff = 0xF39243u;
+    Session a; a.id = idA; a.online = true; sessions.push_back(a);
+    Session b; b.id = idB; b.online = true; sessions.push_back(b);
+    Session off; off.id = idOff; off.online = false; sessions.push_back(off);
+
+    Remote& ra = remotes[idA]; ra.player.nearest = &bodyA; ra.player.position = DVec3{ 1, 0, 0 };
+    Remote& rb = remotes[idB]; rb.player.nearest = &bodyB; rb.player.position = DVec3{ 0, 2, 0 };
+
+    // RemoteLocal's fallback: hostWorld null in unit tests.
+    const DVec3 la = bodyA.toLocalD(DVec3{ 1, 0, 0 });
+    const DVec3 lb = bodyB.toLocalD(DVec3{ 0, 2, 0 });
+
+    const std::vector<Fluid::Focus> f = HostFluidFoci();
+    ASSERT_EQ(f.size(), 2u);
+    EXPECT_EQ(f[0].body, bodyA.id);
+    EXPECT_EQ(f[1].body, bodyB.id);
+    EXPECT_DOUBLE_EQ(f[0].local.x, la.x);
+    EXPECT_DOUBLE_EQ(f[0].local.y, la.y);
+    EXPECT_DOUBLE_EQ(f[0].local.z, la.z);
+    EXPECT_DOUBLE_EQ(f[1].local.x, lb.x);
+    EXPECT_DOUBLE_EQ(f[1].local.y, lb.y);
+    EXPECT_DOUBLE_EQ(f[1].local.z, lb.z);
+
+    remotes.erase(idA); remotes.erase(idB);
+    sessions.pop_back(); sessions.pop_back(); sessions.pop_back();
 }
 #endif

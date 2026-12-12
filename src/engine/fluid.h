@@ -30,6 +30,7 @@
 #include <raylib.h>
 #include "dvec3.h"
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -45,6 +46,8 @@ namespace Fluid {
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
     void Update(Scene& world, float dt);
+    struct Focus { uint64_t body = 0; DVec3 local{}; }; // body: Planetoid::id (Site::body); local: body-local metres
+    void SetFocusSource(std::function<std::vector<Focus>()> source);
     // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
     // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
     // wall-clock world work, and against the absolute grid a pour at the same step time landed on a different tick each run.
