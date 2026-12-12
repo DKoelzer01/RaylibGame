@@ -64,12 +64,15 @@ SCENARIO("water/soak-dry") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
-        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+        // The surface is the field's spawn direction at its radius, not the player's position.
+        const Vector3 homeDir = c.field->findSpawnDir(c.body->seed);
+        const Vector3 feet = Vector3Scale(homeDir, c.field->radius + c.field->elevation(homeDir));
         S.up = Vector3Normalize(feet);
         S.e = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
         S.n = Vector3CrossProduct(S.up, S.e);
         S.soil = At(feet, 0, 0, 4); S.rock = At(feet, 0, 0, 9);
         S.poured = false; S.tick0 = -1;
+        c.note(TextFormat("player height above surface: %.2f m", Vector3Length(c.body->toLocalD(player.position).toFloat()) - Vector3Length(feet)));
         // Per patch P, with the body-local frame e (east), up, n (north): the cap of ground painted on it, then the pen cut
         // out of that cap, so what the patch holds stands on the painted ground and inside its own walls.
         const struct { Vector3 P; int paint; } patch[] = { { S.soil, 5 }, { S.rock, 0 } }; // paint 5: Gravel, a soft soil; 0: Rock
@@ -101,7 +104,7 @@ SCENARIO("water/soak-dry") {
         const double soilL = Litres(c, *snap, S.soil), rockL = Litres(c, *snap, S.rock), pourL = 25.0;
         c.metric("water over the soil patch at 5 s (L of the 25 L pour)", soilL, "L");
         c.metric("water over the rock patch at 5 s (L of the 25 L pour)", rockL, "L");
-        c.note(TextFormat("pour queued soil %.4f m3, rock %.4f m3; cell size %.3f m; capacity over soil %.3f m3, rock %.3f m3; soil cell: %s", S.queuedSoil, S.queuedRock, WaterField::CellSize(), Fluid::CapacityIn(*c.body, At(S.soil,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::CapacityIn(*c.body, At(S.rock,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str()));
+        c.note(TextFormat("pour queued soil %.4f m3, rock %.4f m3; cell size %.3f m; capacity over soil %.3f m3, rock %.3f m3; soil cell: %s | cells at -0.3 0.3 0.65 0.9 m: %s / %s / %s / %s", S.queuedSoil, S.queuedRock, WaterField::CellSize(), Fluid::CapacityIn(*c.body, At(S.soil,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::CapacityIn(*c.body, At(S.rock,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,-0.3f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.3f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str(), Fluid::DebugCell(*c.body, At(S.soil,0,0.9f,0)).c_str()));
         c.metric("soil patch via the drawn snapshot at 5 s (L)", LitresSnap(c, *snap, S.soil), "L");
         c.gt("soil holds water at 5 s (GUESS)", soilL, 0.25 * pourL);
         c.gt("rock holds water at 5 s (GUESS)", rockL, 0.25 * pourL);
