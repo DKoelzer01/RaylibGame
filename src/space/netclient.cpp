@@ -32,6 +32,7 @@
 #include "erosion.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "belttool.h" // (#1695) kTubeWidth
 #include "multiblock.h"
 #include "player.h"
 #include "scene.h"
@@ -902,7 +903,10 @@ bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
     ConduitRun run;
     run.material = e.belt.material;
     for (size_t i = 0; i + 2 < e.belt.points.size(); i += 3) run.points.push_back({ e.belt.points[i], e.belt.points[i + 1], e.belt.points[i + 2] });
-    const int id = plot.addBelt(std::move(run));
+    // (#1695) Kind and size follow the material (the wire carries neither); addBelt would force Belt.
+    const ConduitMaterial* mat = Conduit_Materials().find(run.material);
+    if (mat && mat->kind == ConduitKind::Tube) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; }
+    const int id = run.kind == ConduitKind::Tube ? plot.addRun(std::move(run)) : plot.addBelt(std::move(run));
     if (id == 0) return false;
     // The server's id (the same one when both plots hold the same belts: addBelt gives the next free id); kept so a
     // later BeltRemove finds it either way.
@@ -1375,5 +1379,25 @@ TEST(NetClientEditSounds, CullBeyond48Metres) {
     Audio_SetListener(DVec3(Vector3{0,0,0}), Vector3{0,1,0}, Vector3{0,0,1});
     EXPECT_TRUE(EditCueAudible(DVec3(Vector3{10,0,0})));
     EXPECT_FALSE(EditCueAudible(DVec3(Vector3{60,0,0})));
+}
+
+// (#1695) A tube-material net belt edit makes a tube run on the client's plot too (the wire carries neither kind
+// nor size).
+TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
+    Plot pl;
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "tube";
+    e.belt.points = { 0, 0, 56, 40, 0, 56 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    ASSERT_EQ(pl.belts.size(), 1u);
+    EXPECT_EQ(pl.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(pl.belts[0].size, kTubeWidth);
+    EXPECT_EQ(pl.belts[0].id, 7) << "the server's id, fixed up at 909";
+    MsgPlotEdit b;
+    b.op = NetPartOp::BeltAdd; b.belt.id = 8; b.belt.material = "basic";
+    b.belt.points = { 0, 0, 40, 40, 0, 40 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, b));
+    ASSERT_EQ(pl.belts.size(), 2u);
+    EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
 }
 #endif

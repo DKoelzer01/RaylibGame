@@ -10,6 +10,7 @@
 #include "toolwear.h"
 #include "composed.h"
 #include "buildtool.h"
+#include "belttool.h" // (#1695) kTubeVariant
 #include "itemicons.h"
 #include "gameui.h"
 #include "inventory.h"
@@ -139,6 +140,13 @@ namespace {
             buildTool.active = true;
             buildTool.material = m;
             if (!IsShape((PartType)buildTool.part)) buildTool.part = (int)PartType::Cube;
+            return;
+        }
+        if (id == "tube") { // (#1695) the tube item arms the belt tool's tube mode: no PartType is a tube, the variant says it
+            take();
+            buildTool.active = true;
+            buildTool.part = (int)PartType::Conveyor;
+            buildTool.variant = kTubeVariant;
             return;
         }
         int variantStep = 0;
@@ -429,5 +437,29 @@ TEST(Hotbar, TheHandFollowsTheSelectedSlotWhenItsStackLeaves) {
     Hotbar_Update(world, PlayerInput::None(), false);
     EXPECT_EQ(terrainTool.heldTool, "stone_pickaxe") << "a tool set with no slot change is left be";
     inventory.clear(); terrainTool.heldTool.clear();
+}
+
+// (#1695) The tube item arms the belt tool's tube mode; the conveyor item still lays belts.
+TEST(Hotbar, TheTubeItemArmsTheBeltToolTubeMode) {
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (its first call resets the bindings)
+    const int slot = 3, cell = Inventory::kGrid + slot;
+    inventory.grid()[cell] = InvSlot{ "tube", 10 };
+    Hotbar_Press(slot, false);
+    Hotbar_Update(world, PlayerInput::None(), false);
+    EXPECT_TRUE(buildTool.active);
+    EXPECT_EQ(buildTool.part, (int)PartType::Conveyor);
+    EXPECT_EQ(buildTool.variant, kTubeVariant) << "the tube item arms the belt tool's tube mode";
+    inventory.grid()[cell] = InvSlot{ "conveyor", 10 };
+    Hotbar_Press(slot, false);
+    Hotbar_Update(world, PlayerInput::None(), false);
+    EXPECT_EQ(buildTool.part, (int)PartType::Conveyor);
+    EXPECT_EQ(buildTool.variant, 0) << "the conveyor item lays belts, not tubes";
+    inventory.clear();
+    Hotbar_Reset();
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
 }
 #endif
