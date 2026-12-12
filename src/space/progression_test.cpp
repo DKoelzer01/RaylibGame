@@ -723,8 +723,8 @@ namespace {
             static auto run = Run("precision_assembler", { { "platinum_ingot", 14 }, { "copper_wire", 56 }, { "ice", 28 } }, "superconductor", 28);
             return run();
         });
-        add("craft two EV hulls, a fusion reactor, a mass driver and a cargo capsule", [] {
-            return Craft("ev_hull", 2) && Craft("fusion_reactor", 1) && Craft("mass_driver", 1) && Craft("cargo_capsule", 1);
+        add("craft two IV hulls, a fusion reactor, a mass driver and a cargo capsule", [] {
+            return Craft("iv_hull", 2) && Craft("fusion_reactor", 1) && Craft("mass_driver", 1) && Craft("cargo_capsule", 1);
         });
         add("place the IV row (8192 V): fusion reactor and mass driver", [] {
             return Place("fusion_reactor", PartType::FusionReactor, { 0, 0, 12 }) && Place("mass_driver", PartType::MassDriver, { 3, 0, 12 }) && Cables(11, 0, 4);
