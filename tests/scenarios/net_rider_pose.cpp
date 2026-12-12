@@ -137,10 +137,9 @@ static void BuildRide(ScenarioDef& s) {
         if (S.cl.state != NetClient::State::Joined) { c.fail("the client lost the server"); return true; }
         c.waitingFor("30 on-foot steps, one a frame, then 30 ticks to settle");
         if (S.exitN < 30) {
-            if (S.exitN == 0) { S.spot = S.cl.history.back().local; S.p->velocity = {}; } // (where the rider steps off: the last seat pose; stepping off at rest)
+            if (S.exitN == 0) { S.spot = S.cl.history.back().local; S.p->position = b->toWorldD(S.spot); S.p->velocity = {}; } // (where the rider steps off: the last seat pose, carried by the planet's spin through the gap; at rest)
             NetClient_Step(S.cl, c.world, *S.p, PlayerInput::None()); // (the first one carries the exit spot's pose)
             if (S.exitN == 0) c.check("the exit spot rode the first on-foot step", S.cl.history.back().aboard);
-            if (S.exitN == 1 || S.exitN == 10 || S.exitN == 29) c.lt(TextFormat("DIAG client moved from spot at step %d (m)", S.exitN), (S.cl.history.back().local - S.spot).length() * b->scale, 0.0);
             ++S.exitN; S.stepped = SimTick();
             return false;
         }
