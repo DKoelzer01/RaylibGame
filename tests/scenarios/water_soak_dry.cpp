@@ -14,12 +14,14 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
 struct State {
     Vector3 soil{}, rock{}, e{}, up{}, n{};
     bool poured = false;
+    float queuedSoil = 0, queuedRock = 0; // m^3 each pour queued (Fluid::Pour)
     long long tick0 = -1; // fluid ticks when the pour was queued (ticks run at 40 Hz: kTickSeconds = 0.025 s)
 } S;
 
@@ -28,9 +30,15 @@ Vector3 At(Vector3 base, float dx, float dy, float dz) {
     return Vector3Add(base, Vector3Add(Vector3Scale(S.e, dx), Vector3Add(Vector3Scale(S.up, dy), Vector3Scale(S.n, dz))));
 }
 
-// Litres of water over the patch centred at `at`: an 8x8 grid at -0.875..+0.875 m step 0.25 (a 2 m patch), each point's
-// cell fill (0-255 of a cell) as volume; points outside a simulated cell (-1) count as dry.
+// Litres of water over the patch centred at `at`: the simulation's own bricks (Fluid::VolumeIn), not the drawn snapshot.
 double Litres(ScenarioCtx& c, const WaterField::Snapshot& snap, Vector3 at) {
+    (void)snap; // the simulation's own bricks are read instead
+    return Fluid::VolumeIn(*c.body, At(at, 0.0f, 0.8f, 0.0f), S.e, S.up, S.n, Vector3{ 1.25f, 0.6f, 1.25f }) * 1000.0;
+}
+
+// Litres of water over the patch centred at `at` in the drawn snapshot: an 8x8 grid at -0.875..+0.875 m step 0.25 (a 2 m
+// patch), each point's cell fill (0-255 of a cell) as volume; points outside a simulated cell (-1) count as dry.
+double LitresSnap(ScenarioCtx& c, const WaterField::Snapshot& snap, Vector3 at) {
     double litres = 0.0;
     const float cellVol = WaterField::CellVolume();
     for (float dx = -0.875f; dx <= 0.875f; dx += 0.25f)
@@ -80,8 +88,8 @@ SCENARIO("water/soak-dry") {
         if (c.t < 1.0 || !WorldIdle()) return false;
         if (!S.poured) {
             S.poured = true;
-            Fluid::Pour(*c.body, At(S.soil, 0, 0.8f, 0), 0.025f);
-            Fluid::Pour(*c.body, At(S.rock, 0, 0.8f, 0), 0.025f);
+            S.queuedSoil = Fluid::Pour(*c.body, At(S.soil, 0, 0.8f, 0), 0.025f);
+            S.queuedRock = Fluid::Pour(*c.body, At(S.rock, 0, 0.8f, 0), 0.025f);
             S.tick0 = Fluid::GetStats().ticks;
         }
         const double ft = FluidTime();
@@ -92,6 +100,8 @@ SCENARIO("water/soak-dry") {
         const double soilL = Litres(c, *snap, S.soil), rockL = Litres(c, *snap, S.rock), pourL = 25.0;
         c.metric("water over the soil patch at 5 s (L of the 25 L pour)", soilL, "L");
         c.metric("water over the rock patch at 5 s (L of the 25 L pour)", rockL, "L");
+        c.note(TextFormat("pour queued soil %.4f m3, rock %.4f m3; cell size %.3f m; capacity over soil %.3f m3, rock %.3f m3; soil cell: %s", S.queuedSoil, S.queuedRock, WaterField::CellSize(), Fluid::CapacityIn(*c.body, At(S.soil,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::CapacityIn(*c.body, At(S.rock,0,0.8f,0), S.e, S.up, S.n, Vector3{1.25f,0.6f,1.25f}), Fluid::DebugCell(*c.body, At(S.soil,0,0.65f,0)).c_str()));
+        c.metric("soil patch via the drawn snapshot at 5 s (L)", LitresSnap(c, *snap, S.soil), "L");
         c.gt("soil holds water at 5 s (GUESS)", soilL, 0.25 * pourL);
         c.gt("rock holds water at 5 s (GUESS)", rockL, 0.25 * pourL);
         return true;
