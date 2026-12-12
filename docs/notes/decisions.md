@@ -1397,3 +1397,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Late research packs are per planet** (Space Age style). Terra's core voltage research (EV..UV) accepts any planet
   pack of the current pool, so any two planets reach the end; each planet's own branch needs its own pack.
 - **Terra milestones in phase IV are optional extras:** they speed research and give rewards; they don't open tiers.
+
+## Terra gravity and the Terra-Luna coast (user, 2026-12-11, #3705 (Terra gravity 5.89 m/s^2 and the coast vs the 20-60 min GUESS in space.md))
+
+- **Keep the physics, fix the docs:** Terra's surface gravity stays 5.89 m/s^2 (resources/data/worlds/terra.txt:
+  gravity auto, 9.81 * 60 km / 100 km) and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp
+  ("Multiplayer rules" above) shortens the trip. The 20-60 game minutes transfer range in space.md was the research's
+  guess, not a ruling.

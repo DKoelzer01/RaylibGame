@@ -34,7 +34,8 @@ plot joins) and undock. Telescope and suits (oxygen, modules; vacuum is height a
 Solar system
 - The star is a body at the system origin with mass, radius, light from its position (night sides face away, moons cast
   eclipses) and a heat zone. Terra orbits it: a year of ~24 game days (guess). Seasons (#173) later.
-- Planets 30-120 km radius (guess); transfers of 20-60 game minutes at 1x (guess); moons at 5-15 planet radii.
+- Planets 30-120 km radius (guess); the Terra-Luna coast stays about 67 game minutes at 1x and Terra's surface gravity
+  stays 5.89 m/s^2 (ruled 2026-12-11, #3705; per-vehicle warp shortens the trip); moons at 5-15 planet radii.
 - Positions in doubles relative to the parent body; nothing renders in system coordinates.
 - Time warp on rails above the air, x5 to x1000 (guess), off near the ground and in combat.
 - The Ring and asteroids stay around Terra; an asteroid belt between the inner and outer planets.
@@ -194,6 +195,9 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   reached by one precursor gate; the jump is an untiered epilogue. See decisions.md.
 - Later 2026-12-11 (#1262, #1280, #1282, #3820-#3825): Ember and Frost become postgame bodies for the star-sandbox
   epilogue; design passes for the six new bodies (table above); planet waves are pools, each planet about 30 h (#3664).
+- 2026-12-11 (#3705): Terra gravity stays 5.89 m/s^2 (resources/data/worlds/terra.txt, gravity auto: 9.81 * 60 km / 100 km)
+  and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp (decisions.md, "Multiplayer rules")
+  shortens the trip. The "short transfers (20-60 game minutes)" of 2026-11-21 above was the research guess, not this ruling.
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one
