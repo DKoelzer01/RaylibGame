@@ -931,6 +931,20 @@ TEST(ItemDBData, EveryRecipeItemResolves) {
     }
 }
 
+// (#3665) The fusion reactor's hull is the IV hull: the id matches the tier it is crafted for.
+TEST(ItemDBData, IvHullReplacesEvHull) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const ItemDef* iv = db.find("iv_hull");
+    ASSERT_NE(iv, nullptr) << "items.txt must define iv_hull (#3665)";
+    EXPECT_STREQ(iv->name.c_str(), "IV machine hull");
+    EXPECT_EQ(db.find("ev_hull"), nullptr) << "the ev_hull id is gone (#3665)";
+    for (const Recipe& r : db.recipes()) {
+        EXPECT_NE(r.output, "ev_hull") << r.output;
+        for (const auto& in : r.inputs) EXPECT_NE(in.first, "ev_hull") << r.output;
+    }
+}
+
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
 TEST_F(InventoryTest, ItemsWithDataStaySeparateAndAreNeverSpent) {
     Inventory inv;
