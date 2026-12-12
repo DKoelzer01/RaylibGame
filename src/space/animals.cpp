@@ -35,6 +35,7 @@
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
+#include "plantedfault.h"
 #include "headless.h"
 #include "net.h"
 #include "netproto.h" // (#1343, #1364) creature shots and events to clients
@@ -1028,6 +1029,7 @@ std::vector<std::pair<std::string, std::string>> Animals_SpeciesList() {
 int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 local, int count, bool young, float spread) {
     (void)world;
     const int si = SpeciesIndex(id);
+    if (PlantedFault("animals-skip-lost-miner") && id == "lost_miner") return 0; // (#3715) planted fault: no lost miner spawns
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (si < 0 || !pf) return 0;
     const Vector3 up = Vector3Normalize(local);
