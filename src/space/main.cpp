@@ -11311,9 +11311,11 @@ int main(int argc, char** argv)
                 ship.update(world, PlayerInput_If(gameInput && alive, stepIn), simDt);
                 player.position = ship.position; // the pilot rides inside
                 player.velocity = ship.velocity;
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else if (Rocket_Boarded()) {
                 ship.update(world, PlayerInput::None(), simDt);
                 Rocket_Update(world, PlayerInput_If(gameInput && alive, stepIn), simDt * timeScale * Rocket_Warp()); // flight (and its camera)
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else {
                 ship.update(world, PlayerInput::None(), simDt);
                 Suit_Apply(world, simDt); // the worn suit and modules: walk, jetpack, grip, the scanner

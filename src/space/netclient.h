@@ -37,6 +37,7 @@ constexpr double kExtrapolate = 0.25;     // s: how far another player is carrie
 struct NetPredicted { // fx..: the view sent with it; fly..: a creative flyer's state after the step, sent too (#1922)
     uint32_t tick = 0; PlayerInput in; DVec3 local{}; float fx = 0, fy = 0, fz = 1;
     bool fly = false; uint64_t flyBody = 0; DVec3 flyLocal{}; Vector3 flyVel{};
+    bool aboard = false; // (#3701) a rider's seat pose after the step (the fly fields carry it)
 };
 
 // (#2597, spec 5.2) The client's side of a cast: it predicts nothing. A press starts the wind-up bar and sends a CastRequest;
@@ -82,6 +83,7 @@ struct NetClient {
     std::deque<NetPredicted> history;            // inputs not yet acknowledged, with where they left the player
     bool haveOwn = false; MsgPlayerState own;    // the newest state of our player, not yet reconciled
     int states = 0, corrections = 0;             // own states received; how many moved the player back
+    bool aboardLast = false; // (#3701) the last step sent was a rider's pose: the next on-foot step carries the exit spot's pose
     // #769 snapshots: the newest received and the 32 before it (acked back in each MsgInputs), each player's last 32 states
     // received (bases for the deltas that follow), and counters.
     uint32_t snapNewest = 0, snapMask = 0;
@@ -177,6 +179,10 @@ bool NetClient_FetchBake(NetClient& c, const std::string& path);
 // One sim step of the joined client's own player: send the input, predict with it (in its own frame), and reconcile
 // with the newest authoritative state first. `self` is the predicted player (the local player in a game).
 void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput& in);
+// (#3701) Aboard a craft (ship pilot seat, rocket cockpit): the craft moves the player, so no prediction here.
+// Each step sends the seat pose (the fly pose fields, flagged aboard) so the host's copy rides with the craft, and
+// the first on-foot NetClient_Step after one carries the exit spot's pose, so the host reconciles there.
+void NetClient_AboardStep(NetClient& c, Scene& world, Player& self, const PlayerInput& in);
 // Another session's player as drawn: body-local feet kInterpDelay behind the newest state (false: none known yet).
 bool NetClient_OtherView(const NetClient& c, uint32_t session, uint64_t& body, DVec3& local);
 // The same, the whole state: position, velocity and view interpolated; flags, posture and hands from the later state.
