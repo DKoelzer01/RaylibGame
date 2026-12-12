@@ -1,5 +1,6 @@
 #include "llm/llm_sched.h"
 #include "llm/llm_lora.h"
+#include "llm/llm_prefix_cache.h"
 
 #include <algorithm>
 #include <atomic>
@@ -142,7 +143,9 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
         impl_->done.push_back(LlmSchedResult{id, kSchedUnavailable, {}});
         return id;
     }
-    if (KvReqBytes(impl_->m, r) > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
+    const size_t own = KvReqBytes(impl_->m, r);
+    const size_t preBytes = r.prefix ? LlmPrefixCache::PrefixBytes(*r.prefix) : 0;
+    if (own + preBytes > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
         impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
@@ -202,13 +205,22 @@ bool LlmSched::Impl::StepOnce() {
 
     {
         std::lock_guard<std::mutex> lk(mu);
-        // Move from front into active while room and the KV budget allow.
+        // Move from front into active while room and the KV budget allow. Shared prefix bytes are charged once, per
+        // distinct key, however many active requests reuse the same prefix.
         size_t used = 0;
-        for (const auto& s : active) used += KvReqBytes(m, s->req);
+        std::set<uint64_t> charged;
+        for (const auto& s : active) {
+            used += KvReqBytes(m, s->req);
+            if (s->req.prefix && charged.insert(s->req.prefix->key).second)
+                used += LlmPrefixCache::PrefixBytes(*s->req.prefix);
+        }
         size_t i = 0;
         for (; i < survivors.size() && active.size() < opt.maxActive; ++i) {
-            const size_t bytes = KvReqBytes(m, survivors[i]->req);
+            size_t bytes = KvReqBytes(m, survivors[i]->req);
+            const std::shared_ptr<const LlmKvPrefix>& pre = survivors[i]->req.prefix;
+            if (pre && charged.find(pre->key) == charged.end()) bytes += LlmPrefixCache::PrefixBytes(*pre);
             if (used + bytes > opt.kvBudgetBytes) break;  // waits in pending until active finishes
+            if (pre) charged.insert(pre->key);
             used += bytes;
             active.push_back(std::move(survivors[i]));
         }
@@ -758,6 +770,92 @@ TEST_F(LlmSchedTest, OversizeRequestFails) {
     EXPECT_EQ(results[0].id, id);
     EXPECT_EQ(results[0].status, kSchedFailed);
     EXPECT_TRUE(results[0].tokens.empty());
+}
+
+TEST_F(LlmSchedTest, SharedPrefixCountedOnce) {
+    // A shared prefix {259, 264, 10} costs 3 positions once, no matter how many requests reuse it: perPos is 512 B
+    // (32 kv floats x 2 layers x k+v x 4 B), each request owns (2 + 8) * 512 = 5120 B and the prefix adds 3 * 512 B.
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, {259, 264, 10}, &pre));
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+
+    {  // 10240 B fits only one own slab: the prefix (1536 B) plus a second request (5120 B) does not fit
+        LlmSchedOptions o;
+        o.maxActive = 4;
+        o.kvBudgetBytes = 10240;
+        LlmSched s(model, kLlmPathRef, o);
+        for (int i = 0; i < 2; ++i) {
+            LlmSchedRequest r;
+            r.prompt = {300, 7};
+            r.maxNew = 8;
+            r.prefix = shared;
+            s.Submit(r);
+        }
+        std::vector<LlmSchedResult> results;
+        size_t maxDecode = 0;
+        for (int step = 0; step < 500; ++step) {
+            const bool worked = s.StepOnce();
+            maxDecode = std::max(maxDecode, static_cast<size_t>(s.Stats().lastDecodeTokens));
+            std::vector<LlmSchedResult> tmp;
+            s.Drain(&tmp);
+            for (auto& r : tmp) results.push_back(r);
+            if (!worked && results.size() >= 2) break;
+        }
+        ASSERT_EQ(results.size(), 2u);
+        for (const auto& r : results) EXPECT_EQ(r.status, kSchedOk);
+        EXPECT_EQ(maxDecode, 1u);  // prefix charged once: 2 * 5120 + 1536 = 11776 B > 10240 B
+    }
+
+    {  // the same two requests fit once the prefix bytes are counted: 2 * 5120 + 1536 = 11776 B
+        LlmSchedOptions o;
+        o.maxActive = 4;
+        o.kvBudgetBytes = 11776;
+        LlmSched s(model, kLlmPathRef, o);
+        for (int i = 0; i < 2; ++i) {
+            LlmSchedRequest r;
+            r.prompt = {300, 7};
+            r.maxNew = 8;
+            r.prefix = shared;
+            s.Submit(r);
+        }
+        std::vector<LlmSchedResult> results;
+        size_t maxDecode = 0;
+        for (int step = 0; step < 500; ++step) {
+            const bool worked = s.StepOnce();
+            maxDecode = std::max(maxDecode, static_cast<size_t>(s.Stats().lastDecodeTokens));
+            std::vector<LlmSchedResult> tmp;
+            s.Drain(&tmp);
+            for (auto& r : tmp) results.push_back(r);
+            if (!worked && results.size() >= 2) break;
+        }
+        ASSERT_EQ(results.size(), 2u);
+        for (const auto& r : results) EXPECT_EQ(r.status, kSchedOk);
+        EXPECT_EQ(maxDecode, 2u);
+    }
+}
+
+TEST_F(LlmSchedTest, SharedPrefixMatchesFresh) {
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, {259, 264, 10}, &pre));
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+
+    LlmSched s(model, kLlmPathRef);
+    LlmSchedRequest r;
+    r.prompt = {300, 7, 12};
+    r.maxNew = 4;
+    r.prefix = shared;
+    s.Submit(r);
+
+    std::vector<LlmSchedResult> results;
+    std::vector<uint64_t> order;
+    RunAll(s, &results, &order);
+
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].status, kSchedOk);
+
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, {259, 264, 10, 300, 7, 12}, 4, -1, &ref));
+    EXPECT_EQ(results[0].tokens, ref);
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS

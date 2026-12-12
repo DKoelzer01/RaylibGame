@@ -348,3 +348,6 @@ rifle 1 = steel_plate 2, copper_wire 4, basic_circuit 1
 shield_module 1 = aluminium_plate 2, good_circuit 1, steel_plate 2
 diving_suit 1 = titanium_plate 2, aluminium_plate 2, glass 2
 survey_scanner 1 = advanced_circuit 2, titanium_plate 1, glass 3
+
+# GUESS (#3667): a chitin plate cut by hand from tunnel-lurker chitin: three chitin, like a leather plate takes three hide.
+chitin_plate 1 = chitin 3
