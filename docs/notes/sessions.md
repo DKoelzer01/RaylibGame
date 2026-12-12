@@ -179,6 +179,9 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Knowledge-card proposals are reviewed at 100 (user, 2026-12-12, #3893):** the Planner reviews every open
+  `kb_propose` proposal when 100 are open (cap 200): it closes duplicates and stale ones and hands the rest to the
+  owning lanes as card-writing tasks. Rule detail: `docs/delegates/protocol.md` ("Review at 100").
 - **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
   questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
   idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
