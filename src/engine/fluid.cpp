@@ -4542,9 +4542,33 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
     return f < 0 || f > 0;
 }
 
+std::vector<FluidSimSwitch> Fluid_SimSwitches() {
+    // (#333) The env switches read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp that change
+    // fluid sim results: a client whose env differs from the host's on any of these desyncs silently.
+    // The FluidSimSwitchAudit companion test fails on a new unlisted read in either file.
+    static const char* kSimSwitches[] = {
+        "FLUID_ADVECT_Q", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_NOADVECT",
+        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FLUID_GSCALE",
+        "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
+        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_SITE_BRICKS",
+        "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
+        "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
+        "RAYLIBGAME_WATER_SHUT",
+    };
+    std::vector<FluidSimSwitch> out;
+    for (const char* n : kSimSwitches) {
+        const char* e = getenv(n);
+        out.push_back({ n, e ? e : "" });
+    }
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <fstream>
 #include <functional>
+#include <cstring>
+#include <iterator>
 #include "unit_helpers.h"
 namespace {
 struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n, anchors 10 m apart along +x, no parts
@@ -5484,5 +5508,46 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], b[1]) << "and after 30 CPU ticks";
     EXPECT_NE(a[0], c[0]) << "one changed cell differs";
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
+}
+
+TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
+    // (#333) Every env switch read in src/engine/fluid.cpp or src/engine/fluidkernel.cpp must be in
+    // Fluid_SimSwitches() (the allowlist of switches that change sim results, what the future
+    // handshake will send) or in kNonSim below (draw-only, logging, diagnostics, or a perf-path
+    // A/B whose identity is claimed in a comment or covered by a test). A new read fails here
+    // until it is classified here and in docs/notes/fluid-sim-switches.md.
+    static const char* kNonSim[] = {
+        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_FOCUS_OFFSET", "RAYLIBGAME_CPU_SLOTS",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
+        "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
+        "RAYLIBGAME_LOAD_PROFILE", "RAYLIBGAME_RIVERFLOW_LOG", "RAYLIBGAME_RIVERFLOW_WALL",
+        "RAYLIBGAME_WATER_HF", "RAYLIBGAME_WATER_HF_BLEND", "RAYLIBGAME_WATER_HF_CHECK",
+        "RAYLIBGAME_WATER_HF_DRAW", "RAYLIBGAME_WATER_HF_HANDOVER", "VOLDBG",
+    };
+    std::set<std::string> read, listed, allow;
+    for (const char* path : { "src/engine/fluid.cpp", "src/engine/fluidkernel.cpp" }) {
+        std::ifstream in(path);
+        ASSERT_TRUE(in) << "cannot open " << path << " (the tests run from the repo root)";
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        for (const char* pat : { "EnvFlag(\"", "EnvFlagOr(\"", "getenv(\"" }) {
+            const size_t plen = strlen(pat);
+            size_t at = 0;
+            while ((at = text.find(pat, at)) != std::string::npos) {
+                at += plen;
+                const size_t end = text.find('"', at);
+                if (end == std::string::npos) break;
+                read.insert(text.substr(at, end - at));
+                at = end + 1;
+            }
+        }
+    }
+    for (const FluidSimSwitch& sw : Fluid_SimSwitches()) { listed.insert(sw.name); allow.insert(sw.name); }
+    for (const char* n : kNonSim) listed.insert(n);
+    for (const std::string& n : read)
+        EXPECT_TRUE(listed.count(n)) << n << " is read in the fluid sim files and is in no list (#333): classify it in kNonSim or Fluid_SimSwitches(), and add a docs row";
+    for (const std::string& n : allow)
+        EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the two fluid sim files: stale entry";
 }
 #endif
