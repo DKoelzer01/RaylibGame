@@ -397,6 +397,7 @@ struct Machine {
     // (#1427 L7c) an assembler set to disassemble: the input slot it is taking apart (-1: none), that job's time and EU a
     // tick (overclocked), the raw parts' fractions carried (hundredths, by item id) and the chance rolls' state (both saved)
     int disSlot = -1, disTicks = 0, disEu = 0;
+    int disItem = -1; std::string disData; // (#3489) the item (id and record) the job was started for; not saved: -1 after a load adopts the slot's item
     std::map<int, int> disCarry;
     uint32_t disRng = 0;
     std::map<int, int> chanceCarry; // (#1734, #2211) outputs by chance: the fractions carried (kChanceUnit-ths, by item id; saved)
@@ -1494,13 +1495,15 @@ static bool DisStartJob(Machine& m, DisassemblyEntry& e) {
         if (DisEntryOf(m.in[si], e) && MachineTiers_YieldPercent(m.tier, e.tier) > 0) {
             const int st = DisSteps(m, e);
             m.disSlot = si; m.progress = 0; m.disTicks = MachineTiers_Ticks(e.ticks, st); m.disEu = MachineTiers_Eu(e.eu, st);
+            m.disItem = m.in[si].item; m.disData = m.in[si].data;
             return true;
         }
     return false;
 }
 static void DisassembleStep(PlotSim& ps, Machine& m, int dt, long long& made, int& active) {
     DisassemblyEntry e;
-    if (m.disSlot >= 0 && (m.disSlot >= InSlots(m) || !DisEntryOf(m.in[m.disSlot], e))) { m.disSlot = -1; m.progress = 0; } // taken out meanwhile
+    if (m.disSlot >= 0 && (m.disSlot >= InSlots(m) || !DisEntryOf(m.in[m.disSlot], e) || (m.disItem >= 0 && (m.in[m.disSlot].item != m.disItem || m.in[m.disSlot].data != m.disData)))) { m.disSlot = -1; m.disItem = -1; m.disData.clear(); m.progress = 0; m.disTicks = 0; } // taken out or swapped meanwhile
+    if (m.disSlot >= 0 && m.disItem < 0) { m.disItem = m.in[m.disSlot].item; m.disData = m.in[m.disSlot].data; } // a loaded job
     if (m.disSlot < 0 && !DisStartJob(m, e)) { m.status = MachineStatus::Idle; m.asleep = true; return; } // nothing it takes apart: until items change
     if (m.disTicks <= 0) { const int st = DisSteps(m, e); m.disTicks = MachineTiers_Ticks(e.ticks, st); m.disEu = MachineTiers_Eu(e.eu, st); } // (after a load)
     if (m.progress < m.disTicks) {
@@ -1538,7 +1541,7 @@ static void DisassembleStep(PlotSim& ps, Machine& m, int dt, long long& made, in
     for (const auto& [id, n] : whole) { made += n; ps.stats.items[id].made.add(n); }
     m.disCarry = std::move(carry);
     m.disRng = rng;
-    m.disSlot = -1; m.progress = 0; m.disTicks = 0; m.euCarry = 0;
+    m.disSlot = -1; m.disItem = -1; m.disData.clear(); m.progress = 0; m.disTicks = 0; m.euCarry = 0;
     // The next job now, so the next power split counts its demand (else one tick of "no power" between jobs)
     DisStartJob(m, e);
     m.dirty = true;
@@ -5669,6 +5672,50 @@ TEST(Factory, AnAssemblerSetToDisassembleGivesBackPartsAtItsTiersYield) {
     for (int t = 0; t < 4 * ticks; ++t) TickPlot(*ps, 1, made, active);
     EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 3/2 = 480 ticks";
     EXPECT_EQ(CountItems(M(2).out, kSlots, steel), 3) << "4 x 75% = 3 plates";
+    plots.clear(); plotIndexDirty = true;
+}
+// (#3489) A disassembly job remembers its slot only: swapping the item in that slot mid-job keeps the old progress,
+// time and EU. It restarts when the item changes.
+TEST(Factory, ADisassemblyJobRestartsWhenItsItemIsSwapped) {
+    LoadRecipes();
+    int ticks = 160;
+    for (const auto& r : tables.recipes) if (r.machine == PartType::LvAssembler && !r.out.empty() && r.out[0].item == tables.item("basic_circuit")) { ticks = r.ticks; break; }
+    std::vector<DisassemblyRecipe> forward;
+    for (const auto& r : tables.recipes) {
+        if (r.machine != PartType::LvAssembler || r.out.size() != 1) continue;
+        DisassemblyRecipe d{ tables.name(r.out[0].item), r.out[0].count, {}, r.ticks, r.eu };
+        for (const Stack& s : r.in) d.in.push_back({ tables.name(s.item), s.count });
+        forward.push_back(d);
+    }
+    forward.push_back({ "vacuum_tube", 1, { { "glass", 1 }, { "copper_wire", 1 } }, 0, 0 });
+    forward.push_back({ "copper_wire", 2, { { "copper_ingot", 1 } }, 4 * ticks, 0 });
+    Disassembly_Build(forward, [](const std::string& item) { return item == "basic_circuit" ? 4 : -1; });
+    for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L = OracleLayout(7, { { PartType::Generator, 0, 0 }, { PartType::LvAssembler, 3, 0 }, { PartType::LvAssembler, 6, 0 } }, {}, Row(0, 7, -1));
+    L.machineTier = { MachineTiers_ByName("LV"), MachineTiers_ByName("LV"), MachineTiers_ByName("MV") };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    auto M = [&](int part) -> Machine& { return ps->machines[ps->byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(0), tables.item("coal"), 64, true, b);
+    const int circuit = tables.item("basic_circuit"), wire = tables.item("copper_wire");
+    M(1).mode = 1;
+    EXPECT_EQ(InsertInto(M(1), circuit, 1, false, b), 0);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < ticks / 2; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(M(1).disSlot, 0);
+    EXPECT_GT(M(1).progress, 0);
+    const int circuitTicks = M(1).disTicks;
+    M(1).in[0] = Stack{ wire, 1 };
+    M(1).dirty = true;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(M(1).disSlot, 0);
+    EXPECT_LE(M(1).progress, 2) << "restarted";
+    EXPECT_GT(M(1).disTicks, circuitTicks) << "the wire's own time";
+    for (int t = 0; t < ticks; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(1).in.data(), kSlots, wire), 1) << "not taken apart at the circuit's time";
+    EXPECT_EQ(CountItems(M(1).out, kSlots, tables.item("copper_ingot")), 0);
     plots.clear(); plotIndexDirty = true;
 }
 // (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, three times the EU a
