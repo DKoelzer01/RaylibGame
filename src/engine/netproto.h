@@ -187,6 +187,7 @@ struct MsgInput {                    // one sim step of a client's PlayerInput (
     // (#1922) Creative flight: the client's own state after this step. The server can't step a flying remote itself (the
     // fly camera is the server's world.camera), so a creative player's server copy takes it from here instead.
     bool fly = false;
+    bool aboard = false;             // (#3701) a rider's seat pose: the fly pose fields below carry it, fly stays false
     uint64_t flyBody = 0;            // NetId the pose is relative to
     DVec3 flyLocal{};                // feet, body-local (1 mm)
     float fvx = 0, fvy = 0, fvz = 0; // velocity on the body's axes, m/s (1 cm/s)
