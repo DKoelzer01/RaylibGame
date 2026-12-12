@@ -440,6 +440,17 @@ void Scene::loadTerrainTextures() {
     terrainTexturesLoaded = true;
 }
 
+// (#3713) The biome's haze over the frame fog: colour pulled by day and air (GUESS: blend), density
+// multiplier adding the atmosphere's base haze share. Keys absent: nothing changes.
+static void ApplyBiomeHaze(Vector3* fog, float* density, const BiomeVariantDef& d, float day, float atmDensity) {
+    if (d.fogColor[0] >= 0.0f) {
+        const Vector3 tint = Vector3Lerp(*fog, { d.fogColor[0], d.fogColor[1], d.fogColor[2] }, day);
+        *fog = Vector3Lerp(*fog, tint, atmDensity);
+    }
+    if (d.fogDensity >= 0.0f)
+        *density += d.fogDensity * atmDensity / 35000.0f; // base haze scale: ~35 km to fade a third
+}
+
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
@@ -780,6 +791,20 @@ void Scene::drawScene(int gamestate) {
         // (#1162) A lightning flash lifts the sky's ambient for a moment: a cool white, about twice the day sky's ambient at its
         // peak. The world shaders scale the ambient by the sky they see (fragSky), so caves and interiors stay dark.
         effAmbient = Vector3Add(effAmbient, Vector3Scale({ 0.055f, 0.06f, 0.075f }, std::clamp(lightning, 0.0f, 1.0f) * atmDensity));
+        // (#3713) The biome under the camera tints the haze; keys absent: today's fog.
+        if (ground) {
+            const auto* pf = dynamic_cast<const PlanetField*>(ground->field.get());
+            if (pf && !pf->moon) {
+                const Vector3 camLocal = ground->toLocal(camera.position);
+                const float dl = Vector3Length(camLocal);
+                if (dl > 1.0f) {
+                    const Vector3 upB = Vector3Scale(camLocal, 1.0f / dl);
+                    const int vid = pf->variantAt(upB, pf->elevation(upB));
+                    if (vid >= 0 && vid < (int)BiomeVariants().defs.size())
+                        ApplyBiomeHaze(&effFog, &effFogDensity, BiomeVariants().defs[vid], day, atmDensity);
+                }
+            }
+        }
         if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
@@ -1432,5 +1457,29 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
     }
     EXPECT_NEAR(world.atmosphere.centre.y, -80000.0f, 1.0f) << "restored after the scope";
     world.atmosphere.centre = { 0, 0, 0 };
+}
+
+TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
+    const Vector3 base = { 0.10f, 0.20f, 0.30f };
+    const float dens = 1.0f / 35000.0f; // the atmosphere's base haze share at sea level
+    BiomeVariantDef none;               // the struct's defaults: no fog keys given
+    Vector3 fog = base; float d = dens;
+    ApplyBiomeHaze(&fog, &d, none, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(fog.y, base.y); EXPECT_FLOAT_EQ(fog.z, base.z);
+    EXPECT_FLOAT_EQ(d, dens);
+    BiomeVariantDef misty;
+    misty.fogColor[0] = 0.8f; misty.fogColor[1] = 0.85f; misty.fogColor[2] = 0.9f;
+    misty.fogDensity = 2.0f;
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 1.0f, 1.0f); // full day at sea level: the fog becomes the colour
+    EXPECT_NEAR(fog.x, 0.8f, 1e-5f); EXPECT_NEAR(fog.y, 0.85f, 1e-5f); EXPECT_NEAR(fog.z, 0.9f, 1e-5f);
+    EXPECT_FLOAT_EQ(d, dens + 2.0f / 35000.0f);
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 0.0f, 1.0f); // night: the colour stays out, the density still adds
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(fog.z, base.z);
+    EXPECT_FLOAT_EQ(d, dens + 2.0f / 35000.0f);
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
 }
 #endif
