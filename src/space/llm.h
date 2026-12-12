@@ -1,4 +1,4 @@
-// Async LLM API: scripted backend only (step 1 of #3116).
+// Async LLM API: scripted backend (default), dev backend (#3116), engine backend (#3126).
 #pragma once
 #include <functional>
 #include <string>
@@ -11,7 +11,7 @@ struct LlmRequest {
     std::string persona;              // system/persona text
     std::vector<LlmMessage> messages; // conversation; last is the user turn
     int maxTokens = 256;
-    std::string grammar;              // GBNF grammar; ignored in step 1
+    std::string grammar;              // GBNF grammar; the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND) compiles it, the scripted backend ignores it
     double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
 };
 struct LlmResult { LlmStatus status = LlmStatus::Ok; std::string text; double ms = 0.0; };
