@@ -77,3 +77,4 @@ erosion 38 | staging         | #3850 | the B faces' filled levels flood the stor
 104 | gear-3354c-socket | #3354 | MsgGearBench op 6 (socket): no affix, no second record
 105 | staging         | #3913 | MsgMachineStates carries each near plot's anvil workpieces (part, item name)
 107 | staging         | #3914 | MsgMachineStates carries a plot's stalled and unpowered parts (stall and unpowered reasons to joined clients)
+108 | rider-pose-3701 | #3701 | MsgInput.aboard: a rider's seat pose in each input step (the fly pose fields carry it; was 106, 107 is #3914's)

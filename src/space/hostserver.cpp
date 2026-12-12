@@ -254,6 +254,17 @@ namespace {
         p.flyMode = true;
         return true;
     }
+    // (#3701) A rider's step: a player aboard a craft (ship pilot seat, rocket cockpit) is moved by the craft, so the
+    // host's copy takes the seat pose the client sends (the fly pose fields, #1922) instead of stepping from the spot
+    // it boarded at: the exit then reconciles at the exit spot, not a snap-back of the ride's length.
+    bool RiderPoseTo(Scene& world, Player& p, const MsgInput& m) {
+        Player::NetState s;
+        if (!p.netState(world, s)) return false;
+        s.body = m.flyBody; s.local = m.flyLocal; s.vel = { m.fvx, m.fvy, m.fvz }; s.grounded = false;
+        if (!p.applyNetState(world, s)) return false; // (that body isn't here)
+        p.flyMode = false; // a rider is not a flyer: StateOf's fly flag stays off
+        return true;
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -296,7 +307,7 @@ namespace {
                     r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
-                if (!r.survival.dead && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#1922: a flyer's pose, above)
+                if (!r.survival.dead && !(m.aboard && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
                     const bool flyAllowed = r.player.flyAllowed;

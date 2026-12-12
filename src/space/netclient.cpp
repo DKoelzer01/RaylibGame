@@ -729,8 +729,28 @@ Player::NetState NetClient_FromMsg(const MsgPlayerState& s) {
     return n;
 }
 
+static void NetClient_SendSteps(NetClient& c) {
+    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
+    MsgInputs m;
+    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
+    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
+    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
+        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
+        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
+        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
+        s.aboard = it->aboard; // (#3701) a rider's seat pose, flagged
+        m.steps.push_back(s);
+    }
+    NetWriter w; NetWrite(w, m);
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+}
+
 void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
     if (c.state != NetClient::State::Joined) return;
+    // (#3701) The first on-foot step after a ride carries the exit spot's pose, so the host's copy is placed there
+    // instead of staying at the last seat pose (a snap-back of the ride's length) until the next state.
+    const bool exitPose = c.aboardLast;
+    c.aboardLast = false;
     // Reconcile first: where were we, by our own reckoning, when the server applied that input?
     if (c.haveOwn) {
         c.haveOwn = false;
@@ -774,20 +794,34 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
         step.fly = true; step.flyBody = body->netId; step.flyLocal = step.local;
         step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
+    if (exitPose && body) { // (#3701) the exit spot, as a rider's pose (the fly fields carry it)
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
+    }
     c.history.push_back(step);
     while (c.history.size() > 600) c.history.pop_front(); // 10 s unacknowledged: something is wrong; don't grow forever
-    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
-    MsgInputs m;
-    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
-    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
-    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
-        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
-        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
-        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
-        m.steps.push_back(s);
+    NetClient_SendSteps(c);
+}
+
+// (#3701) Aboard: the craft (ship pilot seat, rocket cockpit) moves the player, so no prediction here; each step
+// sends the seat pose as the flyer's pose is sent (#1922), flagged aboard, and the host's copy rides with it.
+void NetClient_AboardStep(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
+    if (c.state != NetClient::State::Joined) return;
+    Planetoid* body = self.nearest;
+    NetPredicted step;
+    step.tick = ++c.tick; step.in = in;
+    if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
+    if (body) {
+        step.local = body->toLocalD(self.position); // (the seat pose, where the craft carries the player)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
-    NetWriter w; NetWrite(w, m);
-    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    c.aboardLast = true;
+    c.history.push_back(step);
+    while (c.history.size() > 600) c.history.pop_front(); // (the same cap as NetClient_Step)
+    NetClient_SendSteps(c);
 }
 
 bool NetClient_OtherState(const NetClient& c, uint32_t session, MsgPlayerState& out) {

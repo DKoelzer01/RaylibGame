@@ -153,7 +153,8 @@ void NetWrite(NetWriter& w, const MsgInputs& m) { // newest tick, then the steps
     for (size_t i = 0; i < n; ++i) {
         const MsgInput& s = m.steps[i]; w.varu(s.held); w.varu(s.pressed); w.unit(s.fx, s.fy, s.fz);
         w.boolean(s.fly); // (#1922)
-        if (s.fly) { w.varu(s.flyBody); w.pos(s.flyLocal); w.speed(s.fvx); w.speed(s.fvy); w.speed(s.fvz); }
+        w.boolean(s.aboard); // (#3701)
+        if (s.fly || s.aboard) { w.varu(s.flyBody); w.pos(s.flyLocal); w.speed(s.fvx); w.speed(s.fvy); w.speed(s.fvz); }
     }
     w.u8(m.action); w.u8((uint8_t)std::clamp((int)std::lround(m.actionPhase * 255.0f), 0, 255));
     w.u32(m.ackSnap); w.u32(m.ackMask); // (#769)
@@ -167,7 +168,8 @@ bool NetRead(NetReader& r, MsgInputs& m) {
         MsgInput s; s.tick = newest - i;
         s.held = r.varu(); s.pressed = r.varu(); r.unit(s.fx, s.fy, s.fz);
         s.fly = r.boolean(); // (#1922)
-        if (s.fly) { s.flyBody = r.varu(); s.flyLocal = r.pos(); s.fvx = r.speed(); s.fvy = r.speed(); s.fvz = r.speed(); }
+        s.aboard = r.boolean(); // (#3701)
+        if (s.fly || s.aboard) { s.flyBody = r.varu(); s.flyLocal = r.pos(); s.fvx = r.speed(); s.fvy = r.speed(); s.fvz = r.speed(); }
         m.steps.push_back(s);
     }
     m.action = r.u8(); m.actionPhase = r.u8() / 255.0f;
@@ -1958,5 +1960,21 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(welBack.settings.difficulty, 3);
     wel.settings.difficulty = 4;
     EXPECT_FALSE(RoundTrip(wel, welBack)) << "a difficulty nobody sends is still refused";
+}
+
+TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its seat pose in the fly pose fields
+    MsgInputs a, b;
+    a.steps = { { 8001, 0ull, 0ull, 0.0f, 0.0f, 1.0f }, { 8000, 0ull, 0ull, 0.0f, 0.0f, 1.0f } };
+    a.steps[0].aboard = true; a.steps[0].flyBody = 0xABCDull; a.steps[0].flyLocal = { 60012.3456, -123.4567, 0.0005 };
+    a.steps[0].fvx = 12.34f; a.steps[0].fvy = -0.5f; a.steps[0].fvz = 250.0f;
+    EXPECT_TRUE(RoundTrip(a, b)) << "an aboard step reaches the host";
+    ASSERT_EQ(b.steps.size(), 2u);
+    EXPECT_TRUE(b.steps[0].aboard) << "the rider flag rides on its step";
+    EXPECT_FALSE(b.steps[0].fly) << "a rider is not a flyer";
+    EXPECT_FALSE(b.steps[1].aboard) << "the steps around it carry none";
+    EXPECT_EQ(b.steps[0].flyBody, 0xABCDull);
+    const double dp = std::fmax(std::fabs(b.steps[0].flyLocal.x - 60012.3456), std::fabs(b.steps[0].flyLocal.y + 123.4567));
+    EXPECT_LE(dp, 0.0005 + 1e-9) << "the seat pose keeps its 1 mm";
+    EXPECT_EQ(b.steps[1].flyBody, 0ull) << "a step without a pose carries none";
 }
 #endif
