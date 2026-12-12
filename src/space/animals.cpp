@@ -10,6 +10,7 @@
 #include "damagenumbers.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
+#include "settlers.h"   // (#3776 slice 1) Settler_GoalsFor: the settlement's beds, tables and workstations
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
 #include "eliteshield.h" // (#3355) EliteShield_Absorb
@@ -2406,6 +2407,26 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         // A planned route (#253): head for its next point while the goal stays put (within 6 m) and the route is fresh.
         // Fleeing, the goal is a point 25 m on away from the threat.
         a.planWait = std::max(0.0f, a.planWait - step);
+        // (#3776 slice 1) The schedule, not the brain, says where a settler goes. The clock's hour comes from the body's
+        // own turn (max |spin|, rad/s -> seconds per day -> hours), the goals from its first plot (settlers.h).
+        // GUESS: settlersched.h (Duty, Schedule_Hour, Schedule_Duty, Schedule_Goal) is not in the tree yet, so the day
+        // below is local until that header lands: sleep 22:00-06:00, eat 07:00-08:00 and 18:00-19:00, work 08:00-18:00.
+        if (cs && cs->id == "settler") { // (cs is null for a species with no creatures.txt row)
+            const SettlerGoals& goals = Settler_GoalsFor(*body);
+            const float spin = std::max({ fabsf(body->spin.x), fabsf(body->spin.y), fabsf(body->spin.z) });
+            const double dayLength = spin > 1e-6f ? 360.0 / (double)spin : 1200.0; // (s for one turn; 1200 s as elsewhere with no spin)
+            const double hour = fmod(simClock / dayLength * 24.0, 24.0);
+            const bool sleep = hour < 6.0 || hour >= 22.0, eat = (hour >= 7.0 && hour < 8.0) || (hour >= 18.0 && hour < 19.0), work = !sleep && !eat;
+            const std::vector<Vector3>& kind = sleep ? goals.bed : eat ? goals.table : work ? goals.work : goals.bed;
+            Vector3 goal = curPos; // no point of that kind: it stays where it is
+            float best = 1e30f;
+            for (size_t k = 0; k < kind.size(); ++k) { // the nearest, `i` breaking ties the same way every frame
+                const float d = Vector3Distance(kind[k], curPos) + (float)(k % 64 == i % 64 ? 0 : 1e-6);
+                if (d < best) { best = d; goal = kind[k]; }
+            }
+            if (sleep || Vector3Distance(goal, curPos) < 1.0f) { a.state = State::Rest; steer = false; speed = 0.0f; }
+            else { a.state = State::Walk; toward = Vector3Subtract(goal, curPos); steer = true; speed = s.walk; }
+        }
         const Vector3 goalPt = !steer ? curPos : a.state == State::Flee && Vector3Length(toward) > 1e-3f
             ? Vector3Add(curPos, Vector3Scale(Vector3Normalize(toward), 25.0f)) : Vector3Add(curPos, toward);
         if (!a.path.empty()) {
@@ -4576,6 +4597,14 @@ TEST(AnimalMind, EngagedIsATargetOrCombat) { // (#3689)
     a.hurtPending = false;
     a.lastDecideAt = -1.0; // never decided
     EXPECT_TRUE(Mind_Engaged(a)) << "never decided: engaged";
+}
+// (#3776 slice 1) The settler row of animals.txt: a species of its own, and calm (not wild, so it never bolts at 25 m).
+TEST(AnimalSettler, TheSettlerRowLoads) {
+    LoadSpecies();
+    const int i = SpeciesIndex("settler");
+    ASSERT_GE(i, 0);
+    EXPECT_FALSE(species[i].wild);
+    EXPECT_FALSE(species[i].hostile);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
