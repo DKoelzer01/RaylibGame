@@ -98,7 +98,7 @@ footprint and shell are decided and before parts are placed, so no natural terra
 
 clearAbove is a per-roof-type flag with a height. The clearAbove header field (section 1) and the Site_Edits
 clearAbove float parameter above are two views of one per-roof-type table lookup (roof type -> clearAbove flag
-and height). This table-lookup reading does not close open question 1 (section 8); it stays open.
+and height). Open question 1 is decided (section 8): clearAbove is a per-style field, and the per-roof-type table holds the defaults, stored in data.
 
 Vaults and factories built into the side of a mountain have clearAbove off: they do not cut a giant box above
 their roof. Buildings out in an open area have it on.
@@ -157,7 +157,7 @@ design wins on everything but effort.
 
 Roles are colony job kinds from #3181, not a separate system. Builders design non-tech plans and build every
 plan. Engineers design tech and install machines. Artificers design magic structures and works, and enchant
-(the user named artificer on 2026-12-12, #3181 comment).
+(the user named artificer on 2026-12-12, #3181 comment). Per the corrected Q8 ruling (section 8), artificer magic also does ordinary terrain work orders (dig, flatten, tunnel, raise) as a short ritual paid with mana and charged items instead of colonist labour, yielding less or no material, and makes unique shapes labour cannot: floating platforms, living-stone bridges, self-repairing walls.
 
 The #3181 mapping ties the planning roles to the job kinds: job kind = (plan kind x role). There is no code yet
 (backlog), and work priorities come from the picker (#3089). Two interfaces sit on top of the jobs. The planner
@@ -174,7 +174,7 @@ Once something is built, StructPlan_Validate and ValidateParts check it against 
 Site_Analyze produces its report, followed by a claim check. The new kinds need per-kind checkers, covering
 path continuity, grade and span.
 
-Claims (S) decide who may act. A player's own claim is always yes. Another player's claim needs permission.
+Claims (S) decide who may act. A player's own claim is always yes. Another player's or team's claim needs per-request approval: a request touching another team's claim sends that team a prompt with the ghost preview; any member with build rights approves or declines; it times out to declined; teams can also set standing rules (e.g. allies may build roads through our land, section 8 Q6).
 Unclaimed land is open. The host validates the claim and runs the result.
 
 Saves keep the existing formats. The .sp text stays as it is. Ghosts save with the world. Terrain and plot
@@ -217,13 +217,19 @@ step 9 (#3126) and #3598 must come first.
 9. Phase II drone building, S.
 10. Phase III planner machine, L; world roads, L.
 
-## 8. OPEN QUESTIONS
+## 8. Decisions and open items
 
-1. clearAbove height X per roof kind: table or per-style field?
-2. One versioned plan text format for all kinds, or one per kind?
-3. TerrainOrder bulk yield rates, storage caps.
-4. Bridge form table by span/era: who authors it?
-5. Planner-machine compute numbers: storage compute per plan, energy.
-6. Claim permission: how "others' with permission" is granted.
-7. Road surface tiers per era/tier.
-8. Artificer scope: what counts as magic works.
+The user answered the eight open questions on 2026-12-12 (#3981 comments; the Q8 correction replaces the earlier Q8 answer). The rulings:
+
+1. Q1 clearAbove height per roof kind: a per-style field, with per-roof-type defaults stored in data.
+2. Q2 plan text: one versioned format for all kinds, with a kind header.
+3. Q3 TerrainOrder bulk yield rates and storage caps: GUESS values kept in data files.
+4. Q4 bridge form table by span/era: drafted by a delegate; still to be reviewed.
+5. Q5 planner-machine compute numbers (storage compute per plan, energy): GUESS values kept in data files.
+6. Q6 claim permission: per-request approval. A request touching another team's claim sends that team a prompt with the ghost preview; any member with build rights approves or declines; it times out to declined. Teams can also set standing rules (e.g. allies may build roads through our land).
+7. Q7 road surface tiers per era/tier: GUESS values kept in data files.
+8. Q8 artificer scope (corrected ruling, which replaces the earlier answer): both. Artificer magic works (1) do ordinary terrain work orders (dig, flatten, tunnel, raise) as a short ritual paid with mana and charged items instead of colonist labour, yielding less or no material (the earth is moved, not mined), with bigger works needing a more skilled artificer; and (2) make unique shapes labour can't: floating platforms, living-stone bridges, self-repairing walls.
+
+### Still open
+
+- Dams: waiting on coordinator-1's answer on what the CPU fluid sim needs for large reservoirs (the Planner is asking).
