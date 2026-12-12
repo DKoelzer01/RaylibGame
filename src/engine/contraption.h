@@ -1,0 +1,46 @@
+#ifndef CONTRAPTION_H
+#define CONTRAPTION_H
+
+// (#3839) Contraption assembly core (C1). This chunk declares ConnectedParts only; the Contraption
+// struct and the entry points come next.
+
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+class Plot;
+
+// (#3839) The part indices connected to `anchor`, sorted ascending; `anchor` is in the result when it
+// is live (in range, not removed) and is always expanded. Two parts connect when a cell of one is
+// face-adjacent to a cell of the other across a face perpendicular to one of the plot axes in `axes`
+// (0 = x, 1 = y, 2 = z; both signs). A neighbour is entered only when every cell of its
+// Plot::Footprint is full (CellShape::full); a part that is not full (a turning shaft, a slab, a
+// ladder) or removed (PartType::Count) stops the walk. A dead anchor gives an empty result.
+// Breadth-first over pl.partAt(); each part is visited at most once.
+std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_list<int> axes);
+
+// (#3839) One assembled body: the plot it was gathered from, the driving part's index and the part
+// indices it carries. It does not move yet: C1 gathers and releases.
+struct Contraption {
+    uint32_t plotId = 0;    // Plot::id the body was gathered from
+    int anchor = -1;        // the driving part's index in that plot
+    std::vector<int> parts; // the part indices it carries, sorted ascending (ConnectedParts' result)
+    bool assembled = false; // false once Disassemble has run
+};
+
+// (#3839) Gather around `anchor`: out gets plotId, anchor and ConnectedParts(pl, anchor, axes);
+// true and registered in Contraption_All() when parts is not empty, else false, nothing registered.
+bool Contraption_Assemble(Plot& pl, int anchor, std::initializer_list<int> axes, Contraption& out);
+// (#3839) Release: drop the first Contraption_All() entry with the same plotId and anchor, clear
+// out.parts, assembled false. The parts never left the grid in C1. True when an entry was dropped.
+bool Contraption_Disassemble(Plot& pl, Contraption& c);
+// (#3839) The registered bodies, in assembly order.
+const std::vector<Contraption>& Contraption_All();
+// (#3839) Stubs until the movement chunk: Update inert; Save writes nothing; LoadLine always false.
+void Contraption_Update(float dt);
+void Contraption_Save(FILE* f);
+bool Contraption_LoadLine(const std::string& line);
+
+#endif
