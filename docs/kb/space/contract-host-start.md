@@ -21,9 +21,9 @@ In order, before networking it:
   client by deltas;
 - wraps `gFactoryMade` (#1728), capturing the current hook in a function-local static so a second Host_Start in the
   process does not double-wrap it, and credits `TeamQuests_Made` to the team whose claim covers the plot;
-- sets `gSameTeam` (#343, team by name via TeamOfName) and `gInOwnerTeamClaim` (#343, whether the named owner's team
-  holds the claim at a position);
-- sets `gRemoteShotHit` (#1222, #3433), forwarding to Host_RemoteShotHit.
+- sets `gSameTeam` (#343, team by name via TeamOfName);
+- sets `gRemoteShotHit` (#1222, #3433), forwarding to Host_RemoteShotHit;
+- sets `gInOwnerTeamClaim` (#343, whether the named owner's team holds the claim at a position).
 
 Then Net_Available, Net_Init and Net_Host; on success `listening` is true and status names the port. Each failure
 returns false with its own status string ("built without ENABLE_GNS: the world runs, nobody can connect", "network
