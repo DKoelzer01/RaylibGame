@@ -58,6 +58,12 @@ through). Every other rule here applies. A local model knows less and guesses mo
   review (applied or PR open, waiting on CI or the merge bot), blocked (the note says why), done, dropped. Link every
   delegate, batch, job and PR as you create it (`links={"delegates": [...], "batches": [...], "jobs": [...], "pr": N}`):
   the queue page shows their live status, so progress needs no messages.
+- **Epics (user, 2026-12-12, #3899):** a multi-day job is an epic, not a task left in progress across its steps.
+  `lane_task_add(..., kind="epic")` (or `lane_task_update(id, kind="epic")`) puts it in state `tracking`, outside the
+  cap; each step is `lane_task_add(..., parent=<epic id>)`, an ordinary task that counts. Keep at most 4 steps in
+  progress per lane. `task_board` lists each epic with its steps and marks it STALE after 48 h with no step in progress
+  or review; `task_next` returns `stale_epics`: start its next step, or set the epic done or dropped. One open task per
+  issue: if the epic holds the issue, its steps go without one or with their own sub-issues.
 - **Escalating:** `lane_task_add(lane="planner", title="<lane>: <decision needed>", details="<3-5 lines: context,
   options, your pick>", priority=1)`. The board stays for talk with the user and other sessions, not for task state.
 - **Planner:** `task_board()` for the overview (never read coordinators' transcripts). Assign with
