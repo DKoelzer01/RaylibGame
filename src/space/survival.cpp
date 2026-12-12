@@ -577,7 +577,7 @@ namespace {
 void Objectives_MarkVisitedBody(int i) { Q().visitedBodies.insert(i); }
 
 void Objectives_Update(Scene& world) {
-    if (Rocket_Telemetry(world).periapsis > 35000.0 && Rocket_Boarded()) Q().reachedOrbit = true;
+    if (Rocket_Telemetry(world).periapsis > kRocketOrbitAltitude && Rocket_Boarded()) Q().reachedOrbit = true;
     // Visiting: within 2 radii of any body other than the start one.
     const Vector3 pr = (player.position - world.renderOrigin).toFloat();
     int index = 0;
@@ -1060,5 +1060,20 @@ TEST(Survival, TierHeaderCheckSkipsMilestoneAndGateLines) {
     EXPECT_FALSE(IsTierHeader({ "milestone", "deliver steel_plate 50", "text", "TEC" }));
     EXPECT_FALSE(IsTierHeader({ "gate", "milestones" }));
     EXPECT_FALSE(IsTierHeader({ "task", "get coal 1", "text" }));
+}
+
+// (#3693) The tier-7 orbit task names the new 40 km orbit threshold, not the old 35 km air top.
+TEST(Survival, TierSevenOrbitTaskTextNamesFortyKm) {
+    LoadTiers();
+    const Tier* rocketry = nullptr;
+    for (const Tier& tier : tiers) if (tier.name == "Rocketry") rocketry = &tier;
+    ASSERT_NE(rocketry, nullptr) << "resources/data/tiers.txt has no tier named Rocketry";
+    for (const Task& t : rocketry->tasks) {
+        if (t.kind != "orbit") continue;
+        EXPECT_NE(t.text.find("40 km"), std::string::npos) << "the tier-7 orbit task text: " << t.text;
+        EXPECT_EQ(t.text.find("35 km"), std::string::npos) << "the tier-7 orbit task text still says 35 km";
+        return;
+    }
+    FAIL() << "tier Rocketry has no orbit task";
 }
 #endif

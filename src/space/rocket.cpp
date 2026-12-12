@@ -35,7 +35,7 @@ namespace {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
     }
     constexpr double kG0 = 9.80665;
-    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the top matches "in orbit" (periapsis above 35 km)
+    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
     constexpr double kMaxStep = 1.0 / 120.0;
     constexpr float kTurnAccel = 1.2f, kTurnRate = 0.7f;   // rad/s^2, rad/s (per guidance computer, capped)
 
@@ -1111,7 +1111,7 @@ void Rocket_DrawHUD(Scene& world) {
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
     if (t.apoapsis < 0) DrawText(TextFormat("escaping   periapsis %.1f km", t.periapsis / 1000.0), x, y, 16, YELLOW);
-    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > 35000.0 ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > 35000.0 ? GREEN : RAYWHITE);
+    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > kRocketOrbitAltitude ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > kRocketOrbitAltitude ? GREEN : RAYWHITE);
     y += 20;
     DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
@@ -1469,6 +1469,13 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
+    Planetoid terra("terra", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 42u, 60000.0f);
+    terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
+    const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
+    EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
