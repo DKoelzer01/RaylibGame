@@ -1,0 +1,211 @@
+# Structure planning stack (design, #3981 step 1)
+
+This document is the first half of the structure planning stack design for #3981 step 1: the plan kinds and what
+each one carries, the shared site stage that all kinds use, and, per kind, what can be reused from the existing
+building code and what has to be written new.
+
+## Preamble: scope and standing of the rulings
+
+The planning stack described here stands under the user's rulings S1-S19 and G1-G7 (#3981, 2026-12-12;
+docs/notes/decisions.md). Those rulings are decided: they are settled, and this design does not reopen any of
+them. Every choice below is read through them.
+
+Code facts cited in this document are from branch pilot2-3244-buildgen (PR #3340) unless a citation is marked
+staging. That applies once, here; later citations follow it.
+
+## 1. PlotPlan: one plain plan per kind
+
+The centre of the design is a new plain struct, PlotPlan. It is one plain plan object per kind, and it is
+serialisable and hashable. Hashability means operator== and a hash, in the same shape StructPlan already uses
+(structplan.h:43). Five kinds share one site stage, one validation pass and one builder (S1).
+
+- PlanKind {Building, Structure, Linear, MachineGroup, TerrainOrder}; the five kinds of plan.
+- SiteMode {Surface, Embedded, Hanging, CaveWall, Underground} (#3980); how a plot sits against the ground.
+
+The header carries what every kind needs before its payload is read. The fields are:
+
+- kind: which of the five PlanKind values this plan is.
+- id: a content hash of the plan, so a plan is identified by its contents.
+- mode: the SiteMode it is to be built in.
+- culture/era/size: the cultural, era and size descriptors for the plan.
+- seed: the seed for all randomness in the plan, so building stays deterministic.
+- clearAbove: metres cleared above the roof; 0 means off.
+- author: player, NPC or machine; the quality order is G1-G7.
+
+### Payload: one active per plan
+
+Each plan has exactly one active payload, one per kind:
+
+- building: a StructPlan as-is (structplan.h:24). The building kind keeps the existing plan struct unchanged.
+- structure: SpStructure, carrying the footprint, form, material and decor.
+- linear: SpLinear, carrying the path, width, grade, handoff (bridge, tunnel or none) and span class. The
+  waypoints are double DVec3.
+- machine group: SpMachineGroup, carrying the machines and their placement, belt/pipe routing, and power/water.
+- terrain order: SpTerrainOrder, carrying the region box, the op (dig, flatten, strip-mine, tunnel or fill) and
+  the depth.
+
+All of the payloads are new except StructPlan, which the building kind already has.
+
+### Text: no new save format
+
+Text handling per kind:
+
+- Building keeps its .sp format, via StructPlan_Write/Parse.
+- The other kinds are line text.
+- There is no new save format.
+
+### Inputs today
+
+There are three places input comes from today:
+
+- (a) knobs: SiteBrief (structplan.h:72), the per-build input bundle.
+- (b) hard-coded per-building room programs: StructPlan_RuleWriteV2 (structplan_rules.cpp:127).
+- (c) random: seeded Hash/Unit/SpPick over style weights (structure_facts.txt).
+
+PlotPlan carries all three as data. StructPlan_RuleWriteV2 becomes one planner, not the only one.
+
+### Seam
+
+The seam is StructPlan_BuildV2 (structplan_shell.cpp:692). Today it is RuleWriteV2 followed by a plan-driven
+chain: Parse, Mass, LayoutV2, DoorsV2, BuildShellV2, PropsV2, ReliefV2, Wear, SpPad. After Parse, every step of
+the chain takes const StructPlan&, so a new entry point
+
+StructPlan_Generate(const StructPlan&, const SiteBrief&, unsigned seed, SpBuilt&, std::vector<SpIssue>&)
+
+can skip RuleWriteV2. The change is XS. The call shape is PlanPlot(seed, site) -> plan -> Generate(plan), and
+the same plan plus the same seed gives the same SpBuilt. The building seam is clean. The other four kinds have
+no generator: each of them needs a new builder.
+
+## 2. Shared site stage (round 3 first, #3980)
+
+All five kinds go through one site stage. The stage is split in two: a read-only analysis, then edits, returned
+as a TerrainEdit list (voxel.h:105 sphere/box carve/fill/unfill).
+
+The interface is:
+
+- Site_Analyze(Planetoid, Plot, SpBuilt, SiteMode) -> SiteReport{groundY, roofY, overheadBlocked (terrain above
+  roof within footprint+margin), maxSlope, waterCells, suggested mode};
+- Site_Edits(SiteReport, Plot, SiteMode, float clearAbove) -> SiteEdits{TerrainEdits in plot body coords};
+
+The caller queues the edits; the stage never writes.
+
+### Wiring
+
+BuildSite (src/space/structures.cpp:1049) already makes the plot parts and one TerrainEdit snapshot (#1778): the
+pad cuts floor+0.5..+2 m over footprint+1 m (#164), interior air, doorway cuts and mound fills. The site stage
+joins the same snapshot, so saves and replication are unchanged.
+- Building: the v2 chain is reused. New: clearAbove, Generate(plan), text I/O.
+- Structure (towers, walls, monuments): a new generator. It reuses the shell parts (Column, Wall), the
+  BuildingStyle palette and ValidateParts-style checks.
+- Linear (roads, bridges, pipes, rails, power lines): a new path builder. It reuses TerrainEdit grading and
+  StructPlan_Wear. Roads are graded (cut/fill, switchbacks, tier surface) and hand off to bridges/tunnels;
+  bridges pick a form by span and era; dams hold real water (open questions). World roads: worldgen lays them
+  between towns by history, and older ones are worn (S).
+- Machine group: new siting, placement and routing. It reuses factory machine-group placement (staging) and the
+  belt/conduit rules (belttool.h: Conduit_CheckPlace). Production lines come later (S).
+- Terrain order: reuses TerrainTool (terraintool.h: dig yield, TerrainTool_PlaceCost filler 2/m^3). Orders cost
+  labour and yield materials: dug material and ores go to colony storage, and fill draws from storage (S). The
+  labour is colonists early, then drones, excavators and tunnel borers.
+- Blueprints (all kinds): plan -> Blueprint_Place ghosts (blueprint.h) -> built from stock. Blueprint_UpdateGhosts:
+  one ghost within kGhostReach 8 m per step (~4/s, "later: drones"). Ghosts save with the world.
+
+## Project invariants (a change that breaks one is rejected)
+
+- Planet-scale positions stay double (DVec3, toLocalD/toWorldD, the body's localModel); render-space floats are
+  relative to world.renderOrigin.
+- GL calls only on the main thread. The factory sim stays deterministic (integer math, fixed order).
+- Match the surrounding style: comments say why, numbers carry units. No debug prints, no commented-out code, no
+  unrelated changes.
+- No save-format or network-protocol changes and no new public headers unless the spec lists them.
+- Use the spec's exact values, names, conditions and inputs. Never simplify, rename, reorder or replace them,
+  even if you think another value is better: if the spec looks wrong, implement it as written and say so in the
+  done summary.
+
+## 4. Who plans (G1-G7)
+
+The G1-G7 rulings decide who is allowed to plan a structure. In phase I, designed plans come only via NPCs: the
+model is reached only through them. The ruling #3199 describes the model as a builder NPC that designs a
+blueprint from an instruction, chosen best-of-N. On top of that, phase I also carries non-AI marked orders: the
+player marks a TerrainOrder directly, for flatten, dig and clear work. Those orders involve no model and no NPC.
+
+Phase II changes the worker, not the planner. Drones build blueprints; they plan nothing.
+
+Phase III introduces a planner machine that plans without NPCs. It is limited by a compute budget, which is the
+storage network's compute plus energy. Its layouts are plain ones (S: deliberately simple, preferring player
+blueprints; the machine "doesn't replace human ingenuity").
+
+The quality order is fixed: player blueprints beat skilled NPCs, which beat the planner machine. A player
+design wins on everything but effort.
+
+Roles are colony job kinds from #3181, not a separate system. Builders design non-tech plans and build every
+plan. Engineers design tech and install machines. Artificers design magic structures and works, and enchant
+(the user named artificer on 2026-12-12, #3181 comment; earlier drafts used arcanist).
+
+The #3181 mapping ties the planning roles to the job kinds: job kind = (plan kind x role). There is no code yet
+(backlog), and work priorities come from the picker (#3089). Two interfaces sit on top of the jobs. The planner
+interface decides who writes the PlotPlan: an NPC job (I), player marking, or a machine (III). The builder
+interface is building ghosts from colony storage (#3198).
+
+Skill and style traits shape the quality within a role. Skill raises the best-of-N count and the repair rate.
+Style reweights the features and forms lists (SpPick).
+
+## 5. Validation, saves, claim-based MP, verification
+
+Validation has three levels. At plan time, StructPlan_CheckPlan and SpLimits (structplan.h:45) check the plan.
+Once something is built, StructPlan_Validate and ValidateParts check it against the V5 budget. At the site,
+Site_Analyze produces its report, followed by a claim check. The new kinds need per-kind checkers, covering
+path continuity, grade and span.
+
+Claims (S) decide who may act. A player's own claim is always yes. Another player's claim needs permission.
+Unclaimed land is open. The host validates the claim and runs the result.
+
+Saves keep the existing formats. The .sp text stays as it is. Ghosts save with the world. Terrain and plot
+edits use the existing plot/site edits. There is no save-format change.
+
+MP is claim-based and authority-only, following the pattern at structures.cpp:1587.
+
+Verification is described here in prose only; no test code belongs in this document. Unit tests would follow
+the StructShell.Skeleton style (structplan_shell.cpp:729). A round-trip would use Write->Parse->operator==, and
+determinism would be checked by confirming that the same plan plus seed produces an equal SpBuilt. The site
+stage would be tested on synthetic terrain: clearAbove removes an outcrop, while Embedded keeps the
+overburden. Scripted-backend prompts would use RAYLIBGAME_LLM_SCRIPTED_FILE. Headless scenarios would cover
+the wider flows.
+
+## 6. Prompt phase (text -> intent + layout hints)
+
+The prompt phase turns player text into a plan. The flow starts with player text going to a host-only
+Llm_Submit (llm.h: async; Llm_Pump runs on the main thread per frame; the result is Ok/Timeout/Failed/Off).
+The reply is grammar-constrained JSON, in staging at src/engine/llm/: AiGrammar_Compile, AiJson_Parse and
+AiSchema_Load/Validate, with a fallback field, following the Ai_ValidateTradeReply pattern. The model returns
+intent plus layout hints: room tags, sizes, form, material and features. Rules then correct every hint against
+SpLimits and the style weights, and do the final geometry (S: the model writes intent and hints; rules correct;
+the rule writer works without the model). If the call times out, fails or is off, or the JSON is invalid,
+the fallback is RuleWriteV2.
+
+The model is called only on the host; clients never call it. The backends are RAYLIBGAME_LLM_SCRIPTED_FILE
+and RAYLIBGAME_LLM_DEV_BACKEND. The prerequisites are the LLM runtime coordinator-3's work (epic 156), and
+step 9 (#3126) and #3598 must come first.
+
+## 7. Build order (sizes)
+
+1. Site stage + clearAbove (#3980), M. This comes first in round 3.
+2. PlotPlan Building + Generate entry + text I/O, S.
+3. TerrainOrder + work-order plumbing (#3181), M.
+4. Roads, L; bridges, M; dams, M.
+5. Machine groups, M; production lines, L.
+6. Structure, M.
+7. Phase I NPC planner jobs (#3199), M.
+8. Prompt phase, M. This comes after #3126 and #3598.
+9. Phase II drone building, S.
+10. Phase III planner machine, L; world roads, L.
+
+## 8. OPEN QUESTIONS
+
+1. clearAbove height X per roof kind: table or per-style field?
+2. One versioned plan text format for all kinds, or one per kind?
+3. TerrainOrder bulk yield rates, storage caps.
+4. Bridge form table by span/era: who authors it?
+5. Planner-machine compute numbers: storage compute per plan, energy.
+6. Claim permission: how "others' with permission" is granted.
+7. Road surface tiers per era/tier.
+8. Artificer scope: what counts as magic works.
