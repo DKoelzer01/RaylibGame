@@ -22,7 +22,7 @@ In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and
    ticks = 2 s); nothing to do = no job. It snapshots each body's field, edits, parts and gravity scale into `refs`.
 2. GPU mode: `GpuTick` runs on the main thread under `simMx` (the kernel substeps as compute dispatches, async readback
    next tick). Then the job is submitted: `WorldJobs().submit(-0.5f, ...)`, tag `JobTag::Fluid`.
-3. `RunJob` (worker, holds `simMx`): applies the commands (`ApplyCommand`), classifies up to `kInitPerStep` = 24 queued
+3. `RunJob` (worker, holds `simMx`): applies the commands (`ApplyCommand`), classifies up to `InitPace(pending)` queued (24 while `pending <= kInitSmallQueue` = 48, else 4; `RAYLIBGAME_FLUID_INIT=<n>` forces n; #3618, #3635; a fixed 4 left poured water unclassified, 24 on a large queue stalled the step about 70 ms)
    bricks in parallel (`Classify`), steps springs and the levelling pass (`LevelSite`, see `water.levelling`), runs
    `CpuTick` in CPU mode, then publishes.
 4. Publish: per brick on the workers; a new `WaterField::Snapshot` shares unchanged bricks, and the changed boxes go out
