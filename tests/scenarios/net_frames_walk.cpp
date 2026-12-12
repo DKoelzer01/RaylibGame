@@ -44,7 +44,8 @@ struct State {
 
 static void BuildWalk(ScenarioDef& s) {
     s.tags = { "multiplayer", "net" }; // (not "frames": the runner's frames step takes that tag, the net step takes "net")
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox; // (the Planet world's erosion bake stalls the host past the socket timeout: the client is closed)
+    s.lod = 1.5;
     s.env = { { "RAYLIBGAME_FRAMES", "1" } };
     s.args = { "--host", "saves/scenario-net-frames-walk.sav", "--port", std::to_string(kPort) };
     s.realTime = true; // (#1972) the join is over real sockets
