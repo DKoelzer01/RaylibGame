@@ -51,6 +51,8 @@ void Llm_KvTruncate(LlmKv* kv, uint32_t len);
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
+// Batched prefill: one pass feeds every prompt token as a row of ONE sequence and writes K/V into the cache; bit-identical to the token-by-token Llm_ForwardToken loop. False on bad args or a position that does not fit, or when cancel is set (cache untouched, kv->len unchanged).
+bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
 // R rows, one decode step each: row r feeds tokens[r] into (*kvs)[r] with adapter adapters[adapterIds[r]-1]; id 0 = none.
 bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
                      const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
