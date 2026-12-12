@@ -397,6 +397,25 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
     return true;
 }
 
+bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
+                     const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                     std::vector<std::vector<float>>* logitsOut) {
+    if (!kvs || !logitsOut) return false;
+    const size_t R = kvs->size();
+    if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
+    logitsOut->assign(R, std::vector<float>());
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        const LlmAdapter* ad = nullptr;
+        if (id != 0) {
+            if (id > adapters.size() || adapters[id - 1] == nullptr) return false;
+            ad = adapters[id - 1];
+        }
+        if (!Llm_ForwardToken(m, path, &(*kvs)[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) return false;
+    }
+    return true;
+}
+
 int32_t Llm_Argmax(const float* v, size_t n) {
     // Lowest index wins ties; a NaN can never satisfy `>`, so it never wins.
     int32_t best = -1;
@@ -1271,5 +1290,103 @@ TEST_F(LlmForward, CancelStopsBetweenLayers) {
     ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &fresh, 259, &plain, nullptr, nullptr, nullptr));
     ASSERT_EQ(logits.size(), plain.size());
     EXPECT_EQ(std::memcmp(logits.data(), plain.data(), logits.size() * sizeof(float)), 0);
+}
+
+TEST_F(LlmForward, RowsIdZeroMatchesBase) {
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvBase;
+    Llm_KvInit(model, &kvBase);
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {0}, {}, &rowsOut)) << "token " << t;
+        std::vector<float> base;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvBase, t, &base, nullptr, nullptr)) << "token " << t;
+        ASSERT_EQ(rowsOut[0].size(), 512u);
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), base.data(), base.size() * sizeof(float)), 0) << "token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvBase.len);
+}
+
+LlmAdapter MakeFixedAdapter(const LlmModel& m, uint64_t tag, std::vector<std::vector<float>>* bufs) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn;
+    const uint32_t qDim = m.nHeads * m.headDim, kvDim = m.nKvHeads * m.headDim;
+    const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden}, {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+    LlmAdapter ad; ad.rank = 2; ad.scale = 0.5f;
+    ad.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const uint32_t in = dims[s][0], out = dims[s][1];
+            bufs->emplace_back(2u * in);
+            size_t i = 0;
+            for (float& v : bufs->back()) v = 0.01f * static_cast<float>((i++ + tag) % 7 + 1);
+            bufs->emplace_back(out * 2u);
+            i = 0;
+            for (float& v : bufs->back()) v = 0.02f * static_cast<float>((i++ + tag) % 5 + 1);
+            LlmMat a, b;
+            a.data = reinterpret_cast<const uint8_t*>(bufs->at(bufs->size() - 2).data());
+            b.data = reinterpret_cast<const uint8_t*>(bufs->back().data());
+            a.quant = b.quant = 0; a.rowLen = in; a.rows = 2; a.rowBytes = static_cast<uint64_t>(in) * 4;
+            b.rowLen = 2; b.rows = out; b.rowBytes = 8;
+            ad.layers[l][s].a = a; ad.layers[l][s].b = b; ad.layers[l][s].present = true;
+        }
+    }
+    return ad;
+}
+
+TEST_F(LlmForward, RowsAdapterMatchesAloneRun) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 7, &bufs);
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvAlone;
+    Llm_KvInit(model, &kvAlone);
+    std::vector<const LlmAdapter*> table{&ad};
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {1}, table, &rowsOut)) << "token " << t;
+        std::vector<float> alone;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvAlone, t, &alone, nullptr, &ad)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), alone.data(), alone.size() * sizeof(float)), 0) << "token " << t;
+    }
+}
+
+TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeFixedAdapter(model, 22, &bufsB);
+    std::vector<LlmKv> kvs(2);
+    Llm_KvInit(model, &kvs[0]);
+    Llm_KvInit(model, &kvs[1]);
+    LlmKv kvA, kvB;
+    Llm_KvInit(model, &kvA);
+    Llm_KvInit(model, &kvB);
+    std::vector<const LlmAdapter*> table{&adA, &adB};
+    for (int32_t t : {259, 264, 10}) {
+        std::vector<std::vector<float>> rowsOut;
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t, t}, {1, 2}, table, &rowsOut)) << "token " << t;
+        ASSERT_EQ(rowsOut.size(), 2u);
+        std::vector<float> aloneA, aloneB;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvA, t, &aloneA, nullptr, &adA)) << "token " << t;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &aloneB, nullptr, &adB)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), aloneA.data(), aloneA.size() * sizeof(float)), 0) << "row 0 token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[1].data(), aloneB.data(), aloneB.size() * sizeof(float)), 0) << "row 1 token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvA.len);
+    EXPECT_EQ(kvs[1].len, kvB.len);
+}
+
+TEST_F(LlmForward, RowsBadArgsFail) {
+    // Validation fails before any row runs: no cache is advanced.
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    const std::vector<uint32_t> ids0{0};
+    const std::vector<const LlmAdapter*> none;
+    std::vector<std::vector<float>> out;
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, nullptr, {259}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259, 264}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259}, {1}, none, &out));
+    EXPECT_EQ(kvs[0].len, 0u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
