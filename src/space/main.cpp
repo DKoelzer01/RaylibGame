@@ -25,6 +25,7 @@
 #include "playersession.h"
 #include "netid.h"
 #include "net.h"
+#include "steam.h"
 #include "netproto.h"
 #include "netclient.h"
 #include "gamerng.h"
@@ -710,6 +711,7 @@ int main(int argc, char** argv)
     bool benchShower = false;      // --test-shower (#316): one world-wide meteor shower, rolled by the authority
     std::string hostSave;          // --host <save> (#311): a dedicated server: load (or create) the save, run headless, listen
     std::string joinAddr, joinName = "player"; // --join <ip[:port]> [--name N] (#341 core): a client of a running --host
+    uint64_t steamLobbyId = 0; // (#323) +connect_lobby <id>: the lobby to join
     bool joinNameGiven = false; // (#2262) no --name: settings.txt's mp_name (the menu's), so a --join is the same character
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
@@ -998,6 +1000,7 @@ int main(int argc, char** argv)
     if (const char* g = getenv("RAYLIBGAME_STRATA_CLIMATE")) gStrataClimate = g[0] == '1'; // #1990 step 4 A/B
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
+    std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
@@ -1017,6 +1020,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--host" && i + 1 < argc) hostSave = argv[i + 1];
         if (std::string(argv[i]) == "--join" && i + 1 < argc) { joinAddr = argv[i + 1]; if (joinAddr.find(':') == std::string::npos) joinAddr += ":" + std::to_string(kDefaultHostPort); }
         if (std::string(argv[i]) == "--name" && i + 1 < argc) { joinName = argv[i + 1]; joinNameGiven = true; }
+        if (std::string(argv[i]) == "+connect_lobby" && i + 1 < argc) steamLobbyId = Steam_ParseConnectLobbyArg(argv[i + 1]); // (#323)
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
@@ -1933,6 +1937,11 @@ int main(int argc, char** argv)
                gJoin.welcome.sandbox ? ", sandbox" : "", gJoin.welcome.worldTime);
         return std::string();
     };
+    if (steamLobbyId != 0) { // (#323) the lobby's host is the peer: P2P to its Steam id instead of an IP
+        const uint64_t hostId = Steam_LobbyHostId(steamLobbyId);
+        if (hostId == 0) printf("+connect_lobby: lobby %llu has no host id (needs a Steam build); not joining\n", (unsigned long long)steamLobbyId);
+        else joinAddr = "steam:" + std::to_string(hostId);
+    }
     if (!joinAddr.empty()) { // --join <ip[:port]> [--name N] (#341 core)
         const std::string why = joinServer(joinAddr, joinName, joinPassword, joinSuit, 0.0, TextFormat("Joining %s as %s ...", joinAddr.c_str(), joinName.c_str()));
         if (!why.empty()) {
@@ -3260,6 +3269,40 @@ int main(int argc, char** argv)
     double playLoadStart = -2.0; // --play-load (#509): -2 load not issued yet, -1 loading, else the walk's start
     while (windowKeepAlive && !WindowShouldClose())
     {
+        Steam_RunCallbacks(); // (#323) once per frame
+
+        // (#323 review) The host lobby create is asynchronous (the id arrives through the LobbyCreated
+        // callback): retry until it returns the id or the create failed.
+        static bool steamLobbyDone = false;
+        if (!steamLobbyDone && gNetRole == NetRole::Host && Host_Listening() && Steam_Available()) {
+            const uint64_t lobbyId = Steam_CreateHostLobby(Steam_GetSteamId());
+            if (lobbyId != 0) {
+                steamLobbyDone = true;
+                Net_HostLobby(lobbyId);
+            } else if (Steam_LobbyCreateFailed()) {
+                steamLobbyDone = true;
+                printf("host lobby creation failed; playing without one\n");
+            }
+        }
+
+        // (#323 review) A lobby invite (Steam's GameLobbyJoinRequested, queued by Steam_RunCallbacks): resolve
+        // the host and join through the menu's JoinGame below. Not in a bench; mid-session the join cannot
+        // start, so it is dropped with one line.
+        if (!bench) {
+            uint64_t inviteLobbyId = 0;
+            if (Steam_TakeJoinRequest(inviteLobbyId)) {
+                const uint64_t inviteHostId = Steam_LobbyHostId(inviteLobbyId);
+                if (inviteHostId == 0) printf("lobby invite %llu: no host id (needs a Steam build); dropped\n", (unsigned long long)inviteLobbyId);
+                else if (gameState == 0 && !hostedHere && pendingMenu.action == MenuAction::None) {
+                    pendingMenu = MenuResult{};
+                    pendingMenu.action = MenuAction::JoinGame;
+                    pendingMenu.address = "steam:" + std::to_string(inviteHostId);
+                    pendingMenu.name = joinName;
+                    pendingMenu.password = joinPassword;
+                    pendingMenu.suitColor = joinSuit;
+                } else printf("lobby invite %llu: cannot join mid-session; dropped\n", (unsigned long long)inviteLobbyId);
+            }
+        }
         // (#1081) a text field with the keyboard (chat, the command line, a rename or search box: last frame's ImGui state)
         // keeps every keyboard key from the game this frame: typing "/gm" opened the map
         PlayerInput_SetTextFocus(GameUI_TextInputActive() || CommandLine_Open());
@@ -11096,6 +11139,7 @@ int main(int argc, char** argv)
             }
         }
         if (!bench && IsKeyPressed(KEY_F7)) Fluid::SetDebugView(!Fluid::DebugView()); // #695: water coloured by its speed
+        if (!bench && IsKeyPressed(KEY_F6) && Steam_Available()) Steam_OpenInviteDialog(); // (#323) F6 invites friends (F9 is bound)
         if (!bench && IsKeyPressed(KEY_F1)) {
             DebugUI_Toggle();
             // (relocking the cursor centres it)
@@ -15157,6 +15201,7 @@ int main(int argc, char** argv)
         Audio_Update();
         PROFILE_FRAME();
     }
+    Steam_Shutdown(); // (#323)
     LOG_INFO("Main", "main loop ended: %s\n", WindowShouldClose() ? "the window was closed" : "Exit chosen (or a test or server stop)"); // (#1153) a clean exit says so
     Recorder_Shutdown(); // the frames still queued, the GIF and the contact sheet (#375)
     scenarioExit = Scenario_Shutdown(); // (#870) results.json; the capture kept on a failure, deleted on a pass
