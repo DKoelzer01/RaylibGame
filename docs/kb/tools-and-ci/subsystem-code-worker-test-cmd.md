@@ -56,5 +56,13 @@ status: draft
    model-rules block (worker-rules.md:12-29) to every spec, and its :15 line carries literal example tokens that the
    extraction matches - a docs or tooling spec quoting them is held to them.
 
+Refinement (mini_agent.py, code-verified 2026-12-12): the bare regex at :63-64 is `TEST|SCENARIO|\bdef test_|unittest`,
+and it sets wants_new even when the spec names no test - the word `unittest` in prose about a python test, or an
+uppercase TEST or SCENARIO inside a quoted anchor, triggers it. In that case :208 requires the diff's added lines to
+contain at least one line matching `TEST(_F)?\(|SCENARIO\(|def test_`; a python unittest file whose methods are written
+`def test_<name>` satisfies it. Practical rule: a python tool-test chunk passes the strict check by pinning its
+`def test_` method names in the spec; a spec that merely mentions `unittest` without the diff adding `def test_` lines
+ends tests_missing.
+
 See also: `tools-and-ci.gotcha-code-worker-runs-scenarios`, `tools-and-ci.contract-scenario-harness`,
 `tools-and-ci.invariant-cmake-globs`, `tools-and-ci.gotcha-must-fail-tooling-tests`, `core.recipe-unit-tests`.

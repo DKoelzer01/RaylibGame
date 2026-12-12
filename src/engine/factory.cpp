@@ -22,6 +22,7 @@
 #include "simclock.h"
 #include "scene.h"
 #include "envflag.h"
+#include "plantedfault.h"
 #include <raymath.h>
 
 #include <raylib.h>
@@ -486,7 +487,7 @@ struct PlotSim {
     bool loadedSummary = false; // (#1302) loaded from a save while in the summary sim: far, it goes on there with its saved caps
     long long bucketSince = 0; bool bucketFull = false; // (#1261) the near crafts' current 30 s bucket began; a whole one before it
     std::vector<std::pair<int, int>> completed;         // (#1728) (item, count) of recipes this plot really finished since the last hand-over (TickPlot only: never the summary sim); emptied under viewMutex
-    bool hasStructures = false;                         // (#1429 PR 4) a formed multiblock: far, it keeps the 20-tick step (not in the summary sim yet: #1763)
+    bool hasStructures = false;                         // (#1429 PR 4) a formed multiblock: far, it re-measures instead of going on with a save's caps (#1763)
     int mbRR = 0;                                       // (#1429 PR 4) the controller (machine index) that tries to start a recipe first next
     // (#1735 PR 3) Thin belts: one line per belt run (in run id order, beltRuns parallel to it); the machines that load a line's
     // start ((line, machine), line order); per machine the lines that end in it (woken when it changes).
@@ -557,6 +558,7 @@ void SetNear(PlotSim& ps, bool near, long long t) {
     }
     if (ps.mode != PlotSim::Mode::Near) return;
     // (#1302) Loaded from a save in the summary sim and far before 30 s near: it goes on in the summary with its saved caps.
+    // (#1763) A formed structure re-measures: a controller's saved caps are always rejected on load.
     const bool loaded = ps.loadedSummary;
     ps.loadedSummary = false;
     if (loaded && !ps.bucketFull && summaryOn && !ps.hasStructures) {
@@ -582,7 +584,6 @@ void SetNear(PlotSim& ps, bool near, long long t) {
 // the oracle test holds the summary at or under the full sim).
 void UpdateMode(PlotSim& ps, long long t) {
     if (!summaryOn || ps.mode != PlotSim::Mode::Measuring || t - ps.modeSince < kMeasureTicks) return;
-    if (ps.hasStructures) return; // (#1429 PR 4) not in the summary sim yet: far, it keeps the 20-tick step
     const long long window = t - ps.modeSince;
     for (Machine& m : ps.machines) {
         m.capPerWindow = m.nearCap;
@@ -725,6 +726,7 @@ std::map<Factory::MachineKey, MachineView> remoteViews;
 std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
 FactoryStats stats;
 
 std::thread simThread;
@@ -3826,6 +3828,7 @@ std::vector<std::string> Factory::ReadSaved(FILE* f) {
 
 void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) {
     LoadRecipes();
+    if (PlantedFault("saves-load-drops-machine-state")) return; // (#3715) planted fault: the load drops what the machines hold
     std::lock_guard<std::mutex> lock(simMutex);
     for (const std::string& line : lines) {
         std::stringstream ss(line);
@@ -3975,13 +3978,13 @@ std::vector<std::pair<int, std::string>> Factory::AnvilWorkpieces(uint64_t body,
 }
 std::vector<int> Factory::StalledParts(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> v(viewMutex);
-    if (remoteMode) return {}; // (not replicated yet: a joined client hears only working and idle)
+    if (remoteMode) { auto it = remoteStalledByPlot.find({ body, plot }); return it == remoteStalledByPlot.end() ? std::vector<int>{} : it->second; } // (#3914) the host's list
     auto it = stalledByPlot.find({ body, plot });
     return it == stalledByPlot.end() ? std::vector<int>{} : it->second;
 }
 std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> v(viewMutex);
-    if (remoteMode) return {}; // (not replicated yet, as StalledParts)
+    if (remoteMode) { auto it = remoteUnpoweredByPlot.find({ body, plot }); return it == remoteUnpoweredByPlot.end() ? std::vector<int>{} : it->second; } // (#3914) the host's list
     auto it = unpoweredByPlot.find({ body, plot });
     return it == unpoweredByPlot.end() ? std::vector<int>{} : it->second;
 }
@@ -3989,6 +3992,7 @@ void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
+    remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -4006,6 +4010,11 @@ void Factory::SetRemoteAnvils(uint64_t body, uint32_t plot, const std::vector<st
     std::lock_guard<std::mutex> v(viewMutex);
     remoteAnvilsByPlot[{ body, plot }] = anvils; // (#3913) the host's whole list replaces the plot's
 }
+void Factory::SetRemoteStalled(uint64_t body, uint32_t plot, const std::vector<int>& stalled, const std::vector<int>& unpowered) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    remoteStalledByPlot[{ body, plot }] = stalled;
+    remoteUnpoweredByPlot[{ body, plot }] = unpowered;
+} // (#3914) the host's whole lists replace the plot's
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&) { return cursorSink; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -4551,13 +4560,15 @@ TEST(Factory, SkipTicksLetsASummaryPlotCatchUpAndMovesAMeasuringWindow) {
 // ---- (#1261, S2) The oracle (the factory doc, section 3): the summary never makes more than the full sim ----
 namespace {
 struct OraclePart { PartType type; int x, z; };
-LayoutMsg OracleLayout(uint32_t plotId, const std::vector<OraclePart>& machines, const std::vector<Int3>& conveyors, const std::vector<Int3>& cables) {
+LayoutMsg OracleLayout(uint32_t plotId, const std::vector<OraclePart>& machines, const std::vector<Int3>& conveyors, const std::vector<Int3>& cables, const std::vector<uint8_t>* hatches = nullptr) {
     LayoutMsg L{};
     L.body = 9; L.plot = plotId; L.version = 1;
     for (size_t i = 0; i < machines.size(); ++i) {
         std::vector<Int3> cells;
         for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ machines[i].x + dx, dy, machines[i].z + dz });
         L.machines.push_back({ (int)i, machines[i].type }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        L.machineHatch.push_back(hatches ? (*hatches)[i] : kHatchNone);
+        L.machineTier.push_back(hatches && (*hatches)[i] == kHatchEnergy ? 0 : MachineTiers_PartTier(machines[i].type, 0, Def(machines[i].type).volts));
     }
     L.conveyors = conveyors; L.cables = cables;
     return L;
@@ -4612,10 +4623,10 @@ TEST(Factory, HostStonesGiveTheirGemsAsARareByproduct) {
 }
 
 
-// Five plots: (1) a steady chain, chest of stone -> macerator -> chest; (2) a power-limited line, one generator for six
+// Six plots: (1) a steady chain, chest of stone -> macerator -> chest; (2) a power-limited line, one generator for six
 // macerators wanting 48 EU/t of its 32, their ore in their own slots (which run dry: an event); (3) a chest with only 20
 // stone (it runs dry: an event); (4) a hand-fed furnace with no conveyor; (5) a maker with no drain: its output slots fill
-// and it stops. Totals made per plot and item over `ticks`.
+// and it stops; (6) a formed structure: a multiblock macerator. Totals made per plot and item over `ticks`.
 // far: the plots run near for 2 minutes, then leave "near", measure for 60 s, and advance by the summary every 10 s.
 // maceratorTicks > 0 (#1403): every macerator recipe takes that many ticks (long crafts against the measuring window)
 std::vector<std::map<std::string, long long>> OracleRun(bool far, long long ticks, int maceratorTicks = 0) {
@@ -4630,8 +4641,15 @@ std::vector<std::map<std::string, long long>> OracleRun(bool far, long long tick
     ApplyLayout(OracleLayout(3, { { PartType::Generator, 0, 0 }, { PartType::Chest, 3, 0 }, { PartType::Macerator, 6, 0 }, { PartType::Chest, 9, 0 } }, Row(3, 10, 2), Row(0, 7, -1)));
     ApplyLayout(OracleLayout(4, { { PartType::Generator, 0, 0 }, { PartType::Furnace, 3, 0 } }, {}, Row(0, 4, -1)));
     ApplyLayout(OracleLayout(5, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 } }, {}, Row(0, 4, -1)));
+    // (6) a formed structure: a multiblock macerator, stone in its item hatch, EU through its energy hatch (#1763)
+    const std::vector<uint8_t> hatches6 = { kHatchNone, kHatchEnergy, kHatchItemIn, kHatchItemOut, kHatchNone };
+    LayoutMsg::Structure st6; st6.controller = 4; st6.machine = PartType::Macerator; st6.hatches = { 2, 3, 1 };
+    st6.tier = MachineTiers_PartTier(PartType::Macerator, 0, Def(PartType::Macerator).volts);
+    LayoutMsg L6 = OracleLayout(6, { { PartType::Generator, 0, 0 }, { PartType::MbHatch, 3, 0 }, { PartType::MbHatch, 6, 0 }, { PartType::MbHatch, 9, 0 }, { PartType::MbController, 12, 0 } }, {}, Row(0, 14, -1), &hatches6);
+    L6.structures = { st6 };
+    ApplyLayout(L6);
     std::vector<PlotSim*> all;
-    for (uint32_t p = 1; p <= 5; ++p) all.push_back(FindPlot(9, p));
+    for (uint32_t p = 1; p <= 6; ++p) all.push_back(FindPlot(9, p));
     int b = 0;
     auto put = [&](PlotSim& ps, int part, const char* item, int n, bool fuel = false) { InsertInto(ps.machines[ps.byPart.at(part)], tables.item(item), n, fuel, b); };
     put(*all[0], 0, "coal", 64, true); put(*all[0], 1, "stone", 640);
@@ -4639,6 +4657,7 @@ std::vector<std::map<std::string, long long>> OracleRun(bool far, long long tick
     put(*all[2], 0, "coal", 64, true); put(*all[2], 1, "stone", 20);
     put(*all[3], 0, "coal", 64, true); put(*all[3], 1, "sand", 64);
     put(*all[4], 0, "coal", 64, true); put(*all[4], 1, "stone", 640);
+    put(*all[5], 0, "coal", 64, true); put(*all[5], 2, "stone", 640);
     long long madeAll = 0; int active = 0;
     constexpr long long kWarm = (2 * 60 + 7) * kTicksPerSecond; // B runs near for 2 min 7 s (not on a 30 s bucket boundary), then the player leaves
     for (long long t = 0; t < ticks; ++t)
@@ -4688,7 +4707,7 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess) {
     constexpr long long kTicks = 10 * 60 * kTicksPerSecond; // 10 minutes (the doc's oracle)
     const auto full = OracleRun(false, kTicks), summary = OracleRun(true, kTicks);
     summaryOn = was;
-    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker" };
+    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker", "formed structure" };
     for (size_t p = 0; p < full.size(); ++p) {
         EXPECT_FALSE(full[p].empty()) << names[p] << ": the full sim makes something";
         for (const auto& [item, a] : full[p]) {
@@ -4709,13 +4728,30 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts) {
     constexpr long long kTicks = 10 * 60 * kTicksPerSecond;
     const auto full = OracleRun(false, kTicks, 300), summary = OracleRun(true, kTicks, 300);
     summaryOn = was;
-    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker" }; // (one per oracle plot: the list ended at four and printf read past it on Windows)
+    const char* names[] = { "steady chain", "power-limited line", "dry input chest", "hand-fed furnace", "undrained maker", "formed structure" }; // (one per oracle plot: the list ended at four and printf read past it on Windows)
     for (size_t p = 0; p < full.size(); ++p)
         for (const auto& [item, a] : full[p]) {
             const long long bsum = summary[p].count(item) ? summary[p].at(item) : 0;
             printf("oracle (300-tick crafts): %-18s %-14s full %5lld  summary %5lld\n", names[p], item.c_str(), a, bsum);
             EXPECT_LE(bsum, a) << names[p] << ", " << item << ": the summary may never make more than the full sim";
         }
+}
+
+// (#1763) The oracle with a formed structure: it enters the summary after measuring and still never makes more than the full sim.
+TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimForAFormedStructure) {
+    const bool was = summaryOn;
+    summaryOn = true;
+    constexpr long long kTicks = 5 * 60 * kTicksPerSecond; // (near 2 min 7 s, then 60 s measuring, then the summary)
+    const auto full = OracleRun(false, kTicks), summary = OracleRun(true, kTicks);
+    summaryOn = was;
+    const size_t p = 5; // the sixth oracle plot: the formed structure
+    ASSERT_EQ(full.size(), 6u);
+    ASSERT_FALSE(full[p].empty()) << "the full sim makes something with the formed structure";
+    for (const auto& [item, a] : full[p]) {
+        const long long bsum = summary[p].count(item) ? summary[p].at(item) : 0;
+        printf("oracle (formed structure): %-14s full %5lld  summary %5lld\n", item.c_str(), a, bsum);
+        EXPECT_LE(bsum, a) << item << ": the summary may never make more than the full sim";
+    }
 }
 
 // (#1266) Six 8 EU/t macerators on one 32 EU/t generator, near the player (1-tick steps): each gets 5 EU of 8 a tick. It
@@ -4949,6 +4985,23 @@ TEST(Factory, AJoinedClientDrawsTheHostsAnvilWorkpiece) {
     EXPECT_EQ(Factory::Workpiece(7, 95, 3), "iron_bloom");
     Factory::SetRemote(false);
     EXPECT_EQ(Factory::Workpiece(7, 94, 3), "") << "offline again: the local sim, and nothing on it";
+}
+
+// (#3914) A joined client hears the host's stalled and unpowered parts for each plot; the host's whole lists replace the
+// plot's, and another plot's lists never leak in.
+TEST(Factory, AJoinedClientHearsTheHostsStalledAndUnpoweredParts) {
+    Factory::SetRemote(true);
+    EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "no list yet";
+    Factory::SetRemoteStalled(7, 94, { 3, 8 }, { 8 });
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 3, 8 }));
+    EXPECT_EQ(Factory::UnpoweredParts(7, 94), (std::vector<int>{ 8 }));
+    Factory::SetRemoteStalled(7, 94, { 5 }, {});
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "whole lists replace the plot's";
+    EXPECT_TRUE(Factory::UnpoweredParts(7, 94).empty());
+    Factory::SetRemoteStalled(7, 95, { 3 }, { 3 });
+    EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "another plot stays its own";
+    Factory::SetRemote(false);
+    EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "offline again";
 }
 
 // (#2071) Drills share their deposit's finite pool: two miners 20 m apart mine a 20-unit pool at grade 1.5 (30 ore between
@@ -6094,6 +6147,30 @@ TEST(Factory, AFormedStructureSummaryNodeDrawsInputsFromItsHatches) {
     M(0).capPerWindow[ri] = 64; // measured crafts
     AdvanceSummary(ps, 0, kCapTicks);
     EXPECT_LT(CountItems(M(1).in.data(), kSlots, tables.item("iron_ore")), 256) << "inputs from its input hatch";
+    MbReset();
+}
+
+// (#1763) A plot with a formed structure enters the summary sim after measuring: its controller's caps are the crafts
+// it counted in the measuring window (a controller has no near caps: its crafts are not bucketed while near).
+TEST(Factory, APlotWithAFormedStructureEntersSummaryAfterMeasuring) {
+    const bool was = summaryOn;
+    summaryOn = true;
+    LoadRecipes();
+    MbReset();
+    const auto* coke = RecipeFor(PartType::CokeOven, "coal");
+    ASSERT_TRUE(coke);
+    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (&tables.recipes[i] == coke) ri = i; ASSERT_GE(ri, 0);
+    ApplyLayout(MbLayout(8, { { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } }, { MbOf(0, PartType::CokeOven, 1, { 1, 2 }) }));
+    PlotSim& ps = *FindPlot(9, 8);
+    ASSERT_TRUE(ps.hasStructures);
+    ps.mode = PlotSim::Mode::Measuring; ps.modeSince = 0;
+    Machine& c = ps.machines[ps.byPart.at(0)];
+    c.crafts[ri] = 6; // six crafts in the window
+    UpdateMode(ps, kMeasureTicks);
+    summaryOn = was;
+    EXPECT_EQ((int)ps.mode, (int)PlotSim::Mode::Summary) << "a formed structure no longer holds its plot at the 20-tick step";
+    EXPECT_EQ(c.capPerWindow.count(ri) ? c.capPerWindow.at(ri) : 0, 6) << "six crafts in 60 s, per 60 s";
+    EXPECT_EQ(ps.modeSince, kMeasureTicks);
     MbReset();
 }
 

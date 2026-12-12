@@ -24,6 +24,7 @@ void Grid::resize(int slots) {
     pr.assign((size_t)slots * 4096, 0); prN.assign((size_t)slots * 4096, 0);
     gmask.assign((size_t)slots * 6, 0u); gon.assign(slots, ~0ull); groupsFull = true;
     gRoot.assign(slots, 1.0f);
+    watchOf.assign(slots, -1); flux.clear();
 }
 
 namespace {
@@ -691,6 +692,11 @@ struct Pass {
                 if (units <= 0) continue;
                 __atomic_fetch_sub(&g.delta[giver], units, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
+                // The flow readout (#392): both cells, as the GPU twin does; a cell may sit in another slot than the planner.
+                const int along = (aGives ? units : -units) * (k < 2 ? 1 : -1);
+                for (const int cell : { giver, taker }) {
+                    if (const int w = g.watchOf[cell / 4096]; w >= 0) __atomic_fetch_add(&g.flux[((size_t)w * 4096 + cell % 4096) * 4 + (k & 1)], along, __ATOMIC_RELAXED);
+                }
             }
             return;
         }
@@ -727,6 +733,7 @@ struct Pass {
             const uint32_t below = gb >= 0 ? inC[gb] : 0u, above = ga >= 0 ? inC[ga] : 0u;
             const uint32_t outF = f > 0 ? fall(c, gb, below, pB, gb >= 0) : 0u;
             const uint32_t inF = ga >= 0 ? fall(above, gi, c, true, true) * (uint32_t)pA : 0u;
+            if (const int w = g.watchOf[slot]; w >= 0) g.flux[((size_t)w * 4096 + local) * 4 + 2] -= (int)inF + (int)outF;
             if (gb < 0 && f > 0 && !(fl & SOURCE)) g.flags[slot] |= 1u << (1 + fB);
             // The pressure pass (#1168): this substep's head, and the water a full cell pushes up (out of this one, into
             // this one from below; the below cell's push only when its slot runs: a ring slot's heads are stale).

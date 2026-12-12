@@ -123,19 +123,31 @@ SCENARIO("net/parry-stagger") {
         Animals_SetThreats(true);
         RealTime(); NetClient_Update(S.bob);
         if (S.spawned && Idx() < 0) { c.fail("the thornback is gone"); return true; }
-        if (Idx() >= 0) Animals_TestPin(Idx(), S.at, S.face); // held there: the ram keeps coming
         // Every step faces the creature: the host takes the view from the input message (hostserver.cpp), so the parry
         // (a hit from in front) needs his eye looking at it. The eye is 1.6 m above the feet, along the body's up.
         uint64_t bodyId = 0; DVec3 feet;
         if (Host_PlayerLocal(c.world, Bob(), bodyId, feet)) {
             const Vector3 up = Vector3Normalize(feet.toFloat());
+            // Re-pin near bob's current feet (#3872): a landed ram throws him metres away (knock=6) and the
+            // creature left at the fixed spawn point is then out of the 2.2 m strike gate. Hold it 1.2 m
+            // from where bob is now, the same offset step 2 used.
+            Vector3 away = Vector3Subtract(S.at, feet.toFloat());
+            away = Vector3Subtract(away, Vector3Scale(up, Vector3DotProduct(away, up)));
+            if (Vector3LengthSqr(away) > 1e-8f) {
+                const Vector3 dir = Vector3Normalize(Vector3Add(up, Vector3Scale(Vector3Normalize(away), 1.2f / c.field->radius)));
+                S.at = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
+            }
+            S.face = Vector3Normalize(Vector3Subtract(feet.toFloat(), S.at));
             const Vector3 eyeLocal = feet.toFloat() + Vector3Scale(up, 1.6f);
             S.bobSelf->forward = Vector3Normalize(Vector3Subtract(S.body->dirToWorld(S.at), S.body->dirToWorld(eyeLocal)));
         }
-        // A tap of RMB: 0.4 s held, 0.4 s up (the parry window is ~330 ms), so the winded state does not lock it out.
+        if (Idx() >= 0) Animals_TestPin(Idx(), S.at, S.face); // held near bob: the ram keeps coming
+        // A tap of RMB: 0.4 s held, 0.8 s up (#3872: a 1.2 s cycle keeps taps more than kRepeatTapWindow
+        // (1.0 s, combat.cpp) apart, so the #3688 anti-spam does not degrade the ~330 ms parry window to its
+        // 0.4x floor); the winded state does not lock it out.
         for (; S.stepped < SimTick(); ++S.stepped) {
             PlayerInput in; in.enabled = true;
-            if ((S.stepped % 48) < 24) in.hold(Act::Secondary);
+            if ((S.stepped % 72) < 24) in.hold(Act::Secondary);
             NetClient_Step(S.bob, c.world, *S.bobSelf, in);
         }
         if (const PoiseState* p = Animals_Poise(Idx()))

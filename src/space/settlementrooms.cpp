@@ -123,4 +123,40 @@ TEST(SettlementRooms, TwoRoomsSharingAWall) {
     EXPECT_EQ(rooms[1].doors, 4);
 }
 
+TEST(SettlementRooms, TableAndSeatsMakeACouncil) {
+    Plot p;
+    BuildShell(p, 7, 7, 7);
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Table, { 2, 2, 2 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::Seat, { 3, 2, 2 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::Seat, { 2, 3, 2 }, 0, 0 }), 0);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].role, kRoleCouncil);         // two seats outvote the table's kitchen role
+    EXPECT_EQ(rooms[0].furniture[kRoleCouncil], 2); // each seat counts once, not per cell
+    EXPECT_EQ(rooms[0].furniture[kRoleKitchen], 1); // the table feeds the kitchen
+}
+
+TEST(SettlementRooms, ShelfMakesALibrary) {
+    Plot p;
+    BuildShell(p, 7, 7, 7);
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Shelf, { 2, 2, 2 }, 0, 0 }), 0);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].role, kRoleLibrary);
+    EXPECT_EQ(rooms[0].furniture[kRoleLibrary], 1);
+}
+
+TEST(SettlementRooms, BenchMakesAWorkshop) {
+    Plot p;
+    BuildShell(p, 7, 7, 7);
+    AddGateDoor(p);
+    ASSERT_GE(p.place(Part{ PartType::Bench, { 2, 2, 2 }, 0, 0 }), 0);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    EXPECT_EQ(rooms[0].role, kRoleWorkshop);
+    EXPECT_EQ(rooms[0].furniture[kRoleWorkshop], 1);
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS

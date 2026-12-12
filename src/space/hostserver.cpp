@@ -9,6 +9,7 @@
 #include "spellhost.h"
 #include "focusbooks.h"
 #include "foci.h"
+#include "fluid.h"
 #include "envflag.h"
 #include "research.h"
 #include "gputimer.h"
@@ -626,6 +627,7 @@ namespace {
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStalledSent, machineUnpoweredSent; // (#3914) (session, (body, plot)) -> the stalled / unpowered lists last sent
     // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
     // message to that player. When it says yes, `sent` and `last` become what the message carries.
     bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
@@ -633,6 +635,7 @@ namespace {
         sent = parts; last = now;
         return true;
     }
+    bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -740,9 +743,13 @@ namespace {
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
                     std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
                     auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
-                    if (!StatesOut(sent, parts, lastAnvils, anvils)) continue;
+                    std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
+                    std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
+                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }];
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); if (!workOut && !stalledOut && !unpoweredOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
+                    s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     SendMsg(conn, s);
                 }
             }
@@ -2339,6 +2346,12 @@ namespace {
             SendToJoined(f);
         }
     }
+    // (#1695) Net belt research gate: a tube gates on its own item's recipe (research.txt "unlocks recipe:<item>"),
+    // a belt on the Conveyor part as before.
+    bool NetBeltGateAllowed(ConduitKind kind, const std::string& item, const ResearchState& team) {
+        if (kind == ConduitKind::Tube) return ResearchGate_RecipeAllowed(team, item);
+        return ResearchGate_PartAllowed(team, PartType::Conveyor);
+    }
     // (#2054) A client's belt tool: lay a run (checked as the local tool checks it: open floor, ports, length; the team's
     // research; the conveyors charged) or take one up (refunded; the items riding it go back through the factory's refunds,
     // to this player). Everyone gets the edit, so every client's Plot::belts matches; the items on them resync by themselves
@@ -2364,25 +2377,27 @@ namespace {
             out.belt.id = q.belt.id;
         } else {
             ConduitRun run;
-            run.kind = ConduitKind::Belt; run.size = kBeltWidth;
             run.material = q.belt.material.empty() ? std::string(kBeltMaterial) : q.belt.material;
             for (size_t i = 0; i + 2 < q.belt.points.size(); i += 3) run.points.push_back({ q.belt.points[i], q.belt.points[i + 1], q.belt.points[i + 2] });
+            // (#1695) Kind and size follow the material: the wire carries neither, so a tube material makes a tube run here.
             const ConduitMaterial* mat = Conduit_Materials().find(run.material);
-            if (!mat || mat->kind != ConduitKind::Belt) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+            if (!mat || (mat->kind != ConduitKind::Belt && mat->kind != ConduitKind::Tube)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+            run.kind = mat->kind;
+            run.size = mat->kind == ConduitKind::Tube ? kTubeWidth : kBeltWidth;
             const CInt3 a = run.points.front(), b = run.points.back();
             const Vector3 atA = slotAt(a.x, a.y, a.z), atB = slotAt(b.x, b.y, b.z);
             if (!InBuildReach(world, rm, q.body, atA, p.scale) && !InBuildReach(world, rm, q.body, atB, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, &p, atA) || ClaimBlocks(session, &p, atB)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             const ConduitPlaceResult res = BeltTool_Check(*plot, run, BeltTool_Ground(p, *plot));
             if (!res.ok) { SendMsg(conn, MsgChat{ 0, "Can't lay the belt: " + res.why }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
-            if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !ResearchGate_PartAllowed(Research_Team(team), PartType::Conveyor)) {
-                SendMsg(conn, MsgChat{ 0, "Your team hasn't researched conveyors yet (Research tab)" });
+            if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !NetBeltGateAllowed(run.kind, mat->item, Research_Team(team))) {
+                SendMsg(conn, MsgChat{ 0, std::string(run.kind == ConduitKind::Tube ? "Your team hasn't researched tubes yet" : "Your team hasn't researched conveyors yet") + " (Research tab)" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
             const int cost = BeltTool_Cost(run);
             const std::string item = BeltTool_Item(run);
             if (!rm.creative && rm.inventory.count(item.c_str()) < cost) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
-            const int id = plot->addBelt(run);
+            const int id = run.kind == ConduitKind::Tube ? plot->addRun(run) : plot->addBelt(run);
             if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (the check passed Conduit_ValidRun: not reached)
             if (!rm.creative) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.remove(item.c_str(), cost); }
             out.belt.id = (uint32_t)id; out.belt.material = run.material; out.belt.points = q.belt.points;
@@ -3281,6 +3296,19 @@ namespace {
     }
 }
 
+// (#3924) Joined players' feet in Host_ListPlayers order; Host_SpellCaster gives netId, Site::body is Planetoid::id,
+// so findNet translates.
+static std::vector<Fluid::Focus> HostFluidFoci() {
+    std::vector<Fluid::Focus> foci;
+    for (const HostPlayer& p : Host_ListPlayers()) {
+        if (!p.online) continue;
+        HostSpellCaster c;
+        if (!Host_SpellCaster(p.session, c) || c.body == 0) continue;
+        if (Planetoid* b = Planetoid::findNet(c.body)) foci.push_back(Fluid::Focus{ b->id, DVec3(c.feet.x, c.feet.y, c.feet.z) });
+    }
+    return foci;
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -3324,6 +3352,7 @@ bool Host_Start(uint16_t port, std::string& status) {
         const Claim* c = team ? Claims_At(body, local.toFloat()) : nullptr;
         return c && c->team == team;
     };
+    Fluid::SetFocusSource(HostFluidFoci); // (#3924) the far-skip focus follows every player
     if (!Net_Available()) { status = "built without ENABLE_GNS: the world runs, nobody can connect"; return false; }
     std::string err;
     if (!Net_Init(err)) { status = "network init failed: " + err; return false; }
@@ -3798,6 +3827,28 @@ TEST(HostServer, MachineStatesGoOutWhenTheAnvilsChange) {
     EXPECT_FALSE(StatesOut(sent, parts2, last, none)) << "and nothing goes out again";
 }
 
+// (#3914) A plot's stalled or unpowered list going out again when that list changed since the last message.
+TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
+    std::vector<int> sent{ 3, 8 };
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3, 8 })) << "unchanged: no message";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#1695) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. "gunpowder" stands in for a
+// gated tube item: node gunpowder unlocks recipe:gunpowder, so an unresearched team is refused.
+TEST(HostBuild, TheTubeNetGateFollowsTheTubeItemNotTheConveyorPart) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    const bool was = ResearchGate_On();
+    ResearchGate_SetOn(true);
+    ResearchState team; // nothing researched
+    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "no node unlocks recipe:tube: a fresh team may lay tubes";
+    EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "gunpowder", team)) << "node gunpowder gates recipe:gunpowder; the team has not done it";
+    EXPECT_EQ(NetBeltGateAllowed(ConduitKind::Belt, "conveyor", team), ResearchGate_PartAllowed(team, PartType::Conveyor)) << "the belt path is unchanged";
+    ResearchGate_SetOn(was);
+}
+
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
 TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     ServerIdle idle;
@@ -4171,5 +4222,41 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
     lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
+}
+
+// (#3924) Joined sessions' feet in Host_ListPlayers order; offline sessions and sessions with no body are left out.
+TEST(HostFluidFoci, JoinedSessionsFeetInFixedOrder) {
+    Planetoid bodyA("fociA", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    Planetoid bodyB("fociB", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    bodyA.netId = 924001;
+    bodyB.netId = 924002;
+
+    const uint32_t idA = 0xF39241u;
+    const uint32_t idB = 0xF39242u;
+    const uint32_t idOff = 0xF39243u;
+    Session a; a.id = idA; a.online = true; sessions.push_back(a);
+    Session b; b.id = idB; b.online = true; sessions.push_back(b);
+    Session off; off.id = idOff; off.online = false; sessions.push_back(off);
+
+    Remote& ra = remotes[idA]; ra.player.nearest = &bodyA; ra.player.position = DVec3{ 1, 0, 0 };
+    Remote& rb = remotes[idB]; rb.player.nearest = &bodyB; rb.player.position = DVec3{ 0, 2, 0 };
+
+    // RemoteLocal's fallback: hostWorld null in unit tests.
+    const DVec3 la = bodyA.toLocalD(DVec3{ 1, 0, 0 });
+    const DVec3 lb = bodyB.toLocalD(DVec3{ 0, 2, 0 });
+
+    const std::vector<Fluid::Focus> f = HostFluidFoci();
+    ASSERT_EQ(f.size(), 2u);
+    EXPECT_EQ(f[0].body, bodyA.id);
+    EXPECT_EQ(f[1].body, bodyB.id);
+    EXPECT_DOUBLE_EQ(f[0].local.x, la.x);
+    EXPECT_DOUBLE_EQ(f[0].local.y, la.y);
+    EXPECT_DOUBLE_EQ(f[0].local.z, la.z);
+    EXPECT_DOUBLE_EQ(f[1].local.x, lb.x);
+    EXPECT_DOUBLE_EQ(f[1].local.y, lb.y);
+    EXPECT_DOUBLE_EQ(f[1].local.z, lb.z);
+
+    remotes.erase(idA); remotes.erase(idB);
+    sessions.pop_back(); sessions.pop_back(); sessions.pop_back();
 }
 #endif

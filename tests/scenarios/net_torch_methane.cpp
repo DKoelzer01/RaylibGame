@@ -1,0 +1,123 @@
+// net/torch-methane (#3910): a joined player's held torch sets off a methane pocket above his head. The game hosts (--host;
+// needs a GameNetworkingSockets build, else one SKIP check passes); bob joins with a torch in his hand, a methane pocket
+// is placed round his head on the host's body, and the host steps his survival. Checked: the host blasts exactly one
+// pocket, bob's health drops from it, and no send was refused.
+#include "scenario.h"
+#include "hostserver.h"
+#include "netclient.h"
+#include "net.h"
+#include "cavegas.h"
+#include "world.h"
+#include "simclock.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <thread>
+
+namespace {
+// A frame at most every 1/60 s of wall time (as net/late-join-lag: a socket client paced like a game, not a flood).
+void RealTime() {
+    static double next = 0.0;
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client
+    if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
+    next = std::max(now, next) + 1.0 / 60.0;
+}
+constexpr uint16_t kPort = 27969;
+struct State {
+    NetClient bob;
+    std::unique_ptr<Player> bobSelf;
+    long long stepped = 0;
+    double t0 = 0.0;
+    bool skip = false, pocket = false;
+    uint32_t blasts0 = 0;
+    float hp0 = 100.0f;
+} S;
+uint32_t Bob() { return S.bob.welcome.session; }
+}
+
+SCENARIO("net/torch-methane") {
+    s.tags = { "multiplayer", "net" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--host", "saves/scenario-net-torch-methane.sav", "--port", std::to_string(kPort), "--day" };
+    s.timeout = 150.0;
+    s.realTime = true; // joins over real sockets
+    s.step("bob joins", 40.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
+            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+            S.skip = true; return true;
+        }
+        if (S.bob.state == NetClient::State::Idle) {
+            NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob");
+            S.t0 = c.clock;
+        }
+        RealTime(); NetClient_Update(S.bob);
+        c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
+        if (S.bob.state != NetClient::State::Joined) {
+            if (c.clock - S.t0 > 30.0) c.fail("bob not joined after 30 s");
+            return false;
+        }
+        return true;
+    });
+    s.step("a torch in bob's hand, a methane pocket round his head", 30.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime(); NetClient_Update(S.bob);
+        // The host holds the torches for him; his own client then says it holds one (netclient.cpp, #1868).
+        if (Host_TestGive(Bob(), "torch", 3)) NetClient_SetLoadout(S.bob, "torch", false, 0);
+        c.waitingFor("bob holding a torch");
+        if (Host_HeldItem(Bob()) != "torch") return false;
+        uint64_t bodyId = 0; DVec3 feet;
+        if (!Host_PlayerLocal(c.world, Bob(), bodyId, feet) || bodyId != c.body->netId) {
+            c.waitingFor("bob's player on the scenario body"); return false;
+        }
+        if (!S.pocket) {
+            // Methane is light: the pocket sits 2.0 m above his feet, so his head is in its upper half.
+            CaveGas_Reset();
+            CaveGasPocket p;
+            p.up = Vector3Normalize(feet.toFloat());
+            p.centre = Vector3Add(feet.toFloat(), Vector3Scale(p.up, 2.0f));
+            p.radius = 5.0f;
+            p.kind = CaveGasKind::Methane;
+            CaveGas_TestAdd(*c.body, p);
+            S.blasts0 = (uint32_t)CaveGas_Stats().blasts;
+            S.hp0 = S.bob.vitals.health;
+            S.pocket = true;
+        }
+        return true;
+    });
+    s.step("the pocket blasts on the host; bob sees it", 60.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime(); NetClient_Update(S.bob);
+        // A local player of bob's own, so the host's step drives his survival (as net/parry-stagger).
+        if (!S.bobSelf && S.bob.state == NetClient::State::Joined && S.bob.haveOwn && !S.bob.syncing)
+            if (Planetoid* b = Planetoid::findNet(S.bob.own.body)) {
+                S.bobSelf = std::make_unique<Player>();
+                S.bobSelf->spawnOn(c.world, *b, b->dirToWorld(Vector3Normalize(S.bob.own.local.toFloat())));
+                S.bobSelf->applyNetState(c.world, NetClient_FromMsg(S.bob.own));
+                S.bobSelf->flyMode = false;
+                S.stepped = SimTick(); S.t0 = c.clock;
+            }
+        c.waitingFor("bob in the game");
+        if (!S.bobSelf) return false;
+        for (; S.stepped < SimTick(); ++S.stepped) {
+            PlayerInput in; in.enabled = true;
+            NetClient_Step(S.bob, c.world, *S.bobSelf, in);
+        }
+        if ((uint32_t)CaveGas_Stats().blasts > S.blasts0) {
+            c.eq("the host set off exactly one pocket", (int)(CaveGas_Stats().blasts - S.blasts0), 1);
+            c.waitingFor("the blast reaching bob's vitals");
+            if (!(S.bob.vitalsMsgs > 0 && S.bob.vitals.health < S.hp0 - 1.0f)) return false;
+            c.check("bob saw the blast: his health dropped", true);
+            c.eq("no send refused", Net_SendFailures(), 0);
+            NetClient_Disconnect(S.bob);
+            return true;
+        }
+        if (c.clock - S.t0 > 45.0)
+            c.fail(TextFormat("no blast in 45 s: %d blasts, health %.1f of %.1f (vitals msgs %d)",
+                CaveGas_Stats().blasts - (int)S.blasts0, S.bob.vitals.health, S.hp0, S.bob.vitalsMsgs));
+        return false;
+    });
+}

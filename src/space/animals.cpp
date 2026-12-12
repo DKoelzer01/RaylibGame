@@ -3030,6 +3030,9 @@ bool Animals_MeleeBusy() { return Combat2_On() && gMelee.phase != MeleePhase::Id
 // Animals_Aiming(). The nearer of an animal and the ground wins: an animal behind a slope or a rock is not aimed.
 // Reach matches the tool's. After a hit LMB stays with the animals until released, so a held button doesn't dig
 // the ground behind one that bolted.
+// (#3916) The attacker's hit cue for a swing sent to the server: the client does not know the server's verdict, so
+// the swing's own sound plays here (prediction, like footsteps); solo and host play it from Animals_Hit (:1139).
+static bool SwingCueIsClientPredicted(bool replicated) { return replicated; }
 void Animals_Aim(Scene& world, const PlayerInput& in) {
     Planetoid* here = player.nearest;
     const double now = WorldTime();
@@ -3078,6 +3081,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 ++terrainTool.swings;
                 if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0, terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
+                if (SwingCueIsClientPredicted(gAnimalsReplicated)) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#3916) the attacker's own cue
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
             if (gAnimalUseRequest) gAnimalUseRequest(a.netId, 1); // (#334) a client: the server feeds it from our inventory
@@ -4652,6 +4656,10 @@ TEST(AnimalSettler, TheSettlerRowLoads) {
     ASSERT_GE(i, 0);
     EXPECT_FALSE(species[i].wild);
     EXPECT_FALSE(species[i].hostile);
+}
+TEST(AnimalsSwingCue, ClientSwingCuesLocallySoloStaysSilent) { // (#3916)
+    EXPECT_TRUE(SwingCueIsClientPredicted(true));
+    EXPECT_FALSE(SwingCueIsClientPredicted(false));
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

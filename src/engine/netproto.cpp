@@ -1334,6 +1334,12 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t n = std::min<size_t>(m.working.size(), 4096);
     w.varu(n);
     for (size_t i = 0; i < n; ++i) w.vari(m.working[i]);
+    const size_t ns = std::min<size_t>(m.stalled.size(), 4096); // (#3914)
+    w.varu(ns);
+    for (size_t i = 0; i < ns; ++i) w.vari(m.stalled[i]);
+    const size_t nu = std::min<size_t>(m.unpowered.size(), 4096); // (#3914)
+    w.varu(nu);
+    for (size_t i = 0; i < nu; ++i) w.vari(m.unpowered[i]);
     const size_t na = std::min<size_t>(m.anvils.size(), 256); // (#3913) at most 256 anvils of one plot
     w.varu(na);
     for (size_t i = 0; i < na; ++i) { w.vari(m.anvils[i].first); w.str(m.anvils[i].second.substr(0, 64)); }
@@ -1344,6 +1350,14 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     if (n > 4096) { r.ok = false; return false; }
     m.working.clear();
     for (uint64_t i = 0; i < n && r.ok; ++i) { const int64_t p = r.vari(); if (p < 0 || p > 1000000) r.ok = false; m.working.push_back((int32_t)p); }
+    m.stalled.clear(); // (#3914)
+    const uint64_t ns = r.varu();
+    if (ns > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < ns && r.ok; ++i) { const int64_t p = r.vari(); if (p < 0 || p > 1000000) { r.ok = false; break; } m.stalled.push_back((int32_t)p); }
+    m.unpowered.clear(); // (#3914)
+    const uint64_t nu = r.varu();
+    if (nu > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < nu && r.ok; ++i) { const int64_t p = r.vari(); if (p < 0 || p > 1000000) { r.ok = false; break; } m.unpowered.push_back((int32_t)p); }
     m.anvils.clear(); // (#3913)
     const uint64_t na = r.varu();
     if (na > 256) { r.ok = false; return false; }
@@ -1733,6 +1747,21 @@ TEST(NetProto, MachineStatesAnvilsRoundTrip) {
     EXPECT_TRUE(RoundTrip(bare, bb));
     EXPECT_TRUE(bb.working.empty());
     EXPECT_TRUE(bb.anvils.empty());
+}
+
+TEST(NetProto, MachineStatesStalledAndUnpoweredRoundTrip) {
+    MsgMachineStates a{ 9, 2, { 3, 5 }, { { 7, "iron_bloom" } }, { 3, 8 }, { 8 } }, b; // body, plot, working, anvils, stalled, unpowered
+    EXPECT_TRUE(RoundTrip(a, b));
+    ASSERT_EQ(b.stalled.size(), 2u);
+    EXPECT_EQ(b.stalled[0], 3);
+    EXPECT_EQ(b.stalled[1], 8);
+    ASSERT_EQ(b.unpowered.size(), 1u);
+    EXPECT_EQ(b.unpowered[0], 8);
+
+    MsgMachineStates bare{ 9, 2, {}, {}, {}, {} }, bb;
+    EXPECT_TRUE(RoundTrip(bare, bb));
+    EXPECT_TRUE(bb.stalled.empty());
+    EXPECT_TRUE(bb.unpowered.empty());
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {

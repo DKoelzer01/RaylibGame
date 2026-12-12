@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "camera.h"
 #include "hotbar.h"
+#include "hostserver.h"
 #include "inventory.h"
 #include "net.h"
 #include "particles.h"
@@ -199,7 +200,7 @@ void CaveGas_Update(Scene& world) {
     stats.pockets = (int)near.size();
 
     // Flames in methane: the authority sets the pocket off (a placed torch or campfire: the same on every peer; the local
-    // player's held torch). A client's held torch waits for a message to the host (later).
+    // player's held torch). a joined session's held torch (#3910): the host checks it itself.
     if (Net_IsAuthority()) {
         const bool torch = LocalTorchHeld();
         for (const CaveGasPocket& p : near) {
@@ -207,6 +208,21 @@ void CaveGas_Update(Scene& world) {
             bool lit = torch && CaveGas_InPocket(p, head);
             for (const Vector3& fl : flames) lit = lit || CaveGas_InPocket(p, fl);
             if (lit) SetOff(world, *body, p);
+        }
+        // (#3910) A joined session's held torch: the host checks it itself (#1868). Sessions in join order;
+        // the same ignition test at his head.
+        for (const HostPlayer& hp : Host_ListPlayers()) {
+            if (!hp.online) continue;
+            HostSpellCaster sc;
+            if (!Host_SpellCaster(hp.session, sc) || !sc.player || sc.body == 0) continue;
+            if (sc.held.empty() || !Hotbar_IsLight(sc.held)) continue;
+            const Planetoid* b = Planetoid::findNet(sc.body);
+            if (!b) continue;
+            const Vector3 sHead = Vector3Add(sc.feet, Vector3Scale(b->dirToLocal(sc.player->up), sc.player->eyeHeight));
+            std::vector<CaveGasPocket> sNear;
+            Near(b, sHead, kNearRange, sNear);
+            for (const CaveGasPocket& p : sNear)
+                if (p.kind == CaveGasKind::Methane && !Burnt(p.id) && CaveGas_InPocket(p, sHead)) SetOff(world, *b, p);
         }
     }
 

@@ -22,6 +22,9 @@ struct CaveIslands {
     long long pieces = 0, volume = 0;  // floating components and their m^3, over all chambers
     long long byHeight[8] = {};        // m^3 by mean height from the chamber centre: -28..+28 m in 8 bins
     long long byDistance[8] = {};      // m^3 by mean distance across from it: 0..72 m in 8 bins
+    long long byFloor[7] = {};    // (#2025) chamber floating m^3 by height above the chamber floor: 0..28 m in 7 bands of 4 m
+    long long byCeil[7] = {};     // by height below the chamber's dome top, the same 7 bands
+    long long byFeature[5] = {};  // by nearest cave feature: boulder, column, sheet slab, tunnel wall, other
     int caverns = 0;                   // (#1465) large caverns (centre kind 4) within cavernRange, on a 2 m grid
     long long cavernPieces = 0, cavernVolume = 0;
     int sheets = 0;                    // (#1465) sheet caves (kind 5) within the same range, 2 m grid

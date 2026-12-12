@@ -12,7 +12,9 @@ verified: 2026-12-10 e832bc73 kb-review
 status: draft
 ---
 The engine cannot call the game (`core.engine-boundary`). When an engine subsystem needs a world-side effect it exposes an
-`inline std::function<...>` global in its header, and `src/space/main.cpp` assigns it. Examples: `gSkillEvent`, `gRockFind`,
+`inline std::function<...>` global in its header, and the game side assigns it, across src/space: main.cpp (gTreeFelled,
+gPlantRequest), Host_Start in hostserver.cpp for host-session hooks (gFactoryDeliver at :3279, ConjuredField_SetSink(Host_BroadcastTerrainEdit)
+at :3277, unregistered at :3521), gameui.cpp, magicdiscovery.cpp, researchgate.cpp and skillplay.cpp. Examples: `gSkillEvent`, `gRockFind`,
 `gPlantRequest` in src/engine/terraintool.h; `gFactoryDeliver`, `gFactoryMade` in factory.h; `gDisassemblyExclude` in
 disassembly.h; `gTreeFelled` in trees.h. Ground-level item drops are made by `Combat_DropFor` (src/space/combat.cpp), outside
 the engine, so an engine-only job cannot drop items: add a hook. Chop yield comes from `TerrainTool_PlantDrops` (log count
