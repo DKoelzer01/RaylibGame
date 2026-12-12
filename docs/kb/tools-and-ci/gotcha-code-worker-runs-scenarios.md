@@ -1,6 +1,6 @@
 ---
 id: tools-and-ci.gotcha-code-worker-runs-scenarios
-title: code_worker can build and run a scenario test_cmd, but a command that runs no test is refused
+title: code_worker can build and run a scenario test_cmd, but the #2926 refusal is flag-specific
 kind: gotcha
 area: tools-and-ci
 topics: [code_worker, scenarios, specs]
@@ -22,8 +22,7 @@ self-test: harness/exit-code with its failure switch on), and the exit codes are
 `tools-and-ci.contract-scenario-harness`; the comment at `tools/llm-bench/bin/testcmd.sh:38` still describes the pre-fix
 behaviour (a stale comment, not corrected here). Per the delegate that observed it (2026-12-09, not re-run): the command
 runs under `timeout 600`, so a scenario's own timeout must fit (planet scenarios took 30-350 s), `c.grab` is a no-op
-without rendering so grab-based scenarios are safe headless, and a test_cmd that runs no test (`--help`,
-`--scenario-list`, `--version`) is refused (#2926): give the chunk a real scenario or unit test.
+without rendering so grab-based scenarios are safe headless, and the #2926 refusal (patch_mcp_notest.py) is flag-specific: it fires only on `--scenario-list`, `--help` or `--version` with no `--scenario`, `--gtest` or `--test-` present; a KIND plain test_cmd that runs no test (worker.sh labels it plain when it mentions neither $TESTS, --scenario nor $GAME) is accepted - six docs-only chunks with a `grep -q` chain test_cmd were accepted on 2026-12-12 (batch p2-122-knowledge-cards-progression-space) - and runs as `timeout 600 bash -c "$TEST_CMD"` with no build (testcmd.sh:14-15, :35). Reserve "give the chunk a real scenario or unit test" for $GAME commands with those flags.
 
 No save file is checked in: `saves/` holds no `.sav` on staging, and a `--host` scenario makes its save at runtime -
 `tests/scenarios/net_creative_fly.cpp` passes `--host saves/scenario-net-creative-fly.sav`, the file's comment saying the
