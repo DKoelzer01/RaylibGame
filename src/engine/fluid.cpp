@@ -8,6 +8,7 @@
 #include "plots.h"
 #include "rivers.h"
 #include "terraindeltas.h"
+#include "tools.h"
 #include "voxel.h"
 #include "waterfield.h"
 #include "watersurface.h"
@@ -217,6 +218,7 @@ struct Brick {
     // The levelling pass's marks (LevelCollect, #3511), a bit a cell: the full cells its searches reached in pass `lvlPass`, and
     // the leaves of body `lvlBody`. A stale stamp means all clear.
     std::array<uint64_t, B3 / 64> lvlSeen{}, lvlLeaf{};
+    std::array<uint64_t, B3 / 64> soil{}; // (#3681) bit per cell: soft soil ground below
     long long lvlPass = -1, lvlBody = -1;
     // The water surface's column records (#3450, RAYLIBGAME_WATER_HF; all unused with it off).
     std::vector<uint32_t> rec;      // per column (x + 16 y) FluidKernel::ColumnRecord over the CPU's cells, as of its last publish that changed them (empty: none yet)
@@ -444,11 +446,28 @@ Fluid::Stats pubStats;
 // cells and the generated water as one surface. `faces` (bits -x +x -y +y -z +z): faces holding finite generated
 // water; RunJob pulls those neighbours in, so a pond joins the simulation whole and drains as one body.
 // Runs in parallel over bricks (pool jobs): it writes only its own brick.
+// (#3681) Soft soil below a fluid cell: placed material first, else field; never beside built parts.
+static bool SoaksAt(const BodyRef& ref, const Vector3& c, bool nearPart) {
+    if (nearPart) return false;
+    const int m = ref.edits ? ref.edits->materialAt(c) : -1;
+    const VoxelMaterial mat = m >= 0 ? (VoxelMaterial)m : ref.field->material(c, ref.field->baseDensity(c));
+    return IsSoft(mat);
+}
+// (#3681) Whether a dry pass (every kFilmDryTicks = 80 ticks = 2 s of fluid time) thins this cell's water. f <= 2:
+// resting specks, gone every pass (#454, unchanged). Above: films and shallow puddles thin on the thinning pass
+// (every kFilmThinEvery = 10th pass, ~20 s, #1944) - and with RAYLIBGAME_SOAK on, films resting on soft soil thin
+// every pass. GUESS #3681: soil soaks ~10x faster than rock film drying.
+static bool DryStep(int f, bool filmThin, bool soilSoak) {
+    if (f <= 2) return true;
+    return filmThin || soilSoak;
+}
 void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
     const PlanetField* pf = ref.pf;
     const float sea = pf ? pf->seaLevelRadius() : 0.0f;
+    const bool soakOn = EnvFlag("RAYLIBGAME_SOAK"); // (#3681) off: no sampling
     b.basin = false; b.reach = false; b.sinkRelease = -1; b.blockRelease = -1; b.blocked = 0;
     b.lost.clear();
+    b.soil.fill(0); // (#3681)
     const float cs = WaterField::CellSize(), hc = 0.5f * cs; // a cell, half a cell (m: W4c #642)
     std::vector<float> corner((B + 1) * (B + 1) * (B + 1), NAN); // the density at the cell corners, sampled when first needed
     for (int y = 0; y < B; ++y)
@@ -576,6 +595,9 @@ void Classify(const Site& s, Brick& b, const BodyRef& ref, uint8_t& faces) {
                     sh = std::min(kMaxShut, n * 255 / 16);
                 }
                 b.shut[i] = (uint8_t)sh;
+                if (soakOn && !solid && !nearPart && (sh > 0 || (z > 0 && dcCol[z - 1] >= ISO_LEVEL))) // (#3681) ground: own share or below
+                    if (SoaksAt(ref, sh > 0 ? c : s.cellCentre(ci, cj, b.bk * B + z - 1), false))
+                        b.soil[i >> 6] |= (uint64_t)1 << (i & 63);
                 // Dug: open only because of an edit. Infinite water feeds only these (the real ground has
                 // crags the height map doesn't: natural dips by a river are not to be flooded).
                 if (!solid && r < bed + 4.0f && r < top && baseAt(z, c) >= ISO_LEVEL) fl |= kDug;
@@ -1590,6 +1612,7 @@ void RunJob() {
             // ("water clings to slopes as a thin film after all water has flowed away"). Here: every 2 s resting specks of 2 or
             // less go, every 20 s films and shallow puddles on the ground lose a unit (#1944). Deeper pools stay.
             static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // (tests: water accounting)
+            static const bool soilSoak = EnvFlag("RAYLIBGAME_SOAK"); // (#3681) off: films dry as before
             if (!b.active && !noEvap && filmDry) {
                 bool dried = false;
                 const int shallowUnits = (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize()); // (#1944)
@@ -1599,10 +1622,11 @@ void RunJob() {
                             const int i = Idx(x, y, z), f = b.fill[i];
                             if (f == 0 || (b.flags[i] & (kSolid | kSource))) continue;
                             const bool film = f < kindMinSpread[CellKind(b.flags[i])];
+                            const bool soilCell = soilSoak && ((b.soil[i >> 6] >> (i & 63)) & 1) != 0; // (#3681) ground is soft soil
                             if (!film && (!filmThin || f >= shallowUnits)) continue; // a pool: stays
                             const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
                                                                         : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
-                            if (!ground || (f > 2 && !filmThin)) continue;
+                            if (!ground || !DryStep(f, filmThin, soilCell)) continue;
                             if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0)) continue; // water over it: deeper than a puddle
                             b.fill[i] = (uint8_t)(f <= 2 ? 0 : f - 1);
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
@@ -5182,5 +5206,28 @@ TEST(FluidPublish, UntouchedSiteSharesItsBrickMapWithThePreviousSnapshot) {
         EXPECT_EQ(sn->sites[0].bricks->at(WaterField::BrickKey(0, 0, 0))->fill[0], 10);
     EXPECT_EQ(snap->sites[1].bricks->at(WaterField::BrickKey(0, 0, 0))->fill[0], 20);
     EXPECT_EQ(snap->sites[1].bricks->at(WaterField::BrickKey(1, 0, 0))->fill[0], 30);
+}
+
+TEST(Fluid, SoakGroundIsSoftMaterialOnly) {
+    auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    TerrainDeltas base;
+    TerrainDeltasBuilder bld(base);
+    const Vector3 pg = { 0.0f, 100.0f, 0.0f }, pr = { 0.0f, 0.0f, 100.0f }; // at the surface
+    bld.apply(TerrainEdit{ pg, 2.0f, 1.0f, false, false, true, (int)VoxelMaterial::Gravel }, *field);
+    bld.apply(TerrainEdit{ pr, 2.0f, 1.0f, false, false, true, (int)VoxelMaterial::Rock }, *field);
+    auto edits = bld.finish();
+    BodyRef ref{ field, edits, nullptr, nullptr, 1.0f };
+    EXPECT_TRUE(SoaksAt(ref, pg, false));  // gravel: soft
+    EXPECT_FALSE(SoaksAt(ref, pr, false)); // rock: hard
+    EXPECT_FALSE(SoaksAt(ref, pg, true));  // built part: never
+}
+
+TEST(Fluid, SoakDryStepSoilsFilmsThinEveryPass) {
+    EXPECT_TRUE(DryStep(1, false, false));  // resting specks: every pass (#454)
+    EXPECT_TRUE(DryStep(2, false, false));
+    EXPECT_FALSE(DryStep(3, false, false)); // film on rock: only the thinning pass (#1944)
+    EXPECT_TRUE(DryStep(3, true, false));
+    EXPECT_TRUE(DryStep(3, false, true));   // (#3681) on soil with RAYLIBGAME_SOAK: every pass
+    EXPECT_TRUE(DryStep(9, false, true));
 }
 #endif
