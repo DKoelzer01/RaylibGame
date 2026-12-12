@@ -5212,7 +5212,15 @@ TEST(Fluid, SoakGroundIsSoftMaterialOnly) {
     auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
     TerrainDeltas base;
     TerrainDeltasBuilder bld(base);
-    const Vector3 pg = { 0.0f, 100.0f, 0.0f }, pr = { 0.0f, 0.0f, 100.0f }; // at the surface
+    // A fill keeps the material of ground that was already solid, so fill balls in the air a metre over the real surface
+    // (found by marching down each axis from 300 m).
+    auto airOver = [&](Vector3 dir) {
+        float t = 300.0f;
+        while (t > 0.0f && field->baseDensity({ dir.x * t, dir.y * t, dir.z * t }) < ISO_LEVEL) t -= 0.25f;
+        t += 3.0f;
+        return Vector3{ dir.x * t, dir.y * t, dir.z * t };
+    };
+    const Vector3 pg = airOver({ 0.0f, 1.0f, 0.0f }), pr = airOver({ 0.0f, 0.0f, 1.0f });
     bld.apply(TerrainEdit{ pg, 2.0f, 1.0f, false, false, true, (int)VoxelMaterial::Gravel }, *field);
     bld.apply(TerrainEdit{ pr, 2.0f, 1.0f, false, false, true, (int)VoxelMaterial::Rock }, *field);
     auto edits = bld.finish();
