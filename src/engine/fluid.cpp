@@ -1744,7 +1744,8 @@ void RunJob() {
                     const bool volumeHeld = fabsf(b.statVolume + b.statOther - b.checkVol) <= 0.002f * side * side;
                     // (Not in lockstep: a steady brick is read back one tick in several, so the mirror the next commands meet
                     // would lag the GPU, and CPU and GPU runs drifted apart at the first steady brick, #680.)
-                    if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && gpuMode && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
+                    // #674: a CPU brick with a net current turns steady like a GPU one.
+                    if (maxd <= 2 * kSettleDiff && flowing && volumeHeld && !lockstep) b.steady = true; // a moving surface wobbles more than a still one
                     // A brick whose columns carry a net current (flowing: above kSteadyNet, 5 cm/s, GUESS) does not settle even when
                     // its levels held (#3437): settling drops its momentum (zeroFaces) and a stream in its levels is not at rest.
                     else if (maxd <= kSettleDiff && volumeHeld && !flowing) {
@@ -5590,5 +5591,42 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         EXPECT_TRUE(listed.count(n)) << n << " is read in the fluid sim files and is in no list (#333): classify it in kNonSim or Fluid_SimSwitches(), and add a docs row";
     for (const std::string& n : allow)
         EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the two fluid sim files: stale entry";
+}
+
+TEST(FluidCpuSteady, ChannelFlowTurnsSteadyAndClears) {
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    auto up = std::make_unique<Brick>(); up->bi = 0;
+    Brick& b = *up;
+    for (int i = 0; i < 256; ++i) b.flags[i] = kSolid; // z=0 floor
+    for (int k = 1; k < B; ++k) for (int j = 0; j < B; ++j) {
+        b.flags[Idx(0, j, k)] = kSolid; b.flags[Idx(B - 1, j, k)] = kSolid;
+        b.flags[Idx(j, 0, k)] = kSolid; b.flags[Idx(j, B - 1, k)] = kSolid;
+    }
+    for (int z = 1; z <= 10; ++z) { int i = Idx(1, 8, z); b.flags[i] = kSource | kStatic; b.target[i] = b.fill[i] = 255; }
+    for (int x = 2; x <= 13; ++x) {
+        b.flags[Idx(x, 8, 1)] = kDug;
+        b.flags[Idx(x, 7, 1)] = kSolid; b.flags[Idx(x, 7, 2)] = kSolid;
+        b.flags[Idx(x, 9, 1)] = kSolid; b.flags[Idx(x, 9, 2)] = kSolid;
+        b.flags[Idx(x, 8, 2)] = kSolid;
+    }
+    int si = Idx(14, 8, 1);
+    b.flags[si] = kSource | kStatic | kSink; b.target[si] = b.fill[si] = 64;
+    b.ready = true; b.active = true;
+    Brick* bs = up.get();
+    s.bricks[Key(0, 0, 0)] = std::move(up);
+    sites.push_back(std::move(site));
+    bool sawSteady = false;
+    for (int t = 0; t < 800 && !sawSteady; ++t) { RunJob(); sawSteady = bs->steady; }
+    EXPECT_TRUE(sawSteady) << "#674: never steady";
+    for (int z = 1; z <= 10; ++z) { int i = Idx(1, 8, z); b.flags[i] = 0; b.fill[i] = b.target[i] = 0; }
+    b.flags[si] = 0; b.fill[si] = b.target[si] = 0;
+    bool steadyAgain = false;
+    for (int t = 0; t < 800; ++t) { RunJob(); steadyAgain = steadyAgain || bs->steady; }
+    EXPECT_FALSE(steadyAgain) << "steady after the pour stopped";
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 #endif
