@@ -43,6 +43,13 @@ RockType Strata_RockAt(const StrataColumn& c, float h, unsigned int seed);
 // (200-500 m) the crystalline basement is blobs of granite, plain rock and marble cut by thin basalt dykes. Underground
 // rock was flat sheets by height alone. RAYLIBGAME_STRATA_DEEP=0: Strata_RockAt at every depth.
 RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float depth, float hScale, unsigned int seed);
+// (#3678 slice 1, ruled 2026-12-11) The shared rock province field: which rock province a place belongs to, a pure
+// function of (seed, unit direction dir, depth m under the surface) only - no continent, no elevation, no erosion bake
+// (it is generated before the bake and will feed it). Ids are StrataColumn::province's (0 layered sedimentary,
+// 1 granite core, 2 basalt volcanic, 3 karst limestone). Integer cell hashes + double interpolation: bit-identical on
+// every run. Not wired into any consumer yet; `depth` is pinned for the wiring slices (the basement under the
+// sediment pile), the surface province does not read it yet.
+uint8_t Strata_RockProvince(Vector3 dir, unsigned int seed, float depth = 0.0f);
 float Strata_Hardness(RockType r);     // 0 soft .. 1 hardest: the bake's talus limit
 float Strata_Erodibility(RockType r);  // the stream-power multiplier (soft ~1.5, granite 0.15)
 const char* Strata_Item(RockType r);   // its items.txt id ("stone" for soft rock)
