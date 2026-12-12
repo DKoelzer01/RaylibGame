@@ -1390,6 +1390,25 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
   batch. Host authority itself and server admin commands stay with the host.
 
+## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
+
+- **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
+  The GPU fluid code is removed after the CPU-default preconditions (CPU flow readout, steady bricks #674, -O3 bench,
+  regenerated goldens) and one playtest on CPU default. What players see is ported (flow readout); GPU-only extras go.
+  GPU terrain generation stays.
+- **Water in multiplayer is deterministic lockstep, not host streaming (07:58 CST):** every machine runs identical
+  water from the same tick-stamped water actions (Take, Pour, sources, pumps). Input delay 4 ticks (100 ms), a fluid
+  state hash every 40 ticks (1 s), resync from a host snapshot on mismatch.
+- **A machine that can't keep up** is resynced up to 3 times a minute, then messaged and removed. No lite-water mode.
+- **Far-skip (#3757) and quiet bricks (#3756) stay on in multiplayer but are shared:** every machine makes the same
+  skip choices, from sim state and all players' positions, never the local player alone.
+- **The factory stays host-run** (not lockstepped): water wheel and pump effects reach the water as tick-stamped
+  water actions from the host.
+- **Soil soak keeps its measured rate** (soil ~2x rock, #3681) until a playtest says otherwise; soak thins only
+  settled films; it turns on by default once measured on the CPU default path.
+- **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
+  flow meter keep working (#3650).
+
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
 - **T7-T9 are milestone tiers** in the phase I-II shape: 5 milestones per route per tier, any 4 open the next tier.
