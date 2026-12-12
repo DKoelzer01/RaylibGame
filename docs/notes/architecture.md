@@ -16,7 +16,7 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   Captures at a spot: `--load --shot-cave-mouth` with `RAYLIBGAME_MOUTH_AT="lat lon h"` and `RAYLIBGAME_MOUTH_VIEW=in|out`.
 - HDR (#131, scenetarget.cpp): the scene target is RGBA16F; world shaders still write display-encoded colour (pow 1/2.2),
   now unclamped. The composite decodes, applies auto-exposure (log-average of a 64x36 sample grid, never brightens:
-  nights stay as tuned), tonemaps (default "knee": today's look up to 0.8, highlights roll off; RAYLIBGAME_TONEMAP=aces|clip)
+  nights stay as tuned), tonemaps (default "knee": today's look up to 0.8, highlights roll off; RAYLIBGAME_TONEMAP=neutral|agx|aces|clip)
   and re-encodes. RAYLIBGAME_HDR=0 = the old RGBA8 target; RAYLIBGAME_EXPOSURE_LOG=1 prints exposure/luminance.
 - TAA (#1924, B1 #3410, B2 #3430; taa.h/.cpp, scenetarget.cpp, resources/post/taa.fs): `--aa taa` (settings value 4, file only until
   B7) is an Anti-aliasing mode, not the default: one sample, the projection jittered (Halton, `m8`/`m9`), and `SceneTarget_End` resolves
