@@ -280,7 +280,7 @@ static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
     if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited); // still as hot (#580)
+    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
     --inventory.muted;
     cursorStack = InvSlot{};
     cursorCredited = false;
@@ -507,7 +507,7 @@ struct ContainerGrid : SlotGrid {
         const int n = (int)(amount / 100), frac = keepsFractions() ? (int)(amount % 100) : 0;
         if ((n <= 0 && frac <= 0) || room(i, held.id) <= 0) return 0;
         if (which == 2) MachineAct_Insert(container.body, container.plot, container.part, held.id, n, true);
-        else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac);
+        else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac, {}, held.freshLeft);
         else MachineAct_Insert(container.body, container.plot, container.part, held.id, n);
         Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
         return (int64_t)n * 100 + frac;
@@ -697,7 +697,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
     return ok;
 }
 
-static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data, int64_t fresh);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
 void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
@@ -748,9 +748,9 @@ bool GameUI_TestCursorStack() {
         Combat_Step(s, 1.0f / 60.0f, none); check(inventory.count("stone") == 10 && Combat_DroppedPiles() == piles0, "coming back picks it all up");
     } else check(false, "the player is on a body");
     // #580: a stack taken hot out of a furnace stays hot on the cursor, and when put down; a cold one joining it averages.
-    CursorSink("iron_ingot", 4, 1.0f, std::string());
+    CursorSink("iron_ingot", 4, 1.0f, std::string(), -1);
     check(cursorStack.id == "iron_ingot" && cursorStack.heat > 0.99f, "a hot stack onto the cursor stays hot (#580)");
-    CursorSink("iron_ingot", 4, 0.0f, std::string());
+    CursorSink("iron_ingot", 4, 0.0f, std::string(), -1);
     check(fabsf(cursorStack.heat - 0.5f) < 0.01f, "a cold one joining it halves the heat");
     int empty = -1; for (int k = 0; k < Inventory::kGrid && empty < 0; ++k) if (g[k].empty()) empty = k;
     if (empty >= 0) CellClick(empty, false, false);
@@ -2490,7 +2490,7 @@ namespace {
 }
 // Items taken from a machine or chest slot onto the cursor (#192), a tick after the click: onto the held stack when it is
 // empty or the same item, else into the inventory.
-static void CursorSink(const std::string& id, int count, float heat, const std::string& data) { // heat: fresh out of a furnace stays hot on the cursor (#580)
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data, int64_t fresh) { // heat: fresh out of a furnace stays hot on the cursor (#580)
     if (count <= 0) return;
     // (#1728) A take that goes straight onto the cursor never passes addAmount: count it here (a joined client's server already did)
     const bool count1728 = gNetRole != NetRole::Client;
@@ -2505,7 +2505,7 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         return;
     }
     if (cursorStack.empty()) {
-        cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat;
+        cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat; cursorStack.freshLeft = fresh; // (#3802) the ticks ride along
         if (count1728) inventory.noteObtained(id, count);
         cursorCredited = true;
         return;
@@ -2513,12 +2513,14 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
     if (cursorStack.id == id && !cursorStack.hasData()) {
         const int64_t add = (int64_t)count * 100;
         cursorStack.heat = (float)((cursorStack.heat * cursorStack.centi + heat * add) / (double)(cursorStack.centi + add));
+        const int64_t oldC = cursorStack.centi; // (#3802) the ticks average by amount, as the heat above does
+        if (cursorStack.freshLeft < 0) cursorStack.freshLeft = fresh; else if (fresh >= 0) cursorStack.freshLeft = (cursorStack.freshLeft * oldC + fresh * add) / (oldC + add);
         cursorStack.centi += add;
         if (count1728) inventory.noteObtained(id, count);
         cursorCredited = true;
         return;
     }
-    ++inventory.muted; inventory.addAmount(id, count, heat); --inventory.muted;
+    ++inventory.muted; inventory.addAmount(id, count, heat, true, fresh); --inventory.muted;
 }
 void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
@@ -2872,6 +2874,22 @@ TEST(GameUiCursor, AClickOutsideEveryWindowIsOutside) {
     EXPECT_TRUE(outside) << "past the window: a held stack is dropped at the feet";
 }
 
+TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
+    UnitTest::EnsureItemDB();
+    ReturnCursorStack(); inventory.clear();
+    cursorStack = InvSlot{}; cursorCredited = false;
+    CursorSink("stone", 5, 0.0f, "", 3000);
+    EXPECT_EQ(cursorStack.centi, 500);
+    EXPECT_EQ(cursorStack.freshLeft, 3000);
+    CursorSink("stone", 5, 0.0f, "", 1000); // merge averages by amount
+    EXPECT_EQ(cursorStack.centi, 1000);
+    EXPECT_EQ(cursorStack.freshLeft, 2000) << "(3000 * 500 + 1000 * 500) / 1000";
+    ReturnCursorStack(); // put back: the ticks ride into the grid
+    EXPECT_EQ(inventory.grid()[0].centi, 1000);
+    EXPECT_EQ(inventory.grid()[0].freshLeft, 2000) << "not recomputed from shelf days, not -1";
+    cursorStack = InvSlot{}; cursorCredited = false;
+}
+
 // ---- Unit tests (#921): the recipe page pop-up's clicks (creative: every recipe known, crafts free) ----
 TEST(GameUiRecipePage, AClickOpensItBesideTheRecipeCraftOneQueuesAndEscClosesItFirst) {
     UnitTest::EnsureItemDB();
@@ -3094,9 +3112,9 @@ TEST_F(InventoryMoves, TheBinTheWindowCloseAndAServerTakeKeepTheRecord) {
     EXPECT_GE(Holding(kRec), 0);
 
     // a take from a chest or machine arrives through the cursor sink: with its record, onto an empty cursor
-    CursorSink("tool_pickaxe", 1, 0.0f, kRec2);
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec2, -1);
     EXPECT_EQ(cursorStack.data, kRec2); EXPECT_EQ(cursorStack.centi, 100);
-    CursorSink("tool_pickaxe", 1, 0.0f, kRec3); // the cursor is busy: into the inventory as it is
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec3, -1); // the cursor is busy: into the inventory as it is
     EXPECT_EQ(cursorStack.data, kRec2);
     EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 2);
     CellClick(Free(), false, false);

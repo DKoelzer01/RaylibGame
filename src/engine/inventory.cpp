@@ -315,12 +315,12 @@ void Inventory::spoil(int64_t dtTicks) { // (#3802)
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 
-double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit) {
+double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
     const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
-    const int64_t fresh = fdays > 0 ? fdays * Inventory::kTicksPerDay : -1;
+    const int64_t fresh = freshIn >= 0 ? freshIn : (fdays > 0 ? fdays * Inventory::kTicksPerDay : -1);
     // Tools and blocks come in whole units.
     int64_t left = KindOf(id) == ItemKind::Resource ? ToCenti(amount) : (int64_t)floor(amount + 1e-6) * 100;
     const int64_t cap = (int64_t)StackLimit(id) * 100;
@@ -1047,6 +1047,20 @@ TEST_F(InventoryTest, FoodStacksAgeAndTurnToRot) {
     EXPECT_EQ(inv.grid()[0].freshLeft, -1);
     EXPECT_FLOAT_EQ(inv.grid()[0].heat, 0.0f);
     EXPECT_EQ(inv.grid()[0].centi, 800);
+    gFoodShelfDays = saved;
+}
+
+TEST_F(InventoryTest, AddAmountCarriesTheFreshnessItIsGiven) {
+    int (*saved)(const std::string&) = gFoodShelfDays;
+    gFoodShelfDays = [](const std::string& id) { return id == "berries" ? 2 : 0; };
+    Inventory inv;
+    inv.addAmount("berries", 2, 0.0f, true, 5000); // (#3802) explicit ticks: carried as-is
+    EXPECT_EQ(inv.grid()[0].centi, 200);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 5000) << "not the full 2 days: it came from a chest that aged it";
+    inv.addAmount("berries", 2); // default: computed as before, merged by amount
+    EXPECT_EQ(inv.grid()[0].freshLeft, 74500) << "(200 * 5000 + 200 * 144000) / 400";
+    inv.addAmount("stone", 5);
+    EXPECT_EQ(inv.grid()[1].freshLeft, -1) << "non-food default: untracked as before";
     gFoodShelfDays = saved;
 }
 
