@@ -2231,6 +2231,63 @@ void GpuFlowResolve() {
     G.watchCells = std::move(cells);
 }
 
+// The CPU twins of the two above (#3650): same units, same signs, host memory. The statics persist across ticks, as G's.
+int cpuFluxBlocks = 0;
+std::vector<std::vector<GpuState::WatchCell>> cpuFlowCells;
+
+// Resolve: each live watch to the cells within its radius in bricks on the CPU; one flux block per watched brick.
+void CpuFlowResolve(FluidKernel::Grid& g) {
+    if (flowWatches.empty() && cpuFluxBlocks == 0) return; // g.watchOf is all -1: resize seeds it every tick
+    std::fill(g.watchOf.begin(), g.watchOf.end(), -1);
+    int blocks = 0;
+    {
+        std::lock_guard<std::mutex> lk(flowMx);
+        const double now = GetTime();
+        flowWatches.erase(std::remove_if(flowWatches.begin(), flowWatches.end(), [&](const FlowWatch& w) { return now - w.lastAsk > 3.0; }), flowWatches.end());
+        cpuFlowCells.clear(); cpuFlowCells.resize(flowWatches.size());
+        for (size_t w = 0; w < flowWatches.size(); ++w) {
+            const FlowWatch& fw = flowWatches[w];
+            Site* s = SiteFor(fw.body, fw.local, false);
+            if (!s) continue;
+            int ci, cj, ck;
+            s->cellOf(fw.local, ci, cj, ck);
+            const float rc = fw.r / WaterField::CellSize(); // the watch radius in cells
+            const int R = (int)ceilf(rc);
+            for (int dk = -R; dk <= R; ++dk)
+                for (int dj = -R; dj <= R; ++dj)
+                    for (int di = -R; di <= R; ++di) {
+                        if (di * di + dj * dj + dk * dk > rc * rc) continue;
+                        Brick* b; int i;
+                        if (!s->cell(ci + di, cj + dj, ck + dk, b, i) || b->cpuSlot < 0) continue;
+                        if (g.watchOf[b->cpuSlot] < 0) g.watchOf[b->cpuSlot] = blocks++;
+                        auto line = [&](int a, int b2) { return 1.0f / (2.0f * floorf(sqrtf(std::max(0.0f, rc * rc - (float)(a * a + b2 * b2)))) + 1.0f); };
+                        cpuFlowCells[w].push_back({ g.watchOf[b->cpuSlot], i, s->e, s->n, s->u, line(dj, dk), line(di, dk), line(di, dj) });
+                    }
+        }
+    }
+    const size_t need = (size_t)std::max(1, blocks) * 4096 * 4;
+    if (g.flux.size() < need) g.flux.resize(need, 0);
+    cpuFluxBlocks = blocks;
+}
+
+// Read the flux the last substeps added in the watched cells into each watch's smoothed value (the CPU twin of GpuFlowRead).
+void CpuFlowRead(FluidKernel::Grid& g) {
+    if (cpuFluxBlocks <= 0 || cpuFlowCells.empty()) return;
+    ++diagFlowReads;
+    const float perSecond = WaterField::CellVolume() / (255.0f * (float)kTickSeconds * (float)(std::max(1, speed.load()) * gTickMul)); // fill units a dispatch (a tick, or the ticks it caught up, #1425) -> m^3/s
+    std::lock_guard<std::mutex> lk(flowMx);
+    for (size_t w = 0; w < cpuFlowCells.size() && w < flowWatches.size(); ++w) {
+        Vector3 sum{};
+        for (const auto& c : cpuFlowCells[w]) {
+            const int* f = &g.flux[((size_t)c.block * 4096 + c.cell) * 4];
+            sum = Vector3Add(sum, Vector3Add(Vector3Add(Vector3Scale(c.e, (float)f[0] * c.wx), Vector3Scale(c.n, (float)f[1] * c.wy)), Vector3Scale(c.u, (float)f[2] * c.wz)));
+        }
+        const Vector3 q = Vector3Scale(sum, 0.5f * perSecond); // each line through the ball weighted 1 / its cells: the flux through its disc (W4c)
+        flowWatches[w].value = Vector3Lerp(flowWatches[w].value, q, 0.1f);
+    }
+    std::fill(g.flux.begin(), g.flux.begin() + (size_t)cpuFluxBlocks * 4096 * 4, 0);
+}
+
 // Released reaches' outflow (#656): what their sinks took in, credited to each sink brick's release. It rides the async
 // readback (copied with the flags each dispatch, read a tick later); without it, a stalling download once a second (with
 // 1800 bricks at 0.25 m cells that stall was a 35 ms frame every second).
@@ -2999,6 +3056,7 @@ void CpuTick(int n) {
     if ((int)g.processed.size() < S) g.resize(std::max(S, (int)g.processed.size() * 2));
     std::fill(g.flags.begin(), g.flags.begin() + S, 0u);
     std::fill(g.sinkOut.begin(), g.sinkOut.begin() + S, 0u);
+    CpuFlowResolve(g);
     ParallelSlots(S, [&](int i) { // the slots' cells, faces, neighbours and skip history (each slot its own: in parallel, #747)
         Brick* b = slots[i];
         uint32_t* c = &g.a[(size_t)i * B3];
@@ -3036,6 +3094,7 @@ void CpuTick(int n) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
         FluidKernel::Substep(g, p, list);
     }
+    CpuFlowRead(g);
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
     // Each slot's own brick back (cells, faces, the skip's history) and how far a settled one drifted, in parallel (#747);
@@ -3352,11 +3411,11 @@ Vector3 Fluid::FlowAt(const Planetoid& body, Vector3 local, float radius) {
     std::lock_guard<std::mutex> lk(flowMx);
     const double now = GetTime();
     radius = std::max(0.5f, radius); // as stored: a smaller radius matched no watch and added one every call (#392 review)
-    // The CPU path never resolves watches, so nothing else expires them: same 3 s rule here, or the list only grows (#1680).
-    // Not on the GPU path: GpuFlowResolve erases there, and watchCells is indexed by position until its next resolve.
+    // The CPU path resolves watches in CpuFlowResolve, which expires them every tick: same 3 s rule here as a backstop for
+    // the ticks a tick has no watch work. Not on the GPU path: GpuFlowResolve erases there, and watchCells is indexed by position until its next resolve.
     if (!gpuMode)
         flowWatches.erase(std::remove_if(flowWatches.begin(), flowWatches.end(), [&](const FlowWatch& w) { return now - w.lastAsk > 3.0; }), flowWatches.end());
-    // CPU mode has no flux readout yet (the value stays 0); only the GPU path reads flow back (GpuFlowRead).
+    // CPU mode reads its flux back through CpuFlowRead on the plain CPU tick; the persistent-slot path keeps no readout.
     for (FlowWatch& w : flowWatches)
         if (w.body == body.id && fabsf(w.r - radius) < 0.01f && Vector3DistanceSqr(w.local, local) < 0.25f) { w.lastAsk = now; return w.value; }
     FlowWatch w; w.body = body.id; w.local = local; w.r = radius; w.lastAsk = now;
@@ -4989,6 +5048,22 @@ TEST(FluidCpuFar, ABrickNearOneOfTwoFociIsStepped) {
     gCpuFoci = { { 0, DVec3(200, 0, 0) } };
     EXPECT_TRUE(FarSkip(*rig.sp, *rig.bs[2]));
     gCpuFar = false; gCpuFoci.clear();
+}
+
+TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false;
+    Planetoid body("flow-readout", DVec3(0, 0, 0), std::make_shared<EmptyField>(1.0f), 1.0f);
+    LodRig rig;
+    rig.sp->body = body.id; // SiteFor matches the site by body id
+    rig.Wet(0); // dam break: west brick full, others dry
+    Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f); // register the watch
+    rig.Run(60); // the break runs east through the watch's cells
+    const Vector3 flowing = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f);
+    EXPECT_GT(flowing.x, 0.0f) << "east (+x, the site frame's e) is downstream of the west dam";
+    rig.Run(500); // the lake settles
+    const Vector3 still = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f);
+    EXPECT_LT(Vector3Length(still), 0.01f) << "settled water moves no net flux";
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false; CpuSlotTableClear();
 }
 
 // (#3650) The bench scene conserves its water over 50 ticks on every path the bench A/Bs: default, slots, slots +
