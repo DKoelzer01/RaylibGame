@@ -43,6 +43,10 @@ float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
 // A cache of exactly `cap` positions per layer; the scheduler sizes each request to prompt+maxNew.
 void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8 = false);
+// Rolls the own tail back to `len` absolute positions, clamped to [prefixLen, kv->len]: the shared prefix
+// segment (kv->prefix) is never truncated and truncation never extends. Discarded rows stay in the slab
+// until the next Llm_ForwardToken overwrites them.
+void Llm_KvTruncate(LlmKv* kv, uint32_t len);
 // cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);

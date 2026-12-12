@@ -82,6 +82,13 @@ void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
     Llm_KvInitSized(m, kv, m.ctx < 4096u ? m.ctx : 4096u, q8);
 }
 
+void Llm_KvTruncate(LlmKv* kv, uint32_t len) {
+    const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
+    if (len < plen) len = plen;
+    if (len > kv->len) len = kv->len;
+    kv->len = len;
+}
+
 // The LoRA delta for one slot of one layer, on the same buffers as that slot's Llm_MatVec. Null adapter or a layer the
 // adapter does not cover is a no-op (Llm_LoraAdd itself also no-ops on !present).
 static inline void LoraAt(const LlmAdapter* ad, uint32_t l, uint32_t slot, LlmPath path, const float* x, float* y) {
@@ -1224,6 +1231,54 @@ TEST_F(LlmForward, KvQ8PrefixSharedEqualsFresh) {
     }
     ASSERT_EQ(logits.size(), freshLogits.size());
     EXPECT_EQ(std::memcmp(logits.data(), freshLogits.data(), logits.size() * sizeof(float)), 0);
+}
+
+// A rolled-back tail must not change the result: the rows the next tokens write overwrite the stale ones, so the
+// truncated run is bit-equal to a fresh run of the same sequence. Truncation clamps to the prefix and never extends.
+TEST_F(LlmForward, KvTruncateRollsBackTail) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12}, T{5, 400, 9};
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    ASSERT_EQ(pre.len, 3u);
+
+    // Build the three prefix positions, run a tail, roll it back, then run the tail that counts: the discarded
+    // rows are overwritten by Llm_ForwardToken, so the cache ends up as if the stale tail had never run.
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    kv.prefix = std::make_shared<const LlmKvPrefix>(pre);
+    kv.len = pre.len;
+    std::vector<float> logits;
+    for (int32_t t : S) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+    Llm_KvTruncate(&kv, pre.len);
+    ASSERT_EQ(kv.len, 3u);
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+
+    LlmKv fresh;
+    std::vector<float> refLogits;
+    RunSequence(model, kLlmPathRef, std::vector<int32_t>{259, 264, 10, 5, 400, 9}, &refLogits, &fresh, nullptr);
+    ASSERT_EQ(logits.size(), refLogits.size());
+    EXPECT_EQ(std::memcmp(logits.data(), refLogits.data(), logits.size() * sizeof(float)), 0);
+
+    // Clamped to the prefix (a shared prefix is never truncated) and never extends past the current length.
+    Llm_KvTruncate(&kv, 1u);
+    ASSERT_EQ(kv.len, 3u);
+    Llm_KvTruncate(&kv, 999u);
+    ASSERT_EQ(kv.len, 3u);
+
+    // With no prefix the floor is zero: the whole own tail is fair game.
+    LlmKv plain;
+    Llm_KvInit(model, &plain);
+    for (int32_t t : P) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &plain, t, &logits, nullptr)) << "token " << t;
+    }
+    ASSERT_EQ(plain.len, 3u);
+    Llm_KvTruncate(&plain, 2u);
+    ASSERT_EQ(plain.len, 2u);
 }
 
 // The key is the identity of the whole run: same weights, same adapter (id, weights hash, rank, scale), same tokens.
