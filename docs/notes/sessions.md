@@ -179,6 +179,18 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
+  questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
+  idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
+  answer to the Planner:
+  - **How:** `lane_task_add(lane="planner", title="<question>", issue=N, details=...)`, or a cross-session message to
+    "Planner" when no lane task fits. Give the issue, 2-4 options, your recommendation first, what it blocks and since
+    when. Post the same question on the issue.
+  - **Then:** carry on with other work; never end a turn waiting for the answer.
+  - **The Planner:** keeps the open-question list, answers from `decisions.md` and earlier rulings where it can, batches the
+    rest into the user's cards, records each answer on the issue (and `decisions.md` in its next docs pass), and sends it
+    back to the asking session or lane task.
+  - Still held for the user in their own words: merges to develop/main, deletions, spending, anything irreversible.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is
