@@ -47,3 +47,5 @@ are exact; what each asserts is its name (bodies not read one by one). Full list
 **Bit-exact** (from the test names; `(unverified)` beyond that): the factory state across 1 and 4 workers and with
 sleep on or off; a client's belt replica against the plot every step. Other suites:
 `progression.test-map-unit-engine-suites`, `progression.test-map-research-magic-unit`.
+
+**Helpers reachable from the test block (2026-12-12).** The block at the bottom of `factory.cpp` can call directly: `LoadRecipes()`, `MbReset()`, `ApplyLayout(const LayoutMsg&)`, `BeltLayout(types, belts)` (returns a LayoutMsg for body 9, plot 7), `FindPlot(body, plot)`, `TickPlot(ps, 1, made, active)`, `AddItems(Stack*, n, item, count)`, `kChestSlots`, `tables.item("stone")` and the anon per-plot `StateHash(ps)`: multi-plot determinism and hash tests need no world.

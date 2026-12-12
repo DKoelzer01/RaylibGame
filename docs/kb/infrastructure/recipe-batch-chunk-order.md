@@ -19,3 +19,5 @@ it. So order a batch so that stack is green at every step, whatever order the en
   layout chunk that assigns upper-floor rooms to volume 0 first, or a "rooms cover the footprint" test fails.
 - A chunk that fails makes every later chunk sharing its files skip: resubmit the failed chunk together with the skipped
   ones under a NEW batch name.
+
+- **Disjoint files are not semantic independence (2026-12-11, #2232).** Batch chunks with disjoint file sets run in parallel from the same base. A chunk whose test asserts another chunk's behaviour (e.g. a gem-effect test that needs the stat-row chunk) fails on that base although its diff is right: queue it after the chunk it depends on, or base it on a commit that contains it.
