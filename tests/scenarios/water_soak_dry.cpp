@@ -24,6 +24,8 @@ double FluidT() { return (double)(Fluid::GetStats().ticks - S.tick0) * 0.025; }
 SCENARIO("water/soak-dry") {
     s.tags = { "water", "fluid" };
     s.env = { { "RAYLIBGAME_SOAK", "1" }, { "FLUID_CPU", "1" } };
+    s.world = ScenarioWorld::Sandbox; // flat ground: body-local +y is up
+    s.args = { "--day" };
     s.timeout = 380.0;
     s.step("place the soil and rock patches", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
