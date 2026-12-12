@@ -1009,20 +1009,20 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
 
 // (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
 TEST(Survival, FoodShelfLifeAndRotItem) {
-    EXPECT_EQ(Survival_ShelfDays("berries"), 2);
-    EXPECT_EQ(Survival_ShelfDays("bread"), 10);
-    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 1);
-    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 30);
-    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 4);
-    EXPECT_EQ(Survival_ShelfDays("egg"), 14);
-    EXPECT_EQ(Survival_ShelfDays("milk"), 5);
-    EXPECT_EQ(Survival_ShelfDays("cactus"), 20);
-    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 20);
+    EXPECT_EQ(Survival_ShelfDays("berries"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 20);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 2);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 60);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 8);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 28);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 10);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 40);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 40);
     EXPECT_EQ(Survival_ShelfDays("stone"), 0);
     EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
     EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
     ASSERT_TRUE(gFoodShelfDays);
-    EXPECT_EQ(gFoodShelfDays("berries"), 2);
+    EXPECT_EQ(gFoodShelfDays("berries"), 4);
     EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
     UnitTest::EnsureItemDB();
     EXPECT_NE(itemDB.find("rot"), nullptr);

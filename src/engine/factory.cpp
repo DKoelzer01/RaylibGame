@@ -6342,7 +6342,7 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ps->machines[0].in[0] = Stack{};
     InsertInto(chest, meat, 2, false, b);
     TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 72000); // raw_meat 1 day, lazy fill
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000); // raw_meat 2 days, lazy fill
     // Save round trip
     const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_fresh_test.txt").string();
     FILE* f = fopen(path.c_str(), "w+");
@@ -6360,7 +6360,7 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ApplyLayout(layout);
     ps = FindPlot(9, 5);
     ASSERT_TRUE(ps);
-    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 72000);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000);
     plots.clear(); plotIndexDirty = true;
 }
 #endif
