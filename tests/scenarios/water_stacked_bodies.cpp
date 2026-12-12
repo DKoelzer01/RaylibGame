@@ -94,6 +94,11 @@ SCENARIO("water/stacked-bodies") {
         c.gt("stack stands at depth (m)", S.depth, 0.4);
         c.lt("stack stays below the wall top (m)", S.depth, 1.4);
         c.metric("volume held (m^3)", held, "m^3", false);
+        for (float r : { 2.0f, 3.0f, 5.0f }) { // where the rest went: the same column widened (diagnostics)
+            const double v = Fluid::VolumeIn(*c.body, at((S.base.x + 4) * kCellSize, gy + 1.0f, (S.base.z + 4) * kCellSize),
+                                             axis(1, 0, 0), axis(0, 1, 0), axis(0, 0, 1), { r, 2.0f, r });
+            c.metric(TextFormat("volume within %.0f m of the pen's middle (m^3)", r), v, "m^3", false);
+        }
         c.metric("fluid volume in the world (m^3)", Fluid::GetStats().volume, "m^3", false);
         return true;
     });
