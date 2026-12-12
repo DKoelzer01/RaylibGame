@@ -234,6 +234,7 @@ void ResearchGate_InstallTierGate() { // (#1271 L6b-2) tiers 3-7 close on their 
         if (ResearchGate_TierGatesOnMilestones(tier)) return !ResearchGate_Milestone(tier) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier); // (#3770) the switch: N of the tier's lines; a switched tier with no table stays on tasks
         return tier < kFirstMilestoneTier || tier > kLastMilestoneTier || (tier > kRequiredMilestoneTier && !ResearchGate_Milestone(tier)) || ResearchGate_MilestoneMet(ResearchGate_Team(), tier);
     };
+    gQuestTierOnMilestones = [](int tier) { return ResearchGate_On() && ResearchGate_TierGatesOnMilestones(tier); }; // (#3770) a milestones tier's tasks do not gate
 }
 
 bool ResearchGate_LoadMilestones(const char* path) {
@@ -309,6 +310,8 @@ bool ResearchGate_MilestoneMet(const ResearchState& s, int tier) {
 namespace {
 ResearchState& TeamMut() { return Research_Team(selectedTeam ? selectedTeam : ResearchTab_Team()); }
 void Mark(ResearchState& s, int tier, int line, const std::string& what) {
+    const TierMilestone* m = ResearchGate_Milestone(tier);
+    if (m && line >= 0 && line < (int)m->lines.size() && m->lines[line].persistent) return; // (#3770) a persistent line does not latch on the first pass; phase II decides when it does
     if (!s.milestoneDone.insert({ tier, line }).second) return;
     GameUI_Toast(TextFormat("Tier %d milestone: %s", tier, what.c_str()));
 }
@@ -328,7 +331,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
 
 int ResearchGate_HandIn() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier)) ? ResearchGate_Milestone(tier) : nullptr; // (#3770) a switched tier is marked wherever it is
     if (!m) return 0;
     ResearchState& s = TeamMut();
     int done = 0;
@@ -352,11 +355,11 @@ int ResearchGate_HandIn() {
 
 void ResearchGate_MarkBuild(const std::string& what) {
     ResearchState& s = TeamMut();
-    for (int tier = 3; tier <= 7; ++tier)
-        if (const TierMilestone* m = ResearchGate_Milestone(tier))
-            for (int l = 0; l < (int)m->lines.size(); ++l)
-                for (const MilestoneOption& o : m->lines[l].options)
-                    if (o.kind == "build" && o.what == what) Mark(s, tier, l, m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
+    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-7
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
 }
 
 bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int minutes) {
@@ -372,7 +375,7 @@ bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int 
 // Every 10 s: the current tier's throughput lines, from the statistics' per-minute buckets (machine crafts only).
 void CheckThroughput() {
     const int tier = QuestBook_Tier();
-    const TierMilestone* m = tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier ? ResearchGate_Milestone(tier) : nullptr;
+    const TierMilestone* m = (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier)) ? ResearchGate_Milestone(tier) : nullptr; // (#3770) a switched tier is marked wherever it is
     if (!m) return;
     ResearchState& s = TeamMut();
     bool any = false;
@@ -690,15 +693,26 @@ TEST(ResearchGate, AMilestonesSwitchTierCountsNOfItsLines) {
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
-// (#3770) A line latches on the first pass: marking it twice keeps one entry.
-TEST(ResearchGate, ALatchPassesOnceAndStaysDone) {
+// (#3770) A line latches on the first pass: marking it twice keeps one entry, and a latched line stays
+// done when its check can no longer pass (the team's state is empty). A persistent line does not latch.
+TEST(ResearchGate, ALatchStaysDoneAfterItsCheckGoesFalse) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "3 | Steam | - | text\n"
+        "    gate | milestones\n"
+        "    milestone | deliver steel_plate 50 | a | TEC\n"
+        "    milestone | deliver iron_plate 50 | b | TEC | persistent\n"
+        "    milestone | deliver copper_plate 50 | c | TEC\n", error)) << error;
     ResearchState s;
     Mark(s, 3, 0, "test");
-    Mark(s, 3, 0, "test");
-    Mark(s, 4, 1, "test");
-    EXPECT_EQ(s.milestoneDone.size(), 2u);
+    Mark(s, 3, 0, "test"); // (twice: still one entry)
+    Mark(s, 3, 1, "test"); // (a persistent line: no latch)
+    EXPECT_EQ(s.milestoneDone.size(), 1u);
     EXPECT_EQ(s.milestoneDone.count({ 3, 0 }), 1u);
-    EXPECT_EQ(s.milestoneDone.count({ 4, 1 }), 1u);
+    Mark(s, 3, 2, "test");
+    EXPECT_TRUE(ResearchGate_MilestoneMet(s, 3)) << "2 latched of 3: the count is met although no check can pass now";
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
 // (#3770) The reserved 5th column parses (default "latch") and is never read in step 1.
@@ -742,6 +756,58 @@ TEST(ResearchGate, TasksTierGateBehavesExactlyAsToday) {
     s2.milestoneDone.insert({ 3, 1 });
     EXPECT_TRUE(ResearchGate_MilestoneMet(s2, 3)) << "2 of 2, the core not required";
     EXPECT_FALSE(ResearchGate_MilestoneMet(ResearchState(), 3)) << "0 of 2";
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A milestones tier opens on its count alone.
+TEST(ResearchGate, MilestonesTierOpensOnItsCountNotItsTasks) {
+    GateOn on;
+    const auto prevGate = gQuestTierGate;
+    const auto prevNews = gQuestNews;
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "1 | Copper | - | text\n"
+        "    gate | milestones\n"
+        "    milestone | deliver copper_ingot 20 | a | TEC\n"
+        "    milestone | deliver tin_ingot 10 | b | MAG\n"
+        "    milestone | deliver bronze_ingot 5 | c | EXP\n", error)) << error;
+    ResearchGate_InstallTierGate();
+    ResearchGate_SelectTeam(7);
+    gQuestNews = [](const std::string&) {};
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(1);
+    Research_Team(7).milestoneDone.insert({ 1, 0 });
+    QuestBook_Update();
+    EXPECT_EQ(QuestBook_Tier(), 1) << "1 of 2";
+    Research_Team(7).milestoneDone.insert({ 1, 2 });
+    QuestBook_Update();
+    EXPECT_EQ(QuestBook_Tier(), 2) << "2 of 3 latched";
+    ResearchGate_LoadMilestones(); // (shipped table back)
+    QuestBook_SetTier(1);
+    QuestBook_Update();
+    EXPECT_EQ(QuestBook_Tier(), 1) << "tasks tiers unchanged";
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    gQuestTierGate = prevGate;
+    gQuestNews = prevNews;
+    ResearchGate_LoadMilestones();
+}
+
+TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    const std::string build = "    milestone | build lab_node | a build\n";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n" + build, error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkBuild("lab_node");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 1u) << "switched tier 1 marked";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n" + build, error)) << error; // (no gate line: tasks)
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkBuild("lab_node");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 0u) << "unswitched tier 1 not marked";
+    ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 #endif

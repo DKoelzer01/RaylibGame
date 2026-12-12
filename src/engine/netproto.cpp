@@ -1332,6 +1332,9 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t n = std::min<size_t>(m.working.size(), 4096);
     w.varu(n);
     for (size_t i = 0; i < n; ++i) w.vari(m.working[i]);
+    const size_t na = std::min<size_t>(m.anvils.size(), 256); // (#3913) at most 256 anvils of one plot
+    w.varu(na);
+    for (size_t i = 0; i < na; ++i) { w.vari(m.anvils[i].first); w.str(m.anvils[i].second.substr(0, 64)); }
 }
 bool NetRead(NetReader& r, MsgMachineStates& m) {
     m.body = r.varu(); m.plot = r.u32();
@@ -1339,6 +1342,10 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     if (n > 4096) { r.ok = false; return false; }
     m.working.clear();
     for (uint64_t i = 0; i < n && r.ok; ++i) { const int64_t p = r.vari(); if (p < 0 || p > 1000000) r.ok = false; m.working.push_back((int32_t)p); }
+    m.anvils.clear(); // (#3913)
+    const uint64_t na = r.varu();
+    if (na > 256) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < na && r.ok; ++i) { const int64_t p = r.vari(); std::string n = r.str(64); if (p < 0 || p > 1000000) { r.ok = false; break; } m.anvils.push_back({ (int32_t)p, std::move(n) }); }
     return Done(r);
 }
 // (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
@@ -1706,6 +1713,24 @@ TEST(NetProto, GearBenchSocketOpRoundTrips) {
 
     MsgGearBench seven{ 7, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, sevenOut;
     EXPECT_FALSE(RoundTrip(seven, sevenOut));
+}
+
+TEST(NetProto, MachineStatesAnvilsRoundTrip) {
+    MsgMachineStates a{ 9, 2, { 3, 5 }, { { 7, "iron_bloom" }, { 11, "tool_pickaxe" } } }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    ASSERT_EQ(b.working.size(), 2u);
+    EXPECT_EQ(b.working[0], 3);
+    EXPECT_EQ(b.working[1], 5);
+    ASSERT_EQ(b.anvils.size(), 2u);
+    EXPECT_EQ(b.anvils[0].first, 7);
+    EXPECT_EQ(b.anvils[0].second, "iron_bloom");
+    EXPECT_EQ(b.anvils[1].first, 11);
+    EXPECT_EQ(b.anvils[1].second, "tool_pickaxe");
+
+    MsgMachineStates bare{ 9, 2, {}, {} }, bb;
+    EXPECT_TRUE(RoundTrip(bare, bb));
+    EXPECT_TRUE(bb.working.empty());
+    EXPECT_TRUE(bb.anvils.empty());
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {

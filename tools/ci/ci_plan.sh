@@ -22,11 +22,15 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 integration="${INTEGRATION:-staging}"
 branch="${REF#refs/heads/}"
 nightlyCron="0 5 * * *"
+weeklyCron="0 5 * * 4" # (#3902) the weekly run: Thursday 05:00 UTC, the nightly plus the slow jobs
 tier="" skip=false regression=false why="" kind=""
 case "${EVENT:-workflow_dispatch}" in
     schedule)
         # (user, 2026-11-28) the nightly always runs, so a release candidate is tested even on a quiet day
-        if [ "${SCHEDULE:-}" = "$nightlyCron" ]; then tier=full; regression=true; why="the nightly"; else tier=batch; kind=batch; fi ;;
+        # (#3902) the weekly run adds the regression shards; the nightly no longer runs them
+        if [ "${SCHEDULE:-}" = "$weeklyCron" ]; then tier=full; regression=true; why="the weekly run"
+        elif [ "${SCHEDULE:-}" = "$nightlyCron" ]; then tier=full; why="the nightly"
+        else tier=batch; kind=batch; fi ;;
     push)
         tier=full; why="a push to $branch" ;;
     *)

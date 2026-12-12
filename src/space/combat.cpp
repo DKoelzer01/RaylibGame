@@ -21,6 +21,7 @@
 #include "armour.h"
 #include "skillplay.h"
 #include "skills.h"
+#include "plantedfault.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -229,6 +230,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
     float extra = e.extraAmount;
+    if (PlantedFault("combat-damage-half")) amount *= 0.5f; // (#3715) planted fault: every hit lands at half its amount
     // Away from the source, level with the ground where the player stands.
     Vector3 away = { 0, 0, 0 };
     if (e.hasSource) {

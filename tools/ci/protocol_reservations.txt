@@ -75,3 +75,4 @@ erosion 38 | staging         | #3850 | the B faces' filled levels flood the stor
 102 | gear-3354a-reforge | #3354 | MsgGearBench ops 3 (reroll) and 4 (raise rarity), no affix needed; the range check is the only change
 103 | gear-3354b-transfer | #3354 | MsgGearBench op 5 (affix transfer): a second record (item2 + data2, the target copy) follows the affix field for op 5 only
 104 | gear-3354c-socket | #3354 | MsgGearBench op 6 (socket): no affix, no second record
+105 | staging         | #3913 | MsgMachineStates carries each near plot's anvil workpieces (part, item name)

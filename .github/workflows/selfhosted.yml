@@ -13,8 +13,10 @@ on:
     branches: [develop]
   schedule:
     - cron: "0 5 * * *"     # nightly, 05:00 UTC: tier full (the schedule fires from the default branch's copy of this file)
+    - cron: "0 5 * * 4" # (#3902) the weekly run: Thursday 05:00 UTC
     # The nightly is the only schedule (user, 2026-11-28, #2315): the 4-h batch ("30 0,8,12,16,20 * * *") held a GPU
     # runner for hours five times a day and queued every PR's evidence run behind it. A batch is a manual dispatch now.
+    # The weekly run (#3902) joins it: Thursday 05:00 UTC for the slow scenarios.
   workflow_dispatch:
     inputs:
       ref:
@@ -51,10 +53,22 @@ on:
         default: ""
         type: string
       perf:
-        description: "Also run the report-only perf budgets (full tier; the nightly always does, user 2026-12-10 #3568)"
+        description: "Also run the report-only perf budgets (with tier=full (the weekly run does, user 2026-12-10 #3568, #3902))"
         required: false
         default: false
         type: boolean
+      drawing:
+        description: "Also run the drawing scenarios (the weekly run does, #3902)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
+      pose:
+        description: "Also run the pose twins with tier=full (the weekly run does, #1947, #3902)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -86,8 +100,8 @@ env:
   INTEGRATION: ${{ vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging' }}
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
-  # The nightly still draws them all, so the draw path keeps a daily run under every scenario.
-  RAYLIBGAME_SCENARIO_NO_RENDER: ${{ github.event.schedule == '0 5 * * *' && '0' || '1' }}
+  # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
+  RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
 
 jobs:
   # (#1871) What this run does: its tier, whether a timed run can be skipped (the branch hasn't moved), and for a PR's run
@@ -180,6 +194,8 @@ jobs:
     env:
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
+      WEEKLY: ${{ github.event.schedule == '0 5 * * 4' && '1' || '0' }} # (#3902) the weekly run
+      DRAWING: ${{ inputs.drawing }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
       # (#2121) slow scenarios run in the full tier only (the GPU fluid and drawing scenarios steps below)
       RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
@@ -324,6 +340,7 @@ jobs:
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
           full=0
+          if [ "$TIER" != affected ] && [ "$WEEKLY" != 1 ] && [ "$DRAWING" != 1 ]; then echo "drawing scenarios: weekly run (Thursday) or drawing=1 only (#3902)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
           else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
           if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
@@ -476,7 +493,7 @@ jobs:
       # the rest down with it. The parts share no scenario (no file carries tags from both lists): fluid, frames and factory
       # (~40 min alone), then the rest. (#1768) The two parts run at the same time (both under the shared GPU lock, each with
       # its own output folder and log): the step takes as long as the slower part, not the sum. The pose twins are tagged
-      # `pose` (not `frames`), so they are not in part 1; they run in their own step below, nightly and on integration branches.
+      # `pose` (not `frames`), so they are not in part 1; they run in their own step below, the weekly run (Thursday) or pose=1 (#3902).
       - name: Affected scenarios only (a PR's run, #1871)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AFFECTED != 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
@@ -561,7 +578,7 @@ jobs:
           echo "scenarios ($parts parts, run in parallel):$codes" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $ok -eq 1 ]
       - name: Pose twins (frames/*-pose, rocket/*-pose; the full tier only, #1768, #2121)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.pose == '1') }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 30
         working-directory: ${{ env.RUN }}
@@ -714,7 +731,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && needs.plan.outputs.tier == 'full'
-      && (github.event_name == 'schedule' || inputs.perf)
+      && (github.event.schedule == '0 5 * * 4' || inputs.perf)
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240
@@ -845,7 +862,7 @@ jobs:
   regression:
     name: Regression (--only headless, shard ${{ matrix.shard }}/4)
     needs: [plan, package, linux-cpu, perf] # (#3408) perf's exclusive GPU lock first; a skipped perf is fine (!cancelled)
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871: the nightly, or regression=headless)
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 90
     strategy:

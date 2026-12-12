@@ -614,6 +614,14 @@ namespace {
     struct MachineWatch { Factory::MachineKey key{ 0, 0, -1 }; bool on = false; };
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
+    // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
+    // message to that player. When it says yes, `sent` and `last` become what the message carries.
+    bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
+        if (parts == sent && now == last) return false;
+        sent = parts; last = now;
+        return true;
+    }
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -719,9 +727,11 @@ namespace {
                     std::vector<int> parts = Factory::WorkingParts(b->id, pl->id);
                     std::sort(parts.begin(), parts.end());
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
-                    if (parts == sent) continue;
-                    sent = parts;
+                    std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
+                    auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
+                    if (!StatesOut(sent, parts, lastAnvils, anvils)) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
+                    s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     SendMsg(conn, s);
                 }
             }
@@ -3755,6 +3765,26 @@ TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_FALSE(Build_SameCommit("e5f5f1", "e5f5f132")) << "6 digits: too short to tell commits apart";
     EXPECT_FALSE(Build_SameCommit("unknown", "e5f5f13"));
     EXPECT_TRUE(Build_SameCommit("unknown", "unknown")) << "(unchanged: equal strings match)";
+}
+
+// (#3913) A plot's MachineStates go out when its working parts or its anvil workpieces changed since the last message.
+TEST(HostServer, MachineStatesGoOutWhenTheAnvilsChange) {
+    std::vector<int> sent{ 3, 5 }; const std::vector<int> parts{ 3, 5 };
+    const std::vector<std::pair<int, std::string>> now{ { 7, "iron_bloom" } };
+    std::vector<std::pair<int, std::string>> last = now;
+    EXPECT_FALSE(StatesOut(sent, parts, last, now)) << "neither the parts nor the workpieces changed";
+    const std::vector<std::pair<int, std::string>> struck{ { 7, "iron_ingot" } };
+    EXPECT_TRUE(StatesOut(sent, parts, last, struck)) << "the workpiece on the anvil changed";
+    EXPECT_EQ(last, struck);
+    EXPECT_FALSE(StatesOut(sent, parts, last, struck)) << "and it was sent";
+    const std::vector<std::pair<int, std::string>> none;
+    EXPECT_TRUE(StatesOut(sent, parts, last, none)) << "the workpiece was taken off";
+    EXPECT_TRUE(last.empty());
+    EXPECT_FALSE(StatesOut(sent, parts, last, none));
+    std::vector<int> parts2{ 3 };
+    EXPECT_TRUE(StatesOut(sent, parts2, last, none)) << "only the parts changed";
+    EXPECT_EQ(sent, parts2) << "the parts last sent are recorded";
+    EXPECT_FALSE(StatesOut(sent, parts2, last, none)) << "and nothing goes out again";
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.

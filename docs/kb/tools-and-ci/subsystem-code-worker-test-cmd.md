@@ -1,0 +1,60 @@
+---
+id: tools-and-ci.subsystem-code-worker-test-cmd
+title: code_worker's test_cmd: KIND, builds, verdicts, and the spec's test names
+kind: subsystem
+area: tools-and-ci
+topics: [code_worker, test_cmd, specs, tests]
+sources: [tools/llm-bench/worker.sh, tools/llm-bench/bin/testcmd.sh, tools/llm-bench/bin/mustfail.sh, tools/llm-bench/bin/mini_agent.py, src/space/main.cpp, "#2214", "#2926", "#320"]
+paths: [tools/llm-bench/worker.sh, tools/llm-bench/bin/testcmd.sh, tools/llm-bench/bin/mini_agent.py]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+status: draft
+---
+1. KIND. worker.sh:178-184 reads `.test_cmd` (:180) and labels the job. In order: a test_cmd mentioning `$TESTS`
+   (worker.sh:181) is KIND unit; else one containing `--scenario` (worker.sh:182) is KIND scenario; else one mentioning
+   `$GAME` (worker.sh:183) is KIND game; anything else (scripts, static checks) is KIND plain (worker.sh:184). The
+   comment at worker.sh:178-179 adds that the verdict of a scenario run is read from results.json. KIND lands in
+   task.json (:185-186), and worker.sh:190 passes it through run.sh, so testcmd.sh:5 finds it in the environment. The
+   spec's wording decides the build: `"$TESTS/bin/game_tests --gtest_filter=..."` is unit, `$GAME --scenario x` is
+   scenario, and `cmake --build /cache/out/build` as the whole test_cmd is plain.
+
+2. Builds (testcmd.sh). Plain needs no game build: KIND plain only truncates /run/build-last.log and takes rc=0
+   (testcmd.sh:14-15), so a compile-only check is a build command run as the test_cmd itself. A unit or testwrite job
+   whose shared `/cache/out/build` is warm (`$OUT/build/CMakeCache.txt` exists, :7, :16) also skips the game build
+   (:18); a cold-cache unit job falls to the full build (:19). Then unit, testwrite, mixed and warm re-run
+   `cmake /cache/out/build` and `cmake --build ... --target game_tests` (testcmd.sh:20-25). #2214: game_tests' sources
+   are the .cpp files holding a RAYLIBGAME_UNIT_TESTS block, found at configure time, so without the re-run a file's
+   first test block builds but runs 0 tests (:21-22). A spec needs no "re-run cmake" step: it is testcmd.sh's own work;
+   the re-run-cmake advice in `core.recipe-unit-tests` is for a local build, where nothing configures for you. Scenario
+   and mixed take the full build (:19), then open fd 9 on /gpulock/gpu.lock and take a shared lock, `flock -s -w 1200`
+   (1200 s), and clear /run/scenario-out (testcmd.sh:34). Builds hold one of deweyserver's machine-wide compile slots
+   (/compile-slots, tools/ci/compile_slot.sh, #2706, testcmd.sh:12-13). A failed build prints BUILD FAILED plus up to
+   25 error lines, records `build_failed` in /run/rounds.tsv and exits 2 (testcmd.sh:27-32); mustfail.sh:17 turns that
+   2 into 10, "it fails only to build". `timeout 600` (600 s) wraps the test command only, never the build
+   (testcmd.sh:35).
+
+3. Verdicts. See `tools-and-ci.gotcha-code-worker-runs-scenarios` and `tools-and-ci.contract-scenario-harness`. For
+   scenario and mixed, exit 0 alone proves nothing: #2137, a single-name scenario run exits 0 even when its verdict is
+   FAIL (testcmd.sh:38). testcmd.sh:39-42 counts every results.json under /run/scenario-out and marks non-PASS ones.
+   No results.json means the test_cmd had no --scenario-out, so :43-47 falls back to the log lines
+   `scenario: <name> -> PASS|FAIL (...)`; none at all gives trc=3, "no scenario verdict". Any FAIL gives trc=1
+   (:48). Unit, game and plain take the command's own exit status (:35-36, :54).
+
+4. Compile-only patterns. `$TESTS --gtest_list_tests` mentions `$TESTS`, so worker.sh:181 labels it KIND unit, and it
+   exits 0 on the base, so `must_fail_on_base` must be false: mustfail.sh:13 runs the same testcmd.sh on the base, rc 0
+   becomes exit 11 (:15-16), `test_passes_on_base` (mustfail.sh:4-5). The #2926 refusal does not fire on it:
+   patch_mcp_notest.py:1-12 refuses `--scenario-list`, `--help` and `--version` only when no `--scenario`, `--gtest` or
+   `--test-` is present, and this command contains `--gtest`. `$GAME --test-netproto` is a direct C++ hook, not gtest
+   (main.cpp:634, #320 - no window, no world; it exits 0/1 on the verdict, NetProto_Test() at netproto.cpp:687); worker.sh:183
+   sees `$GAME`, so KIND game -> the full build (testcmd.sh:19).
+
+5. The spec's test names. run.sh:86 passes `STRICT_TESTS="${STRICT_TESTS:-1}"` into the container, so strict checks on
+   by default. mini_agent.py:59-60 extracts TEST and SCENARIO names from the spec text; a name not in the base (:61-62,
+   git grep :192-196) must appear in the diff's added lines (:198-210) or the job ends `tests_missing`; a spec asking
+   for tests without naming them needs at least one added test line (:63-64, :208-209). worker.sh:187 appends the
+   model-rules block (worker-rules.md:12-29) to every spec, and its :15 line carries literal example tokens that the
+   extraction matches - a docs or tooling spec quoting them is held to them.
+
+See also: `tools-and-ci.gotcha-code-worker-runs-scenarios`, `tools-and-ci.contract-scenario-harness`,
+`tools-and-ci.invariant-cmake-globs`, `tools-and-ci.gotcha-must-fail-tooling-tests`, `core.recipe-unit-tests`.
