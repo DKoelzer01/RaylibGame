@@ -9,8 +9,8 @@
 #include <unordered_set>
 #include <vector>
 
-enum Role { kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCount };
-struct FurnitureEntry { PartType type; Role role; };
+enum SettlementRole { kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCount };
+struct FurnitureEntry { PartType type; SettlementRole role; };
 constexpr FurnitureEntry kFurniture[] = { // data-driven
     { PartType::Bed, kRoleBedroom },
     { PartType::Anvil, kRoleWorkshop }, { PartType::Kiln, kRoleWorkshop },
@@ -23,7 +23,7 @@ struct SettlementRoom {
     int cells = 0;
     Int3 seed{};
     int doors = 0; // distinct door cells sharing a face with a member cell
-    Role role = kRoleNone;
+    SettlementRole role = kRoleNone;
     int furniture[kRoleCount] = {}; // distinct part count per role
 };
 
@@ -113,13 +113,13 @@ inline std::vector<SettlementRoom> Settlement_FindRooms(const Plot& plot) {
                         }
                     }
                 }
-                // Role: the strictly largest count; a tie keeps the earlier table order.
-                Role best = kRoleNone;
+                // SettlementRole: the strictly largest count; a tie keeps the earlier table order.
+                SettlementRole best = kRoleNone;
                 int bestCount = 0;
                 for (int i = 1; i < kRoleCount; ++i) {
                     if (r.furniture[i] > bestCount) {
                         bestCount = r.furniture[i];
-                        best = (Role)i;
+                        best = (SettlementRole)i;
                     }
                 }
                 r.role = best;
