@@ -5,6 +5,7 @@
 #include "navigation.h"
 #include "research.h"
 #include "teamquests.h"
+#include "tome.h"
 
 #include <cstring>
 #include <sstream>
@@ -76,6 +77,11 @@ void TeamStore_ApplyFromHost(int team, const std::string& text) {
 }
 int TeamStore_LocalTeam() { return localTeam; }
 void TeamStore_ResetLocalTeam() { localTeam = 0; }
+
+void TeamStore_Forget(int team) {
+    for (const Section& s : kSections) if (s.load) s.load(team, ""); // (the map saves with the team's book: no load)
+    Tome_SetTeamText(team, "");
+}
 
 void TeamStore_SaveTeam(FILE* f, int team) {
     for (const Section& s : kSections) {
@@ -291,6 +297,25 @@ TEST_F(TeamStoreTest, NListsTheTeamsBlueprintsFirst) {
     EXPECT_EQ(list.front().team, team);
     EXPECT_EQ(list.front().parts.size(), 2u);
     for (size_t i = 1; i < list.size(); ++i) EXPECT_EQ(list[i].team, 0) << "then files: the player's and the presets";
+}
+
+TEST_F(TeamStoreTest, AnEmptiedTeamsStoresAreForgotten) {
+    const int team = 9401, other = 9402;
+    ResearchState& a = Research_Team(team);
+    a.done = {"smelting"};
+    a.queue = {"steam_power"};
+    Blueprint_AddToTeam(team, kTower);
+    Tome_Team(team).pages.insert("far_sight");
+    Research_Team(other).done = {"basic_tools"};
+    ASSERT_FALSE(TeamStore_Text(team).empty());
+    ASSERT_FALSE(Tome_Team(team).pages.empty());
+
+    TeamStore_Forget(team);
+    EXPECT_TRUE(TeamStore_Text(team).empty());
+    EXPECT_EQ(Research_TeamText(team), "");
+    EXPECT_EQ(Blueprint_TeamCount(team), 0);
+    EXPECT_TRUE(Tome_Team(team).pages.empty());
+    EXPECT_EQ(Research_Team(other).done.count("basic_tools"), 1) << "another team untouched";
 }
 
 TEST_F(TeamMapTest, PinsAreTheTeamsAndReachItsMembers) {
