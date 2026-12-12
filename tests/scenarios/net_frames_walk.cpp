@@ -43,7 +43,7 @@ struct State {
 }
 
 static void BuildWalk(ScenarioDef& s) {
-    s.tags = { "multiplayer", "net", "frames" };
+    s.tags = { "multiplayer", "net" }; // (not "frames": the runner's frames step takes that tag, the net step takes "net")
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_FRAMES", "1" } };
     s.args = { "--host", "saves/scenario-net-frames-walk.sav", "--port", std::to_string(kPort) };
