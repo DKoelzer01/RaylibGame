@@ -1,5 +1,5 @@
-// water/stacked-bodies: two 3 m^3 pours into a stone-brick pen (a ring of cubes, 8 x 8 plot cells, 0.5 m cells, 1.5 m high)
-// on the sandbox's flat ground, the second on top of the first. The stack must hold its volume and stand at depth: the
+// water/stacked-bodies: two 3 m^3 pours into a stone-brick pen (a floor and a ring of cubes, 8 x 8 plot cells, 0.5 m cells,
+// walls 1.5 m high) raised 1 m over the sandbox's flat ground, the second on top of the first. The stack must hold its volume and stand at depth: the
 // water is read from the simulation's own bricks (Fluid::VolumeIn) and from the published field (WaterField::CellFill).
 // Evaporation is off (RAYLIBGAME_FLUID_NOEVAP=1); the pour runs on fluid time (ticks x 25 ms), so a slow machine skips
 // ticks instead of timing out. Headless: nothing here looks at the screen.
@@ -28,7 +28,7 @@ struct State {
 } S;
 Vector3 at(float x, float y, float z) { return S.plot->toBody({ x, y, z }); } // plot metres -> body-local
 constexpr int kFloor = 8; // the pen's cells across (4 m)
-float Ground() { return S.base.y * kCellSize; } // the ground the plot's cell (0,0,0) stands on (plot metres)
+float Ground() { return (S.base.y + 1) * kCellSize; } // the top of the pen's floor (plot metres)
 // The plot's axes in body-local space: the plot stands on a sphere, so the box VolumeIn reads must follow its tilt.
 Vector3 axis(float x, float y, float z) { return Vector3Normalize(Vector3Subtract(at(x, y, z), at(0, 0, 0))); }
 // Pour 6 x 0.5 m^3 (one a second), then wait 20 s of fluid time from the moment the pour is in the ledger.
@@ -61,18 +61,19 @@ SCENARIO("water/stacked-bodies") {
         S.plot = c.body->plots->plotFor(feet, 0.0f, true);
         S.base = S.plot->cellAt(S.plot->toPlot(feet));
         S.base.x -= 4; S.base.z += 12; // the pen's low corner: 8 x 8 cells around the player's cell, 6 m ahead of him
+        S.base.y += 2; // 1 m up, clear of the ground (the terrain leaks water into a pen built on it)
         S.l0 = Fluid::GetLedger();
         const float gy = Ground();
         S.spot = at((S.base.x + 4) * kCellSize, gy + 0.3f, (S.base.z + 4) * kCellSize); // the pen's middle, 0.3 m over the ground
         const uint8_t mat = (uint8_t)std::max(0, BuildMaterialForItem("stone_brick"));
         int placed = 0;
-        for (int y = 0; y <= 2; ++y) // 3 cubes high (1.5 m), so the stack can stand without spilling
+        for (int y = 0; y <= 3; ++y) // a floor, then 3 cubes of wall (1.5 m), so the stack can stand without spilling
             for (int x = 0; x < kFloor; ++x)
                 for (int z = 0; z < kFloor; ++z) {
-                    if (x != 0 && x != kFloor - 1 && z != 0 && z != kFloor - 1) continue; // the ring: the wall only
+                    if (y > 0 && x != 0 && x != kFloor - 1 && z != 0 && z != kFloor - 1) continue; // above the floor: the ring only
                     placed += S.plot->place(Part{ PartType::Cube, { S.base.x + x, S.base.y + y, S.base.z + z }, 0, mat }) >= 0;
                 }
-        c.eq("wall cubes placed", placed, 84.0);
+        c.eq("floor and wall cubes placed", placed, 64.0 + 3 * 28.0);
         return true;
     });
     s.step("pour body 1, 3 m^3", 90.0, [](ScenarioCtx& c) { return PourAndSettle(c, S.pours1, "the first"); });
