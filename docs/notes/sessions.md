@@ -54,6 +54,12 @@ through). Every other rule here applies. A local model knows less and guesses mo
 - **`lane-ready` is the user's gate.** It is NOT the PR label `ready` (the merge bot's merge gate). Only the user or
   the planner labels issues `lane-ready`. These are never pulled: `needs decision`, `needs repro`, `needs playtest`,
   `deferred`, `fixed in open PR`, `tracking`. The issue index refreshes every 15 min.
+- **Requested or autonomous (user, 2026-12-13, for the spend split):** every lane task records whether the user asked
+  for it, in its links: `links={"requested_by_user": true, "ask": "<card / board id / issue comment / short quote>"}`
+  when it comes from a user card, ruling or the user's own words (also when a session relays them), else
+  `{"requested_by_user": false}`. A follow-up a task spawns on its own (fix-ups, merge joins, conflict and CI repairs,
+  knowledge-card upkeep, auto-pulled issues) is `false` unless the user asked for it. Steps of an epic the user asked for
+  are `true`. The server joins pipeline turns to their task to split Claude spend into requested and autonomous.
 - **Task state:** `lane_task_update(id, state, note="<one line>", links={...})`. States are queued, in_progress,
   review (applied or PR open, waiting on CI or the merge bot), blocked (the note says why), done, dropped. Link every
   delegate, batch, job and PR as you create it (`links={"delegates": [...], "batches": [...], "jobs": [...], "pr": N}`):
