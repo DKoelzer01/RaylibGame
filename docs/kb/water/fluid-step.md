@@ -4,7 +4,7 @@ title: How a fluid tick runs: clock, job, kernel, publish, sleep
 kind: subsystem
 area: water
 topics: [fluids, jobs, threads, gpu]
-sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:TicksDue, src/engine/fluid.cpp:GpuInit, src/engine/fluidkernel.h:FluidKernel::Substep, "#366", "#1425", "#654", "#674", "#675"]
+sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:TicksDue, src/engine/fluid.cpp:GpuInit, src/engine/fluidkernel.h:FluidKernel::Substep, "#366", "#1425", "#654", "#674", "#675", "#747"]
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
@@ -15,6 +15,13 @@ status: reviewed
 only when the last one finished (`running`); a long frame runs the ticks that fell due in one job (`TicksDue`, at most
 `kMaxCatchUp` = 8 ticks = 0.2 s; the leftover is capped at 0.1 s, so under load the water falls behind wall time).
 In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and the frame waits for the step.
+
+**Barrier waits.** `Fluid::WaitIdle` and every `ParallelParts` barrier wait through `SpinWaitBackoff` (jobsystem.h):
+yield up to `kBackoffYields` times, then pause-spin rounds (x86 `pause`, one `yield` per round) until done - it never
+sleeps and never blocks on an OS wait, so a wait ends within one pause round of the last worker finishing, and the
+periodic yield keeps a capped pool's spin off the core (#747). A `sleep_for` shorter than one Windows timer tick costs
+the whole tick (~15.6 ms measured): PR #4095's 50 us sleep steps made the ~15 fan-outs a tick do cost 231 ms instead
+of 35 ms, which is why the helper never sleeps.
 
 **Per tick.**
 1. `Update` (main thread): `CrustLava`, `UpdatePartSnaps` (build parts as solid), then decides if there is work
@@ -47,6 +54,10 @@ moving neighbours wake it (`Touch`). `steady` (stable levels, net current over `
 GPU-only: since #674 the guard is `!lockstep`, so CPU mode marks it too; lockstep pins `kSteadyNet` to its default
 (`water.invariant-cpu-settle-net-current`). Sleeping bricks give their GPU slot back after
 `kSlotKeepTicks` = 80 ticks (2 s).
+The slot release itself - the `// Release walk` in `CpuTickPersistent` (fluid.cpp), which returns bricks idle past
+`kSlotKeepTicks` to `cpuFree` - stays serial on purpose: it walks the `cpuOwners` table and mutates shared
+slot-allocation state (`cpuOwners`, `cpuFree`, `cpuNbrDirty`, `Brick::cpuSlot`) under `simMx`, not per-cell numeric
+work, so a fan-out would add a barrier per tick and buy nothing.
 
 **Drying.** Kernel (awake bricks): a resting film under the kind's spread limit loses a unit about every 20 s
 (`kEvapEvery` = 2400 substeps). Host (sleeping bricks, every 2 s): specks of 1-2 units go; every 20 s films and puddles

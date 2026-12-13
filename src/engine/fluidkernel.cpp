@@ -880,6 +880,7 @@ struct Pass {
 
 bool gPassTiming = false;
 double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
+double gPassBusyMs[4] = { 0.0, 0.0, 0.0, 0.0 }; // #747 census: summed per-slot busy ms per pass, only while gPassTiming
 
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
@@ -889,35 +890,48 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const int n = (int)list.size();
     if (n == 0) return;
     const int parts = std::max(1, std::min(n, CpuThreads()));
-    auto run = [&ps, &list, &g, n, parts](int part) {
+    std::vector<double> busy; // #747 census: per-slot busy ms while gPassTiming, empty otherwise
+    auto run = [&ps, &list, &g, &busy, n, parts](int part) {
+        const bool t = !busy.empty(); // each list position i is owned by exactly one part (the i += parts split), so busy[i] writes never race
         for (int i = part; i < n; i += parts) {
             const int slot = list[i];
             const uint64_t on = g.gon[slot];
-            if (on == ~0ull) { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); continue; }
-            for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
-                if ((on >> grp) & 1ull)
-                    for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
+            const long long b0 = t ? std::chrono::steady_clock::now().time_since_epoch().count() : 0; // ns, for the busy time (ms)
+            if (on == ~0ull) { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); }
+            else {
+                for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
+                    if ((on >> grp) & 1ull)
+                        for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
+            }
+            if (t) busy[i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0; // ns -> ms
         }
     };
     if (!gPassTiming) { ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); return; } // (#1671) no hang with one worker
+    busy.assign((size_t)n, 0.0);
     const auto t0 = std::chrono::steady_clock::now();
     ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid);
     gPassMs[pass] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double sum = 0.0;
+    for (double v : busy) sum += v;
+    gPassBusyMs[pass] += sum;
 }
 
 } // namespace
 
-void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) gPassMs[k] = 0.0; }
+void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
+void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
     // without asking whether they are processed), then per processed slot its face records and its wet groups.
-    std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0);
     const int n = (int)list.size();
-    if (n == 0) { g.groupsFull = false; return; }
+    if (n == 0) { std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0); g.groupsFull = false; return; }
     const int parts = std::max(1, std::min(n, CpuThreads()));
-    auto run = [&g, &list, n, parts](int part) {
+    auto run = [&g, &list, n, parts, slots](int part) {
+        const size_t lo = (size_t)slots * (size_t)part / (size_t)parts * 4096;       // (#747) the delta zero-fill rides
+        const size_t hi = (size_t)slots * (size_t)(part + 1) / (size_t)parts * 4096; // the fan-out: one contiguous
+        std::fill(g.delta.begin() + lo, g.delta.begin() + hi, 0);                    // slot slice (4096 cells each) per part
         for (int i = part; i < n; i += parts) {
             const int s = list[i];
             std::fill(g.faceN.begin() + (size_t)s * 4096 * 2, g.faceN.begin() + (size_t)(s + 1) * 4096 * 2, Vec4{});
@@ -1116,6 +1130,29 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     for (size_t i = 4096; i < g.a.size(); ++i) inLater += g.a[i] & 255u;
     EXPECT_GT(moved, 0) << "the water left the dam";
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
+}
+
+TEST(FluidKernel, DryCellSkipIsBitIdentical) {
+    // The same mixed wet / dry / solid fixture run twice: once with the dry-cell skip (#747, the default path), once
+    // over every cell (groupsFull = true before every Substep). The result must be bit-identical (#747).
+    const Params p = WaterParams();
+    Grid skip = DamBreak(2, true);
+    Grid full = DamBreak(2, true);
+    const std::vector<int> list = AllSlots(2);
+    BeginTick(skip, list, 2);
+    BeginTick(full, list, 2);
+    for (int k = 0; k < 40; ++k) {
+        Substep(skip, p, list);
+        if (k == 0) EXPECT_NE(skip.gon[1], ~0ull) << "brick 1 has dry groups: the skip is active";
+        full.groupsFull = true; // BeginTick and every Substep clear it; the full path needs it every substep
+        Substep(full, p, list);
+    }
+    for (size_t i = 0; i < skip.a.size(); ++i)
+        ASSERT_EQ(skip.a[i], full.a[i]) << "cell " << i << " after 40 substeps";
+    for (size_t i = 0; i < skip.pr.size(); ++i) ASSERT_EQ(skip.pr[i], full.pr[i]) << "pr " << i;
+    for (size_t i = 0; i < skip.prN.size(); ++i) ASSERT_EQ(skip.prN[i], full.prN[i]) << "prN " << i;
+    EXPECT_EQ(skip.flags[0], full.flags[0]);
+    EXPECT_EQ(skip.flags[1], full.flags[1]);
 }
 
 // (#747) apply fast path identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_APPLY_FAST=0 vs unset, column and face modes, DamBreak rig.
@@ -1624,6 +1661,24 @@ TEST(FluidKernel, HeadNowReuseKeepsTheSimHash) {
     for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
     for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
     EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
+}
+// (#747) The delta zero-fill moved into BeginTick's fan-out is bit-identical: after BeginTick every delta cell in
+// [0, slots * 4096) is zero, including slots the list does not name; then one tick (3 substeps) over a 4-brick
+// DamBreak scene and the FNV-1a hash of every cell (g.a) and head (g.pr). A guard: the pinned hash passes on the
+// base too by design (precedent: HeadNowReuseKeepsTheSimHash, SolidCellFacePStaysZero) - the change moves no bit.
+TEST(FluidKernel, BeginTickDeltaFillIsBitIdentical) {
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(4, false);
+    const std::vector<int> list = AllSlots(4);
+    std::fill(g.delta.begin(), g.delta.begin() + (size_t)4 * 4096, 7); // dirty first: the slices must cover every cell
+    BeginTick(g, list, 4);
+    for (size_t i = 0; i < (size_t)4 * 4096; ++i) ASSERT_EQ(0, g.delta[i]) << "delta cell " << i << " not zeroed";
+    for (int k = 0; k < 3; ++k) Substep(g, p, list);
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 665546769507321091ull) << "hash of g.a and g.pr after one tick";
 }
 // Film evaporation (#3681): a uniform 10-unit film rests on the floor.
 static Grid FilmGrid(int fill) {

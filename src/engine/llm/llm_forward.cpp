@@ -463,9 +463,9 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         std::vector<float> A(T * qDim);  // attention output of every row
         for (size_t t = 0; t < T; ++t)
             Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, XN.data() + t * hidden);
-        Llm_MatMat(layer.q, path, 0, qDim, T, XN.data(), Q.data());
-        Llm_MatMat(layer.k, path, 0, kvDim, T, XN.data(), K.data());
-        Llm_MatMat(layer.v, path, 0, kvDim, T, XN.data(), V.data());
+        Llm_MatMat(layer.q, path, 0, qDim, T, XN.data(), Q.data(), pool);
+        Llm_MatMat(layer.k, path, 0, kvDim, T, XN.data(), K.data(), pool);
+        Llm_MatMat(layer.v, path, 0, kvDim, T, XN.data(), V.data(), pool);
 
         for (size_t t = 0; t < T; ++t) {
             float* q = Q.data() + t * qDim;
@@ -537,7 +537,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
 
         // Batched o projection: row t's attention ran before any H update, and no attention reads H.
         std::vector<float> O(T * hidden);
-        Llm_MatMat(layer.o, path, 0, hidden, T, A.data(), O.data());
+        Llm_MatMat(layer.o, path, 0, hidden, T, A.data(), O.data(), pool);
         for (size_t t = 0; t < T; ++t) {
             LoraAt(ad, l, 3, path, A.data() + t * qDim, O.data() + t * hidden);
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += O[t * hidden + i] * m.residScale;
@@ -547,8 +547,8 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         for (size_t t = 0; t < T; ++t)
             Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, XN.data() + t * hidden);
         std::vector<float> G(T * ffn), U(T * ffn), A2(T * ffn);
-        Llm_MatMat(layer.gate, path, 0, ffn, T, XN.data(), G.data());
-        Llm_MatMat(layer.up, path, 0, ffn, T, XN.data(), U.data());
+        Llm_MatMat(layer.gate, path, 0, ffn, T, XN.data(), G.data(), pool);
+        Llm_MatMat(layer.up, path, 0, ffn, T, XN.data(), U.data(), pool);
         for (size_t t = 0; t < T; ++t) {
             const float* xrow = XN.data() + t * hidden;
             LoraAt(ad, l, 4, path, xrow, G.data() + t * ffn);
@@ -557,7 +557,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
                 A2[t * ffn + i] = Llm_Silu(G[t * ffn + i]) * U[t * ffn + i];
         }
         std::vector<float> DN(T * hidden);
-        Llm_MatMat(layer.down, path, 0, hidden, T, A2.data(), DN.data());
+        Llm_MatMat(layer.down, path, 0, hidden, T, A2.data(), DN.data(), pool);
         for (size_t t = 0; t < T; ++t) {
             LoraAt(ad, l, 6, path, A2.data() + t * ffn, DN.data() + t * hidden);
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += DN[t * hidden + i] * m.residScale;

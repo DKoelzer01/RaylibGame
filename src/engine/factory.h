@@ -104,6 +104,10 @@ struct FactoryStats {
     double meanTickMs = 0.0, p99TickMs = 0.0, worstRecentMs = 0.0, cmdMs = 0.0, tickOnlyMs = 0.0, viewMs = 0.0;
 };
 
+// (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
+struct FactoryLayoutStats { long layoutPartsScanned = 0; };
+FactoryLayoutStats& Factory_LayoutStats();
+
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
 // used by machines (crafts, fuel burnt) and put in and taken out by players, per minute over a window and in total; per
 // machine kind: how many there are, their status now, ticks spent in each status, EU made and used per tick.

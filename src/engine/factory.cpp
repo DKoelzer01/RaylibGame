@@ -24,6 +24,7 @@
 #include "scene.h"
 #include "envflag.h"
 #include "plantedfault.h"
+#include "profiler.h"
 #include <raymath.h>
 
 #include <raylib.h>
@@ -3158,6 +3159,8 @@ void Factory::Reset() {
     RotationSources_Reset(); // (#1270)
 }
 
+FactoryLayoutStats& Factory_LayoutStats() { static FactoryLayoutStats s; return s; } // (#3564)
+
 void Factory::Sync(Scene& world) {
     if (!running) Start();
     static double lastNear = 0.0;
@@ -3173,6 +3176,7 @@ void Factory::Sync(Scene& world) {
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
             if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+                PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
                 sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
@@ -3192,6 +3196,7 @@ void Factory::Sync(Scene& world) {
                     L.structures.push_back(std::move(s));
                 }
                 for (size_t i = 0; i < pl->parts.size(); ++i) {
+                    ++Factory_LayoutStats().layoutPartsScanned; // (#3564) every part the scan looks at
                     const Part& part = pl->parts[i];
                     if (part.type == PartType::Count) continue;
                     if (part.type == PartType::MbController || part.type == PartType::MbHatch) { // (#1429 PR 4) machines of the factory

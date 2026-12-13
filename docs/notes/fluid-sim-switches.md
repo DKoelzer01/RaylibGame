@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 50 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 51 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -42,6 +42,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | RAYLIBGAME_WATER_HF_HANDOVER | off | a column's records redraw where a tile changed hands | no | no |
 | RAYLIBGAME_WATER_SHUT | on | a partly solid cell keeps its ground share (#454) | yes | no |
 | VOLDBG | off | prints the cells it summed, per query | no | no |
+| RAYLIBGAME_FLUID_CENSUS | off | prints a read-only census of the CPU tick (brick classes, active cells, wake reasons, per-pass busy vs wall; #747) | no | no |
 | RAYLIBGAME_FLUID_DEBUG | off | the debug view's per-cell colouring | no | no |
 | RAYLIBGAME_FLUID_DIAG | off | reports what holds leftover water; off (#3895) | no | no |
 | RAYLIBGAME_FLUID_APPLY_FAST | on | the apply pass's early-outs and hoists (A/B; =0 restores the old pass-2 path, #747) | no | no |

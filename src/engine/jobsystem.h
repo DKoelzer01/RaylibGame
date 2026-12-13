@@ -2,6 +2,7 @@
 #define JOBSYSTEM_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -73,6 +74,39 @@ private:
     bool lowPriority = true;           // #387: workers below normal priority (RAYLIBGAME_JOB_PRIORITY=normal: off)
 };
 
+// (#747) The two waits SpinWaitBackoff performs, in one place so a test can inject a counting policy. Nothing here
+// sleeps: on Windows a sleep_for shorter than one timer tick costs the whole tick (~15.6 ms measured), which made the
+// 50 us sleep steps cost more than the unbounded yield spin they replaced (#747).
+struct SpinPolicy {
+    static void Yield() { std::this_thread::yield(); }
+    static void Pause() {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause(); // the pause hint: frees the SMT sibling while spinning
+#endif
+    }
+};
+
+// (#747) Bounded-backoff spin wait, the shape both ParallelParts' barrier and Fluid::WaitIdle use: yield up to
+// kBackoffYields times, then spin on Pause - kPauseSpins spins per round, one Yield per round - until done(). It
+// never sleeps and never blocks on an OS wait, so the wait ends within one pause round of the last worker finishing
+// (#747). Returns the yields executed before done() was true (kBackoffYields: the pause phase caught it). It only
+// waits - who runs what never changes.
+template <class Done, class Policy = SpinPolicy> inline int SpinWaitBackoff(Done&& done) { // a template: no std::function heap allocation per barrier
+    constexpr int kBackoffYields = 64;
+    for (int i = 0; i < kBackoffYields; ++i) {
+        if (done()) return i;
+        Policy::Yield();
+    }
+    constexpr int kPauseSpins = 1024; // a round is tens of microseconds of pause on x86
+    for (;;) {
+        for (int i = 0; i < kPauseSpins; ++i) {
+            if (done()) return kBackoffYields;
+            Policy::Pause();
+        }
+        Policy::Yield();
+    }
+}
+
 // Runs fn(0) .. fn(parts - 1), spread over the pool and the calling thread, and returns when all are done. Safe to call
 // from inside a pool job (#1671): the caller and the helper jobs pull parts from one counter, so the caller does whatever
 // no worker picks up - with a single worker busy running the caller, or after clearQueued dropped the helpers, it simply
@@ -86,7 +120,7 @@ inline void ParallelParts(JobSystem& js, int parts, const std::function<void(int
     auto pull = [](Shared& s, int n) { for (int p; (p = s.next.fetch_add(1)) < n;) { (*s.fn)(p); s.done.fetch_add(1); } };
     for (int k = 1; k < parts; ++k) js.submit(priority, [sh, parts, pull] { pull(*sh, parts); }, false, tag);
     pull(*sh, parts);
-    while (sh->done.load() < parts) std::this_thread::yield(); // only parts a worker is running right now remain
+    SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; }); // only parts a worker is running right now remain (#747)
 }
 
 #endif

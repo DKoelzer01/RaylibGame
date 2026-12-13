@@ -4,7 +4,7 @@ title: The job system: one shared worker pool with priorities
 kind: subsystem
 area: core
 topics: [threads, jobs, workers]
-sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671", "#4089"]
+sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671", "#747", "#4089"]
 paths: [src/engine/jobsystem.h, src/engine/jobsystem.cpp, src/engine/world.h]
 confidence: code-verified
 supersedes: []
@@ -26,7 +26,11 @@ status: reviewed
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
   when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker). Parts must write
-  disjoint data.
+  disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then pause-spin rounds (x86
+  `pause`, one `yield` per round) until done - it never sleeps, because on Windows a `sleep_for` shorter than one timer
+  tick costs the whole tick (~15.6 ms measured) and PR #4095's 50 us sleep steps cost more than the unbounded yield
+  spin they replaced (#747). `Fluid::WaitIdle`
+  (fluid.cpp) waits the same way.
 
 **Rules**
 - Jobs must not touch raylib or GL: workers produce CPU data, the main thread uploads it (`core.gl-main-thread`).
@@ -51,6 +55,14 @@ the foreground drain takes proportionally longer and the ring starves near 0% th
 not a deadlock (`ParallelParts` self-pulls, jobsystem.h; the RingCollect job is submitted at priority 0, world.cpp).
 The loading screen's budget is wall clock, set in main.cpp's loading branch: `RAYLIBGAME_LOAD_TIMEOUT_S` (#2436)
 overrides it, then the scenario default (#2586) and the preparing/play defaults.
+
+**Fan-out cost of one CPU fluid tick (#747).** A CPU tick fans out about fifteen times (12 `RunPass` + `BeginTick` + pack/unpack, then the publish passes on top): the slot-table pack and
+unpack (`ParallelSlots`, fluid.cpp), `FluidKernel::BeginTick`, four `RunPass` per substep over `kSubsteps` substeps
+(fluidkernel.cpp), and the publish passes (fluid.cpp). Each fan-out ends in the caller's barrier wait. With the pool
+at its cap (`CpuThreads() - 1` workers, jobsystem.cpp) and `ParallelParts` called from inside a pool job (the fluid
+path `RunJob` -> `CpuTick`), the calling worker is one of the cap: parts = N wants N - 1 helpers plus the caller, so
+only N - 2 workers are free and the last helper queues while the caller waits - the single-worker case of #1671
+generalised. The dry-cell skip (#747) cut the work per fan-out, not the fan-out count.
 
 **Other threads** are not this pool (`core.threads`): the factory's own thread and workers, audio, the log flusher,
 world generation's own `std::thread` teams.

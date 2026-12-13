@@ -14,6 +14,11 @@ LlmIsa Llm_IsaActive();      // Llm_IsaSupported() capped by env RAYLIBGAME_LLM_
 bool Llm_IsaSet(LlmIsa isa); // false and no change if isa > Llm_IsaSupported()
 float Llm_DotRowQIsa(LlmIsa isa, uint32_t quant, const uint8_t* wrow, uint64_t n, const void* act); // like Llm_DotRowQ
 float Llm_DotRowQFast(uint32_t quant, const uint8_t* wrow, uint64_t n, const void* act);            // with Llm_IsaActive()
+// acts: ntok consecutive LlmQ8Block arrays of n/32 blocks (token t at acts + t*(n/32)); y[t*yStride] for every t.
+void Llm_DotRowsQ8_0_Scalar(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y, uint64_t yStride);
+void Llm_DotRowsQ8_0_Isa(LlmIsa isa, const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                         uint64_t yStride);
+void Llm_DotRowsQ8_0(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y, uint64_t yStride);
 // Kernels. wrow: weight row bytes (Q8_0 34 B/32 elems, Q6_K 210 B/256, Q4_K 144 B/256); n multiple of the block size;
 // act: LlmQ8Block* (Q8_0) or LlmQ8KBlock* (Q6_K, Q4_K).
 #ifdef LLM_X86_KERNELS
@@ -23,4 +28,7 @@ float Llm_DotQ4_K_Avx2(const uint8_t* wrow, uint64_t n, const void* act);
 float Llm_DotQ8_0_Avx512(const uint8_t* wrow, uint64_t n, const void* act);
 float Llm_DotQ6_K_Avx512(const uint8_t* wrow, uint64_t n, const void* act);
 float Llm_DotQ4_K_Avx512(const uint8_t* wrow, uint64_t n, const void* act);
+void Llm_DotRowsQ8_0_Avx2(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y, uint64_t yStride);
+void Llm_DotRowsQ8_0_Avx512(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                            uint64_t yStride);
 #endif

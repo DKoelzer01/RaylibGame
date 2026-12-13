@@ -30,8 +30,8 @@ struct LlmTokenizer {
     int32_t byteId[256];                                // byte value -> id of its single-byte token, -1 if absent
     std::vector<int32_t> specials;                      // ids of types 3 and 4, longest stored text first
     std::vector<std::string> raw;                       // id -> real bytes (stored form decoded; specials: their text)
-    bool marks = false;                                 // pre-tokeniser "qwen35": \p{M} counts as a letter
-    bool digitGroups = false;                           // pre "dbrx": \p{N}{1,3}
+    bool marks = false;                                 // set only by pre "qwen35" (\p{M} counts as a letter); false for "qwen2", "smollm", empty
+    bool digitGroups = false;                           // set only by pre "dbrx" (\p{N}{1,3}); false for "qwen2", "smollm", empty
     int32_t bos = -1, eos = -1, pad = -1;               // -1 = absent
     std::string chatTemplate;                           // tokenizer.chat_template, kept for display only
     LlmTokenizer() { for (int i = 0; i < 256; ++i) byteId[i] = -1; }
@@ -45,7 +45,7 @@ struct LlmChatMessage { std::string role; std::string content; };   // role "sys
 std::string Tok_PackStrings(const std::vector<std::string>& v);
 bool Tok_UnpackStrings(const std::string& blob, std::vector<std::string>* out);
 // Build from parts: derives idOf, rankOf, byteId, specials, raw. `types` may be empty (all 1) or the size of tokens.
-// `pre` is "qwen2", "qwen35" or "dbrx" (empty = "qwen2"); anything else fails. False + *err on a size mismatch or a bad pre.
+// `pre` is "qwen2", "qwen35", "dbrx" or "smollm" ("smollm" uses the qwen2 rule: marks and digitGroups false; empty = "qwen2"); anything else fails. False + *err on a size mismatch or a bad pre.
 bool Tok_FromParts(const std::vector<std::string>& tokens, const std::vector<std::string>& merges,
                    const std::vector<uint8_t>& types, const std::string& pre, int32_t bos, int32_t eos, int32_t pad,
                    LlmTokenizer* out, std::string* err);
