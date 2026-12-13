@@ -113,6 +113,18 @@ their roof. Buildings out in an open area have it on.
 
 The suggested mode for the outcrop case is surface.
 
+### Slopes, foundations and ground (user ruling 2026-12-12, #3979)
+
+Slopes and foundations depend on the building's age and size:
+
+- Small, less advanced structures avoid slopes: the site check rejects them.
+- Larger old builds clear the area and fortify embankments (cut, fill, retaining walls).
+- Newer structures use foundation pads, pier and beam and similar.
+
+This replaces the single "pad or fill" question: the hall-crater and short-pillar artifacts of #3979 are fixed per era, not with one rule.
+
+Ground material: the surface (grass, sand, snow, ...) is relaid in all biomes, and buildings get a proper floor inside instead of dirt.
+
 ### Wiring
 
 BuildSite (src/space/structures.cpp:1049) already makes the plot parts and one TerrainEdit snapshot (#1778): the
@@ -227,7 +239,7 @@ The user answered the eight open questions on 2026-12-12 (#3981 comments; the Q8
 4. Q4 bridge form table by span/era: drafted by a delegate; still to be reviewed.
 5. Q5 planner-machine compute numbers (storage compute per plan, energy): GUESS values kept in data files.
 6. Q6 claim permission: per-request approval. A request touching another team's claim sends that team a prompt with the ghost preview; any member with build rights approves or declines; it times out to declined. Teams can also set standing rules (e.g. allies may build roads through our land).
-7. Q7 road surface tiers per era/tier: GUESS values kept in data files.
+7. Q7 road surface tiers per era/tier (corrected ruling, 2026-12-12, which replaces the earlier GUESS answer): bridge and road wear and speed values live in a data table by era and tier under resources/data, not flat GUESS values. Table shape: one row per (era, tier) with speed and wear columns.
 8. Q8 artificer scope (corrected ruling, which replaces the earlier answer): both. Artificer magic works (1) do ordinary terrain work orders (dig, flatten, tunnel, raise) as a short ritual paid with mana and charged items instead of colonist labour, yielding less or no material (the earth is moved, not mined), with bigger works needing a more skilled artificer; and (2) make unique shapes labour can't: floating platforms, living-stone bridges, self-repairing walls.
 
 ### Still open
