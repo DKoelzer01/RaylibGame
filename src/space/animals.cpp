@@ -2145,7 +2145,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                                     if (tg->session != 0) { if (gAnimalDamageRemote) gAnimalDamageRemote(tg->session, e); }
                                     else {
                                         const DamageResult r = Combat_Damage(LocalSession(), e);
-                                        GameUI_Toast(r.dodged ? TextFormat("The %s drops - you roll clear", s.name.c_str()) : TextFormat("The %s drops on you!", s.name.c_str()));
+                                        // (#4024) The drop reads by caption at the spot below it, not by toast.
+                                        const DVec3 atBelow = body->toWorldD(DVec3(below));
+                                        Subtitles_Event(r.dodged ? TextFormat("The %s drops - you roll clear", s.name.c_str()) : TextFormat("The %s drops on you!", s.name.c_str()), true, &atBelow, Audio_GetListener());
                                     }
                                     ++lurkerDrops;
                                     a.lastBite = simClock;
@@ -2161,7 +2163,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             a.dropIn = 0.35f;
                             a.dropOnSteps = preyUnder && !hunting;
                             FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, selfPos);
-                            if (tg->session == 0 && side < cs->dropRange) { Audio_Play(Sfx::Error, 0.4f, 1.8f); GameUI_Toast("Something rattles overhead!"); }
+                            if (tg->session == 0 && side < cs->dropRange) { Audio_Play(Sfx::Error, 0.4f, 1.8f); const DVec3 atRattle = body->toWorldD(a.pos); Subtitles_Event("Something rattles overhead!", true, &atRattle, Audio_GetListener()); } // (#4024) the rattle reads by caption from overhead, not by toast
                         }
                     }
                     if (a.clinging) { a.moveSpeed = 0.0f; a.state = State::Rest; continue; } // hanging on: no walking
@@ -2192,8 +2194,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         if (Combat_TakePileNear(a.body, thiefAt, 1.6f, a.carried) && !a.carried.empty()) {
                             a.fleeTimer = 12.0f; a.fleeFrom = sameBody ? tgLocal : thiefAt; a.fleeFromPlayer = true; hunting = false;
                             ++thefts;
-                            if (sameBody && tg->session == 0 && pdist < 40.0f)
-                                GameUI_Toast(TextFormat("A %s grabs your %s and runs!", s.name.c_str(), a.carried[0].id.c_str()));
+                            if (sameBody && tg->session == 0 && pdist < 40.0f) { // (#4024) the theft reads by caption at the thief, not by toast
+                                const DVec3 atThief = body->toWorldD(a.pos);
+                                Subtitles_Event(TextFormat("A %s grabs your %s and runs!", s.name.c_str(), a.carried[0].id.c_str()), true, &atThief, Audio_GetListener());
+                            }
                         }
                     } else { hunting = true; goingTo = true; preyIdx = -1; huntAt = pile; huntDist = Vector3Distance(pile, thiefAt); }
                 }
@@ -2351,8 +2355,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Stagger(a.poise, PoiseTune::kParryStaggerTime);
                         }
                         Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
-                        if (r.parried || r.dodged || r.blocked) // what you did about it stays a toast
-                            GameUI_Toast(r.parried ? TextFormat("Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()));
+                        if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
+                            const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
+                            Subtitles_Event(r.parried ? TextFormat("Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
+                        }
                         else { // (#1635) the hit: a caption with its direction, not a toast
                             const DVec3 at = body->toWorldD(DVec3(a.pos));
                             Subtitles_Event(s.name + " " + (cs && !cs->sayHit.empty() ? cs->sayHit : std::string(s.night ? "bites you" : "hits you")), true, &at, Audio_GetListener());
