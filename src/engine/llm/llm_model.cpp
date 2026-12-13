@@ -44,6 +44,41 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
     }
 }
 
+void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y) {
+    if (rowCount == 0 || n == 0) return;
+    if (path == kLlmPathTwin && (w.quant == 8 || w.quant == 12 || w.quant == 14)) {
+        // Twin: quantise each token once, then the exact integer dot per (row, token) pair
+        if (w.quant == 8) {
+            uint64_t nblocks = w.rowLen / 32;
+            std::vector<LlmQ8Block> blocks(n * nblocks);
+            for (uint64_t t = 0; t < n; ++t) Llm_QuantizeQ8_0(x + t * w.rowLen, w.rowLen, blocks.data() + t * nblocks);
+            for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r)
+                for (uint64_t t = 0; t < n; ++t)
+                    y[t * rowCount + (r - rowBegin)] = Llm_DotRowQFast(8, w.data + r * w.rowBytes, w.rowLen, blocks.data() + t * nblocks);
+        } else {
+            // quant 12 or 14
+            uint64_t nblocks = w.rowLen / 256;
+            std::vector<LlmQ8KBlock> blocks(n * nblocks);
+            for (uint64_t t = 0; t < n; ++t) Llm_QuantizeQ8_K(x + t * w.rowLen, w.rowLen, blocks.data() + t * nblocks);
+            for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r)
+                for (uint64_t t = 0; t < n; ++t)
+                    y[t * rowCount + (r - rowBegin)] = Llm_DotRowQFast(w.quant, w.data + r * w.rowBytes, w.rowLen, blocks.data() + t * nblocks);
+        }
+    } else {
+        // Ref: dequant one row, scalar dot per token exactly as Llm_MatVec does it (acc starts 0.0f, i ascending)
+        std::vector<float> row(w.rowLen);
+        for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r) {
+            Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+            for (uint64_t t = 0; t < n; ++t) {
+                const float* xt = x + t * w.rowLen;
+                float acc = 0.0f;
+                for (uint64_t i = 0; i < w.rowLen; ++i) acc += row[i] * xt[i];
+                y[t * rowCount + (r - rowBegin)] = acc;
+            }
+        }
+    }
+}
+
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y) {
     float ss = 0.0f;
     for (uint32_t i = 0; i < n; ++i) ss += x[i] * x[i];
