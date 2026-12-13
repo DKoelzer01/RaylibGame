@@ -227,6 +227,8 @@ int Host_SkillSlots();                                                         /
 int Host_SkillSlotsRefused();                                                  // (#3377 tests) refused
 int Host_GearBenchActs();                                                      // (#3353 tests) bench actions allowed
 int Host_GearBenchRefused();                                                   // (#3353 tests) refused
+int Host_ArmourOps();        // (#3345 tests) armour ops allowed
+int Host_ArmourOpsRefused(); // (#3345 tests) refused
 double Host_TestSkillStat(uint32_t session, const std::string& stat);           // (#3377 tests) a stat's multiplier from the remote's skills; -1: no such player
 std::string Host_TestSlotted(uint32_t session);                                // (#3377 tests) its "keystone_slot" save lines
 bool Host_TestStationBeside(class Scene& world, uint32_t session);             // (#3377 tests) a campfire part at that remote player's feet

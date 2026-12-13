@@ -15,6 +15,7 @@
 #include "skills.h"
 #include "magicsight.h"
 #include "potions.h"
+#include "armour.h"
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -111,6 +112,7 @@ struct NetClient {
     MagicPlayerState magic;                      // (#2400) this player's magic state as the server keeps it (main.cpp applies gJoin's)
     PotionState potions;                         // (#2400) and its potions
     int magicStates = 0;                         // (#2400) MagicState messages heard
+    ArmourWorn worn; // (#3345) the server's worn set (mirror of the owner's)
     // (#2597) casts: the gate, the server's answers not yet shown (the HUD pops them for its toasts; at most 64 kept), counters
     CastGate cast;
     std::deque<MsgCastResult> castResults;
@@ -254,6 +256,7 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
+void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item = "", const std::string& data = ""); // (#3345)
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)

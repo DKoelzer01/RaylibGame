@@ -597,6 +597,14 @@ namespace {
                 if (((v.flags & 128) != 0) != terrainTool.creative) GameMode_SetCreative((v.flags & 128) != 0); // (#823) the server's /gamemode for us
                 return;
             }
+            case NetMsg::ArmourWorn: { // (#3345) the server's worn armour set
+                MsgArmourWorn m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                for (int i = 0; i < kNetArmourSlots; ++i) { c.worn.id[i] = m.item[i]; c.worn.data[i] = m.data[i]; }
+                if (gNetRole != NetRole::Client) return; // (a host's in-process test client: not the host's own player)
+                for (int i = 0; i < kNetArmourSlots; ++i) { LocalSession().survival.worn.id[i] = m.item[i]; LocalSession().survival.worn.data[i] = m.data[i]; }
+                return;
+            }
             case NetMsg::PlayerSnapshot: { // (#769) the states of one snapshot, each against one we acknowledged (or full)
                 if (c.state != NetClient::State::Joined) return;
                 MsgPlayerSnapshot snap;
@@ -1217,6 +1225,12 @@ void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // 
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
     if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
     MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
+    SendMsg(c, q);
+}
+void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item, const std::string& data) { // (#3345)
+    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || slot >= kNetArmourSlots) return;
+    if (op == 1 && item.empty()) return;
+    MsgArmourOp q; q.op = op; q.slot = slot; q.item = item; q.data = data;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
