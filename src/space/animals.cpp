@@ -2261,7 +2261,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (a.throwWindAt < 0.0 && simClock - a.lastThrow > cs->throwCooldown && !a.squadDenied) {
                         a.throwWindAt = simClock;
                         FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, a.pos.toFloat());
-                        if (tg->session == 0) GameUI_Toast(TextFormat(cs->dart ? "The %s charges up!" : "The %s winds up a throw!", s.name.c_str())); // (#1228: a sentinel's charge)
+                        if (tg->session == 0) { const DVec3 atWind = body->toWorldD(a.pos); Subtitles_Event(cs->dart ? TextFormat("The %s charges up!", s.name.c_str()) : TextFormat("The %s winds up a throw!", s.name.c_str()), true, &atWind, Audio_GetListener()); } // (#4024, #1228) the charge reads by caption from the creature, not by toast
                     }
                     if (a.throwWindAt >= 0.0 && simClock - a.throwWindAt >= cs->throwWindUp) {
                         const Vector3 throwAt = a.pos.toFloat();
@@ -2348,7 +2348,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, r.parried, r.dodged, r.blocked, r.dealt, e.amount); // (#3092, #3280, #3290) what it met and its own-hit efficacy
                         if (cs && cs->corrode > 0 && !r.dodged && !r.parried && ToolOf(terrainTool.heldTool).type != ToolType::Hands) { // (#1226) its touch eats the tool
                             ToolWear_OnStroke(terrainTool.heldTool, cs->corrode);
-                            GameUI_Toast(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()));
+                            const DVec3 atCorrode = body->toWorldD(DVec3(a.pos)); // (#4024) the corrode reads by caption from the creature, not by toast
+                            Subtitles_Event(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()), true, &atCorrode, Audio_GetListener());
                         }
                         if (r.parried) { // (#1218) a parry staggers the attacker (2 s, #1217)
                             if (a.poise.max <= 0.0f) Poise_Init(a.poise, Poise_CreatureMax(s.health));
@@ -2676,8 +2677,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             young.netId = NetId_Allocate(NetKind::Animal);
             const bool seen = here && here->name == a.body; // before the push: it may move the vector (a, b)
             const std::string kind = species[a.species].name;
+            const DVec3 atBirth = seen ? here->toWorldD((a.pos + b.pos) * 0.5) : DVec3{}; // (#4024) before the push: the pair's midpoint
             animals.push_back(young);
-            if (seen) GameUI_Toast(TextFormat("A young %s was born", kind.c_str()));
+            if (seen) Subtitles_Event(TextFormat("A young %s was born", kind.c_str()), true, &atBirth, Audio_GetListener()); // the birth reads by caption at the pair, not by toast
             QuestBook_Count("bred");
             break;
         }
