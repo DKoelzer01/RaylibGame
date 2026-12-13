@@ -42,6 +42,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | VOLDBG | off | prints the cells it summed, per query | no | no |
 | RAYLIBGAME_FLUID_DEBUG | off | the debug view's per-cell colouring | no | no |
 | RAYLIBGAME_FLUID_DIAG | off | reports what holds leftover water; off (#3895) | no | no |
+| RAYLIBGAME_FLUID_APPLY_FAST | on | the apply pass's early-outs and hoists (A/B; =0 restores the old pass-2 path, #747) | no | no |
 | RAYLIBGAME_FLUID_FLATSLEEP | on | a brick whose water surface stays flat to within 5 cm for 120 sim steps sleeps (#2762) | yes | no |
 | RAYLIBGAME_FLUID_GSCALE | 0 (unset) | forces the kernels' gravity scale on every body | yes | no |
 | RAYLIBGAME_FLUID_GROUPS | on | the dry-cell group skip, CPU and GPU (#747) | no | no |
