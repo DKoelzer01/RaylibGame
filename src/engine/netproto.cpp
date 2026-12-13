@@ -27,6 +27,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::TrapFx: return "trap fx"; // (#3945)
         case NetMsg::ArmourOp: return "armour op"; // (#3345)
         case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
+        case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
         default: return "?";
     }
 }
@@ -690,6 +691,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
+        case NetMsg::CaveGasBlast: { MsgCaveGasBlast m; return NetRead(r, m); } // (#3907)
         default: return false;
     }
 }
@@ -1713,6 +1715,12 @@ bool NetRead(NetReader& r, MsgSpellFx& m) {
     auto sane = [](double v) { return v == v && v > -1e9 && v < 1e9; }; // (a number, within any body)
     return Done(r) && sane(m.x) && sane(m.y) && sane(m.z);
 }
+void NetWrite(NetWriter& w, const MsgCaveGasBlast& m) { Id(w, NetMsg::CaveGasBlast); w.u32(m.id); w.varu(m.body); w.pos(m.local); w.f32(m.radius); } // (#3907)
+bool NetRead(NetReader& r, MsgCaveGasBlast& m) {
+    m.id = r.u32(); m.body = r.varu(); m.local = r.pos(); m.radius = r.f32();
+    if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a pocket radius in m; bigger is garbage)
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
@@ -1814,6 +1822,16 @@ TEST(NetProto, ArmourOpAndWornRoundTrip) {
     MsgArmourWorn bare, bareOut;
     EXPECT_TRUE(RoundTrip(bare, bareOut));
     for (int i = 0; i < kNetArmourSlots; ++i) EXPECT_TRUE(bareOut.item[i].empty()) << "slot " << i;
+}
+
+TEST(NetProto, CaveGasBlastRoundTrips) {
+    MsgCaveGasBlast a{ 0xF0000003u, 1234567890123ull, DVec3{ -1234.567, 0.001, 98765.432 }, 5.0f }, b; // (#3907) pos() quantises to 1 mm
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.id, 0xF0000003u); EXPECT_EQ(b.body, 1234567890123ull);
+    EXPECT_NEAR(b.local.x, -1234.567, 0.0005 + 1e-9); EXPECT_NEAR(b.local.y, 0.001, 0.0005 + 1e-9); EXPECT_NEAR(b.local.z, 98765.432, 0.0005 + 1e-9);
+    EXPECT_FLOAT_EQ(b.radius, 5.0f);
+    MsgCaveGasBlast bad = a; bad.radius = 1000.0f; MsgCaveGasBlast badOut;
+    EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
 }
 
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {

@@ -92,6 +92,7 @@ enum class NetMsg : uint8_t {
     TrapFx = 67,       // server -> players on the same body (#3945): a dungeon trap event, to animate
     ArmourOp,     // client -> server (#3345): wear (op 1, item + record) or take off (op 2, slot) armour; the server checks it and answers with ArmourWorn
     ArmourWorn,   // server -> owner (#3345): the whole worn set (kNetArmourSlots slots, "" = empty); sent at join and after every accepted op
+    CaveGasBlast,
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -343,6 +344,9 @@ struct MsgSpellFx {
     uint32_t castId = 0; uint8_t kind = 0; char code[2] = { 0, 0 }; uint64_t body = 0;
     double x = 0.0, y = 0.0, z = 0.0; uint64_t target = 0; uint16_t a = 0, b = 0;
 };
+// (#3907) a methane pocket set off on the host, to the clients near it: there it burns off and its blast shows.
+// id: the pocket's id; body: the planetoid's NetId; local: the centre, body-local (m); radius (m).
+struct MsgCaveGasBlast { uint32_t id = 0; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; };
 struct MsgGraves { // #804 (at most 256: the nearest matter, and a world with more has bigger problems)
     struct Entry { uint32_t id = 0; std::string body; DVec3 local{}; std::string owner, name; uint8_t style = 0; int64_t diedAt = 0;
                     bool dropped = false; std::vector<std::string> items; }; // (#865) a dropped pile: what it holds, up to 3 ids (its bundle's colours)
@@ -626,6 +630,8 @@ void NetWrite(NetWriter& w, const MsgCastResult& m);
 bool NetRead(NetReader& r, MsgCastResult& m);
 void NetWrite(NetWriter& w, const MsgSpellFx& m);
 bool NetRead(NetReader& r, MsgSpellFx& m);
+void NetWrite(NetWriter& w, const MsgCaveGasBlast& m);
+bool NetRead(NetReader& r, MsgCaveGasBlast& m);
 bool NetRead(NetReader& r, MsgGraves& m);
 void NetWrite(NetWriter& w, const MsgPlayerSnapshot& m);
 // lookup(session, baseSeq, out): the state of that player received in snapshot baseSeq (false: unknown - the entry can't be
