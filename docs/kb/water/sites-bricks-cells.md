@@ -34,7 +34,7 @@ carries `units` (fill units per m^3) and `hu` (per metre of height), set by `Par
 is the only host-side caller of `FluidKernel::ColumnRecord`: per brick it builds the 256 column records with the word
 fill | flags << 8 | shut << 24 (no target byte, unlike the `CpuTick` pack), above/below words from the ready neighbour
 faces or `FluidKernel::kNoCell`, the film floor from `WaterField::FilmMinFill()`, and counts the simple (`kColSimple`)
-and wet records. `Brick::rec` is refreshed only when a publish recomputes a changed brick; its consumers are
+and wet records. `Brick::rec` is rebuilt in the publish pass only when the brick or the brick over or under it has `recDirty` set (`BrickRecords` is called from there, not from every publish); its consumers are
 `TileAfterRecords` and the GPU upload queue. Host code needing current column data should copy the pattern into a local
 array.
 

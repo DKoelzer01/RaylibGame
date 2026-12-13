@@ -15,7 +15,7 @@ status: draft
 Callers: buckets (`src/engine/terraintool.cpp`), pumps (`src/space/waterworks.cpp`), sources and sound
 (`src/space/ambience.cpp`, `watercaves.cpp`), water wheels (`src/engine/rotationsources.cpp`), the player.
 
-Pump intakes take water through `Fluid::Take` (`src/space/waterworks.cpp`; the factory side is `progression.contract-water`). Cave loudness (`src/space/watercaves.cpp`) and the water wheel (`src/engine/rotationsources.cpp`) read `Fluid::FlowAt`. The `FlowAt` reads in `src/space/main.cpp`'s dam-break bench are bench meters, not intakes.
+Pump intakes take water through `Fluid::Take` (`src/space/waterworks.cpp`; the factory side is `progression.contract-water`). Cave loudness (`src/space/watercaves.cpp`) and the water wheel (`src/engine/rotationsources.cpp`) read `Fluid::FlowAt`. The `FlowAt` reads in `src/space/main.cpp`'s dam-break and flow-meter benches are bench meters, not intakes.
 
 **Water promises:**
 - All of `Fluid::` is main-thread, except `GeneratedWaterValid(uint64_t body, Vector3 local)`. Positions are
