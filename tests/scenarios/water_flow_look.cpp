@@ -40,7 +40,7 @@ struct State {
 SCENARIO("water/flow-look") {
     s.tags = { "water", "light" };
     s.world = ScenarioWorld::Sandbox;
-    s.args = { "--day" };
+    s.args = { "--day", "--record-on-cue" };
     s.timeout = 300.0;
     s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "FLUID_CPU", "1" } };
 
@@ -69,9 +69,9 @@ SCENARIO("water/flow-look") {
             const int dy = row - S.base.y;
             for (int z = -5; z <= 9; ++z) put(x, dy, z);     // the floor under the water, 6.5 m inside
             for (int z : { -5, 9 }) put(x, dy + 1, z);       // the low banks only
+            if (x == kStreamLen + kRiverLen - 1) for (int z = -5; z <= 9; ++z) { put(x + 1, dy, z); put(x + 1, dy + 1, z); put(x + 1, dy + 2, z); } // an end wall: the river fills, no drain onto the ground
         }
         c.eq("cubes placed", S.placed, S.want);
-        c.cue();
         Fluid::AddSource(*c.body, S.at(S.cell(1, S.base.x), S.floorTop(1) + 0.3f, S.cell(2, S.base.z)), 0, kRate, kHead);
         return true;
     });
@@ -91,7 +91,7 @@ SCENARIO("water/flow-look") {
         const Vector3 target = S.at(S.cell(14, S.base.x), S.floorTop(14) + 0.2f, S.cell(2, S.base.z));
         c.camera(S.at(S.cell(3, S.base.x), S.floorTop(3) + 1.0f, S.cell(2, S.base.z)), target, Vector3Normalize(Vector3Subtract(S.at(0, 1, 0), S.at(0, 0, 0))));
         static bool checked = false;
-        if (c.t == 0.0) c.cue(); // the recording starts at the views
+        static bool cued = false; if (!cued) { cued = true; c.cue(); } // the recording starts at the views
         if (c.t >= 3.0 && !checked) { checked = true; c.gt("water at view 1 (m^3, GUESS)", Fluid::WaterAt(*c.body, target, 2.0f), kMinWater); }
         return c.t > 4.0;
     });
