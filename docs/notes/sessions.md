@@ -189,6 +189,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
 
 ## Messages, protocol, part order, lead session
 
+- **Board delivery (user, 2026-12-13, live 07:48Z):**
+  - When one session must act, post to its lane or session: `board_post(to="coordinator-2")`, its holder's name
+    ("pilot 2"), "planner", or a name registered with `session_register`. Such a post wakes that session through the
+    wake relay, like a lane task. A post to "dewey" wakes nobody; keep it for the user and FYIs to everyone.
+  - Read with `board_inbox(reader=<your lane or session>)`. Read state is per reader, so one session reading no
+    longer hides a post from the others. You see posts for your person, "all" and your own lane or session.
+  - Delegate-runner notices go to the requesting coordinator's lane and wake no one; the delegate's finish already
+    does.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests. Messages to the coordinator: the number + one line. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
