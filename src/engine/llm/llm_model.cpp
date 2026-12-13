@@ -44,6 +44,41 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
     }
 }
 
+void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y) {
+    if (rowCount == 0 || n == 0) return;
+    if (path == kLlmPathTwin && (w.quant == 8 || w.quant == 12 || w.quant == 14)) {
+        // Twin: quantise each token once, then the exact integer dot per (row, token) pair
+        if (w.quant == 8) {
+            uint64_t nblocks = w.rowLen / 32;
+            std::vector<LlmQ8Block> blocks(n * nblocks);
+            for (uint64_t t = 0; t < n; ++t) Llm_QuantizeQ8_0(x + t * w.rowLen, w.rowLen, blocks.data() + t * nblocks);
+            for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r)
+                for (uint64_t t = 0; t < n; ++t)
+                    y[t * rowCount + (r - rowBegin)] = Llm_DotRowQFast(8, w.data + r * w.rowBytes, w.rowLen, blocks.data() + t * nblocks);
+        } else {
+            // quant 12 or 14
+            uint64_t nblocks = w.rowLen / 256;
+            std::vector<LlmQ8KBlock> blocks(n * nblocks);
+            for (uint64_t t = 0; t < n; ++t) Llm_QuantizeQ8_K(x + t * w.rowLen, w.rowLen, blocks.data() + t * nblocks);
+            for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r)
+                for (uint64_t t = 0; t < n; ++t)
+                    y[t * rowCount + (r - rowBegin)] = Llm_DotRowQFast(w.quant, w.data + r * w.rowBytes, w.rowLen, blocks.data() + t * nblocks);
+        }
+    } else {
+        // Ref: dequant one row, scalar dot per token exactly as Llm_MatVec does it (acc starts 0.0f, i ascending)
+        std::vector<float> row(w.rowLen);
+        for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r) {
+            Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+            for (uint64_t t = 0; t < n; ++t) {
+                const float* xt = x + t * w.rowLen;
+                float acc = 0.0f;
+                for (uint64_t i = 0; i < w.rowLen; ++i) acc += row[i] * xt[i];
+                y[t * rowCount + (r - rowBegin)] = acc;
+            }
+        }
+    }
+}
+
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y) {
     float ss = 0.0f;
     for (uint32_t i = 0; i < n; ++i) ss += x[i] * x[i];
@@ -763,6 +798,79 @@ TEST(LlmModel, MatVecTwinVsRefQ8_0) {
     }
     for (uint64_t r = 0; r < rows; ++r) {
         EXPECT_LE(std::fabs(yTwin[r] - yRef[r]), 0.02f * maxRef + 1e-3f);
+    }
+}
+
+// Synthetic Q8_0 matrix, rows x rowLen: one 34-byte block per 32 elements (f16 scale 0x2000 little-endian, then 32 int8), filled by an LCG seeded 42.
+static void MatMat_SynthQ8(uint64_t rows, uint64_t rowLen, std::vector<uint8_t>* wbuf) {
+    uint64_t s = 42;
+    auto next = [&s]() -> uint64_t { s = s * 6364136223846793005ULL + 1442695040888963407ULL; return s; };
+    uint64_t nblocks = rows * (rowLen / 32);
+    wbuf->resize(nblocks * 34);  // 34 bytes per Q8_0 block
+    for (uint64_t b = 0; b < nblocks; ++b) {
+        uint8_t* blk = wbuf->data() + b * 34;
+        blk[0] = 0x00; blk[1] = 0x20;  // f16 scale 0x2000, little-endian
+        for (uint64_t q = 0; q < 32; ++q) blk[2 + q] = (uint8_t)(int8_t)(next() >> 24);
+    }
+}
+// n rowLen floats in [-1, 1), same LCG seeded 42.
+static void MatMat_SynthX(uint64_t rowLen, uint64_t n, std::vector<float>* xbuf) {
+    uint64_t s = 42;
+    auto next = [&s]() -> uint64_t { s = s * 6364136223846793005ULL + 1442695040888963407ULL; return s; };
+    xbuf->resize(n * rowLen);
+    for (uint64_t i = 0; i < n * rowLen; ++i) (*xbuf)[i] = (float)((int64_t)(next() >> 33)) / 1073741824.0f - 1.0f;
+}
+
+TEST(LlmModel, MatMatBitIdenticalQ8) {
+    const uint64_t rows = 64, rowLen = 128, rowBytes = 136;  // 4 blocks of 34
+    std::vector<uint8_t> wbuf;
+    MatMat_SynthQ8(rows, rowLen, &wbuf);
+    LlmMat w = { wbuf.data(), 8, 128, 64, 136 };  // data, quant, rowLen, rows, rowBytes
+
+    for (uint64_t n : {uint64_t(1), uint64_t(3), uint64_t(8)}) {
+        std::vector<float> x;
+        MatMat_SynthX(rowLen, n, &x);
+
+        for (LlmPath path : { kLlmPathRef, kLlmPathTwin }) {
+            std::vector<float> yA(n * 64);
+            Llm_MatMat(w, path, 0, 64, n, x.data(), yA.data());
+
+            std::vector<float> yB(n * 64);
+            for (uint64_t t = 0; t < n; ++t)
+                Llm_MatVec(w, path, x.data() + t * 128, yB.data() + t * 64);
+
+            ASSERT_EQ(std::memcmp(yA.data(), yB.data(), n * 64 * sizeof(float)), 0)
+                << "n=" << n << " path=" << (path == kLlmPathRef ? "Ref" : "Twin");
+        }
+    }
+}
+
+TEST(LlmModel, MatMatRowRange) {
+    const uint64_t rows = 64, rowLen = 128, rowBytes = 136;  // 4 blocks of 34
+    std::vector<uint8_t> wbuf;
+    MatMat_SynthQ8(rows, rowLen, &wbuf);
+    LlmMat w = { wbuf.data(), 8, 128, 64, 136 };  // data, quant, rowLen, rows, rowBytes
+
+    const uint64_t n = 8, rowBegin = 16, rowCount = 32;
+    std::vector<float> x;
+    MatMat_SynthX(rowLen, n, &x);
+
+    for (LlmPath path : { kLlmPathRef, kLlmPathTwin }) {
+        // Reference: per-token MatVec over all 64 rows
+        std::vector<float> yRef(n * 64);
+        for (uint64_t t = 0; t < n; ++t)
+            Llm_MatVec(w, path, x.data() + t * 128, yRef.data() + t * 64);
+
+        std::vector<float> y(n * 64, 0.0f);
+        Llm_MatMat(w, path, rowBegin, rowCount, n, x.data(), y.data());
+
+        for (uint64_t t = 0; t < n; ++t)
+            for (uint64_t j = 0; j < rowCount; ++j)
+                EXPECT_EQ(y[t * 32 + j], yRef[t * 64 + 16 + j]);
+
+        // Rows outside [rowBegin, rowBegin+rowCount) remain zero
+        for (uint64_t i = 256; i < 512; ++i)
+            EXPECT_EQ(y[i], 0.0f);
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
