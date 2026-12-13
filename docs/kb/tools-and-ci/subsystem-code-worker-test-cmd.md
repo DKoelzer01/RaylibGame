@@ -8,14 +8,14 @@ sources: [tools/llm-bench/worker.sh, tools/llm-bench/bin/testcmd.sh, tools/llm-b
 paths: [tools/llm-bench/worker.sh, tools/llm-bench/bin/testcmd.sh, tools/llm-bench/bin/mini_agent.py]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+verified: 2026-12-13 8d1bcd14 Tools and CI
 status: draft
 ---
-1. KIND. worker.sh:178-184 reads `.test_cmd` (:180) and labels the job. In order: a test_cmd mentioning `$TESTS`
-   (worker.sh:181) is KIND unit; else one containing `--scenario` (worker.sh:182) is KIND scenario; else one mentioning
-   `$GAME` (worker.sh:183) is KIND game; anything else (scripts, static checks) is KIND plain (worker.sh:184). The
-   comment at worker.sh:178-179 adds that the verdict of a scenario run is read from results.json. KIND lands in
-   task.json (:185-186), and worker.sh:190 passes it through run.sh, so testcmd.sh:5 finds it in the environment. The
+1. KIND. worker.sh (model_rules, kind_label) reads `.test_cmd` (test_cmd) and labels the job. In order: a test_cmd mentioning `$TESTS`
+   (TESTS) is KIND unit; else one containing `--scenario` (--scenario) is KIND scenario; else one mentioning
+   `$GAME` (GAME) is KIND game; anything else (scripts, static checks) is KIND plain (plain). The comment in
+   model_rules adds that the verdict of a scenario run is read from results.json. KIND lands in
+   task.json (task.json), and worker.sh (pass_task) passes it through run.sh, so testcmd.sh finds it in the environment. The
    spec's wording decides the build: `"$TESTS/bin/game_tests --gtest_filter=..."` is unit, `$GAME --scenario x` is
    scenario, and `cmake --build /cache/out/build` as the whole test_cmd is plain.
 
@@ -39,7 +39,8 @@ status: draft
    FAIL (testcmd.sh:38). testcmd.sh:39-42 counts every results.json under /run/scenario-out and marks non-PASS ones.
    No results.json means the test_cmd had no --scenario-out, so :43-47 falls back to the log lines
    `scenario: <name> -> PASS|FAIL (...)`; none at all gives trc=3, "no scenario verdict". Any FAIL gives trc=1
-   (:48). Unit, game and plain take the command's own exit status (:35-36, :54).
+   (:48). Since #2137 a FAIL verdict exits 1: the command's exit code is not the verdict's - the verdicts decide.
+   Unit, game and plain take the command's own exit status (:35-36, :54).
 
 4. Compile-only patterns. `$TESTS --gtest_list_tests` mentions `$TESTS`, so worker.sh:181 labels it KIND unit, and it
    exits 0 on the base, so `must_fail_on_base` must be false: mustfail.sh:13 runs the same testcmd.sh on the base, rc 0
@@ -49,12 +50,13 @@ status: draft
    (main.cpp:634, #320 - no window, no world; it exits 0/1 on the verdict, NetProto_Test() at netproto.cpp:687); worker.sh:183
    sees `$GAME`, so KIND game -> the full build (testcmd.sh:19).
 
-5. The spec's test names. run.sh:86 passes `STRICT_TESTS="${STRICT_TESTS:-1}"` into the container, so strict checks on
-   by default. mini_agent.py:59-60 extracts TEST and SCENARIO names from the spec text; a name not in the base (:61-62,
+5. The spec's test names. run.sh (container_env) passes `STRICT_TESTS="${STRICT_TESTS:-1}"` into the container, so
+   strict checks are on by default; STRICT_TESTS is not per-job settable - run.sh passes it from its own environment.
+   mini_agent.py:59-60 extracts TEST and SCENARIO names from the spec text; a name not in the base (:61-62,
    git grep :192-196) must appear in the diff's added lines (:198-210) or the job ends `tests_missing`; a spec asking
-   for tests without naming them needs at least one added test line (:63-64, :208-209). worker.sh:187 appends the
-   model-rules block (worker-rules.md:12-29) to every spec, and its :15 line carries literal example tokens that the
-   extraction matches - a docs or tooling spec quoting them is held to them.
+   for tests without naming them needs at least one added test line (:63-64, :208-209). worker.sh (model_rules)
+   appends the model-rules block (worker-rules.md) to every spec, and the block's example tokens live in the base,
+   so the extraction only requires names NOT in the base to be added: a docs spec quoting them is not held to them.
 
 Refinement (mini_agent.py, code-verified 2026-12-12): the bare regex at :63-64 is `TEST|SCENARIO|\bdef test_|unittest`,
 and it sets wants_new even when the spec names no test - the word `unittest` in prose about a python test, or an
