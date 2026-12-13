@@ -583,6 +583,26 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
+// (#747) Steady-flow bench: delegates to RunCpuBench with the appropriate scene type.
+namespace Fluid {
+struct SteadyBenchResult {
+    std::vector<double> ms;
+    double awakeMean = 0.0;
+    double volumeStart = 0.0, volumeEnd = 0.0;
+    bool massOk = false;
+};
+SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures) {
+    CpuBenchResult cpu = RunCpuBench(!river, ticks, repeats, structures > 0 ? 36 : 36);
+    SteadyBenchResult res;
+    res.ms = std::move(cpu.ms);
+    res.awakeMean = cpu.awakeMean;
+    res.volumeStart = cpu.volumeStart;
+    res.volumeEnd = cpu.volumeEnd;
+    res.massOk = cpu.massOk;
+    return res;
+}
+} // namespace Fluid
+
 int main(int argc, char** argv)
 {
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
@@ -646,6 +666,9 @@ int main(int argc, char** argv)
     bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
     int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
     int benchFluidCpuBricks = 36; // target awake bricks (#747)
+    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
+    int benchFluidSteadyTicks = 600, benchFluidSteadyRepeats = 1;
+    int benchFluidSteadyStructures = 0; // 1: the scene's structure bricks (#747)
     bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
     int benchFluidPublishBricks = 24, benchFluidPublishTicks = 300;
     bool startWithOverlay = false;
@@ -1012,6 +1035,12 @@ int main(int argc, char** argv)
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuBricks = atoi(argv[i + 3]);
+        }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river") {
+            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : 1;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidSteadyTicks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidSteadyRepeats = atoi(argv[i + 2]);
+            if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidSteadyStructures = atoi(argv[i + 3]);
         }
         if (std::string(argv[i]) == "--bench-fluid-publish") {
             benchFluidPublish = true;
@@ -1413,6 +1442,19 @@ int main(int argc, char** argv)
         for (int rep = 0; rep < benchFluidCpuRepeats; ++rep) stats(("repeat " + std::to_string(rep + 1)).c_str(), rep * benchFluidCpuTicks, benchFluidCpuTicks);
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        return r.massOk ? 0 : 1;
+    }
+    // (#747) --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]: the steady-flow
+    // CPU bench, headless. Exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
+    if (benchFluidSteady) {
+        if (benchFluidSteadyTicks < 1) benchFluidSteadyTicks = 1;
+        if (benchFluidSteadyRepeats < 1) benchFluidSteadyRepeats = 1;
+        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
+        double sum = 0.0; for (double x : r.ms) sum += x;
+        printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
+        printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
         return r.massOk ? 0 : 1;
     }
