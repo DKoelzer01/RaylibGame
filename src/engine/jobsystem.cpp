@@ -130,6 +130,24 @@ TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     EXPECT_EQ(runs.load(), 4);
 }
 
+// (#747) Bounded backoff: an already-done predicate returns without yielding; a flag another thread sets after ~2 ms
+// is waited out with at most 64 yields and then 50 us sleep steps, and the wait returns promptly.
+TEST(JobSystem, SpinWaitBackoffBoundsYieldsAndWaits) {
+    EXPECT_EQ(SpinWaitBackoff([] { return true; }), 0);
+    std::atomic<bool> flag{ false };
+    std::thread setter([&flag] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        flag = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    const int yields = SpinWaitBackoff([&flag] { return flag.load(); });
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    setter.join();
+    EXPECT_LE(yields, 64); // bounded spin: at most kBackoffYields yields before the first sleep
+    EXPECT_GE(ms, 1.0);    // the setter really waited ~2 ms
+    EXPECT_LT(ms, 500.0);  // and the wait returned promptly, bounded by the 50 us sleep step
+}
+
 // (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
 TEST(JobSystem, CpuThreadsCapsWorkerCount) {
 #ifdef _WIN32

@@ -2,6 +2,7 @@
 #define JOBSYSTEM_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -73,6 +74,19 @@ private:
     bool lowPriority = true;           // #387: workers below normal priority (RAYLIBGAME_JOB_PRIORITY=normal: off)
 };
 
+// (#747) Bounded-backoff spin wait, the shape both ParallelParts' barrier and Fluid::WaitIdle used: yield up to
+// kBackoffYields times, then sleep in 50 microsecond steps until done(). Returns the yields executed before done()
+// was true (64 means it slept instead of spinning). It only waits - who runs what never changes.
+inline int SpinWaitBackoff(const std::function<bool()>& done) {
+    constexpr int kBackoffYields = 64;
+    for (int i = 0; i < kBackoffYields; ++i) {
+        if (done()) return i;
+        std::this_thread::yield();
+    }
+    while (!done()) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    return kBackoffYields;
+}
+
 // Runs fn(0) .. fn(parts - 1), spread over the pool and the calling thread, and returns when all are done. Safe to call
 // from inside a pool job (#1671): the caller and the helper jobs pull parts from one counter, so the caller does whatever
 // no worker picks up - with a single worker busy running the caller, or after clearQueued dropped the helpers, it simply
@@ -86,7 +100,7 @@ inline void ParallelParts(JobSystem& js, int parts, const std::function<void(int
     auto pull = [](Shared& s, int n) { for (int p; (p = s.next.fetch_add(1)) < n;) { (*s.fn)(p); s.done.fetch_add(1); } };
     for (int k = 1; k < parts; ++k) js.submit(priority, [sh, parts, pull] { pull(*sh, parts); }, false, tag);
     pull(*sh, parts);
-    while (sh->done.load() < parts) std::this_thread::yield(); // only parts a worker is running right now remain
+    SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; }); // only parts a worker is running right now remain (#747)
 }
 
 #endif

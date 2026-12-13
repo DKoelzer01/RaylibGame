@@ -4623,7 +4623,7 @@ Fluid::Stats Fluid::GetStats() { std::lock_guard<std::mutex> p(pubMx); return pu
 bool Fluid::GpuMode() { return gpuMode; }
 
 void Fluid::WaitIdle() {
-    while (running.load()) std::this_thread::yield();
+    SpinWaitBackoff([] { return !running.load(); }); // running is file-static, so no capture is needed
 }
 
 void Fluid::SetSpeed(int steps) { speed = std::max(1, steps); }
