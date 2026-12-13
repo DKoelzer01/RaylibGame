@@ -157,7 +157,9 @@ ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const
     auto solidCell = [&](CInt3 c) {
         const auto it = solid.find(c);
         if (it != solid.end()) return it->second;
-        const bool s = plot.partAt({ c.x, c.y, c.z }) >= 0 || (ground && ground(c));
+        const int pi = plot.partAt({ c.x, c.y, c.z });
+        const bool s = (pi >= 0 && plot.parts[pi].type == PartType::BeltHatch) ? false
+                     : pi >= 0 || (ground && ground(c));
         solid[c] = s;
         return s;
     };
@@ -606,6 +608,15 @@ TEST(BeltTool, CheckRefusesFloatingCrossingAndPartCells) {
     EXPECT_EQ(BeltTool_RunAt(t.plot, { 20, 0, 32 }), 0);
     run.points = { { 0, 0, -16 }, { 400, 0, -16 } };
     EXPECT_FALSE(BeltTool_Check(t.plot, run, [](CInt3 c) { return c.y < 0; }).ok) << "longer than 32 cells";
+}
+
+TEST(BeltTool, BeltRunPassesThroughAHatchCell) {
+    TwoChests t;
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = { { 0, 0, 24 }, { 40, 0, 24 } }; // the row on the cube floor, clear of the chests
+    ASSERT_TRUE(BeltTool_Check(t.plot, run, nullptr).ok);
+    ASSERT_GE(t.plot.place({ PartType::BeltHatch, { 3, 0, 3 }, 0, 0 }), 0);
+    EXPECT_TRUE(BeltTool_Check(t.plot, run, nullptr).ok) << "the hatch cell is not solid to a belt run";
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
