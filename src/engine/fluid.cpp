@@ -2833,6 +2833,8 @@ std::vector<Fluid::Focus> QuantisedFoci(std::vector<Fluid::Focus> foci) {
 }
 double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
+long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
+long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
     if (!gCpuFar) return false;
@@ -3098,8 +3100,22 @@ static void CpuTickPersistent(int n) {
     }
 }
 
+// (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
+// recount sets changed), and no wet neighbour reads it - the brick below answers the same packed or absent;
+// a wet lateral or above neighbour raises a wake flag the packed brick does not.
+static bool RingTrimSkip(const Brick& o) {
+    if (!o.statSet || o.statKinds != 0 || o.statSolid != 0 || o.changed) return false;
+    for (int fc = 0; fc < 6; ++fc) {
+        if (fc == 4) continue; // the brick below reads upward: equal for any state
+        const Brick* d = o.nbr[fc];
+        if (d && d->ready && !(d->statSet && d->statKinds == 0 && !d->changed)) return false;
+    }
+    return true;
+}
+
 void CpuTick(int n) {
     if (gCpuSlots) { CpuTickPersistent(n); return; }
+    const bool ringTrim = EnvFlagOr("RAYLIBGAME_FLUID_RING_TRIM", true); // (#747) perf-path A/B, default on
     TickMarkBegin();
     n *= SubstepScale();
     std::vector<Brick*> slots;
@@ -3128,7 +3144,12 @@ void CpuTick(int n) {
     const int ringStart = (int)slots.size();
     skip.resize(ringStart, 0);
     for (int i = 0; i < ringStart; ++i) if (!skip[i]) list.push_back(i);
-    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) add(o, slotSite[i]); // read-only ring
+    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) { // read-only ring
+        if (!o || !o->ready || o->cpuSlot >= 0) continue; // add() skips it anyway
+        if (ringTrim && RingTrimSkip(*o)) { ++cpuRingTrimmed; continue; }
+        ++cpuRingPacked;
+        add(o, slotSite[i]);
+    }
     TickMark();
     if (list.empty()) {
         for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
@@ -5838,6 +5859,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_FOCUS_OFFSET", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
         "RAYLIBGAME_LOAD_PROFILE", "RAYLIBGAME_RIVERFLOW_LOG", "RAYLIBGAME_RIVERFLOW_WALL",
