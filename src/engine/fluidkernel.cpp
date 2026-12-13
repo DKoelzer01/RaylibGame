@@ -1287,8 +1287,6 @@ static Grid SlopedSheet(int waterUnits) {
     return g;
 }
 
-// Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
-// The carry, on by default since 2026-12-10, drains the same sheet (the twin test below).
 // (#747) The branch-free twin downFluxVec must match downFlux on the early-out and boundary combinations.
 TEST(FluidKernel, FallVecDownFluxSpotMatchesOld) {
     const std::vector<std::tuple<uint32_t, uint32_t, bool, bool>> cases = {
@@ -1313,6 +1311,51 @@ TEST(FluidKernel, FallVecDownFluxSpotMatchesOld) {
     }
 }
 
+TEST(FluidKernel, FallVecDownFluxExhaustive) {
+    // Loop A: fu, fl, shut each 0..255
+    for (int fu = 0; fu <= 255; ++fu) {
+        for (int fl = 0; fl <= 255; ++fl) {
+            for (int shut = 0; shut <= 255; ++shut) {
+                uint32_t u = (uint32_t)fu;
+                uint32_t l = (uint32_t)fl | ((uint32_t)shut << 24);
+                bool lProc = true, lExists = true;
+                ASSERT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+                    << "fu=" << fu << " fl=" << fl << " shut=" << shut;
+            }
+        }
+    }
+    // Loop B: fu, fl in {0,1,254,255}; uf 0..3 (SOLID=1, SOURCE=2); lf 0..15 (SOLID=1, SOURCE=2, DUG=8, SINK=16);
+    //         pe 0..3 (bit0 = lProc, bit1 = lExists); shut in {0,255}; same in {0,1} (ku = 0, kl = same ? 0 : 7)
+    const int fu_vals[] = {0, 1, 254, 255};
+    const int fl_vals[] = {0, 1, 254, 255};
+    for (int fi = 0; fi < 4; ++fi) {
+        int fu = fu_vals[fi];
+        for (int fj = 0; fj < 4; ++fj) {
+            int fl = fl_vals[fj];
+            for (int uf = 0; uf < 4; ++uf) {
+                for (int lf = 0; lf < 16; ++lf) {
+                    for (int pe = 0; pe < 4; ++pe) {
+                        for (int shut = 0; shut <= 255; shut += 255) {
+                            for (int same = 0; same <= 1; ++same) {
+                                int ku = 0;
+                                int kl = same ? 0 : 7;
+                                uint32_t u = (uint32_t)fu | (((uint32_t)uf | ((uint32_t)ku << 5)) << 8);
+                                uint32_t l = (uint32_t)fl | (((uint32_t)lf | ((uint32_t)kl << 5)) << 8) | ((uint32_t)shut << 24);
+                                bool lProc = (pe & 1) != 0;
+                                bool lExists = (pe & 2) != 0;
+                                ASSERT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+                                    << "fu=" << fu << " fl=" << fl << " uf=" << uf << " lf=" << lf << " pe=" << pe << " shut=" << shut << " same=" << same;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
+// The carry, on by default since 2026-12-10, drains the same sheet (the twin test below).
 TEST(FluidKernel, ThinSheetOnASlopeStalls) {
     Params p = WaterParams();
     p.columns = true;

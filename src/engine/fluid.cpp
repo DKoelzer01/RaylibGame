@@ -5630,6 +5630,53 @@ TEST(FluidCpuSlots, CpuTickIsBitIdenticalWithAndWithoutPersistentSlots) {
     EXPECT_TRUE(b.second) << "the persistent path holds its slots across ticks";
 }
 
+TEST(FluidFallVec, LakeWithPourHashesTheSameOffAndOn) {
+    auto run = [](bool vec, bool persistent) -> std::pair<uint64_t, uint64_t> {
+        ReclassRig rig; // as the persistent-slots tests above: the rig is alive while the slot table is cleared
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_FALL_VEC", vec ? "1" : "0");
+#else
+        setenv("RAYLIBGAME_FLUID_FALL_VEC", vec ? "1" : "0", 1);
+#endif
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        const uint64_t h0 = Fluid::StateHash();
+        gCpuSlots = persistent;
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return { h0, h };
+    };
+    const std::pair<uint64_t, uint64_t> oldOff = run(false, false);
+    const std::pair<uint64_t, uint64_t> oldOn = run(true, false);
+    const std::pair<uint64_t, uint64_t> perOff = run(false, true);
+    const std::pair<uint64_t, uint64_t> perOn = run(true, true);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_FALL_VEC=");
+#else
+    unsetenv("RAYLIBGAME_FLUID_FALL_VEC");
+#endif
+    EXPECT_NE(oldOff.first, oldOff.second) << "not vacuous";
+    EXPECT_NE(perOff.first, perOff.second) << "not vacuous (persistent path)";
+    // The claim is vec off == vec on within each path. The two paths are NOT compared with each other here: on this 30-tick
+    // rig the persistent path hashes differently from the old path (a possible separate issue; the 120-tick test above passes).
+    EXPECT_EQ(oldOn.second, oldOff.second) << "vec flag does not change the hash (old path)";
+    EXPECT_EQ(perOn.second, perOff.second) << "vec flag does not change the hash (persistent path)";
+}
+
 namespace {
 struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f), wired as at 4486-4488
     std::unique_ptr<Site> site; Site* sp = nullptr; Brick* bs[3]; // sp: `site` is moved into the global list below
@@ -6652,7 +6699,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
-        "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
