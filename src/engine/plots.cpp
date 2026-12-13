@@ -2418,6 +2418,17 @@ TEST(PartValleyRoof, UnionShapeNameAndOneCell) {
     EXPECT_FLOAT_EQ(s.n[1].y, 1.0f); EXPECT_FLOAT_EQ(s.n[1].z, -1.0f); EXPECT_FLOAT_EQ(s.d[1], -0.5f);
 }
 
+TEST(PartBeltHatch, SaveNameRoundTrip) {
+    EXPECT_STREQ(PartSaveName(PartType::BeltHatch), "BeltHatch");
+    EXPECT_EQ(PartFromSaveName("BeltHatch"), PartType::BeltHatch);
+    EXPECT_STREQ(PartName(PartType::BeltHatch), "belt hatch");
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::BeltHatch, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_TRUE(cells[0].first == (Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(cells[0].second.full);
+}
+
 TEST(CellShapeFaces, UnionValleyEmitsBothWedgesAndTrimmedCaps) {
     CellShape s; s.full = false; s.planes = 2;
     s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;
