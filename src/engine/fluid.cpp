@@ -3136,10 +3136,12 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
             const bool wet = !solid && b->fill[i] > 0;
             if (solid) ++nSolid; else if (wet) ++nWet; else ++nDry;
             bool nbWet = false;
-            for (int fc = 0; fc < 6 && !nbWet; ++fc) { // a face's neighbour cell: the same offset in that brick
-                const Brick* o = b->nbr[fc];
-                if (!o) continue; // no brick there is no water (the kernels treat it as a wall)
-                const int ni = Idx(x + d[fc][0], y + d[fc][1], z + d[fc][2]);
+            for (int fc = 0; fc < 6 && !nbWet; ++fc) { // a face's neighbour cell: in this brick, or across the edge in the next one
+                const int nx = x + d[fc][0], ny = y + d[fc][1], nz = z + d[fc][2];
+                const bool inside = nx >= 0 && nx < B && ny >= 0 && ny < B && nz >= 0 && nz < B;
+                const Brick* o = inside ? b : b->nbr[fc];
+                if (!o || !o->ready) continue; // no brick, or one with no cells yet, is no water (the kernels treat it as a wall)
+                const int ni = Idx((nx + B) % B, (ny + B) % B, (nz + B) % B);
                 nbWet = (o->flags[ni] & kSolid) == 0 && o->fill[ni] > 0;
             }
             if (!wet && !solid && nbWet) ++nDryWetNb;
@@ -3183,7 +3185,7 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
             const double depth = (FluidKernel::ColSurface(r) - FluidKernel::ColBed(r)) / 255.0 * WaterField::CellSize();
             const double dm = FluidKernel::ColClass(r) == FluidKernel::kColNone ? 0.0 : depth; // a record with no water stands 0 deep
             if (dm > maxDepth) maxDepth = dm;
-            for (int q = 0; q < 2; ++q) if (!b->colFlow.empty()) maxFlow = std::max(maxFlow, (int16_t)std::abs((int)b->colFlow[2 * col + q]));
+            for (int q = 0; q < 2; ++q) if (b->colFlow.size() == 512) maxFlow = std::max(maxFlow, (int16_t)std::abs((int)b->colFlow[2 * col + q]));
         }
         // Deep calm (GUESS: one simple column's worth of water, no other kind, over a metre, and no current of kSteadyNet
         // cm/s or more): a brick whose water stands still under its own weight.
@@ -3200,7 +3202,7 @@ constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census p
 // processed, cellsTotal). A read of the counts CensusCollect writes.
 void FluidCensusPrint(const char* label) {
     const auto pct = [](double v, double n) { return n > 0.0 ? 100.0 * v / n : 0.0; }; // %, guarded against a zero divisor
-    printf("fluid census [%s]: %lld ticks, %.1f bricks processed/tick\n", label, gCensus.ticks, pct((double)gCensus.processed, (double)gCensus.ticks));
+    printf("fluid census [%s]: %lld ticks, %.1f bricks processed/tick\n", label, gCensus.ticks, gCensus.ticks > 0 ? (double)gCensus.processed / (double)gCensus.ticks : 0.0);
     printf("  bricks: processed %lld  ring-only %lld  lod-skipped %lld  far-skipped %lld\n", gCensus.processed, gCensus.ringOnly, gCensus.lodSkipped, gCensus.farSkipped);
     printf("  classes (%% of processed): solid %6.1f  dry %6.1f  no-flow %6.1f  steady %6.1f  settled %6.1f  deep-calm %6.1f  thin %6.1f  other %6.1f\n",
            pct((double)gCensus.clsSolid, (double)gCensus.processed), pct((double)gCensus.clsDry, (double)gCensus.processed),
