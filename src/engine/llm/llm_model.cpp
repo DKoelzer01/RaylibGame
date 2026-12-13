@@ -220,7 +220,16 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     uint64_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, ctx = 0;
     if (!GetU64(f, p + "block_count", &nLayers, true, 0, err)) return false;
     if (!GetU64(f, p + "embedding_length", &hidden, true, 0, err)) return false;
-    if (!GetU64(f, p + "feed_forward_length", &ffn, true, 0, err)) return false;
+    // feed_forward_length is optional: granite files carry no such key, so derive it from block 0's gate rows.
+    if (!GetU64(f, p + "feed_forward_length", &ffn, false, 0, err)) return false;
+    if (ffn == 0) {
+        const RbmTensor* gate = Rbm_Find(f, "blk.0.ffn_gate.weight");
+        if (!gate || gate->nDims < 2 || gate->dims[1] == 0) {
+            if (err) *err = "missing feed_forward_length and blk.0.ffn_gate.weight";
+            return false;
+        }
+        ffn = gate->dims[1];
+    }
     if (!GetU64(f, p + "attention.head_count", &nHeads, true, 0, err)) return false;
     if (!GetU64(f, p + "attention.head_count_kv", &nKvHeads, false, nHeads, err)) return false;
     if (!GetU64(f, p + "context_length", &ctx, false, 2048, err)) return false;
@@ -250,6 +259,13 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     float eps = 0.0f, ropeBase = 0.0f;
     if (!GetF64(f, p + "attention.layer_norm_rms_epsilon", &eps, 1e-6f, err)) return false;
     if (!GetF64(f, p + "rope.freq_base", &ropeBase, 10000.0f, err)) return false;
+
+    // Optional scaling knobs; the defaults below are exact identities in the forward pass.
+    float attnScale = 0.0f, embScale = 1.0f, residScale = 1.0f, logitScale = 1.0f;
+    if (!GetF64(f, p + "attention.scale", &attnScale, 0.0f, err)) return false;
+    if (!GetF64(f, p + "embedding_scale", &embScale, 1.0f, err)) return false;
+    if (!GetF64(f, p + "residual_scale", &residScale, 1.0f, err)) return false;
+    if (!GetF64(f, p + "logit_scale", &logitScale, 1.0f, err)) return false;
 
     if (nLayers == 0 || nLayers > 256) {
         if (err) *err = "invalid block count";
@@ -296,6 +312,10 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
     m.ctx = static_cast<uint32_t>(ctx);
     m.eps = eps;
     m.ropeBase = ropeBase;
+    m.attnScale = attnScale;
+    m.embScale = embScale;
+    m.residScale = residScale;
+    m.logitScale = logitScale;
 
     // Qwen3 models have headDim != hidden/nHeads, so derive it from layer 0's q rows / nHeads.
     LlmMat q0;
@@ -403,6 +423,56 @@ TEST(LlmModel, LoadSynth) {
     EXPECT_EQ(model.layers[1].down.quant, 12u);
     EXPECT_EQ(model.outNorm.size(), 64u);
     EXPECT_TRUE(model.layers[0].qNorm.empty());
+}
+
+TEST(LlmModel, ScaleKeysLoadAndFfnDerive) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &buf, &err)) << err;
+
+    // No scale meta in the fixture: every knob keeps its exact-identity default.
+    {
+        RbmFile f;
+        ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+        LlmModel model;
+        ASSERT_TRUE(Llm_ModelLoad(f, &model, &err)) << err;
+        EXPECT_FLOAT_EQ(model.attnScale, 0.0f);
+        EXPECT_FLOAT_EQ(model.embScale, 1.0f);
+        EXPECT_FLOAT_EQ(model.residScale, 1.0f);
+        EXPECT_FLOAT_EQ(model.logitScale, 1.0f);
+    }
+
+    // Push the four scale keys as f64 meta (the double bits ride in m.u) and reload.
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+    auto pushF64 = [&f](const std::string& key, double value) {
+        RbmMeta m;
+        m.key = key;
+        m.kind = kRbmMetaF64;
+        std::memcpy(&m.u, &value, sizeof(m.u));
+        f.meta.push_back(std::move(m));
+    };
+    pushF64("qwen3.attention.scale", 0.015625);
+    pushF64("qwen3.embedding_scale", 12.0);
+    pushF64("qwen3.residual_scale", 0.263);
+    pushF64("qwen3.logit_scale", 8.0);
+
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(f, &model, &err)) << err;
+    EXPECT_NEAR(model.attnScale, 0.015625f, 1e-7f);
+    EXPECT_NEAR(model.embScale, 12.0f, 1e-6f);
+    EXPECT_NEAR(model.residScale, 0.263f, 1e-6f);
+    EXPECT_NEAR(model.logitScale, 8.0f, 1e-6f);
+
+    // With feed_forward_length erased, the gate tensor's column count stands in for it.
+    auto it = std::find_if(f.meta.begin(), f.meta.end(),
+                           [](const RbmMeta& m) { return m.key == "qwen3.feed_forward_length"; });
+    ASSERT_TRUE(it != f.meta.end());
+    f.meta.erase(it);
+
+    LlmModel derived;
+    ASSERT_TRUE(Llm_ModelLoad(f, &derived, &err)) << err;
+    EXPECT_EQ(derived.ffn, 256u);
 }
 
 TEST(LlmModel, LoadRejectsBadMeta) {
