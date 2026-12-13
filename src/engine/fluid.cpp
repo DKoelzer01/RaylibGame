@@ -3506,6 +3506,10 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     const double focusOff = foEnv ? atof(foEnv) : 0.0;
     if (focusOff > 0.0) { gCpuFoci = { { 0, DVec3(12.0 + focusOff, 0.0, 0.0) } }; }
     else gCpuFoci.clear(); // unset or <= 0: no focus, the run is unchanged
+    // (#747) RAYLIBGAME_BENCH_SCENE "dam" builds the dam-break scene (outlets from
+    // RAYLIBGAME_BENCH_DAM_OUTLETS, default 6, clamped 1..6); unset or other: BenchScene.
+    const char* sceneEnv = getenv("RAYLIBGAME_BENCH_SCENE");
+    const std::string sceneName = sceneEnv ? sceneEnv : "";
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
     if (bricks < 4) bricks = 4;
@@ -3516,7 +3520,14 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
-        std::unique_ptr<Site> scene = BenchScene(lake, bricks);
+        std::unique_ptr<Site> scene;
+        if (sceneName == "dam") {
+            const char* outEnv = getenv("RAYLIBGAME_BENCH_DAM_OUTLETS");
+            const int outlets = outEnv ? std::clamp(atoi(outEnv), 1, 6) : 6;
+            scene = BenchSceneDam(outlets);
+        } else {
+            scene = BenchScene(lake, bricks);
+        }
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
@@ -5467,6 +5478,32 @@ TEST(FluidCpuBench, TickTimingSectionsRecorded) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
+// (#747) RAYLIBGAME_BENCH_SCENE=dam runs the dam-break scene: the bench's water is the reservoir (not BenchScene's
+// basin), and its mass holds over the 40 ticks.
+TEST(FluidCpuBench, DamSceneConservesMassAndCensus) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_SCENE", "dam");
+#else
+    setenv("RAYLIBGAME_BENCH_SCENE", "dam", 1);
+#endif
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(false, 40, 1);
+    {
+        std::unique_ptr<Site> d = BenchSceneDam(6);
+        EXPECT_DOUBLE_EQ(r.volumeStart, (double)BenchVolume(*d) * WaterField::CellVolume() / 255.0);
+    }
+    EXPECT_TRUE(r.massOk);
+    EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart); // exact, as SceneVolumeConservedOver50Ticks
+    EXPECT_GT(r.awakeMean, 0.0);
+    EXPECT_EQ(r.ms.size(), (size_t)40);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_SCENE=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_SCENE");
+#endif
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
 // (#747) The steady bench's census is read-only and the bench conserves its water.
 TEST(FluidSteadyBench, SamplingLeavesStateHashUnchanged) {
     CpuSlotTableClear();
@@ -6078,7 +6115,8 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     // A/B whose identity is claimed in a comment or covered by a test). A new read fails here
     // until it is classified here and in docs/notes/fluid-sim-switches.md.
     static const char* kNonSim[] = {
-        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_FOCUS_OFFSET", "RAYLIBGAME_CPU_SLOTS",
+        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
+        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
