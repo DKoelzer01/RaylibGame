@@ -122,6 +122,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     std::vector<float> h(hidden), xn(hidden), q(nHeads * headDim), k(kvDim), v(kvDim);
     std::vector<float> rowBuf(kvDim);  // one cached row dequantised on the fly, reused by every attention read
     Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(token) * m.embd.rowBytes, m.embd.rowLen, h.data());
+    for (uint32_t i = 0; i < hidden; ++i) h[i] *= m.embScale;
 
     for (uint32_t l = 0; l < m.nLayers; ++l) {
         if (cancel && cancel->load(std::memory_order_relaxed)) return false;  // logits untouched, kv->len not advanced
@@ -155,8 +156,8 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             }
         }
 
-        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, pos, m.ropeBase);
-        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase);
+        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, pos, m.ropeBase, m.ropeInterleaved);
+        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase, m.ropeInterleaved);
 
         // Cache this position before attending: the query attends over positions 0..pos inclusive.
         const size_t off = KvOffset(m, *kv, l, ownPos);
@@ -171,7 +172,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
         // Grouped-query attention: two query heads share one cached key/value head.
         std::vector<float> attnOut(nHeads * headDim), s(pos + 1);
-        const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+        const float scale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(headDim));
         for (uint32_t hq = 0; hq < nHeads; ++hq) {
             const uint32_t kvh = hq / headsPerKv;
             const float* qh = q.data() + hq * headDim;
@@ -193,7 +194,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
         std::vector<float> o(hidden);
         MatVecP(pool, layer.o, path, attnOut.data(), o.data());
         LoraAt(ad, l, 3, path, attnOut.data(), o.data());
-        for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i];
+        for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i] * m.residScale;
 
         Llm_RmsNorm(h.data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
         std::vector<float> g(ffn), u(ffn), a(ffn);
@@ -205,7 +206,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
         std::vector<float> dn(hidden);
         MatVecP(pool, layer.down, path, a.data(), dn.data());
         LoraAt(ad, l, 6, path, a.data(), dn.data());
-        for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i];
+        for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i] * m.residScale;
 
         if (hiddenOut) {
             std::memcpy(hiddenOut->data() + static_cast<size_t>(l) * hidden, h.data(), hidden * sizeof(float));
@@ -216,6 +217,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     Llm_RmsNorm(h.data(), m.outNorm.data(), hidden, m.eps, xn.data());
     logits->resize(m.vocab);
     MatVecP(pool, m.head, path, xn.data(), logits->data());
+    if (m.logitScale != 0.0f) for (float& x : *logits) x /= m.logitScale;
     return true;
 }
 
@@ -309,6 +311,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
     for (size_t t = 0; t < T; ++t) {
         Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes,
                        m.embd.rowLen, H[t].data());
+        for (uint32_t i = 0; i < hidden; ++i) H[t][i] *= m.embScale;
     }
 
     for (uint32_t l = 0; l < m.nLayers; ++l) {
@@ -349,15 +352,15 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
                 }
             }
 
-            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
-            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
         }
 
         // Attention for each position t: query at position t attends over positions 0..t.
         for (size_t t = 0; t < T; ++t) {
             std::vector<float> attnOut(nHeads * headDim);
             std::vector<float> s(t + 1);
-            const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+            const float scale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(headDim));
             for (uint32_t hq = 0; hq < nHeads; ++hq) {
                 const uint32_t kvh = hq / headsPerKv;
                 const float* qh = Q[t].data() + hq * headDim;
@@ -379,7 +382,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
             std::vector<float> o(hidden);
             Llm_MatVec(layer.o, path, attnOut.data(), o.data());
             LoraAt(ad, l, 3, path, attnOut.data(), o.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i] * m.residScale;
         }
 
         // FFN for each position.
@@ -394,7 +397,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
             std::vector<float> dn(hidden);
             Llm_MatVec(layer.down, path, a.data(), dn.data());
             LoraAt(ad, l, 6, path, a.data(), dn.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i] * m.residScale;
         }
 
         if (hiddenLast) {
@@ -407,6 +410,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
         Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
         logitsLast->resize(m.vocab);
         Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
+        if (m.logitScale != 0.0f) for (float& x : *logitsLast) x /= m.logitScale;
     }
     return true;
 }
@@ -445,6 +449,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
     for (size_t t = 0; t < T; ++t) {
         Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes,
                        m.embd.rowLen, H[t].data());
+        for (uint32_t i = 0; i < hidden; ++i) H[t][i] *= m.embScale;
     }
 
     for (uint32_t l = 0; l < m.nLayers; ++l) {
@@ -487,8 +492,8 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             }
 
             const uint64_t p = pos(t);
-            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
-            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
 
             // Cache this row before attending: the query attends over the ABSOLUTE positions 0..pos(t) inclusive.
             const uint32_t ownPos = static_cast<uint32_t>(p - plen);  // where this row lands in the own slab
@@ -504,7 +509,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
 
             // Grouped-query attention: two query heads share one cached key/value head.
             std::vector<float> attnOut(nHeads * headDim), s(static_cast<size_t>(p) + 1);
-            const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+            const float scale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(headDim));
             for (uint32_t hq = 0; hq < nHeads; ++hq) {
                 const uint32_t kvh = hq / headsPerKv;
                 const float* qh = Q[t].data() + hq * headDim;
@@ -526,7 +531,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             std::vector<float> o(hidden);
             MatVecP(pool, layer.o, path, attnOut.data(), o.data());
             LoraAt(ad, l, 3, path, attnOut.data(), o.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i] * m.residScale;
         }
 
         // FFN for each row.
@@ -541,7 +546,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             std::vector<float> dn(hidden);
             MatVecP(pool, layer.down, path, a.data(), dn.data());
             LoraAt(ad, l, 6, path, a.data(), dn.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i] * m.residScale;
         }
     }
 
@@ -551,6 +556,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
     Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
     logitsLast->resize(m.vocab);
     MatVecP(pool, m.head, path, xn.data(), logitsLast->data());
+    if (m.logitScale != 0.0f) for (float& x : *logitsLast) x /= m.logitScale;
     return true;
 }
 
@@ -899,6 +905,71 @@ TEST_F(LlmForward, NoCacheEqualsCache) {
         }
     }
 }
+TEST_F(LlmForward, ScaleApplication) {
+    const std::vector<int32_t> tokens{259, 264};
+    LlmKv kvA;
+    std::vector<float> a;
+    RunSequence(model, kLlmPathRef, tokens, &a, &kvA, nullptr);
+
+    // The default copy must be bit-identical: every scale defaults to its exact identity.
+    LlmModel def = model;
+    LlmKv kvD;
+    std::vector<float> d;
+    RunSequence(def, kLlmPathRef, tokens, &d, &kvD, nullptr);
+    ASSERT_EQ(a.size(), d.size());
+    EXPECT_EQ(std::memcmp(a.data(), d.data(), a.size() * sizeof(float)), 0);
+
+    // An explicit attention scale changes the logits.
+    {
+        LlmModel m = model;
+        m.attnScale = 0.015625f;
+        LlmKv kv;
+        std::vector<float> v;
+        RunSequence(m, kLlmPathRef, tokens, &v, &kv, nullptr);
+        ASSERT_EQ(a.size(), v.size());
+        EXPECT_NE(std::memcmp(a.data(), v.data(), a.size() * sizeof(float)), 0);
+    }
+
+    // A power-of-two logit scale divides exactly.
+    {
+        LlmModel m = model;
+        m.logitScale = 8.0f;
+        LlmKv kv;
+        std::vector<float> v;
+        RunSequence(m, kLlmPathRef, tokens, &v, &kv, nullptr);
+        ASSERT_EQ(a.size(), v.size());
+        for (size_t i = 0; i < a.size(); ++i) EXPECT_EQ(v[i], a[i] / 8.0f) << "index " << i;
+    }
+
+    // Embedding and residual scales change the logits.
+    {
+        LlmModel m = model;
+        m.embScale = 12.0f;
+        m.residScale = 0.263f;
+        LlmKv kv;
+        std::vector<float> v;
+        RunSequence(m, kLlmPathRef, tokens, &v, &kv, nullptr);
+        ASSERT_EQ(a.size(), v.size());
+        EXPECT_NE(std::memcmp(a.data(), v.data(), a.size() * sizeof(float)), 0);
+    }
+
+    // The batched prefill honours the attention scale on the same tokens.
+    {
+        LlmKv kv0, kv1;
+        Llm_KvInit(model, &kv0);
+        Llm_KvInit(model, &kv1);
+        std::vector<float> base, scaled;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kv0, tokens, &base));
+
+        LlmModel m = model;
+        m.attnScale = 0.015625f;
+        ASSERT_TRUE(Llm_ForwardPrefill(m, kLlmPathRef, &kv1, tokens, &scaled));
+
+        ASSERT_EQ(base.size(), scaled.size());
+        EXPECT_NE(std::memcmp(base.data(), scaled.data(), base.size() * sizeof(float)), 0);
+    }
+}
+
 TEST_F(LlmForward, MaskedGreedyStaysInGrammar) {
     std::string err;
     LlmTokenizer tok;
