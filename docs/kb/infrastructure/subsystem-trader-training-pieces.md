@@ -4,10 +4,10 @@ title: "Where the trader adapter training pieces live: the repo consumers and wh
 kind: subsystem
 area: infrastructure
 topics: [llm, adapters, trader, training, data-pipeline]
-sources: ["src/engine/llm/llm_adapter.h", "tools/llm/rbmconvert.cpp", "tools/llm/llmrun.cpp", "resources/ai/evals/README.md", "docs/notes/decisions.md", "docs/project/design/model-runtime.md"]
+sources: ["src/engine/llm/llm_adapter.h", "src/engine/llm/llm_lora.cpp", "tools/llm/rbmconvert.cpp", "tools/llm/llmrun.cpp", "resources/ai/evals/README.md", "docs/notes/decisions.md", "docs/project/design/model-runtime.md"]
 paths: [src/engine/llm/llm_adapter.h, tools/llm/rbmconvert.cpp, tools/llm/llmrun.cpp]
 confidence: code-verified
-verified: 2026-12-13 kb-light-water-core-cards-3893e
+verified: 2026-12-13 kb-core-infra-prog-cards-3893f
 status: draft
 ---
 **The repo carries the consumers, not the training.** The trader adapter pipeline is split: data generation and training run outside the repo, and the repo holds the runtime, the validator and grammar twins, the converter and the eval tools.
@@ -21,3 +21,5 @@ status: draft
 **Finished adapter enters as .rba.** A finished adapter enters the repo as an .rba: Rba_ConvertGgufLora (llm_adapter.h) or rbmconvert --lora in.gguf --base base.rbm out.rba (rbmconvert.cpp), then Llm_AdapterLoad.
 
 **Eval set is measuring material only.** The eval set is measuring material only, never a training target - resources/ai/evals/README.md says so (AI integration plan 2.5).
+
+**No trainer exists in the repo or the engine; LoRA is inference-only.** Llm_LoraAdd (src/engine/llm/llm_lora.cpp) adds y += scale*B(A x) per slot. Llm_AdapterLoad (src/engine/llm/llm_adapter.h) checks rba.kind, rba.version, base_hash (mismatch -> "adapter is for a different base model"), rank in 1..256, finite scale, tensor shapes against the base matrix, quant f32/f16/Q8_0, pair completeness, and that every tensor is consumed. Tensors are named blk.<layer>.<slot>.lora_a/.lora_b, slot in q k v o gate up down. Synth_Rba builds a synthetic adapter (all layers, all 7 slots). Rba_ConvertGgufLora maps GGUF attn_q/attn_k/attn_v/attn_output/ffn_gate/ffn_up/ffn_down to those slots; scale = alpha/rank, alpha from kv adapter.lora.alpha (default rank).
