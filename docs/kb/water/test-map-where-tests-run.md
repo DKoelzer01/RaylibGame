@@ -4,12 +4,12 @@ title: Where water and frames scenarios run, and their known failures
 kind: test-map
 area: water
 topics: [tests, scenarios, runner, ci, known-failures]
-sources: [tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt, tools/ci/nightly_scenarios.txt, tools/ci/quarantine_list.sh, tools/ci/known_failures.txt, tools/ci/perf_budgets.txt, .github/workflows/selfhosted.yml, src/space/scenario.cpp:Matching, src/space/scenario.cpp:SkipList]
+sources: [tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt, tools/ci/nightly_scenarios.txt, tools/ci/quarantine_list.sh, tools/ci/known_failures.txt, tools/ci/perf_budgets.txt, .github/workflows/selfhosted.yml, src/space/scenario.cpp:Matching, src/space/scenario.cpp:SkipList, tests/scenarios/fluid_flow_meter.cpp, tests/scenarios/fluid_pond.cpp]
 paths: [tools/ci/nogl_scenarios.sh, tools/ci/nogl_exclude.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_failures.txt, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
-status: reviewed
+verified: 2026-12-13 6a4c54df kb-fold-water-flowmeter-971-976
+status: draft
 ---
 A scenario's world and tags decide where it runs.
 
@@ -34,5 +34,4 @@ A scenario's world and tags decide where it runs.
 
 **Known failures** (`known_failures.txt`; do not re-diagnose): `fluid/flow` "the water went to sleep" (#2631, ~75%
 of runs); `fluid/u-bend-off`, `-cpu` (#1168, by design); `frames/build-hold(-pose)` (#1759, ~10% of runs);
-`water/diagonal-corner` on null-GL only (#1773); `parity fluid/` and `bench: half:` (#968); `fluid/flow-meter`,
-`fluid/pond` (#1447, local-only); `bench: flow: reached the channel end` (#1512, `--test-flow-sea`).
+`water/diagonal-corner` on null-GL only (#1773); `parity fluid/` and `bench: half:` (#968); `bench: flow: reached the channel end` (#1512, `--test-flow-sea`). This paragraph lists lines in tools/ci/known_failures.txt - check that file for the current list. `fluid/flow-meter` and `fluid/pond` are tag `local` scenarios, not runner-tag ones: they reach the runner only named outright, and their intermittent failures are tracked in issues (#1447, #1131, #1407, #1835).
