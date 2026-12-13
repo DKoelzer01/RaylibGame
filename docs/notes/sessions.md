@@ -112,8 +112,36 @@ through). Every other rule here applies. A local model knows less and guesses mo
        the vision (docs/project/README.md, decisions.md). A wrong spec or diff goes back to a delegate (a new request
        naming what was wrong, or the chunk resubmitted from its saved spec), never to a hand fix; a second miss goes to
        its coordinator;
-    4. the subagent applies the batch with its `Code-Worker:` trailer, tests, pushes and reports; the coordinator keeps
-       architecture, cross-topic design and the final review before `ready`.
+    4. the batch is applied and pushed as in "From passed batch to PR" below; the coordinator keeps architecture,
+       cross-topic design and the final review before `ready`.
+  - **Review subagent model by batch (user, 2026-12-13):** step 3's review subagent is **Haiku** (`model: "haiku"`)
+    when the batch is docs-only, test-only, or every chunk's `review` verdict is "ok" and every Haiku gate passed. It
+    is **Sonnet** when any chunk is flagged (nit or wrong, a failed gate, drift or a conflict in `apply_batch`), or when
+    the batch changes engine or gameplay logic in a way the reviewer judges non-trivial. A Haiku review that is unsure
+    of anything escalates to a Sonnet review rather than deciding. The coordinator's final review is unchanged, and
+    "local models draft, Claude reviews" stays. Cost (24 h data): a Sonnet review about $0.30-0.60, a Haiku review
+    $0.02-0.05 ($0.10-0.25 above 100k tokens a request); saving about $15-30 a day.
+  - **Review slots (user, 2026-12-13):**
+    - Before starting a review subagent, call `slot_acquire(coordinator, task, kind="review")`. Each coordinator has
+      one. It is granted even when the code pool is full or the spend brake is on; only a hard stop or PAUSE refuses
+      it. It has no queue.
+    - The lease ends after 30 min. Call `slot_release(lease)` when the review ends.
+    - Review subagents only: real code work (below) keeps using code slots.
+    - `code_worker_batch` also returns `local_review`, the local model's first-pass verdict per chunk, once that step
+      is switched on.
+  - **From passed batch to PR (user, 2026-12-13): applying takes no slot.**
+    1. **The coordinator, with no slot,** calls `apply_batch(batch)` itself (an MCP call, no subagent), then reads its
+       per-chunk result and `code_worker_batch`'s `local_review`.
+    2. **A review subagent under the review slot** (Haiku or Sonnet, per the rule above) fetches the branch with the
+       report's `apply_http` and reviews each chunk's diff against its spec and the local verdicts.
+    3. **The same review subagent pushes when the apply was clean** (every chunk "applied" or "already on staging", no
+       drift, no conflict) **and the review passes.** It pushes the `apply/<batch>` branch and opens the PR with the
+       template body and the `Code-Worker:` trailers. CI tests it; the combined check already built and tested the
+       same commits on the batch base.
+    4. **A code slot is only for real code work:** a conflict or drift that needs a redo or a hand fix plus a local
+       build and test, captures, benches, -O3 or display work, or anything that needs a quiet machine.
+    Most batches go from passed to PR without a code slot. Step 3's push and PR work runs brake-free, so it counts
+    in the daily spend check.
     Whether dropping the pre-queue checks sends more jobs back is judged on the escalation rate (jobs handed back / jobs
     finished, `watch_findings().info.escalation`; baseline 18.2% on 2026-12-10).
     **A subagent still writes by hand:** delegate envelopes; its review verdicts; the design notes for its task when the
