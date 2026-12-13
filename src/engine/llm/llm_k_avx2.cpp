@@ -42,6 +42,47 @@ LLM_AVX2 float Llm_DotQ8_0_Avx2(const uint8_t* wrow, uint64_t n, const void* act
     }
     return sumf;
 }
+// Same dot for a batch of tokens: four tokens share the loaded weight block, one float accumulator per token, blocks
+// ascending, so y[t*yStride] stays bit-identical to Llm_DotRowsQ8_0_Scalar.
+LLM_AVX2 void Llm_DotRowsQ8_0_Avx2(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                                  uint64_t yStride) {
+    const LlmQ8Block* a = static_cast<const LlmQ8Block*>(acts);
+    const uint64_t nblocks = n / 32;
+    for (uint64_t t = 0; t < ntok; ++t) y[t * yStride] = 0.0f;
+    uint64_t t = 0;
+    for (; t + 4 <= ntok; t += 4) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            for (int j = 0; j < 4; ++j) {
+                const LlmQ8Block& at = a[(t + j) * nblocks + b];
+                __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+                __m256i sy = _mm256_sign_epi8(yq, x);
+                __m256i p16 = _mm256_maddubs_epi16(ax, sy);
+                __m256i p32 = _mm256_madd_epi16(p16, _mm256_set1_epi16(1));
+                int32_t isum = Hsum8(p32);
+                y[(t + j) * yStride] += (wd * at.d) * static_cast<float>(isum);
+            }
+        }
+    }
+    for (; t < ntok; ++t) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            const LlmQ8Block& at = a[t * nblocks + b];
+            __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+            __m256i sy = _mm256_sign_epi8(yq, x);
+            __m256i p16 = _mm256_maddubs_epi16(ax, sy);
+            __m256i p32 = _mm256_madd_epi16(p16, _mm256_set1_epi16(1));
+            int32_t isum = Hsum8(p32);
+            y[t * yStride] += (wd * at.d) * static_cast<float>(isum);
+        }
+    }
+}
 // Q6_K block (210 B): ql[128] at 0, qh[64] at 128, sc[16] int8 at 192, f16 d at 208.
 // act = LlmQ8KBlock*; bsums[g] is the sum of q[] over group g, so the -32 offset can be
 // folded into a scalar correction instead of per-lane bias.
