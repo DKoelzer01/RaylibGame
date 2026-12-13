@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <algorithm>
+#include <functional>
 
 namespace FluidKernel {
 
@@ -123,6 +124,8 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list);
 // other bricks (face records of the processed slots, every slot's column deltas) and seeds the dry-cell skip's masks
 // from the cells, so the first substep skips dry groups like the rest. Runs the slots on the job system.
 void BeginTick(Grid& g, const std::vector<int>& list, int slots);
+// (#747 step 2) Fused tick: n substeps with one fan-out per group of at most 4. beforeSubstep runs on the caller thread per substep.
+void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool fullFirst, const Params& p0, const std::function<void(int, Params&)>& beforeSubstep);
 // Per-pass wall time for the CPU bench (#747). Off (the default): one bool read per pass in play.
 void SetPassTiming(bool on);
 // Copy the accumulated ms per pass into out[0..3], indexed by pass id (0 fall, 1 plan, 2 apply, 3 move).
