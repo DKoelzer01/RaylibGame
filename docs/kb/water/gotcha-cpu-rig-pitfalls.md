@@ -20,3 +20,4 @@ Companion to `water.recipe-fluid-cpu-tick-rig` (the rig pattern itself).
 - Stream rig: upstream cell `kSource` with target = fill; downstream `kSource | kSink`. `kStatic` only affects the ColumnRecord held classification; a still pool is never steady.
 - `cpuDirty` (fluid.cpp) gates the persistent-slot repack: a host write into a brick's grid without setting it silently steps the OLD values.
 - LOD rigs: a site pushed without `SiteFor` leaves `Site::body = 0`; `SiteFor` matches on exact body and returns nullptr for an unknown one (create=false) - set `rig.sp->body = body.id`. Lightest body to attach: `Planetoid(name, DVec3(0,0,0), EmptyField(radius), radius)` (worldtypes.h).
+- Persistent-slot rigs: call `CpuSlotTableClear()` while the rig is still alive (before its scope ends). The table holds raw `Brick*`; clearing after the rig is destroyed writes `cpuSlot = -1` into freed memory, a heap corruption that crashes a later test only some runs (#747).

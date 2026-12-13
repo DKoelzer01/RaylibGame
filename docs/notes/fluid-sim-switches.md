@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 50 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 55 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -58,6 +58,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | RAYLIBGAME_FLUID_SHARE_INT | off | the old integer levelling share, for A/B (#1041) | yes | no |
 | RAYLIBGAME_FLUID_RING_TRIM | on | the CPU tick's ring skips bricks that provably cannot matter (#747) (A/B) | no | no |
 | RAYLIBGAME_FLUID_SITE_BRICKS | 16 | bricks a site spans; shrinks it (#384) | yes | no |
+| RAYLIBGAME_FLUID_SUBSTEP_LOD | off | calm bricks run 1 of 3 substeps (#747; A/B first) | yes | no |
 | RAYLIBGAME_FLUID_SUBSTEP_SCALE | 0 (unset) | forces the substeps a cell size takes (A/B) | yes | no |
 | RAYLIBGAME_FLUID_SYNC_READBACK | off | downloads each dispatch back synchronously | no | yes |
 | RAYLIBGAME_FLUID_TRACE | off | prints a per-tick brick hash in lockstep (#968) | no | yes |
