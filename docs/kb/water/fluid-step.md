@@ -30,11 +30,15 @@ In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and
 
 **Rates.** The kernel runs `kSubsteps` = 3 substeps a tick = 120 a second, `Params::dt` = 1/120 s. The host's step
 counter (springs, levelling) advances 1.5 a tick = 60 a second. `Fluid::SetSpeed(n)` multiplies both (tests).
-A substep is four kernel passes with column flow on (`water.gpu-step-invariants`).
+A substep is four kernel passes with column flow on (`water.gpu-step-invariants`). Kernel rate hoists keep the multiplication order: the flow expressions are left-associative (`q * p.dt * p.units` in fluidkernel.cpp); hoisting `p.dt * p.units` into one constant re-associates the product and changes float rounding (#747). Only pure lookups and index math hoist freely.
 
 **GPU or CPU.** Decided once in `Update`: `gpuMode = !EnvFlag("FLUID_CPU") && GpuInit()`. No compute shaders (a headless
 server) = the CPU kernel. The host keeps a CPU mirror of every brick in both modes; CPU-side changes reach the GPU as
 deltas (`GpuDelta`), newly classified bricks as a whole upload.
+
+**CPU ring trim.** In the old CPU path (`CpuTick`, `gCpuSlots` false), pass 1 lists a neighbour only when `active` or `RunsBeside`: solid rock (`statSolid == B3`; never trimmed) and a dry brick above (`fc == 5`, `statKinds == 0`) are read-only ring. `RingTrimSkip` skips even the packing of a quiet-dry brick (`statSet`, `statKinds == 0`, `statSolid == 0`, `!changed`) whose ready neighbours are all quiet-dry (face 4 skipped: the brick below reads upward); `RAYLIBGAME_FLUID_RING_TRIM` (default on) gates it. A skipped brick never gets a `cpuSlot` (`add` is not called).
+
+**Flow watch.** `CpuFlowResolve` skips a cell whose neighbour cannot be resolved (`Site::cell` fails or `cpuSlot < 0`). `Fluid::StateHash` hashes brick fill, flags, target and shut.
 
 **Sleep.** A brick sleeps when it saw no change for more than `kSleepSteps` = 120 kernel substeps: **about 1 s** (the
 code comment says 2 s; the counter adds 3 a tick). It sleeps as `settled` when, over a `kSettleSteps` = 180-step (3 s)

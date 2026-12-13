@@ -32,7 +32,8 @@ extraction pass; unverified). The runners, the build sandbox and code_worker sha
 
 **Load wait (`tools/ci/wait_load.sh MAX_CORES [WAIT_S] -- cmd`, #2720).** Waits until fewer than `MAX_CORES` cores
 are busy (from `/proc/stat` over 5 s), then runs the command; after `WAIT_S` (default 600 s) it runs anyway. The
-workflow uses `8 480` before `tools/test_join.sh`.
+workflow uses `8 480` before `tools/test_join.sh` and, as `8 480 -- true`, before the launch loop of the headless scenario
+shard step (#4058: the nightly runs timed out on an oversubscribed runner).
 
 All three waits end by running the command anyway: a timeout shows as odd timings or failures, not as a refused step.
 

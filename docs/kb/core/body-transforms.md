@@ -31,6 +31,7 @@ Facts:
   `toLocal((worldAbs - renderOrigin).toFloat())`; frames are off by default (`water.switch-frames`).
 - `localModel` is `ChunkPlacer(*this, renderOrigin).modelAt(anchorLocal)`: the same double-precision placement the
   terrain uses. A float `toWorld` 60 km out steps ~4 mm and jitters (#271, #284: comments in projectiles.cpp, flares.cpp).
+- `dirToLocal` / `dirToWorld` normalise their result: each applies `BodyRotationOf` and returns `Vector3Normalize(...)` (world.cpp), so a direction is always unit length afterwards - rescale by the input's `Vector3Length` first when the magnitude matters.
 
 The pattern for drawing something on a body: keep its vertices relative to a body-local anchor (small floats), and
 build the model matrix each frame with `localModel(anchor, world.renderOrigin)`.
