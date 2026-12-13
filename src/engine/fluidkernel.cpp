@@ -1139,7 +1139,7 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
         for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
         for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
         for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
-        for (const int xy : { 10 + 16 * 2, 13 + 16 * 10, 6 + 16 * 12 }) g.a[(size_t)2 * 4096 + xy + 256 * 1] = Cell(xy % 16 == 10 ? 12 : xy % 16 == 13 ? 15 : 5);
+        for (int y = 0; y < 16; ++y) for (int x = 4; x < 16; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, 1)] = Cell(12); // a uniform film at rest (a lone film would spread first)
         g.b = g.a;
         RunSubsteps(g, p, 60);
         return g;
@@ -1150,8 +1150,7 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
         const Grid on = runRig(true, columns);
         setApplyFast(name, saved.c_str()); // "1" is the default (on)
         const char* m = columns ? "col." : "face.";
-        for (const int xy : { 10 + 16 * 2, 13 + 16 * 10, 6 + 16 * 12 })
-            ASSERT_EQ(off.a[(size_t)2 * 4096 + xy + 256] & 255u, 0u) << m << "the seeded film " << xy << " evaporated (else the rig is vacuous)";
+        ASSERT_EQ(off.a[(size_t)2 * 4096 + Idx(10, 8, 1)] & 255u, 0u) << m << "the seeded film evaporated (else the rig is vacuous)";
         ASSERT_EQ(on.a, off.a) << m << "a";
         ASSERT_EQ(on.b, off.b) << m << "b";
         ASSERT_EQ(on.pr, off.pr) << m << "pr";
