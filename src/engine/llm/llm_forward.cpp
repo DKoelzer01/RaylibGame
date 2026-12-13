@@ -610,7 +610,7 @@ int32_t Llm_Argmax(const float* v, size_t n) {
 }
 
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
-                  int32_t stopId, std::vector<int32_t>* out) {
+                  int32_t stopId, std::vector<int32_t>* out, LlmPool* pool) {
     out->clear();
     if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
 
@@ -619,7 +619,7 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
 
     for (uint32_t i = 0; i < maxNew; ++i) {
@@ -627,14 +627,14 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
         if (next == stopId) break;
         out->push_back(next);
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
     return true;
 }
 
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
-                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs) {
+                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool) {
     out->clear();
     if (finished != nullptr) *finished = false;
     if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
@@ -645,7 +645,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
 
     std::vector<int> set;
@@ -670,7 +670,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         set.swap(nxt);
         out->push_back(next);
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
     return true;
 }
@@ -1812,6 +1812,18 @@ TEST_F(LlmForward, ForwardPrefillPooledEqualsSerial) {
 
         pool.Stop();
     }
+}
+
+TEST_F(LlmForward, GeneratePoolEqualsSerial) {
+    const std::vector<int32_t> prompt{259, 264, 10};
+    std::vector<int32_t> a, b;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathTwin, prompt, 8, -1, &a));
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(4));
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathTwin, prompt, 8, -1, &b, &pool));
+    pool.Stop();
+    EXPECT_FALSE(a.empty());
+    EXPECT_EQ(a, b);
 }
 
 // A rejected prefill (no tokens, a token outside the vocab, a position that does not fit the cache, a cache never
