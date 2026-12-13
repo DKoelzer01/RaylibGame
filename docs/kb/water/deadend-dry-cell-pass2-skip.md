@@ -4,11 +4,11 @@ title: Ruled out: skipping pass-2 (apply) work for dry cells is not bit-identica
 kind: deadend
 area: water
 topics: [fluids, kernel, cpu-tick]
-sources: [src/engine/fluidkernel.cpp:Pass::cell, src/engine/fluidkernel.cpp:Pass::colPair, src/engine/fluidkernel.cpp:RunSubsteps, "#747", "#2291", "#2292"]
+sources: [src/engine/fluidkernel.cpp:Pass::cell, src/engine/fluidkernel.cpp:Pass::colPair, src/engine/fluidkernel.cpp:RunSubsteps, src/engine/fluidkernel.cpp:BeginTick, "#747", "#2291", "#2292"]
 paths: [src/engine/fluidkernel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 75a02bd6 kb-cards-water-batch2-3893c
+verified: 2026-12-13 98350d9f kb-water-cards-3893h
 status: draft
 ---
 Idea: as a bit-identical speed-up of the CPU fluid kernel (#747), skip the pass-2 (apply) work for a cell whose fill is 0 (dry).
@@ -18,3 +18,5 @@ Tried and ruled out: two things a dry cell still needs every substep are dropped
 What is left: the safe dry-cell win is the existing dry-group skip (gmask/gon in `RunSubsteps`): whole 64-cell groups with no wet cells and no wet borders are skipped. The remaining per-cell cost inside wet groups cannot be skipped for dry cells without the two behaviour changes above.
 
 Refinement (#747): the unconditional skip stays ruled out, but a guarded skip IS bit-identical. The guard must cover every pass-2 write, including film evaporation: `filmEvapUnits` is a higher threshold than `minSpread[kind]`, so a cell above `minSpread` can still be zeroed. The guard is the `quiet` test in the apply-pass cell code (fluidkernel.cpp, `gApplyFast`, switch `RAYLIBGAME_FLUID_APPLY_FAST`, default on; `=0` restores the old path). It is on staging (merged from PR #4072).
+
+Refinement (a finer skip than the group, #747): any skip stays bit-identical only while every write target is woken. `delta`/`dem`/`cap` reset asymmetrically: pass 0 zeroes a cell's own `delta`/`dem`/`cap` only for non-solid cells the pass runs; `BeginTick` zeroes `delta` for every slot in range (`colApply` reads the cells over and under a head unconditionally) but never `dem`/`cap`, so a cell left out of pass 0 keeps whatever `colPair` last added. A skip finer than the group must therefore wake the whole run range, not a six-neighbour halo: `runUp` walks up to 64 rows (up to four bricks, via `stepZ`), so a run top and its head can sit far above the cell that changed. Heads, spill takers and dry-floor takers are the other targets (see `water.subsystem-dry-cell-groups`).
