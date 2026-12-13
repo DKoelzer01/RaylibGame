@@ -1128,8 +1128,8 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
 #endif
     };
     const char* name = "RAYLIBGAME_FLUID_APPLY_FAST";
-    const char* saved = getenv(name);
-    auto runRig = [name](bool fast, bool columns) -> Grid {
+    const std::string saved = getenv(name) ? getenv(name) : "1"; // a copy: putenv may move the environment's strings
+    auto runRig = [name, &setApplyFast](bool fast, bool columns) -> Grid {
         setApplyFast(name, fast ? "1" : "0");
         Params p = WaterParams();
         p.evaporate = true;
@@ -1148,7 +1148,7 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
         const bool columns = mode == 0;
         const Grid off = runRig(false, columns);
         const Grid on = runRig(true, columns);
-        setApplyFast(name, saved ? saved : "1"); // "1" is the default (on)
+        setApplyFast(name, saved.c_str()); // "1" is the default (on)
         const char* m = columns ? "col." : "face.";
         ASSERT_EQ(on.a, off.a) << m << "a";
         ASSERT_EQ(on.b, off.b) << m << "b";
