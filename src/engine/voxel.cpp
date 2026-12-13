@@ -30,6 +30,16 @@
 // #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
 static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
 
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
+
+// (#4052) Erosion bake threads: RAYLIBGAME_CPU_THREADS caps the default (CpuThreads()),
+// RAYLIBGAME_BAKE_THREADS overrides (#605: the determinism check bakes with other counts).
+static int BakeThreads() {
+    int threads = std::max(1, CpuThreads());
+    if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e));
+    return threads;
+}
+
 #include <cstring>
 #include <raymath.h>
 #include <algorithm>
@@ -360,8 +370,7 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
         // rejected looked the same in the logs.
         LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
                  cachePath.empty() ? "no cache path" : ErosionCacheRejectReason(), fieldSeed, (unsigned long long)ErosionParamsKey(p));
-        int threads = std::max(1u, std::thread::hardware_concurrency());
-        if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
+        int threads = BakeThreads();
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
         static const bool grade = !(getenv("RAYLIBGAME_CANYON_GRADE") && getenv("RAYLIBGAME_CANYON_GRADE")[0] == '0');
         if (grade) {
@@ -5897,6 +5906,14 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
     constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
+}
+
+// (#4052) The bake pool is capped by the machine cap, never above it.
+TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+    EXPECT_GE(BakeThreads(), 1);
+    EXPECT_LE(BakeThreads(), 2);
+    unsetenv("RAYLIBGAME_CPU_THREADS");
 }
 
 // (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
