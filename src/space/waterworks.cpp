@@ -21,6 +21,8 @@ namespace {
     inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
 }
 
+WaterworksScanStats& Waterworks_ScanStats() { static WaterworksScanStats s; return s; } // (#3564)
+
 void Waterworks_Update(Scene& world, float dt) {
     accum += dt;
     if (accum < 0.5) return;
@@ -31,10 +33,12 @@ void Waterworks_Update(Scene& world, float dt) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots) {
+            PROFILE_SCOPE("waterworks scan"); // (#3564) this plot's part scan (covers its flood-fill too)
             // The plot's pumps, pipe cells and outlets.
             std::vector<int> pumps;
             std::unordered_map<int64_t, int> pipes, outlets, tanks; // cell -> part (tanks: machines that take water, boilers #229)
             for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                ++Waterworks_ScanStats().waterworksPartsScanned; // (#3564) every part the scan looks at
                 const Part& part = pl->parts[i];
                 if (IsWaterPump(part.type)) pumps.push_back(i); // (#1734, #3004) every pump type, through the shared helper
                 else if (part.type == PartType::Pipe || part.type == PartType::Outlet) {
