@@ -377,6 +377,17 @@ class LaneOwner(unittest.TestCase):
         finally:
             mb.board_post = saved
 
+    def test_board_post_logs_the_recipient(self):
+        lines, saved_dry, saved_log = [], mb.DRY, mb.log
+        mb.DRY = True
+        mb.log = lambda *a: lines.append(" ".join(str(x) for x in a))
+        try:
+            mb.board_post("subj", "body", "coordinator-2")
+        finally:
+            mb.DRY, mb.log = saved_dry, saved_log
+        self.assertEqual(len(lines), 1)
+        self.assertIn("coordinator-2", lines[0])
+
 
 if __name__ == "__main__":
     unittest.main()
