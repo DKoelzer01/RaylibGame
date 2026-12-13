@@ -12,8 +12,8 @@ status: draft
 ---
 **Q8_0 only.** The unit-test synthetic builders in llm_model.cpp (MatMat_SynthQ8, MatMat_SynthX, in the unit-test block) build Q8_0 (quant 8) rows only.
 
-**K-family rows built inline.** No named builder exists for the K-family quants 12 (Q4_K) and 14 (Q6_K) (llm_quant.h): the tests that exercise them (LlmPool.MatVecEqualsSerial, llm_pool.cpp) build rows inline as raw LCG bytes in the layout Llm_DequantRow expects, overwriting the f16 scale fields with a valid positive value at fixed offsets inside each row.
+**K-family rows built inline.** No named builder exists for the K-family quants 12 (Q4_K) and 14 (Q6_K) (llm_quant.h): the tests that exercise them (LlmPool.MatVecEqualsSerial, llm_pool.cpp) build rows inline as raw LCG bytes in the K-family block layout, overwriting the f16 scale fields with a fixed small value at fixed offsets inside each row.
 
-**Bytes need not be valid quantisations.** Bit-identity comparisons (Llm_MatMat vs per-token Llm_MatVec) work on those bytes because both paths read the same layout; the rows need not be valid quantisations. No test builds genuinely valid K rows (correct group sums and scales).
+**Bytes need not be valid quantisations.** Bit-identity comparisons (pooled vs serial, Llm_MatMat vs per-token Llm_MatVec) work on such bytes because both sides read the same layout. The tests that build K-family rows (LlmPool.MatVecEqualsSerial) use raw bytes, not genuinely valid quantisations.
 
 **Consequence.** A MatMat bit-identity test for quant 12/14 cannot reuse MatMat_SynthQ8 as-is; either extend it with a K-family branch or build the rows inline as llm_pool.cpp does.
