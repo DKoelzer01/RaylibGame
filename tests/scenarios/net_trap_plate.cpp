@@ -100,14 +100,15 @@ SCENARIO("net/trap-plate") {
         if (S.skip) return true;
         if (!ClientFrame(c)) return true;
         c.waitingFor("the trap effect and block drop");
-        if (DungeonTraps_Stats().blocksDropped >= 1 && S.cl.trapFxMsgs >= 1) {
-            c.check("the host dropped a block for the remote", DungeonTraps_Stats().blocksDropped >= 1);
-            c.check("the client got a TrapFx", S.cl.trapFxMsgs >= 1);
-            const int i = S.plot->partAt(S.cell);
-            c.check("the plate is spent", i < 0 || S.plot->parts[i].type != PartType::PressurePlate);
-            NetClient_Disconnect(S.cl);
-            return true;
-        }
-        return false;
+        if (DungeonTraps_Stats().blocksDropped < 1 || S.cl.trapFxMsgs < 1) return false;
+        const int i = S.plot->partAt(S.cell);
+        const bool spent = i < 0 || S.plot->parts[i].type != PartType::PressurePlate;
+        c.waitingFor("the block to land and spend the plate");
+        if (!spent) return false;
+        c.check("the host dropped a block for the remote", DungeonTraps_Stats().blocksDropped >= 1);
+        c.check("the client got a TrapFx", S.cl.trapFxMsgs >= 1);
+        c.check("the plate is spent", spent);
+        NetClient_Disconnect(S.cl);
+        return true;
     });
 }
