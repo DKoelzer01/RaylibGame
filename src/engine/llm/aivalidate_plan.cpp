@@ -1,4 +1,5 @@
 #include "llm/aivalidate_plan.h"
+#include <algorithm>
 #include <cstdlib>
 
 namespace {
@@ -149,6 +150,39 @@ bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reas
     return true;
 }
 
+// Clamp parsed hints to the ctx: drop strings outside the ctx vocabulary, bound the numbers, keep ctx slots only.
+// Never fails. An unset value (empty string, 0 storeys, -1 wear, 0 budget) stays unset.
+void Ai_ClampPlanHints(PlanHints* hints, const PlanCtx& ctx) {
+    if (!hints) return;
+    auto drop = [](std::string& s, const std::vector<std::string>& vocab) {
+        if (s.empty()) return;
+        for (const std::string& w : vocab) if (s == w) return;
+        s.clear();
+    };
+    drop(hints->purpose, ctx.purposes);
+    drop(hints->size, ctx.sizes);
+    drop(hints->era, ctx.eras);
+    drop(hints->building, ctx.buildings);
+    if (hints->storeys != 0) {
+        if (ctx.maxStoreys < 1) hints->storeys = 0;
+        else hints->storeys = std::max(1, std::min(hints->storeys, ctx.maxStoreys));
+    }
+    if (hints->wear10 < -1) hints->wear10 = -1;
+    if (hints->wear10 > 9) hints->wear10 = 9;
+    if (hints->budget != 0) {
+        if (ctx.sizeBudget <= 0) hints->budget = 0;
+        else hints->budget = std::max(0, std::min(hints->budget, ctx.sizeBudget));
+    }
+    std::vector<std::pair<std::string, std::string>> kept;
+    for (const auto& f : hints->facts) {
+        bool known = false;
+        for (const std::string& s : ctx.slots) if (f.first == s) known = true;
+        if (!known) continue;
+        kept.push_back({f.first, f.second.size() > 60 ? f.second.substr(0, 60) : f.second});
+    }
+    hints->facts.swap(kept);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -186,5 +220,51 @@ TEST(AiPlanText, Rejects) {
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent 9farm\n"), "bad intent line");
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nstoreys 07\n"), "bad storeys line");
     EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nsize small\nintent mill\n"), "unknown line");
+}
+
+TEST(AiPlanClamp, DropsAndClamps) {
+    PlanCtx ctx;
+    ctx.purposes = {"farm"};
+    ctx.sizes = {"small"};
+    ctx.eras = {"A"};
+    ctx.buildings = {"mill"};
+    ctx.slots = {"pit", "store"};
+    ctx.maxStoreys = 3;
+    ctx.sizeBudget = 500;
+    PlanHints h;
+    h.purpose = "farm";
+    h.size = "huge";
+    h.era = "C";
+    h.building = "mill";
+    h.storeys = 9;
+    h.wear10 = 4;
+    h.budget = 900;
+    h.facts = {{"pit", "dig here"}, {"den", "x"}, {"store", std::string(80, 'a')}};
+    Ai_ClampPlanHints(&h, ctx);
+    EXPECT_EQ(h.purpose, "farm");
+    EXPECT_EQ(h.size, "");        // "huge" is not in ctx.sizes
+    EXPECT_EQ(h.era, "");         // "C" is not in ctx.eras
+    EXPECT_EQ(h.building, "mill");
+    EXPECT_EQ(h.storeys, 3);      // clamped to maxStoreys
+    EXPECT_EQ(h.wear10, 4);
+    EXPECT_EQ(h.budget, 500);     // lowered to sizeBudget
+    ASSERT_EQ(h.facts.size(), 2u);  // "den" is not a ctx slot, so it is dropped
+    EXPECT_EQ(h.facts[0].first, "pit");
+    EXPECT_EQ(h.facts[0].second, "dig here");
+    EXPECT_EQ(h.facts[1].first, "store");
+    EXPECT_EQ(h.facts[1].second.size(), 60u);  // text cut to 60
+    // An empty ctx: every string dropped, non-positive caps zero the numbers, unset stays unset.
+    PlanCtx loose;
+    PlanHints g;
+    g.purpose = "farm";
+    g.storeys = 2;
+    g.budget = 300;
+    g.facts = {{"pit", "x"}};
+    Ai_ClampPlanHints(&g, loose);
+    EXPECT_EQ(g.purpose, "");
+    EXPECT_EQ(g.storeys, 0);
+    EXPECT_EQ(g.budget, 0);
+    EXPECT_EQ(g.wear10, -1);
+    EXPECT_TRUE(g.facts.empty());
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
