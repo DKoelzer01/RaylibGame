@@ -1282,6 +1282,16 @@ namespace {
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
     bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    // (#3907) The full MsgDamage for a bite on a remote player: what the server rolled, plus the shove the hit added.
+    MsgDamage Host_DamageMsgFeedback(const DamageEvent& e, const DamageResult& dr, const Planetoid& body, const Vector3& pushDelta) {
+        MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+        m.dealt = dr.dealt; m.type = (uint8_t)e.type; m.extraType = (uint8_t)e.extraType; m.extraAmount = e.extraAmount;
+        m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
+        m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
+        const float len = Vector3Length(pushDelta);
+        if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
+        return m;
+    }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1342,15 +1352,17 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
+            const Vector3 pushBefore = pl.pendingPush;
             const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
+            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
             for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return rh;
-            MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            SendMsg(conn, m);
+            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
         };
@@ -4142,6 +4154,26 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+// (#3907) The feedback message carries the server's roll and the shove the hit added.
+TEST(HostDamage, FeedbackCarriesDealtTypeOutcome) {
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Pierce; e.extraAmount = 4.0f; e.extraType = DamageType::Cold;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult dr; dr.dealt = 9.0f; dr.blocked = true;
+    MsgDamage m = Host_DamageMsgFeedback(e, dr, body, Vector3{ 0, 0, 0 });
+    EXPECT_FLOAT_EQ(m.dealt, 9.0f);
+    EXPECT_EQ(m.type, (uint8_t)DamageType::Pierce);
+    EXPECT_FLOAT_EQ(m.extraAmount, 4.0f);
+    EXPECT_EQ(m.extraType, (uint8_t)DamageType::Cold);
+    EXPECT_EQ(m.outcome, 4) << "blocked bit";
+    EXPECT_EQ(m.hitFx, 2) << "blocked";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 0.0f) << "no shove: no knock";
+    DamageResult dr2; dr2.dealt = 12.0f; dr2.parried = true; dr2.dodged = true;
+    m = Host_DamageMsgFeedback(e, dr2, body, Vector3{ 0, 0, 3 });
+    EXPECT_EQ(m.outcome, 3) << "parried 1 | dodged 2";
+    EXPECT_EQ(m.hitFx, 3) << "parried or dodged";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 3.0f) << "the shove's length kept";
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
