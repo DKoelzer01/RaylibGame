@@ -784,7 +784,8 @@ struct Pass {
             const bool quiet = gApplyFast && outC[gi] == c && g.delta[gi] == 0
                 && !(fl & (SOURCE | SINK))
                 && (bl < 0 || !pb || g.delta[bl] <= 0) && (ab < 0 || !pa || g.delta[ab] >= 0)
-                && (!p.evaporate || f == 0 || f >= p.minSpread[kind]);
+                && (!p.evaporate || f == 0 || f >= p.minSpread[kind])
+                && (!p.filmEvap || f == 0 || f >= p.filmEvapUnits); // film evaporation (#3681) reaches past minSpread
             if (quiet) {
                 if (f > 0) markWet(slot, local);
                 return;
@@ -809,7 +810,7 @@ struct Pass {
         outward(gi, mine);
         // (#747) Bit-identical: mine all zero -> applied stays empty (H(0.0f)==0.0f, #968), nf stays f.
         const bool quiet = gApplyFast && outC[gi] == c && !(fl & (SOURCE | SINK))
-            && f < p.minSpread[kind] && (!p.evaporate || f == 0)
+            && f < p.minSpread[kind] && (!p.evaporate || f == 0) && (!p.filmEvap || f == 0)
             && mine[0] == 0.0f && mine[1] == 0.0f && mine[2] == 0.0f && mine[3] == 0.0f;
         if (quiet) {
             g.faceP[gi] = Vec4{};
@@ -1118,17 +1119,27 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
 
 // (#747) apply fast path identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_APPLY_FAST=0 vs unset, column and face modes, DamBreak rig.
 TEST(FluidKernel, ApplyFastIsBitIdentical) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setApplyFast = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
     const char* name = "RAYLIBGAME_FLUID_APPLY_FAST";
     const char* saved = getenv(name);
     auto runRig = [name](bool fast, bool columns) -> Grid {
-        if (fast) unsetenv(name); else setenv(name, "0", 1);
+        setApplyFast(name, fast ? "1" : "0");
         Params p = WaterParams();
         p.evaporate = true;
+        p.filmEvap = true; // films of 10..19 units (past minSpread, under filmEvapUnits) must still evaporate
         p.columns = columns;
         Grid g = DamBreak(3, true);
         for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
         for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
         for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        for (const int xy : { 10 + 16 * 2, 13 + 16 * 10, 6 + 16 * 12 }) g.a[(size_t)2 * 4096 + xy + 256 * 1] = Cell(xy % 16 == 10 ? 12 : xy % 16 == 13 ? 15 : 5);
         g.b = g.a;
         RunSubsteps(g, p, 60);
         return g;
@@ -1137,7 +1148,7 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
         const bool columns = mode == 0;
         const Grid off = runRig(false, columns);
         const Grid on = runRig(true, columns);
-        if (saved) setenv(name, saved, 1); else unsetenv(name);
+        setApplyFast(name, saved ? saved : "1"); // "1" is the default (on)
         const char* m = columns ? "col." : "face.";
         ASSERT_EQ(on.a, off.a) << m << "a";
         ASSERT_EQ(on.b, off.b) << m << "b";
