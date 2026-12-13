@@ -27,6 +27,7 @@ Each plot is in one of three modes:
 - Leaving near after 30 s or more keeps the caps of the last 30-60 s near; measuring may only raise them (`SetNear`).
 - A plot with a formed structure DOES enter summary once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return, and a structure's summary nodes take power through its energy hatches (`Factory.APlotWithAFormedStructureEntersSummaryAfterMeasuring`, `...AFormedStructureSummaryNodeTakesEuThroughItsEnergyHatch`).
 - A formed controller's caps come only from the measuring window: `MbStep` counts crafts but never the near buckets (`nearCur` is filled only by `TickPlot`'s single-machine step), and its saved `cap` tokens are rejected on load - a token is kept only if the recipe still belongs to the saved machine type with that first output, and a structure's recipes belong to its `machine`, not to `MbController`; `SetNear` likewise rejects loaded caps for a `hasStructures` plot (#1763).
+- The summary's power scaling skips a machine whose `euCap` is 0 (`SumGen`'s guard), filled only by the near measurement (`SetNear` copies `nearEuCap`): a summary unit test that wants power to scale its recipe sets `euCap` by hand, as the summary-generator test does. The saved `ecap` token loads into `nearEuCap` with no machine check.
 - The mode, caps and summary flag are saved (`sum`, `cap`, `ecap` tokens); a plot saved in summary continues in it when
   loaded far (`Factory.APlotSavedInTheSummaryGoesOnInItWhenLoadedFar`).
 
