@@ -90,6 +90,8 @@ enum class NetMsg : uint8_t {
     SkillSlot = 65,     // client -> server (#3377): slot or unslot a keystone (the server checks it and answers with SkillState)
     GearBench = 66,     // client -> server (#3353): salvage a gear copy (op 1) or add a chosen affix to a plain copy (op 2) at the bench; the server checks the anvil, the shards and the copy and answers with inventory deltas or a chat line
     TrapFx = 67,       // server -> players on the same body (#3945): a dungeon trap event, to animate
+    ArmourOp,     // client -> server (#3345): wear (op 1, item + record) or take off (op 2, slot) armour; the server checks it and answers with ArmourWorn
+    ArmourWorn,   // server -> owner (#3345): the whole worn set (kNetArmourSlots slots, "" = empty); sent at join and after every accepted op
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -308,6 +310,9 @@ struct MsgTrapFx {
     DVec3 from{};       // kind 1: dart start, plot-space metres
     DVec3 to{};         // kind 1: dart end, plot-space metres
 };
+constexpr int kNetArmourSlots = 4; // (#3345) mirrors kArmourSlots in armour.h
+struct MsgArmourOp { uint8_t op = 0; uint8_t slot = 0; std::string item, data; }; // (#3345) op 1 wear: item class + record (as MsgSetGem); op 2 take off: slot (0 head, 1 chest, 2 legs, 3 feet)
+struct MsgArmourWorn { std::string item[kNetArmourSlots], data[kNetArmourSlots]; }; // (#3345) the whole worn set; "" = nothing worn
 constexpr size_t kMaxTomePageId = 32, kMaxTomePages = 128; // (#2592) a page id's length, and the pages one TomePages carries
 constexpr size_t kMaxFocusItemId = 32, kMaxFocusProgram = 400, kFocusSlots = 6; // (#2595) focus item id, program length, and slots
 struct MsgTomeUnlock { std::string page; }; // (#2592) a page id (tome.txt), at most kMaxTomePageId characters
@@ -595,6 +600,10 @@ void NetWrite(NetWriter& w, const MsgSkillSlot& m);
 bool NetRead(NetReader& r, MsgSkillSlot& m);
 void NetWrite(NetWriter& w, const MsgGearBench& m);
 bool NetRead(NetReader& r, MsgGearBench& m);
+void NetWrite(NetWriter& w, const MsgArmourOp& m); // (#3345)
+bool NetRead(NetReader& r, MsgArmourOp& m);
+void NetWrite(NetWriter& w, const MsgArmourWorn& m);
+bool NetRead(NetReader& r, MsgArmourWorn& m);
 void NetWrite(NetWriter& w, const MsgSkillSpend& m);
 bool NetRead(NetReader& r, MsgSkillSpend& m);
 void NetWrite(NetWriter& w, const MsgTomeUnlock& m);

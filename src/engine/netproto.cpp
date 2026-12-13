@@ -25,6 +25,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::SkillSlot: return "skill slot"; // (#3377)
         case NetMsg::GearBench: return "gear bench"; // (#3353)
         case NetMsg::TrapFx: return "trap fx"; // (#3945)
+        case NetMsg::ArmourOp: return "armour op"; // (#3345)
+        case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
         default: return "?";
     }
 }
@@ -673,6 +675,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
+    case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
+    case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -1707,6 +1711,10 @@ void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w
 bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
 void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); if (m.op == 5) { w.str(m.item2.substr(0, 64)); w.str(m.data2.substr(0, 255)); } } // (#3353; op 5 adds the target copy, #3354)
 bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; m.item2.clear(); m.data2.clear(); if (op == 5) { m.item2 = r.str(64); m.data2 = r.str(255); if (!ItemData::Valid(m.data2)) r.ok = false; } return Done(r) && (op >= 1 && op <= 6) && !m.item.empty() && (op != 2 || !m.affix.empty()) && (op != 5 || !m.item2.empty()) && ((m.op = (uint8_t)op), true); } // (#3353; ops 3 and 4, reroll and raise, need no affix: #3354; op 5, transfer, adds the target record; op 6 is the bench socket (#3354))
+void NetWrite(NetWriter& w, const MsgArmourOp& m) { Id(w, NetMsg::ArmourOp); w.varu(m.op); w.varu(m.slot); if (m.op == 1) { w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } } // (#3345; op 2 carries only the slot)
+bool NetRead(NetReader& r, MsgArmourOp& m) { const uint64_t op = r.varu(); const uint64_t slot = r.varu(); if (op == 1) { m.item = r.str(64); m.data = r.str(255); if (!ItemData::Valid(m.data)) r.ok = false; } return Done(r) && (op == 1 || op == 2) && (op == 1 ? !m.item.empty() : slot < (uint64_t)kNetArmourSlots) && ((m.op = (uint8_t)op, m.slot = (uint8_t)slot, true)); } // (#3345)
+void NetWrite(NetWriter& w, const MsgArmourWorn& m) { Id(w, NetMsg::ArmourWorn); for (int i = 0; i < kNetArmourSlots; ++i) { w.str(m.item[i].substr(0, 64)); w.str(m.data[i].substr(0, 255)); } } // (#3345)
+bool NetRead(NetReader& r, MsgArmourWorn& m) { for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.str(64); m.data[i] = r.str(255); if (!m.item[i].empty() && !ItemData::Valid(m.data[i])) r.ok = false; } return Done(r); } // (#3345)
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1771,6 +1779,33 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
     MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
     EXPECT_FALSE(RoundTrip(bad, b));
+}
+
+TEST(NetProto, ArmourOpAndWornRoundTrip) {
+    MsgArmourOp wear{ 1, 0, "armour_head", "h=bronze;g=wood;b=bronze" }, wearOut;
+    EXPECT_TRUE(RoundTrip(wear, wearOut));
+    EXPECT_EQ(wearOut.op, 1);
+    EXPECT_EQ(wearOut.item, "armour_head");
+    EXPECT_EQ(wearOut.data, "h=bronze;g=wood;b=bronze");
+
+    MsgArmourOp off{ 2, 3 }, offOut;
+    EXPECT_TRUE(RoundTrip(off, offOut));
+    EXPECT_EQ(offOut.op, 2);
+    EXPECT_EQ(offOut.slot, 3);
+
+    MsgArmourOp past{ 2, 4 }, pastOut;
+    EXPECT_FALSE(RoundTrip(past, pastOut));
+
+    MsgArmourWorn set, setOut;
+    set.item[1] = "armour_chest"; set.data[1] = "h=flint;g=oak;w=12";
+    EXPECT_TRUE(RoundTrip(set, setOut));
+    EXPECT_EQ(setOut.item[1], "armour_chest");
+    EXPECT_EQ(setOut.data[1], "h=flint;g=oak;w=12");
+    for (int i = 0; i < kNetArmourSlots; ++i) if (i != 1) EXPECT_TRUE(setOut.item[i].empty()) << "slot " << i;
+
+    MsgArmourWorn bare, bareOut;
+    EXPECT_TRUE(RoundTrip(bare, bareOut));
+    for (int i = 0; i < kNetArmourSlots; ++i) EXPECT_TRUE(bareOut.item[i].empty()) << "slot " << i;
 }
 
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {
