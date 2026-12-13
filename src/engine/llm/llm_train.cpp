@@ -505,6 +505,43 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
     return true;
 }
 
+// ---- Llm_TrainStep ----
+
+float Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32_t>& tokens, float lr) {
+    // Validate first so a bad call leaves the state (weights, moments, t) untouched.
+    if (lr <= 0.0f) return -1.0f;
+    if (tokens.size() < 2) return -1.0f;
+    if (m.nLayers == 0) return -1.0f;
+    if (st.layers.size() != m.nLayers) return -1.0f;
+
+    // Forward pass on a fresh cache (the KV state is discarded, it is only scratch for this batch).
+    LlmKv kv;
+    Llm_KvInit(m, &kv, false);
+    LlmTrainCache c;
+    if (!Llm_TrainForward(m, st, &kv, tokens, &c)) return -1.0f;
+
+    // Mean cross-entropy over the T-1 predicted positions, measured on the weights BEFORE this step.
+    float loss = 0.0f;
+    for (size_t t = 0; t + 1 < c.T; ++t) {
+        loss += Llm_TrainCrossEntropy(&c.logits[t * static_cast<size_t>(m.vocab)], m.vocab, tokens[t + 1]);
+    }
+    loss /= static_cast<float>(c.T - 1);
+
+    // Backward on the same weights, then Adam. t is incremented first so bias correction is 1-based.
+    LlmTrainGrads g;
+    if (!Llm_TrainBackward(m, st, tokens, c, &g)) return -1.0f;
+
+    ++st.t;
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            Llm_TrainAdam(mat.a, g.layers[l][s].ga, mat.ma, mat.va, st.t, lr);
+            Llm_TrainAdam(mat.b, g.layers[l][s].gb, mat.mb, mat.vb, st.t, lr);
+        }
+    }
+    return loss;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
@@ -664,5 +701,42 @@ TEST(LlmTrain, BackwardMatchesFiniteDifference) {
         const float ana = test.isB ? g.layers[test.l][test.s].gb[test.i] : g.layers[test.l][test.s].ga[test.i];
         EXPECT_NEAR(fd, ana, 1e-2f * (1.0f + fabsf(fd)));
     }
+}
+
+TEST(LlmTrain, LossFallsWithAdamSteps) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &buf, &err)) << err;
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+    LlmModel m;
+    ASSERT_TRUE(Llm_ModelLoad(f, &m, &err)) << err;
+
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(m, 4, 11, &st));
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            for (size_t i = 0; i < st.layers[l][s].b.size(); ++i) {
+                st.layers[l][s].b[i] = 0.01f * static_cast<float>(static_cast<int>(i % 13) - 6);
+            }
+        }
+    }
+
+    std::vector<int32_t> tokens(12);
+    for (int i = 0; i < 12; ++i) tokens[i] = 10 + i;
+
+    // Loss before any update, then 25 steps at lr 0.05: the same batch must get cheaper.
+    float loss0 = Llm_TrainStep(m, st, tokens, 0.05f);
+    ASSERT_GT(loss0, 0.0f);
+    float loss = loss0;
+    for (int i = 1; i <= 24; ++i) loss = Llm_TrainStep(m, st, tokens, 0.05f);
+    EXPECT_LT(loss, loss0);
+    EXPECT_EQ(st.t, 25u);
+    EXPECT_GT(loss, 0.0f);
+
+    // Bad arguments: nothing runs, so the step counter stays at 25.
+    EXPECT_FLOAT_EQ(Llm_TrainStep(m, st, tokens, 0.0f), -1.0f);
+    EXPECT_FLOAT_EQ(Llm_TrainStep(m, st, std::vector<int32_t>{10}, 0.05f), -1.0f);
+    EXPECT_EQ(st.t, 25u);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
