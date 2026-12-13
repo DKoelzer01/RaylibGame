@@ -80,3 +80,4 @@ erosion 38 | staging         | #3850 | the B faces' filled levels flood the stor
 108 | rider-pose-3701 | #3701 | MsgInput.aboard: a rider's seat pose in each input step (the fly pose fields carry it; was 106, 107 is #3914's)
 109 | staging         | #3727 | the valley roof part type in NetPart (a new PartType appended after Seat; the layout is unchanged)
 110 | fix/wire-batch-3907 | #3907 | InventoryDelta.fresh and MachineView.inFresh (#3906), TrapFx NetMsg 67 (#3945): one PR, one bump
+112 | wire-parity-3907 | #3907 | ArmourOp and ArmourWorn (NetMsg 68, 69), CaveGasBlast (NetMsg 70); MsgDamage gains dealt, type, extraType, extraAmount, outcome and knockX, knockY, knockZ, hitFx: one PR, one bump

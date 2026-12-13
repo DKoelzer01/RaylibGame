@@ -29,6 +29,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::SkillSpend: return { 2, 6 };    // (#920: Learn clicks on the Skills tab)
         case NetMsg::SkillSlot: return { 2, 6 };     // (#3377: Slot and Unslot clicks on the Skills tab)
         case NetMsg::GearBench: return { 2, 6 };     // (#3353: a salvage or bench click)
+        case NetMsg::ArmourOp: return { 2, 6 };      // (#3345: a click on an armour slot)
         case NetMsg::BeltResync: return { 2, 8 };    // (#1735: a client asks at most once a second per plot; a few plots at once)
         case NetMsg::MapPin: return { 4, 12 };       // (#1886: clicks on the full map, right clicks removing pins)
         case NetMsg::ResearchQueue: return { 4, 12 }; // (#1886: research tab clicks, Up and Remove)
@@ -162,6 +163,18 @@ TEST(NetGuardCast, MalformedIsAViolationAndServerKindsAreRefused) {
     EXPECT_FALSE(NetWellFormed(w.bytes));
     NetWriter ok; NetWrite(ok, MsgCastRequest{ 1, 0, 5, 0 });
     EXPECT_TRUE(NetWellFormed(ok.bytes));
+}
+
+TEST(NetGuardCast, ArmourOpIsClientSentAndBurstLimited) {
+    NetGuard g; std::string why;
+    int admitted = 0;
+    for (int i = 0; i < 6; ++i) admitted += NetGuard_Admit(g, NetMsg::ArmourOp, 20, true, 0.0, why) == GuardVerdict::Accept;
+    EXPECT_EQ(admitted, 6) << "the burst";
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::ArmourOp, 20, true, 0.0, why), GuardVerdict::Drop);
+    EXPECT_EQ(why, "too many messages");
+    NetGuard wg; std::string why2;
+    EXPECT_EQ(NetGuard_Admit(wg, NetMsg::ArmourWorn, 40, true, 0.0, why2), GuardVerdict::Drop);
+    EXPECT_EQ(why2, "a message kind clients don't send");
 }
 
 TEST(NetGuardCast, TheTableHoldsEveryKind) {
