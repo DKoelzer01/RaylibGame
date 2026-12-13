@@ -35,3 +35,25 @@ The claim loop cannot deadlock:
 - A helper dropped by clearQueued: its units are claimed by residents — the same outcome as today's caller-runs-everything fallback.
 
 Standing rule: unit bodies of fused phases stay non-blocking (never wait on pool work).
+
+## 4. Determinism
+
+Fix A changes the thread-to-slice mapping and the barrier count, not the dependency graph:
+
+- Phase order is identical: BeginTick-parallel, then per substep fall -> plan -> [move] -> apply, with the serial sections (fluidkernel.cpp:916, 946-972) between the same phases as today.
+- Within a phase, slices already run concurrently today (ParallelParts parts run in parallel), so any cross-slice effect inside a pass is already order-independent. The effects are: (a) cross-slot delta updates — atomic fetch_add/sub (fluidkernel.cpp:613-614, 715-716), commutative integers, order-free; (b) every other cross-slot read (neighbour()'s inC/processed, faceN, gon) reads previous-phase data, fenced by the phase barrier.
+- Within a unit, cell order is unchanged.
+
+Any interleaving therefore yields bit-identical results — the same argument that makes today's factory sim deterministic (integer math, fixed order). Gates: the existing determinism memcmp tests (fluidkernel.cpp:1491, 1532) pass with the flag on under RAYLIBGAME_JOB_THREADS=1/2/4, and the step-1 test asserts every unit runs exactly once in phase order.
+
+Not needed, so no escalation trigger fires: no lockstep-order change, no JobSystem public API change (ParallelParts and the existing threadCount() suffice).
+
+## 5. Steps (three small build envelopes)
+
+1. fluidkernel.cpp: PhaseBarrier + claim loop with a pinned test named FluidKernel.PhaseBarrierCompletesWithOneWorker: JobSystem js(1); ParallelParts with W=4 parts whose bodies run 3 phases x 4 units through the barrier, recording (phase, unit) pairs; assert all 12 ran exactly once, phases monotonic, done within 5 s. must_fail_on_base=true. ~90 lines.
+2. fluidkernel.cpp: the fused runner behind RAYLIBGAME_FLUID_ONEFANOUT: one ParallelParts fan-out over phases [solo delta zero-fill, BeginTick-parallel, then per substep: solo gon, fall, plan, (move), apply]; gPassTiming per parallel phase; old path untouched. ~150 lines.
+3. fluid.cpp: wire CpuTickPersistent (fluid.cpp:2883) and CpuTick to the fused runner when the flag is on (pack/unpack stay ParallelSlots); run the measurement below; flipping the default is a follow-up PR only if the numbers and the determinism gates hold. ~40 lines.
+
+## 6. Measurement
+
+-O3 build. For each cap — RAYLIBGAME_JOB_THREADS unset, =8, =4 — run with and without RAYLIBGAME_FLUID_ONEFANOUT=1: `--test-fluid-load 40` (ms/tick, p95 frame time) and `--bench-fluid-cpu-dam` (sim wall time). Expectation: barriers per tick 15 -> 3; the overhead at caps shrinks toward the unset baseline, because a spinning worker no longer waits behind queued helpers. Determinism gate: sim output bit-identical with the flag on and off (same seed, same tick count), and the determinism tests above pass at caps 1/2/4.
