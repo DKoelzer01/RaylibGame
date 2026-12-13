@@ -24,4 +24,4 @@ Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` block at the end of `src/en
 - Publish clears `Brick::changed` every frame in-game; a hand-driven test must clear it on every brick before each tick, or `LodQuiet` (changed, idle < `kLodIdleMin` = 40, or a changed neighbour) never skips. `Touch` resets idle/changed/steady.
 - `Fluid::GetStats().meshMs` is the publish section only (t2 - t1), not the step; `GetStats()` is a non-static member.
 - Mass checks are exact: sum the fill bytes and `EXPECT_EQ`.
-- A ring-trim A/B rig must make the candidate quiet on both axes: `active = false` AND `changed = false` (pass 1 skips inactive; `RingTrimSkip` needs `!changed`), `ready` stays true - see the `FluidRingTrim` rig in fluid.cpp; the `FluidStateHash` rigs set `active = true` explicitly.
+- A ring-trim A/B rig must make the candidate quiet on both axes: `active = false` AND `changed = false` (pass 1 skips inactive; `RingTrimSkip` needs `!changed`), `ready` stays true - see the `FluidRingTrim` rig in fluid.cpp.
