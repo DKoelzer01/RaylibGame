@@ -49,6 +49,7 @@ this table current: a new unlisted read in either file fails it.
 | RAYLIBGAME_FLUID_LOCKSTEP | off | the deterministic path: one clock, one order | yes | it is the gate |
 | RAYLIBGAME_FLUID_NOEVAP | off | keeps evaporation and drying off (tests) | yes | no |
 | RAYLIBGAME_FLUID_REALFLOW | on | the drawn current comes from the solver | no | no |
+| RAYLIBGAME_FLUID_RING_TRIM | on | the CPU tick's ring skips bricks that provably cannot matter (#747) (A/B) | no | no |
 | RAYLIBGAME_FLUID_SITE_BRICKS | 16 | bricks a site spans; shrinks it (#384) | yes | no |
 | RAYLIBGAME_FLUID_SUBSTEP_SCALE | 0 (unset) | forces the substeps a cell size takes (A/B) | yes | no |
 | RAYLIBGAME_FLUID_SYNC_READBACK | off | downloads each dispatch back synchronously | no | yes |
