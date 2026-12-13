@@ -18,4 +18,7 @@ Rules a persistent-slot CPU path (`RAYLIBGAME_CPU_SLOTS`, #3651) relies on:
 - **Clears:** every transition to `active = false` clears faces and carry; publish settle sets `zeroFaces = true` unconditionally and `GpuTick` sets it too, so a re-acquired slot packs zeros exactly like a fresh pack. No download is needed at release for faces/carry.
 - **gmask relay:** `BeginTick` hard-codes `gcur = 0`; carry-history words 0,1 are the last substep, 4,5 the one before (words 2,3 are rewritten before any read). The CPU pack relays `cpuMask[0..3]` into words {0,1,0,0,2,3} and unpack reverses via `gcur` and `(gcur+2)%3`. A refactor of the pack/unpack glue must reproduce this relay for bit-identity.
 
+- **Cell flag words:** kernel flag constants (fluidkernel.cpp anonymous namespace) `SOLID = 1`, `SOURCE = 2`, `DUG = 8`, `SINK = 16` mirror `WaterField::kSolid/kSource/kDug/kSink` (waterfield.h). A `SOURCE` cell is held at its target, gives only into `DUG`; `SOURCE|SINK` is held, its net intake absorbed into `g.sinkOut`. The host unpack writes back only the kind bits (`kKindMask`): hand-set host flags survive `CpuTick`.
+- **Word identity:** `Pack(f, fl, c) == c` exactly when `f == F(c)`, `fl == FL(c)`, kind byte unchanged. The pass-2 store is a no-op exactly when the new fill == `F(c)`, new kind == `KIND(c)`, flags unchanged; with `H(0.0f) == 0.0f` and `H(Vec4{}) == Vec4{}` that makes quiet-cell early-outs provable (#747).
+
 **Not:** do not hold a `Brick*` past `Fluid::Reset`, and do not skip the `fill`/`flags` unpack.
