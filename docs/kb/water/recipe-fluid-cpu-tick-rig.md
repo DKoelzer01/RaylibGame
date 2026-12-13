@@ -24,3 +24,5 @@ Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` block at the end of `src/en
 - Publish clears `Brick::changed` every frame in-game; a hand-driven test must clear it on every brick before each tick, or `LodQuiet` (changed, idle < `kLodIdleMin` = 40, or a changed neighbour) never skips. `Touch` resets idle/changed/steady.
 - `Fluid::GetStats().meshMs` is the publish section only (t2 - t1), not the step; `GetStats()` is a non-static member.
 - Mass checks are exact: sum the fill bytes and `EXPECT_EQ`.
+
+**Pass timing:** `FluidKernel::SetPassTiming(bool)` / `FluidKernel::PassTimingMs(double out[4])` give per-pass wall time (`gPassMs[4]`; names `kPassNames` in fluid.cpp: fall, plan, apply, move); `RunCpuBench` turns it on beside `gTickTiming`. `SetPassTiming(false)` does not zero the accumulators - only `true` does - so a read after turning it off keeps the last run's values. A per-position clock accumulator (indexed by list position, written inside a kernel run lambda) needs no atomics: the kernel's run lambdas stride `for (int i = part; i < n; i += parts)`, so every position has exactly one owning part; gate clock reads on the accumulator being non-empty.
