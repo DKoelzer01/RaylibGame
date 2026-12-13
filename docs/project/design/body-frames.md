@@ -50,6 +50,9 @@ Switching:
   ring rocks are Fixed over their whole SOI. Crossed upward at 1.05 x and downward at 0.95 x the line; any contact
   forces Fixed. At the switch the velocity gains or loses omega x r (about 166 m/s at 35 km over Terra's equator), so
   the global path has no jump.
+- The orbit threshold -- when the HUD says IN ORBIT and the tier-7 quest counts -- is 40 km
+  (rocket.h kRocketOrbitAltitude, #3693), above the up-switch at 36.75 km, so orbit is always claimed in
+  a Centred frame; 35 km is only the air top and the frame line.
 - SOI: today's Laplace rule (r = a (m/M)^0.4, at least 2 R; loose asteroids 10 R; root bodies everywhere); the
   smallest SOI holding the point wins; enter at 0.97 x, leave at 1.03 x. Checks run every substep (1/120 s).
 

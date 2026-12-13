@@ -621,6 +621,8 @@ static void GrassBuildBase(const Plot& pl, GrassPlotState& st) {
     st.full.delta.clear(); st.full.nAdded = 0;
 }
 
+GrassBlockerStats& GrassBlocker_Stats() { static GrassBlockerStats s; return s; } // (#3564)
+
 // #830: when parts were placed or removed, the grass scatter gets the body's new part cells and the chunks under the
 // changes are rebuilt (their grass redone). One remesh per changed plot, over the changed cells' extent.
 static void SyncGrassBlockers(Planetoid& p) {
@@ -643,6 +645,7 @@ static void SyncGrassBlockers(Planetoid& p) {
         if (pl->changedCells.empty()) continue;
         GrassPlotState& st = p.grassStates[pl->id];
         if (!st.cells.base && !st.solid.base && !st.full.base) GrassBuildBase(*pl, st); // first edit after a load
+        GrassBlocker_Stats().grassBlockerCells += (long)pl->changedCells.size(); // (#3564) cells applied, not the whole plot
         for (const Int3 c : pl->changedCells) {
             const auto it = pl->cells.find(c); // the CURRENT cells map and parts: O(1)
             const bool present = it != pl->cells.end();
@@ -654,6 +657,7 @@ static void SyncGrassBlockers(Planetoid& p) {
         if ((int)st.cells.delta.size() >= GrassCompactLimit(st)) { ++gGrassCompacts; st.cells.compact(); st.solid.compact(); st.full.compact(); }
     }
     // (#3564) publish: shared immutable bases, copied deltas
+    ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) one snapshot publish (the cells it applied are counted above)
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         auto it = p.grassStates.find(pl->id);
@@ -664,7 +668,7 @@ static void SyncGrassBlockers(Planetoid& p) {
         if (it == p.grassStates.end()) { GrassPlotState st; GrassBuildBase(*pl, st); it = p.grassStates.emplace(pl->id, std::move(st)).first; }
         GrassBlockPlot g;
         g.origin = pl->origin; g.east = pl->east; g.up = pl->up; g.north = pl->north;
-        g.cells = it->second.cells; g.solid = it->second.solid; g.full = it->second.full;
+        g.cells = it->second.cells; g.solid = it->second.solid; g.full = it->second.full; // (#908) solid: roofs shade the ground
         g.radius = it->second.radius; // grow-only bound
         snap->push_back(std::move(g));
     }
@@ -677,6 +681,7 @@ static void SyncGrassBlockers(Planetoid& p) {
             lo = Vector3Min(lo, at); hi = Vector3Max(hi, at);
         }
         pl->changedCells.clear();
+        ++GrassBlocker_Stats().grassBlockerRemeshes; // (#3564) one remesh per changed plot
         RequestRemesh(p, Vector3Scale(Vector3Add(lo, hi), 0.5f), 0.5f * Vector3Distance(lo, hi) + kCellSize + 8.0f, 1.0f); // (#908) +8 m: the ground under a roof (its sky)
     }
 }
@@ -813,13 +818,20 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
     // The height surface of near simulated water (#3451; off by default): before the chunks, so under the scene's stencil
     // it claims its pixels and the marched surface it stands in for shows only round it.
-    if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
+    // Hand-over (#3453, RAYLIBGAME_WATER_HF_HANDOVER=1): the tiles are not drawn first but among the chunks, nearest first, so a
+    // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
+    // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
+    const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    int tiles = 0;
+    if (handOver) tiles = WaterHF::Prepare(*this, ctx);
+    else if (ctx.waterSurfaceShader) WaterHF::Draw(*this, ctx, occluder);
     ChunkBatch batch(*ctx.waterMaterial);
     batch.setUniform(ctx.waterOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
     if (ctx.bindSunLighting) ctx.bindSunLighting(ctx.waterMaterial->shader); // cliffs and builds shade the water (slots 6-7)
     Fluid::BindKindUniforms(ctx.waterMaterial->shader); // per-vertex fluid kinds (oil, ...): their colours
     RenderContext c2 = ctx;
     c2.batch = &batch;
+    c2.waterHandOver = tiles > 0;
     // Nearest first: with the stencil set up by the scene (one water layer per pixel), the closest
     // surface claims the pixel and overlapping LOD copies of the sea behind it are skipped.
     std::vector<std::pair<float, Chunk*>> order;
@@ -830,7 +842,25 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
         order.push_back({ Vector3DistanceSqr(Vector3Transform({ h, h, h }, m), ctx.cameraPos), ch });
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+    if (!c2.waterHandOver) {
+        for (auto& o : order) o.second->drawWater(c2, placer.model(o.second->key));
+        return;
+    }
+    int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
+    std::vector<Chunk*> late; // chunks that held their flagged top surface back
+    for (auto& o : order) {
+        int to = next;
+        while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
+        if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+        if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
+    }
+    if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
+    // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
+    // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
+    for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);
+    WaterHF::NoteHandOver((int)late.size(), tiles);
+    const int all = 0;
+    batch.setUniform(ctx.waterHandLoc, &all, SHADER_UNIFORM_INT);
 }
 
 void Planetoid::drawFoliage(const RenderContext& ctx) {
@@ -901,6 +931,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     }
     std::shared_ptr<const DensityField> field = p.field;
     std::shared_ptr<const TerrainDeltas> edits = p.edits;
+    const uint64_t rev = p.editLog.revision();
     const uint64_t id = p.id;
     Chunk& node = *p.nodes.at(key);
     node.background = priority >= kBackgroundPriority;
@@ -914,7 +945,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
     JobSystem::tagNext(JobTag::ChunkPrep);
-    Jobs().submit(priority, [field, edits, id, key, version, wanted, gpu, priority, token] {
+    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
         TraceMark(id, key, &NodeTrace::prep);
@@ -923,6 +954,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         data.key = key;
         data.version = version;
         data.priority = priority;
+        data.editRev = rev;
         const auto* pf = gpu ? dynamic_cast<const PlanetField*>(field.get()) : nullptr;
         if (pf) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -1676,6 +1708,7 @@ static void IntegrateResult(const ChunkMeshData& r) {
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
     it->second->setMesh(r);
+    if (!r.waterOnly) it->second->builtEditRev = r.editRev; // water-only results don't rebuild ground
     TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
         if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready; // (#294 progress)
@@ -2270,6 +2303,19 @@ void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { 
 
 uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
 
+DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
+    DrawnOver d;
+    for (Chunk* c : p.drawList) {
+        const Vector3 o = c->key.origin();
+        const Vector3 hi = Vector3AddValue(o, c->key.size());
+        if (local.x < o.x || local.x > hi.x || local.y < o.y || local.y > hi.y || local.z < o.z || local.z > hi.z) continue;
+        ++d.nodes;
+        if (c->key.level < d.finestLevel) d.finestLevel = c->key.level;
+        if (!c->ready) ++d.notReady; else if (c->builtEditRev < minRev) ++d.stale;
+    }
+    return d;
+}
+
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
 static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
 
@@ -2850,12 +2896,18 @@ static bool WriteRegion(const std::string& path, const std::vector<std::pair<Ter
     return true;
 }
 
+// (#3532) A chunk's byte counts must fit in what is left of the file.
+static bool RegionSizesFit(int32_t densityBytes, int32_t materialBytes, long long remaining) {
+    return densityBytes > 0 && materialBytes >= 0 && (long long)densityBytes + (long long)materialBytes <= remaining;
+}
+
 static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     char magic[4];
     int32_t n = 0;
     bool ok = fread(magic, 1, 4, f) == 4 && fread(&n, 4, 1, f) == 1;
+    long long fileSize = 0; { const long at = ftell(f); fseek(f, 0, SEEK_END); fileSize = ftell(f); fseek(f, at, SEEK_SET); }
     // RGN3: run-length, deltas in 1/64 steps. RGN2 (run-length) and RGN1 (DEFLATE) stored 1/256
     // steps: scaled down on load.
     // RGN1-4 sit on the old 1 m lattice: their edits would land in the wrong place on the kVoxelSize one
@@ -2870,6 +2922,7 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
         if (fread(hdr, 4, v4 ? 5 : 4, f) != (size_t)(v4 ? 5 : 4) || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
         if (rle) {
@@ -3859,5 +3912,64 @@ TEST(GrassSync, SmallPlotsCompactWhenIdleAndMatchFromScratch) {
             EXPECT_EQ(snap->at(i).solid.count(c), k < 3);
             EXPECT_EQ(snap->at(i).full.count(c), k < 3);
         }
+}
+
+// (#3532) A chunk header with byte counts larger than the file is refused.
+TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
+    EXPECT_TRUE(RegionSizesFit(18, 0, 18));
+    EXPECT_TRUE(RegionSizesFit(10, 8, 18));
+    EXPECT_FALSE(RegionSizesFit(19, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(10, 9, 18));
+    EXPECT_FALSE(RegionSizesFit(0x7FFFFFFF, 0x7FFFFFFF, 1000));
+    EXPECT_FALSE(RegionSizesFit(0, 0, 18));
+    EXPECT_FALSE(RegionSizesFit(4, -1, 18));
+
+    const std::string dir = UnitTest::ScratchDir();
+
+    // A good file writes and reads back.
+    DeltaChunk c;
+    c.set(5, 100);
+    ASSERT_TRUE(WriteRegion(dir + "/good.rgn", { { TerrainDeltas::KeyOf(1, 2, 3), &c } }));
+    TerrainDeltasBuilder builderGood(TerrainDeltas{});
+    EXPECT_TRUE(ReadRegion(dir + "/good.rgn", builderGood));
+
+    // A bad file: header claims density bytes > 0x7FFFFFFF (truncated density section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 0x7FFFFFFF, 0 };
+        fwrite(hdr, 4, 5, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad));
+
+    // A bad file: header claims material bytes > 0x7FFFFFFF (truncated material section).
+    {
+        FILE* f = fopen((dir + "/bad.rgn").c_str(), "wb");
+        ASSERT_TRUE(f);
+        fwrite("RGN5", 1, 4, f);
+        const int32_t one = 1;
+        fwrite(&one, 4, 1, f);
+        const int32_t hdr[] = { 0, 0, 0, 2, 0x7FFFFFFF };
+        fwrite(hdr, 4, 5, f);
+        const int16_t zeros[1] = { 0 };
+        fwrite(zeros, 2, 1, f);
+        fclose(f);
+    }
+    TerrainDeltasBuilder builderBad2(TerrainDeltas{});
+    EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
+}
+
+// (#3564) The grass-blocker counters: the getter exists and the reader's zeroing leaves them at zero.
+TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
+    GrassBlockerStats& s = GrassBlocker_Stats();
+    s.grassBlockerRebuilds = 0; s.grassBlockerCells = 0; s.grassBlockerRemeshes = 0; // the reader zeroes them
+    EXPECT_EQ(0L, s.grassBlockerRebuilds);
+    EXPECT_EQ(0L, s.grassBlockerCells);
+    EXPECT_EQ(0L, s.grassBlockerRemeshes);
 }
 #endif

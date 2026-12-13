@@ -109,6 +109,12 @@ does not exist are slice B. All numbers GUESS.
   melee hit pays `hit_<skill>` (4); a block `block` (3) and a parry `parry` (6) pay Shields; a hit taken while the flat armour
   is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
   branches are one skill. Melee and ranged hits of a joined player are paid and perked by the host (see "Joined players" below); a joined player's blocks, parries and armour hits are not counted yet.
+- **By damage (user, 2026-12-10, #3477; melee and ranged alike, all numbers GUESS):** a fight pays `SkillPlay_MeleeXp x kFightHits`
+  (5). A hit pays `hit_<skill>` with n = that x `kHitShare` (0.6) x min(1, damage dealt / max health), the damage counted only
+  up to the creature's remaining health (overkill pays nothing extra); the kill pays `kill_<skill>` (melee too, 6) with n =
+  that x (1 - kHitShare). The hit share paid per creature is capped at `kHitShare` (`Animal::xpPaid`), so healing or
+  Vampiric creatures cannot be farmed; chip damage on a penned animal pays almost nothing. Host and local paths share
+  `SkillPlay_HitEvents`.
 - Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
   tiers below the gear. The creature tier is `Creature_Tier(species, maxHealth)` (`creature_tiers.txt`, #3355; an unlisted
   species falls back to its max-health band `Skills_CreatureTier`: <=15, 30, 50, 80, above) and `Animal::elite` passes the

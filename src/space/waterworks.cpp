@@ -4,6 +4,7 @@
 #include "plots.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "plantedfault.h"
 
 #include <raymath.h>
 #include <deque>
@@ -20,6 +21,8 @@ namespace {
     inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
 }
 
+WaterworksScanStats& Waterworks_ScanStats() { static WaterworksScanStats s; return s; } // (#3564)
+
 void Waterworks_Update(Scene& world, float dt) {
     accum += dt;
     if (accum < 0.5) return;
@@ -30,12 +33,14 @@ void Waterworks_Update(Scene& world, float dt) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots) {
+            PROFILE_SCOPE("waterworks scan"); // (#3564) this plot's part scan (covers its flood-fill too)
             // The plot's pumps, pipe cells and outlets.
             std::vector<int> pumps;
             std::unordered_map<int64_t, int> pipes, outlets, tanks; // cell -> part (tanks: machines that take water, boilers #229)
             for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                ++Waterworks_ScanStats().waterworksPartsScanned; // (#3564) every part the scan looks at
                 const Part& part = pl->parts[i];
-                if (part.type == PartType::WaterPump || part.type == PartType::HandPump || part.type == PartType::RotaryPump) pumps.push_back(i); // (#1734) the rotary pump as the electric one
+                if (IsWaterPump(part.type)) pumps.push_back(i); // (#1734, #3004) every pump type, through the shared helper
                 else if (part.type == PartType::Pipe || part.type == PartType::Outlet) {
                     Plot::Footprint(part, fp);
                     for (auto& c : fp) (part.type == PartType::Pipe ? pipes : outlets)[CellKey(c.first)] = i;
@@ -97,7 +102,8 @@ void Waterworks_Update(Scene& world, float dt) {
                 // From under the pump; only the units the world actually gave leave the pump (a dry or short
                 // intake keeps the rest).
                 const Vector3 intake = Vector3Subtract(pl->toBody({ (bottom.x + 0.5f) * kCellSize, bottom.y * kCellSize, (bottom.z + 0.5f) * kCellSize }), Vector3Scale(pl->up, 0.7f));
-                const float got = Fluid::Take(*body, intake, want, 2.5f); // +-2.5 m: the reach 1 m cells gave a 1.6 m radius (cells to +-2, reaching 2.5 m; W4c)
+                float got = Fluid::Take(*body, intake, want, 2.5f); // +-2.5 m: the reach 1 m cells gave a 1.6 m radius (cells to +-2, reaching 2.5 m; W4c)
+                if (PlantedFault("factory-pump-no-lift")) got = 0.0f; // (#3715) planted fault: the pump's intake takes nothing
                 if (got <= 0.0f) { ++stats.dry; continue; }
                 if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceilf(got / kWaterPerUnit - 1e-4f)));
                 stats.pumped += got;

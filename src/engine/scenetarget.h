@@ -44,7 +44,7 @@ bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, i
 // False: no HDR scene target (RAYLIBGAME_REVZ=0, RAYLIBGAME_HDR=0, null GL) or no frame ended yet. A stall (readback): not for play.
 bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h);
 void SceneTarget_Unload();
-// #131 the tonemap curve (0 knee - the default, today's look -, 1 ACES, 2 clip): Settings sets it; RAYLIBGAME_TONEMAP wins.
+// #131 the tonemap curve (0 knee - the default, today's look -, 1 Khronos PBR Neutral, 2 AgX approx, 4 ACES, 5 clip): Settings sets it; RAYLIBGAME_TONEMAP wins.
 void SceneTarget_SetTonemap(int curve);
 int SceneTarget_Tonemap();
 void SceneTarget_SetBrightness(float ev); // (#1166) Settings > Brightness: stops, -1..+1

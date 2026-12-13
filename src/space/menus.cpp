@@ -325,26 +325,34 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static int waiting = -1;   // the action waiting for a key
             static int waitFrames = 0; // frames it has waited (the click that started it is no binding)
             static float scroll = 0.0f;
-            static_assert((int)Act::MagicSight == (int)Act::Count - 4 && (int)Act::Cast == (int)Act::Count - 3 && (int)Act::SpellPrev == (int)Act::Count - 2 && (int)Act::SpellNext == (int)Act::Count - 1, "the magic actions are the last four (hidden while magic is off)");
-            const int n = (int)Act::Count - (Magic_Enabled() ? 0 : 4); // (#1249, #1253, #2596) no keys for a feature that isn't there
+            // (#3433) the four magic keys hide while magic is off; the ability key is always listed
+            static_assert((int)Act::MagicSight == (int)Act::Count - 5 && (int)Act::Cast == (int)Act::Count - 4 && (int)Act::SpellPrev == (int)Act::Count - 3 && (int)Act::SpellNext == (int)Act::Count - 2 && (int)Act::Ability == (int)Act::Count - 1, "the magic actions sit just before the ability key");
+            std::vector<Act> acts; // (#1249, #1253, #2596, #3433) no keys for a feature that isn't there; the ability key always shows
+            for (int a = 0; a < (int)Act::Count; ++a) {
+                const Act act = (Act)a;
+                if (!Magic_Enabled() && (act == Act::MagicSight || act == Act::Cast || act == Act::SpellPrev || act == Act::SpellNext)) continue;
+                acts.push_back(act);
+            }
+            const int n = (int)acts.size();
             const float rowH = std::min(40.0f * s, h * 0.8f), colGap = 24 * s, colW = (std::min(sw - 64 * s, 1500.0f * s) - colGap) * 0.5f;
             const float x0 = (sw - (2 * colW + colGap)) * 0.5f, listTop = y, listBottom = backY - 70 * s;
             const int rowsPerCol = (n + 1) / 2;
             const float content = rowsPerCol * (rowH + 4 * s), view = listBottom - listTop;
             if (waiting < 0) scroll = std::clamp(scroll - GetMouseWheelMove() * rowH * 2.0f, 0.0f, std::max(0.0f, content - view));
             BeginScissorMode((int)x0, (int)listTop, (int)(2 * colW + colGap), (int)view);
-            for (int a = 0; a < n; ++a) {
-                const int col = a / rowsPerCol, row = a % rowsPerCol;
+            for (int i = 0; i < n; ++i) {
+                const Act act = acts[i];
+                const int col = i / rowsPerCol, row = i % rowsPerCol;
                 const float rx = x0 + col * (colW + colGap), ry = listTop + row * (rowH + 4 * s) - scroll;
                 if (ry + rowH < listTop || ry > listBottom) continue;
                 const int fs = (int)(rowH * 0.45f);
-                DrawText(PlayerInput_ActLabel((Act)a), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
+                DrawText(PlayerInput_ActLabel(act), (int)rx, (int)(ry + (rowH - fs) * 0.5f), fs, kText);
                 const Rectangle kb = { rx + colW * 0.62f, ry, colW * 0.38f, rowH };
-                const bool isWaiting = waiting == a;
-                const int code = PlayerInput_Binding((Act)a);
-                const bool changedKey = code != PlayerInput_DefaultBinding((Act)a);
+                const bool isWaiting = waiting == (int)act;
+                const int code = PlayerInput_Binding(act);
+                const bool changedKey = code != PlayerInput_DefaultBinding(act);
                 if (Button(kb, isWaiting ? "press a key..." : changedKey ? TextFormat("%s *", PlayerInput_KeyName(code)) : PlayerInput_KeyName(code)) && waiting < 0) {
-                    waiting = a; waitFrames = 0;
+                    waiting = (int)act; waitFrames = 0;
                 }
             }
             EndScissorMode();
@@ -379,6 +387,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            static const char* const hitstop[] = { "Off", "Low", "Normal", "High" }; // (#3684)
+            changed |= Choice({ x, y, w, h }, "Hit stop", hitstop, 4, settings.hitStop); next();
+            static const char* shake[] = { "Off", "Low", "Normal", "High" }; // (#3684) trauma shake strength
+            changed |= Choice({ x, y, w, h }, "Camera shake", shake, 4, settings.shakeIntensity); next();
             changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
             changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
@@ -441,6 +453,8 @@ void Settings_Load() {
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "hitstop")) settings.hitStop = std::clamp((int)v, 0, 3); // (#3684)
+            else if (!strcmp(key, "shakeintensity")) settings.shakeIntensity = std::clamp((int)v, 0, 3); // (#3684) a missing line stays 2
             else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
             else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
@@ -474,6 +488,7 @@ void Settings_Save() {
     if (!f) return;
     fprintf(f, "mouse %.3f\nfov %.1f\nvolume %.3f\nfoliage %d\nfpscap %d\nvsync %d\nreducemotion %d\n", settings.mouseSensitivity, settings.fov, settings.volume,
             settings.foliage ? 1 : 0, settings.fpsCap, settings.vsync ? 1 : 0, settings.reduceMotion ? 1 : 0);
+    fprintf(f, "shakeintensity %d\n", settings.shakeIntensity); // (#3684)
     for (int b = 1; b < (int)AudioBus::Count; ++b) fprintf(f, "volume_%s %.3f\n", AudioBus_Key((AudioBus)b), settings.busVolume[b]); // (#1238)
     fprintf(f, "subtitles %d\n", settings.subtitles); // (#1244)
     fprintf(f, "llm %d\n", settings.llmMode); // (#3116)
@@ -499,6 +514,7 @@ void Settings_Save() {
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
     fprintf(f, "damagenumbers %d\n", settings.damageNumbers ? 1 : 0); // (#3388)
+    fprintf(f, "hitstop %d\n", settings.hitStop); // (#3684)
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
@@ -554,7 +570,7 @@ void Settings_Apply() {
     { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
       FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
-    { static const int kCurve[] = { 2, 0, 1 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131) Clip, Knee, ACES
+    { static const int kCurve[] = { 5, 0, 4 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131, #3712) Clip, Knee, ACES -> the renumbered shader modes
     SceneTarget_SetBrightness(settings.brightness); // (#1166)
     { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
     SceneTarget_SetRenderScale(std::clamp(settings.renderScale, 50, 100) / 100.0f); // (#3383)
@@ -911,6 +927,7 @@ MenuResult Menu_Pause() {
 #include "unit_helpers.h"
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
+TEST(Menus, HitStopSettingDefaultsToNormal) { EXPECT_EQ(GameSettings{}.hitStop, 2); } // (#3684)
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;

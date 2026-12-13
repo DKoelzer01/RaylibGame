@@ -1,0 +1,169 @@
+#include "support.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+
+namespace {
+// Trim " \t\r\n" from both ends ("" when all whitespace), like machines.txt's column trim.
+std::string Trim(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    const size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+// Split on sep with std::getline, each part Trimmed.
+std::vector<std::string> Split(const std::string& line, char sep) {
+    std::vector<std::string> out;
+    std::stringstream ss(line);
+    std::string part;
+    while (std::getline(ss, part, sep)) out.push_back(Trim(part));
+    return out;
+}
+
+std::vector<int> gSideways;
+
+// Int3 has no operator<: an ordered key for the cell -> owner map (voxel.h), lowest cell first.
+struct Int3Less { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
+} // namespace
+
+bool Support_LoadTable(const char* path) {
+    gSideways.assign(BuildMaterialCount(), 0);
+    std::ifstream f(path);
+    if (!f) return false;
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const std::vector<std::string> parts = Split(line, '|');
+        if (parts.size() < 2) continue;
+        const std::string& name = parts[0];
+        int value = atoi(parts[1].c_str());
+        if (value < 0) value = 0;
+        for (int i = 0; i < BuildMaterialCount(); ++i) {
+            if (strcmp(GetBuildMaterial(i).name, name.c_str()) == 0) { gSideways[i] = value; break; }
+        }
+    }
+    return true;
+}
+
+const std::vector<int>& Support_Sideways() { return gSideways; }
+
+// The sideways budget of one piece: sidewaysOf(m) pieces for material m, clamped into the table.
+std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY) {
+    auto sidewaysOf = [](int m) {
+        if (Support_Sideways().empty()) return 0;
+        return Support_Sideways()[std::clamp(m, 0, (int)Support_Sideways().size() - 1)];
+    };
+    // Every cell once, owned by the first piece that claims it.
+    std::vector<Int3> cells;
+    std::map<Int3, int, Int3Less> owner;
+    for (int i = 0; i < (int)pieces.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(pieces[i], fp);
+        for (const auto& c : fp) {
+            if (owner.count(c.first)) continue; // an earlier piece owns it
+            owner[c.first] = (int)cells.size();
+            cells.push_back(c.first);
+        }
+    }
+    // Flood from the ground: the seeds are the grounded cells, then a fixed neighbour order.
+    std::vector<char> supported(cells.size(), 0);
+    std::vector<int> budget(cells.size(), 0);
+    std::vector<int> qi;
+    for (int j = 0; j < (int)cells.size(); ++j) {
+        if (cells[j].y > groundY) continue;
+        supported[j] = 1;
+        budget[j] = sidewaysOf(pieces[owner[cells[j]]].material);
+        qi.push_back(j);
+    }
+    static const int kDirs[5][3] = { {0,1,0}, {1,0,0}, {-1,0,0}, {0,0,1}, {0,0,-1} };
+    for (size_t head = 0; head < qi.size(); ++head) {
+        const int j = qi[head];
+        for (int d = 0; d < 5; ++d) {
+            const Int3 n = { cells[j].x + kDirs[d][0], cells[j].y + kDirs[d][1], cells[j].z + kDirs[d][2] };
+            const auto found = owner.find(n);
+            if (found == owner.end()) continue;
+            const int k = found->second;
+            if (supported[k]) continue;
+            if (d == 0) { // climbing: the cell above gets its own material's fresh budget
+                supported[k] = 1;
+                budget[k] = sidewaysOf(pieces[owner[cells[k]]].material);
+            } else {
+                if (budget[j] <= 0) continue; // the run has spent its sideways budget
+                supported[k] = 1;
+                budget[k] = budget[j] - 1;
+            }
+            qi.push_back(k);
+        }
+    }
+    // A multi-cell piece is supported when any of its cells is.
+    std::vector<char> supportedPiece(pieces.size(), 0);
+    for (int j = 0; j < (int)cells.size(); ++j)
+        if (supported[j]) supportedPiece[owner[cells[j]]] = 1;
+    std::vector<int> out;
+    for (int i = 0; i < (int)pieces.size(); ++i)
+        if (!supportedPiece[i]) out.push_back(i);
+    return out;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(Support, TableLoadsFromDataFile) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const std::vector<int>& t = Support_Sideways();
+    ASSERT_EQ(t.size(), (size_t)BuildMaterialCount());
+    EXPECT_EQ(t[BuildMaterialForItem("oak_planks")], 10);
+    EXPECT_EQ(t[BuildMaterialForItem("pine_planks")], 10);
+    EXPECT_EQ(t[BuildMaterialForItem("stone_brick")], 0);
+    EXPECT_EQ(t[BuildMaterialForItem("brick")], 0);
+    EXPECT_EQ(t[BuildMaterialForItem("iron_plate")], 0); // not listed: the default is 0
+}
+
+TEST(Support, FloatingPieceFalls) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const int oak = BuildMaterialForItem("oak_planks");
+    const std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)oak },
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, (uint8_t)oak },
+        Part{ PartType::Cube, { 4, 3, 0 }, 0, (uint8_t)oak }, // no path to the ground
+    };
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ 2 }));
+}
+
+TEST(Support, WoodRunOfTenHoldsElevenFalls) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const int oak = BuildMaterialForItem("oak_planks");
+    std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)oak }, // the post, grounded
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, (uint8_t)oak }, // its top: a fresh budget of 10
+    };
+    for (int x = 1; x <= 11; ++x) pieces.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, (uint8_t)oak });
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ 12 })); // x = 1..10 hold, the 11th falls
+}
+
+TEST(Support, StoneOverhangFalls) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const int stone = BuildMaterialForItem("stone_brick"); // sideways 0: no overhang
+    const std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)stone },
+        Part{ PartType::Cube, { 1, 1, 0 }, 0, (uint8_t)stone }, // beside the post, not above it
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, (uint8_t)stone }, // climbing the post holds
+    };
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ 1 }));
+}
+
+TEST(Support, StoneRowAtGroundLevelHolds) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const int stone = BuildMaterialForItem("stone_brick");
+    std::vector<Part> pieces;
+    for (int x = 0; x <= 4; ++x) pieces.push_back(Part{ PartType::Cube, { x, 0, 0 }, 0, (uint8_t)stone });
+    EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty()); // a wall on the ground holds
+}
+#endif // RAYLIBGAME_UNIT_TESTS

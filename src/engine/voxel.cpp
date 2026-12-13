@@ -30,6 +30,16 @@
 // #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
 static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
 
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
+
+// (#4052) Erosion bake threads: RAYLIBGAME_CPU_THREADS caps the default (CpuThreads()),
+// RAYLIBGAME_BAKE_THREADS overrides (#605: the determinism check bakes with other counts).
+static int BakeThreads() {
+    int threads = std::max(1, CpuThreads());
+    if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e));
+    return threads;
+}
+
 #include <cstring>
 #include <raymath.h>
 #include <algorithm>
@@ -360,8 +370,7 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
         // rejected looked the same in the logs.
         LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
                  cachePath.empty() ? "no cache path" : ErosionCacheRejectReason(), fieldSeed, (unsigned long long)ErosionParamsKey(p));
-        int threads = std::max(1u, std::thread::hardware_concurrency());
-        if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
+        int threads = BakeThreads();
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
         static const bool grade = !(getenv("RAYLIBGAME_CANYON_GRADE") && getenv("RAYLIBGAME_CANYON_GRADE")[0] == '0');
         if (grade) {
@@ -1194,7 +1203,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -4652,8 +4661,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
+                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
+                if (!WaterField::FilmDrapeOn()) {
+                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
+                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                }
             } else {
                 if (!genKind) continue;
                 if (pf) {
@@ -4687,6 +4700,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     Vector3 simFlow{}; float simSpeed = 0.0f; // simulated water's current (#677)
                     float depth = 50.0f;
                     bool genVert = false; // (#1164) undisturbed generated water (sea, lake): its shores foam (water.fs)
+                    bool handVert = false; // (#3453) the top surface of a column the height surface draws (waterhf.cpp): water.fs holds it back for the nearer water
                     if (simKind && sim.covered(bp)) {
                         // Moving fluid: the surface's own normal (falls, steps), the fluid under it for the tint.
                         const float h = 0.5f;
@@ -4701,6 +4715,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        handVert = Vector3DotProduct(n, radial) > 0.5f && sim.handedOver(bp); // a surface facing up (60 degrees): not a fall, an underside or a bank
                         // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
                         // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
                         // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
@@ -4720,7 +4735,17 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                 n = Vector3Normalize(Vector3Lerp(n, hn, w));
                             }
                         }
-                        depth = std::max(0.3f, sim.depthBelow(bp, kind));
+                        // (#3446) The real depth, no 0.3 m floor: water.fs fades a film's opacity and tint by the thickness it sees
+                        // behind each pixel, which a floor here painted over as a half-opaque 0.3 m pool with a hard edge.
+                        // RAYLIBGAME_WATER_THICKNESS=0: the floor and the old shading (A/B; the shader reads the same switch).
+                        static const bool thicknessShading = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+                        depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind));
+                        if (thicknessShading && kind == 0 && Vector3DotProduct(n, radial) > 0.5f) {
+                            // A film (under ~6 cm: GUESS, as kFilmThin in water.fs) has no surface shape of its own: the fill grid's
+                            // gradient only tilts it from vertex to vertex. Blend to the planet's up as the depth goes to 0.
+                            const float tf = std::clamp((depth - 0.03f) / 0.03f, 0.0f, 1.0f), film = 1.0f - tf * tf * (3.0f - 2.0f * tf);
+                            if (film > 0.0f) n = Vector3Normalize(Vector3Lerp(n, radial, film));
+                        }
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
                         // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.
@@ -4814,7 +4839,9 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     }
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
-                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) }); // +0.25: generated (fragKind rounds it away)
+                    // +0.25: generated, +0.125: handed over (#3453); fragKind rounds both away, water.vs reads them back
+                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) + (handVert ? 0.125f : 0.0f) });
+                    out.waterHandVerts += handVert ? 1 : 0;
                     // The current (#361): generated river water flows downstream, ~1 m/s mid-channel, slower to the banks.
                     // Lakes and the sea stand still here; simulated water runs down its surface (#677, above).
                     Vector3 flow = simFlow; float speed = simSpeed;
@@ -5879,6 +5906,22 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
     constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
+}
+
+// (#4052) The bake pool is capped by the machine cap, never above it.
+TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
+    EXPECT_GE(BakeThreads(), 1);
+    EXPECT_LE(BakeThreads(), 2);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
+    unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
 }
 
 // (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's

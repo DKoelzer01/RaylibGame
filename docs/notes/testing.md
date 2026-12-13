@@ -9,8 +9,9 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
     locally just to check a PR: push and read CI. Never ask for a merge while "CI ok" is red or pending.
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
-    half of the regression (`tools/regression.sh planet --only headless`, #1028; nightly, or add `-f regression=headless`).
-    Runs on pushes to staging/develop and nightly; for your own branch, dispatch it: `gh workflow run
+    half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
+    Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
+    plus the perf budgets, the regression shards, the drawing scenarios and the pose twins); for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests here.
     Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) share one `ci-persist` volume; each job takes a
     flock'd slot (`ci-persist/slotN`) with its own out/ and run/ (#1411: shared dirs made join tests stall each other).
@@ -164,10 +165,18 @@ Every line a session reads stays in its context and is re-read on each later tur
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
 - deweyserver MCP lookups (#1875, #1878, #1879; code in `~/mcp-stack/rglib.py`, jobs in `~/mcp-stack/rgindex.py`, the
-  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging, ladder
-  and develop with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
+  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging and develop (the `ladder` branch was merged and retired 2026-11-29, #2381) with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
   `issue_search` (SQLite FTS5 over every issue, refreshed every 15 min); `runner_digest(hours)`, also posted to the
   board daily at 11:00 UTC; `morning_data(since)` for the morning report.
+
+## CI, sandbox and agent tools
+
+- `tools/ci/quarantine_list.sh [--names]` (#2328): prints the quarantined scenarios from `tools/ci/nightly_scenarios.txt` as known-failure lines; `--names` prints only the names.
+- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
+- Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
+- GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
+- `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
+- `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
 
 ## Testing and machine detail (moved from CLAUDE.md, #3584)
 
@@ -196,7 +205,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 ### The machine slot: disk, notes on the share, sandbox
 
 - **Slot detail:** `tools/slot.sh status` shows the holder and the queue; batch your runs into one request. A slot guards
-  only session against session, not against the user: ask before a run that opens a window while they are at the PC.
+  only session against session, not against the user: a run whose windows open unfocused needs no ask; still ask during a playtest, and before anything that takes focus or sends input (user, 2026-12-10, #3584).
   Playtest builds and the runner stay -O3 (only agent and sandbox builds are -O1, #1758).
 
 - **Disk (#2065, user 2026-11-30):** C: fills with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench

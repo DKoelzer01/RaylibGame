@@ -4,12 +4,12 @@ title: The water shader: inputs, fluid kinds, current, foam, debug view
 kind: subsystem
 area: water
 topics: [rendering, shader, fluids]
-sources: [resources/water.fs:main, resources/water.vs:main, src/engine/fluid.cpp:Fluid::BindKindUniforms, src/engine/world.cpp:Planetoid::drawTransparent, src/engine/object.cpp:Chunk::drawWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/scene.cpp:BeginWaterStencil, src/engine/scene.h:water, src/engine/voxel.cpp:MeshChunkWater, "#361", "#423", "#677", "#695", "#1164", "#2493"]
+sources: [resources/water.fs:main, resources/water.vs:main, src/engine/fluid.cpp:Fluid::BindKindUniforms, src/engine/world.cpp:Planetoid::drawTransparent, src/engine/object.cpp:Chunk::drawWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/scene.cpp:BeginWaterStencil, src/engine/scene.h:water, src/engine/voxel.cpp:MeshChunkWater, "#361", "#423", "#677", "#695", "#1164", "#2493", "#3420", "#3446"]
 paths: [resources/water.fs, resources/water.vs, src/engine/fluid.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/scene.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
-status: reviewed
+verified: 2026-12-13 75a02bd6 kb-cards-water-batch2-3893c
+status: draft
 ---
 One shader pair draws every fluid surface: `resources/water.vs` + `resources/water.fs` (a `HotShader` named `water`
 in scene.h). The mesh comes from `water.mesh-chunk-water`.
@@ -57,3 +57,13 @@ level-of-detail copies do not blend twice.
 the mesher: the + 0.25 generated flag (a kind stays a whole number, the flag under 0.5), the speed / 4 encoding, the
 signed depth. Keep pattern wavelengths dividing the 20 m wrap or chunk borders show seams. Do not index `fluidColors`
 past 7.
+
+Far-water calming (#3448, PR #3512): `resources/water.fs` widens the sun glint where the normal changes across a pixel
+(dFdx/dFdy of n, Toksvig-style; exponent 800 kept for calm water, variance capped at 0.3), and the reflection uses the
+mesh's own normal blended in from 15 m to fully at 60 m (smoothstep; the distances and cap are GUESS values) instead of the
+rippled one. `scene.cpp` sets the `farCalm` uniform. `RAYLIBGAME_WATER_FAR_HIGHLIGHT=0` restores the old shading (A/B);
+default on. Not captured: the wide lobe with the sun in the reflection direction, shimmer across frames, lakes.
+
+Film opacity ramp (#3420, #3446): `thin = smoothstep(0.0, edgeFade, thick)` (water.fs) is the only lever between water thickness and on-screen opacity - `thin` is consumed at exactly one line, `alpha = max(alpha, kWetAlpha * wet) * thin`. `edgeFade` starts at `kEdgeFade` and widens to the thickness one pixel spans when `filmDrape` (RAYLIBGAME_WATER_FILM_DRAPE=1) is set. Naively widening it (a linear ramp over a few cm) makes a 5 mm film several times more transparent - it worsens "thin films show the floor" and breaks the `water/film-alpha` scenario's visibility floor (tests/scenarios/water_film_alpha.cpp). A widening ramp must be concave (e.g. `pow(smoothstep, 0.2)`) so a millimetre film keeps at least the old `kEdgeFade` share; `pow(0, c) = 0` keeps the sheet edge fading to nothing.
+
+Where the water-specific uniforms are wired: the thickOn / filmDrape statics and their SetShaderValue block (thicknessAllowed included) sit in Scene::drawScene's own body in scene.cpp - anchor: `static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE")` - not inside the prepareWater lambda. New water uniforms follow the same pattern: EnvFlag static + SetShaderValue in that block (#3420). Pin the insertion by that anchor text, never by line number.

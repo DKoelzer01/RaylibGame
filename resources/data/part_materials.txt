@@ -13,6 +13,8 @@ bone       | Bone     | 225,215,190 | 1    | 0.8      | 5         | 1.9     | 0 
 wood       | Wood     | 150,110,70  | 0    | 0.4      | 4         | 0.7     | 0       | 1.0
 fibre      | Fibre    | 170,190,110 | 0    | 0.1      | 1         | 0.3     | 0       | 1.0
 leather    | Leather  | 140,95,60   | 0    | 0.2      | 3         | 0.9     | 0       | 1.0
+# GUESS (#3667): chitin, a tunnel lurker's shell plate: light and hard, no tool tier, no sockets.
+chitin | Chitin | 190,185,160 | 0 | 0.3 | 4 | 0.75 | 0 | 1.0
 bronze     | Bronze   | 205,150,75  | 2    | 2.0      | 16        | 8.8     | 1       | 1.1
 iron       | Iron     | 175,170,175 | 2    | 2.0      | 16        | 7.9     | 0       | 1.0
 steel      | Steel    | 125,128,140 | 3    | 3.0      | 36        | 7.8     | 2       | 1.0

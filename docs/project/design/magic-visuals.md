@@ -1,7 +1,7 @@
 # Magic visuals and translucency
 
 State: Building (features.md, 2026-12-08). Area: lighting.
-Flag: magic visuals ride RAYLIBGAME_MAGIC=1; translucency is on by default, RAYLIBGAME_TRANSLUCENT=0 draws translucent
+Flag: magic visuals ride RAYLIBGAME_MAGIC (on by default since #3792, 2026-12-11; =0 turns them off); translucency is on by default, RAYLIBGAME_TRANSLUCENT=0 draws translucent
 materials opaque (A/B switch). Tracking: #2769 (graphics for the magic system, tracking), #2581 (full translucency render
 path), #2771 (world taint tells), #2772 (ley lines and mana flow), #2774 (magical creature rendering), #2776 (wards and
 runes).

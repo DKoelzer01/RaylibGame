@@ -12,7 +12,20 @@
 #include <vector>
 
 enum class TokenClass : uint8_t { Root, Carrier, Effect, Modifier, Trigger, Multi, Control };
-enum class SpellCond : uint8_t { None, Hurt, Creature };
+// (#2902) Ground: the caster stands on something; Wet: in water; Dark: it is night where it stands (the sun is down; no light
+// grid, which a dedicated server lacks); Ley: within 40 m of a ley line. All sampled when the scope starts, as Hurt is.
+enum class SpellCond : uint8_t { None, Hurt, Creature, Ground, Wet, Dark, Ley };
+inline const char* SpellCond_Word(SpellCond c) {   // what a plan dump and a tooltip call it
+    switch (c) {
+    case SpellCond::Hurt: return "hurt";
+    case SpellCond::Creature: return "creature";
+    case SpellCond::Ground: return "on the ground";
+    case SpellCond::Wet: return "wet";
+    case SpellCond::Dark: return "dark";
+    case SpellCond::Ley: return "on a ley line";
+    default: return "?";
+    }
+}
 enum : uint8_t { kFindCreature = 1, kFindPlayer = 2, kFindPoint = 4 };
 enum class CarrierShape : uint8_t { Self, Touch, Bolt, Burst };
 

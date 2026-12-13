@@ -40,20 +40,32 @@ if [ -n "$run" ] && [ -d "$run" ]; then
     # folder outlives jobs, so only files written during this job count ("${fresh[@]}", above).
     find "$run" -maxdepth 3 \( -name 'scenarios-*.log' -o -name 'terrain-gpu.log' -o -name 'join.log' -o -name 'regression-*.log' -o -path '*/join-logs/*.log' \) \
         "${fresh[@]}" -print0 2> /dev/null | xargs -0 -r cat | grep -E -- '-> FAIL|^=== ' | cut -c1-400 | sort -u > "$dest/fail_lines.txt"
-    # (#2293) A scenario still running when its step timed out or was cancelled has no FAIL line: its results.json says
-    # RUNNING. One FAIL line each, so ci_summary lists (and tags) it.
-    awk -F'\t' '$2 == "RUNNING" { print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
-        "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
-    # (#2724) A step its timeout ended: the scenarios after the last one it started never ran, and continue-on-error shows
-    # the step as a success. Its rc file still says "started" ("<log> started [planned]"): one FAIL line each.
+    # (#4058) Parts the step timeout ended: one FAIL line each; the RUNNING scenarios they left behind fold into it
+    # (a cascade was ~80 NEW lines: one per RUNNING results.json plus one per part). Their names go to $grouped.
+    grouped="$dest/.grouped-names"; : > "$grouped"
     while IFS= read -r r; do
         read -r logName rc planned < "$r"
         [ "$rc" = started ] || continue
         part=${logName#scenarios-}; part=${part%.log}
         ran=$(find "$run/scenarios/part$part" "$run/scenarios/$part" -name results.json "${fresh[@]}" 2> /dev/null | grep -vc '/scenarios/[^/]*/results.json$')
-        detail=""; [ -n "${planned:-}" ] && detail=" (ran $ran of $planned planned; the rest never ran)"
-        echo "step: $logName -> FAIL: did not finish, its step's timeout ended it$detail"
+        running=0
+        while IFS= read -r rj; do
+            grep -m1 '"scenario"' "$rj" | sed 's/.*: *"\(.*\)",*/\1/' >> "$grouped"
+            running=$((running + 1))
+        done < <(find "$run/scenarios/part$part" "$run/scenarios/$part" -name results.json "${fresh[@]}" 2> /dev/null | xargs -r grep -l '"verdict": "RUNNING"')
+        detail=""
+        [ -n "${planned:-}" ] && detail="ran $ran of $planned planned"
+        if [ "$running" -gt 0 ]; then detail="${detail:+$detail; }$running left RUNNING - killed mid-run by the step timeout"; fi
+        [ -n "${planned:-}" ] && detail="${detail:+$detail; }the rest never ran"
+        echo "step: $logName -> FAIL: did not finish, its step's timeout ended it${detail:+ ($detail)}"
     done < <(find "$run" -maxdepth 1 -name 'rc-*.txt' "${fresh[@]}" 2> /dev/null | sort) >> "$dest/fail_lines.txt"
+    # (#2293, #4058) A RUNNING scenario of a part that finished normally is a real hang, one FAIL line each; the ones
+    # a timed-out part accounts for are skipped. Match the name file by FILENAME, not NR == FNR: with an empty
+    # $grouped, NR == FNR is true for every record of scenarios.tsv and swallows the whole file.
+    awk -F'\t' -v gf="$grouped" 'FILENAME == gf { g[$0] = 1; next } $2 == "RUNNING" && !($1 in g) {
+        print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
+        "$grouped" "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
+    rm -f "$grouped"
     find "$run" -maxdepth 1 -name 'regression-summary-*.md' "${fresh[@]}" -exec cp {} "$dest/" \; 2> /dev/null
 fi
 # Retention: 30 days

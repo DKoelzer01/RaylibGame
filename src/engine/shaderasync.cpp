@@ -1,5 +1,6 @@
 #include "shaderasync.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 
 #include "external/glad.h"
 #include <cstdlib>
@@ -41,7 +42,7 @@ bool ShaderAsync_Available() {
     PfnMaxThreads maxThreads = (PfnMaxThreads)glfwGetProcAddress(khr ? "glMaxShaderCompilerThreadsKHR" : "glMaxShaderCompilerThreadsARB");
     // (#2238) A few threads, not "as many as the driver likes" (0xFFFFFFFF): a laptop (i7-9750H, 16 GB, RTX 2060) froze
     // whole at the title screen while NVIDIA's compiler ran the 8 compute shaders at once. A quarter of the cores, 1-4.
-    const GLuint threads = (GLuint)std::clamp((int)std::thread::hardware_concurrency() / 4, 1, 4);
+    const GLuint threads = (GLuint)std::clamp(CpuThreads() / 4, 1, 4);
     if (maxThreads) maxThreads(threads);
     gState = 1;
     LOG_INFO("Shaders", "parallel shader compile (%s): compute compiles run in the background, %u driver threads at most\n", khr ? "KHR" : "ARB", threads);

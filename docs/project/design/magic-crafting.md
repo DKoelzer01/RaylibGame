@@ -1,8 +1,10 @@
 # Magic crafting and essence
 
 State: Flagged (features.md, 2026-12-08). Area: progression (spells and the adventure side: ui-ux).
-Flag: RAYLIBGAME_MAGIC=1 turns it on (off by default; `Magic_Enabled()`, src/space/magic.cpp). Tracking: #1001 (magic
-design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409 (wards).
+Flag: on by default (#3792); RAYLIBGAME_MAGIC=0 turns it off (`Magic_Enabled()`, src/space/magic.cpp). Ruling 2026-12-11:
+magic goes on by default now; problems are fixed from playtests (decisions.md, "Magic as a full
+route"). Tracking: #1001 (magic design pass), #1402 (far plots' summary sim), #2394-#2399 (pass 2 tasks P11-P16), #2409
+(wards), #3771 (magic route through phase I), #3793 (drawn glyphs for rituals and runes).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):
 - Magic Design (#1001): https://claude.ai/artifact/QiR81H8phuCeuERszbm5Nf (sections 0-14 and the pass 2 summary)
@@ -17,6 +19,17 @@ Nothing on the core path to the rocket needs magic, but magic and tech convert i
 and magic plus tech together give the best yields. Magic is found in the world, then learned by studying things. This
 file covers mana, essence, alchemy, machines, transmutation, strain and burden, rituals and the tome; the spell grammar
 is in spells.md and the looks in magic-visuals.md. (source: Magic Design sections 0-1)
+
+**Ruling 2026-12-11 (decisions.md, "Magic as a full route", "Glyphs and wards"):** magic is no longer optional beside
+tech; it is a full route that can open every tier through magic milestones (#3663 (tier gates open on N milestones)).
+It is the power of place (ley lines, weather, geology). The magic-only route's machines use no electricity and no tech
+parts; magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional extras that unlock only after both
+systems progress. Late magic (T7-T15) is a planet-wide ley grid plus spell mastery, and the Vigil seal at T14 (T15
+since the later ruling; "Late magic" below) draws on both. Drawn glyphs return for rituals, runes and wards (sigil + rings circles, inks and a wand). "Nothing on the core
+path needs magic" still holds for tech; magic now needs no tech either. Ruling 2026-12-11 (#3794 (magic-only
+machines and magi-tech)): the EU-powered machines in the table below (distillery, transmutation chamber LV/MV, mana
+mixer, infusion coil, mana dynamo) all become magi-tech: they stay EU-powered behind the both-routes gate. The
+magic-only route gets new essence and ley machines instead.
 
 ## Design
 Principles (section 0): mana comes from the simulated world (geology, water, heat, weather, geodes); plain English
@@ -89,6 +102,42 @@ Machines and crafting (pass 2 section 2.1)
   cleansing draught (~8 planned, 6 built).
 - Wards: smelting (Magma, around a chest), growth (Life, farmland), light (no darkness spawns), stasis (Still, no
   spoilage). Weather calling (late ritual). Familiars later, after the creature framework.
+- Ruling 2026-12-11 (#2409, #3793): wards are drawn glyph circles. New kinds: keep-out (defence), smite (offence, an
+  aspect bolt at hostiles), updraft/path (mobility), tidy and keep (gathers drops, stops spoiling, keeps weather off).
+  Hand-charged simple forms early (keep-out and tidy at T3, path at T4); pipe-fed stronger forms with smite at T5-T6;
+  the T6 pipe-fed ward is a persistent milestone. Rituals start as small chalk-circle or shrine rituals at T2; the
+  altar (T5) is the larger pipe-fed form. Sending runes wait until the tubes (#1695) are built. Mana dynamo and the
+  other mana-EU machines are magi-tech: optional, unlocked after progressing both systems.
+- Glyph vocabulary, ruling 2026-12-11 (#3793; decisions.md "Glyph vocabulary"): sigils are all 17 aspects
+  (resources/data/aspects.txt), each unlocked once the player has studied enough of it (threshold GUESS). Six verbs at
+  T1-T3 (first ring): Push, Draw, Bind, Shape, Mend, Ward; more later. Four modifiers at T1-T3 (outer rings): Range,
+  Strength, Duration, Target (self, touch, area); each ring adds strain; ring cap T1 one, T2 two, T3 three. Aspects and
+  verbs are shared with the spell grammar (#2578 (spell grammar)): glyph circles are placed magic, spells are cast
+  magic; learning a glyph also teaches its spell word.
+- Pending a dedicated magic design session (#3664 (design phases III-IV), before any T7 magic content is built): spell
+  mastery, the ley grid, and waystones and gates (magic's own off-world travel; each route has its own, space.md).
+  *(Held 2026-12-11: "Late magic" below.)*
+
+Late magic (user, 2026-12-11 magic session 2, #3808 (late magic); decisions.md "Late magic")
+- **Spell mastery:** a rank per verb and aspect; use (casting, drawing glyphs, rituals) fills the bar and a magic trial
+  (a puzzle or duel at a shrine) confirms each rank. Higher ranks allow more rings, cut strain and unlock advanced
+  forms. One mastery milestone per tier.
+- **Ley grid:** anchor stones on ley nodes, linked along ley lines, carry mana and essence across the planet (magic's
+  power and logistics); rituals attune the regions around anchors. Coverage and aspect balance set its strength.
+  #2864 (mana supply parts)'s extractors and mana links must fit it.
+- **One shared world grid:** players, civs and NPC factions build on and draw from it; others can disrupt its balance
+  and factions can contest nodes.
+- **Travel:** waystones (attuned stones on the grid) for short hops on Terra from T4; gates (big glyph circles) open to
+  another body from T8 when the grid is strong and the body aligns.
+- **Magic-only machines (#3794): both** glyph works (circles on crafted stone, wood or crystal frames, fed by grid
+  mana: a Shape circle crushes or forms, a Draw circle moves items) and familiars or golems for hauling and farming.
+- **Magic tiers** grow by materials (inks, crystals, frames) and grid size (a region, a continent, the planet, other
+  bodies), not voltage.
+- **The seal:** a planet-scale glyph circle across the grid's anchors with the relic's aspect as sigil; needs high
+  mastery in the binding verbs and a grid strong in every aspect. It is magic's answer to the Vigil, now at T15 (was
+  T14); the circle-seal postgame takes the ley grid to the stars. The Vigil's escalation corrupts nodes (void and rot
+  surges); a magic player defends and cleanses the grid.
+- Build order: anchors and links, mastery ranks, waystones, glyph works, familiars, gates, the seal.
 
 Strain and burden (section 6)
 - Strain: from big spells, hand transmutation and rituals; drains over minutes (faster in bed); high strain raises
@@ -112,6 +161,66 @@ Multiplayer and saves (Magic Design section 9; pass 2 sections 3-4)
 - New PartTypes append at the end of `PartType`; one protocol bump per PR that adds any; reserve numbers in
   `tools/ci/protocol_reservations.txt` in the PR. Magic save lines stay optional until magic is on by default.
 - Weather calling needs a server-owned override list (region, kind, until-time) on top of the pure `Weather_At`.
+
+## Phase I magic tiers (T1-T3)
+
+Phase I = the early game: tech tiers 0-3 of resources/data/tiers.txt (T0 stone tools, T1 bronze, T2 bloomery iron
+and press, T3 research, steel and lab). The term was undefined before; this section defines it for magic. User
+rulings 2026-12-11 (#3663): T0 is a tech-only tutorial and branches start at T1; first contact moves from T3 to T1;
+magic is a full route playable without tech past its tier. Keystones are milestone markers (id, trigger condition,
+measurable count) and give no % numbers (2026-11-20 ruling); implemented they become task lines of tiers.txt. This
+section changes no data. Every count is GUESS.
+
+### T1 - first contact and the hand circle (bronze age)
+Reachable: the mana field #1248 (ley nodes wake near spawn and on the surface), magic sight #1249 (permanent buff
+from First Sight), crystal and First Sight #1250 (MagicRoute::Node and ::Crystal, src/space/magicdiscovery.cpp),
+tome pages #1251, the hand-drawn transmutation circle #2391 (PRs #2755, #2806), Arcane quest steps a0-a5
+(quests.txt). Gate moves: the first_sight_page loot rows of loot.txt (camp_supplies 0.1, ruin_common, ruin_rare
+0.3, dungeon_rare) gain a guaranteed T1 source - a page or resonant crystal within 200 m of spawn (GUESS). Cache
+draws stay (caches.txt `page 6` small, `page 8` vault, `page 10` deep_vault; first_sight excluded, discovery gives
+it). The tome.txt row `page transmutation` (branch alchemy, cost order 8 crystal 6 earth 4, unlocks machine:transmutation_circle) says `needs research_table`; PROPOSAL (data change, not made here): change that `needs` to `first_sight`, the smaller fix (three `needs` values in one file, versus new cache/loot rows), so the T1 keystone waits on no T3 content. T1 reach then comes from found pages (costing no aspects) and aspect purchase (aspects.txt); the alchemy branch and the four-branch tome tree stay, and no research.txt row changes. research.txt `node resonance_tuning |
+tier 3 | branch magic | tome first_sight` stays at tier 3 - an optional tech branch node; no core node needs a page
+(magic never gates tech).
+Keystones:
+- magic_t1_field - trigger: magic sight on; count: 5 distinct ley nodes scanned (GUESS).
+- magic_t1_page - trigger: First Sight read; count: 2 tome pages owned by the team (GUESS).
+- magic_t1_circle - trigger: hand circle built; count: 20 items transmuted (GUESS).
+
+### T2 - siphon, jars, shrine and the small ritual (iron age)
+Reachable: the mana siphon and jars #1252 (siphons share a node, #1347), the shrine #2402, crystal attunement, and
+the small ritual without the altar. Gate moves: PROPOSAL (data change, not made here), as in T1: `needs research_table` on the rows `page siphon` (branch artifice, cost crystal 6 order 4 earth 2, unlocks machine:mana_siphon recipe:mana_jar) and `page shrine` (branch wards, cost earth 6 life 6 order 4, unlocks machine:shrine) becomes `needs first_sight`. The unlock key `machine:shrine` is a tome gate key (Tome_MachineAllowed, src/space/tome.cpp), not a machines.txt row: the shrine is a PartType::Shrine part (src/space/shrine.cpp; items.txt) crafted by recipes.txt `shrine 1 = stone 20, fibre 4` (#2402). machines.txt `mana_siphon | 0 | none | 0` and machine_recipes.txt's nine `mana_siphon` jar rows (one mana_jar per 600 ticks = 30 s each, GUESS) stay unchanged. The small ritual is new data: rituals v1 #1259 waits
+on the infusion altar #2397 (P14 open) and rituals.txt does not exist yet; v1 designs a shrine-only ritual, one
+effect line (`effect <kind> <amount>`; model: purification, Aether 8 and Life 8 plus one creature essence, all
+GUESS), no altar. Ownership: rituals are UI/UX and Adventure's (2026-11-23 split); the tier placement is
+Progression's.
+Keystones:
+- magic_t2_crystal - trigger: sight held on a resonant crystal; count: one day-night cycle held, 3 aspects found (GUESS).
+- magic_t2_ritual - trigger: small ritual started at a shrine; count: 1 ritual completed, no altar (GUESS).
+- magic_t2_siphon - trigger: siphon placed on a ley node; count: 3 jars filled (GUESS).
+
+### T3 - research table, the fed circle, attuned sight (research age)
+Reachable: aspect research at the research table (tome.txt `page research_table`, branch alchemy, cost order 4
+crystal 2, needs first_sight, unlocks machine:research_table), the transmutation circle fed by a siphon jar, and
+the attunement pages (tome.txt `page wider_sight`, cost air 6 light 4 order 2, needs first_sight, effect
+sight_tier 1, 150 m, GUESS). No row moves in T3: `page research_table` and `page wider_sight` already hang off first_sight, which T1 now reaches; with the T1/T2 re-gate proposal nothing at T1 or T2 needs research_table. research_table stays aspect-purchase only (not in caches.txt draws or loot.txt rows; quests a0-a5 grant no reward), reachable from T1 on (cost order 4 crystal 2). The
+tech cross-links stay: research.txt `node mana_dynamo` tier 4 and `node alchemy` tier 5 are beyond Phase I.
+Keystones:
+- magic_t3_research - trigger: research table built; count: 5 aspect points spent or 3 pages owned (GUESS).
+- magic_t3_fedcircle - trigger: circle fed by a siphon jar; count: 10 minutes (600 s) of continuous running (GUESS).
+- magic_t3_sight - trigger: wider_sight page read; count: sight_tier 1 held at 150 m (GUESS).
+
+### Conflicts listed, not overridden
+- The keystone draft (2026-12-11, magic rows quoted in #3771) put "first contact complete" in T3; the 2026-12-11
+  #3663 ruling moves first contact to T1 - magic_t1_page and the Arcane steps a0-a5 carry it, and the freed T3
+  slot takes magic_t3_sight. The other eight draft keystones are kept, with the ids above.
+- The 2026-12-11 #3663 and #3771 rulings are now in decisions.md ("Tier gates: milestones from any track", "Magic as
+  a full route"). "Keystone" in this section means the tier-gate milestone (naming ruling 2026-12-11); skills.md keeps
+  "keystone" for skill perks. The #3771 rulings add to T1 a plain wand, a starter spell and magic tools so the route
+  needs no tech; the small ritual (T2) is a chalk-circle or shrine ritual.
+- "No fixed gate" (2026-11-19) is unchanged: tier placement says where content is reachable; every discovery route
+  still satisfies first contact.
+- Unchanged: the yield order (2026-11-22 #1614: hybrid 0.35 < tech 0.5 = magic 0.5 < hand 1.0), the four-branch
+  tome tree, aspects per player, pages per team.
 
 ## Decisions
 - 2026-11-19 (Magic Design section 12): natural discovery, no fixed gate; four interchangeable base kinds with derived
@@ -137,7 +246,18 @@ Multiplayer and saves (Magic Design section 9; pass 2 sections 3-4)
   in-game day, rain or clear); Q5 first slice P7, P1, P4, U1, U4, U3, flag on by default only after Dewey playtests it;
   Q6 three plain focus items in v1; Q7 hold P15 until #1695's tubes are designed (runes: plot or 64 m, 1 Aether measure
   a stack); Q8 electric magic machines follow #1427 tier variants, mana-driven ones have one form; Q9 owner split as
-  proposed. The GUESS values stand as defaults until changed. This ruling is not yet in decisions.md.
+  proposed. The GUESS values stand as defaults until changed. Recorded in decisions.md (2026-12-08). Q5 and Q7
+  superseded 2026-12-11 (below).
+- 2026-12-11 (#3771, #3793; decisions.md "Magic as a full route", "Glyphs and wards"): magic on by default now; magic
+  a full route with its own tech-free machines, magi-tech optional; T1-T3 re-gated plus a wand, starter spell and magic
+  tools at T1; drawn glyphs back (freehand or quick-picked, a composable grammar, sigil + rings, inks and wand, taboo
+  glyphs on living things); circle rituals at T2, altar at T5; wards spread T3-T6 with new kinds; sending runes wait for
+  built tubes; late magic is a ley grid plus spell mastery.
+- Later 2026-12-11 (#3793, #3664): glyph vocabulary (17 aspect sigils unlocked by study, 6 verbs, 4 modifiers with a
+  ring cap per tier, shared with the spell grammar); magic travels off-world by waystones and gates; spell mastery, the
+  ley grid and waystones/gates wait for a dedicated magic design session.
+- Latest 2026-12-11 (#3808): late magic ruled (mastery by practice and trials, a shared anchor grid, waystones and
+  gates, glyph works and familiars, tiers by materials and grid size, the seal at T15; see "Late magic").
 - Superseded by pass 2: Magic Design section 3.2 "mana pipes carry one kind like a fluid" (now jars plus
   jar-into-tank); section 10 steps 6 and 9-12 (now the pass 2 task table).
 
@@ -174,12 +294,11 @@ evidence):
 | U10 Arcane skill tree | #2407 | open |
 | U12 wards | #2409 | open |
 | U13 weather calling | #2410 | open, held by Q4 |
-U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: still off by default on
-staging (code_grep 2026-12-08); Q5 keeps it off until Dewey playtests the first slice.
+U3, U8 and U11 (casting and shapes) became the spell grammar, #2578: see spells.md. Flag: on by default since #3792 (user ruling 2026-12-11; Q5 kept it off until Dewey playtested the first slice,
+superseded); RAYLIBGAME_MAGIC=0 turns it off. P15 is held until the tubes (#1695) are built (2026-12-11).
 
 ## Open questions
-- decisions.md has no entry for the 2026-12-01 pass 2 ruling, and features.md still lists "pass 2 Q1-Q9 to record":
-  recording it is upkeep, not a question for Dewey (unless he did not make it; it was posted as a relayed ruling).
+- The 2026-12-01 pass 2 ruling is recorded: decisions.md "Magic pass 2 answers (user, 2026-12-01, #1001 comment; recorded here 2026-12-08)"; features.md says "pass 2 answered 2026-12-01, recorded" (checked 2026-12-11).
 - Magic Design section 9 and pass 2 section 9 leave unchecked: whether tome pages are saved through the team store
   (#1886), whether the warding charm item exists, and where the shade symptom stands.
 - All balance numbers (transmutation against mining, dynamo EU, generator rates, siphon rate) are GUESS until a playtest.

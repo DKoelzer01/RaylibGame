@@ -334,6 +334,35 @@ float Strata_Volcano(Vector3 s, float planetRadius, unsigned int seed, float* we
     return best;
 }
 
+namespace {
+    // Double value noise on the unit sphere for the rock province field (#3678): the file's existing integer cell
+    // hashes (Hash/Rand01 above) with double interpolation - bit-identical every run, no transcendentals.
+    double DNoise(Vector3 dir, double invCell, uint32_t seed) {
+        const double px = dir.x * invCell, py = dir.y * invCell, pz = dir.z * invCell;
+        const int32_t ix = (int32_t)floor(px), iy = (int32_t)floor(py), iz = (int32_t)floor(pz);
+        double tx = px - ix, ty = py - iy, tz = pz - iz;
+        tx = tx * tx * (3.0 - 2.0 * tx); ty = ty * ty * (3.0 - 2.0 * ty); tz = tz * tz * (3.0 - 2.0 * tz);
+        auto r = [&](int dx, int dy, int dz) { return (double)Rand01(ix + dx, iy + dy, iz + dz, seed); };
+        const double x00 = r(0, 0, 0) + (r(1, 0, 0) - r(0, 0, 0)) * tx, x10 = r(0, 1, 0) + (r(1, 1, 0) - r(0, 1, 0)) * tx;
+        const double x01 = r(0, 0, 1) + (r(1, 0, 1) - r(0, 0, 1)) * tx, x11 = r(0, 1, 1) + (r(1, 1, 1) - r(0, 1, 1)) * tx;
+        const double y0 = x00 + (x10 - x00) * ty, y1 = x01 + (x11 - x01) * ty;
+        return y0 + (y1 - y0) * tz;
+    }
+}
+
+uint8_t Strata_RockProvince(Vector3 dir, unsigned int seed, float depth) {
+    // Slice 1 (#3678): `depth` (m under the surface) is pinned for the wiring slices, not read here, so the field
+    // stays a pure function of direction. The same provinces, salts and thresholds as Strata_Column /
+    // Strata_KarstWeight, as angular cells on the unit sphere so the field needs no body radius (0.15 rad ~ 9 km at
+    // a 60 km radius: volcanic/basalt; 0.25 rad ~ 15 km: granite cores; 1/6 rad ~ 10 km: karst). The continent gate
+    // is left to the wiring slices: this field is generated before the bake and has no continent to read.
+    (void)depth;
+    if (DNoise(dir, 1.0 / 0.15, seed ^ 0xB5A17u) > 0.80) return 2;
+    if (DNoise(dir, 1.0 / 0.25, seed ^ 0x6A41Eu) > 0.42) return 1;
+    if (DNoise(dir, 6.0, seed ^ 0x4A257u) > 0.66) return 3;
+    return 0;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -463,5 +492,25 @@ TEST(Strata, BedsStepAcrossAFault) {
         ++found;
     }
     EXPECT_GT(found, 0) << "no fault on the test sphere";
+}
+
+// #3678 slice 1: the shared rock province field is pure and spans the planet: the same input gives the same province,
+// every id is in the table's range (StrataColumn::province's 0..3), and a sample of directions over the planet gives
+// more than one province (they are regions, not one everywhere).
+TEST(Strata, RockProvinceField) {
+    int seen[4] = {}, distinct = 0;
+    for (int i = 0; i < 4000; ++i) {
+        // A Fibonacci sphere of unit directions (the field takes the direction; any radius gives the same province).
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 4000.0f, r = std::sqrt(std::max(0.0f, 1.0f - y * y));
+        const float a = 2.39996323f * i;
+        const Vector3 dir = { r * std::cos(a), y, r * std::sin(a) };
+        const uint8_t p = Strata_RockProvince(dir, 42u);
+        EXPECT_LE(p, 3) << "province id outside the table's range (StrataColumn::province)";
+        if (p <= 3 && !seen[p]) { seen[p] = 1; ++distinct; }
+        // Pure: the same input gives the same id, however the depth argument is filled in.
+        EXPECT_EQ(p, Strata_RockProvince(dir, 42u, 0.0f));
+        EXPECT_EQ(p, Strata_RockProvince(dir, 42u, 250.0f));
+    }
+    EXPECT_GT(distinct, 1) << "one province everywhere: the field is not a province field";
 }
 #endif

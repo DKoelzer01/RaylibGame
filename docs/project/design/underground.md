@@ -105,6 +105,9 @@ drills and contraptions for the deep.
   harm), heat with depth, flooding through aquifer breaches. No cave-ins. Heat: cooling vest (T3) covers 250-500 m,
   thermal regulator (T5) 500 m on; one tier short fills a heat bar in 3 min then damages, two short in 30 s, HUD warns
   at half a bar; the bar cools twice as fast in a cooler band.
+- Ruling 2026-12-11 (#3663, decisions.md "Tier gates: milestones from any track"): the deep band (500 m+) opens at T5,
+  as above. The thermal regulator recipe (copper wire, 2 basic circuits, cloth) is craftable at T4 today; it moves to
+  MV parts (#3789 (thermal regulator recipe is T4)). The phase II explore milestone "Below the heat line" moves to T5.
 - Lava as a simulated fluid kind (slow, viscous, glowing, hot): lakes below a depth band, magma chambers under
   volcanoes; lava + water makes obsidian (#1469, after Plan 11). Volcano craters already have an Ash material and an
   emissive walkable-but-hot Lava crust (#1591).
