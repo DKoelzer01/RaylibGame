@@ -498,6 +498,10 @@ jobs:
             for ((i = 0; i < ${#all[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${all[$i]}"; done
           fi
           pids=()
+          # (#4058) Gate the launch on the box being quiet, like the join step (#2720): wait until fewer than 8 of the
+          # machine's cores are busy (at most 480 s), then launch anyway - a loaded box stalls the sim clocks (#2690),
+          # but CI must never hang on the wait.
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- true
           for ((n = 1; n <= ${#sels[@]}; n++)); do
             sel=${sels[$((n - 1))]}
             [ -n "$sel" ] || continue
