@@ -913,11 +913,13 @@ void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
     // without asking whether they are processed), then per processed slot its face records and its wet groups.
-    std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0);
     const int n = (int)list.size();
-    if (n == 0) { g.groupsFull = false; return; }
+    if (n == 0) { std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0); g.groupsFull = false; return; }
     const int parts = std::max(1, std::min(n, CpuThreads()));
-    auto run = [&g, &list, n, parts](int part) {
+    auto run = [&g, &list, n, parts, slots](int part) {
+        const size_t lo = (size_t)slots * (size_t)part / (size_t)parts;           // (#747) the delta zero-fill rides
+        const size_t hi = (size_t)slots * (size_t)(part + 1) / (size_t)parts;     // the fan-out: one contiguous
+        std::fill(g.delta.begin() + lo, g.delta.begin() + hi, 0);                 // slot slice per part
         for (int i = part; i < n; i += parts) {
             const int s = list[i];
             std::fill(g.faceN.begin() + (size_t)s * 4096 * 2, g.faceN.begin() + (size_t)(s + 1) * 4096 * 2, Vec4{});
@@ -1624,6 +1626,23 @@ TEST(FluidKernel, HeadNowReuseKeepsTheSimHash) {
     for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
     for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
     EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
+}
+// (#747) The delta zero-fill moved into BeginTick's fan-out is bit-identical: after BeginTick every delta cell in
+// [0, slots * 4096) is zero, including slots the list does not name; then one tick (3 substeps) over a 4-brick
+// DamBreak scene and the FNV-1a hash of every cell (g.a) and head (g.pr). A guard: the pinned hash passes on the
+// base too by design (precedent: HeadNowReuseKeepsTheSimHash, SolidCellFacePStaysZero) - the change moves no bit.
+TEST(FluidKernel, BeginTickDeltaFillIsBitIdentical) {
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(4, false);
+    const std::vector<int> list = AllSlots(4);
+    BeginTick(g, list, 4);
+    for (size_t i = 0; i < (size_t)4 * 4096; ++i) ASSERT_EQ(0, g.delta[i]) << "delta cell " << i << " not zeroed";
+    for (int k = 0; k < 3; ++k) Substep(g, p, list);
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 665546769507321091ull) << "hash of g.a and g.pr after one tick";
 }
 // Film evaporation (#3681): a uniform 10-unit film rests on the floor.
 static Grid FilmGrid(int fill) {
