@@ -4,50 +4,72 @@ title: The self-hosted workflow (selfhosted.yml) - jobs and steps on the deweyse
 kind: subsystem
 area: tools-and-ci
 topics: [ci, runner, github-actions, gpu]
-sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh, tools/ci/lfs_models.sh, tools/ci/save_summary.sh, .github/CI.md#Self-hosted (deweyserver), "#1016", "#1028", "#2120", "#2117", "#2219", "#2706"]
+sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh, tools/ci/lfs_models.sh, tools/ci/save_summary.sh, .github/CI.md#Self-hosted (deweyserver), "#1016", "#1028", "#2120", "#2117", "#2219", "#2706", "#3902", "#3408"]
 paths: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-dispatch-cancels-run, tools-and-ci.gotcha-repeat-run-verdict]
-verified: 2026-12-04 b86e3ffe Tools and CI
-status: reviewed
+verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+status: draft
 ---
-**Triggers:** a push to `develop`, the cron `0 5 * * *` (the nightly, the only schedule), and `workflow_dispatch` with
-inputs `ref`, `tier` (auto, affected, batch, scheduled, full), `regression` (none, headless), `regression_sets`,
-`fluid_pressure`, `extra_scenarios`, `force`. Every job is skipped unless the repository variable
-`SELF_HOSTED_ENABLED` is `true`. The branch built is `REF`: the `ref` input, else the integration branch for a
-schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the run started on.
+**Triggers:** a push to `develop`, the crons `0 5 * * *` (the nightly) and `0 5 * * 4` (the weekly run, Thursday
+05:00 UTC, #3902), and `workflow_dispatch` with inputs `ref`, `tier` (auto, affected, batch, scheduled, full),
+`regression` (none, headless), `regression_sets`, `fluid_pressure`, `extra_scenarios`, `perf` (the weekly run does),
+`drawing` (the weekly run does), `pose` (the weekly run does), `force`. Every job is skipped unless the repository
+variable `SELF_HOSTED_ENABLED` is `true`. The branch built is `REF`: the `ref` input, else the integration branch for
+a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the run started on.
 
-**Jobs**, each after the one before:
+**Jobs**, seven, not sequential: `plan` -> `package` -> `linux-gpu` and `linux-cpu` in parallel -> `perf` ->
+`regression` -> `passed`. Every `if` also requires `vars.SELF_HOSTED_ENABLED == 'true'` and the repository check.
 1. `plan` (hosted `ubuntu-latest`): `tools/ci/ci_plan.sh` picks the tier and scenarios (`tools-and-ci.ci-tiers`).
-2. `package` (75 min): the Linux server build through `tools/build_linux.sh --inside`, `game_tests`, the tarball artifact
-   `raylibgame-server-linux-x86_64`. Skipped in the affected tier.
-3. `linux-gpu` (120 min; 210 in the full tier): LFS models (`tools/ci/lfs_models.sh`), paths and slot
-   (`tools/ci/selfhosted_env.sh`), `tools/ci/gpu_changes.sh`, an incremental build, then:
-   the GPU bit-exact check (`--seed 42 --bench 3 --test-terrain-gpu`, only when `gpu_changes.sh` says so); one planet
-   scenario to warm the erosion bake (`world/stones-per-biome`); fluid parity (batch and full, informational); the
-   scenarios, either "Affected scenarios only" or "parts 1 and 2 at the same time" (part 1 `tag:fluid,tag:frames,
-   tag:factory`; part 2 `tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net`); in the
-   full tier also pose twins (`tag:pose`), world generation metrics (`worldgen/metrics-1`; all of `tag:worldgen` only
-   in the Thursday 05:00 UTC nightly, #2694), perf budgets and the server soak; extra scenarios
-   when asked; `tools/test_server.sh` and `tools/test_join.sh` when the plan says `server=true`; then "Failures, known
-   or NEW" (`tools-and-ci.failure-marking`), the GPU sample summary, `tools/ci/save_summary.sh gpu`, the artifact
-   `selfhosted-test-results`.
-4. `regression`: 4 shards of `tools/regression.sh --only headless` (`tools-and-ci.regression-split`); the nightly or
+2. `package` (75 min, needs `plan`): the Linux server build through `tools/build_linux.sh --inside`, `game_tests`, the
+   tarball artifact `raylibgame-server-linux-x86_64`. Skipped in the affected tier.
+3. `linux-gpu` (90 min in the affected tier, 210 otherwise, #3408; needs `plan` + `package`, the server GPU, runs with
+   `linux-cpu`): LFS models (`tools/ci/lfs_models.sh`), paths and slot (`tools/ci/selfhosted_env.sh`),
+   `tools/ci/gpu_changes.sh`, an incremental build, the run folder (the `nvidia-smi` sampler), then: the GPU bit-exact
+   check (`--seed 42 --bench 3 --test-terrain-gpu`, only when `gpu_changes.sh` says so); fluid parity with the
+   pressure pass (the batch and full tiers, gated on `gpu_changes.sh`, informational); GPU fluid scenarios
+   (`tag:fluid`, full tier only, `gpu_changes.sh` gate); drawing scenarios (`RAYLIBGAME_SCENARIO_PICTURES: only`: the
+   affected ones on a PR's run, the cpu job's whole selection outside it only on the weekly cron or `drawing=1`,
+   #3902); the affected tier with `AFFECTED != ALL` takes the path-mapped list, every other run the full
+   `tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net` list;
+   then "Failures, known or NEW" (`tools-and-ci.failure-marking`), the GPU sample summary,
+   `tools/ci/save_summary.sh gpu`, the artifact `selfhosted-gpu-results`.
+4. `linux-cpu` (270 min in the full tier, 180 otherwise; needs `plan` + `package`, the PC runner's CPU): LFS models,
+   paths and slot, an incremental build, the run folder (sampler), the erosion bake warm-up (`world/stones-per-biome`)
+   and the GL context check; the scenarios, either "Affected scenarios only" or "parts 1 and 2 at the same time"
+   (part 1 `tag:fluid,tag:frames,tag:factory`; part 2 `tag:craft,tag:skills,tag:world,tag:caves,tag:combat,
+   tag:creatures,tag:audio,tag:net`, `RAYLIBGAME_SCENARIO_GPU_FLUID: skip`); pose twins (`tag:pose`, full tier and
+   the Thursday cron or `pose=1`, #3902); world generation metrics (full tier; `worldgen/metrics-1`, all of
+   `tag:worldgen` only on a scheduled Thursday run, #2694); extra scenarios when asked; `tools/test_server.sh` and
+   `tools/test_join.sh` when the plan says `server=true`; the server soak (`tools/test_server_soak.sh`: its step says
+   "nightly only" but its `if` is any full-tier run, not just the cron, #2735); then "Failures, known or NEW", the
+   GPU sample summary, `tools/ci/save_summary.sh cpu`, the artifact `selfhosted-test-results`.
+5. `perf` (240 min, needs `plan`, `package`, `linux-cpu` and `linux-gpu`: it shares the GPU lock, #3408; full tier and
+   the Thursday cron or `perf=1`): LFS models, paths and slot, an incremental build, the run folder, the bake warm-up;
+   the report-only perf budgets (`tag:budget` 3 times under an exclusive GPU lock, `PERF_BUDGETS_ENFORCE=0`), the GPU
+   sample summary, the artifact `selfhosted-perf-results`.
+6. `regression` (90 min per shard, needs `plan`, `package`, `linux-cpu` and `perf`, `!cancelled()`): 4 shards of
+   `tools/regression.sh --only headless` (`tools-and-ci.regression-split`); the weekly Thursday cron or
    `regression=headless` only; `regression_sets` takes `planet`, `eroded`, `multiplayer`.
-5. `passed` (hosted): posts the commit status `self-hosted/passed` after a batch or full run with 0 NEW failures.
+7. `passed` (hosted, needs all five): posts the commit status `self-hosted/passed` after a batch or full run with
+   0 NEW failures; the timed batch's plan skips the commit on it (#2219).
 
 **What decides red.** The scenario, parity, pose, worldgen, perf, server and join steps are `continue-on-error`
 (each scenario step has a 60 min limit): they report. The "Failures, known or NEW" step fails the job on a NEW failure. The build and the GPU check fail the job
 themselves. A green GPU job with amber steps means known failures only.
 
-**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (1 except in the nightly),
+**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (0 for both crons, 1 otherwise, :104),
 `RAYLIBGAME_SCENARIO_SKIP_FILE` (outside the full tier), `RAYLIBGAME_BAKE_MUST_HIT=1`, `RAYLIBGAME_TIMING_GATES=0`,
 `RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card.
 
 **Gotcha: a second dispatch cancels the first (#2117).** The `concurrency` group is the workflow, the branch built and
-a class. In class `run` (a PR's evidence, manual batches) the newest dispatch on a branch cancels the older one,
-queued or running; class `full` (nightly, push to develop, `tier=full`) is cancelled only by a newer full run;
-`tier=scheduled` never. Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
+a class (:91-93): class `full` = a push to develop, `tier=full`, or the nightly cron (:92); `timed` = any schedule run that
+is not the nightly - the weekly cron, #3902 - or `tier=scheduled` (:93); else `run`. In class `run` (a PR's
+evidence, manual batches) the newest dispatch on a branch cancels the older one, queued or running; class `full`
+(nightly, push to develop, `tier=full`) is cancelled only by a newer full run; `tier=scheduled` never. On Thursday the
+nightly ("full" group) and the weekly run ("timed" group) run in parallel and the weekly is never cancelled:
+`cancel-in-progress` (:94) is false for a non-nightly schedule and for `tier=scheduled`.
+Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
 
 **Gotcha: re-dispatching the same commit repeats the verdict (#2706).** In the affected tier `ci_plan.sh` finds a
 finished run on the commit, sets `skip=true` and repeats its result; after a red one the `plan` job fails with
@@ -55,8 +77,9 @@ finished run on the commit, sets `skip=true` and repeats its result; after a red
 `plan`-only run is not evidence.
 
 Stale comments in the file: "the 4-h batch", "default branch, main" (the default branch is `staging`), "the GPU is
-shared by three runners" (two: `tools-and-ci.runner-slots-and-locks`), and a note that the server and join steps fail
-the job themselves.
+shared by three runners" (two: `tools-and-ci.runner-slots-and-locks`), a note that the server and join steps fail
+the job themselves, the regression input description "(the nightly does)" (:34: the weekly run, #3902, and
+`regression=headless` run it too), and "The nightly runs two shards at a time" (:860: now any schedule run, :870).
 
 Do not: add `pull_request` (`tools-and-ci.invariant-no-pr-trigger-on-runner`); reorder or reword the four
 `--scenario tag:` lists without static check 5 in mind (`tools-and-ci.invariant-scenario-one-runner-step`).

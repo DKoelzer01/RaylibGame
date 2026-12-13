@@ -158,6 +158,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "avatar.h"
 #include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
+#include "remoteactions.h"
 #include "soundscape.h"
 #include "watercaves.h"
 #include "machinesounds.h"
@@ -644,6 +645,7 @@ int main(int argc, char** argv)
     bool benchFluidCpu = false;     // --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake (#3650): headless CPU fluid timing bench - no world, no window
     bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
     int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
+    int benchFluidCpuBricks = 36; // target awake bricks (#747)
     bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
     int benchFluidPublishBricks = 24, benchFluidPublishTicks = 300;
     bool startWithOverlay = false;
@@ -1009,6 +1011,7 @@ int main(int argc, char** argv)
             benchFluidCpu = true;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
+            if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuBricks = atoi(argv[i + 3]);
         }
         if (std::string(argv[i]) == "--bench-fluid-publish") {
             benchFluidPublish = true;
@@ -1395,9 +1398,10 @@ int main(int argc, char** argv)
     if (benchFluidCpu) {
         if (benchFluidCpuTicks < 1) benchFluidCpuTicks = 1;
         if (benchFluidCpuRepeats < 1) benchFluidCpuRepeats = 1;
-        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(benchFluidCpuLake, benchFluidCpuTicks, benchFluidCpuRepeats);
-        printf("bench: cpu-fluid %s: %d ticks x %d repeats, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
-               benchFluidCpuLake ? "lake" : "dam-break", benchFluidCpuTicks, benchFluidCpuRepeats, (int)r.slots, (int)r.lod);
+        if (benchFluidCpuBricks < 4) benchFluidCpuBricks = 4;
+        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(benchFluidCpuLake, benchFluidCpuTicks, benchFluidCpuRepeats, benchFluidCpuBricks);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, %d bricks target, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
+               benchFluidCpuLake ? "lake" : "dam-break", benchFluidCpuTicks, benchFluidCpuRepeats, benchFluidCpuBricks, (int)r.slots, (int)r.lod);
         // Nearest-rank percentiles over a slice of the ticks.
         auto stats = [&](const char* label, int from, int count) {
             std::vector<double> v(r.ms.begin() + from, r.ms.begin() + from + count);
@@ -11311,9 +11315,11 @@ int main(int argc, char** argv)
                 ship.update(world, PlayerInput_If(gameInput && alive, stepIn), simDt);
                 player.position = ship.position; // the pilot rides inside
                 player.velocity = ship.velocity;
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else if (Rocket_Boarded()) {
                 ship.update(world, PlayerInput::None(), simDt);
                 Rocket_Update(world, PlayerInput_If(gameInput && alive, stepIn), simDt * timeScale * Rocket_Warp()); // flight (and its camera)
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else {
                 ship.update(world, PlayerInput::None(), simDt);
                 Suit_Apply(world, simDt); // the worn suit and modules: walk, jetpack, grip, the scanner
@@ -15196,6 +15202,7 @@ int main(int argc, char** argv)
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
         if (!gHeadless) Footsteps_Update(world, player, gAvatars, GetFrameTime()); // (#1240) steps, landings, their noise
+        if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed

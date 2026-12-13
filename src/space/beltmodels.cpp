@@ -74,7 +74,7 @@ Color ItemColour(const std::string& id) {
 Vector3 PointAt(const ConduitRun& run, float s) {
     for (size_t i = 0; i + 1 < run.points.size(); ++i) {
         const CInt3 a = run.points[i], b = run.points[i + 1];
-        const int axis = a.x != b.x ? 0 : 2;
+        const int axis = a.x != b.x ? 0 : a.z != b.z ? 2 : 1;
         const float len = (float)std::abs(Get(b, axis) - Get(a, axis));
         if (s <= len || i + 2 == run.points.size()) {
             Vector3 v{ (float)a.x, (float)a.y, (float)a.z };
@@ -98,7 +98,7 @@ void DrawRun(const ConduitRun& run, float phase, Vector3 camPlot) {
     float segStart = 0.0f;
     for (size_t i = 0; i + 1 < n; ++i) {
         const CInt3 a = run.points[i], b = run.points[i + 1];
-        const int axis = a.x != b.x ? 0 : 2, across = axis == 0 ? 2 : 0;
+        const int axis = a.x != b.x ? 0 : a.z != b.z ? 2 : 1, across = axis == 0 ? 2 : 0;
         const int dir = Get(b, axis) > Get(a, axis) ? 1 : -1;
         const float len = (float)std::abs(Get(b, axis) - Get(a, axis));
         const float c = (float)Get(a, across), y0 = (float)a.y;
@@ -106,6 +106,19 @@ void DrawRun(const ConduitRun& run, float phase, Vector3 camPlot) {
         Vector3 mid{ (float)a.x, (float)a.y, (float)a.z };
         At(mid, axis) = 0.5f * (lo + hi);
         if (Vector3Distance(Vector3Scale(mid, kSlot), camPlot) > kDrawRange + len * 0.5f * kSlot) { segStart += len; continue; }
+        if (axis == 1) { // (#3997) a lift: the horizontal slab and rails stood up as a column, kBeltWidth x kBeltWidth in x and z (Conduit_Slots' y rule); no chevrons - the items riding up read the motion
+            const float ylo = (float)std::min(a.y, b.y), yhi = (float)std::max(a.y, b.y);
+            const float cx = (float)a.x, cz = (float)a.z;
+            SlotBox({ cx - kHalfW, ylo, cz - kHalfW }, { cx + kHalfW, yhi, cz + kHalfW }, kSlab);
+            for (int side = -1; side <= 1; side += 2) {
+                const float r0 = side < 0 ? cx - kHalfW : cx + kHalfW - kRailW;
+                SlotBox({ r0, ylo, cz - kHalfW }, { r0 + kRailW, yhi, cz + kHalfW }, kRail);
+            }
+            stats.segments++;
+            stats.lifts++;
+            segStart += len;
+            continue;
+        }
         // The ends at an inner corner: the other segment's direction away from the corner, across this one (+1 / -1), else 0.
         auto turn = [&](size_t corner, size_t other) {
             if (corner == 0 || corner + 1 == n) return 0;

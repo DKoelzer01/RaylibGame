@@ -134,7 +134,6 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         HelpManual_Save(f);
         Nav_Save(f);
         Suit_Save(f);
-        Armour_Save(f, t.sv.worn); // (#1220)
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
@@ -146,6 +145,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (t.magic && (Magic_Enabled() || t.magic->sight)) fputs(MagicSight_SaveText(*t.magic).c_str(), f); // (#2400) and sight, pool, studies
         if (t.potions && Magic_Enabled()) fputs(Potion_SaveText(*t.potions).c_str(), f);                      // and potions running
     }
+    Armour_Save(f, t.sv.worn); // (#1220, #3345) worn armour: the player's own and a server's remote record's
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
     if (t.sv.hasBed) fprintf(f, "bed %s %u %d %d %d\n", t.sv.bedBody.c_str(), t.sv.bedPlot, t.sv.bedCell[0], t.sv.bedCell[1], t.sv.bedCell[2]); // #800: the player's spawn bed
@@ -169,13 +169,13 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fgets(rest, sizeof(rest), f)) { const std::string l = std::string(tok) + rest; if (!Potion_LoadLine(*t.potions, l.c_str())) MagicSight_LoadLine(*t.magic, l.c_str()); }
         return true;
     }
+    if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220, #3345) worn armour: the player's own and a server's remote record's
     if (t.local) {
         if (strcmp(tok, "creative") == 0) { int c = 0; if (fscanf(f, " %d", &c) == 1) terrainTool.creative = c != 0; return true; }
         if (Hotbar_LoadLine(tok, f)) return true;
         if (HelpManual_LoadLine(tok, f)) return true;
         if (Nav_LoadLine(tok, f)) return true;
         if (Suit_LoadLine(tok, f)) return true;
-        if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220)
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
@@ -806,6 +806,23 @@ TEST_F(SaveTest, PlayerRecordKeepsItemData) {
     EXPECT_EQ(inv2.count("iron_ingot"), 3) << "the plain ingots apart from it";
     EXPECT_EQ(inv2.countInstances("iron_ingot"), 1);
     EXPECT_EQ(m2.kept.find("slot_data"), std::string::npos) << "read, not kept as text: " << m2.kept;
+}
+
+// (#3345) A remote player's worn armour in their record: written from their SurvivalState, read back into it, never kept as text too.
+TEST_F(SaveTest, PlayerRecordKeepsArmourWorn) {
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    sv.worn.id[1] = "armour_chest"; sv.worn.data[1] = Armour_DefaultData("bronze", 110);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("armoured"); meta.name = "armoured";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    EXPECT_NE(Slurp(path).find("armour_worn"), std::string::npos);
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(sv2.worn.id[1], "armour_chest");
+    EXPECT_EQ(sv2.worn.data[1], Armour_DefaultData("bronze", 110));
+    for (int i : { 0, 2, 3 }) { EXPECT_TRUE(sv2.worn.id[i].empty()) << "slot " << i; EXPECT_TRUE(sv2.worn.data[i].empty()) << "slot " << i; }
+    EXPECT_EQ(m2.kept.find("armour_worn"), std::string::npos) << "read, not kept as text: " << m2.kept;
 }
 
 // (#920) A remote player's skills in their record: read into their SkillState, written from it, never kept as text too.

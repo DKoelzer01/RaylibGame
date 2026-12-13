@@ -8,7 +8,7 @@ sources: ["#3244 E6b/E6c delegate runs", "docs/notes/code-worker.md"]
 paths: [docs/notes/code-worker.md]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-10 e832bc73 kb-review
+verified: 2026-12-12 82883233 kb-batch-order-fix
 status: draft
 ---
 Each code_worker job runs its own test_cmd (and the hidden game_tests check) on the stack of chunks up to and including
@@ -20,4 +20,10 @@ it. So order a batch so that stack is green at every step, whatever order the en
 - A chunk that fails makes every later chunk sharing its files skip: resubmit the failed chunk together with the skipped
   ones under a NEW batch name.
 
-- **Disjoint files are not semantic independence (2026-12-11, #2232).** Batch chunks with disjoint file sets run in parallel from the same base. A chunk whose test asserts another chunk's behaviour (e.g. a gem-effect test that needs the stat-row chunk) fails on that base although its diff is right: queue it after the chunk it depends on, or base it on a commit that contains it.
+- **Disjoint files do not mean parallel (2026-12-12, #3893, corrects the 2026-12-11 #2232 claim).** Chunks of one
+  batch run one after another and stack on the previous chunk's result: each chunk bases on the batch's head
+  (tools/llm-bench/worker.sh:143-151), a passing chunk becomes the batch's new head (:219-223), and the claim lock
+  keeps two chunks of one batch from running at once (:126-130). Different batches run side by side. A chunk whose
+  test asserts another chunk's behaviour (e.g. a gem-effect test that needs the stat-row chunk) must be queued after
+  the chunk it depends on, or based on a commit that contains it: a chunk that fails is left out of the batch, and
+  chunks sharing its files or naming them in their spec are skipped (#2618).

@@ -31,11 +31,60 @@ void KeepNearest(const PlanetField& pf, Vector3 home, size_t n, std::vector<Vect
     if (rad) rad->swap(rad2);
 }
 
+// (#2025) A chamber's split: floorOff / ceilOff are the floor plane and the dome top, m from the centre along up
+// (the carve's floorCut puts the floor 0.4 r flat below the axis, the dome tops near +r flat), segs the cave
+// segments reaching a +-96 m box around the centre (PlanetField::blockCaveSegs, 24 floats each, the list the GPU gets).
+struct ChamberSplit {
+    bool found = false;
+    float floorOff = 0.0f, ceilOff = 0.0f;
+    std::vector<float> segs;
+    long long fb[7] = {}, cb[7] = {}, feat[5] = {};
+};
+// The kind-3 segment whose midpoint is c is this chamber's bore: e[3] = r, e[11] = flat.
+ChamberSplit ChamberSplitFor(const PlanetField& pf, Vector3 c) {
+    ChamberSplit sp;
+    pf.blockCaveSegs(Vector3SubtractValue(c, 96.0f), 192.0f, 2, 1.0f, sp.segs, INT32_MAX);
+    for (size_t s = 0; s + 24 <= sp.segs.size(); s += 24) {
+        const float* e = &sp.segs[s];
+        if ((int)e[15] != 3) continue;
+        Vector3 mid{ 0.5f * (e[0] + e[4]), 0.5f * (e[1] + e[5]), 0.5f * (e[2] + e[6]) };
+        if (Vector3Distance(mid, c) > 1.0f) continue;
+        sp.floorOff = -0.4f * e[3] * e[11];
+        sp.ceilOff = e[3] * e[11];
+        sp.found = true;
+        break;
+    }
+    return sp;
+}
+// (#2025) The category of the segment nearest p by the carve's flattened distance (offset from its axis a->b, height along up
+// over flat, minus the radius there); ties keep the gather's order. 0 boulder, 1 column (kind 2, >= 4 m, equal ends; a tapered
+// spike is a boulder), 2 sheet slab, 3 tunnel wall (kind 0/1), 4 other (chamber/cavern wall, geode, fissure, nothing near).
+int FeatureAt(const std::vector<float>& segs, Vector3 p) {
+    int best = 4; float bestD = 1e30f;
+    for (size_t s = 0; s + 24 <= segs.size(); s += 24) {
+        const float* e = &segs[s];
+        Vector3 ab{ e[4] - e[0], e[5] - e[1], e[6] - e[2] }, ap{ p.x - e[0], p.y - e[1], p.z - e[2] }, u{ e[8], e[9], e[10] };
+        float ra = e[3], rb = e[7], flat = std::max(e[11], 0.05f), den = Vector3DotProduct(ab, ab);
+        float t = den > 1e-6f ? std::clamp(Vector3DotProduct(ap, ab) / den, 0.0f, 1.0f) : 0.0f;
+        Vector3 rad = Vector3Subtract(ap, Vector3Scale(ab, t));
+        float hv = Vector3DotProduct(rad, u);
+        float d = sqrtf(Vector3LengthSqr(Vector3Subtract(rad, Vector3Scale(u, hv))) + (hv / flat) * (hv / flat)) - (ra + (rb - ra) * t);
+        if (!(d < bestD)) continue;
+        bestD = d;
+        int kind = (int)e[15];
+        if (kind == 2) best = Vector3Length(ab) >= 4.0f && fabsf(ra - rb) < 0.05f ? 1 : 0;
+        else if (kind == 5) best = 2;
+        else if (kind <= 1) best = 3;
+        else best = 4;
+    }
+    return best;
+}
+
 // The density on a grid of `step` m over a box +-hx across (both ways) and +-hy up around c (local frame); solid cells
 // connected (6-neighbour) to the box's boundary are the surrounding rock, any other solid component floats. Volumes in
 // m^3 (cells x step^3). hb / db (optional): m^3 by mean height (-28..+28 m, 8 bins) and distance across (0..72 m, 8 bins).
 BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step, long long* hb, long long* db, double binH = 7.0, double binR = 9.0,
-                     const std::atomic<bool>* cancel = nullptr) {
+                     const std::atomic<bool>* cancel = nullptr, ChamberSplit* split = nullptr) {
     BoxResult out;
     const int NX = 2 * hx / step + 1, NY = 2 * hy / step + 1, NZ = NX;   // x, z across; y up
     const Vector3 up = Vector3Normalize(c);
@@ -54,8 +103,10 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
             }
     }
     std::vector<int> stack;
+    bool binCells = false;
     double sumY = 0.0, sumR = 0.0; // the last flooded component's summed height (m from the centre) and distance across
     const double cx = (NX - 1) * 0.5, cy = (NY - 1) * 0.5;
+    const long long cell = (long long)step * step * step;
     auto flood = [&](int sx, int sy, int sz) {                  // marks one solid component, returns its cells
         long long n = 0;
         stack.clear(); stack.push_back((int)idx(sx, sy, sz)); seen[idx(sx, sy, sz)] = 1;
@@ -63,6 +114,13 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
             const int k = stack.back(); stack.pop_back(); ++n;
             const int x = k % NX, z = (k / NX) % NZ, y = k / (NX * NZ);
             sumY += (y - cy) * step; sumR += sqrt((x - cx) * (x - cx) + (z - cx) * (z - cx)) * step;
+            if (split && binCells) {
+                float ax = step == 1 ? x - fx : x * fs - fx, ay = step == 1 ? y - fy : y * fs - fy, az = step == 1 ? z - fx : z * fs - fx;
+                Vector3 q = Vector3Add(c, Vector3Add(Vector3Scale(e1, ax), Vector3Add(Vector3Scale(up, ay), Vector3Scale(e2, az))));
+                split->fb[std::clamp((int)((ay - split->floorOff) / 4.0f), 0, 6)] += cell;
+                split->cb[std::clamp((int)((split->ceilOff - ay) / 4.0f), 0, 6)] += cell;
+                split->feat[FeatureAt(split->segs, q)] += cell;
+            }
             const int nb[6][3] = { { x - 1, y, z }, { x + 1, y, z }, { x, y - 1, z }, { x, y + 1, z }, { x, y, z - 1 }, { x, y, z + 1 } };
             for (const auto& b : nb) {
                 if (b[0] < 0 || b[1] < 0 || b[2] < 0 || b[0] >= NX || b[1] >= NY || b[2] >= NZ) continue;
@@ -76,7 +134,7 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
         for (int z = 0; z < NZ; ++z)
             for (int x = 0; x < NX; ++x)
                 if ((x == 0 || y == 0 || z == 0 || x == NX - 1 || y == NY - 1 || z == NZ - 1) && solid[idx(x, y, z)] && !seen[idx(x, y, z)]) flood(x, y, z);
-    const long long cell = (long long)step * step * step;
+    binCells = split != nullptr;                                // (#2025) the chamber's bins count the floating pieces only
     for (int y = 0; y < NY; ++y)
         for (int z = 0; z < NZ; ++z)
             for (int x = 0; x < NX; ++x)
@@ -99,7 +157,7 @@ BoxResult MeasureBox(const PlanetField& pf, Vector3 c, int hx, int hy, int step,
 CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, bool print, float cavernRange, CaveIslandsProgress* progress) {
     CaveIslands out;
     const Vector3 home = pf.findSpawnDir(seed);
-    struct Room { Vector3 c; int hx, hy, step; double binH, binR; BoxResult r; long long hb[8] = {}, db[8] = {}; };
+    struct Room { Vector3 c; int hx, hy, step; double binH, binR; BoxResult r; long long hb[8] = {}, db[8] = {}; ChamberSplit split; };
     std::vector<Room> rooms;
     std::vector<Vector3> chambers;
     pf.caveMouthsList(home, R, 3, chambers);
@@ -132,7 +190,9 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
     auto work = [&] {
         for (size_t i; (i = next.fetch_add(1)) < rooms.size() && !(cancel && cancel->load());) {
             Room& m = rooms[i];
-            m.r = MeasureBox(pf, m.c, m.hx, m.hy, m.step, m.hb, m.db, m.binH, m.binR, cancel);
+            const bool chamber = i < chambers.size();
+            if (chamber) m.split = ChamberSplitFor(pf, m.c);   // (#2025) chambers only: the floor / dome heights, the segments
+            m.r = MeasureBox(pf, m.c, m.hx, m.hy, m.step, m.hb, m.db, m.binH, m.binR, cancel, chamber && m.split.found ? &m.split : nullptr);
             if (progress) ++progress->done;
         }
     };
@@ -148,6 +208,8 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
         const Room& m = rooms[ri];
         out.pieces += m.r.pieces; out.volume += m.r.volume;
         for (int k = 0; k < 8; ++k) { out.byHeight[k] += m.hb[k]; out.byDistance[k] += m.db[k]; }
+        for (int k = 0; k < 7; ++k) { out.byFloor[k] += m.split.fb[k]; out.byCeil[k] += m.split.cb[k]; }
+        for (int k = 0; k < 5; ++k) out.byFeature[k] += m.split.feat[k];
         if (print) {
             const Vector3 up = Vector3Normalize(chambers[ci]);
             const float depth = pf.radius + pf.elevation(up) - Vector3Length(chambers[ci]);

@@ -98,6 +98,10 @@ struct Grid {
     // substep runs every cell (BeginTick seeds the masks instead; FLUID_CPU_FULLFIRST=1 keeps the full first substep).
     std::vector<uint32_t> gmask;  // slot * 6 + substep * 2 + word
     std::vector<uint64_t> gon;    // per slot
+    // CPU flux readout (#3650): watchOf per slot is its flux block (-1: not watched); flux per watched block
+    // 4096*4 ints: net fill units across the cell's faces this substep, signed along +axis (0 x, 1 y, 2 z up).
+    std::vector<int> watchOf;
+    std::vector<int> flux;
     int gcur = 0;
     bool groupsFull = true;
     void resize(int slots);       // keeps nothing
@@ -110,6 +114,10 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list);
 // other bricks (face records of the processed slots, every slot's column deltas) and seeds the dry-cell skip's masks
 // from the cells, so the first substep skips dry groups like the rest. Runs the slots on the job system.
 void BeginTick(Grid& g, const std::vector<int>& list, int slots);
+// Per-pass wall time for the CPU bench (#747). Off (the default): one bool read per pass in play.
+void SetPassTiming(bool on);
+// Copy the accumulated ms per pass into out[0..3], indexed by pass id (0 fall, 1 plan, 2 apply, 3 move).
+void PassTimingMs(double out[4]);
 // The drawn current of slot `slot` after a substep (#3418): per column (x + 16 y) its flow along +x, +y in cm/s (out: 512
 // int16, x then y), from the run-bottom records of the column pairs - the CPU twin of fluid_flowpack.comp. Reads only.
 void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out);

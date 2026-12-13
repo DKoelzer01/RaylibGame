@@ -9,7 +9,7 @@ sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::
 paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-12 879ace52 p2-122
 status: reviewed
 ---
 `kSaveVersion` is 14 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
@@ -31,6 +31,7 @@ changes are noted in the PR (#1693 (versioned saves with migration steps)).
 - A far plot in summary is advanced to now before it is written; mode and caps are saved (`sum`, `cap`, `ecap`; #1302).
 - Part types are saved by name through the part palette (`PartSaveName`, `PartPalette_*`), not by enum number.
 - A new optional token on the `m` line is backward compatible; a new positional field is not.
+- Save writes a `machines N` header and the load reads exactly N machine lines after it: a new per-machine line type must count into N before the header is written (the `b` belt lines did the same). Additive tokens keep kSaveVersion 14; a `b` line packs 64 items per line.
 
 **Weak point:** the main recipe is a bare index (`progression.gotcha-saved-recipe-index`); `mbjob` and `cap` write the
 index with its first output's name.
