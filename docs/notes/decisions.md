@@ -269,6 +269,9 @@ Rulings 2026-11-23 (user)
   storage network (T5) gets its own cable, **fiber optic cable**, the AE2 cable analogue without channels: it connects
   the controller, drives, interfaces and terminals and carries no tube traffic. A tube network never becomes a storage
   network. *(Replaces design §5's "a tube network with a controller is a storage network".)*
+- **What each logistics layer is for (user, 2026-12-12, #1695):** belts move items in bulk and also get vertical and
+  through-wall pieces (#3997), so reach is not what tubes add. Tubes add filtering and more complicated routing. The
+  storage network adds autocrafting, remote access and seamless logistics.
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
   proposed. **Added: fission; liquid and gas fuels in generators/turbines; physical power plants** (heat pipes -> heat
   exchangers -> boiling -> steam -> turbines through the rotation system -> electricity; several heat/steam sources =
