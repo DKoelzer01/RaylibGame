@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/e
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 kb-sim-lighting-cards-3893g
+verified: 2026-12-13 b5066816 kb-layout-core-3893i-p1
 status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per
@@ -32,7 +32,7 @@ It iterates every plot of every planetoid (`PlotKey` string, the plot's `version
 O(plot parts) per edit on the main thread, so one huge plot pays O(total parts) per edit (#3564). Measured by the zone
 'factory layout' (the PROFILE_SCOPE in the rebuild branch of Factory::Sync) and the counter Factory_LayoutStats().layoutPartsScanned
 (struct FactoryLayoutStats in src/engine/factory.h, incremented once per part the scan looks at, #3564). The message is
-consumed off-thread (`SimLoop` swaps `layoutQueue`, then `ApplyLayout`) — out of frame timing, but competing for CPU.
+consumed off-thread (`SimLoop` swaps `layoutQueue`, then `ApplyLayout`) — out of frame timing, but competing for CPU. `LayoutMsg` is host-internal: it lives in an anonymous namespace in src/engine/factory.cpp above `Factory::Sync`, so its only consumers are in that file; it appears in neither netproto.h nor the save format, so changes to it cannot affect kNetProtocol or saves. Clients receive `MsgMachineView` (`MachineView`) and belt-sync messages (`MsgBeltSnapshot`, `MsgBeltSteps`) instead (src/engine/netproto.h).
 
 **Layout edits are not periodic.** `ApplyLayout` runs only from the layout queue when the player edits a plot; layout-derived sim state is rebuilt only on those edits (belts by `BuildBelts`, `src/engine/factory.cpp`, which filters runs with `kind == ConduitKind::Belt`), and a machine's contents may be refunded or dropped across a rebuild.
 
