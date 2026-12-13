@@ -871,6 +871,7 @@ void Plot::growBox(Int3 c) {
     boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
 }
 void Plot::rebuildBox() {
+    PROFILE_SCOPE("plot rebuildBox");
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
 }
@@ -904,6 +905,7 @@ void Plot::touchSection(Int3 key) {
 }
 
 void Plot::markDirty(Int3 cell) {
+    PROFILE_SCOPE("plot markDirty");
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
@@ -1123,6 +1125,7 @@ struct Plot::MicroJobState {
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
+    PROFILE_SCOPE("plot micro");
     if (!microJobs) microJobs = std::make_shared<MicroJobState>();
     if (microAllDirty) { // a fresh or loaded plot: every section holding bits is dirty (microAllDirty is cleared once)
         microAllDirty = false;
@@ -1153,10 +1156,13 @@ void Plot::updateMicro(const PlanetField* field) {
         UploadMesh(&g, false);
         into[key] = g;
     };
+    {
+        PROFILE_SCOPE("plot micro upload");
     for (const auto& d : done) {
         microJobs->inflight.erase(d.key);
         upload(microMeshes, d.key, *d.near);
         upload(microFarMeshes, d.key, *d.far);
+    }
     }
     // A section in flight stays in microDirty (skipped) until its job is done.
     int started = 0;
@@ -1553,6 +1559,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
+    PROFILE_SCOPE("plot draw iterate");
     const float half = kSectionCells * kCellSize * 0.5f;
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
@@ -2651,5 +2658,22 @@ TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
     ASSERT_TRUE(p.remove(a));
     EXPECT_NE(p.sectionCells({ 0, 0, 0 }), nullptr); // the section entry stays
     EXPECT_EQ(p.sectionCells({ 0, 0, 0 })->size(), 0u);
+}
+
+TEST(PlotProfileZones, EditPathZonesRecord) {
+    Profiler_Reset();
+    Profiler_Enable(true);
+    Plot pl;
+    pl.origin = DVec3(1000.0, 60000.0, -500.0);
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    ASSERT_GE(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const int far = pl.place({ PartType::Cube, { 3, 1, 0 }, 0, 0 });
+    ASSERT_GE(far, 0);
+    ASSERT_TRUE(pl.remove(far));
+    PROFILE_FRAME();
+    EXPECT_GE(Profiler_ZoneMeanMs("plot markDirty"), 0.0) << "markDirty zone never seen";
+    EXPECT_GE(Profiler_ZoneMeanMs("plot rebuildBox"), 0.0) << "rebuildBox zone never seen";
+    Profiler_Enable(false);
+    Profiler_Reset();
 }
 #endif
