@@ -1,0 +1,190 @@
+#include "llm/aivalidate_plan.h"
+#include <cstdlib>
+
+namespace {
+// Short reason for *reason (it may be null: callers that only branch on the bool pass nullptr).
+void Fail(std::string* reason, const char* text) { if (reason) *reason = text; }
+// Split on sep, keeping empty pieces: "a,,b" -> {"a","","b"}.
+std::vector<std::string> Split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        size_t pos = s.find(sep, start);
+        if (pos == std::string::npos) {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return out;
+}
+
+// 1..32 chars, first [A-Za-z], rest [A-Za-z0-9_].
+bool WordOk(const std::string& s) {
+    if (s.size() < 1 || s.size() > 32) return false;
+    char c0 = s[0];
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z'))) return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
+// Digits only, 1..5 chars, no leading zeros unless the value is "0", and <= max.
+bool NumOk(const std::string& s, int max) {
+    if (s.size() < 1 || s.size() > 5) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    if (s.size() > 1 && s[0] == '0') return false;
+    return std::atoi(s.c_str()) <= max;
+}
+
+// 2..32 chars, first '@', then first [a-z], rest [a-z0-9_].
+bool SlotOk(const std::string& s) {
+    if (s.size() < 2 || s.size() > 32) return false;
+    if (s[0] != '@') return false;
+    if (s[1] < 'a' || s[1] > 'z') return false;
+    for (size_t i = 2; i < s.size(); ++i) {
+        char c = s[i];
+        if ((c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_') return false;
+    }
+    return true;
+}
+
+// 1..60 bytes, all printable ASCII (0x20..0x7E).
+bool TextOk(const std::string& s) {
+    if (s.size() < 1 || s.size() > 60) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reason) {
+    if (text.empty() || text.back() != '\n') { Fail(reason, "no final newline"); return false; }
+    std::string body = text.substr(0, text.size() - 1);
+    std::vector<std::string> lines = Split(body, '\n');
+
+    if (lines.size() < 2 || lines[0] != "plan v1 building surface") { Fail(reason, "bad header"); return false; }
+
+    PlanHints h;
+    std::string line = lines[1];
+    if (line.rfind("intent ", 0) != 0) { Fail(reason, "bad intent line"); return false; }
+    std::string val = line.substr(7);
+    if (!WordOk(val)) { Fail(reason, "bad intent line"); return false; }
+    h.purpose = val;
+
+    int lastRank = -1;
+    bool seen[6] = {false};
+    int factCount = 0;
+
+    for (size_t li = 2; li < lines.size(); ++li) {
+        const std::string& line = lines[li];
+        int rank = -1;
+
+        // Check prefixes in the specified order.
+        if (line.rfind("size ", 0) == 0) rank = 0;
+        else if (line.rfind("storeys ", 0) == 0) rank = 1;
+        else if (line.rfind("era ", 0) == 0) rank = 2;
+        else if (line.rfind("wear ", 0) == 0) rank = 3;
+        else if (line.rfind("budget ", 0) == 0) rank = 4;
+        else if (line.rfind("building ", 0) == 0) rank = 5;
+        else if (line.rfind("fact ", 0) == 0) rank = 6;
+
+        if (rank < 0) { Fail(reason, "unknown line"); return false; }
+
+        if (rank == 6) {
+            if (factCount >= 4) { Fail(reason, "unknown line"); return false; }
+            std::string rest = line.substr(5);
+            size_t sp = rest.find(' ');
+            if (sp == std::string::npos) { Fail(reason, "bad fact line"); return false; }
+            std::string slot = rest.substr(0, sp);
+            std::string ftext = rest.substr(sp + 1);
+            if (!SlotOk(slot) || !TextOk(ftext)) { Fail(reason, "bad fact line"); return false; }
+            h.facts.push_back({slot.substr(1), ftext});
+            ++factCount;
+            lastRank = 6;
+            continue;
+        }
+
+        if (seen[rank] || rank <= lastRank) { Fail(reason, "unknown line"); return false; }
+        seen[rank] = true;
+        lastRank = rank;
+        std::string val = line.substr(line.find(' ') + 1);
+
+        switch (rank) {
+            case 0:
+                if (!WordOk(val)) { Fail(reason, "bad size line"); return false; }
+                h.size = val;
+                break;
+            case 1:
+                if (!NumOk(val, 99)) { Fail(reason, "bad storeys line"); return false; }
+                h.storeys = std::atoi(val.c_str());
+                break;
+            case 2:
+                if (val != "A" && val != "B" && val != "C") { Fail(reason, "bad era line"); return false; }
+                h.era = val;
+                break;
+            case 3:
+                if (val.size() != 1 || val[0] < '0' || val[0] > '9') { Fail(reason, "bad wear line"); return false; }
+                h.wear10 = val[0] - '0';
+                break;
+            case 4:
+                if (!NumOk(val, 99999)) { Fail(reason, "bad budget line"); return false; }
+                h.budget = std::atoi(val.c_str());
+                break;
+            case 5:
+                if (!WordOk(val)) { Fail(reason, "bad building line"); return false; }
+                h.building = val;
+                break;
+        }
+    }
+
+    *out = h;
+    return true;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+std::string ParseWhy(const std::string& text) {
+    PlanHints h;
+    std::string reason;
+    if (Ai_ParsePlanText(text, &h, &reason)) return "";
+    return reason;
+}
+}  // namespace
+
+TEST(AiPlanText, RoundTrip) {
+    std::string text = "plan v1 building surface\nintent farm\nsize small\nstoreys 3\nera B\nwear 7\nbudget 500\nbuilding mill\nfact @pit dig here\nfact @store near the well\n";
+    PlanHints h;
+    std::string why;
+    ASSERT_TRUE(Ai_ParsePlanText(text, &h, &why)) << why;
+    EXPECT_EQ(h.purpose, "farm");
+    EXPECT_EQ(h.size, "small");
+    EXPECT_EQ(h.storeys, 3);
+    EXPECT_EQ(h.era, "B");
+    EXPECT_EQ(h.wear10, 7);
+    EXPECT_EQ(h.budget, 500);
+    EXPECT_EQ(h.building, "mill");
+    ASSERT_EQ(h.facts.size(), 2u);
+    EXPECT_EQ(h.facts[0].first, "pit");
+    EXPECT_EQ(h.facts[0].second, "dig here");
+    EXPECT_EQ(h.facts[1].first, "store");
+    EXPECT_EQ(h.facts[1].second, "near the well");
+}
+
+TEST(AiPlanText, Rejects) {
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm"), "no final newline");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\n"), "bad header");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent 9farm\n"), "bad intent line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nstoreys 07\n"), "bad storeys line");
+    EXPECT_EQ(ParseWhy("plan v1 building surface\nintent farm\nsize small\nintent mill\n"), "unknown line");
+}
+#endif  // RAYLIBGAME_UNIT_TESTS
