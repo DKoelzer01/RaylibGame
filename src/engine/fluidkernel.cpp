@@ -918,6 +918,25 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
 
 } // namespace
 
+// (#747 step 1) Claim-based phase barrier, the design note's section 2 with the drain its section 3 needs:
+// participants claim units of phase ph until nextUnit[ph] is exhausted, run them, raise done[ph], then wait
+// on done[ph] alone. Claims run inside part bodies, so residents finish every claimed unit; one claim per
+// participant deadlocks a capped pool (queued helpers are the only claimants left).
+struct PhaseBarrier {
+    static constexpr int kMaxPhases = 24; // step 2's per-tick phase list: 1 + 3 substeps x up to 5 phases
+    explicit PhaseBarrier(int w) : W(w) { for (int k = 0; k < kMaxPhases; ++k) { nextUnit[k].store(0); done[k].store(0); } }
+    // runUnit(ph, u) must not block outside the pool (the note's rule); never sleeps (#747).
+    template <class RunUnit> void runPhase(int ph, RunUnit runUnit) {
+        for (int u; (u = nextUnit[ph].fetch_add(1, std::memory_order_relaxed)) < W;) {
+            runUnit(ph, u);
+            done[ph].fetch_add(1, std::memory_order_release);
+        }
+        SpinWaitBackoff([this, ph] { return done[ph].load(std::memory_order_acquire) >= W; });
+    }
+    int W;
+    std::atomic<int> nextUnit[kMaxPhases], done[kMaxPhases];
+};
+
 void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
