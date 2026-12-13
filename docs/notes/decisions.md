@@ -1491,3 +1491,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   gravity auto, 9.81 * 60 km / 100 km) and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp
   ("Multiplayer rules" above) shortens the trip. The 20-60 game minutes transfer range in space.md was the research's
   guess, not a ruling.
+
+## Quiet slots need no ask (user, 2026-12-13, relayed by coordinator-3, board #1178)
+
+- "Queue a quiet slot when needed, you do not have to wait for me. If I have a time I don't want quiet slots, I will
+  put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
+  <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
+  playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
