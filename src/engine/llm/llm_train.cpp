@@ -290,6 +290,44 @@ bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, con
     return true;
 }
 
+// Backward of y += scale*B(A x). dx (length inDim), ga (rank*inDim), gb (outDim*rank) are all accumulated with +=.
+static void TrainLoraGrad(const LlmTrainMat& m, float scale, const float* x, const float* dy, float* dx, float* ga, float* gb) {
+    // t[i] = row i of A dotted with x.
+    std::vector<float> t(m.rank);
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        float acc = 0.0f;
+        for (uint32_t c = 0; c < m.inDim; ++c) acc += m.a[static_cast<size_t>(i) * m.inDim + c] * x[c];
+        t[i] = acc;
+    }
+    // e[i] = column i of B dotted with dy. Length rank, not outDim.
+    std::vector<float> e(m.rank);
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        float acc = 0.0f;
+        for (uint32_t o = 0; o < m.outDim; ++o) acc += m.b[static_cast<size_t>(o) * m.rank + i] * dy[o];
+        e[i] = acc;
+    }
+    // gb[o*rank + i] += scale * dy[o] * t[i]
+    for (uint32_t o = 0; o < m.outDim; ++o) {
+        for (uint32_t i = 0; i < m.rank; ++i) {
+            gb[static_cast<size_t>(o) * m.rank + i] += scale * dy[o] * t[i];
+        }
+    }
+    // ga[i*inDim + c] += scale * e[i] * x[c]
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        for (uint32_t c = 0; c < m.inDim; ++c) {
+            ga[static_cast<size_t>(i) * m.inDim + c] += scale * e[i] * x[c];
+        }
+    }
+    // dx[c] += scale * sum over i of m.a[i*inDim + c] * e[i], i ascending.
+    for (uint32_t c = 0; c < m.inDim; ++c) {
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < m.rank; ++i) {
+            acc += m.a[static_cast<size_t>(i) * m.inDim + c] * e[i];
+        }
+        dx[c] += scale * acc;
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
@@ -398,5 +436,34 @@ TEST(LlmTrain, ForwardMatchesTokenLoop) {
             }
         }
     }
+}
+
+TEST(LlmTrain, LoraGradHelper) {
+    const float scale = 0.5f;
+    LlmTrainMat m;
+    m.rank = 2;
+    m.inDim = 3;
+    m.outDim = 4;
+    m.a = {1, 0, 2, 0, 1, 1};
+    m.b = {1, 0, 0, 1, 1, 1, 0, 2};
+    const float x[3] = {2, 1, 3};
+    const float dy[4] = {1, -1, 2, 0.5f};
+
+    std::vector<float> dx(3), ga(6), gb(8);
+    TrainLoraGrad(m, scale, x, dy, dx.data(), ga.data(), gb.data());
+
+    const float gaExp[6] = {3, 1.5f, 4.5f, 2, 1, 3};
+    const float gbExp[8] = {4, 2, -4, -2, 8, 4, 2, 1};
+    const float dxExp[3] = {1.5f, 1, 4};
+
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(ga[i], gaExp[i]) << "ga[" << i << "]";
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(gb[i], gbExp[i]) << "gb[" << i << "]";
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i]) << "dx[" << i << "]";
+
+    // Second call accumulates: every value should be exactly double.
+    TrainLoraGrad(m, scale, x, dy, dx.data(), ga.data(), gb.data());
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(ga[i], gaExp[i] * 2.0f) << "ga2[" << i << "]";
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(gb[i], gbExp[i] * 2.0f) << "gb2[" << i << "]";
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i] * 2.0f) << "dx2[" << i << "]";
 }
 #endif // RAYLIBGAME_UNIT_TESTS
