@@ -19,6 +19,12 @@ status: draft
    spec's wording decides the build: `"$TESTS/bin/game_tests --gtest_filter=..."` is unit, `$GAME --scenario x` is
    scenario, and `cmake --build /cache/out/build` as the whole test_cmd is plain.
 
+   Gotcha: that quoted string is valid only as KIND-label wording, never as a runnable command. testcmd.sh:33 exports
+   TESTS as the game_tests binary path itself (`TESTS="$OUT/bin/game_tests"`), so running the string as a command makes
+   bash say "Not a directory" (exit 126) and the job ends tests_fail even when the code is correct. worker.sh labels any
+   test_cmd mentioning TESTS as unit (:191), so the bad path lints and labels fine and fails only when run; the runnable
+   shape is `$TESTS --gtest_brief=1 --gtest_filter=Suite.Test[:OtherSuite.OtherTest]`.
+
 2. Builds (testcmd.sh). Plain needs no game build: KIND plain only truncates /run/build-last.log and takes rc=0
    (testcmd.sh:14-15), so a compile-only check is a build command run as the test_cmd itself. A unit or testwrite job
    whose shared `/cache/out/build` is warm (`$OUT/build/CMakeCache.txt` exists, :7, :16) also skips the game build
