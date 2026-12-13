@@ -74,17 +74,37 @@ private:
     bool lowPriority = true;           // #387: workers below normal priority (RAYLIBGAME_JOB_PRIORITY=normal: off)
 };
 
-// (#747) Bounded-backoff spin wait, the shape both ParallelParts' barrier and Fluid::WaitIdle used: yield up to
-// kBackoffYields times, then sleep in 50 microsecond steps until done(). Returns the yields executed before done()
-// was true (64 means it slept instead of spinning). It only waits - who runs what never changes.
-template <class Done> inline int SpinWaitBackoff(Done&& done) { // a template: no std::function heap allocation per barrier
+// (#747) The two waits SpinWaitBackoff performs, in one place so a test can inject a counting policy. Nothing here
+// sleeps: on Windows a sleep_for shorter than one timer tick costs the whole tick (~15.6 ms measured), which made the
+// 50 us sleep steps cost more than the unbounded yield spin they replaced (#747).
+struct SpinPolicy {
+    static void Yield() { std::this_thread::yield(); }
+    static void Pause() {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause(); // the pause hint: frees the SMT sibling while spinning
+#endif
+    }
+};
+
+// (#747) Bounded-backoff spin wait, the shape both ParallelParts' barrier and Fluid::WaitIdle use: yield up to
+// kBackoffYields times, then spin on Pause - kPauseSpins spins per round, one Yield per round - until done(). It
+// never sleeps and never blocks on an OS wait, so the wait ends within one pause round of the last worker finishing
+// (#747). Returns the yields executed before done() was true (kBackoffYields: the pause phase caught it). It only
+// waits - who runs what never changes.
+template <class Done, class Policy = SpinPolicy> inline int SpinWaitBackoff(Done&& done) { // a template: no std::function heap allocation per barrier
     constexpr int kBackoffYields = 64;
     for (int i = 0; i < kBackoffYields; ++i) {
         if (done()) return i;
-        std::this_thread::yield();
+        Policy::Yield();
     }
-    while (!done()) std::this_thread::sleep_for(std::chrono::microseconds(50));
-    return kBackoffYields;
+    constexpr int kPauseSpins = 1024; // a round is tens of microseconds of pause on x86
+    for (;;) {
+        for (int i = 0; i < kPauseSpins; ++i) {
+            if (done()) return kBackoffYields;
+            Policy::Pause();
+        }
+        Policy::Yield();
+    }
 }
 
 // Runs fn(0) .. fn(parts - 1), spread over the pool and the calling thread, and returns when all are done. Safe to call
