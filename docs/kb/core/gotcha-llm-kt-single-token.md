@@ -1,18 +1,16 @@
 ---
 id: core.gotcha-llm-kt-single-token
-title: LlmKt_CheckKernel checks ONE token only: no multi-token, KV-cache or sampling check
+title: LlmKt_CheckKernel checks one weight row against one activation vector: no multi-token, KV-cache or sampling check
 kind: gotcha
 area: core
 topics: [llm, kernels, tests]
-sources: ["src/engine/llm/llm_ktest.h:LlmKt_CheckKernel", "src/engine/llm/llm_quant.cpp:Llm_DotRowQ", "#3598"]
+sources: ["src/engine/llm/llm_ktest.h:LlmKt_CheckKernel", "src/engine/llm/llm_quant.cpp:Llm_DotRowQ"]
 paths: [src/engine/llm/llm_ktest.h, src/engine/llm/llm_quant.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 kb-layout-core-3893i-s2
+verified: 2026-12-13 b5066816 kb-corecards-3893i review
 status: draft
 ---
-**What it checks.** LlmKt_CheckKernel (src/engine/llm/llm_ktest.h, unit-test-only code) compares ONE token's output: it builds one LCG weight row (seeds 0..15, block counts from a fixed array) and one float activation vector, quantises the row with Llm_QuantizeQ8_0 / Llm_QuantizeQ8_K, calls the kernel fn once, and compares the raw uint32 result bit-for-bit against the Llm_DotRowQ scalar reference (memcpy to uint32, SCOPED_TRACE, EXPECT_EQ).
+**What it checks.** LlmKt_CheckKernel(fn, quant) (src/engine/llm/llm_ktest.h, compiled only under RAYLIBGAME_UNIT_TESTS) loops over a fixed array of block counts and seeds 0 to 15. Each case builds one LCG-random weight row (scale fields forced finite) and one float activation vector (seed variants: scaled, one-hot, all ones), quantises the activations (Llm_QuantizeQ8_0 for quant 8, else Llm_QuantizeQ8_K), calls the kernel once, and requires the result bits to equal the scalar Llm_DotRowQ result (EXPECT_EQ on the raw uint32).
 
-**What it does NOT check.** Multi-token decode, KV cache, sampling, or any state across calls - a kernel that is correct for one token can still be wrong in a decode loop. A new kernel needs its own multi-token test. See core.subsystem-llm-cpu-kernels.
-
-**Recipe (session experience from #3598, not code-verified).** When adding a kernel, extend the existing per-file ISA guard pattern rather than adding a new guard; the helper's shape (fixed seeds, scalar reference, bit comparison) is the template.
+**What it does not check.** Several tokens, KV cache, sampling, a decode loop, thread splitting, or any state across calls. A dot kernel that passes can still be wrong in a decode loop: test those separately. Kernel background: core.subsystem-llm-cpu-kernels.
