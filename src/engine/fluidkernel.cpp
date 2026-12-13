@@ -34,6 +34,7 @@ namespace {
 
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
+bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -625,14 +626,12 @@ struct Pass {
     }
     // A cell's new fill from the column flows: its own delta (clamped), a head's overflow from the cell below, a top's
     // shortfall taken from it when it lies under one.
-    int colApply(int gi, uint32_t c, uint32_t& kindOut) const {
+    int colApply(int gi, uint32_t c, uint32_t& kindOut, int bl, bool pb, int ab, bool pa) const {
         // A cell holding more than its room before this substep keeps it (the GPU twin can find one: a CPU change placed by
         // a mirror a tick old; clamping it deleted the excess). The overflow passed up counts only what this substep's flows
         // push past that bound. On the CPU no cell is over its room, so this changes nothing here.
         const int f = (int)F(c), cap = std::max((int)CAP(c), (int)F(c));
         int nf = std::clamp(f + g.delta[gi], 0, cap);
-        bool pb, pa;
-        const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
         // Only processed cells move water (an unprocessed brick's scratch holds whatever it last had: on the GPU slots persist).
         if (bl >= 0 && pb) {
             const uint32_t b = inC[bl];
@@ -779,7 +778,18 @@ struct Pass {
             // Column-pair flow (#680): the planned units, a head's overflow and a top's shortfall.
             g.faceP[gi] = H(g.faceN[(size_t)2 * gi]);
             uint32_t inKind = kind;
-            int nf = colApply(gi, c, inKind);
+            bool pb, pa;
+            const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
+            // (#747) Bit-identical: delta[gi]==0 keeps nf==f, outC[gi]==c makes the writes no-ops; markWet still runs.
+            const bool quiet = gApplyFast && outC[gi] == c && g.delta[gi] == 0
+                && !(fl & (SOURCE | SINK))
+                && (bl < 0 || !pb || g.delta[bl] <= 0) && (ab < 0 || !pa || g.delta[ab] >= 0)
+                && (!p.evaporate || f == 0 || f >= p.minSpread[kind]);
+            if (quiet) {
+                if (f > 0) markWet(slot, local);
+                return;
+            }
+            int nf = colApply(gi, c, inKind, bl, pb, ab, pa);
             // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
             // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
             if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
@@ -797,6 +807,15 @@ struct Pass {
         }
         float mine[4];
         outward(gi, mine);
+        // (#747) Bit-identical: mine all zero -> applied stays empty (H(0.0f)==0.0f, #968), nf stays f.
+        const bool quiet = gApplyFast && outC[gi] == c && !(fl & (SOURCE | SINK))
+            && f < p.minSpread[kind] && (!p.evaporate || f == 0)
+            && mine[0] == 0.0f && mine[1] == 0.0f && mine[2] == 0.0f && mine[3] == 0.0f;
+        if (quiet) {
+            g.faceP[gi] = Vec4{};
+            if (f > 0) markWet(slot, local);
+            return;
+        }
         float myScale = -1.0f; // computed when a face first needs them (#669)
         int myRoom = -1;
         int net = 0;
@@ -950,6 +969,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
         }
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
+    gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
