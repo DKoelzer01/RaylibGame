@@ -127,6 +127,8 @@ void BeginTick(Grid& g, const std::vector<int>& list, int slots);
 void SetPassTiming(bool on);
 // Copy the accumulated ms per pass into out[0..3], indexed by pass id (0 fall, 1 plan, 2 apply, 3 move).
 void PassTimingMs(double out[4]);
+// The summed per-slot busy ms per pass (#747 census), accumulated only while SetPassTiming is on. Reads only.
+void PassBusyMs(double out[4]);
 // The drawn current of slot `slot` after a substep (#3418): per column (x + 16 y) its flow along +x, +y in cm/s (out: 512
 // int16, x then y), from the run-bottom records of the column pairs - the CPU twin of fluid_flowpack.comp. Reads only.
 void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out);

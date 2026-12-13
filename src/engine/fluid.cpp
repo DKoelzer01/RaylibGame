@@ -2872,6 +2872,18 @@ void TickMark() { // accumulate the time since the previous mark, then advance
     ++gTickSec; gTickMark = now;
 }
 
+// #747 census: where the CPU tick's cost goes. Read-only counts; one EnvFlag read here.
+bool gFluidCensus = EnvFlag("RAYLIBGAME_FLUID_CENSUS");
+struct FluidCensus {
+    long long ticks, processed, ringOnly, lodSkipped, farSkipped;
+    long long clsSolid, clsDry, clsNoFlow, clsSteady, clsSettled, clsDeepCalm, clsThin, clsOther;
+    long long cellsSolid, cellsWet, cellsDry, cellsDryWetNb, cellsActive, cellsTotal;
+    long long hist[5]; // active cells per brick: 0, 1-16, 17-256, 257-1024, 1025-4096
+    long long wakeFlag, wakeChanged, wakeUpload, wakeIdle, wakeOther;
+    void Reset() { *this = FluidCensus{}; }
+};
+FluidCensus gCensus{};
+
 // Runs fn(i) for i in [0, count) across the job system's workers, this thread taking a share (#747: CPU mode packed and
 // unpacked its slots on one thread, ~9 ms a tick on a 500-brick basin). fn must touch only slot i's data.
 template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
@@ -3101,6 +3113,121 @@ static void CpuTickPersistent(int n) {
     }
 }
 
+// The census (#747): one read-only pass over the tick's slots, for the RAYLIBGAME_FLUID_CENSUS A/B. It reads the bricks and
+// the grid's flags and writes counts only - no brick, no lock, no print - so the run is the run without it.
+void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& list, const std::vector<char>& skip, int ringStart, const uint32_t* flags) {
+    if (!gFluidCensus) return;
+    const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } }; // nbr[0..5] = -x +x -y +y -z +z
+    ++gCensus.ticks;
+    gCensus.processed += (long long)list.size();
+    gCensus.ringOnly += (long long)slots.size() - ringStart;
+    for (int i = 0; i < ringStart; ++i) if (skip[i]) slots[i]->cpuFarSkip ? ++gCensus.farSkipped : ++gCensus.lodSkipped;
+    // Zeroes of a brick's flow vectors: the Vec4 faces, then the int16 currents (both are plain numbers here).
+    const auto noFace = [](const std::vector<FluidKernel::Vec4>& v) {
+        for (const FluidKernel::Vec4& e : v) if (e.x != 0.0f || e.y != 0.0f || e.z != 0.0f || e.w != 0.0f) return false;
+        return true;
+    };
+    const auto noCurrent = [](const std::vector<int16_t>& v) {
+        for (int16_t e : v) if (e != 0) return false;
+        return true;
+    };
+    for (int k : list) {
+        Brick* b = slots[k];
+        // Its cells: how many of the brick's 4096 are solid, wet, dry, and of the dry ones how many touch water.
+        long long nSolid = 0, nWet = 0, nDry = 0, nDryWetNb = 0, nActive = 0;
+        for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
+            const int i = Idx(x, y, z);
+            const bool solid = b->flags[i] & kSolid;
+            const bool wet = !solid && b->fill[i] > 0;
+            if (solid) ++nSolid; else if (wet) ++nWet; else ++nDry;
+            bool nbWet = false;
+            for (int fc = 0; fc < 6 && !nbWet; ++fc) { // a face's neighbour cell: in this brick, or across the edge in the next one
+                const int nx = x + d[fc][0], ny = y + d[fc][1], nz = z + d[fc][2];
+                const bool inside = nx >= 0 && nx < B && ny >= 0 && ny < B && nz >= 0 && nz < B;
+                const Brick* o = inside ? b : b->nbr[fc];
+                if (!o || !o->ready) continue; // no brick, or one with no cells yet, is no water (the kernels treat it as a wall)
+                const int ni = Idx((nx + B) % B, (ny + B) % B, (nz + B) % B);
+                nbWet = (o->flags[ni] & kSolid) == 0 && o->fill[ni] > 0;
+            }
+            if (!wet && !solid && nbWet) ++nDryWetNb;
+            if (wet || nbWet) ++nActive;
+        }
+        gCensus.cellsSolid += nSolid; gCensus.cellsWet += nWet; gCensus.cellsDry += nDry;
+        gCensus.cellsDryWetNb += nDryWetNb; gCensus.cellsActive += nActive; gCensus.cellsTotal += B3;
+        // The active cells of a brick, as five buckets: nothing awake, a puddle, a pool, a channel, a basin's worth.
+        if (nActive == 0) ++gCensus.hist[0];
+        else if (nActive <= 16) ++gCensus.hist[1];
+        else if (nActive <= 256) ++gCensus.hist[2];
+        else if (nActive <= 1024) ++gCensus.hist[3];
+        else ++gCensus.hist[4];
+        // Why it ran (GUESS: this priority): the kernel's face request, its own change, the last upload, waking, or none.
+        const uint32_t fl = flags ? flags[k] : 0u;
+        if (fl & 0x7Eu) ++gCensus.wakeFlag;
+        else if (fl & 1u) ++gCensus.wakeChanged;
+        else if (b->upload) ++gCensus.wakeUpload;
+        else if (b->idle < kSleepSteps) ++gCensus.wakeIdle;
+        else ++gCensus.wakeOther;
+        // What kind of brick it is (GUESS: first match wins), the solid rock and the dry one before the flow ones.
+        if (nSolid == B3) { ++gCensus.clsSolid; continue; }
+        if (nWet == 0) { ++gCensus.clsDry; continue; }
+        if ((b->faces.empty() || noFace(b->faces)) && (b->colFlow.empty() || noCurrent(b->colFlow))) { ++gCensus.clsNoFlow; continue; } // no momentum, no current: at rest
+        if (b->steady) { ++gCensus.clsSteady; continue; }
+        if (b->settled) { ++gCensus.clsSettled; continue; }
+        // The column records as the CPU feeder builds them (BrickRecords, 1420): its own copy, since the census reads only.
+        const Brick* up = b->nbr[5] && b->nbr[5]->ready ? b->nbr[5] : nullptr;
+        const Brick* down = b->nbr[4] && b->nbr[4]->ready ? b->nbr[4] : nullptr;
+        const auto word = [](const Brick* o, int i) { return (uint32_t)o->fill[i] | ((uint32_t)o->flags[i] << 8) | ((uint32_t)o->shut[i] << 24); };
+        const int filmMin = WaterField::FilmMinFill();
+        int nSimple = 0, nWetCol = 0;
+        double maxDepth = 0.0; // m, the deepest water of the brick's columns (0 when none has any)
+        int16_t maxFlow = 0;   // cm/s, the largest current of any column (0 when there is none)
+        for (int col = 0; col < 256; ++col) {
+            uint32_t c[16];
+            for (int z = 0; z < B; ++z) c[z] = word(b, col + B * B * z);
+            const uint32_t r = FluidKernel::ColumnRecord(c, up ? word(up, col) : FluidKernel::kNoCell, down ? word(down, col + B * B * (B - 1)) : FluidKernel::kNoCell, filmMin);
+            if (FluidKernel::ColClass(r) == FluidKernel::kColSimple) ++nSimple;
+            if (r != 0u) ++nWetCol;
+            const double depth = (FluidKernel::ColSurface(r) - FluidKernel::ColBed(r)) / 255.0 * WaterField::CellSize();
+            const double dm = FluidKernel::ColClass(r) == FluidKernel::kColNone ? 0.0 : depth; // a record with no water stands 0 deep
+            if (dm > maxDepth) maxDepth = dm;
+            for (int q = 0; q < 2; ++q) if (b->colFlow.size() == 512) maxFlow = std::max(maxFlow, (int16_t)std::abs((int)b->colFlow[2 * col + q]));
+        }
+        // Deep calm (GUESS: one simple column's worth of water, no other kind, over a metre, and no current of kSteadyNet
+        // cm/s or more): a brick whose water stands still under its own weight.
+        if (nSimple >= 1 && nWetCol == nSimple && maxDepth > 1.0 &&
+            (b->colFlow.empty() || (double)std::abs((int)maxFlow) < (double)kSteadyNet)) { ++gCensus.clsDeepCalm; continue; }
+        // A film (GUESS: 5 cm): nothing of its water stands deeper than this.
+        if (maxDepth < 0.05) { ++gCensus.clsThin; continue; }
+        ++gCensus.clsOther;
+    }
+}
+
+constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census prints
+// One census block on stdout (#747): printf only, no locks, every share guarded against a zero divisor (ticks,
+// processed, cellsTotal). A read of the counts CensusCollect writes.
+void FluidCensusPrint(const char* label) {
+    const auto pct = [](double v, double n) { return n > 0.0 ? 100.0 * v / n : 0.0; }; // %, guarded against a zero divisor
+    printf("fluid census [%s]: %lld ticks, %.1f bricks processed/tick\n", label, gCensus.ticks, gCensus.ticks > 0 ? (double)gCensus.processed / (double)gCensus.ticks : 0.0);
+    printf("  bricks: processed %lld  ring-only %lld  lod-skipped %lld  far-skipped %lld\n", gCensus.processed, gCensus.ringOnly, gCensus.lodSkipped, gCensus.farSkipped);
+    printf("  classes (%% of processed): solid %6.1f  dry %6.1f  no-flow %6.1f  steady %6.1f  settled %6.1f  deep-calm %6.1f  thin %6.1f  other %6.1f\n",
+           pct((double)gCensus.clsSolid, (double)gCensus.processed), pct((double)gCensus.clsDry, (double)gCensus.processed),
+           pct((double)gCensus.clsNoFlow, (double)gCensus.processed), pct((double)gCensus.clsSteady, (double)gCensus.processed),
+           pct((double)gCensus.clsSettled, (double)gCensus.processed), pct((double)gCensus.clsDeepCalm, (double)gCensus.processed),
+           pct((double)gCensus.clsThin, (double)gCensus.processed), pct((double)gCensus.clsOther, (double)gCensus.processed));
+    printf("  cells (%% of cellsTotal): solid %6.1f  wet %6.1f  dry-empty %6.1f  dry-empty-wet-nb %6.1f  active %6.1f  total %lld\n",
+           pct((double)gCensus.cellsSolid, (double)gCensus.cellsTotal), pct((double)gCensus.cellsWet, (double)gCensus.cellsTotal),
+           pct((double)gCensus.cellsDry, (double)gCensus.cellsTotal), pct((double)gCensus.cellsDryWetNb, (double)gCensus.cellsTotal),
+           pct((double)gCensus.cellsActive, (double)gCensus.cellsTotal), gCensus.cellsTotal);
+    printf("  active cells/brick (%% of processed): 0 %6.1f  1-16 %6.1f  17-256 %6.1f  257-1024 %6.1f  1025-4096 %6.1f\n",
+           pct((double)gCensus.hist[0], (double)gCensus.processed), pct((double)gCensus.hist[1], (double)gCensus.processed),
+           pct((double)gCensus.hist[2], (double)gCensus.processed), pct((double)gCensus.hist[3], (double)gCensus.processed),
+           pct((double)gCensus.hist[4], (double)gCensus.processed));
+    printf("  awake (%% of processed): face-flag %6.1f  changed %6.1f  upload %6.1f  idle %6.1f  other %6.1f\n",
+           pct((double)gCensus.wakeFlag, (double)gCensus.processed), pct((double)gCensus.wakeChanged, (double)gCensus.processed),
+           pct((double)gCensus.wakeUpload, (double)gCensus.processed), pct((double)gCensus.wakeIdle, (double)gCensus.processed),
+           pct((double)gCensus.wakeOther, (double)gCensus.processed));
+}
+
 // (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
 // recount sets changed), and no wet neighbour reads it - the brick below answers the same packed or absent;
 // a wet lateral or above neighbour raises a wake flag the packed brick does not.
@@ -3155,6 +3282,10 @@ void CpuTick(int n) {
     if (list.empty()) {
         for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
         for (Brick* b : slots) b->cpuSlot = -1;
+        if (gFluidCensus) { // no grid yet: no flags
+            CensusCollect(slots, list, skip, ringStart, nullptr);
+            if (gCensus.ticks % kCensusPrintEvery == 0 && !gTickTiming) FluidCensusPrint("tick"); // (!gTickTiming: the bench keeps its output to the one final block)
+        }
         return;
     }
     FluidKernel::Grid& g = cpuGrid;
@@ -3274,6 +3405,10 @@ void CpuTick(int n) {
     for (int i = 0; i < ringStart; ++i) if (!slots[i]->active) { slots[i]->faces.clear(); slots[i]->carry.clear(); } // asleep: no momentum (#855, GpuTick)
     for (Brick* b : slots) b->cpuSlot = -1;
     TickMark();
+    if (gFluidCensus) {
+        CensusCollect(slots, list, skip, ringStart, g.flags.data());
+        if (gCensus.ticks % kCensusPrintEvery == 0 && !gTickTiming) FluidCensusPrint("tick"); // (!gTickTiming: the bench keeps its output to the one final block)
+    }
 }
 
 void GpuReset() {
@@ -3571,6 +3706,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = 0.0;
     long long awakeSum = 0, skippedSum = 0, farSum = 0, censusAwakeSum = 0, censusSteadySum = 0, censusAsleepSum = 0;
     int ticksRun = 0;
+    gCensus.Reset();
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
         std::unique_ptr<Site> scene;
@@ -3614,6 +3750,10 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     if (gCpuSlots) printf("  cpu-fluid host sections: not measured on the persistent-slot path\n");
     for (int k = 0; k < kSecCount; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kSecNames[k], gTickSecMs[k] / ticksRun);
     for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kPassNames[k], pt[k] / ticksRun);
+    FluidCensusPrint("bench");
+    double pb[4] = { 0.0, 0.0, 0.0, 0.0 };
+    FluidKernel::PassBusyMs(pb);
+    for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick busy, %5.2fx of wall\n", kPassNames[k], pb[k] / ticksRun, pt[k] > 0.0 ? pb[k] / pt[k] : 0.0);
     if (asleepScene || sceneName == "dam") printf("  cpu-fluid census: awake %.1f / steady %.1f / asleep %.1f bricks per tick (awake excludes steady; the three sum to the scene's bricks)\n", gCpuBenchCensus.awakeMean, gCpuBenchCensus.steadyMean, gCpuBenchCensus.asleepMean);
     gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
@@ -6094,6 +6234,35 @@ TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
 }
 
+// (#747) census is read-only: the same 30-tick rig run with RAYLIBGAME_FLUID_CENSUS off and on hashes the same.
+// 30 ticks stay under kCensusPrintEvery, so no census print fires.
+TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
+    auto run = [](bool census) -> uint64_t {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        gFluidCensus = census; gCensus.Reset();
+        sites.push_back(std::move(site));
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        gFluidCensus = false;
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        const uint64_t h = Fluid::StateHash();
+        return h;
+    };
+    EXPECT_EQ(run(false), run(true)) << "the census leaves the StateHash unchanged";
+}
+
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
 // the switch adds no clock, no per-cell timer and no order of its own.
 TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
@@ -6257,7 +6426,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     static const char* kNonSim[] = {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
-        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
