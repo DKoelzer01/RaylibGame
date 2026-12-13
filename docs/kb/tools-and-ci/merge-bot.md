@@ -38,8 +38,11 @@ After a merge (PRs merged in the last 2 days, each once), `label_merged` labels 
 closing keyword (`CLOSES_RE`: complete(s/d), fix, close or resolve forms before `#N`, in title or body) `fixed in open PR`, unless
 the issue is closed, is a PR, has a tracking label or has sub-issues. See `tools-and-ci.gotcha-closing-keywords`
 before writing that keyword. Notice routing (#4055): a board notice's recipient is `lane_owner(pr, task_lanes)` -
-first the lanes of BOARD_DB tasks whose `links` JSON carries `pr` equal to the PR number, compared as strings so both
-an int and a string `"pr"` link match (`task_lanes_for`), then `coordinator-N` from a `p1-`..`p4-` segment in the head branch name (at the start or after a `-`, e.g. `p2-122`, `delegate-p2-3893`),
+first the lanes of BOARD_DB `lane_tasks` rows whose `links` JSON links the PR (`task_lanes_for` reads
+`SELECT lane, links FROM lane_tasks ORDER BY done IS NOT NULL, id DESC`, so open tasks come before done ones, newest
+first; the shared to-do `tasks` table has no lane column). A task's `pr` link may be an int, a string such as `"4095"`
+or `"#4035"`, or a pull URL ending in the number, and `links` may also carry a `prs` list; every number in each value
+is collected (the last number of the string) and the PR number is matched against them, then `coordinator-N` from a `p1-`..`p4-` segment in the head branch name (at the start or after a `-`, e.g. `p2-122`, `delegate-p2-3893`),
 else `"dewey"`. `board_post` logs its recipient (`-> <to>`) on both the live and the DRY_RUN line, so a misrouted
 notice is traceable in the service log.
 
