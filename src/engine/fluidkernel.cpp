@@ -918,6 +918,25 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
 
 } // namespace
 
+// (#747 step 1) Claim-based phase barrier, the design note's section 2 with the drain its section 3 needs:
+// participants claim units of phase ph until nextUnit[ph] is exhausted, run them, raise done[ph], then wait
+// on done[ph] alone. Claims run inside part bodies, so residents finish every claimed unit; one claim per
+// participant deadlocks a capped pool (queued helpers are the only claimants left).
+struct PhaseBarrier {
+    static constexpr int kMaxPhases = 24; // step 2's per-tick phase list: 1 + 3 substeps x up to 5 phases
+    explicit PhaseBarrier(int w) : W(w) { for (int k = 0; k < kMaxPhases; ++k) { nextUnit[k].store(0); done[k].store(0); } }
+    // runUnit(ph, u) must not block outside the pool (the note's rule); never sleeps (#747).
+    template <class RunUnit> void runPhase(int ph, RunUnit runUnit) {
+        for (int u; (u = nextUnit[ph].fetch_add(1, std::memory_order_relaxed)) < W;) {
+            runUnit(ph, u);
+            done[ph].fetch_add(1, std::memory_order_release);
+        }
+        SpinWaitBackoff([this, ph] { return done[ph].load(std::memory_order_acquire) >= W; });
+    }
+    int W;
+    std::atomic<int> nextUnit[kMaxPhases], done[kMaxPhases];
+};
+
 void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
@@ -1708,5 +1727,46 @@ TEST(FluidKernel, FilmBelowTheDepthEvaporatesAndTheSwitchKeepsIt) {
     RunSubsteps(g, p, 30);
     for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
         EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 25u) << "cell " << x << ", " << y;
+}
+
+TEST(FluidKernel, PhaseBarrierCompletesWithOneWorker) {
+    // #747 step 1: 1 worker, 4 parts, 3 phases x 4 units: each unit once, phases monotonic, done < 5 s.
+    // One claim per participant deadlocks here; the drain terminates it.
+    JobSystem js(1);
+    constexpr int kW = 4, kPhases = 3;
+    PhaseBarrier bar(kW);
+    std::atomic<int> runs[kPhases * kW]{};
+    std::atomic<int> seq{ 0 };
+    int order[kPhases * kW]{};
+    auto body = [&](int) {
+        for (int ph = 0; ph < kPhases; ++ph)
+            bar.runPhase(ph, [&](int p, int u) {
+                runs[p * kW + u].fetch_add(1);
+                order[seq.fetch_add(1)] = p * kW + u;
+            });
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    ParallelParts(js, kW, body, -3.0f, JobTag::Fluid);
+    EXPECT_LT((std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)).count(), 5000.0);
+    for (int k = 0; k < kPhases * kW; ++k) EXPECT_EQ(runs[k].load(), 1) << "unit " << k;
+    for (int i = 1; i < kPhases * kW; ++i) EXPECT_GE(order[i] / kW, order[i - 1] / kW) << "order@" << i; // phases only: units of one phase finish in any order
+}
+
+TEST(FluidKernel, PhaseBarrierResultsMatchSerialAcrossCaps) {
+    // Determinism gate (note §4): the claim loop changes who runs a unit, not what it computes.
+    constexpr int kW = 4, kPhases = 4;
+    std::vector<int64_t> serial(kW, 0);
+    for (int ph = 0; ph < kPhases; ++ph) for (int u = 0; u < kW; ++u) serial[u] = serial[u] * 31 + ph * 131 + u;
+    for (unsigned workers : { 1u, 2u, 4u }) { // == RAYLIBGAME_JOB_THREADS caps (read only at threadCount 0)
+        JobSystem js(workers);
+        PhaseBarrier bar(kW);
+        std::vector<int64_t> state(kW, 0);
+        auto body = [&](int) {
+            for (int ph = 0; ph < kPhases; ++ph)
+                bar.runPhase(ph, [&](int p, int u) { state[u] = state[u] * 31 + p * 131 + u; });
+        };
+        ParallelParts(js, kW, body, -3.0f, JobTag::Fluid);
+        EXPECT_EQ(state, serial) << "at " << workers << " workers";
+    }
 }
 #endif
