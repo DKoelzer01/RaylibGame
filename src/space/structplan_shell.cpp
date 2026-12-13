@@ -115,7 +115,8 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t doorTrimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
     const uint8_t roofM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.roof.c_str()));
     const uint8_t floorM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.floor.c_str()));
-    const int levels = st->storeyCells / 2; // Block courses per storey; a Block is 2x2x2 cells
+    const int u = SpUnit(p); // (#3563) cells per bu
+    const int levels = st->storeyCells / u; // courses per storey: a Block (grid 2) is 2 cells tall, a Cube (grid 1) 1
     // Wall bus: every edge bu of every placed room, deduped. One wall per shared line: a corner always
     // builds; a non-corner edge bu is skipped only when its outward bu lies in a placed room j != i on the
     // same floor and is either a corner of that room or belongs to a lower-indexed room.
@@ -220,7 +221,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 ax[0] = xf; ay[0] = V.y; ax[1] = xf; ay[1] = V.y + V.h - 1; }
             for (int c = 0; c < 2; ++c)
                 for (int lv = 0; lv < levels; ++lv)
-                    add(Part{ PartType::Column, { 2 * ax[c], 2 * lv, 2 * ay[c] }, 0, trimM }, SpRole::Column);
+                    add(Part{ u == 1 ? PartType::Cube : PartType::Column, { u * ax[c], u * lv, u * ay[c] }, 0, trimM }, SpRole::Column);
             // (#3244 E10 C28) the style's column spacing (native 4, steampunk 2; 0 = corners only)
             if (st->columns > 0) {
                 if (side <= 1) {
@@ -228,21 +229,21 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                         const int bx = ax[0] + s * st->columns;
                         const int by = ay[0];
                         for (int lv = 0; lv < levels; ++lv)
-                            add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                            add(Part{ u == 1 ? PartType::Cube : PartType::Column, { u * bx, u * lv, u * by }, 0, trimM }, SpRole::Column);
                     }
                 } else {
                     for (int s = 1; ay[0] + s * st->columns < ay[1]; ++s) {
                         const int by = ay[0] + s * st->columns;
                         const int bx = ax[0];
                         for (int lv = 0; lv < levels; ++lv)
-                            add(Part{ PartType::Column, { 2 * bx, 2 * lv, 2 * by }, 0, trimM }, SpRole::Column);
+                            add(Part{ u == 1 ? PartType::Cube : PartType::Column, { u * bx, u * lv, u * by }, 0, trimM }, SpRole::Column);
                     }
                 }
             }
             for (int bx = V.x; bx < V.x + V.w; ++bx)
                 for (int by = V.y; by < V.y + V.h; ++by)
-                    for (int o = 0; o < 4; ++o)
-                        add(Part{ PartType::Slab, { 2 * bx + o % 2, 2 * levels, 2 * by + o / 2 }, 0, roofM }, SpRole::Roof);
+                    for (int o = 0; o < u * u; ++o)
+                        add(Part{ PartType::Slab, { u * bx + o % u, u * levels, u * by + o / u }, 0, roofM }, SpRole::Roof);
             continue;
         }
         // annex/tower/bay ring walls, k < m.storeys[v], plinth rule as room walls
@@ -256,8 +257,8 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
         // wall bu at the middle of the shared side, no trim.
         int side = 0, lo = 0, hi = 0;
         if (FindSharedSide(m, V, side, lo, hi)) {
-            const int dl = std::min(levels - 1, (st->doorH + 1) / 2);
-            const int gw = std::max(1, (st->doorW + 1) / 2);
+            const int dl = std::min(levels - 1, (st->doorH + u - 1) / u);
+            const int gw = std::max(1, (st->doorW + u - 1) / u);
             const int kMax = kindV == "bay" ? p.storeys : 1;
             const int mid = lo + (hi - lo) / 2;
             const int s = std::max(lo, std::min(mid - (gw - 1) / 2, hi - gw));
@@ -272,11 +273,10 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     // C19 windows: per room side, a window starts at t with t % sb == sb / 2 and t..t+bw-1 all eligible
     // (exterior, not a door-gap bu, not adjacent to one); each (bu, lv) replaces the wall Block.
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
-    const int u = SpUnit(p); // (#3563) cells per bu
-    const int bw = std::max(1, (st->windowW + 1) / u);
+    const int bw = std::max(1, (st->windowW + u - 1) / u);
     const int sb = std::max(bw + 1, st->windowSpacing / u);
-    const int dl = std::min(levels - 1, (st->doorH + 1) / u); // reused by C20
-    const int gw = std::max(1, (st->doorW + 1) / u);          // reused by C20
+    const int dl = std::min(levels - 1, (st->doorH + u - 1) / u); // reused by C20
+    const int gw = std::max(1, (st->doorW + u - 1) / u);          // reused by C20
     const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
     const int lvLo = std::max(1, st->windowSill / u);
     const int lvHi = std::min(levels - 2, (st->windowSill + st->windowH - 1) / u);
@@ -460,7 +460,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
             const PartType type = (role == SpRole::Column) ? PartType::Column : SpUnitPart(u);
             add(Part{ type, { u * bx, base + u * lv, u * by }, 0, material }, role);
         }
-        if (st->storeyCells % 2 == 1) { // odd storeyCells: one extra course of 4 Cubes per wall bu
+        if (st->storeyCells % u != 0) { // storeyCells not a multiple of u: one extra course of u*u Cubes per wall bu
             const int yTop = base + st->storeyCells - 1;
             for (int cx = 0; cx < u; ++cx)
                 for (int cz = 0; cz < u; ++cz)
