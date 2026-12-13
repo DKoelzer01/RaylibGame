@@ -1193,16 +1193,18 @@ void NetWrite(NetWriter& w, const MsgDamage& m) {
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
     w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
     w.f32(m.knockX); w.f32(m.knockY); w.f32(m.knockZ); w.u8(m.hitFx);
+    w.u8(m.status);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
     m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
     m.knockX = r.f32(); m.knockY = r.f32(); m.knockZ = r.f32(); m.hitFx = r.u8();
+    m.status = r.u8();
     if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
         || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
         || m.type > 6 || m.extraType > 6 || m.outcome > 7
         || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
-        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 3) r.ok = false;
+        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 3 || m.status > 5) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
@@ -1795,6 +1797,23 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
     MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
     EXPECT_FALSE(RoundTrip(bad, b));
+}
+
+TEST(NetProto, DamageStatusRoundTrips) {
+    MsgDamage a, b; // (#4021) field by field: order-safe beside later MsgDamage fields
+    a.amount = 8.0f; a.kind = 2; a.hasSource = true; a.body = 1; a.local = DVec3{ 10.0, 60000.0, -3.0 }; a.knockback = 3.0f; a.sourceId = 0x2000000000000005ull;
+    a.status = 4; // StatusKind::Poison
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 4);
+    EXPECT_EQ(a.sourceId, b.sourceId);
+    a.status = 5; // StatusKind::Shock: the largest valid byte
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 5);
+    a.status = 6; // past Shock: malformed
+    EXPECT_FALSE(RoundTrip(a, b));
+    a.status = 0; // none: the common case
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 0);
 }
 
 TEST(NetProto, ArmourOpAndWornRoundTrip) {
