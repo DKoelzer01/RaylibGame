@@ -2940,19 +2940,25 @@ static void CpuTickPersistent(int n) {
         const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
         b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
         b->cpuLodSkip = lod || b->cpuFarSkip;
+        b->subLod = 0; // (#747)
+        if (gSubstepLod && b->ready && b->active && !b->cpuLodSkip && !b->changed && !b->cpuWaked && !BrickBusyNear(*b))
+            b->subLod = BrickPhase(*b, cpuTickNo) != 0 ? 1 : 2;
+        if (b->cpuWaked) b->cpuWaked = false;
     }
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
             if (!b->ready || !b->active) continue;
             if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
-            add(b, s.get(), !b->cpuLodSkip);
-            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
+            else if (b->subLod == 1) { ++cpuSubstepLodSkipped; skipped.push_back(b); } // (#747)
+            add(b, s.get(), !b->cpuLodSkip && b->subLod != 1);
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip && o->subLod != 1);
         }
     const int processedCount = (int)list.size();
     // Pass 2: read-only ring (neighbours of processed bricks)
     for (int li = 0; li < processedCount; ++li)
         for (Brick* o : cpuOwners[list[li]]->nbr) add(o, cpuOwnerSites[list[li]], false);
+    std::vector<int> busyList, calmList; for (int i : list) if (cpuOwners[i]->subLod == 2) calmList.push_back(i); else busyList.push_back(i); // (#747)
 
     if (list.empty()) {
         // Release walk
@@ -3027,7 +3033,7 @@ static void CpuTickPersistent(int n) {
         } else {
             std::copy(&g.a[(size_t)i * B3], &g.a[(size_t)i * B3] + B3, &g.b[(size_t)i * B3]);
         }
-        g.processed[i] = b->cpuSlotNeeded == cpuTickNo && !b->cpuLodSkip ? 1 : 0;
+        g.processed[i] = b->cpuSlotNeeded == cpuTickNo && !b->cpuLodSkip && b->subLod != 1 ? 1 : 0;
         g.flags[i] = 0;
         g.sinkOut[i] = 0;
         g.gRoot[i] = SiteGRoot(cpuOwnerSites[i]);
@@ -3044,11 +3050,20 @@ static void CpuTickPersistent(int n) {
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
     if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, cpuHigh);
-    for (int k = 0; k < n; ++k) {
+    else FluidKernel::BeginTick(g, busyList, cpuHigh);
+    if (!busyList.empty()) { // (#747)
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, busyList);
+        }
+    }
+    if (!calmList.empty()) { // (#747)
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+        FluidKernel::BeginTick(g, calmList, cpuHigh);
+        for (int i : calmList) g.processed[i] = 1;
+        FluidKernel::Substep(g, p, calmList);
+        for (int i : calmList) g.processed[i] = 0;
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3073,12 +3088,14 @@ static void CpuTickPersistent(int n) {
         int drift = 0;
         if (g.flags[i] & 1u) {
             const uint32_t* c = &g.a[(size_t)i * B3];
+            int moved = 0; if (gSubstepLod) for (int k = 0; k < B3; ++k) moved = std::max(moved, std::abs((int)(c[k] & 255u) - (int)br->fill[k]));
             for (int k = 0; k < B3; ++k) {
                 br->fill[k] = (uint8_t)(c[k] & 255u);
                 br->flags[k] = (uint8_t)((br->flags[k] & ~kKindMask) | (((c[k] >> 8) & 255u) & kKindMask));
             }
             if (br->settled) drift = SettleDrift(*br);
-        }
+            br->cpuMoved = moved;
+        } else br->cpuMoved = 0;
         slotDrift[li] = drift;
     });
     for (int li = 0; li < processedCount; ++li) {
@@ -3093,7 +3110,7 @@ static void CpuTickPersistent(int n) {
             else {
                 if (br->settled) { ++wakeGpu; br->settled = false; }
                 Touch(br);
-                for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
+                for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; o->cpuWaked = true; }
             }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
@@ -3102,7 +3119,7 @@ static void CpuTickPersistent(int n) {
         for (int face = 0; face < 6; ++face)
             if (fl & (2u << face)) {
                 TraceRequest(br, face, br->nbr[face] != nullptr);
-                if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; }
+                if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; o->cpuWaked = true; }
                 else ensureQueue.push_back({ ss, br->bi + d[face][0], br->bj + d[face][1], br->bk + d[face][2] });
             }
     }
@@ -3291,7 +3308,7 @@ void CpuTick(int n) {
             else {
                 if (br->settled) { ++wakeGpu; br->settled = false; }
                 Touch(br);
-                for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
+                for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; o->cpuWaked = true; }
             }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
@@ -3300,7 +3317,7 @@ void CpuTick(int n) {
         for (int face = 0; face < 6; ++face)
             if (fl & (2u << face)) {
                 TraceRequest(br, face, br->nbr[face] != nullptr);
-                if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; }
+                if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; o->cpuWaked = true; }
                 else ensureQueue.push_back({ slotSite[i], br->bi + d[face][0], br->bj + d[face][1], br->bk + d[face][2] });
             }
     }
@@ -5495,6 +5512,29 @@ TEST(FluidCpuSubstepLod, BusyWaterKeepsAllThreeSubsteps) {
     EXPECT_EQ(0, rig.bs[0]->subLod);
     EXPECT_EQ(0, rig.bs[1]->subLod);
     gSubstepLod = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
+}
+
+TEST(FluidCpuSubstepLod, CalmLakeConservesMassAndSitsOut) {
+    gCpuSlots = gCpuLod = gCpuFar = false; gSubstepLod = true; cpuSubstepLodSkipped = 0;
+    LodRig rig; rig.Wet(0); rig.Wet(1); rig.Wet(2); unsigned long long t0 = rig.Total(); rig.Run(60);
+    EXPECT_EQ(rig.Total(), t0);
+    EXPECT_GT(cpuSubstepLodSkipped, 0);
+    gCpuSlots = gCpuLod = gCpuFar = gSubstepLod = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
+}
+
+TEST(FluidCpuSubstepLod, PersistentLodRunsIdenticallyTwice) {
+    gSubstepLod = gCpuSlots = true; gCpuLod = gCpuFar = false;
+    unsigned long long h0 = 0, h1 = 0;
+    for (int run = 0; run < 2; ++run) {
+        CpuSlotTableClear(); cpuEvapTick = 0; cpuSubstepLodSkipped = 0;
+        LodRig rig; rig.Wet(0); rig.Wet(1); rig.Wet(2); rig.Run(60);
+        unsigned long long h = 1469598103934665603ull;
+        for (int bi = 0; bi < 3; ++bi) for (int k = 0; k < B3; ++k) h = (h ^ rig.bs[bi]->fill[k]) * 1099511628211ull;
+        if (run == 0) h0 = h; else h1 = h;
+    }
+    EXPECT_EQ(h0, h1);
+    EXPECT_GT(cpuSubstepLodSkipped, 0);
+    gSubstepLod = gCpuSlots = gCpuLod = gCpuFar = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
 }
 
 TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {
