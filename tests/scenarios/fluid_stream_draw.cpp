@@ -87,4 +87,4 @@ void Build(ScenarioDef& s) {
 }
 }
 
-SCENARIO("fluid/stream-draw") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; Build(s); }
+SCENARIO("fluid/stream-draw") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; Build(s); } // #1938: pinned to the old start; the scored start (#1883) moves the ground the channel is built on
