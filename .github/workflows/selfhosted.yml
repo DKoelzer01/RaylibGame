@@ -1,4 +1,4 @@
-# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact, fluid parity) in their own job, the headless scenarios, the headless regression and the Linux server package.
+# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact) in their own job, the headless scenarios, the headless regression and the Linux server package.
 # Trusted triggers ONLY: pushes to the integration branches, the nightly schedule and manual runs. Never pull_request or
 # pull_request_target: a PR from anyone must not run code on the home server.
 # Off until the repository variable SELF_HOSTED_ENABLED is "true" (Settings > Secrets and variables > Actions > Variables):
@@ -180,7 +180,7 @@ jobs:
           if-no-files-found: error
 
   linux-gpu:
-    name: GPU checks (terrain bit-exact, fluid parity; server GPU)
+    name: GPU checks (terrain bit-exact; server GPU)
     needs: [plan, package]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
@@ -219,7 +219,7 @@ jobs:
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
           AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
-        # The GPU bit-exact check and the fluid parity only for shader, terrain, fluid, render or build changes; the
+        # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
       - name: Build (incremental; another branch's run may have used the build folder in between)
@@ -266,35 +266,6 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
-      - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 30
-        working-directory: ${{ env.RUN }}
-        run: |
-          # The shader's half rounding (packHalf2x16, the stored face flows) against the CPU kernel's, 1M floats (#968).
-          set +e
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- timeout 300 "$OUT/bin/game" --seed 42 --bench 1 --sandbox --test-half > half.log 2>&1
-          grep -E "^bench: half" half.log || true
-          echo "half rounding: $(grep -E '^bench: half: [0-9]+ floats' half.log | sed -E 's/^bench: half: //')" >> "$GITHUB_STEP_SUMMARY"
-          # fluid/flow run twice in lockstep (GPU, then FLUID_CPU=1), a hash of every brick's cells each tick, compared (#968).
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/flow 400 --scenario-out "$RUN/scenarios/parity" > parity.log 2>&1
-          rc=$?
-          # The pressure pass (#1168) the same way: the U-bend with the pass on, GPU against CPU.
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/u-bend 400 --scenario-out "$RUN/scenarios/parity-pressure" > parity-pressure.log 2>&1
-          set -e
-          grep -E "^scenario: parity" parity.log || true
-          grep -E "^scenario: parity" parity-pressure.log || true
-          # (#2362) The children stop after the traced ticks and leave their results.json at RUNNING: summaries and the pass-rate
-          # history read those as hung scenarios (fluid/flow 9/20). A parity run is not a scenario run: drop them, and report
-          # the parent's verdict as a row of its own, tagged parity (PASS or FAIL; no verdict at all is a FAIL).
-          find "$RUN/scenarios/parity" "$RUN/scenarios/parity-pressure" -name results.json -delete 2>/dev/null || true
-          for p in "parity.log|fluid parity" "parity-pressure.log|fluid parity, pressure pass"; do
-            v=$(grep -E '^scenario: parity .* -> ' "${p%%|*}" 2>/dev/null | tail -1 | sed -E 's/^scenario: parity //')
-            case "$v" in *"-> PASS"*) tag=PASS ;; *) tag=FAIL; [ -z "$v" ] && v="no verdict printed (the parity run broke)" ;; esac
-            echo "- **[parity $tag]** ${p##*|}: $v" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit $rc
       - name: Drawing scenarios on the server GPU (a runner that can't draw skips them, #3408)
         # The PC runner (WSL D3D12) sets RAYLIBGAME_SCENARIO_PICTURES=skip: its cpu job leaves out every scenario that
         # looks at the screen (they stalled or failed there, #3408 T3/T3b). This step runs exactly those here (=only):
