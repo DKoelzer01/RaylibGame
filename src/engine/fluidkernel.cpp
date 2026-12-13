@@ -36,6 +36,7 @@ namespace {
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
+bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -88,6 +89,17 @@ struct Pass {
         if ((FL(u) & SOURCE) && !(FL(l) & DUG)) return 0u;
         if (F(l) > 0u && F(u) > 0u && KIND(l) != KIND(u)) return 0u;
         return std::min(F(u), CAP(l) > F(l) ? CAP(l) - F(l) : 0u);
+    }
+    // (#747) Branch-free twin of downFlux: same integer arithmetic, masks instead of early returns.
+    static uint32_t downFluxVec(uint32_t u, uint32_t l, bool lProc, bool lExists) {
+        const uint32_t fu = F(u), fl = F(l), capl = CAP(l);
+        const uint32_t cand = std::min(fu, capl > fl ? capl - fl : 0u);
+        const int blocked = (!lExists) | (!lProc)
+            | (((FL(u) | FL(l)) & SOLID) != 0)
+            | (((FL(l) & (SOURCE | SINK)) == SOURCE) ? 1 : 0)
+            | ((((FL(u) & SOURCE) != 0) & ((FL(l) & DUG) == 0)) ? 1 : 0)
+            | ((fl > 0u) & (fu > 0u) & (KIND(l) != KIND(u)) ? 1 : 0);
+        return blocked ? 0u : cand;
     }
     // ---- The pressure pass (#1168), run in the vertical pass (0) from A and the last substep's heads (g.pr). ----
     // A neighbour's head: its last substep's if its slot runs this tick; a read-only ring slot (a sleeping brick) holds the
@@ -192,7 +204,7 @@ struct Pass {
     // whose head stands at or above its own surface (measured from that cell's bottom). The push and the fall cancelled
     // otherwise: what a full cell lifted fell back into it the next substep, and the column never rose.
     uint32_t fall(uint32_t u, int gl, uint32_t l, bool lProc, bool lExists) const {
-        const uint32_t f = downFlux(u, l, lProc, lExists);
+        const uint32_t f = gFallVec ? downFluxVec(u, l, lProc, lExists) : downFlux(u, l, lProc, lExists);
         if (f == 0u || !p.pressure || gl < 0) return f;
         return (g.pr[gl] & kConfined) && headValue(g.pr[gl]) >= 255 + (int32_t)(SH(u) + F(u)) ? 0u : f;
     }
@@ -1005,6 +1017,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+    gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1276,6 +1289,30 @@ static Grid SlopedSheet(int waterUnits) {
 
 // Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
 // The carry, on by default since 2026-12-10, drains the same sheet (the twin test below).
+// (#747) The branch-free twin downFluxVec must match downFlux on the early-out and boundary combinations.
+TEST(FluidKernel, FallVecDownFluxSpotMatchesOld) {
+    const std::vector<std::tuple<uint32_t, uint32_t, bool, bool>> cases = {
+        { 255u, 255u, true, true },
+        { 200u, 100u | (255u << 24), true, true },
+        { 30u, 10u | (200u << 24), true, true },
+        { 0u, 255u, true, true },
+        { 255u | (1u << 8), 255u, true, true },
+        { 255u, 255u | (1u << 8), true, true },
+        { 255u, 255u | (2u << 8), true, true },
+        { 200u, 100u | ((2u | 16u) << 8), true, true },
+        { 200u | (2u << 8), 100u, true, true },
+        { 200u | (2u << 8), 100u | (8u << 8), true, true },
+        { 60u | (3u << 13), 60u | (5u << 13), true, true },
+        { 60u | (3u << 13), 60u | (3u << 13), true, true },
+        { 255u, 255u, false, true },
+        { 255u, 255u, true, false },
+    };
+    for (const auto& [u, l, lProc, lExists] : cases) {
+        EXPECT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+            << "u=" << u << " l=" << l << " lProc=" << lProc << " lExists=" << lExists;
+    }
+}
+
 TEST(FluidKernel, ThinSheetOnASlopeStalls) {
     Params p = WaterParams();
     p.columns = true;
