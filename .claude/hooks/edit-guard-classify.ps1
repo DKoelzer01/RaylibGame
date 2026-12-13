@@ -13,7 +13,7 @@ function Get-GuardTop([string]$RelPath) {
 }
 function Test-EditGuardException([string]$MarkerLine) {
     if (-not $MarkerLine) { return $false }
-    foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests') {
+    foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests', 'merge-join') {
         if ($MarkerLine.ToLowerInvariant().Contains($k)) { return $true }
     }
     return $false
