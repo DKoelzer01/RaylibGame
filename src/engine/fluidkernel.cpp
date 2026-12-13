@@ -1749,7 +1749,7 @@ TEST(FluidKernel, PhaseBarrierCompletesWithOneWorker) {
     ParallelParts(js, kW, body, -3.0f, JobTag::Fluid);
     EXPECT_LT((std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)).count(), 5000.0);
     for (int k = 0; k < kPhases * kW; ++k) EXPECT_EQ(runs[k].load(), 1) << "unit " << k;
-    for (int i = 1; i < kPhases * kW; ++i) EXPECT_GE(order[i], order[i - 1]) << "order@" << i;
+    for (int i = 1; i < kPhases * kW; ++i) EXPECT_GE(order[i] / kW, order[i - 1] / kW) << "order@" << i; // phases only: units of one phase finish in any order
 }
 
 TEST(FluidKernel, PhaseBarrierResultsMatchSerialAcrossCaps) {
