@@ -77,7 +77,9 @@ std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis,
         const int haxis = a.x == b.x ? 2 : a.z == b.z ? 0 : (xFirst ? 0 : 2);
         if (firstAxis) *firstAxis = haxis;
         if (lastAxis) *lastAxis = 1;
-        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : a.z == b.z ? CInt3{ b.x, a.y, a.z } : (xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z });
+        if (a.x != b.x && a.z != b.z) // both horizontal axes differ: two horizontal segments on the start's layer, then the climb at b's x and z
+            return { a, xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z }, CInt3{ b.x, a.y, b.z }, b };
+        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : CInt3{ b.x, a.y, a.z };
         return { a, corner, b };
     }
     b.y = a.y; // one floor layer
@@ -649,6 +651,24 @@ TEST(BeltTool, LiftRoutesKeepTheRaisedEnd) {
     EXPECT_EQ(la, 1);
     EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true, nullptr, nullptr, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 8, 24 } }));
     EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 } })); // without the flag: the old flattening
+}
+
+// (#3997) A lift whose end differs in both x and z: two horizontal segments, then the climb. The old 3-point
+// route ended diagonal and Conduit_ValidRun refused it.
+TEST(BeltTool, LiftRouteTurnsInBothAxesThenClimbs) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, &fa, &la, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(fa, 0);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, false, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 0, 0, 40 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, -8, 40 }, true, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, -8, 40 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, nullptr, nullptr, true);
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(run, &why)) << why;
 }
 
 TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
