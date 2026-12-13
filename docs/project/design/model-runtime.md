@@ -221,3 +221,15 @@ Share notes are not readable from here:
 - `Z:\claude-media\notes\research\2026-12-07-in-engine-inference-runtime-plan.md` (the runtime plan; section 8 steps)
 - `Z:\claude-media\notes\research\2026-12-07-in-game-model-stack-research.md` (the #3103 report)
 - `Z:\claude-media\notes\ai\2026-12-08-3115-probe-results.md` (probe note; numbers taken from the #3115 comment)
+
+## World generation text content
+Issue #3081 requests generating text content at world generation or idle time and storing it in the save file. This includes:
+- Place, settlement, faction and named-bandit names
+- Faction and settlement histories
+- Ruin journals and notes for the two eras (#1465, #1468)
+- Bounty and quest board text (#171)
+- Rumours that point to POIs (#1692)
+
+This will be implemented as a background task during world generation, with the generated text cached in the save file. The generation will use game facts (ruin era, faction events, bounty target) to ensure text matches the world. A fallback template system will ensure the world can generate without a model. Multiplayer clients will receive the host's generated text.
+
+This feature will be implemented as part of the LLM runtime, using the same model stack but with dedicated adapters for world generation content. It will not impact runtime performance as all text is pre-generated and cached.
