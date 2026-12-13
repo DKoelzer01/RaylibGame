@@ -9,7 +9,7 @@ sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWa
 paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 56741e9 p3564-edit-cards-966-970
 status: reviewed
 ---
 Water in the world (cells, kinds, flow) is Water's (`water.overview`, `water.contract-gameplay-queries`). Water inside
@@ -24,6 +24,7 @@ fluid cells.
 - One `Fluid::Take(body, intake, want m^3, 2.5 m)` 0.7 m under the pump, default kind (water). Only the **returned**
   volume is used: `Factory::Drain` removes that many "water" units from the pump, `Factory::AddWater` gets litres
   (m^3 x 1000), and each outlet gets an equal `Fluid::Pour` (m^3).
+- **The scan runs before the pump check:** the per-part loop (`Plot::Footprint` plus a cell-map insert for every `Pipe`/`Outlet` part, `Factory::TakesWater` for every other part) runs for every plot of every planetoid before `if (pumps.empty()) continue;` — a world with no pumps still pays O(total parts) per pass. The per-pump flood fill is capped by the `seen.size() < 20000` bound in its BFS loop.
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
 body-local positions.
