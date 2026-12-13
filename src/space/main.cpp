@@ -583,26 +583,6 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
-// (#747) Steady-flow bench: delegates to RunCpuBench with the appropriate scene type.
-namespace Fluid {
-struct SteadyBenchResult {
-    std::vector<double> ms;
-    double awakeMean = 0.0;
-    double volumeStart = 0.0, volumeEnd = 0.0;
-    bool massOk = false;
-};
-SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures) {
-    CpuBenchResult cpu = RunCpuBench(!river, ticks, repeats, structures > 0 ? 36 : 36);
-    SteadyBenchResult res;
-    res.ms = std::move(cpu.ms);
-    res.awakeMean = cpu.awakeMean;
-    res.volumeStart = cpu.volumeStart;
-    res.volumeEnd = cpu.volumeEnd;
-    res.massOk = cpu.massOk;
-    return res;
-}
-} // namespace Fluid
-
 int main(int argc, char** argv)
 {
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
