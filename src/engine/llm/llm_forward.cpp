@@ -456,63 +456,70 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         if (cancel && cancel->load(std::memory_order_relaxed)) return false;  // logits untouched, kv->len not advanced
         const LlmLayer& layer = m.layers[l];
 
-        // Q, K and V of every row of this layer, at the RoPE angles of their own absolute position.
-        std::vector<std::vector<float>> Q(T, std::vector<float>(nHeads * headDim));
-        std::vector<std::vector<float>> K(T, std::vector<float>(kvDim));
-        std::vector<std::vector<float>> V(T, std::vector<float>(kvDim));
+        // Q, K and V of every row: one rmsnorm per row, then one batched Llm_MatMat per projection.
+        const uint32_t qDim = nHeads * headDim;
+        std::vector<float> XN(T * hidden);
+        std::vector<float> Q(T * qDim), K(T * kvDim), V(T * kvDim);
+        std::vector<float> A(T * qDim);  // attention output of every row
+        for (size_t t = 0; t < T; ++t)
+            Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, XN.data() + t * hidden);
+        Llm_MatMat(layer.q, path, 0, qDim, T, XN.data(), Q.data());
+        Llm_MatMat(layer.k, path, 0, kvDim, T, XN.data(), K.data());
+        Llm_MatMat(layer.v, path, 0, kvDim, T, XN.data(), V.data());
 
         std::vector<float> xn(hidden);
         for (size_t t = 0; t < T; ++t) {
-            Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
-            MatVecP(pool, layer.q, path, xn.data(), Q[t].data());
-            LoraAt(ad, l, 0, path, xn.data(), Q[t].data());
-            MatVecP(pool, layer.k, path, xn.data(), K[t].data());
-            LoraAt(ad, l, 1, path, xn.data(), K[t].data());
-            MatVecP(pool, layer.v, path, xn.data(), V[t].data());
-            LoraAt(ad, l, 2, path, xn.data(), V[t].data());
+            float* q = Q.data() + t * qDim;
+            float* k = K.data() + t * kvDim;
+            float* v = V.data() + t * kvDim;
+            const float* xrow = XN.data() + t * hidden;
+            LoraAt(ad, l, 0, path, xrow, q);
+            LoraAt(ad, l, 1, path, xrow, k);
+            LoraAt(ad, l, 2, path, xrow, v);
             // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
-            if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) Q[t][i] += layer.qBias[i];
-            if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) K[t][i] += layer.kBias[i];
-            if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) V[t][i] += layer.vBias[i];
+            if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) q[i] += layer.qBias[i];
+            if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) k[i] += layer.kBias[i];
+            if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) v[i] += layer.vBias[i];
 
             // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
             if (!layer.qNorm.empty()) {
                 std::vector<float> tmp(headDim);
                 for (uint32_t i = 0; i < nHeads; ++i) {
-                    Llm_RmsNorm(Q[t].data() + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
-                    std::memcpy(Q[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                    Llm_RmsNorm(q + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(q + i * headDim, tmp.data(), headDim * sizeof(float));
                 }
             }
             if (!layer.kNorm.empty()) {
                 std::vector<float> tmp(headDim);
                 for (uint32_t i = 0; i < nKvHeads; ++i) {
-                    Llm_RmsNorm(K[t].data() + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
-                    std::memcpy(K[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                    Llm_RmsNorm(k + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(k + i * headDim, tmp.data(), headDim * sizeof(float));
                 }
             }
 
             const uint64_t p = pos(t);
-            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
-            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
 
             // Cache this row before attending: the query attends over the ABSOLUTE positions 0..pos(t) inclusive.
             const uint32_t ownPos = static_cast<uint32_t>(p - plen);  // where this row lands in the own slab
             const size_t off = KvOffset(m, *kv, l, ownPos);
             if (kv->q8) {
                 // off is a multiple of kvDim, hence of 32, so the row starts on a block boundary.
-                Llm_QuantizeQ8_0(K[t].data(), kvDim, &kv->kq[off / 32u]);
-                Llm_QuantizeQ8_0(V[t].data(), kvDim, &kv->vq[off / 32u]);
+                Llm_QuantizeQ8_0(k, kvDim, &kv->kq[off / 32u]);
+                Llm_QuantizeQ8_0(v, kvDim, &kv->vq[off / 32u]);
             } else {
-                std::memcpy(kv->k.data() + off, K[t].data(), kvDim * sizeof(float));
-                std::memcpy(kv->v.data() + off, V[t].data(), kvDim * sizeof(float));
+                std::memcpy(kv->k.data() + off, k, kvDim * sizeof(float));
+                std::memcpy(kv->v.data() + off, v, kvDim * sizeof(float));
             }
 
             // Grouped-query attention: two query heads share one cached key/value head.
-            std::vector<float> attnOut(nHeads * headDim), s(static_cast<size_t>(p) + 1);
+            float* attnOut = A.data() + t * qDim;
+            std::vector<float> s(static_cast<size_t>(p) + 1);
             const float scale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(headDim));
             for (uint32_t hq = 0; hq < nHeads; ++hq) {
                 const uint32_t kvh = hq / headsPerKv;
-                const float* qh = Q[t].data() + hq * headDim;
+                const float* qh = q + hq * headDim;
                 for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
                     const float* kh = KvRow(m, *kv, l, u, true, rowBuf.data()) + kvh * headDim;
                     float acc = 0.0f;
@@ -520,18 +527,21 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
                     s[u] = acc * scale;
                 }
                 Llm_Softmax(s.data(), static_cast<uint32_t>(p) + 1);
-                float* out = attnOut.data() + hq * headDim;
+                float* out = attnOut + hq * headDim;
                 for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
                 for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
                     const float* vh = KvRow(m, *kv, l, u, false, rowBuf.data()) + kvh * headDim;
                     for (uint32_t d = 0; d < headDim; ++d) out[d] += s[u] * vh[d];
                 }
             }
+        }
 
-            std::vector<float> o(hidden);
-            MatVecP(pool, layer.o, path, attnOut.data(), o.data());
-            LoraAt(ad, l, 3, path, attnOut.data(), o.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i] * m.residScale;
+        // Batched o projection: row t's attention ran before any H update, and no attention reads H.
+        std::vector<float> O(T * hidden);
+        Llm_MatMat(layer.o, path, 0, hidden, T, A.data(), O.data());
+        for (size_t t = 0; t < T; ++t) {
+            LoraAt(ad, l, 3, path, A.data() + t * qDim, O.data() + t * hidden);
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += O[t * hidden + i] * m.residScale;
         }
 
         // FFN for each row.
