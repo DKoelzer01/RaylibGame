@@ -34,4 +34,4 @@ A scenario's world and tags decide where it runs.
 
 **Known failures** (`known_failures.txt`; do not re-diagnose): `fluid/flow` "the water went to sleep" (#2631, ~75%
 of runs); `fluid/u-bend-off`, `-cpu` (#1168, by design); `frames/build-hold(-pose)` (#1759, ~10% of runs);
-`water/diagonal-corner` on null-GL only (#1773); `parity fluid/` and `bench: half:` (#968); `bench: flow: reached the channel end` (#1512, `--test-flow-sea`). This paragraph lists lines in tools/ci/known_failures.txt - check that file for the current list. `fluid/flow-meter` and `fluid/pond` are tag `local` scenarios, not runner-tag ones: they reach the runner only named outright, and their intermittent failures are tracked in issues (#1447, #1131, #1407, #1835).
+`water/diagonal-corner` on null-GL only (#1773); `parity fluid/` and `bench: half:` (#968); `bench: flow: reached the channel end` (#1512, `--test-flow-sea`). `fluid/flow-meter` and `fluid/pond` are **not** lines here: they are local-only (tag `local`, run by name above), and their intermittent runner failures are tracked in issues (#1447), so a red run of either is not covered by this list.

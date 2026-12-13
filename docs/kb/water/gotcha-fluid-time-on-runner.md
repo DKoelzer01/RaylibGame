@@ -13,7 +13,7 @@ status: reviewed
 ---
 Symptom: a fluid scenario is red on the deweyserver runner and green on this PC, or reads different numbers run to run.
 
-Cause: the runner's GPU fluid step is ~35x slower (#1447, per `tools/ci/known_failures.txt`). A check after "N sim
+Cause: the runner's GPU fluid step is ~35x slower (#1447). A check after "N sim
 seconds" or a wall deadline sees water that has had far fewer steps than on this PC, or times out first.
 
 What to do:
@@ -26,3 +26,4 @@ What to do:
 - Before filing a game bug, read `scenario_history(name)`.
 - Known today: `fluid/flow` "the water went to sleep" fails ~75% on the runner (#2631 (fluid/flow sleep check on the
   runner)); `fluid/flow-meter` and `fluid/pond` are local-only (#1447).
+- `fluid/flow-meter`'s paired steady-brick checks (#674) run in GPU mode only (CPU mode gets a note instead) and wait on `publishBrick`'s settle-window verdict: `winFlow`, the ticks in the `kSettleSteps` window where the GPU readback flagged the brick as changed, against `winTicks`, plus net flow past `kSteadyNet` and volume held. A loaded runner can lag that count, so the checks can be red without a water regression - and neither `fluid/flow-meter` nor `fluid/pond` is a line in `known_failures.txt`: a red run is not already known.
