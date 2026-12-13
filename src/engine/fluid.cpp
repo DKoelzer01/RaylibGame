@@ -3921,6 +3921,7 @@ static void NoteBucket(std::unordered_map<int64_t, std::pair<Vector3, bool>>& bu
     auto it = buckets.find(k);
     if (it == buckets.end()) buckets[k] = { c, added }; else it->second.second = it->second.second || added;
 }
+FluidSnapStats& Fluid_SnapStats() { static FluidSnapStats s; return s; } // (#3564)
 static void UpdatePartSnaps(Scene& world) {
     for (auto& o : world.objects) {
         Planetoid* p = dynamic_cast<Planetoid*>(o.get());
@@ -3937,9 +3938,10 @@ static void UpdatePartSnaps(Scene& world) {
         if (prev) for (size_t i = 0; i < prev->plots.size(); ++i) indexOf[prev->plots[i].id] = i;
         std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets; // moved above the loop
         for (const auto& pl : p->plots->plots) {
+            PROFILE_SCOPE("fluid part snaps"); // (#3564) the per-plot rebuild block
             auto it = indexOf.find(pl->id);
             const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
-            if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
+            if (was && was->version == pl->version) { snap->plots.push_back(*was); ++Fluid_SnapStats().snapCopies; } // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
             else if (!was) { // a new plot: full build, every cell noted added
                 PlotSnap ps = BuildPlotSnap(*pl);
                 for (const Int3& c : *ps.solid) NoteBucket(buckets, ps, c, true);
@@ -3951,10 +3953,12 @@ static void UpdatePartSnaps(Scene& world) {
                 const SectionRead rd = pl->readSections(ps.secCursor, [&](Int3 key) { delivered.insert(key); });
                 if (rd.lost || delivered.empty()) { // ring gap, or a belt / adopt bump: everything changed once
                     ps = BuildPlotSnap(*pl);
+                    ++Fluid_SnapStats().snapFullRebuilds;
                     for (const Int3& c : *ps.solid) if (!was->solid->count(c)) NoteBucket(buckets, ps, c, true);
                     for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
                 } else {
                     auto next = std::make_shared<std::unordered_set<Int3>>(*was->solid); // one copy per edit
+                    Fluid_SnapStats().snapCopiedCells += (long)was->solid->size();
                     std::unordered_set<Int3> touched; // the old set's cells under a delivered section
                     std::vector<Int3> addedCells;
                     Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };

@@ -281,4 +281,9 @@ namespace Fluid {
 struct FluidSimSwitch { std::string name; std::string value; };
 std::vector<FluidSimSwitch> Fluid_SimSwitches();
 
+// (#3564) Counters for the 1M-part edit-frame part-snap suspects: they only grow; the reader zeroes
+// them (main thread).
+struct FluidSnapStats { long snapCopies = 0, snapCopiedCells = 0, snapFullRebuilds = 0; };
+FluidSnapStats& Fluid_SnapStats();
+
 #endif
