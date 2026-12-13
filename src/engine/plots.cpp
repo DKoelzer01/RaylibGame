@@ -2320,6 +2320,27 @@ TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
     EXPECT_EQ(res.joinsRuns[0], 1);
 }
 
+TEST(PlotBelts, VerticalRunSaveLoad) {
+    auto plot = std::make_unique<Plot>();
+    plot->id = 6; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    ConduitRun run; run.material = "basic";
+    run.points = { { 2, 0, 4 }, { 2, 8, 4 }, { 30, 8, 4 } };   // a lift: up one cell, then along x (#3997)
+    EXPECT_EQ(plot->addBelt(run), 1) << "a lift run is a valid belt";
+    PlotSet set; set.plots.push_back(std::move(plot));
+    FILE* f = fopen("plot_lift_test.tmp", "w"); ASSERT_NE(f, nullptr); set.save(f); fclose(f);
+    PlotSet back;
+    f = fopen("plot_lift_test.tmp", "r"); ASSERT_NE(f, nullptr); ASSERT_TRUE(back.load(f)); fclose(f);
+    std::remove("plot_lift_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u) << "the run survives the plots7 round trip";
+    EXPECT_EQ(got[0].id, 1);
+    EXPECT_EQ(got[0].material, "basic");
+    EXPECT_TRUE(got[0].kind == ConduitKind::Belt);
+    EXPECT_TRUE(got[0].points == run.points);
+}
+
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen
 // version-13 order still holds every type it had, and a palette with a type inserted mid-list (or one this build lacks)
 // maps each saved number to the right type.

@@ -65,11 +65,12 @@ struct ConduitRun {
 };
 
 // >= 2 points; size 1..4; consecutive points differ in exactly one axis; no segment reverses straight back onto the previous.
-// A belt also: size kBeltWidth, horizontal segments only, every point on one floor layer (y a multiple of 8) and on the
-// quarter-cell grid (x and z even).
+// A belt also: size kBeltWidth, every point on a cell floor (y a multiple of 8) and on the quarter-cell grid (x and z even);
+// segments may climb in y (#3997).
 bool Conduit_ValidRun(const ConduitRun& run, std::string* why);
 // Every occupied slot, no duplicates, sorted. For a centreline slot c: c + (a, b) on the two cross axes, a, b in
-// [lo, lo + size - 1] with lo = -(size / 2). A belt: the horizontal cross axis spans [c - 2, c + 1], y spans [c.y, c.y + 1].
+// [lo, lo + size - 1] with lo = -(size / 2). A belt: the cross axes span [c - 2, c + 1], a horizontal segment's y spans
+// [c.y, c.y + 1], a y segment is kBeltWidth x kBeltWidth in x and z at c.y.
 std::vector<CInt3> Conduit_Slots(const ConduitRun& run);
 int64_t Conduit_Length(const ConduitRun& run);                          // the centreline length in slots
 // ceil(length * size * size / unitsPerItem); a belt: ceil(length / unitsPerItem).
@@ -120,7 +121,8 @@ struct ConduitPlaceResult {
 // kBeltWidth / 2 slots back from the end point, so an end on another belt's centreline overlaps that belt's near half.
 // A belt end connects to a side face's item port when the end point is the port's slot moved down to the floor of the
 // port's cell (the cross axis within one slot: face centres on N and E are odd slots).
-// Every floor-layer slot of a belt needs a solid cell under it (the ground or a part's top), except in a port's cell.
+// Only a belt's lowest cell's floor-layer slots need a solid cell under them (the ground or a part's top), except in a
+// port's cell.
 ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupancy& occ, const std::map<int, ConduitRun>& runs,
                                       const std::function<bool(CInt3 cell)>& solidCell, const std::vector<ConduitPortAt>& ports);
 
