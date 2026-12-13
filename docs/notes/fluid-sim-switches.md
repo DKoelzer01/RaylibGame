@@ -1,21 +1,23 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 45 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 50 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
 Step 2 (#333) gates the switches marked yes below: lockstep pins RAYLIBGAME_STEADY_NET to its 5.0 cm/s default and RAYLIBGAME_STEADY_SNAPSHOT off, and the focus set is sorted by (body, x, y, z) before use.
 Step 2b (ruling D6) re-enables RAYLIBGAME_CPU_FAR and RAYLIBGAME_CPU_LOD under lockstep: their skips read only the shared foci (the focus source), quantised to the 0.25 m kFocusQuantumMetres lattice and then sorted, so every peer makes the same skip decision on the same sim step (water.gotcha-cpu-focus-lockstep). RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 restores the step-2 safe path that forces both skips off.
 The in-code allowlist is Fluid_SimSwitches() in src/engine/fluid.cpp, and the FluidSimSwitchAudit unit test keeps
-this table current: a new unlisted read in either file fails it.
+this table current: a new unlisted read in any of the three files fails it.
 
 | name | default | what it changes | affects sim result | gated by lockstep |
 | --- | --- | --- | --- | --- |
 | FLUID_ADVECT_Q | off | the pair target blends the giver's discharge (A/B) | yes | no |
+| FLUID_CARRY | on | a column pair keeps its sub-unit carry instead of dropping it (#2762) | yes | no |
 | FLUID_COLUMNS | on | the column-pair flow model, CPU and GPU | yes | no |
 | FLUID_COL_QUARTER | off | the old per-pair quarter of a run's give/take limit (A/B) | yes | no |
 | FLUID_CPU | off | the CPU kernel instead of the GPU's | no | no |
 | FLUID_CPU_FULLFIRST | off | the tick's first CPU substep runs every cell (A/B) | no | no |
+| FLUID_DAMP | on (12 /s) | extra linear friction on a column pair not driven or running against its head difference (#3437) | yes | no |
 | FLUID_NOADVECT | on | the GPU step's advection pass | yes | no |
 | RAYLIBGAME_BENCH_FOCUS_OFFSET | 0.0 | metres of the bench basin's focus offset | no | no |
 | RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
@@ -48,7 +50,9 @@ this table current: a new unlisted read in either file fails it.
 | RAYLIBGAME_FLUID_LEVEL | on | runs the levelling pass; =0 skips it (A/B) | yes | no |
 | RAYLIBGAME_FLUID_LOCKSTEP | off | the deterministic path: one clock, one order | yes | it is the gate |
 | RAYLIBGAME_FLUID_NOEVAP | off | keeps evaporation and drying off (tests) | yes | no |
+| RAYLIBGAME_FLUID_PRESSURE | on | the pressure pass: full cells carry the free surface's head (#1168); =0 for the fluid/u-bend-off baselines | yes | no |
 | RAYLIBGAME_FLUID_REALFLOW | on | the drawn current comes from the solver | no | no |
+| RAYLIBGAME_FLUID_SHARE_INT | off | the old integer levelling share, for A/B (#1041) | yes | no |
 | RAYLIBGAME_FLUID_RING_TRIM | on | the CPU tick's ring skips bricks that provably cannot matter (#747) (A/B) | no | no |
 | RAYLIBGAME_FLUID_SITE_BRICKS | 16 | bricks a site spans; shrinks it (#384) | yes | no |
 | RAYLIBGAME_FLUID_SUBSTEP_SCALE | 0 (unset) | forces the substeps a cell size takes (A/B) | yes | no |

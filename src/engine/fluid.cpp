@@ -4687,14 +4687,14 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
 }
 
 std::vector<FluidSimSwitch> Fluid_SimSwitches() {
-    // (#333) The env switches read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp that change
-    // fluid sim results: a client whose env differs from the host's on any of these desyncs silently.
-    // The FluidSimSwitchAudit companion test fails on a new unlisted read in either file.
+    // (#333) The env switches read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and
+    // src/engine/fluidkernel.h that change fluid sim results: a client whose env differs from the host's on any of
+    // these desyncs silently. The FluidSimSwitchAudit companion test fails on a new unlisted read in any of the three.
     static const char* kSimSwitches[] = {
-        "FLUID_ADVECT_Q", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_NOADVECT",
+        "FLUID_ADVECT_Q", "FLUID_CARRY", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_DAMP", "FLUID_NOADVECT",
         "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
-        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_SITE_BRICKS",
+        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
         "RAYLIBGAME_LOCKSTEP_SHARED_SKIPS",
         "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
@@ -5897,7 +5897,8 @@ TEST(FluidLockstepSharedSkips, QuantisedFociSnapsSubQuantumDriftToOneLatticePoin
 }
 
 TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
-    // (#333) Every env switch read in src/engine/fluid.cpp or src/engine/fluidkernel.cpp must be in
+    // (#333) Every env switch read in the three fluid sim files - src/engine/fluid.cpp,
+    // src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - must be in
     // Fluid_SimSwitches() (the allowlist of switches that change sim results, what the future
     // handshake will send) or in kNonSim below (draw-only, logging, diagnostics, or a perf-path
     // A/B whose identity is claimed in a comment or covered by a test). A new read fails here
@@ -5914,7 +5915,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "RAYLIBGAME_WATER_HF_DRAW", "RAYLIBGAME_WATER_HF_HANDOVER", "VOLDBG",
     };
     std::set<std::string> read, listed, allow;
-    for (const char* path : { "src/engine/fluid.cpp", "src/engine/fluidkernel.cpp" }) {
+    for (const char* path : { "src/engine/fluid.cpp", "src/engine/fluidkernel.cpp", "src/engine/fluidkernel.h" }) {
         std::ifstream in(path);
         ASSERT_TRUE(in) << "cannot open " << path << " (the tests run from the repo root)";
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -5935,7 +5936,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     for (const std::string& n : read)
         EXPECT_TRUE(listed.count(n)) << n << " is read in the fluid sim files and is in no list (#333): classify it in kNonSim or Fluid_SimSwitches(), and add a docs row";
     for (const std::string& n : allow)
-        EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the two fluid sim files: stale entry";
+        EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the three fluid sim files: stale entry";
 }
 
 TEST(FluidCpuSteady, ChannelFlowTurnsSteadyAndClears) {

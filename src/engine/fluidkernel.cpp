@@ -124,14 +124,15 @@ struct Pass {
         int32_t h = 255, hc = INT32_MIN / 2; // h: the open maximum (unmarked sources), hc: the confined one
         const bool meCapped = capped(slot * 4096 + x + 16 * y + 256 * z);
         auto take = [&](int32_t v, bool marked) { (marked ? hc : h) = std::max(marked ? hc : h, v); };
+        int gnOf[6]; bool pnOf[6]; int faceOf[6]; // (#747) Bit-identical reuse: neighbour() is pure, so the wake loop reads the head loop's lookups instead of refetching them.
         for (int k = 0; k < 6; ++k) {
             const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
-            bool pn; int face;
-            const int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
+            gnOf[k] = neighbour(slot, x, y, z, dx, dy, dz, pnOf[k], faceOf[k]);
+            const int gn = gnOf[k];
             if (gn < 0 || !sameWater(inC[gn], kind)) continue;
-            const int32_t hn = headPrev(gn, pn);
-            if (dz > 0) take(hn + 255, confinedPrev(gn, pn));
-            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) take(hn - 256, confinedPrev(gn, pn)); }
+            const int32_t hn = headPrev(gn, pnOf[k]);
+            if (dz > 0) take(hn + 255, confinedPrev(gn, pnOf[k]));
+            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) take(hn - 256, confinedPrev(gn, pnOf[k])); }
             // Sideways only through confined water: into or out of a capped cell. Between two open cells (a channel, a pond)
             // the ordinary flow levels the water; a head carried along an open channel at 1 unit a cell, while its bed drops
             // a row at a time, pushed water up and held falls in moving streams (the leak drained slow, a spring's trench
@@ -144,13 +145,12 @@ struct Pass {
         // column pairs ask): resting water used to sleep before the pressure crossed it, and a covered tunnel never passed it.
         for (int k = 0; k < 6; ++k) {
             const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
-            bool pn; int face;
-            const int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
-            if (gn < 0 || pn || !sameWater(inC[gn], kind)) continue;
+            const int gn = gnOf[k];
+            if (gn < 0 || pnOf[k] || !sameWater(inC[gn], kind)) continue;
             if (dz == 0 && !meCapped && !capped(gn)) continue; // (no sideways head between open cells)
             const bool nFull = F(inC[gn]) >= CAP(inC[gn]);
             const int32_t want = dz > 0 ? h - 256 : dz < 0 ? h + 255 : h - 1; // what this cell would give it
-            if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + face);
+            if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + faceOf[k]);
         }
         return confined ? (h | kConfined) : h;
     }
@@ -1538,6 +1538,22 @@ TEST(FluidKernel, SolidCellFacePStaysZero) {
         EXPECT_EQ(0, memcmp(&g.faceP[i], &zero, sizeof(Vec4))) << "solid cell " << i << " carries face momentum";
     }
     EXPECT_GT(solidSeen, 0) << "fixture has no solid cells; the check would be vacuous";
+}
+
+// (#747) The headNow reuse is bit-identical: a falling column over the dam pool, 60 substeps, and the FNV-1a 64
+// hash of every cell (g.a) and head (g.pr) equals the hash the unchanged kernel recorded. A guard: it passes
+// on the base too by design (precedent: SolidCellFacePStaysZero).
+TEST(FluidKernel, HeadNowReuseKeepsTheSimHash) {
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(2, true); // pool in brick 0 (x 0..7, z 1..11), solid floor per brick, no dam
+    for (int z = 8; z < 16; ++z) g.a[(size_t)1 * 4096 + Idx(12, 8, z)] = Cell(255); // falling column, brick 1
+    g.b = g.a;
+    RunSubsteps(g, p, 60);
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
 }
 // Film evaporation (#3681): a uniform 10-unit film rests on the floor.
 static Grid FilmGrid(int fill) {
