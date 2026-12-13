@@ -15,7 +15,7 @@ Which millisecond number covers what, when attributing CPU fluid tick time:
 
 **Bench (`Fluid::RunCpuBench`, fluid.cpp; headless `--bench-fluid-cpu` / `--bench-fluid-cpu-lake` in main.cpp, exits before the game).** It turns on `FluidKernel::SetPassTiming` and `gTickTiming`; the ms outputs measure different scopes:
 - `CpuBenchResult::ms` - wall ms of one `CpuTick(3)` call: a whole tick on the old CPU path.
-- Host sections (`gTickSecMs`, `kSecNames`: list, pack, begin, substeps, unpack, post, flush) - ms per tick inside `CpuTick`; the persistent-slot path (`gCpuSlots`) prints "not measured on the persistent-slot path" instead.
+- Host sections (`gTickSecMs`, `kSecNames`: list, pack, begin, substeps, unpack, post, flush) - ms per tick inside `CpuTick`; on the persistent-slot path (`gCpuSlots`) RunCpuBench prints a "not measured on the persistent-slot path" line before the section rows.
 - Kernel passes (`gPassMs[4]` via `FluidKernel::PassTimingMs`, fluidkernel.cpp; names pass0-fall, pass1-plan, pass2-apply, pass3-move) - ms per pass inside the substeps.
 
 `RunCpuBench` calls `CpuTick` on the main thread with an idle pool, so it measures fluid's own scaling (Amdahl + dispatch), not pool contention - compare it against a `--bench-fly` run to separate the two.
