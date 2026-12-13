@@ -91,8 +91,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
     go in the coordinator's handoff. **Register (user, 2026-12-10, #3608):** a session calls session_register(name,
     session_id) for itself at start (and again after a restart: the id changes), and its coordinator registers each
     subagent it starts ("<coordinator> / #N <task> (subagent)", the agent id as session_id), so the idle check and the
-    queue page can see them. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
-    research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    queue page can see them. **No design subagents (user, 2026-12-13; retires the 2026-12-09 kind, #3347):** they
+    date from when subagents drafted specs. Now investigations go to delegates, reviews to the review slot, and
+    architecture and cross-topic design stay with coordinators. A rare deep Claude design task takes a normal code
+    slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, checks the `review` delegate's verdict and the Haiku gates on every diff (opening the
     flagged ones), and puts
@@ -187,6 +189,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
 
 ## Messages, protocol, part order, lead session
 
+- **Board delivery (user, 2026-12-13, live 07:48Z):**
+  - When one session must act, post to its lane or session: `board_post(to="coordinator-2")`, its holder's name
+    ("pilot 2"), "planner", or a name registered with `session_register`. Such a post wakes that session through the
+    wake relay, like a lane task. A post to "dewey" wakes nobody; keep it for the user and FYIs to everyone.
+  - Read with `board_inbox(reader=<your lane or session>)`. Read state is per reader, so one session reading no
+    longer hides a post from the others. You see posts for your person, "all" and your own lane or session.
+  - Delegate-runner notices go to the requesting coordinator's lane and wake no one; the delegate's finish already
+    does.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests. Messages to the coordinator: the number + one line. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
