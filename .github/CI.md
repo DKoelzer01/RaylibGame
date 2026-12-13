@@ -5,7 +5,7 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (server runners: `raylibgame-linux`, `gpu`, `cpu`; PC runner: `raylibgame-linux`, `cpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL) and fluid parity (`gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| Self-hosted runner on deweyserver (server runners: `raylibgame-linux`, `gpu`, `cpu`; PC runner: `raylibgame-linux`, `cpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | The user's PC | none (agents and the user) | by hand, the midnight regression | rendering, visual baselines and captures, perf timing (quiet windows), the local half of the regression (`tools/regression.sh planet --only local`; the full run when asked) |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -99,9 +99,9 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
 tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
 whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
-request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check, fluid parity) and the `perf` job (full tier only) run on label `gpu`.
+request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (full tier only) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
-the GPU bit-exact check (`--test-terrain-gpu`) and the fluid CPU = GPU parity run only when a shader, the terrain
+the GPU bit-exact check (`--test-terrain-gpu`) runs only when a shader, the terrain
 generation (voxel, noise, erosion, rivers, strata, the GPU terrain, meshing, world-gen data), fluid, render-target or
 build file changed (the affected tier gates the same way on the PR's diff from its merge base). Which scenarios and
 whether the server and join tests run depends on the tier (see "Tiers"); a schedule or a manual run on staging runs
@@ -118,7 +118,7 @@ tier first; its summary line says which and why.
 | Tier | When | What runs |
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
-| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the fluid parity step (#2353: the world generation metrics and perf budgets run in the full tier only) |
+| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests (the fluid parity step is dropped, #3987; #2353: the world generation metrics and perf budgets run in the full tier only) |
 | **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`), the perf budgets (report-only) and the headless regression (nightly, or `regression=headless`) |
 
 - **The map** (`tools/ci/scenario_map.txt`): `<regex on a changed path> | <targets>`; targets are scenario names,

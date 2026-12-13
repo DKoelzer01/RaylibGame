@@ -264,6 +264,14 @@ Rulings 2026-11-23 (user)
   about 45-50 h.)*
 - Logistics (#1695): all 5 accepted: tubes on the conduit sub-grid; storage without type limits; one logistics step per
   tier; cross-plot storage later at EV; the slowest belt sets the budget.
+- **Tubes and the storage network stay separate (user, 2026-12-12, #1695):** tubes are purely the higher-tier
+  replacement for belts, the Ender IO item conduit analogue: machine to machine, per-side in/out, filters, routing. The
+  storage network (T5) gets its own cable, **fiber optic cable**, the AE2 cable analogue without channels: it connects
+  the controller, drives, interfaces and terminals and carries no tube traffic. A tube network never becomes a storage
+  network. *(Replaces design §5's "a tube network with a controller is a storage network".)*
+- **What each logistics layer is for (user, 2026-12-12, #1695):** belts move items in bulk and also get vertical and
+  through-wall pieces (#3997), so reach is not what tubes add. Tubes add filtering and more complicated routing. The
+  storage network adds autocrafting, remote access and seamless logistics.
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
   proposed. **Added: fission; liquid and gas fuels in generators/turbines; physical power plants** (heat pipes -> heat
   exchangers -> boiling -> steam -> turbines through the rotation system -> electricity; several heat/steam sources =
@@ -1389,6 +1397,11 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   behaviour gets fixed so joined players get the same game (e.g. food spoiling, #3906; flares, #2079). Don't park a
   host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
   batch. Host authority itself and server admin commands stay with the host.
+- **No text pop-ups narrating events (user, 2026-12-12, #4024):** a toast explaining what just happened ("X bites
+  you", parried, dodged, blocked) is a UI/UX failure. The player must be able to tell by seeing it happen or hearing
+  it. The words go only through Subtitles, an accessibility option (Settings > Subtitles, #1244). This holds for the
+  host and for joined players alike. Messages about results the player can't see (death drops, grave contents, no room)
+  stay.
 
 ## Structure planning stack (user, 2026-12-12, #3981; full table S1-S19 on the issue)
 
@@ -1420,6 +1433,16 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Roles:** builders design non-tech work and build every plan; engineers design tech and install machines;
   artificers design magic structures and works and enchant them. Skill and style traits shape NPC designs.
   These are colony job kinds in #3181, not a separate system.
+- **Where plans are generated (user, 2026-12-13 00:00 CST):**
+  - **Interactive planning runs on the player's client.** The model proposes a declarative plan (schema-checked,
+    grammar-masked) on the CPU first, on the GPU later if one is free. Planning with an NPC behaves like dialogue.
+  - **A deterministic checker rejects bad plans:** schema, support and structure rules, material counts, reachability,
+    permissions. A failed plan is regenerated or repaired up to a retry limit, then shown to the player as a failure.
+  - **The accepted plan becomes ordinary build commands,** which the host re-validates like any player's build. Only
+    validated plans reach the world, and the 20 Hz factory sim stays deterministic.
+  - **Background planning** (an NPC planning offscreen) runs on the host CPU under a tick budget.
+  - This replaces "inference is host-only in multiplayer" for interactive plans. The phase III planner machine calls
+    the same service; check its design before building it.
 
 ## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
 

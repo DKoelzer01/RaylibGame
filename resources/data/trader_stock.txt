@@ -1,0 +1,4 @@
+# Stand-in trader stock (#3212): prices in copper (integer), qty = units carried.
+trader Otto
+item egg 120 32
+item shears 180 4

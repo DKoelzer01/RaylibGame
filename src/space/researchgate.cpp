@@ -810,4 +810,32 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine) {
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
+
+// (#3770) HandIn accepts a switched tier outside the old bounds; an unswitched tier 1 is not looked at.
+TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    const std::string deliver = "    milestone | deliver copper_ingot 20 | a deliver\n";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n" + deliver, error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(1);
+    inventory.clear();
+    inventory.add("copper_ingot", 20);
+    EXPECT_EQ(ResearchGate_HandIn(), 1) << "switched tier 1 accepted the hand-in";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 1u) << "the line latched";
+    EXPECT_EQ(inventory.count("copper_ingot"), 0) << "the 20 left the inventory";
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n" + deliver, error)) << error; // (no gate line: tasks)
+    Research_Team(7).milestoneDone.clear();
+    inventory.clear();
+    inventory.add("copper_ingot", 20);
+    EXPECT_EQ(ResearchGate_HandIn(), 0) << "unswitched tier 1 not accepted";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 0u);
+    EXPECT_EQ(inventory.count("copper_ingot"), 20) << "nothing taken";
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
 #endif

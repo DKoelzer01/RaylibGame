@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 
 const char* NetMsgName(NetMsg m) {
@@ -23,6 +24,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
         case NetMsg::SkillSlot: return "skill slot"; // (#3377)
         case NetMsg::GearBench: return "gear bench"; // (#3353)
+        case NetMsg::TrapFx: return "trap fx"; // (#3945)
         default: return "?";
     }
 }
@@ -338,7 +340,7 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
     m.why = (NetEditRefusal)why;
     return Done(r);
 }
-void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); } // (#1446) data
+void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); w.vari(m.fresh); } // (#1446) data, (#3906) fresh
 void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
 
@@ -414,6 +416,8 @@ bool NetRead(NetReader& r, MsgBakeData& m) {
 }
 bool NetRead(NetReader& r, MsgInventoryDelta& m) {
     m.item = r.str(48); m.amount = r.f64(); m.data = r.str(255); m.newData = r.str(255);
+    m.fresh = r.vari(); // (#3906)
+    if (m.fresh < -1) r.ok = false;
     if (m.item.empty() || !(std::fabs(m.amount) < 1e6)) r.ok = false;
     if (!ItemData::Valid(m.data) || !ItemData::Valid(m.newData)) r.ok = false; // (#1446)
     if (!m.data.empty() && m.amount != 1.0 && m.amount != -1.0 && !(m.amount == 0.0 && !m.newData.empty())) r.ok = false;
@@ -678,6 +682,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::CastRequest: { MsgCastRequest m; return NetRead(r, m); }
         case NetMsg::CastResult: { MsgCastResult m; return NetRead(r, m); }
         case NetMsg::SpellFx: { MsgSpellFx m; return NetRead(r, m); }
+        case NetMsg::TrapFx: { MsgTrapFx m; return NetRead(r, m); } // (#3945)
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
@@ -1048,6 +1053,15 @@ bool NetProto_Test() {
         MsgSpellFx fu = fa, fub; fu.kind = 200; check(RoundTrip(fu, fub) && fub.kind == 200, "spell fx: an unknown kind still parses (the client ignores it)");
         MsgSpellFx fn = fa, fnb; fn.x = std::nan(""); check(!RoundTrip(fn, fnb), "spell fx: a position that is not a number is malformed");
         MsgSpellFx ff = fa, ffb; ff.y = 1e12; check(!RoundTrip(ff, ffb), "spell fx: a position far outside any body is malformed");
+        // (#3945) a dungeon trap event: the fields round-trip; pos quantises to 1 mm, so within 0.001 m
+        {
+            MsgTrapFx fa{ 0, 77, 5, 12, { 0.5, 1.0, 0.5 }, 3.5, {}, {} }, fb; std::vector<uint8_t> fs;
+            check(RoundTrip(fa, fb, &fs) && fb.kind == 0 && fb.body == 77 && fb.plot == 5 && fb.part == 12 &&
+                  std::fabs(fb.at.x - 0.5) < 0.001 && std::fabs(fb.at.y - 1.0) < 0.001 && std::fabs(fb.at.z - 0.5) < 0.001 && fb.top == 3.5f, "trap fx (#3945)");
+            samples.push_back(fs);
+            MsgTrapFx bad{ 2, 77, 5, 12, {}, 0.0f, {}, {} }, bb;
+            check(!RoundTrip(bad, bb), "trap fx: kind 2 is malformed (#3945)");
+        }
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
     { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
@@ -1177,6 +1191,14 @@ bool NetRead(NetReader& r, MsgDamage& m) {
     if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)) r.ok = false;
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgTrapFx& m) {
+    Id(w, NetMsg::TrapFx); w.u8(m.kind); w.varu(m.body); w.varu(m.plot); w.vari(m.part); w.pos(m.at); w.f32(m.top); w.pos(m.from); w.pos(m.to);
+}
+bool NetRead(NetReader& r, MsgTrapFx& m) {
+    m.kind = r.u8(); m.body = r.varu(); m.plot = r.varu(); m.part = (int32_t)r.vari(); m.at = r.pos(); m.top = r.f32(); m.from = r.pos(); m.to = r.pos();
+    if (m.kind > 1 || m.top < 0.0f || m.top > 4.0f) r.ok = false;
+    return Done(r);
+}
 // ---- #337 survival ----
 void NetWrite(NetWriter& w, const MsgVitals& m) {
     Id(w, NetMsg::Vitals);
@@ -1299,6 +1321,11 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     w.vari(v.depositLeft); // (#2071, protocol 63)
     w.str(v.alt.substr(0, 64)); // (#2072, protocol 73)
     w.str(v.runLine.substr(0, 128)); // (#1401, protocol 85)
+    { // (#3906) the input slots' freshness, sparse: how many, then slot and fresh-ticks each
+        size_t n = 0; for (size_t i = 0; i < v.inFresh.size() && i < kMaxViewSlots; ++i) n += v.inFresh[i] == -1 ? 0 : 1;
+        w.varu(n);
+        for (size_t i = 0; i < v.inFresh.size() && i < kMaxViewSlots; ++i) if (v.inFresh[i] != -1) { w.varu(i); w.vari(v.inFresh[i]); }
+    }
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1327,6 +1354,12 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     if (v.depositLeft < -1) r.ok = false;
     v.alt = r.str(64); // (#2072)
     v.runLine = r.str(128); // (#1401)
+    { // (#3906) the input slots' freshness
+        v.inFresh.assign(v.inSlots.size(), -1);
+        const uint64_t n = r.varu();
+        if (n > kMaxViewSlots) r.ok = false;
+        for (uint64_t k = 0; k < n && r.ok; ++k) { const uint64_t i = r.varu(); const int64_t f = r.vari(); if (i >= v.inFresh.size() || f < -1) { r.ok = false; break; } v.inFresh[(size_t)i] = f; }
+    }
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -1731,6 +1764,15 @@ TEST(NetProto, GearBenchSocketOpRoundTrips) {
     EXPECT_FALSE(RoundTrip(seven, sevenOut));
 }
 
+TEST(NetProto, TrapFxRoundTrips) {
+    MsgTrapFx a{ 1, 9, 400, -1, { 0.5, 0.05, 0.5 }, 0.0f, { 1.5, 2.5, 0.5 }, { 6.0, 2.5, -0.5 } }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.kind, 1); EXPECT_EQ(b.body, 9u); EXPECT_EQ(b.plot, 400u); EXPECT_EQ(b.part, -1);
+    EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
+    MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
+    EXPECT_FALSE(RoundTrip(bad, b));
+}
+
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {
     MsgMachineStates a{ 9, 2, { 3, 5 }, { { 7, "iron_bloom" }, { 11, "tool_pickaxe" } } }, b;
     EXPECT_TRUE(RoundTrip(a, b));
@@ -1960,6 +2002,16 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_EQ(welBack.settings.difficulty, 3);
     wel.settings.difficulty = 4;
     EXPECT_FALSE(RoundTrip(wel, welBack)) << "a difficulty nobody sends is still refused";
+    // (#3906) largest fresh values
+    MsgInventoryDelta invBig{ "raw_meat", 1.0, "", "", std::numeric_limits<int64_t>::max() }, invBigBack;
+    EXPECT_TRUE(RoundTrip(invBig, invBigBack)) << "inventory delta with max fresh round-trips";
+    EXPECT_EQ(invBigBack.fresh, std::numeric_limits<int64_t>::max());
+    MsgMachineView mvBig, mvBigBack;
+    mvBig.body = 1; mvBig.plot = 0; mvBig.part = 0; mvBig.view.status = MachineStatus::Idle;
+    mvBig.view.inSlots = { { "iron_ore", 3 } };
+    mvBig.view.inFresh = { std::numeric_limits<int64_t>::max() };
+    EXPECT_TRUE(RoundTrip(mvBig, mvBigBack)) << "machine view with max inFresh round-trips";
+    EXPECT_EQ(mvBigBack.view.inFresh[0], std::numeric_limits<int64_t>::max());
 }
 
 TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its seat pose in the fly pose fields
@@ -1976,5 +2028,42 @@ TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its sea
     const double dp = std::fmax(std::fabs(b.steps[0].flyLocal.x - 60012.3456), std::fabs(b.steps[0].flyLocal.y + 123.4567));
     EXPECT_LE(dp, 0.0005 + 1e-9) << "the seat pose keeps its 1 mm";
     EXPECT_EQ(b.steps[1].flyBody, 0ull) << "a step without a pose carries none";
+}
+
+TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
+    // MsgInventoryDelta with a positive fresh value
+    MsgInventoryDelta a{ "raw_meat", 1.0, "", "", 144000 }, b;
+    EXPECT_TRUE(RoundTrip(a, b)) << "inventory delta with fresh round-trips";
+    EXPECT_EQ(b.item, "raw_meat");
+    EXPECT_EQ(b.amount, 1.0);
+    EXPECT_EQ(b.fresh, 144000);
+    // MsgInventoryDelta with fresh = -1 (untracked)
+    MsgInventoryDelta c{ "raw_meat", 1.0, "", "", -1 }, d;
+    EXPECT_TRUE(RoundTrip(c, d)) << "fresh -1 round-trips";
+    EXPECT_EQ(d.fresh, -1);
+    // MsgInventoryDelta with fresh = -2 is refused
+    MsgInventoryDelta e{ "raw_meat", 1.0, "", "", -2 }, f;
+    EXPECT_FALSE(RoundTrip(e, f)) << "fresh -2 is refused";
+    // MachineView with inFresh { 72000, -1, 48000 }
+    MsgMachineView mv, mvr;
+    mv.body = 1; mv.plot = 0; mv.part = 0; mv.view.status = MachineStatus::Idle;
+    mv.view.inSlots = { { "iron_ore", 3 }, { "iron_ore", 2 }, { "iron_ore", 1 } };
+    mv.view.inFresh = { 72000, -1, 48000 };
+    EXPECT_TRUE(RoundTrip(mv, mvr)) << "machine view with inFresh round-trips";
+    EXPECT_EQ(mvr.view.inFresh.size(), 3u);
+    EXPECT_EQ(mvr.view.inFresh[0], 72000);
+    EXPECT_EQ(mvr.view.inFresh[1], -1);
+    EXPECT_EQ(mvr.view.inFresh[2], 48000);
+    // MachineView with a slot index >= inSlots.size() is refused
+    {
+        MsgMachineView mv3, mvr3;
+        mv3.body = 1; mv3.plot = 0; mv3.part = 0; mv3.view.status = MachineStatus::Idle;
+        mv3.view.inSlots = { { "iron_ore", 3 }, { "iron_ore", 2 }, { "iron_ore", 1 } }; // size 3
+        mv3.view.inFresh.resize(6, -1);
+        mv3.view.inFresh[0] = 72000;
+        mv3.view.inFresh[5] = 5000; // slot index 5, but inSlots.size() is 3
+        mv3.view.inFresh[2] = 48000;
+        EXPECT_FALSE(RoundTrip(mv3, mvr3)) << "inFresh slot index >= inSlots.size() is refused";
+    }
 }
 #endif
