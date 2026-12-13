@@ -1,11 +1,11 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 43 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 44 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
-Step 2 (#333) gates the four switches marked yes below: lockstep forces RAYLIBGAME_CPU_FAR and RAYLIBGAME_CPU_LOD off (their selection reads the machine's focus, water.gotcha-cpu-focus-lockstep), pins RAYLIBGAME_STEADY_NET to its 5.0 cm/s default and RAYLIBGAME_STEADY_SNAPSHOT off, and the focus set is sorted by (body, x, y, z) before use.
-This is the safe first step: the skips are simply off under lockstep. The follow-up (ruling D6) re-enables far-skip and LOD there on the sorted, shared foci.
+Step 2 (#333) gates the switches marked yes below: lockstep pins RAYLIBGAME_STEADY_NET to its 5.0 cm/s default and RAYLIBGAME_STEADY_SNAPSHOT off, and the focus set is sorted by (body, x, y, z) before use.
+Step 2b (ruling D6) re-enables RAYLIBGAME_CPU_FAR and RAYLIBGAME_CPU_LOD under lockstep: their skips read only the shared foci (the focus source), quantised to the 0.25 m kFocusQuantumMetres lattice and then sorted, so every peer makes the same skip decision on the same sim step (water.gotcha-cpu-focus-lockstep). RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 restores the step-2 safe path that forces both skips off.
 The in-code allowlist is Fluid_SimSwitches() in src/engine/fluid.cpp, and the FluidSimSwitchAudit unit test keeps
 this table current: a new unlisted read in either file fails it.
 
@@ -18,12 +18,13 @@ this table current: a new unlisted read in either file fails it.
 | FLUID_CPU_FULLFIRST | off | the tick's first CPU substep runs every cell (A/B) | no | no |
 | FLUID_NOADVECT | on | the GPU step's advection pass | yes | no |
 | RAYLIBGAME_BENCH_FOCUS_OFFSET | 0.0 | metres of the bench basin's focus offset | no | no |
-| RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes |
-| RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes |
+| RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
+| RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_SLOTS | off | persistent CPU slots, #3651; off until the A/B | no | no |
 | RAYLIBGAME_FILM_HOLD | 300 steps | how long a brick's films stay drawn after moving | no | no |
 | RAYLIBGAME_GEN_ORIGINAL_GROUND | on | generated water judged over the original ground (#1520) | yes | no |
 | RAYLIBGAME_LOAD_PROFILE | off | prints how long a load waited for the running step | no | no |
+| RAYLIBGAME_LOCKSTEP_SHARED_SKIPS | on | lockstep runs CPU far-skip and LOD on the quantised, sorted shared foci; =0 forces both off (#4002 safe path) | yes | no |
 | RAYLIBGAME_RIVERFLOW_LOG | off | diagnostics: each reach's measure once a second | no | no |
 | RAYLIBGAME_RIVERFLOW_WALL | off | the old per-wall-second outflow measure (A/B) | no | no |
 | RAYLIBGAME_SOAK | off | soil sampling and film drying, #3681 | yes | no |
