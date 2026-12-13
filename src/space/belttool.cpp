@@ -65,8 +65,20 @@ Plot* PlotById(Planetoid* body, uint32_t id) { return body && body->plots ? body
 // Pure parts
 // ---------------------------------------------------------------------------------------------
 
-std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis, int* lastAxis) {
+std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis, int* lastAxis, bool lift) {
     if (a == b) return {};
+    if (lift && b.y != a.y) { // (#3997) a lift: b keeps its layer, one axis per segment
+        if (a.x == b.x && a.z == b.z) {
+            if (firstAxis) *firstAxis = 1;
+            if (lastAxis) *lastAxis = 1;
+            return { a, b };
+        }
+        const int haxis = a.x == b.x ? 2 : a.z == b.z ? 0 : (xFirst ? 0 : 2);
+        if (firstAxis) *firstAxis = haxis;
+        if (lastAxis) *lastAxis = 1;
+        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : a.z == b.z ? CInt3{ b.x, a.y, a.z } : (xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z });
+        return { a, corner, b };
+    }
     b.y = a.y; // one floor layer
     if (a.x == b.x || a.z == b.z) {
         const int axis = a.x == b.x ? 2 : 0;
@@ -103,10 +115,11 @@ CInt3 BeltTool_SnapEnd(const Plot& plot, CInt3 p, int axis, int sign, bool start
     return q;
 }
 
-std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst) {
+std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst, bool lift) {
     int fa = 0, la = 0;
-    std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la);
+    std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la, lift);
     if (pts.size() < 2) return pts;
+    if (lift && a.y != b.y) return pts; // (#3997) a lift route: no machine snapping (SnapEnd is x/z only); a lifted end on a machine is a later step
     const size_t n = pts.size();
     const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
     const int s1 = Get(pts[n - 1], la) > Get(pts[n - 2], la) ? 1 : -1;
@@ -606,6 +619,29 @@ TEST(BeltTool, CheckRefusesFloatingCrossingAndPartCells) {
     EXPECT_EQ(BeltTool_RunAt(t.plot, { 20, 0, 32 }), 0);
     run.points = { { 0, 0, -16 }, { 400, 0, -16 } };
     EXPECT_FALSE(BeltTool_Check(t.plot, run, [](CInt3 c) { return c.y < 0; }).ok) << "longer than 32 cells";
+}
+
+TEST(BeltTool, LiftRoutesKeepTheRaisedEnd) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 24, 0, 24 }, { 24, 8, 24 }, true, &fa, &la, true), (std::vector<CInt3>{ { 24, 0, 24 }, { 24, 8, 24 } }));
+    EXPECT_EQ(fa, 1);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true, nullptr, nullptr, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 8, 24 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 } })); // without the flag: the old flattening
+}
+
+TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
+    TwoChests t;
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Plan(t.plot, { 0, 0, 24 }, { 24, 8, 24 }, true, true);
+    ASSERT_EQ(run.points.size(), 3u);
+    EXPECT_EQ(run.points.back(), (CInt3{ 24, 8, 24 })) << "the free end one cell (8 slots) up";
+    const ConduitPlaceResult up = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(up.ok) << up.why; // the cube floor supports the lowest cell
+    run.points = BeltTool_Plan(t.plot, { 0, 0, 24 }, { 24, -8, 24 }, true, true);
+    ASSERT_EQ(run.points.size(), 3u);
+    const ConduitPlaceResult down = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_FALSE(down.ok) << "lowered below the cube floor: nothing supports it";
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
