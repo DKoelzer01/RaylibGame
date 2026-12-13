@@ -3,6 +3,7 @@
 #include "llm/llm_lora.h"
 
 #include <cmath>
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -317,6 +318,193 @@ bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, con
     return true;
 }
 
+// dx += W^T dy for one dense projection.
+static void TrainMatVecT(const LlmMat& w, const float* dy, float* dx) {
+    std::vector<float> buf(w.rowLen);
+    for (uint64_t r = 0; r < w.rows; ++r) {
+        Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, buf.data());
+        for (uint64_t c = 0; c < w.rowLen; ++c) dx[c] += buf[c] * dy[r];
+    }
+}
+
+// Accumulate the backward pass of Llm_RmsNorm into dx.
+static void TrainRmsNormGrad(const float* dy, const float* x, const float* w, uint32_t n, float eps, float* dx) {
+    float ss = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) ss += x[i] * x[i];
+    const float s = 1.0f / sqrtf(ss / (float)n + eps);
+    float dot = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) dot += w[i] * dy[i] * x[i];
+    const float coef = s * s * s * dot / (float)n;
+    for (uint32_t i = 0; i < n; ++i) dx[i] += s * w[i] * dy[i] - coef * x[i];
+}
+
+// Accumulate gradients of the f32 LoRA matrices for y += scale * B (A x).
+static void TrainLoraGrad(const LlmTrainMat& mat, const float* dy, const float* x, float sc, LlmTrainGrad* g) {
+    const uint32_t r = mat.rank, in = mat.inDim, out = mat.outDim;
+    std::vector<float> t(r), e(out, 0.0f);
+    for (uint32_t i = 0; i < r; ++i) {
+        float acc = 0.0f;
+        for (uint32_t c = 0; c < in; ++c) acc += mat.a[i * in + c] * x[c];
+        t[i] = acc;
+    }
+    for (uint32_t o = 0; o < out; ++o) {
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < r; ++i) acc += mat.b[o * r + i] * dy[i];
+        e[o] = acc;
+    }
+    for (uint32_t o = 0; o < out; ++o) {
+        for (uint32_t i = 0; i < r; ++i) {
+            g->gb[o * r + i] += sc * dy[o] * t[i];
+        }
+    }
+    for (uint32_t i = 0; i < r; ++i) {
+        for (uint32_t c = 0; c < in; ++c) {
+            g->ga[i * in + c] += sc * e[i] * x[c];
+        }
+    }
+}
+
+// Apply the inverse of Llm_Rope to one head.
+static void TrainRopeBack(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
+    const uint32_t half = headDim / 2;
+    for (uint32_t i = 0; i < half; ++i) {
+        const float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
+        const float theta = (float)pos * freq;
+        const float c = cosf(theta);
+        const float s = sinf(theta);
+        const uint32_t p0 = interleaved ? 2 * i : i;
+        const uint32_t p1 = interleaved ? 2 * i + 1 : i + half;
+        const float x0 = v[p0];
+        const float x1 = v[p1];
+        v[p0] = x0 * c + x1 * s;
+        v[p1] = -x0 * s + x1 * c;
+    }
+}
+
+bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, LlmTrainGrads* grads) {
+    if (grads == nullptr || c.T < 2 || tokens.size() != c.T || m.nLayers == 0 || st.layers.size() != m.nLayers) return false;
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        if (!m.layers[l].qNorm.empty() || !m.layers[l].kNorm.empty()) return false;
+    }
+
+    const size_t T = c.T;
+    const uint32_t H = m.hidden;
+    const uint32_t F = m.ffn;
+    const uint32_t D = m.headDim;
+    const uint32_t N = m.nHeads;
+    const uint32_t K = m.nKvHeads;
+    const uint32_t kvDim = K * D;
+    const uint32_t G = N / K;
+    const size_t ND = static_cast<size_t>(N) * D;
+    const size_t TP = T + 1;
+    const float sc = st.scale;
+    const float resid = m.residScale;
+    const float attn = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf((float)D);
+
+    grads->layers.assign(m.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads->layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads->layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+
+    std::vector<float> dh(T * H, 0.0f), dho(H), ddn(H), dxh(m.vocab), dxn(H), r(H), do_(H);
+    std::vector<float> dg(F), du(F), da(F), dattn(ND);
+    std::vector<float> dq(T * ND, 0.0f), dk(T * kvDim, 0.0f), dv(T * kvDim, 0.0f);
+    std::vector<float> dpre(TP);
+
+    for (size_t t = 0; t + 1 < T; ++t) {
+        const float* row = &c.logits[t * m.vocab];
+        float mx = row[0];
+        for (uint32_t i = 1; i < m.vocab; ++i) mx = std::max(mx, row[i]);
+        float sum = 0.0f;
+        for (uint32_t i = 0; i < m.vocab; ++i) sum += expf(row[i] - mx);
+        for (uint32_t i = 0; i < m.vocab; ++i) dxh[i] = expf(row[i] - mx) / sum;
+        dxh[tokens[t + 1]] -= 1.0f;
+        for (uint32_t i = 0; i < m.vocab; ++i) {
+            dxh[i] /= (float)(T - 1);
+            if (m.logitScale != 0.0f) dxh[i] /= m.logitScale;
+        }
+        std::fill(dho.begin(), dho.end(), 0.0f);
+        TrainMatVecT(m.head, dxh.data(), dho.data());
+        TrainRmsNormGrad(dho.data(), &c.layers[m.nLayers - 1].hOut[t * H], m.outNorm.data(), H, m.eps, &dh[t * H]);
+    }
+
+    for (uint32_t li = 0; li < m.nLayers; ++li) {
+        const uint32_t l = m.nLayers - 1 - li;
+        const LlmLayer& L = m.layers[l];
+        const LlmTrainLayerCache& cl = c.layers[l];
+
+        std::fill(dq.begin(), dq.end(), 0.0f);
+        std::fill(dk.begin(), dk.end(), 0.0f);
+        std::fill(dv.begin(), dv.end(), 0.0f);
+        for (size_t t = 0; t < T; ++t) {
+            for (uint32_t i = 0; i < H; ++i) dho[i] = dh[t * H + i];
+            for (uint32_t i = 0; i < H; ++i) ddn[i] = resid * dho[i];
+            std::fill(da.begin(), da.end(), 0.0f);
+            TrainMatVecT(L.down, ddn.data(), da.data());
+            TrainLoraGrad(st.layers[l][6], ddn.data(), &cl.a[t * F], sc, &grads->layers[l][6]);
+            for (uint32_t i = 0; i < F; ++i) {
+                const float sg = 1.0f / (1.0f + expf(-cl.g[t * F + i]));
+                dg[i] = (sg + cl.g[t * F + i] * sg * (1.0f - sg)) * cl.u[t * F + i] * da[i];
+                du[i] = cl.g[t * F + i] * sg * da[i];
+            }
+            TrainLoraGrad(st.layers[l][4], dg.data(), &cl.xf[t * H], sc, &grads->layers[l][4]);
+            TrainLoraGrad(st.layers[l][5], du.data(), &cl.xf[t * H], sc, &grads->layers[l][5]);
+            std::fill(dxn.begin(), dxn.end(), 0.0f);
+            TrainMatVecT(L.gate, dg.data(), dxn.data());
+            TrainMatVecT(L.up, du.data(), dxn.data());
+            std::fill(r.begin(), r.end(), 0.0f);
+            TrainRmsNormGrad(dxn.data(), &cl.hAttn[t * H], L.ffnNorm.data(), H, m.eps, r.data());
+            for (uint32_t i = 0; i < H; ++i) dh[t * H + i] += r[i];
+
+            for (uint32_t i = 0; i < H; ++i) do_[i] = resid * dh[t * H + i];
+            std::fill(dattn.begin(), dattn.end(), 0.0f);
+            TrainMatVecT(L.o, do_.data(), dattn.data());
+            TrainLoraGrad(st.layers[l][3], do_.data(), &cl.attnOut[t * ND], sc, &grads->layers[l][3]);
+
+            for (uint32_t hq = 0; hq < N; ++hq) {
+                const uint32_t kvh = hq / G;
+                const float* probs = &cl.s[(t * N + hq) * TP];
+                for (size_t t2 = 0; t2 <= t; ++t2) {
+                    float acc = 0.0f;
+                    for (uint32_t d = 0; d < D; ++d) acc += dattn[hq * D + d] * cl.v[t2 * kvDim + kvh * D + d];
+                    dpre[t2] = acc;
+                }
+                float msum = 0.0f;
+                for (size_t t2 = 0; t2 <= t; ++t2) msum += probs[t2] * dpre[t2];
+                for (size_t t2 = 0; t2 <= t; ++t2) dpre[t2] = probs[t2] * (dpre[t2] - msum);
+                for (size_t t2 = 0; t2 <= t; ++t2) {
+                    for (uint32_t d = 0; d < D; ++d) {
+                        dv[t2 * kvDim + kvh * D + d] += probs[t2] * dattn[hq * D + d];
+                        dq[t * ND + hq * D + d] += attn * dpre[t2] * cl.k[t2 * kvDim + kvh * D + d];
+                        dk[t2 * kvDim + kvh * D + d] += attn * dpre[t2] * cl.q[t * ND + hq * D + d];
+                    }
+                }
+            }
+        }
+
+        for (size_t t = 0; t < T; ++t) {
+            for (uint32_t i = 0; i < N; ++i) TrainRopeBack(&dq[t * ND + i * D], D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < K; ++i) TrainRopeBack(&dk[t * kvDim + i * D], D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+            std::fill(dxn.begin(), dxn.end(), 0.0f);
+            TrainLoraGrad(st.layers[l][0], &dq[t * ND], &cl.xn[t * H], sc, &grads->layers[l][0]);
+            TrainMatVecT(L.q, &dq[t * ND], dxn.data());
+            TrainLoraGrad(st.layers[l][1], &dk[t * kvDim], &cl.xn[t * H], sc, &grads->layers[l][1]);
+            TrainMatVecT(L.k, &dk[t * kvDim], dxn.data());
+            TrainLoraGrad(st.layers[l][2], &dv[t * kvDim], &cl.xn[t * H], sc, &grads->layers[l][2]);
+            TrainMatVecT(L.v, &dv[t * kvDim], dxn.data());
+            const float* hIn = l == 0 ? &c.emb[t * H] : &c.layers[l - 1].hOut[t * H];
+            std::fill(r.begin(), r.end(), 0.0f);
+            TrainRmsNormGrad(dxn.data(), hIn, L.attnNorm.data(), H, m.eps, r.data());
+            for (uint32_t i = 0; i < H; ++i) dh[t * H + i] += r[i];
+        }
+    }
+
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
@@ -419,5 +607,62 @@ TEST(LlmTrain, ForwardMatchesEngineBitwise) {
     EXPECT_FALSE(Llm_TrainForward(m, st, &kvb, bad, &cb));
     EXPECT_FALSE(cb.ok);
     EXPECT_EQ(kvb.len, 0u);
+}
+
+TEST(LlmTrain, BackwardMatchesFiniteDifference) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &buf, &err)) << err;
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+    LlmModel m;
+    ASSERT_TRUE(Llm_ModelLoad(f, &m, &err)) << err;
+
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(m, 4, 11, &st));
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            for (size_t i = 0; i < st.layers[l][s].b.size(); ++i) {
+                st.layers[l][s].b[i] = 0.01f * static_cast<float>(static_cast<int>(i % 13) - 6);
+            }
+        }
+    }
+
+    std::vector<int32_t> tokens(12);
+    for (int i = 0; i < 12; ++i) tokens[i] = 10 + i;
+    auto lossOf = [&m, &tokens](const LlmTrainState& s2) {
+        LlmKv kv;
+        Llm_KvInit(m, &kv, false);
+        LlmTrainCache cc;
+        EXPECT_TRUE(Llm_TrainForward(m, s2, &kv, tokens, &cc));
+        float loss = 0.0f;
+        for (size_t t = 0; t + 1 < tokens.size(); ++t) {
+            loss += Llm_TrainCrossEntropy(&cc.logits[t * m.vocab], m.vocab, tokens[t + 1]);
+        }
+        return loss / static_cast<float>(tokens.size() - 1);
+    };
+
+    LlmKv kv;
+    Llm_KvInit(m, &kv, false);
+    LlmTrainCache c;
+    ASSERT_TRUE(Llm_TrainForward(m, st, &kv, tokens, &c));
+    LlmTrainGrads g;
+    ASSERT_TRUE(Llm_TrainBackward(m, st, tokens, c, &g));
+
+    const struct { uint32_t l, s; bool isB; size_t i; } cases[] = {
+        {1, 4, false, 100}, {0, 0, true, 200}, {1, 6, false, 500}
+    };
+    for (const auto& test : cases) {
+        std::vector<float>& w = test.isB ? st.layers[test.l][test.s].b : st.layers[test.l][test.s].a;
+        const float orig = w[test.i];
+        w[test.i] = orig + 0.02f;
+        const float lp = lossOf(st);
+        w[test.i] = orig - 0.02f;
+        const float lm = lossOf(st);
+        w[test.i] = orig;
+        const float fd = (lp - lm) / 0.04f;
+        const float ana = test.isB ? g.layers[test.l][test.s].gb[test.i] : g.layers[test.l][test.s].ga[test.i];
+        EXPECT_NEAR(fd, ana, 1e-2f * (1.0f + fabsf(fd)));
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
