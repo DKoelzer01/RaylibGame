@@ -43,7 +43,7 @@ status: reviewed
 **Who uses it, seen in code:** the CPU fluid step is one job (`JobTag::Fluid`, priority -0.5, started by the main
 thread) that fans out with `ParallelParts` at -3.0 (fluid.cpp, fluidkernel.cpp). Other callers' priorities: read them.
 
-**Fan-out cost of one CPU fluid tick (#747).** A CPU tick fans out about fifteen times: the slot-table pack and
+**Fan-out cost of one CPU fluid tick (#747).** A CPU tick fans out about fifteen times (12 `RunPass` + `BeginTick` + pack/unpack, then the publish passes on top): the slot-table pack and
 unpack (`ParallelSlots`, fluid.cpp), `FluidKernel::BeginTick`, four `RunPass` per substep over `kSubsteps` substeps
 (fluidkernel.cpp), and the publish passes (fluid.cpp). Each fan-out ends in the caller's barrier wait. With the pool
 at its cap (`CpuThreads() - 1` workers, jobsystem.cpp) and `ParallelParts` called from inside a pool job (the fluid

@@ -77,7 +77,7 @@ private:
 // (#747) Bounded-backoff spin wait, the shape both ParallelParts' barrier and Fluid::WaitIdle used: yield up to
 // kBackoffYields times, then sleep in 50 microsecond steps until done(). Returns the yields executed before done()
 // was true (64 means it slept instead of spinning). It only waits - who runs what never changes.
-inline int SpinWaitBackoff(const std::function<bool()>& done) {
+template <class Done> inline int SpinWaitBackoff(Done&& done) { // a template: no std::function heap allocation per barrier
     constexpr int kBackoffYields = 64;
     for (int i = 0; i < kBackoffYields; ++i) {
         if (done()) return i;
