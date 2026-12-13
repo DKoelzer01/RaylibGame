@@ -785,6 +785,7 @@ struct Pass {
             if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
             if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c)); // a sink's net intake (#656, #875: the columns counted none)
             if (fl & SOURCE) nf = (int)TG(c);
+            else if (p.filmEvap && nf > 0 && nf < p.filmEvapUnits && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = 0; // films below the depth evaporate (#3681)
             else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
             // Changed against the cell before this substep (A, as the face rules compare), not after the vertical pass: water
             // that only fell inside a brick left it unflagged, so the unpack skipped it and the fall was lost (#680: the leak
@@ -844,6 +845,7 @@ struct Pass {
         // counts against.
         if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c));
         if (fl & SOURCE) nf = (int)TG(c);
+        else if (p.filmEvap && nf > 0 && nf < p.filmEvapUnits && moving == 0u && onGround(slot, x, y, z)) nf = 0; // films below the depth evaporate (#3681)
         else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && moving == 0u && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
         const uint32_t old = outC[gi];
         const uint32_t res = Pack((uint32_t)nf, (fl & 31u) | (kind << 5), c);
@@ -1535,5 +1537,34 @@ TEST(FluidKernel, SolidCellFacePStaysZero) {
         EXPECT_EQ(0, memcmp(&g.faceP[i], &zero, sizeof(Vec4))) << "solid cell " << i << " carries face momentum";
     }
     EXPECT_GT(solidSeen, 0) << "fixture has no solid cells; the check would be vacuous";
+}
+// Film evaporation (#3681): a uniform 10-unit film rests on the floor.
+static Grid FilmGrid(int fill) {
+    Grid g;
+    g.resize(1);
+    g.processed[0] = 1;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) g.a[Idx(x, y, 0)] = Cell(0, kSolidFlag);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) g.a[Idx(x, y, 1)] = Cell((uint32_t)fill);
+    g.b = g.a;
+    return g;
+}
+
+TEST(FluidKernel, FilmBelowTheDepthEvaporatesAndTheSwitchKeepsIt) {
+    Params p = WaterParams();
+    EXPECT_EQ(p.filmEvapUnits, 20);
+    p.filmEvap = false;
+    Grid g = FilmGrid(10);
+    RunSubsteps(g, p, 30); // the uniform film rests; old rule: 10 is not < minSpread 10
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 10u) << "cell " << x << ", " << y;
+    p.filmEvap = true;
+    g = FilmGrid(10);
+    RunSubsteps(g, p, 30);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 0u) << "cell " << x << ", " << y;
+    g = FilmGrid(25); // the depth gates it
+    RunSubsteps(g, p, 30);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 25u) << "cell " << x << ", " << y;
 }
 #endif

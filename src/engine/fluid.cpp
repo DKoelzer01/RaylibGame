@@ -3018,6 +3018,7 @@ static void CpuTickPersistent(int n) {
     p.dt = kGpuSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
+    static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
@@ -3025,6 +3026,7 @@ static void CpuTickPersistent(int n) {
     else FluidKernel::BeginTick(g, list, cpuHigh);
     for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
         FluidKernel::Substep(g, p, list);
     }
     // Unpack, as the GPU readback (GpuTick 1.).
@@ -3168,6 +3170,7 @@ void CpuTick(int n) {
     p.dt = kGpuSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
+    static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
@@ -3176,6 +3179,7 @@ void CpuTick(int n) {
     TickMark();
     for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
         FluidKernel::Substep(g, p, list);
     }
     TickMark();
@@ -4666,7 +4670,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
     // The FluidSimSwitchAudit companion test fails on a new unlisted read in either file.
     static const char* kSimSwitches[] = {
         "FLUID_ADVECT_Q", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_NOADVECT",
-        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
+        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
         "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
@@ -5669,6 +5673,39 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], b[1]) << "and after 30 CPU ticks";
     EXPECT_NE(a[0], c[0]) << "one changed cell differs";
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
+}
+
+// (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
+// the switch adds no clock, no per-cell timer and no order of its own.
+TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
+    auto run = []() {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = kEvapEvery - 1; // the fire substep lands within the first few CpuTick calls
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        // A few films below the evap depth (0 02f: filmEvapUnits 20 units at 0.25 m cells): the candidates the fire
+        // substeps evaporate (#3681).
+        for (int x = 0; x < 4; ++x) bs[2]->fill[Idx(x, 4, 3)] = 10;
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return std::array<uint64_t, 2>{ h0, h1 };
+    };
+    const std::array<uint64_t, 2> a = run(), b = run();
+    EXPECT_EQ(a[0], b[0]) << "film evap keeps lockstep deterministic";
+    EXPECT_EQ(a[1], b[1]) << "film evap keeps lockstep deterministic";
 }
 
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {

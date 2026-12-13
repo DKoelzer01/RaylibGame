@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 44 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 45 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -21,6 +21,7 @@ this table current: a new unlisted read in either file fails it.
 | RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_SLOTS | off | persistent CPU slots, #3651; off until the A/B | no | no |
+| RAYLIBGAME_FILM_EVAP | on | films below 2 cm evaporate on the evap schedule, CPU kernel, #3681 | yes | no |
 | RAYLIBGAME_FILM_HOLD | 300 steps | how long a brick's films stay drawn after moving | no | no |
 | RAYLIBGAME_GEN_ORIGINAL_GROUND | on | generated water judged over the original ground (#1520) | yes | no |
 | RAYLIBGAME_LOAD_PROFILE | off | prints how long a load waited for the running step | no | no |
