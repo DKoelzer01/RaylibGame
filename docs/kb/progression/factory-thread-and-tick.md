@@ -4,11 +4,11 @@ title: The factory thread and what one tick does
 kind: subsystem
 area: progression
 topics: [factory, threads, determinism]
-sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:ApplyLayout, src/engine/factory.h:Sync, "#997", "#1524", "src/space/main.cpp"]
+sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:ApplyLayout, src/engine/factory.h:Sync, "#997", "#1524", src/space/main.cpp]
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 <sha> p3564-edit-cards-966-970
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per

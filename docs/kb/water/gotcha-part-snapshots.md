@@ -8,7 +8,7 @@ sources: [src/engine/fluid.cpp:UpdatePartSnaps, src/engine/fluid.cpp:BuildPlotSn
 paths: [src/engine/fluid.cpp, src/engine/plots.cpp, src/engine/plotmicro.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 56741e9 p3564-edit-cards-966-970
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: draft
 ---
 `UpdatePartSnaps` (main thread, every 25 ms tick) copies each plot's solid cells into `PlotSnap` sets that classification jobs read through `shared_ptr<const ...>`. Since #3652 it is incremental: unchanged plots share the pointer, a plot-id map replaces the linear match, and changed plots take only the sections the plot's change ring delivered (full rebuild when the ring lost entries).

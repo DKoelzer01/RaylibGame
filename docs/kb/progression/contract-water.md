@@ -9,7 +9,7 @@ sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWa
 paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 56741e9 p3564-edit-cards-966-970
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
 Water in the world (cells, kinds, flow) is Water's (`water.overview`, `water.contract-gameplay-queries`). Water inside

@@ -4,11 +4,11 @@ title: Foliage and wind: grass tufts, tree tiles, and the one wind field
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
-sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, "src/engine/world.cpp:SyncGrassBlockers"]
-paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, "src/engine/world.cpp"]
+sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers]
+paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 <sha> p3564-edit-cards-966-970
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
 Nothing about plants is stored except removals: placement is a pure function of the seed (and terrain edits).
