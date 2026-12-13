@@ -432,6 +432,17 @@ TEST(ResearchGate, OnItGatesWhatANodeUnlocksUntilTheNodeIsDone) {
     EXPECT_TRUE(ResearchGate_PartAllowed(s, PartType::BlastFurnace));
 }
 
+TEST(ResearchGate, TubeRecipeIsGatedByTheFiltersNode) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    GateOn on;
+    ASSERT_NE(ResearchGate_NodeForRecipe("tube"), nullptr) << "filters must name recipe:tube";
+    EXPECT_EQ(ResearchGate_NodeForRecipe("tube")->id, "filters");
+    ResearchState s; // nothing researched
+    EXPECT_FALSE(ResearchGate_RecipeAllowed(s, "tube")) << "node filters gates recipe:tube; the team has not done it";
+    s.done.insert("filters");
+    EXPECT_TRUE(ResearchGate_RecipeAllowed(s, "tube"));
+}
+
 TEST(ResearchGate, TheShippedMilestonesLoadAndValidate) {
     ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
     EXPECT_EQ(ResearchGate_ValidateMilestones(), "");

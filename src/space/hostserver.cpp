@@ -3913,16 +3913,18 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
 }
 
-// (#1695) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. "gunpowder" stands in for a
-// gated tube item: node gunpowder unlocks recipe:gunpowder, so an unresearched team is refused.
+// (#1695, #3770) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. Node filters (tier 4,
+// logistics) names recipe:tube, so a fresh team is refused tubes; "gunpowder" stands in for another gated item.
 TEST(HostBuild, TheTubeNetGateFollowsTheTubeItemNotTheConveyorPart) {
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
     const bool was = ResearchGate_On();
     ResearchGate_SetOn(true);
     ResearchState team; // nothing researched
-    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "no node unlocks recipe:tube: a fresh team may lay tubes";
+    EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "node filters gates recipe:tube; a fresh team may not lay tubes";
     EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "gunpowder", team)) << "node gunpowder gates recipe:gunpowder; the team has not done it";
     EXPECT_EQ(NetBeltGateAllowed(ConduitKind::Belt, "conveyor", team), ResearchGate_PartAllowed(team, PartType::Conveyor)) << "the belt path is unchanged";
+    team.done.insert("filters");
+    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "filters done: the team may lay tubes";
     ResearchGate_SetOn(was);
 }
 
