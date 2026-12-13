@@ -3379,6 +3379,63 @@ std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
         }
     return site;
 }
+// Dam-break scene: 14 x 5 x 9 bricks of 4 m; reservoir (bi 0..5), wall (bi == 6) with `outlets` 2 m holes, clamped 1..6.
+std::unique_ptr<Site> BenchSceneDam(int outlets) {
+    const int o = std::clamp(outlets, 1, 6);
+    auto site = std::make_unique<Site>();
+    site->index = (int)sites.size();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    std::vector<std::vector<std::vector<Brick*>>> bs(14, std::vector<std::vector<Brick*>>(5, std::vector<Brick*>(9)));
+    for (int bk = 0; bk < 9; ++bk)
+        for (int bj = 0; bj < 5; ++bj)
+            for (int bi = 0; bi < 14; ++bi) {
+                auto up = std::make_unique<Brick>();
+                up->bi = bi; up->bj = bj; up->bk = bk;
+                up->keepFill = false; up->displace = false;
+                const bool wall = (bi == 6 && bk >= 1 && bk <= 8);
+                if (bk == 0 || wall) // the floor, or the wall
+                    for (int z = 0; z < B; ++z)
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) up->flags[Idx(x, y, z)] = kSolid;
+                if (wall)
+                    for (int i = 0; i < o; ++i)
+                        if (bk == 2 + i) // a hole: one 2 m band, cells z 4..11, every x and y
+                            for (int z = 4; z <= 11; ++z)
+                                for (int y = 0; y < B; ++y)
+                                    for (int x = 0; x < B; ++x) {
+                                        int c = Idx(x, y, z);
+                                        up->flags[c] = kDug;
+                                        up->fill[c] = 0;
+                                    }
+                if (bi >= 0 && bi <= 5 && bk >= 1 && bk <= 7) // the reservoir's water: whole bricks
+                    for (int z = 0; z < B; ++z)
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) {
+                                int c = Idx(x, y, z);
+                                up->flags[c] = kDug;
+                                up->fill[c] = 255;
+                            }
+                bs[bi][bj][bk] = up.get();
+                s.bricks[Key(bi, bj, bk)] = std::move(up);
+            }
+    const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+    for (int bk = 0; bk < 9; ++bk)
+        for (int bj = 0; bj < 5; ++bj)
+            for (int bi = 0; bi < 14; ++bi) {
+                Brick* b = bs[bi][bj][bk];
+                b->ready = true;
+                b->active = true;
+                for (int f = 0; f < 6; ++f) {
+                    const int ni = bi + d[f][0], nj = bj + d[f][1], nk = bk + d[f][2];
+                    if (ni < 0 || ni >= 14 || nj < 0 || nj >= 5 || nk < 0 || nk >= 9) continue;
+                    Brick* nb = bs[ni][nj][nk];
+                    b->nbr[f] = nb;
+                    nb->nbr[f ^ 1] = b; // both ways, as Site::ensure does
+                }
+            }
+    return site;
+}
 long long BenchVolume(const Site& s) { // every brick's fill units summed (LodRig::Total, 4592)
     long long t = 0;
     for (const auto& kv : s.bricks) for (uint8_t f : kv.second->fill) t += f;
@@ -6091,6 +6148,52 @@ TEST(FluidCpuSteady, ChannelFlowTurnsSteadyAndClears) {
     for (int t = 0; t < 800; ++t) { RunJob(); steadyAgain = steadyAgain || bs->steady; }
     EXPECT_FALSE(steadyAgain) << "steady after the pour stopped";
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+TEST(FluidCpuDam, SceneBuilds) {
+    { // six outlets
+        std::unique_ptr<Site> site = BenchSceneDam(6);
+        Site& s = *site;
+        EXPECT_EQ(s.bricks.size(), (size_t)630) << "14 x 5 x 9 bricks";
+        EXPECT_EQ(BenchVolume(s), 210LL * 4096 * 255) << "reservoir fill units";
+        EXPECT_TRUE(s.find(0, 0, 0)->flags[Idx(0, 0, 0)] & kSolid); // the floor
+        EXPECT_TRUE(s.find(6, 0, 1)->flags[Idx(0, 0, 0)] & kSolid);
+        EXPECT_TRUE(s.find(6, 0, 8)->flags[Idx(0, 0, 0)] & kSolid);
+        Brick* hole = s.find(6, 2, 2);
+        ASSERT_TRUE(hole);
+        for (int z = 4; z <= 11; ++z)
+            for (int x = 0; x < B; ++x)
+                for (int y = 0; y < B; ++y) EXPECT_FALSE(hole->flags[Idx(x, y, z)] & kSolid) << "cell z " << z;
+        EXPECT_EQ(hole->fill[Idx(0, 0, 4)], 0) << "the hole holds no water";
+        EXPECT_TRUE(hole->flags[Idx(0, 0, 3)] & kSolid);
+        EXPECT_TRUE(hole->flags[Idx(0, 0, 12)] & kSolid);
+        Brick* wet = s.find(3, 2, 4);
+        ASSERT_TRUE(wet);
+        EXPECT_FALSE(wet->flags[Idx(7, 8, 0)] & kSolid); // reservoir water
+        EXPECT_EQ(wet->fill[Idx(7, 8, 0)], 255);
+        Brick* low = s.find(0, 0, 1);
+        ASSERT_TRUE(low);
+        EXPECT_EQ(low->nbr[5], s.find(0, 0, 2));
+        EXPECT_EQ(low->nbr[1], s.find(1, 0, 1));
+        EXPECT_EQ(s.find(6, 0, 3)->nbr[4], s.find(6, 0, 2));
+    }
+    { // two outlets
+        std::unique_ptr<Site> site = BenchSceneDam(2);
+        Site& s = *site;
+        Brick* open = s.find(6, 4, 2); // outlet 0
+        ASSERT_TRUE(open);
+        for (int z = 4; z <= 11; ++z)
+            for (int x = 0; x < B; ++x)
+                for (int y = 0; y < B; ++y) EXPECT_FALSE(open->flags[Idx(x, y, z)] & kSolid) << "cell z " << z;
+        Brick* open1 = s.find(6, 4, 3); // outlet 1, one row up
+        ASSERT_TRUE(open1);
+        for (int z = 4; z <= 11; ++z)
+            EXPECT_FALSE(open1->flags[Idx(0, 0, z)] & kSolid) << "cell z " << z;
+        Brick* next = s.find(6, 4, 4); // outlet 2, absent: solid in full
+        ASSERT_TRUE(next);
+        for (int z = 0; z < B; ++z)
+            EXPECT_TRUE(next->flags[Idx(0, 0, z)] & kSolid) << "cell z " << z;
+    }
 }
 
 // The kernel's accumulation is pinned by FluidKernel.CarryKeepsEveryUnit
