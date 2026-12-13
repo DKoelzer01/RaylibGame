@@ -1,0 +1,67 @@
+#pragma once
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+// Stand-in trader (#3212): data record and pure trade logic. No GL. Money is int64 copper.
+// Price band per item: lo = max(1, price/2), hi = price + price/2.
+struct TraderStockEntry {
+    std::string item;         // id as in resources/data/items.txt
+    int64_t priceCopper = 0;  // base price per unit, 1..99999
+    int64_t stock = 0;        // units carried, >= 1
+};
+struct TraderRecord {
+    std::string name;
+    std::vector<TraderStockEntry> stock;  // unique item ids
+    const TraderStockEntry* Find(const std::string& item) const {
+        for (const TraderStockEntry& e : stock) if (e.item == item) return &e;
+        return nullptr;
+    }
+};
+// Parses the stock file: skip blank lines and lines starting with '#'. "trader <name>" exactly once,
+// name non-empty. "item <id> <price> <qty>" exactly 4 tokens, price 1..99999, qty 1..999,
+// no duplicate item id. false + *err (short reason) on any violation or unreadable file.
+bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err);
+
+// Ctx table in stock order: {"items":[{"id":..,"side":"sell","qty":<stock>,"lo":<lo>,"hi":<hi>},...]}
+// side always "sell". Bands: lo = max(1, price/2), hi = price + price/2.
+std::string Trader_BuildCtxJson(const TraderRecord& trader);
+
+struct TraderTradeResult {
+    bool ok = false;
+    std::string reason;   // rejection reason when !ok
+    int64_t price = 0;
+    int64_t qty = 0;
+};
+// Parses replyText (3-line trade text) via Ai_ParseTradeText ("llm/aischema.h"), applies the deal:
+// sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
+// copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
+// ("no deal"); item not in stock ("item not in stock"); sell qty > stock ("not enough stock");
+// price outside lo..hi ("price outside band"); sell total > copper ("not enough copper").
+// AiJson numbers are doubles: check IsInt(), cast static_cast<int64_t>.
+TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
+                                    std::map<std::string, int64_t>* playerItems,
+                                    const std::string& replyText);
+
+// True when env flag RAYLIBGAME_TRADER_LLM is set (EnvFlagOr's default false).
+// Off (default): no Llm_Submit call at all; the trader answers with the schema fallback.
+bool Trader_LlmEnabled();
+
+struct TraderReply {
+    std::string text;          // model reply or fallback
+    bool usedFallback = false;
+    std::string reason;        // validator reason when the model reply was rejected
+};
+// One request. LlmRequest: persona "trader <name>", one {role "user", content playerLine}, maxTokens 128,
+// deadlineSec 2.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 2.0 s elapsed
+// (Llm_Cancel). Fallback = AiSchema_Load("trade_reply", ...).fallback, the literal
+// "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
+// flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
+// ctx = parsed Trader_BuildCtxJson(trader)) fails.
+TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine);
+
+// Request then apply: usedFallback -> return {false, "trader refused", 0, 0}, no state change; else
+// Trader_ApplyTrade on the reply text. *reply gets the TraderReply.
+TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
+                                  std::map<std::string, int64_t>* playerItems,
+                                  const std::string& playerLine, TraderReply* reply);
