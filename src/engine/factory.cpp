@@ -2750,7 +2750,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     };
     v.input = list(m.in.data(), InSlots(m));
     v.output = list(m.out, kSlots);
-    for (int i = 0; i < InSlots(m); ++i) { v.inSlots.push_back({ !Empty(m.in[i]) ? tables.name(m.in[i].item) : std::string(), m.in[i].count }); v.inCenti.push_back(m.in[i].centi); v.inData.push_back(m.in[i].data); } // (#1102; #1446 data)
+    for (int i = 0; i < InSlots(m); ++i) { v.inSlots.push_back({ !Empty(m.in[i]) ? tables.name(m.in[i].item) : std::string(), m.in[i].count }); v.inCenti.push_back(m.in[i].centi); v.inData.push_back(m.in[i].data); v.inFresh.push_back(m.in[i].freshLeft); } // (#1102; #1446 data; #3906 fresh)
     if (m.type != PartType::Chest) for (int i = 0; i < kSlots; ++i) { v.outSlots.push_back({ m.out[i].count > 0 ? tables.name(m.out[i].item) : std::string(), m.out[i].count }); v.outData.push_back(m.out[i].count > 0 ? m.out[i].data : std::string()); } // (#1446 2c)
     if (Def(m.type).power == Power::Rotation) { // (#1269)
         v.rotation = true;
@@ -6744,6 +6744,26 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ps = FindPlot(9, 5);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(FactoryView, ChestFreshnessReachesThePublishedView) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(5, { { PartType::Chest, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    int b = 0;
+    InsertInto(ps->machines[0], tables.item("raw_meat"), 1, false, b);
+    ps->machines[0].in[0].freshLeft = 72000;
+    InsertInto(ps->machines[0], tables.item("dirt"), 1, false, b);
+    // in[1] keeps default freshLeft = -1
+    MachineView v;
+    FillView(*ps, 0, v);
+    EXPECT_EQ(v.inFresh.size(), v.inSlots.size());
+    EXPECT_EQ(v.inFresh[0], 72000) << "the aged stack's ticks reach the view";
+    EXPECT_EQ(v.inFresh[1], -1) << "an untracked stack stays -1";
     plots.clear(); plotIndexDirty = true;
 }
 #endif

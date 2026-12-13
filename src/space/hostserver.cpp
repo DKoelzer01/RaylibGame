@@ -33,6 +33,7 @@
 #include "microstamp.h"
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
+#include "dungeontraps.h"
 #include "plots.h"
 #include "machinetiers.h"
 #include "factory.h"
@@ -3508,6 +3509,31 @@ void Host_Update(Scene& world) {
     SendSnapshots(world);
     SendAnimals(world);   // (#334) and the animals near each player
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
+    { // (#3945) dungeon traps: feed the joined players' bodies and feet, then broadcast the host's trap effects to peers on that body
+        std::vector<DungeonTrapRemote> feed;
+        for (auto& [session, r] : remotes) {
+            uint64_t bodyNet; Vector3 local; double scale;
+            if (!RemoteLocal(r, bodyNet, local, scale)) continue;
+            Planetoid* b = Planetoid::findNet(bodyNet);
+            if (!b) continue;
+            feed.push_back(DungeonTrapRemote{ session, b, local, &r.survival, &r.player });
+        }
+        DungeonTraps_FeedRemotes(feed);
+        std::vector<MsgTrapFx> fx;
+        DungeonTraps_TakeFx(fx);
+        for (const MsgTrapFx& m : fx) {
+            NetWriter w; NetWrite(w, m);
+            for (const auto& [conn, p] : peers) {
+                if (!p.joined) continue;
+                auto rit = remotes.find(p.session);
+                if (rit == remotes.end()) continue;
+                uint64_t body; Vector3 at{}; double scale;
+                if (!RemoteLocal(rit->second, body, at, scale)) continue;
+                if (body != m.body) continue;
+                Net_Send(conn, w.bytes.data(), (int)w.bytes.size(), false);
+            }
+        }
+    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)

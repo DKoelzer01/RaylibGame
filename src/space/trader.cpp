@@ -137,6 +137,13 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
         }
     }
 
+    // Buy pays the player: the same lo..hi band caps the payout, checked before any mutation.
+    if (side == "buy" &&
+        (price < entry->priceCopper / 2 || price > entry->priceCopper + entry->priceCopper / 2)) {
+        result.reason = "price outside band";
+        return result;
+    }
+
     if (playerCopper) {
         if (side == "sell") *playerCopper -= total;
         else *playerCopper += total;
@@ -434,6 +441,26 @@ TEST(TraderApply, RejectsNoDeal) {
     EXPECT_EQ(trader.Find("egg")->stock, 32);
 }
 
+TEST(TraderApply, BuyRejectsPriceOutsideBand) {
+    TraderRecord trader = MakeRecord();  // egg: price 120, band lo 60 hi 180, stock 32
+    int64_t copper = 0;
+    std::map<std::string, int64_t> items = { {"egg", 5} };  // items check passes: 5 >= 3
+    TraderTradeResult result = Trader_ApplyTrade(trader, &copper, &items, "counter wry\nEggs run high today.\nbuy egg 3 99999\n");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(result.reason, "price outside band");
+    EXPECT_EQ(copper, 0);
+    EXPECT_EQ(items["egg"], 5);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+    result = Trader_ApplyTrade(trader, &copper, &items, "counter wry\nEggs run cheap today.\nbuy egg 3 10\n");
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(result.reason, "price outside band");
+    EXPECT_EQ(copper, 0);
+    EXPECT_EQ(items["egg"], 5);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
 namespace {
 void SetEnvVar(const std::string& name, const std::string& value) {
 #ifdef _WIN32
@@ -457,6 +484,34 @@ static TraderRecord MakeRec2() {
     return rec;
 }
 const char* const F = "deflect flat\nNot today, friend.\n-\n";
+void SetDevBackend(const std::string& cmd) {
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    SetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+}
+void ClearDevBackend() {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND");
+    UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
+}
+void RunRefusalCase(const std::string& cmd) {
+    SetDevBackend(cmd);
+    TraderRecord trader = MakeRec2();  // egg stock 32
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    TraderReply reply;
+    const TraderTradeResult result = Trader_Converse(trader, &copper, &items, "Hello", &reply);
+    ClearDevBackend();
+    EXPECT_TRUE(reply.usedFallback);
+    EXPECT_EQ(reply.text, F);
+    EXPECT_TRUE(reply.reason.empty());
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(result.reason, "trader refused");
+    EXPECT_EQ(copper, 100);
+    EXPECT_EQ(items.at("egg"), 1);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
 }  // namespace
 
 TEST(TraderRequest, DisabledByDefault) {
@@ -524,5 +579,42 @@ TEST(TraderRequest, ConverseRefusalNoStateChange) {
     ASSERT_NE(trader.Find("egg"), nullptr);
     EXPECT_EQ(trader.Find("egg")->stock, 32);
     EXPECT_TRUE(reply.usedFallback);
+}
+
+TEST(TraderConverse, ValidReplySettles) {
+#ifdef _WIN32
+    const std::string cmd = "echo {\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}";
+#else
+    const std::string cmd = "printf '%s' '{\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}'";
+#endif
+    TraderRecord trader = MakeRec2();  // egg: price 120, band lo 60 hi 180, stock 32
+    int64_t copper = 5000;
+    std::map<std::string, int64_t> items = { {"egg", 2} };
+    SetDevBackend(cmd);
+    TraderReply reply;
+    const TraderTradeResult result = Trader_Converse(trader, &copper, &items, "Hello", &reply);
+    ClearDevBackend();
+    EXPECT_FALSE(reply.usedFallback);
+    EXPECT_TRUE(reply.reason.empty());
+    EXPECT_EQ(reply.text, "offer warm\nTwo eggs for you.\nsell egg 2 120\n");
+    EXPECT_TRUE(result.ok) << result.reason;
+    EXPECT_EQ(result.price, 120);
+    EXPECT_EQ(result.qty, 2);
+    EXPECT_EQ(copper, 4760);
+    EXPECT_EQ(items["egg"], 4);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 30);
+}
+
+TEST(TraderConverse, FailedStatusFallsBack) {
+    RunRefusalCase("exit 7");  // transport fails -> LlmStatus::Failed
+}
+
+TEST(TraderConverse, TimeoutFallsBack) {
+#ifdef _WIN32
+    RunRefusalCase("ping -n 6 127.0.0.1 >nul");  // ~5 s: outlives the trader's 2 s window
+#else
+    RunRefusalCase("sleep 5");
+#endif
 }
 #endif
