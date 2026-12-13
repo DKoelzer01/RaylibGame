@@ -35,7 +35,6 @@ play, synchronous in lockstep).
 - Only **processed** bricks exchange water; a brick in the read-only ring is read, never written.
 - A pass writes only its own slot's cells, faces and flags; anything shared between threads uses integer atomics (the column limiter's `dem`,
   `cap`, pair codes), so the result does not depend on thread order.
-- The CPU twin's fan-out is parallel-safe: ownership plus barriers. `RunPass` strides slots across parts (`parts = max(1, min(n, CpuThreads()))`; one part owns each slot per fan-out, so its cells run single-threaded); cross-slot reads are data an earlier pass wrote, fenced by `ParallelParts` returning only when every part is done; cross-slot writes inside a pass are only commutative integer atomics (delta moves into `g.delta`, `dem` / `cap` counters, flux, face-wake flags). A refan-out or pass fusion (one fan-out per tick, #747) must keep the phase order, one-part-per-slot ownership, and cross-slot effects commutative or read-only - breaking any breaks the factory sim's determinism.
 - Every float the CPU must reproduce: divide with `divRN`, keep products in `precise` variables, store halfs with
   `packHalfRN` (never `packHalf2x16` alone, #2116).
 - Floats that depend on the site (gravity root, friction, `dt`, `units`, `hu`, `wakeUnits`) are computed on the host

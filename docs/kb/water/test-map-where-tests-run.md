@@ -32,6 +32,9 @@ A scenario's world and tags decide where it runs.
 - **Parity** (batch and full tiers, informational): `--scenario-parity fluid/flow 400` and `fluid/u-bend 400`.
 - Runner steps set `RAYLIBGAME_TIMING_GATES=0`: `timingLt` checks are judged on this PC only.
 
-**Known failures** (`known_failures.txt`; do not re-diagnose): `fluid/flow` "the water went to sleep" (#2631, ~75%
-of runs); `fluid/u-bend-off`, `-cpu` (#1168, by design); `frames/build-hold(-pose)` (#1759, ~10% of runs);
-`water/diagonal-corner` on null-GL only (#1773); `parity fluid/` and `bench: half:` (#968); `bench: flow: reached the channel end` (#1512, `--test-flow-sea`). `fluid/flow-meter` and `fluid/pond` are **not** lines here: they are local-only (tag `local`, run by name above), and their intermittent runner failures are tracked in issues (#1447), so a red run of either is not covered by this list.
+**Known failures** (`known_failures.txt`; do not re-diagnose): `fluid/flow` "the water went to sleep" (#2631 (fluid/flow sleep check));
+`fluid/u-bend-off`, `-cpu` (#1168, by design); `frames/build-hold-pose` (#3763); `bench: half:` (#968); water lines
+with an expiry date also cover `fluid/spring` (#1910), `frames/long-fall` (#2038), `fluid/slope-drain` (#3590) and
+`fluid/column-records-cpu` (#4041). Lines come and go (an earlier version of this card listed #1759, #1773, #1512 and
+`parity fluid/`, none of which is in the file now): check tools/ci/known_failures.txt for the current list.
+`fluid/flow-meter` and `fluid/pond` are tag `local` scenarios, not runner-tag ones: they reach the runner only named outright, are not lines in that file, and their intermittent failures are tracked in issues (#1447, #1131, #1407, #1835).

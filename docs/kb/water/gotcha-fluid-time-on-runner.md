@@ -13,7 +13,8 @@ status: reviewed
 ---
 Symptom: a fluid scenario is red on the deweyserver runner and green on this PC, or reads different numbers run to run.
 
-Cause: the runner's GPU fluid step is ~35x slower (#1447). A check after "N sim
+Cause: the runner's GPU fluid step is far slower than on this PC (#1447 (runner GPU fluid step ~150 ms a tick): the
+water ran at 25-70% of sim time when measured, and the speed varies between runs). A check after "N sim
 seconds" or a wall deadline sees water that has had far fewer steps than on this PC, or times out first.
 
 What to do:
@@ -24,6 +25,6 @@ What to do:
 - Never read the wall clock in a scenario: static check 11 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()` and
   the like (docs/notes/testing.md).
 - Before filing a game bug, read `scenario_history(name)`.
-- Known today: `fluid/flow` "the water went to sleep" fails ~75% on the runner (#2631 (fluid/flow sleep check on the
-  runner)); `fluid/flow-meter` and `fluid/pond` are local-only (#1447).
-- `fluid/flow-meter`'s paired steady-brick checks (#674) run in GPU mode only (CPU mode gets a note instead) and wait on `publishBrick`'s settle-window verdict: `winFlow`, the ticks in the `kSettleSteps` window where the GPU readback flagged the brick as changed, against `winTicks`, plus net flow past `kSteadyNet` and volume held. A loaded runner can lag that count, so the checks can be red without a water regression - and neither `fluid/flow-meter` nor `fluid/pond` is a line in `known_failures.txt`: a red run is not already known.
+- Known today: `fluid/flow` "the water went to sleep" is a known failure on the runner (#2631 (fluid/flow sleep check on the
+  runner); read the current pass rate in `tools/ci/known_failures.txt`); `fluid/flow-meter` and `fluid/pond` are
+  local-only (#1447) and not lines in that file, so a red run of either is not already known.
