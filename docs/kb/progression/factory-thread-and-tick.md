@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/e
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 kb-layout-core-3893i-p1
+verified: 2026-12-13 b5066816 kb-layout-core-3893i-p1
 status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per
