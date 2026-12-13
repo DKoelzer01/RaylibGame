@@ -339,6 +339,52 @@ struct Site {
     }
 };
 
+// (#3564) A plot's solid cells per section (key = floor(c / kSectionCells), as plots.cpp SectionOf): each section's cells
+// and the bbox of their centres are one immutable object shared by pointer between snapshots; an edit rebuilds only the
+// sections the ring delivered. Count, empty, flat iteration and equality work over the whole plot as the old flat set did.
+struct SectionSnap { std::shared_ptr<const std::unordered_set<Int3>> cells; Vector3 lo{}, hi{}; }; // lo/hi: bbox of cell centres (m, body-local)
+struct SnapSolid {
+    std::unordered_map<Int3, SectionSnap> secs; // a section without solid cells is not stored
+    static Int3 SectionOf(Int3 c) { // floor division by kSectionCells, as plots.cpp SectionOf
+        auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); };
+        return Int3{ fd(c.x), fd(c.y), fd(c.z) };
+    }
+    bool empty() const { return secs.empty(); }
+    bool count(Int3 c) const { const auto it = secs.find(SectionOf(c)); return it != secs.end() && it->second.cells->count(c) > 0; }
+    bool operator==(const SnapSolid& o) const {
+        auto same = [](const Vector3& a, const Vector3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        if (secs.size() != o.secs.size()) return false;
+        for (const auto& kv : secs) {
+            const auto it = o.secs.find(kv.first);
+            if (it == o.secs.end() || *it->second.cells != *kv.second.cells) return false;
+            if (!same(it->second.lo, kv.second.lo) || !same(it->second.hi, kv.second.hi)) return false;
+        }
+        return true;
+    }
+    struct Iter { // flat iteration over all sections' cell sets; callers only collect or diff
+        std::vector<std::pair<std::unordered_set<Int3>::const_iterator, std::unordered_set<Int3>::const_iterator>>* r = nullptr; // the ranges begin() built; end() shares the pointer
+        size_t i = 0;
+        const Int3& operator*() const { return *(*r)[i].first; }
+        Iter& operator++() { ++(*r)[i].first; while (i < r->size() && (*r)[i].first == (*r)[i].second) ++i; return *this; } // skip sections already exhausted
+        bool operator==(const Iter& o) const { return i == o.i; }
+        bool operator!=(const Iter& o) const { return i != o.i; }
+    };
+    mutable std::vector<std::pair<std::unordered_set<Int3>::const_iterator, std::unordered_set<Int3>::const_iterator>> ranges; // built by begin(), advanced by the iteration, shared with end()
+    Iter begin() const {
+        ranges.clear();
+        for (const auto& kv : secs) if (!kv.second.cells->empty()) ranges.push_back({ kv.second.cells->begin(), kv.second.cells->end() });
+        Iter it; it.r = &ranges;
+        while (it.i < ranges.size() && ranges[it.i].first == ranges[it.i].second) ++it.i; // skip sections already exhausted
+        return it;
+    }
+    Iter end() const { Iter it; it.r = &ranges; it.i = ranges.size(); return it; }
+    bool bounds(Vector3& lo, Vector3& hi) const { // union of the section bboxes; false when empty
+        lo = Vector3{ 1e30f, 1e30f, 1e30f }; hi = Vector3{ -1e30f, -1e30f, -1e30f };
+        for (const auto& kv : secs) { lo = Vector3Min(lo, kv.second.lo); hi = Vector3Max(hi, kv.second.hi); }
+        return !secs.empty();
+    }
+};
+
 // Build parts as solid for water (#391): an immutable copy of each plot's solid cells, made on the main thread when a
 // plot's version changes and read by the classification jobs. A fluid cell is solid when any of seven points in it
 // (its centre and +-0.35 m along the plot's axes) lies in a solid part cell: plot cells are 0.5 m and turned against
@@ -347,12 +393,12 @@ struct PlotSnap {
     uint32_t id = 0, version = 0;
     Vector3 origin{}, east{}, up{}, north{}, centre{};
     float radius = 0.0f;                 // a sphere around its solid cells (body-local), for a quick reject
-    std::shared_ptr<const std::unordered_set<Int3>> solid; // (#3652) shared with the previous snapshot while the version is unchanged
+    std::shared_ptr<const SnapSolid> solid; // (#3564) the per-section sets are shared with the previous snapshot while the version is unchanged; an edit rebuilds only the delivered sections
     SectionCursor secCursor; // (#3652) the section-ring position this snapshot consumed; copied with it
     bool cellSolid(Vector3 q) const {
         const Vector3 d = Vector3Subtract(q, origin);
         const Int3 c{ (int)floorf(Vector3DotProduct(d, east) / kCellSize), (int)floorf(Vector3DotProduct(d, up) / kCellSize), (int)floorf(Vector3DotProduct(d, north) / kCellSize) };
-        return solid->count(c) > 0;
+        return solid->count(c);
     }
 };
 struct PartSolid {
@@ -4052,28 +4098,26 @@ static PlotSnap BuildPlotSnap(const Plot& pl) {
     PlotSnap ps;
     ps.id = pl.id; ps.version = pl.version;
     ps.origin = pl.origin.toFloat(); ps.east = pl.east; ps.up = pl.up; ps.north = pl.north;
-    Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
-    std::unordered_set<Int3> cells;
+    std::unordered_map<Int3, std::unordered_set<Int3>> bySec; // (#3564) section key -> solid cells
     for (const auto& [cell, ref] : pl.cells) {
-        bool in = ref.shape.full;
-        if (!in) { // a sloped or cut shape: solid where it holds the cell's centre
-            in = true;
-            for (int k = 0; k < ref.shape.planes; ++k) in = in && Vector3DotProduct(ref.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref.shape.d[k];
-        }
+        bool in = ref.shape.full; // the same solid test as before: a shape holds the cell's centre
+        if (!in) { in = true; for (int k = 0; k < ref.shape.planes; ++k) in = in && Vector3DotProduct(ref.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref.shape.d[k]; }
         if (!in) continue;
-        cells.insert(cell);
-        const Vector3 c = pl.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize });
-        lo = Vector3Min(lo, c); hi = Vector3Max(hi, c);
+        bySec[SnapSolid::SectionOf(cell)].insert(cell);
     }
-    ps.solid = std::make_shared<const std::unordered_set<Int3>>(std::move(cells));
+    auto solid = std::make_shared<SnapSolid>();
+    for (auto& kv : bySec) {
+        Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
+        for (Int3 c : kv.second) { const Vector3 b = pl.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }); lo = Vector3Min(lo, b); hi = Vector3Max(hi, b); }
+        solid->secs[kv.first] = SectionSnap{ std::make_shared<const std::unordered_set<Int3>>(std::move(kv.second)), lo, hi };
+    }
+    ps.solid = solid;
     ps.secCursor.seen = pl.version; // (#3652) a full build consumed every ring entry up to the version
     // Every plot keeps an entry, an empty one too: the version check above compares them one to one (an
     // emptied plot left out made the counts differ for good, and the whole snapshot was rebuilt every tick).
-    if (ps.solid->empty()) { ps.centre = ps.origin; ps.radius = 0.0f; } // solidAt skips it
-    else {
-        ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f);
-        ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize;
-    }
+    Vector3 lo, hi;
+    if (!solid->bounds(lo, hi)) { ps.centre = ps.origin; ps.radius = 0.0f; } // solidAt skips it
+    else { ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f); ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize; }
     return ps;
 }
 static void NoteBucket(std::unordered_map<int64_t, std::pair<Vector3, bool>>& buckets, const PlotSnap& ps, const Int3& cell, bool added) {
@@ -4118,36 +4162,34 @@ static void UpdatePartSnaps(Scene& world) {
                     for (const Int3& c : *ps.solid) if (!was->solid->count(c)) NoteBucket(buckets, ps, c, true);
                     for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
                 } else {
-                    auto next = std::make_shared<std::unordered_set<Int3>>(*was->solid); // one copy per edit
-                    ++Fluid_SnapStats().snapCopies; // (#3564) one solid-set copy per edited plot
-                    Fluid_SnapStats().snapCopiedCells += (long)was->solid->size();
-                    std::unordered_set<Int3> touched; // the old set's cells under a delivered section
-                    std::vector<Int3> addedCells;
-                    Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
-                    const auto fd = [](int a) { return a >= 0 ? a / kSectionCells : -((-a + kSectionCells - 1) / kSectionCells); }; // plots.cpp SectionOf
-                    const auto track = [&](const Int3& c) { const Vector3 b = pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }); lo = Vector3Min(lo, b); hi = Vector3Max(hi, b); };
-                    for (auto it = next->begin(); it != next->end();) {
-                        const Int3 key{ fd(it->x), fd(it->y), fd(it->z) };
-                        if (delivered.count(key)) { touched.insert(*it); it = next->erase(it); }
-                        else { track(*it); ++it; }
-                    }
+                    auto next = std::make_shared<SnapSolid>(*was->solid); // (#3564) section-map copy: pointer bumps, no cell copies
+                    ++Fluid_SnapStats().snapCopies;
                     for (Int3 key : delivered) {
                         const std::vector<Int3>* sec = pl->sectionCells(key);
-                        if (!sec) continue;
-                        for (Int3 c : *sec) {
+                        const auto sit = next->secs.find(key);
+                        const std::unordered_set<Int3>* oldCells = sit != next->secs.end() ? sit->second.cells.get() : nullptr;
+                        std::unordered_set<Int3> cells;
+                        Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
+                        if (sec) for (Int3 c : *sec) {
                             auto ref = pl->cells.find(c);
                             if (ref == pl->cells.end()) continue;
                             bool in = ref->second.shape.full; // the solid test BuildPlotSnap uses
                             if (!in) { in = true; for (int k = 0; k < ref->second.shape.planes; ++k) in = in && Vector3DotProduct(ref->second.shape.n[k], { 0.5f, 0.5f, 0.5f }) <= ref->second.shape.d[k]; }
                             if (!in) continue;
-                            if (next->insert(c).second) { track(c); addedCells.push_back(c); }
+                            cells.insert(c);
+                            const Vector3 b = pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+                            lo = Vector3Min(lo, b); hi = Vector3Max(hi, b);
                         }
+                        Fluid_SnapStats().snapCopiedCells += (long)(oldCells ? (long)oldCells->size() : 0) + (long)cells.size(); // (#3564) the cells the edit touched, not the plot
+                        if (oldCells) for (const Int3& c : *oldCells) if (!cells.count(c)) NoteBucket(buckets, ps, c, false);
+                        for (const Int3& c : cells) if (!oldCells || !oldCells->count(c)) NoteBucket(buckets, ps, c, true);
+                        if (cells.empty()) next->secs.erase(key);
+                        else next->secs[key] = SectionSnap{ std::make_shared<const std::unordered_set<Int3>>(std::move(cells)), lo, hi };
                     }
                     ps.solid = next;
-                    if (next->empty()) { ps.centre = ps.origin; ps.radius = 0.0f; }
+                    Vector3 lo, hi;
+                    if (!next->bounds(lo, hi)) { ps.centre = ps.origin; ps.radius = 0.0f; }
                     else { ps.centre = Vector3Scale(Vector3Add(lo, hi), 0.5f); ps.radius = Vector3Distance(lo, hi) * 0.5f + kCellSize; }
-                    for (const Int3& c : addedCells) if (!touched.count(c)) NoteBucket(buckets, ps, c, true);
-                    for (const Int3& c : touched) if (!next->count(c)) NoteBucket(buckets, ps, c, false);
                 }
                 snap->plots.push_back(std::move(ps));
             }
@@ -5115,6 +5157,37 @@ struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n,
     }
 };
 }
+TEST(SnapSolid, CountsIteratesAndComparesWholePlot) {
+    SnapSolid s; // (#3564) two sections: {0,0,0} holds two cells, {1,0,0} one
+    s.secs[{ 0, 0, 0 }] = SectionSnap{ std::make_shared<const std::unordered_set<Int3>>(std::unordered_set<Int3>{ Int3{ 0, 0, 0 }, Int3{ 5, 0, 0 } }), Vector3{ 0.0f, 0.0f, 0.0f }, Vector3{ 2.5f, 0.5f, 0.5f } };
+    s.secs[{ 1, 0, 0 }] = SectionSnap{ std::make_shared<const std::unordered_set<Int3>>(std::unordered_set<Int3>{ Int3{ 16, 0, 0 } }), Vector3{ 8.0f, 0.0f, 0.0f }, Vector3{ 8.5f, 0.5f, 0.5f } };
+    EXPECT_FALSE(s.empty());
+    EXPECT_TRUE(s.count(Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(s.count(Int3{ 5, 0, 0 }));
+    EXPECT_TRUE(s.count(Int3{ 16, 0, 0 }));
+    EXPECT_FALSE(s.count(Int3{ 1, 0, 0 }));
+    EXPECT_FALSE(s.count(Int3{ 15, 0, 0 }));
+    EXPECT_FALSE(s.count(Int3{ 16, 1, 0 }));
+    std::vector<Int3> want{ Int3{ 0, 0, 0 }, Int3{ 5, 0, 0 }, Int3{ 16, 0, 0 } };
+    std::sort(want.begin(), want.end(), [](const Int3& a, const Int3& b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); });
+    std::vector<Int3> got;
+    for (const Int3& c : s) got.push_back(c);
+    std::sort(got.begin(), got.end(), [](const Int3& a, const Int3& b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); });
+    EXPECT_EQ(got.size(), want.size());
+    for (size_t i = 0; i < want.size(); ++i) EXPECT_TRUE(want[i] == got[i]);
+    SnapSolid copy(s); // a copy of the whole plot compares equal
+    EXPECT_TRUE(copy == s);
+    copy.secs.erase({ 1, 0, 0 });
+    EXPECT_FALSE(copy == s);
+    Vector3 lo{}, hi{};
+    ASSERT_TRUE(s.bounds(lo, hi));
+    EXPECT_FLOAT_EQ(lo.x, 0.0f); EXPECT_FLOAT_EQ(lo.y, 0.0f); EXPECT_FLOAT_EQ(lo.z, 0.0f);
+    EXPECT_FLOAT_EQ(hi.x, 8.5f); EXPECT_FLOAT_EQ(hi.y, 0.5f); EXPECT_FLOAT_EQ(hi.z, 0.5f);
+    SnapSolid def;
+    EXPECT_TRUE(def.empty());
+    Vector3 blo{}, bhi{};
+    EXPECT_FALSE(def.bounds(blo, bhi));
+}
 TEST(PartSnaps, OnePlotEditKeepsTheOtherSnapshotsAndCommands) {
     SnapRig rig(50);
     for (auto& pl : rig.body->plots->plots) ASSERT_GE(pl->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
@@ -5183,6 +5256,23 @@ TEST(PartSnaps, IncrementalSnapshotEqualsFullRebuild) {
           gotK.push_back(Key((int)floorf(cm.c.x / 2.0f), (int)floorf(cm.c.y / 2.0f), (int)floorf(cm.c.z / 2.0f))); gotM.push_back(cm.m3); } }
     std::sort(gotK.begin(), gotK.end()); std::sort(gotM.begin(), gotM.end());
     EXPECT_EQ(gotK, wantK); EXPECT_EQ(gotM, wantM);
+}
+TEST(PartSnaps, OneEditCopiesFarFewerCellsThanThePlot) {
+    SnapRig rig(1);
+    Plot* pl = rig.body->plots->byId(1);
+    const int n = 100;
+    for (int i = 0; i < n; ++i) ASSERT_GE(pl->place(Part{ PartType::Cube, { 16 * i, 0, 0 }, 0, 0 }), 0); // one cube per section edge
+    UpdatePartSnaps(rig.world); // first build: full snapshots, no incremental copies
+    const long base = Fluid_SnapStats().snapCopiedCells;
+    ASSERT_GE(pl->place(Part{ PartType::Cube, { 815, 0, 0 }, 0, 0 }), 0); // section-corner cell (local 15,0,0): 4 section keys delivered: (50,0,0), (51,0,0), (50,-1,0), (50,0,-1)
+    UpdatePartSnaps(rig.world);
+    const long delta = Fluid_SnapStats().snapCopiedCells - base;
+    EXPECT_GT(delta, 0);
+    EXPECT_LT(delta, n / 10); // (#3564) the edit copies its delivered sections' cells (5), not the plot's 100
+    PlotSnap ref = BuildPlotSnap(*pl);
+    auto after = partSnaps[rig.body->id];
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(*after->plots[0].solid, *ref.solid); // the incremental result equals the full rebuild
 }
 // #1425: at 30 FPS two 60 Hz sim steps pass between jobs, so 33 ms is due at each start: the job must run the 1 tick plus the
 // remainder it carries, and over a second the ticks run must match real time (40), where one tick a start gave 30.
