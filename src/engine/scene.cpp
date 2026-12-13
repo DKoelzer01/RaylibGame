@@ -1257,6 +1257,7 @@ void Scene::drawScene(int gamestate) {
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
             static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            static const int filmFade = EnvFlagOr("RAYLIBGAME_WATER_FILM_FADE", true) ? 1 : 0; // (#3420) default on; RAYLIBGAME_WATER_FILM_FADE=0 is the old shading
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1272,6 +1273,7 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "filmFade"), &filmFade, SHADER_UNIFORM_INT); // (#3420)
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
@@ -1444,6 +1446,28 @@ void Scene::setCameraWorld(DVec3 position, DVec3 target) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1360): a RenderOriginScope moves every render-space copy with the origin ----
 #include "unit_helpers.h"
+#include <fstream>
+#include <sstream>
+#include <string>
+
+TEST(WaterFilmFade, ShaderAndWiringContract) {
+    // (#3420) The film-fade switch is a text contract across two files: water.fs declares the filmFade
+    // uniform and names its GUESS ramp constants; scene.cpp reads the env switch and sets the uniform.
+    // The shader itself compiles only in the game's GL context (the sandbox has none); the visual ramp
+    // is the water/film-alpha scenario's and the reviewer's capture. The scene.cpp search strings are
+    // split so this test's own source does not contain the contiguous names it looks for in scene.cpp.
+    std::ifstream fs("resources/water.fs"), sc("src/engine/scene.cpp"); // run from the repo root, as unit_helpers does
+    std::stringstream a, b; a << fs.rdbuf(); b << sc.rdbuf();
+    const std::string shader = a.str(), scene = b.str();
+    ASSERT_FALSE(shader.empty()) << "resources/water.fs not found: run game_tests from the repo root";
+    ASSERT_FALSE(scene.empty()) << "src/engine/scene.cpp not found: run game_tests from the repo root";
+    ASSERT_NE(shader.find("uniform int filmFade;"), std::string::npos) << "water.fs must declare the filmFade uniform";
+    ASSERT_NE(shader.find("kFilmFadeRamp"), std::string::npos) << "water.fs must name the ramp-width constant";
+    ASSERT_NE(shader.find("kFilmFadeCurve"), std::string::npos) << "water.fs must name the ramp-shape constant";
+    ASSERT_NE(shader.find("filmFade != 0"), std::string::npos) << "water.fs must gate the ramp on filmFade";
+    ASSERT_NE(scene.find(std::string("RAYLIBGAME_WATER_") + "FILM_FADE"), std::string::npos) << "scene.cpp must read the env switch";
+    ASSERT_NE(scene.find(std::string("&film") + "Fade, SHADER_UNIFORM_INT"), std::string::npos) << "scene.cpp must set the filmFade uniform";
+}
 
 // A server steps each remote player in a scope centred on it: the atmosphere's centre (a copy the frame setup took) must
 // be in the scope's frame, so a player 60 km from the planet's centre is in the air wherever the server's own origin is.
