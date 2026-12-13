@@ -15,7 +15,7 @@ status: reviewed
 `WorldJobs()` (world.h): chunk builds, foliage tiles, and what other subsystems submit.
 
 **API**
-- `JobSystem(unsigned threadCount = 0)`: 0 = hardware threads - 1, at least 1. Workers are named `job0`, `job1`, ...
+- `JobSystem(unsigned threadCount = 0)`: 0 = `CpuThreads() - 1`, at least 1 (`CpuThreads()` is the hardware thread count, capped by `RAYLIBGAME_CPU_THREADS`; src/engine/utils/cputhreads.h); `RAYLIBGAME_JOB_THREADS=N` overrides it when the argument is 0. Workers are named `job0`, `job1`, ...
 - `void submit(float priority, std::function<void()> fn, bool background = false, JobTag tag = JobTag::Other)`:
   a **lower** priority value runs first; equal priorities run in submission order.
 - `JobTag`: `Other, ChunkPrep, ChunkMesh, RingCollect, WaterRebuild, Trees, Fluid, FarSphere, NavMap, TerrainFold`
@@ -25,7 +25,7 @@ status: reviewed
   running; `idle()` when nothing at all is.
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
-  when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker). Parts must write
+  when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker; the caller and helper jobs pull parts from one counter, so the caller runs whatever no worker picks up, e.g. with the only worker busy running the caller, or after `clearQueued` dropped the helpers). Parts must write
   disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then pause-spin rounds (x86
   `pause`, one `yield` per round) until done - it never sleeps, because on Windows a `sleep_for` shorter than one timer
   tick costs the whole tick (~15.6 ms measured) and PR #4095's 50 us sleep steps cost more than the unbounded yield

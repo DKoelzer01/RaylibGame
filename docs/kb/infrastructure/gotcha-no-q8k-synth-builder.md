@@ -10,7 +10,7 @@ confidence: code-verified
 verified: 2026-12-13 kb-light-water-core-cards-3893e
 status: draft
 ---
-**Q8_0 only.** The unit-test synthetic builders in llm_model.cpp (MatMat_SynthQ8, MatMat_SynthX, in the unit-test block) build Q8_0 (quant 8) rows only.
+**Weight and activation builders differ.** In llm_model.cpp's unit-test block, MatMat_SynthQ8(rows, rowLen, std::vector<uint8_t>* wbuf) builds Q8_0 (quant 8) weight rows. MatMat_SynthX(rowLen, n, std::vector<float>* xbuf) builds float activations, not Q8_0 rows: the test's X side stays float and is quantised inside Llm_MatMat on each call.
 
 **K-family rows built inline.** No named builder exists for the K-family quants 12 (Q4_K) and 14 (Q6_K) (llm_quant.h): the tests that exercise them (LlmPool.MatVecEqualsSerial, llm_pool.cpp) build rows inline as raw LCG bytes in the K-family block layout, overwriting the f16 scale fields with a fixed small value at fixed offsets inside each row.
 
