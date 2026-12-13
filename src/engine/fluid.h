@@ -241,6 +241,17 @@ namespace Fluid {
     };
     CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats, int bricks = 36);
 
+    // (#747) The dam bench flag's arguments as the env values --bench-fluid-cpu-dam sets and RunCpuBench
+    // reads. Pure, tested in fluid.cpp: each argument an argv string or nullptr; a non-digit string
+    // falls back to the default; outletsEnv is the outlet count clamped to 1..6 as a string.
+    struct DamBenchArgs {
+        int ticks = 1200;
+        int repeats = 3;
+        std::string sceneEnv;
+        std::string outletsEnv;
+    };
+    DamBenchArgs ParseDamBenchArgs(const char* ticksS, const char* repeatsS, const char* outletsS);
+
     // Steady-flow CPU bench (#747; game.exe --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]).
     struct SteadyBenchResult {
         std::vector<double> ms;                    // ms per tick, repeats concatenated

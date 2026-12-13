@@ -19,7 +19,9 @@ this table current: a new unlisted read in any of the three files fails it.
 | FLUID_CPU_FULLFIRST | off | the tick's first CPU substep runs every cell (A/B) | no | no |
 | FLUID_DAMP | on (12 /s) | extra linear friction on a column pair not driven or running against its head difference (#3437) | yes | no |
 | FLUID_NOADVECT | on | the GPU step's advection pass | yes | no |
+| RAYLIBGAME_BENCH_DAM_OUTLETS | 6 | the dam bench scene's outlet holes, clamped 1..6 (#747) | no | no |
 | RAYLIBGAME_BENCH_FOCUS_OFFSET | 0.0 | metres of the bench basin's focus offset | no | no |
+| RAYLIBGAME_BENCH_SCENE | (unset) | which scene the CPU bench runs: "dam" the dam-break scene, "asleep" / "asleep-still" the 324-brick lake born asleep (with / without a ripple), unset or any other value BenchScene (#747) | no | no |
 | RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_SLOTS | off | persistent CPU slots, #3651; off until the A/B | no | no |
