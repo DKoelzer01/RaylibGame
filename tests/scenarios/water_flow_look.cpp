@@ -107,15 +107,15 @@ SCENARIO("water/flow-look") {
     s.step("view 3: the river, 15 m out at play range", 10.0, [](ScenarioCtx& c) {
         const Vector3 target = S.at(S.cell(36, S.base.x), S.floorTop(36) + 0.1f, S.cell(2, S.base.z));
         static bool checked = false;
-        c.camera(S.at(S.cell(36, S.base.x), S.floorTop(36) + 3.5f, S.cell(32, S.base.z)), target, Vector3Normalize(Vector3Subtract(S.at(0, 1, 0), S.at(0, 0, 0))));
+        c.camera(S.at(S.cell(36, S.base.x), S.floorTop(36) + 6.0f, S.cell(24, S.base.z)), target, Vector3Normalize(Vector3Subtract(S.at(0, 1, 0), S.at(0, 0, 0))));
         if (c.t >= 3.0 && !checked) { checked = true; c.gt("water at view 3 (m^3, GUESS)", Fluid::WaterAt(*c.body, target, 2.0f), kMinWater); }
         return c.t > 4.0;
     });
 
     s.step("view 4: side-on at the fall", 10.0, [](ScenarioCtx& c) {
-        const Vector3 target = S.at(S.cell(25, S.base.x), S.floorTop(24), S.cell(2, S.base.z));
+        const Vector3 target = S.at(S.cell(24, S.base.x), S.floorTop(24) + 0.4f, S.cell(2, S.base.z));
         static bool checked = false;
-        c.camera(S.at(S.cell(23, S.base.x), S.floorTop(24) + 1.6f, S.cell(-7, S.base.z)), target, Vector3Normalize(Vector3Subtract(S.at(0, 1, 0), S.at(0, 0, 0))));
+        c.camera(S.at(S.cell(28, S.base.x), S.floorTop(28) + 1.8f, S.cell(-3, S.base.z)), target, Vector3Normalize(Vector3Subtract(S.at(0, 1, 0), S.at(0, 0, 0))));
         if (c.t >= 3.0 && !checked) { checked = true; c.gt("water at view 4 (m^3, GUESS)", Fluid::WaterAt(*c.body, target, 2.0f), kMinWater); }
         return c.t > 4.0;
     });
