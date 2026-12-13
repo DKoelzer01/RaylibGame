@@ -39,7 +39,7 @@ closing keyword (`CLOSES_RE`: complete(s/d), fix, close or resolve forms before 
 the issue is closed, is a PR, has a tracking label or has sub-issues. See `tools-and-ci.gotcha-closing-keywords`
 before writing that keyword. Notice routing (#4055): a board notice's recipient is `lane_owner(pr, task_lanes)` -
 first the lanes of BOARD_DB tasks whose `links` JSON carries `pr` equal to the PR number, compared as strings so both
-an int and a string `"pr"` link match (`task_lanes_for`), then `coordinator-N` from a `p1-`..`p4-` branch prefix,
+an int and a string `"pr"` link match (`task_lanes_for`), then `coordinator-N` from a `p1-`..`p4-` segment in the head branch name (at the start or after a `-`, e.g. `p2-122`, `delegate-p2-3893`),
 else `"dewey"`. `board_post` logs its recipient (`-> <to>`) on both the live and the DRY_RUN line, so a misrouted
 notice is traceable in the service log.
 
