@@ -12,8 +12,8 @@ status: draft
 ---
 The linux-gpu job's "GPU fluid scenarios" step was removed (#3993, part of #3987). Its log references still exist in
 .github/workflows/selfhosted.yml - the job's rm -f cleanup list, the mark_failures.sh arguments of the Failures step,
-the GPU artifact upload's path list - and are inert: tools/ci/mark_failures.sh takes only a log argument whose file
-exists, and no step writes those logs any more.
+the GPU artifact upload's path list - and are inert: tools/ci/mark_failures.sh skips any argument that is not an
+existing file or folder, and no step writes those logs any more.
 
 Scenario-selection consequence: scenarios flagged needsGpuFluid (src/space/scenario.h; the GPU twins of
 fluid/column-records and water/height-surface, GpuFluidFilterKeeps in scenario.cpp) have no GPU runner step, and the
