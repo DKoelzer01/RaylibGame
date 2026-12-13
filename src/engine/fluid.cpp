@@ -5728,7 +5728,7 @@ TEST(FluidCpuBench, DamSceneConservesMassAndCensus) {
 }
 
 // (#747) The ripple wakes most of the lake, so the census must see both awake and asleep bricks and the three means
-// sum to the scene's 324.
+// sum to the scene's 324. The run is 120 ticks, so the tail census (last 100) is asserted too.
 TEST(FluidCpuBench, AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep) {
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep");
@@ -5736,13 +5736,16 @@ TEST(FluidCpuBench, AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep) {
     setenv("RAYLIBGAME_BENCH_SCENE", "asleep", 1);
 #endif
     gCpuSlots = false; gCpuLod = false;
-    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 60, 1, 324);
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 120, 1, 324);
     EXPECT_TRUE(r.massOk);
     EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart);
-    EXPECT_EQ(r.ms.size(), (size_t)60);
+    EXPECT_EQ(r.ms.size(), (size_t)120);
     EXPECT_GT(gCpuBenchCensus.awakeMean, 0.0);
     EXPECT_GT(gCpuBenchCensus.asleepMean, 0.0);
     EXPECT_NEAR(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean + gCpuBenchCensus.asleepMean, 324.0, 1.0);
+    EXPECT_EQ(gCpuBenchCensus.tailTicks, 100); // the ring holds the last 100 of the 120 ticks
+    EXPECT_GE(gCpuBenchCensus.finalAwake, 0);
+    EXPECT_LE(gCpuBenchCensus.finalAwake, 324); // within the scene's brick count
 #ifdef _WIN32
     _putenv("RAYLIBGAME_BENCH_SCENE=");
 #else
@@ -5783,7 +5786,8 @@ TEST(FluidCpuBench, DamFlagArgsMapToEnvValues) {
     }
 }
 
-// (#747) No ripple: every brick stays asleep, so the asleep mean is exactly 324 and nothing wakes.
+// (#747) No ripple: every brick stays asleep, so the asleep mean is exactly 324 and nothing wakes; the tail asserts
+// (60 ticks, all asleep) hold too.
 TEST(FluidCpuBench, AsleepStillSceneStaysAsleepAndConserves) {
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep-still");
@@ -5797,6 +5801,9 @@ TEST(FluidCpuBench, AsleepStillSceneStaysAsleepAndConserves) {
     EXPECT_EQ(r.ms.size(), (size_t)60);
     EXPECT_DOUBLE_EQ(gCpuBenchCensus.asleepMean, 324.0);
     EXPECT_DOUBLE_EQ(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean, 0.0);
+    EXPECT_EQ(gCpuBenchCensus.tailTicks, 60); // fewer ticks than the ring: it holds every tick of the run
+    EXPECT_EQ(gCpuBenchCensus.finalAwake, 0); // still pond: nothing wakes
+    EXPECT_DOUBLE_EQ(gCpuBenchCensus.tailAsleepMean, 324.0);
 #ifdef _WIN32
     _putenv("RAYLIBGAME_BENCH_SCENE=");
 #else
