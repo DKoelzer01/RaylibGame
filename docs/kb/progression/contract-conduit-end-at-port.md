@@ -8,7 +8,7 @@ sources: [src/engine/conduit.cpp:PortKindFits, src/engine/conduit.cpp:Conduit_En
 paths: [src/engine/conduit.cpp, src/engine/conduit.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 kb-progression-terrain-cards-3893d
+verified: 2026-12-13 9be6fe77 kb-progression-terrain-cards-3893d
 status: draft
 ---
 **Contract.** `Conduit_EndAtPort` (src/engine/conduit.cpp) checks `PortKindFits` first - a Cable takes only PowerIn/PowerOut, a Belt **or a Tube** only ItemIn/ItemOut, a Pipe only FluidIn/FluidOut - then dispatches: `Belt` -> `Conduit_BeltEndAtPort`; **every other kind -> `Conduit_PipeEndAtPort(end, next, run.size, port)`**. A tube connects like a pipe, not a belt.
