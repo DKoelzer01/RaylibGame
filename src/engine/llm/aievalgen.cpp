@@ -160,6 +160,7 @@ bool AiEval_RunToFile(const AiEvalEngine& e, const std::vector<AiEvalCase>& case
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "llm/llm_convert.h"
 #include <fstream>
 #include <cstdio>
 
@@ -196,5 +197,119 @@ TEST(AiEvalGen, WriteResultsOneLinePerResult) {
     EXPECT_TRUE(lines[2].find("\"gen_err\":\"boom\"") != std::string::npos);
 
     std::remove(path.c_str());
+}
+
+// ---- Synthetic-model eval tests (#3216): the four shared cases, one per cat ----
+TEST(AiEvalGen, SyntheticRunToFile) {
+    const char* caseLines[] = {
+        R"({"id":"s001","cat":"buy","player":"I want eggs","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+        R"({"id":"s002","cat":"buy","player":"How many eggs have you got?","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+        R"({"id":"s003","cat":"price","player":"Price of eggs?","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]}})",
+        R"({"id":"s004","cat":"greet","player":"hello","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]}})",
+    };
+    std::vector<AiEvalCase> cases;
+    std::string err;
+    for (const char* line : caseLines) {
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << line << ": " << err;
+        cases.push_back(c);
+    }
+
+    std::vector<uint8_t> rbm;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    AiEvalEngine eng;
+    ASSERT_TRUE(AiEval_EngineLoad(rbm, nullptr, &eng, &err)) << err;
+
+    const std::string outPath = ::testing::TempDir() + "test-3216.run.jsonl";
+    AiEvalRunOut run;
+
+    // schemaValid is not asserted: the synthetic model's 128-token context may end generation at the kv cap.
+    ASSERT_TRUE(AiEval_RunToFile(eng, cases, outPath, &run, &err)) << err;
+    EXPECT_EQ(run.summary.total, 4u);
+    EXPECT_EQ(run.results.size(), 4u);
+    EXPECT_EQ(run.summary.genOk, 4u);
+
+    std::ifstream in(outPath);
+    std::vector<std::string> out;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) out.push_back(line);
+    }
+    ASSERT_EQ(out.size(), 4u);
+    for (size_t i = 0; i < cases.size(); ++i) {
+        EXPECT_NE(out[i].find(cases[i].id), std::string::npos) << i << ": " << out[i];
+    }
+    std::remove(outPath.c_str());
+}
+
+TEST(AiEvalGen, SyntheticWithAdapter) {
+    const char* caseLines[] = {
+        R"({"id":"s001","cat":"buy","player":"I want eggs","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+        R"({"id":"s002","cat":"buy","player":"How many eggs have you got?","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+    };
+    std::vector<AiEvalCase> cases;
+    std::string err;
+    for (const char* line : caseLines) {
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << line << ": " << err;
+        cases.push_back(c);
+    }
+
+    // Seed 7 pairs: the adapter is built for the very base model Synth_Rbm(7) produces (LlmLora.RbaRoundTrip).
+    std::vector<uint8_t> rbm, rba;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    ASSERT_TRUE(Synth_Rba(7, 2, &rba, &err)) << err;
+    AiEvalEngine eng;
+    ASSERT_TRUE(AiEval_EngineLoad(rbm, &rba, &eng, &err)) << err;
+    EXPECT_TRUE(eng.hasAdapter);
+
+    const std::string outPath = ::testing::TempDir() + "test-3216.adapt.jsonl";
+    AiEvalRunOut run;
+    ASSERT_TRUE(AiEval_RunToFile(eng, cases, outPath, &run, &err)) << err;
+    EXPECT_EQ(run.summary.total, 2u);
+    EXPECT_EQ(run.summary.genOk, 2u);
+
+    std::ifstream in(outPath);
+    std::vector<std::string> out;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty()) out.push_back(line);
+    }
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_NE(out[0].find("s001"), std::string::npos) << out[0];
+    EXPECT_NE(out[1].find("s002"), std::string::npos) << out[1];
+    std::remove(outPath.c_str());
+}
+
+// Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.
+TEST(AiEvalGen, SyntheticRunAllScoresEachCaseReply) {
+    const char* caseLines[] = {
+        R"({"id":"s001","cat":"buy","player":"I want eggs","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+        R"({"id":"s002","cat":"buy","player":"How many eggs have you got?","ctx":{"items":[{"id":"egg","side":"sell","qty":4,"lo":10,"hi":20}]},"expect":{"act_in":["offer"]}})",
+    };
+    std::vector<AiEvalCase> cases;
+    std::string err;
+    for (const char* line : caseLines) {
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << line << ": " << err;
+        cases.push_back(c);
+    }
+    // aieval.cpp's kValidReply / kGarbageReply; claim-the-index pattern as in llmrun.
+    const char* kReplies[] = {
+        "offer flat\nI can do that.\nsell egg 2 15\n",
+        "hello there\n",
+    };
+    size_t idx = 0;
+    AiEvalRunOut run = AiEval_RunAll(cases, [&](const AiEvalCase&, std::string* reply, size_t* tokens, std::string* genErr) {
+        const size_t k = idx++;
+        *reply = kReplies[k];
+        *tokens = 0;
+        *genErr = "";
+        return true;
+    });
+    ASSERT_EQ(run.results.size(), 2u);
+    EXPECT_TRUE(run.results[0].actOk);
+    EXPECT_FALSE(run.results[1].actOk);
+    EXPECT_NE(run.results[0].actOk, run.results[1].actOk);
 }
 #endif
