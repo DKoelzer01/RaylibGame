@@ -91,8 +91,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
     go in the coordinator's handoff. **Register (user, 2026-12-10, #3608):** a session calls session_register(name,
     session_id) for itself at start (and again after a restart: the id changes), and its coordinator registers each
     subagent it starts ("<coordinator> / #N <task> (subagent)", the agent id as session_id), so the idle check and the
-    queue page can see them. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
-    research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    queue page can see them. **No design subagents (user, 2026-12-13; retires the 2026-12-09 kind, #3347):** they
+    date from when subagents drafted specs. Now investigations go to delegates, reviews to the review slot, and
+    architecture and cross-topic design stay with coordinators. A rare deep Claude design task takes a normal code
+    slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, checks the `review` delegate's verdict and the Haiku gates on every diff (opening the
     flagged ones), and puts
