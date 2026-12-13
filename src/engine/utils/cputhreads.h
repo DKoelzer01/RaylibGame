@@ -1,0 +1,15 @@
+#ifndef CPU_THREADS_H
+#define CPU_THREADS_H
+#include <algorithm>
+#include <cstdlib>
+#include <thread>
+// (#4052) One cap for every thread pool: RAYLIBGAME_CPU_THREADS=N treats the machine as N
+// hardware threads (a low-core bench on any machine); unset = hardware_concurrency().
+// Per-pool env vars (RAYLIBGAME_JOB_THREADS, RAYLIBGAME_FACTORY_WORKERS, RAYLIBGAME_BAKE_THREADS)
+// override at their own sites. Read per call: setenv before use takes effect.
+inline int CpuThreads() {
+    const int hw = std::max(1, (int)std::thread::hardware_concurrency());
+    if (const char* e = getenv("RAYLIBGAME_CPU_THREADS")) return std::max(1, std::min(hw, atoi(e)));
+    return hw;
+}
+#endif

@@ -3,6 +3,7 @@
 #include "world.h"
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
 #include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 
 #include <raylib.h>
 #include <raymath.h>
@@ -139,7 +140,7 @@ namespace {
         pf.setGenParams(p);
         std::vector<Color> out(kTexW * kTexH);
         const float fp = 2.0f * PI * radius / kTexW; // metres a texel: coarse noise only
-        const int nThreads = std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 6);
+        const int nThreads = std::clamp(CpuThreads() / 2, 1, 6);
         std::vector<std::thread> rows;
         for (int t = 0; t < nThreads; ++t)
             rows.emplace_back([&, t] {

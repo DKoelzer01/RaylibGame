@@ -1,6 +1,7 @@
 #include "fluidkernel.h"
 #include "jobsystem.h"
 #include "world.h"
+#include "utils/cputhreads.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -867,7 +868,7 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const Pass ps{ g, p, pass, in, out };
     const int n = (int)list.size();
     if (n == 0) return;
-    const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(n, CpuThreads()));
     auto run = [&ps, &list, &g, n, parts](int part) {
         for (int i = part; i < n; i += parts) {
             const int slot = list[i];
@@ -895,7 +896,7 @@ void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0);
     const int n = (int)list.size();
     if (n == 0) { g.groupsFull = false; return; }
-    const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(n, CpuThreads()));
     auto run = [&g, &list, n, parts](int part) {
         for (int i = part; i < n; i += parts) {
             const int s = list[i];

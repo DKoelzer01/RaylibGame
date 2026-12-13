@@ -17,6 +17,7 @@
 #include "glcaps.h"
 #include "gputimer.h"
 #include "plantedfault.h"
+#include "utils/cputhreads.h"
 #include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -1923,7 +1924,7 @@ void RunJob() {
     };
     {
         const int n = (int)outs.size();
-        const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
+        const int parts = std::max(1, std::min(n / 64, CpuThreads()));
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
@@ -2456,7 +2457,7 @@ void GpuReadback() {
         std::vector<int> drift(G.lastList.size(), 0);
         if (packed) {
             const int n = (int)G.lastList.size();
-            const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+            const int parts = std::max(1, std::min(n, CpuThreads()));
             auto unpack = [&](int part) {
                 for (int li = part; li < n; li += parts) {
                     if (!takes((size_t)li)) continue;
@@ -2833,6 +2834,8 @@ std::vector<Fluid::Focus> QuantisedFoci(std::vector<Fluid::Focus> foci) {
 }
 double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
+long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
+long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
     if (!gCpuFar) return false;
@@ -2873,7 +2876,7 @@ void TickMark() { // accumulate the time since the previous mark, then advance
 // unpacked its slots on one thread, ~9 ms a tick on a 500-brick basin). fn must touch only slot i's data.
 template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
     if (count <= 0) return;
-    const int parts = std::max(1, std::min(count, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(count, CpuThreads()));
     ParallelParts(WorldJobs(), parts, [&fn, count, parts](int part) { for (int i = part; i < count; i += parts) fn(i); }, -3.0f, JobTag::Fluid); // (#1671)
 }
 
@@ -3098,8 +3101,22 @@ static void CpuTickPersistent(int n) {
     }
 }
 
+// (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
+// recount sets changed), and no wet neighbour reads it - the brick below answers the same packed or absent;
+// a wet lateral or above neighbour raises a wake flag the packed brick does not.
+static bool RingTrimSkip(const Brick& o) {
+    if (!o.statSet || o.statKinds != 0 || o.statSolid != 0 || o.changed) return false;
+    for (int fc = 0; fc < 6; ++fc) {
+        if (fc == 4) continue; // the brick below reads upward: equal for any state
+        const Brick* d = o.nbr[fc];
+        if (d && d->ready && !(d->statSet && d->statKinds == 0 && !d->changed)) return false;
+    }
+    return true;
+}
+
 void CpuTick(int n) {
     if (gCpuSlots) { CpuTickPersistent(n); return; }
+    const bool ringTrim = EnvFlagOr("RAYLIBGAME_FLUID_RING_TRIM", true); // (#747) perf-path A/B, default on
     TickMarkBegin();
     n *= SubstepScale();
     std::vector<Brick*> slots;
@@ -3128,7 +3145,12 @@ void CpuTick(int n) {
     const int ringStart = (int)slots.size();
     skip.resize(ringStart, 0);
     for (int i = 0; i < ringStart; ++i) if (!skip[i]) list.push_back(i);
-    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) add(o, slotSite[i]); // read-only ring
+    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) { // read-only ring
+        if (!o || !o->ready || o->cpuSlot >= 0) continue; // add() skips it anyway
+        if (ringTrim && RingTrimSkip(*o)) { ++cpuRingTrimmed; continue; }
+        ++cpuRingPacked;
+        add(o, slotSite[i]);
+    }
     TickMark();
     if (list.empty()) {
         for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
@@ -5675,6 +5697,52 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
 }
 
+// (#747): the trim must leave the state hash equal.
+TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
+    auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0");
+#else
+        setenv("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0", 1);
+#endif
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[2];
+        for (int bi = 0; bi < 2; ++bi) { // stacked: bs[1] above bs[0]
+            auto up = std::make_unique<Brick>(); up->bk = bi;
+            bs[bi] = up.get(); s.bricks[Key(0, 0, bi)] = std::move(up);
+        }
+        for (int i = 0; i < B3; ++i) { bs[0]->fill[i] = 255; bs[0]->flags[i] = 0; }
+        bs[1]->statSet = true; bs[1]->statKinds = 0; bs[1]->statSolid = 0; bs[1]->changed = false;
+        bs[1]->active = false; // the ring candidate: pass 1 skips it, RunsBeside(*bs[1], 5) is false
+        bs[0]->nbr[5] = bs[1]; bs[1]->nbr[4] = bs[0]; // 5 up, 4 down
+        bs[0]->ready = true; bs[0]->active = true; bs[1]->ready = true;
+        sites.push_back(std::move(site));
+        const long long p0 = cpuRingPacked, t0 = cpuRingTrimmed;
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 2; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        hh = { h0, h1 }; p = cpuRingPacked - p0; t = cpuRingTrimmed - t0;
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    };
+    std::array<uint64_t, 2> off{}, on{};
+    long long pOff = 0, tOff = 0, pOn = 0, tOn = 0;
+    run(false, off, pOff, tOff);
+    run(true, on, pOn, tOn);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_RING_TRIM=");
+#else
+    unsetenv("RAYLIBGAME_FLUID_RING_TRIM");
+#endif
+    EXPECT_EQ(off[0], on[0]) << "hash equal with the trim on";
+    EXPECT_EQ(off[1], on[1]) << "after 30 ticks";
+    EXPECT_LE(pOn, pOff) << "ring packed on <= off";
+    EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
+}
+
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
 // the switch adds no clock, no per-cell timer and no order of its own.
 TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
@@ -5839,6 +5907,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_FOCUS_OFFSET", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
         "RAYLIBGAME_LOAD_PROFILE", "RAYLIBGAME_RIVERFLOW_LOG", "RAYLIBGAME_RIVERFLOW_WALL",
