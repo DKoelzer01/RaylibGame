@@ -6363,6 +6363,42 @@ TEST(FluidCensus, StableFillStreakCountsAPoolAtRest) {
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 
+// (#747) A pour on a settled pool: the pool at rest reaches a streak of 10, one poured cell (upload) moves water and breaks it.
+TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
+            const int i = Idx(x, y, z);
+            up->fill[i] = (!(up->flags[i] & kSolid) && y <= 9) ? 255 : 0; // 8 cells deep on the ground, empty above
+        }
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    const auto tick = [&]() {
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->changed = false; bs[bi]->active = true; bs[bi]->idle = 0; }
+        CpuTick(3);
+    };
+    for (int t = 0; t < 12; ++t) tick();
+    EXPECT_GE(bs[1]->censusStreak, 10) << "the pool at rest is stable";
+    bs[1]->fill[Idx(8, 10, 8)] = 255; // one cell poured on the surface
+    bs[1]->upload = true;
+    for (int t = 0; t < 3; ++t) tick();
+    EXPECT_LT(bs[1]->censusStreak, 10) << "the pour moved the water: brick 1's streak broke";
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
 // the switch adds no clock, no per-cell timer and no order of its own.
 TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
