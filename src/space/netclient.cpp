@@ -133,15 +133,6 @@ namespace {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
     }
-    // (#4021) The byte off the wire: MsgDamage::status once chunk A carries it; a default-constructed 0 until then (no status on a hit yet).
-    static uint8_t NetClient_DamageStatusByte(const MsgDamage& dm) {
-#if defined(MSG_DAMAGE_HAS_STATUS)
-        return dm.status;
-#else
-        (void)dm;
-        return 0;
-#endif
-    }
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
         Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
@@ -427,7 +418,7 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
-                NetClient_ApplyHitStatus(sv, NetClient_DamageStatusByte(dm)); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
+                NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
