@@ -116,6 +116,19 @@ through). Every other rule here applies. A local model knows less and guesses mo
        its coordinator;
     4. the batch is applied and pushed as in "From passed batch to PR" below; the coordinator keeps architecture,
        cross-topic design and the final review before `ready`.
+  - **Split plans (user, 2026-12-13):** a top-level `build` delegate whose task is too big for one batch returns
+    `status: split` with 2-4 parts instead of specs (format: docs/delegates/protocol.md, "Split plans"). The requesting
+    coordinator reviews the plan (`delegate_report` gives each part's envelope under `split`):
+    - the parts are independent: each can be built, tested and merged alone, or a later part names the earlier one
+      it bases on; pieces that must land together are one part;
+    - every `## Owns` list names exactly the files that part changes, and no file is in two parts (the server also
+      refuses that), and the parts together cover the whole Goal;
+    - each part keeps the envelope limits (protocol.md section 1) and its own reading cap and test.
+    It edits a wrong part or rejects the plan (a new top-level envelope with what was wrong in Known; add `no-split`
+    to Constraints when the pieces must land together), then queues each part with
+    `delegate_request(..., parent=<parent>)`, named `<parent>-s1`, `-s2`, ... Parts don't count toward the 3-pending
+    quota; at most 4. Each part notifies on its own when done; its batch is collected, reviewed and applied like any
+    delegate's (one PR per part unless they share a branch by design).
   - **Review subagent model by batch (user, 2026-12-13):** step 3's review subagent is **Haiku** (`model: "haiku"`)
     when the batch is docs-only, test-only, or every chunk's `review` verdict is "ok" and every Haiku gate passed. It
     is **Sonnet** when any chunk is flagged (nit or wrong, a failed gate, drift or a conflict in `apply_batch`), or when
