@@ -51,6 +51,13 @@ model_rules() {
   printf '%s\n' "$r" | tr -d '\r' | sed -n '/<!-- model-rules:start -->/,/<!-- model-rules:end -->/p' | sed '1d;$d'
 }
 
+# (#3943) true when every editable file of the job is under docs/ (empty list: no): such a job gets no rules block.
+docs_only() {  # <job.json>
+  local f
+  f=$(jq -r '.files[]' "$1" 2>/dev/null)
+  [ -n "$f" ] && ! echo "$f" | grep -qvE '^docs/'
+}
+
 WARM_REFS="staging ladder"   # the shared branches with their own build folder (out-<ref>), kept warm while idle
 build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branch the commit is fewest commits ahead of
   local r best="" n bestn=
@@ -184,7 +191,11 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   else kind=plain; fi
   jq --arg sha "$sha" --arg kind "$kind" '{id: ("job-" + .id), base: $sha, kind: $kind, difficulty: "job", subject: .name,
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
-  { jq -r .spec "$job"; echo; model_rules; } > "$T/spec.md"
+  if docs_only "$job"; then
+    jq -r .spec "$job" > "$T/spec.md"   # (#3943) docs-only job: no rules block in the prompt
+  else
+    { jq -r .spec "$job"; echo; model_rules; } > "$T/spec.md"
+  fi
   : > "$T/test.patch"; : > "$T/ref.patch"
   mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
   MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1

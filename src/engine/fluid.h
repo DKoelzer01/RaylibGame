@@ -30,6 +30,7 @@
 #include <raylib.h>
 #include "dvec3.h"
 #include <cstdint>
+#include <functional>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -45,6 +46,8 @@ namespace Fluid {
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
     void Update(Scene& world, float dt);
+    struct Focus { uint64_t body = 0; DVec3 local{}; }; // body: Planetoid::id (Site::body); local: body-local metres
+    void SetFocusSource(std::function<std::vector<Focus>()> source);
     // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
     // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
     // wall-clock world work, and against the absolute grid a pour at the same step time landed on a different tick each run.
@@ -138,6 +141,10 @@ namespace Fluid {
     void Save(FILE* f, uint64_t bodyId);
     void Load(FILE* f, uint64_t bodyId);
 
+    // (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash: sites sorted by
+    // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
+    uint64_t StateHash();
+
     struct Stats {
         int sites = 0, bricks = 0, activeBricks = 0, basinBricks = 0, settled = 0; // basinBricks: holding a pond's (finite) water
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
@@ -220,7 +227,7 @@ namespace Fluid {
     void SetSurfaceHandOver(int on);
     constexpr int kTileWords = 1032, kTileCur = 512, kTileTick = 1024, kTileNbr = 1025; // the tile's layout (fluid.cpp, "The buffer")
     constexpr uint32_t kNoTile = 0xFFFFFFFFu;
-    // CPU fluid timing bench (#3650; game.exe --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake): a
+    // CPU fluid timing bench (#3650; game.exe --bench-fluid-cpu [TICKS] [REPEATS] [BRICKS=36] / --bench-fluid-cpu-lake): a
     // deterministic 24 x 24 m basin (6 x 6 bricks of 4 m at 0.25 m cells), ground under row 0, water rows 1-12 (3 m)
     // at fill 255, built straight through the sim - no world, no window, no GPU. Dam break (lake = false): west 3
     // columns wet, east 3 dry; lake: every brick wet, undisturbed. CpuTick(3) timed with a steady clock around the
@@ -232,7 +239,7 @@ namespace Fluid {
         bool massOk = false;                          // every repeat ended with its own start's water
         bool slots = false, lod = false;              // the two switches as the run saw them
     };
-    CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats);
+    CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats, int bricks = 36);
 
     // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
     // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed
@@ -247,5 +254,11 @@ namespace Fluid {
     };
     PublishBenchResult RunPublishBench(int bricksPerSide, int ticks);
 }
+
+// The env switches that change fluid sim results (#333): the allowlist a future
+// host/client handshake will send. Audit: docs/notes/fluid-sim-switches.md.
+// value: the raw getenv text, or "" when unset (the read site's default applies).
+struct FluidSimSwitch { std::string name; std::string value; };
+std::vector<FluidSimSwitch> Fluid_SimSwitches();
 
 #endif

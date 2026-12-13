@@ -9,8 +9,8 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.cpp:kPartSaveNames, src/
 paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/netproto.h, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Coordinator
-status: reviewed
+verified: 2026-12-12 879ace52 kb-new-cards-core-build
+status: draft
 ---
 A worked example to copy: `PartType::Shrine` (#2402). `code_refs("Shrine", path_glob="src/**")` lists every place it
 touched: plots.h (1), plots.cpp (6), shrine.cpp.
@@ -43,5 +43,6 @@ Also check:
   added to that list.
 - Ignore the enum comments that say "saved by index" or "saves ... go by order" (at `LvLab`, `Lever`): stale since
   version 14. The append rule still holds for the network and the range predicates.
+- The unit test TEST(PartPiston, PistonIsLastBeforeCountWithItemAndRecipe) (src/engine/plots.cpp, in the RAYLIBGAME_UNIT_TESTS block) pins Piston == Count-1 plus its save name, item and recipe, so every appended part type breaks this test until the pin moves to the new last type. The kPartSaveNames static_assert (src/engine/plots.cpp, "a part type without a save name") fails the build first when the new type has no save name (step 2 already covers that assert; the Piston pin is the new fact).
 
 Not covered here (area cards own them): machine definitions in machines.txt, models, the build wheel, factory logic.

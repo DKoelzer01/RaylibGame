@@ -12,7 +12,7 @@ foreach ($c in @(@('src/x.cpp', 'src'), @('tests/scenarios/a.cpp', 'tests'), @('
         @('docs/x.md', ''), @('build/manual-edit.txt', ''), @('../src/x.cpp', ''), @('src', ''))) {
     Check "top $($c[0])" (Get-GuardTop $c[0]) $c[1]
 }
-foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests') { Check "kw $k" (Test-EditGuardException $k) $true }
+foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests', 'merge-join') { Check "kw $k" (Test-EditGuardException $k) $true }
 Check 'kw because-i-want' (Test-EditGuardException 'because-i-want') $false
 Check 'kw empty' (Test-EditGuardException '') $false
 

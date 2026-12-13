@@ -55,6 +55,7 @@ erosion 34 | staging         | #1990 | the biome shapes the bake: per-variant er
 erosion 35 | staging         | #1989 | the bake fields for the biome: + the cut grid in the cache (ERO9)
 erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed beds, pinch-outs, fault throw (#2064)
 erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input ground (was pulled down after the bake)
+erosion 38 | staging         | #3850 | the B faces' filled levels flood the stored surface h0, not the worn h
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
@@ -74,3 +75,10 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 102 | gear-3354a-reforge | #3354 | MsgGearBench ops 3 (reroll) and 4 (raise rarity), no affix needed; the range check is the only change
 103 | gear-3354b-transfer | #3354 | MsgGearBench op 5 (affix transfer): a second record (item2 + data2, the target copy) follows the affix field for op 5 only
 104 | gear-3354c-socket | #3354 | MsgGearBench op 6 (socket): no affix, no second record
+105 | staging         | #3913 | MsgMachineStates carries each near plot's anvil workpieces (part, item name)
+107 | staging         | #3914 | MsgMachineStates carries a plot's stalled and unpowered parts (stall and unpowered reasons to joined clients)
+108 | rider-pose-3701 | #3701 | MsgInput.aboard: a rider's seat pose in each input step (the fly pose fields carry it; was 106, 107 is #3914's)
+109 | staging         | #3727 | the valley roof part type in NetPart (a new PartType appended after Seat; the layout is unchanged)
+110 | fix/wire-batch-3907 | #3907 | InventoryDelta.fresh and MachineView.inFresh (#3906), TrapFx NetMsg 67 (#3945): one PR, one bump
+112 | wire-parity-3907 | #3907 | ArmourOp and ArmourWorn (NetMsg 68, 69), CaveGasBlast (NetMsg 70); MsgDamage gains dealt, type, extraType, extraAmount, outcome and knockX, knockY, knockZ, hitFx: one PR, one bump
+113 | wire-status-fx-4021 | #4021 | MsgDamage gains a trailing status byte (the StatusKind a creature hit brings to a joined player; #3907)

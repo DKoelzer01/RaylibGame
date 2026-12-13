@@ -458,7 +458,7 @@ std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, c
     }
     return "Parts " + std::to_string(std::max(0, (int)g.nodes.size() - 1)) + "/" + std::to_string(focus.maxNodes) + ", casts " + casts + "/" +
            std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", focus.delayMs / 1000.0) +
-           " s, recharge " + F("%g", focus.rechargeMs / 1000.0) + " s";
+           " s, wait " + F("%g", std::max(focus.delayMs, focus.rechargeMs) / 1000.0) + " s";
 }
 
 SpellHudLine SpellEditor_HudLine(int slot, const SpellPlan* plan, int deckPos) {
@@ -718,8 +718,8 @@ TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
     EXPECT_EQ(SpellEditor_AutoName(c.plan, 0), "Touch Burn");
     EXPECT_EQ(SpellEditor_MissRefundTenths(c.plan, 0), 148);
     EXPECT_EQ(SpellEditor_StepLine(c.plan, 0), "Step 1: 31.6 mana (14.8 back on a miss), 2 casts, wind-up 0.49 s, strain 0, burden 0");
-    EXPECT_EQ(SpellEditor_BudgetLine(g, &c.plan, Focus("staff")), "Parts 6/10, casts 2/12, depth 1/2, delay 0.35 s, recharge 1.2 s");
-    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 6/6, casts -/4, depth -/1, delay 0.25 s, recharge 0.8 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, &c.plan, Focus("staff")), "Parts 6/10, casts 2/12, depth 1/2, delay 0.35 s, wait 1.2 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 6/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
     for (size_t i = 0; i < c.unreachable.size(); ++i) EXPECT_FALSE(c.unreachable[i]) << i;
     const SpellHudLine h = SpellEditor_HudLine(1, &c.plan, 0);
     EXPECT_EQ(h.text, "2 Touch Burn");
@@ -731,6 +731,13 @@ TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
     const EditorCheck s = SpellEditor_Check(starter, Focus("wand"), nullptr);
     ASSERT_TRUE(s.ok);
     EXPECT_EQ(SpellEditor_StepLine(s.plan, 0).rfind("Step 1: 12.0 mana, 1 cast, wind-up ", 0), 0u) << SpellEditor_StepLine(s.plan, 0);
+}
+
+TEST(SpellEditor, BudgetLineShowsTheRealWait) {
+    Tables();
+    SpellGraph g = RootOnly();
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 0/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("staff")), "Parts 0/10, casts -/12, depth -/2, delay 0.35 s, wait 1.2 s");
 }
 
 TEST(SpellEditor, CastTreeListsNodesTriggersAndChildren) {

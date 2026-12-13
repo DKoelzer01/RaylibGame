@@ -1,4 +1,5 @@
 #include "waterfield.h"
+#include "envflag.h"
 #include "voxel.h"
 
 #include <raymath.h>
@@ -47,6 +48,16 @@ int FilmMinFill() {
     static const int v = std::max(1, (int)lroundf(1.275f / CellSize()));
     return v;
 }
+
+// #3420: the film-drape switch (off by default): on, thin films are drawn at true thickness, no cut, no lift.
+static int gFilmDrapeOverride = -1;
+bool FilmDrapeOn() {
+    if (gFilmDrapeOverride >= 0) return gFilmDrapeOverride != 0;
+    static const bool env = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE");
+    return env;
+}
+// #3420: the unit-test override (1 on, 0 off, -1 environment).
+void FilmDrapeForTest(int on) { gFilmDrapeOverride = on; }
 
 SnapshotPtr Current() {
     std::lock_guard<std::mutex> lock(mx);
@@ -182,6 +193,7 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
             // sleeping one drew nothing under 15 cm: straight brick edges with bare ground over wet cells, and a drained
             // pond's resting films were hidden: the user ruled they show, 2026-12-09.)
             // Only a film that rests on ground (#2760): a thin layer over water is part of that water's surface, not a 5 cm column.
+            if (FilmDrapeOn()) return ck + (sh + f) / 255.0f;
             return f < FilmMinFill() ? kNone : ck + (sh + std::max(f, kFilmLift)) / 255.0f;
         }
         if (f < kShallow) {
@@ -212,8 +224,12 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     if (cellAt(si, ci, cj, ck - 1, fb, flb, shb) && !(flb & kSolid) && fb > 0 && CellKind(flb) == kind) {
         // The film below is drawn lifted (above): the row over it agrees, or the surface steps 5 cm at the row border (#2760).
         const bool film = fb < kShallow && FilmOnGround(si, ci, cj, ck - 1, shb, kind);
-        if (film && fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
-        return (ck - 1) + (shb + (film ? std::max<int>(fb, kFilmLift) : fb)) / 255.0f;
+        // #3420: draped, the film is at true thickness with no cut, so the row simply follows it.
+        if (film && !FilmDrapeOn()) {
+            if (fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
+            return (ck - 1) + (shb + std::max<int>(fb, kFilmLift)) / 255.0f;
+        }
+        return (ck - 1) + (shb + fb) / 255.0f;
     }
     return kNone;
 }
@@ -647,6 +663,49 @@ TEST(WaterField, FilmRuleIsPerCell) {
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
         EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
+}
+
+// #3420: RAYLIBGAME_WATER_FILM_DRAPE draws thin films at true thickness: no cut under FilmMinFill(), no kFilmLift.
+TEST(WaterField, FilmDrapeDrawsThinFilmsAtTrueThickness) {
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; } // the ground
+                if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 2; // a film under FilmMinFill (5): undrawn today
+                if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 8; // a film over FilmMinFill: lifted by kFilmLift (52) today
+            }
+    b->kinds = 1;
+    b->moving = false;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
+    snap.sites.push_back(s);
+    auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
+    float w = 0.0f;
+    FilmDrapeForTest(0);
+    {   // off, as today: a fresh sampler, the surfaces memoised from the override.
+        ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+        ASSERT_TRUE(sampler.density(cell(3.5f, 4.002f), 0, w));
+        EXPECT_LT(w, ISO_LEVEL) << "the 2-unit film is cut, under FilmMinFill";
+        ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
+        EXPECT_GT(w, ISO_LEVEL) << "the 8-unit film keeps its lift";
+    }
+    FilmDrapeForTest(1);
+    {   // on: a fresh sampler, the surfaces memoised from the override.
+        ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+        ASSERT_TRUE(sampler.density(cell(3.5f, 4.002f), 0, w));
+        EXPECT_GT(w, ISO_LEVEL) << "the 2-unit film is drawn, at its true 2/255 over the ground";
+        ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
+        EXPECT_LT(w, ISO_LEVEL) << "the 8-unit film is drawn at true thickness, no lift";
+    }
+    FilmDrapeForTest(-1);
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and

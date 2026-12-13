@@ -128,6 +128,7 @@ struct SuitStats; class Inventory;
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
+int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
 void Survival_OnLanding(float impactSpeed);   // fall damage
 void Survival_Respawn(Scene& world);
 // #337: the same for a given player (a server's remote players: local false - no UI, sounds, quests, rocket or ship; the weather
@@ -188,6 +189,8 @@ inline std::function<void(const std::string& item, int count)> gQuestReward;
 inline std::function<void(const std::string& text)> gQuestNews;
 // (#1271 L6b-2) Whether a tier may close beyond its tasks (the research milestone of tiers 3-7); unset: tasks alone.
 inline std::function<bool(int tier)> gQuestTierGate;
+// (#3770) Whether a tier gates on its milestone count instead of its tasks; unset: tasks gate it, as today.
+inline std::function<bool(int tier)> gQuestTierOnMilestones;
 void QuestBook_Update();
 void QuestBook_NotePlaced(const std::string& item);
 void QuestBook_NoteMade(const std::string& item, double n = 1.0); // (#1728) a machine of this book finished n of item

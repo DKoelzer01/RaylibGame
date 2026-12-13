@@ -957,6 +957,14 @@ static void QueuePlan(const CraftPlan& p) {
     for (const CraftStep& s : p.steps) craftQueue.push_back({ s.recipe, s.times, g });
 }
 
+// (#3912) Joined Craft/x5/All: screenCanMake is what the screen counted (canMake: carried plus nearby chests).
+// Chests hold the missing ones: the (#854) chest-pull craft; else the (#946) recursive request. Not joined
+// (no gCraftRequest hook) both return false, as before.
+static bool Crafting_RequestJoined(int index, int count, bool screenCanMake) {
+    if (screenCanMake && Crafting_Request(index, count)) return true; // (#854)
+    return Crafting_RequestRecursive(index, count); // (#946)
+}
+
 static void DrawCrafting() {
     const bool creative = terrainTool.creative;
     if (creative) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Creative: crafting costs nothing");
@@ -1150,7 +1158,7 @@ static void DrawCrafting() {
         // Queues n: in creative, or with everything carried, as it was; else the plan's steps, intermediates first.
         auto queueN = [&](int n) {
             if (creative || inventory.canCraft(r)) { craftQueue.push_back({ selectedRecipe, n }); return; }
-            if (Crafting_RequestRecursive(selectedRecipe, n)) return; // (#946) joined: one request, the server plans and crafts it whole
+            if (Crafting_RequestJoined(selectedRecipe, n, canMake(r))) return; // (#946, #3912) joined: the (#854) chest pull when the screen counted the chests, else the server plans it whole
             const CraftPlan p = n == 1 ? plan1 : CraftPlan_Make(recipes, known, carried, selectedRecipe, n, machineMade);
             if (p.ok) QueuePlan(p); else craftQueue.push_back({ selectedRecipe, n });
         };
@@ -2065,21 +2073,29 @@ static void ModuleSlot(int i, float cell) {
 }
 
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
-// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+// empty-handed, a click takes it off. Joined games send the op (ArmourOp); the ArmourWorn reply updates the mirror.
 static void ArmourSlotUI(int slot, float cell) {
     ImGui::PushID(2000 + slot);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string worn = survival.worn.id[slot];
     const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
-    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn);
     if (click) {
-        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
-            const std::string id = cursorStack.id, data = cursorStack.data;
-            ReturnCursorStack();
-            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        if (gNetClient) { // (#3345) joined: the server is authoritative; the ArmourWorn reply updates survival.worn
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty())
+                NetClient_SendArmourOp(*gNetClient, 1, (uint8_t)slot, cursorStack.id, cursorStack.data);
+            else if (cursorStack.empty() && !worn.empty())
+                NetClient_SendArmourOp(*gNetClient, 2, (uint8_t)slot);
         }
-        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        if (!gNetClient) {
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+                const std::string id = cursorStack.id, data = cursorStack.data;
+                ReturnCursorStack();
+                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+            }
+            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        }
     }
     const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
     dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
@@ -2092,8 +2108,7 @@ static void ArmourSlotUI(int slot, float cell) {
     }
     dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
     if (hover) {
-        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
-        else if (!worn.empty()) {
+        if (!worn.empty()) {
             ImGui::BeginTooltip(); // (#3351) the rarity header and the affixes in colour
             if (Gear_RarityOf(wornData) > 0) GearTipText(Gear_HeaderLine(Composed_DisplayName(worn, wornData), wornData));
             ImGui::Text("%s", Armour_Text(worn, wornData).c_str());
@@ -3138,5 +3153,45 @@ TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
     EXPECT_EQ(inv.count("stone"), 6);
     EXPECT_EQ(Combat_DroppedPiles(), 0);
     Combat_Reset();
+}
+
+// ---- Unit tests (#3912): joined Craft/x5/All pulls what the chests hold, else asks the server to plan it ----
+TEST(GameUiCraftRequest, ChestPullElseRecursive) {
+    UnitTest::EnsureItemDB();
+    int index = -1;
+    for (size_t k = 0; k < itemDB.recipes().size(); ++k)
+        if (!itemDB.recipes()[k].inputs.empty()) { index = (int)k; break; }
+    ASSERT_GE(index, 0);
+    const std::string output = itemDB.recipes()[index].output;
+    auto saved = gCraftRequest;
+    struct Call { int index; std::string output; int count; bool useChests; bool recursive; };
+    std::vector<Call> calls;
+    gCraftRequest = [&](int index, const std::string& output, int count, bool useChests, bool recursive) {
+        calls.push_back({ index, output, count, useChests, recursive });
+    };
+    inventory.clear();
+    // the screen counted the chests: the (#854) chest pull goes to the server
+    EXPECT_TRUE(Crafting_RequestJoined(index, 1, true));
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].index, index);
+    EXPECT_EQ(calls[0].output, output);
+    EXPECT_EQ(calls[0].count, 1);
+    EXPECT_TRUE(calls[0].useChests);
+    EXPECT_FALSE(calls[0].recursive);
+    // not counted: the (#946) recursive request; an empty inventory, so the chest pull would not craft here
+    EXPECT_TRUE(Crafting_RequestJoined(index, 1, false));
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[1].index, index);
+    EXPECT_EQ(calls[1].output, output);
+    EXPECT_EQ(calls[1].count, 1);
+    EXPECT_FALSE(calls[1].useChests);
+    EXPECT_TRUE(calls[1].recursive);
+    // not joined: no call at all, false as before
+    gCraftRequest = nullptr;
+    EXPECT_FALSE(Crafting_RequestJoined(index, 1, true));
+    EXPECT_FALSE(Crafting_RequestJoined(index, 1, false));
+    EXPECT_EQ(calls.size(), 2u);
+    gCraftRequest = saved;
+    inventory.clear();
 }
 #endif

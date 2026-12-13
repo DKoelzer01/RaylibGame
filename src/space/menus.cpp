@@ -562,7 +562,7 @@ void Settings_Apply() {
     { const int fps = EffectiveFpsCap(settings.fpsCap, gSettingsOpen);
       FramePacer_SetTarget(fps); SetFrameTarget(fps, settings.vsync ? Display_MonitorHz() : 0); } // (#545) the budget's target
     }
-    { static const int kCurve[] = { 2, 0, 1 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131) Clip, Knee, ACES
+    { static const int kCurve[] = { 5, 0, 4 }; SceneTarget_SetTonemap(kCurve[std::clamp(settings.tonemap, 0, 2)]); } // (#131, #3712) Clip, Knee, ACES -> the renumbered shader modes
     SceneTarget_SetBrightness(settings.brightness); // (#1166)
     { const int aa = settings.terrainDetail == 0 ? 0 : std::clamp(settings.antiAliasing, 0, 4); SceneTarget_SetAntiAliasing(aa == 3 ? 4 : aa == 2 ? 2 : 0, aa == 1, aa == 4); } // (#1610; #302: Low = off)
     SceneTarget_SetRenderScale(std::clamp(settings.renderScale, 50, 100) / 100.0f); // (#3383)

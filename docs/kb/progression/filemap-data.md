@@ -4,11 +4,11 @@ title: Which data files drive progression
 kind: filemap
 area: progression
 topics: [data, recipes, items, machines]
-sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/machine_tiers.txt, resources/data/conduits.txt, resources/data/multiblocks.txt, resources/data/tiers.txt, resources/data/research.txt, resources/data/recipe_unlocks.txt, resources/data/forms.txt, resources/data/deposits.txt, resources/data/cache_openers.txt]
-paths: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt]
+sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/machine_tiers.txt, resources/data/conduits.txt, resources/data/multiblocks.txt, resources/data/tiers.txt, resources/data/research.txt, resources/data/recipe_unlocks.txt, resources/data/forms.txt, resources/data/deposits.txt, resources/data/cache_openers.txt, resources/data/support.txt, src/engine/support.cpp:Support_LoadTable]
+paths: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/support.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 75a02bd6 p2-3893-batch2
 status: reviewed
 ---
 All in `resources/data/`. Formats are quoted from each file's header comment. `#` starts a comment.
@@ -25,6 +25,7 @@ All in `resources/data/`. Formats are quoted from each file's header comment. `#
 | `materials.txt`, `part_materials.txt` | metals and their forms; composed tool parts (not read) |
 | `multiblocks.txt` | `casing`, `hatch`, `multiblock ... end` blocks (casing, hatch and controller order is saved: append only) |
 | `conduits.txt` | `cable`, `pipe`, `belt` materials: units, volts, flow, speed |
+| `support.txt` | sideways support in pieces per build material (#3728): `<material name> \| <pieces>` lines, read by `Support_LoadTable` (src/engine/support.cpp:35) into `gSideways` (:29), matched by `GetBuildMaterial(i).name` (:49); `Support_Sideways()` (:55) hands the table out. Unlisted materials get 0; every shipped value is a GUESS until a playtest, as the file's own header says |
 | `tiers.txt` | `tier \| name \| gate item \| hint`, `task` and `milestone` lines |
 | `research.txt` | `node ...` lines |
 | `recipe_unlocks.txt` | `output \| task` extra unlock conditions |

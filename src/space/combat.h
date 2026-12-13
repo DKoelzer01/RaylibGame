@@ -77,7 +77,12 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills);
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry);
 void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in);
 bool Combat_IsShield(const std::string& id);
-DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr); // (#337) any player's state (a server's remote players)
+// (#3685) parryWiden: seconds added to the parry window for a defender's latency (Combat_ParryWidenSec); 0 for the local player.
+DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double parryWiden = 0.0); // (#337) any player's state (a server's remote players)
+// (#3685) Latency-fair parries (ruling 2026-12-11: the defender wins): the parry window widens by the one-way latency,
+// half the round-trip ping (ms), capped at kParryLatencyWidenCapSec. A GUESS for the cap. Unknown ping (< 0) widens nothing.
+constexpr float kParryLatencyWidenCapSec = 0.15f;
+float Combat_ParryWidenSec(int pingMs);
 // (#3433) The defence XP one hit pays, in order: "parry" or "block", and "armour_hit_" + the load class ("light", "medium" or
 // "heavy") for a blow the armour stopped; n = Skills_CombatXpScale(Skills_DamageTier(e.amount), 0) for each.
 std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r);

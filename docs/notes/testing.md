@@ -9,8 +9,9 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
     locally just to check a PR: push and read CI. Never ask for a merge while "CI ok" is red or pending.
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
-    half of the regression (`tools/regression.sh planet --only headless`, #1028; nightly, or add `-f regression=headless`).
-    Runs on pushes to staging/develop and nightly; for your own branch, dispatch it: `gh workflow run
+    half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
+    Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
+    plus the perf budgets, the regression shards, the drawing scenarios and the pose twins); for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests here.
     Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) share one `ci-persist` volume; each job takes a
     flock'd slot (`ci-persist/slotN`) with its own out/ and run/ (#1411: shared dirs made join tests stall each other).

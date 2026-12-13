@@ -1353,6 +1353,25 @@ void PlanetErosion::routeFinal(int threads) {
         }
     }
     route(true, false);
+    // #3850: the B faces' filled levels flood the stored surface h0 (the corner wear is not stored on B), same outlets and jitter.
+    std::vector<float> hfStored(G, 0.0f);
+    if (bFace >= 0) {
+        RadixHeap heap;
+        std::fill(seen.begin(), seen.end(), 0);
+        for (int g = 0; g < G; ++g) if (outlet[g]) { hfStored[g] = h0[g]; seen[g] = 1; heap.push(RadixHeap::Key(h0[g], g)); }
+        int nb[8];
+        while (!heap.empty()) {
+            const int c = (int)(uint32_t)heap.pop();
+            nbs(c, nb);
+            for (int k = 0; k < 8; ++k) {
+                const int o = nb[k];
+                if (o < 0 || seen[o]) continue;
+                seen[o] = 1;
+                hfStored[o] = std::max(h0[o], hfStored[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)));
+                heap.push(RadixHeap::Key(hfStored[o], o));
+            }
+        }
+    }
     // Classes, the filled cells, and the incision (channel cells off the filled surface, by their drainage).
     flow.assign(G, 0);
     filled.clear();
@@ -1363,7 +1382,9 @@ void PlanetErosion::routeFinal(int threads) {
         flow[g] = (uint8_t)((outlet[g] ? 15 : (dirK[g] & 15)) | (cls << 4));
         if (outlet[g]) continue;
         cut[g] = h0[g] - h[g]; // the corners worn above
-        if (hf[g] - h[g] > 0.05f) filled.push_back({ g, hf[g] });
+        // #3850: on the B faces the wear is not stored (cut[g] = breachCut[g]): flood the stored surface h0.
+        const float lvl = isB(g) ? hfStored[g] : hf[g], ground = isB(g) ? h0[g] : h[g];
+        if (lvl - ground > 0.05f) filled.push_back({ g, lvl });
         else if (cls > 0) cut[g] += IncisionDepth(flowArea(g));
         // #1988: no groove on the B face. Its grid is the smooth coarse surface, where 50 m D4/D8 paths run straight, and
         // a cut along them showed as ruled lines and staircases (on A the refined valleys hide the path). Rivers keep
@@ -2098,7 +2119,7 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
 
 // #3677: the bake's filled levels. An independent priority flood over the stored heights agrees with every filled cell
 // within a bound the flood's own jitter (5e-3 m per step, erosion.cpp:1267) and the grid's 0.1 m quantization (erosion.cpp:70)
-// set, except at one cell (#3850): there the bake's level sits 1 m under every neighbour's stored height. kTol covers it.
+// set. (#3850: the B faces' corner wear is not stored, so their levels used to flood the worn surface; they flood h0 now.)
 TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
     const float R = 3000.0f;
     const ErosionParams p;
@@ -2151,6 +2172,7 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
         for (int c = fc.first; c >= 0 && !outlet[c] && C <= G; c = recv[c]) ++C; // capped at G + 1: a cycle never reaches an outlet
         C = std::min(C, G);
         const float bound = C * 5e-3f + 0.1f; // m: jitter at most 5e-3 m per step (erosion.cpp:1267), grid 0.1 m (erosion.cpp:70)
+        EXPECT_LE(W, bound) << "cell " << fc.first << " bake " << fc.second << " ref " << refFill[fc.first] << " chain " << C;
         if (W > bound) { // the bound does not hold here: the cell's neighbours' stored heights, as the finding's context
             b.flowNeighbours(fc.first, nb);
             float lo = 1e30f, hi = -1e30f;
@@ -2160,13 +2182,7 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
         if (W > worstW) { worstW = W; worstB = bound; worstCell = fc.first; worstC = C; worstBake = fc.second; worstRef = refFill[fc.first]; }
     }
     printf("ErosionLakes: worst %.3f m cell %d bake %.3f ref %.3f chain %d bound %.3f\n", worstW, worstCell, worstBake, worstRef, worstC, worstB);
-    // The measured worst: W 0.997 m at cell 48973 over chain C 29 (bound 0.245 m); every other cell is within 0.045 m.
-    // Likely cause (#3850, not verified): the bake's corner wear lowers a cell before the final flood and B faces do not
-    // store it, so the filled level comes from a surface the stored heights lack.
-    const float kTol = 1.15f; // #3677: a fixed guard (measured worst 0.997 m + 0.15 margin); a tolerance taken from the run itself could never fail
-    for (const auto& fc : b.filledCells()) {
-        EXPECT_NEAR(fc.second, refFill[fc.first], kTol) << "cell " << fc.first << " bake " << fc.second << " ref " << refFill[fc.first];
-    }
+    // #3850 fixed: the per-cell bound holds for every filled cell; the worst was 0.997 m at cell 48973 (bound 0.245).
     // Dry-basin check: 8-neighbour components of cells that are not outlets, stand above the breached floor and the
     // reference fill sits above them by more than 0.1 m (<= 0.1 m: breached / sea floor). A basin whose whole span sits
     // under a baked cell is the bake's own work; the rest must still drain to an outlet inside kBreach (8 m,
@@ -2206,5 +2222,67 @@ TEST(ErosionLakes, FilledCellsMatchAnIndependentPriorityFlood) {
         ++dry;
     }
     printf("ErosionLakes: %d dry basins (cap 8.25 m), deepest %.2f m\n", dry, deepest);
+}
+
+// The plain priority flood over the stored heights (no jitter, no breach) the dry-basin TEST (#3677) checks against:
+// h and the sea-rule outlet flags (erosion.cpp:1221) come back filled in, refFill is the water level per cell (m).
+static void LakeReferenceFlood(const PlanetErosion& b, std::vector<float>& h, std::vector<uint8_t>& outlet, std::vector<float>& refFill) {
+    const int G = b.flowCells();
+    h.assign(G, 0.0f);
+    outlet.assign(G, 0);
+    refFill.assign(G, 0.0f);
+    for (int g = 0; g < G; ++g) {
+        h[g] = b.flowHeight(g);
+        const Vector3 d = b.flowDir(g);
+        outlet[g] = (h[g] <= 0.0f || (fabsf(d.y) > 0.86f && h[g] < 3.0f)) ? 1 : 0; // the sea rule, erosion.cpp:1221
+    }
+    std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>, std::greater<>> pq;
+    std::vector<uint8_t> seen(G, 0);
+    int nb[8];
+    for (int g = 0; g < G; ++g) if (outlet[g]) { refFill[g] = h[g]; seen[g] = 1; pq.emplace(h[g], g); }
+    while (!pq.empty()) {
+        const int c = pq.top().second; pq.pop();
+        b.flowNeighbours(c, nb);
+        for (int k = 0; k < 8; ++k) {
+            const int o = nb[k];
+            if (o < 0 || seen[o]) continue;
+            seen[o] = 1;
+            refFill[o] = std::max(h[o], refFill[c]);
+            pq.emplace(refFill[o], o);
+        }
+    }
+}
+
+// #3677, #3850: the 5 m, 0.08-rad depression's catchment (~1.8e5 m^2) and pit cells (> 12) pass the pond rule's limits,
+// so the bake breaches its rim (~5 m < kBreach 8 m, erosion.cpp:1230) instead of filling it; the stored breach cut
+// drains it in the reference flood too. 0.15 m = partial 0.1 m-grid residue.
+TEST(ErosionLakes, DryBasinFixtureStaysDryInBakeAndReference) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 pit = Vector3Normalize(Vector3{ -0.72f, 0.42f, 0.55f });
+    const auto land = [&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u)
+                     + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 5.0f * std::max(0.0f, 1.0f - Vector3Distance(d, pit) / 0.08f);
+        return h;
+    };
+    b.build(land, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+    std::vector<float> h, refFill; std::vector<uint8_t> outlet;
+    LakeReferenceFlood(b, h, outlet, refFill);
+    std::vector<uint8_t> inPit(b.flowCells(), 0);
+    int cells = 0, filledInPit = 0;
+    for (int g = 0; g < b.flowCells(); ++g)
+        if (Vector3Distance(b.flowDir(g), pit) <= 0.10f) { inPit[g] = 1; ++cells; }
+    ASSERT_GT(cells, 30) << cells << " footprint cells";
+    for (const auto& fc : b.filledCells()) if (inPit[fc.first]) ++filledInPit;
+    float wet = 0.0f;
+    for (int g = 0; g < b.flowCells(); ++g)
+        if (inPit[g] && !outlet[g]) wet = std::max(wet, refFill[g] - h[g]);
+    printf("ErosionLakes: dry basin: %d cells, %d filled, wet %.3f m\n", cells, filledInPit, wet);
+    EXPECT_EQ(filledInPit, 0) << "bake filled the dry basin";
+    EXPECT_LE(wet, 0.15f) << "reference lake in the fixture's basin";
 }
 #endif

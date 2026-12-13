@@ -58,6 +58,12 @@ through). Every other rule here applies. A local model knows less and guesses mo
   review (applied or PR open, waiting on CI or the merge bot), blocked (the note says why), done, dropped. Link every
   delegate, batch, job and PR as you create it (`links={"delegates": [...], "batches": [...], "jobs": [...], "pr": N}`):
   the queue page shows their live status, so progress needs no messages.
+- **Epics (user, 2026-12-12, #3899):** a multi-day job is an epic, not a task left in progress across its steps.
+  `lane_task_add(..., kind="epic")` (or `lane_task_update(id, kind="epic")`) puts it in state `tracking`, outside the
+  cap; each step is `lane_task_add(..., parent=<epic id>)`, an ordinary task that counts. Keep at most 4 steps in
+  progress per lane. `task_board` lists each epic with its steps and marks it STALE after 48 h with no step in progress
+  or review; `task_next` returns `stale_epics`: start its next step, or set the epic done or dropped. One open task per
+  issue: if the epic holds the issue, its steps go without one or with their own sub-issues.
 - **Escalating:** `lane_task_add(lane="planner", title="<lane>: <decision needed>", details="<3-5 lines: context,
   options, your pick>", priority=1)`. The board stays for talk with the user and other sessions, not for task state.
 - **Planner:** `task_board()` for the overview (never read coordinators' transcripts). Assign with
@@ -66,6 +72,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
   its task done with the decision in the note, plus follow-up tasks in the asking lane.
 - **See it:** http://192.168.4.29:8787/queue/coordinators.html (one row per lane). Server config, including `off` to stop
   all pulling: `~/mcp-stack/data/lanes.json` (Infrastructure's).
+- **Lane coordinators are dispatchers (user, 2026-12-11, board #500, #3856):** a coordinator's turns only queue delegate
+  envelopes (kind build, at most 3 chunks; the delegate writes the specs and queues the code_worker batch), start and
+  route subagents, and update lane tasks. It does not read diffs, CI logs or captures and does not edit, apply or push.
+  After a batch finishes, ONE slot-held subagent per task reviews the delegate report and diffs, applies the batch, pushes,
+  opens or updates the PR, merges staging in, labels, and handles CI failures and captures; its result goes on the lane task
+  and the PR. A wrong diff goes back to a delegate as a new envelope, never to a hand fix (#3623: subagents only review).
+  Before each subagent: `slot_acquire` / `slot_claim`; one code subagent at a time; `slot_release` when it ends. Keep 2-3
+  delegates in flight.
 
 ## Subagents (full text; the thresholds and one-task rule are in CLAUDE.md)
 
@@ -77,8 +91,10 @@ through). Every other rule here applies. A local model knows less and guesses mo
     go in the coordinator's handoff. **Register (user, 2026-12-10, #3608):** a session calls session_register(name,
     session_id) for itself at start (and again after a restart: the id changes), and its coordinator registers each
     subagent it starts ("<coordinator> / #N <task> (subagent)", the agent id as session_id), so the idle check and the
-    queue page can see them. A **design** subagent (user, 2026-12-09, #3347) does design notes, reviews and
-    research; it writes no code, queues no delegate or code_worker jobs, runs no CI and takes no machine slot. A subagent never merges, never labels `ready`, never restarts a server; it
+    queue page can see them. **No design subagents (user, 2026-12-13; retires the 2026-12-09 kind, #3347):** they
+    date from when subagents drafted specs. Now investigations go to delegates, reviews to the review slot, and
+    architecture and cross-topic design stay with coordinators. A rare deep Claude design task takes a normal code
+    slot. A subagent never merges, never labels `ready`, never restarts a server; it
     opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
     code_worker job it starts, checks the `review` delegate's verdict and the Haiku gates on every diff (opening the
     flagged ones), and puts
@@ -98,8 +114,36 @@ through). Every other rule here applies. A local model knows less and guesses mo
        the vision (docs/project/README.md, decisions.md). A wrong spec or diff goes back to a delegate (a new request
        naming what was wrong, or the chunk resubmitted from its saved spec), never to a hand fix; a second miss goes to
        its coordinator;
-    4. the subagent applies the batch with its `Code-Worker:` trailer, tests, pushes and reports; the coordinator keeps
-       architecture, cross-topic design and the final review before `ready`.
+    4. the batch is applied and pushed as in "From passed batch to PR" below; the coordinator keeps architecture,
+       cross-topic design and the final review before `ready`.
+  - **Review subagent model by batch (user, 2026-12-13):** step 3's review subagent is **Haiku** (`model: "haiku"`)
+    when the batch is docs-only, test-only, or every chunk's `review` verdict is "ok" and every Haiku gate passed. It
+    is **Sonnet** when any chunk is flagged (nit or wrong, a failed gate, drift or a conflict in `apply_batch`), or when
+    the batch changes engine or gameplay logic in a way the reviewer judges non-trivial. A Haiku review that is unsure
+    of anything escalates to a Sonnet review rather than deciding. The coordinator's final review is unchanged, and
+    "local models draft, Claude reviews" stays. Cost (24 h data): a Sonnet review about $0.30-0.60, a Haiku review
+    $0.02-0.05 ($0.10-0.25 above 100k tokens a request); saving about $15-30 a day.
+  - **Review slots (user, 2026-12-13):**
+    - Before starting a review subagent, call `slot_acquire(coordinator, task, kind="review")`. Each coordinator has
+      one. It is granted even when the code pool is full or the spend brake is on; only a hard stop or PAUSE refuses
+      it. It has no queue.
+    - The lease ends after 30 min. Call `slot_release(lease)` when the review ends.
+    - Review subagents only: real code work (below) keeps using code slots.
+    - `code_worker_batch` also returns `local_review`, the local model's first-pass verdict per chunk, once that step
+      is switched on.
+  - **From passed batch to PR (user, 2026-12-13): applying takes no slot.**
+    1. **The coordinator, with no slot,** calls `apply_batch(batch)` itself (an MCP call, no subagent), then reads its
+       per-chunk result and `code_worker_batch`'s `local_review`.
+    2. **A review subagent under the review slot** (Haiku or Sonnet, per the rule above) fetches the branch with the
+       report's `apply_http` and reviews each chunk's diff against its spec and the local verdicts.
+    3. **The same review subagent pushes when the apply was clean** (every chunk "applied" or "already on staging", no
+       drift, no conflict) **and the review passes.** It pushes the `apply/<batch>` branch and opens the PR with the
+       template body and the `Code-Worker:` trailers. CI tests it; the combined check already built and tested the
+       same commits on the batch base.
+    4. **A code slot is only for real code work:** a conflict or drift that needs a redo or a hand fix plus a local
+       build and test, captures, benches, -O3 or display work, or anything that needs a quiet machine.
+    Most batches go from passed to PR without a code slot. Step 3's push and PR work runs brake-free, so it counts
+    in the daily spend check.
     Whether dropping the pre-queue checks sends more jobs back is judged on the escalation rate (jobs handed back / jobs
     finished, `watch_findings().info.escalation`; baseline 18.2% on 2026-12-10).
     **A subagent still writes by hand:** delegate envelopes; its review verdicts; the design notes for its task when the
@@ -145,6 +189,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
 
 ## Messages, protocol, part order, lead session
 
+- **Board delivery (user, 2026-12-13, live 07:48Z):**
+  - When one session must act, post to its lane or session: `board_post(to="coordinator-2")`, its holder's name
+    ("pilot 2"), "planner", or a name registered with `session_register`. Such a post wakes that session through the
+    wake relay, like a lane task. A post to "dewey" wakes nobody; keep it for the user and FYIs to everyone.
+  - Read with `board_inbox(reader=<your lane or session>)`. Read state is per reader, so one session reading no
+    longer hides a post from the others. You see posts for your person, "all" and your own lane or session.
+  - Delegate-runner notices go to the requesting coordinator's lane and wake no one; the delegate's finish already
+    does.
 - **Messages:** send only what someone needs: reports, questions, PR numbers. No acknowledgements of FYIs ("holding",
   "noted"); a message marked "FYI" needs no reply. Batch your requests. Messages to the coordinator: the number + one line. **No "PR ready" message to the coordinator (#2469):**
   label the PR `ready` and the merge bot answers (merge, red CI, conflicts) in the owner's inbox. A green PR with no label
@@ -171,6 +223,21 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
+- **Knowledge-card proposals are reviewed at 100 (user, 2026-12-12, #3893):** the Planner reviews every open
+  `kb_propose` proposal when 100 are open (cap 200): it closes duplicates and stale ones and hands the rest to the
+  owning lanes as card-writing tasks. Rule detail: `docs/delegates/protocol.md` ("Review at 100").
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
+  questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
+  idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
+  answer to the Planner:
+  - **How:** `lane_task_add(lane="planner", title="<question>", issue=N, details=...)`, or a cross-session message to
+    "Planner" when no lane task fits. Give the issue, 2-4 options, your recommendation first, what it blocks and since
+    when. Post the same question on the issue.
+  - **Then:** carry on with other work; never end a turn waiting for the answer.
+  - **The Planner:** keeps the open-question list, answers from `decisions.md` and earlier rulings where it can, batches the
+    rest into the user's cards, records each answer on the issue (and `decisions.md` in its next docs pass), and sends it
+    back to the asking session or lane task.
+  - Still held for the user in their own words: merges to develop/main, deletions, spending, anything irreversible.
 - Reports end with: what was done, PR numbers, evidence, what's next, board changes ("#N -> field"), decisions needed.
 - Playtest board (the coordinator adds merged player-visible fixes): https://claude.ai/artifact/MBu4PbuNrgXXP5khnkWjt9.
   Roadmap: `docs/project/roadmap.md` (the older Work Queue page https://claude.ai/artifact/3AbhZ5C9fB1KcCiX3gjyoA is

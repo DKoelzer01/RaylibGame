@@ -28,13 +28,14 @@ What existed when the plan was written (bodies.txt): Terra (planet, 60 km, day 1
 500 km from Terra, day 24 h), the Ring (60,000 rocks, 50 km from Terra, 3 km wide, 60 m thick), asteroids Goliath,
 Bastion and Pebble (220-420 m, 48-52 km out). The sun was a fixed direction. Rockets (`rocket.cpp`): a build plot with
 cockpit, engines, tanks, guidance computer; launch check for thrust-to-weight and delta-v; Kepler coasting in doubles;
-orbit at 35 km is the tier 7 task. Stations (`station.cpp`): a deployed core on an exact Kepler orbit; rockets dock (their
+orbit at 40 km (raised from 35 km, #3693) is the tier 7 task. Stations (`station.cpp`): a deployed core on an exact Kepler orbit; rockets dock (their
 plot joins) and undock. Telescope and suits (oxygen, modules; vacuum is height above the air).
 
 Solar system
 - The star is a body at the system origin with mass, radius, light from its position (night sides face away, moons cast
   eclipses) and a heat zone. Terra orbits it: a year of ~24 game days (guess). Seasons (#173) later.
-- Planets 30-120 km radius (guess); transfers of 20-60 game minutes at 1x (guess); moons at 5-15 planet radii.
+- Planets 30-120 km radius (guess); the Terra-Luna coast stays about 67 game minutes at 1x and Terra's surface gravity
+  stays 5.89 m/s^2 (ruled 2026-12-11, #3705; per-vehicle warp shortens the trip); moons at 5-15 planet radii.
 - Positions in doubles relative to the parent body; nothing renders in system coordinates.
 - Time warp on rails above the air, x5 to x1000 (guess), off near the ground and in combat.
 - The Ring and asteroids stay around Terra; an asteroid belt between the inner and outer planets.
@@ -60,10 +61,10 @@ UV):
 - 8 Orbit and Luna: stations, the pressure-seal module, Luna landings, regolith and helium-3, ring mining. Milestone: a
   crewed station with a working module.
 - 9 The Belt: interplanetary transfers, the manoeuvre planner, asteroid capture and mining; EV. Milestone: a Belt outpost.
-- 10 Tempest and fusion: gas skimming, the fusion reactor, Ember, radiation shielding; IV. Milestone: a running reactor.
-- 11 Ashfall: heat and thirst gear, thorium and lithium; LuV. Milestone: a self-sufficient Ashfall base.
-- 12 the cold worlds: Frost (submersibles, vents) and Glacies; ZPM. 13 Cinder: heat-shielded landers; UV.
-- 14 Vigil: the relic, its guardians, the interstellar research line. 15 Interstellar: the first jump.
+- 10 First wave (Tempest, Ashfall, Glacies and the other first-wave worlds, in any order; names are not tiers): gas skimming, the fusion reactor, radiation shielding; IV. Milestone: a running reactor.
+- 11 First wave, one world done: heat, thirst and cold gear, thorium and lithium; LuV. Milestone: a self-sufficient base on a first-wave world.
+- 12 First wave, a second world done, the late wave opens; ZPM. 13 Late wave (Cinder and others): heat-shielded landers; UV. Voltage stays on Terra, so planet order never changes it.
+- 14 Late wave, a second world done. 15 Vigil: the relic, its guardians, the precursor gate. The first interstellar jump is an untiered epilogue opened by resolving the Vigil.
 - Ruling 2026-12-11 (#3664 (design phases III-IV), #3665 (tier renumbering and voltages); decisions.md "Phases III-IV:
   milestones, numbering and voltages"): one voltage per tier, EV T9, IV T10, LuV T11, ZPM T12, UV T13 (was LuV T12,
   ZPM T13, nothing at T11); the fusion reactor moves from EV to IV (T10). tiers.txt T8-T13 are rewritten to these
@@ -194,6 +195,9 @@ What Plan 13 superseded in Plan 3 (2026-11-11)
   reached by one precursor gate; the jump is an untiered epilogue. See decisions.md.
 - Later 2026-12-11 (#1262, #1280, #1282, #3820-#3825): Ember and Frost become postgame bodies for the star-sandbox
   epilogue; design passes for the six new bodies (table above); planet waves are pools, each planet about 30 h (#3664).
+- 2026-12-11 (#3705): Terra gravity stays 5.89 m/s^2 (resources/data/worlds/terra.txt, gravity auto: 9.81 * 60 km / 100 km)
+  and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp (decisions.md, "Multiplayer rules")
+  shortens the trip. The "short transfers (20-60 game minutes)" of 2026-11-21 above was the research guess, not this ruling.
 - 2026-11-22 (decisions.md): stations become Fixed(station) frames in Plan 11 F5 (with a free-fall term); the asteroid
   ship's flight moves to frames in F8.
 - Taken as recommended unless Dewey says otherwise (Plan 13, "still open"): optional side worlds inside a tier (yes); one

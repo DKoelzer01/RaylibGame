@@ -9,6 +9,7 @@
 #include "spellhost.h"
 #include "focusbooks.h"
 #include "foci.h"
+#include "fluid.h"
 #include "envflag.h"
 #include "research.h"
 #include "gputimer.h"
@@ -21,6 +22,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "survival.h"
+#include "armour.h"
 #include "world.h"
 #include "worldgenparams.h"
 #include "player.h"
@@ -32,6 +34,7 @@
 #include "microstamp.h"
 #include "alchemy.h" // (#1400) phials and jars used on a vessel
 #include "machineact.h" // (#1684) the dungeon action codes
+#include "dungeontraps.h"
 #include "plots.h"
 #include "machinetiers.h"
 #include "factory.h"
@@ -253,6 +256,25 @@ namespace {
         p.flyMode = true;
         return true;
     }
+    // (#3701) A rider's step: a player aboard a craft (ship pilot seat, rocket cockpit) is moved by the craft, so the
+    // host's copy takes the seat pose the client sends (the fly pose fields, #1922) instead of stepping from the spot
+    // it boarded at: the exit then reconciles at the exit spot, not a snap-back of the ride's length.
+    bool RiderPoseTo(Scene& world, Player& p, const MsgInput& m) {
+        Player::NetState s;
+        if (!p.netState(world, s)) return false;
+        s.body = m.flyBody; s.local = m.flyLocal; s.vel = { m.fvx, m.fvy, m.fvz }; s.grounded = false;
+        if (!p.applyNetState(world, s)) return false; // (that body isn't here)
+        p.flyMode = false; // a rider is not a flyer: StateOf's fly flag stays off
+        return true;
+    }
+    uint8_t Host_DamageStatusByte(const DamageEvent& e) { // (#4021) Status_FromHit as the wire byte; 0 when combat 1 is off
+        if (!Combat1_On()) return 0;
+        return (uint8_t)Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite);
+    }
+    void Host_StepRemoteStatus(Remote& r, float dt) { // (#4021) a remote's status timers decay here; the DOT damage stays with #3907.
+        if (!Combat1_On() || r.survival.dead) return;
+        Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -295,7 +317,7 @@ namespace {
                     r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
-                if (!r.survival.dead && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#1922: a flyer's pose, above)
+                if (!r.survival.dead && !(m.aboard && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
                     const bool flyAllowed = r.player.flyAllowed;
@@ -307,6 +329,7 @@ namespace {
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
             }
+            Host_StepRemoteStatus(r, (float)SimDt());
         }
     }
     MsgPlayerState StateOf(Scene& world, uint32_t session, const Remote& r) {
@@ -614,6 +637,16 @@ namespace {
     struct MachineWatch { Factory::MachineKey key{ 0, 0, -1 }; bool on = false; };
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStalledSent, machineUnpoweredSent; // (#3914) (session, (body, plot)) -> the stalled / unpowered lists last sent
+    // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
+    // message to that player. When it says yes, `sent` and `last` become what the message carries.
+    bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
+        if (parts == sent && now == last) return false;
+        sent = parts; last = now;
+        return true;
+    }
+    bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -719,9 +752,15 @@ namespace {
                     std::vector<int> parts = Factory::WorkingParts(b->id, pl->id);
                     std::sort(parts.begin(), parts.end());
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
-                    if (parts == sent) continue;
-                    sent = parts;
+                    std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
+                    auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
+                    std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
+                    std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
+                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }];
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); if (!workOut && !stalledOut && !unpoweredOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
+                    s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
+                    s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
                     SendMsg(conn, s);
                 }
             }
@@ -1164,10 +1203,19 @@ namespace {
         }
     }
     uint32_t ConnOf(uint32_t session); // (below)
+    // (#3685) The parry-window widening a remote defender gets: from its connection's measured ping (ms, round trip,
+    // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
+    float Host_ParryWidenFor(uint32_t session) {
+        const uint32_t c = ConnOf(session);
+        NetQueueStatus q;
+        if (!c || !Net_QueueStatus(c, q)) return 0.0f;
+        return Combat_ParryWidenSec(q.pingMs);
+    }
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
+    int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
         for (const auto& [conn, p] : peers) {
@@ -1243,6 +1291,16 @@ namespace {
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
     bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    // (#3907) The full MsgDamage for a bite on a remote player: what the server rolled, plus the shove the hit added.
+    MsgDamage Host_DamageMsgFeedback(const DamageEvent& e, const DamageResult& dr, const Planetoid& body, const Vector3& pushDelta) {
+        MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+        m.dealt = dr.dealt; m.type = (uint8_t)e.type; m.extraType = (uint8_t)e.extraType; m.extraAmount = e.extraAmount;
+        m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
+        m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
+        const float len = Vector3Length(pushDelta);
+        if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
+        return m;
+    }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1303,15 +1361,18 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills); // (#337; #3433: the remote's perks)
+            const Vector3 pushBefore = pl.pendingPush;
+            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
+            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
             for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return rh;
-            MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            SendMsg(conn, m);
+            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
         };
@@ -1546,6 +1607,11 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
+    static void SendArmourWorn(uint32_t conn, const ArmourWorn& worn) { // (#3345)
+        MsgArmourWorn m;
+        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = worn.id[i]; m.data[i] = worn.data[i]; }
+        SendMsg(conn, m);
+    }
     std::string BuildCommit() { return Build_CommitOf(kGameVersion); } // (#1906)
 
     template <class M> void SendToJoined(const M& m) { NetWriter w; NetWrite(w, m); for (const auto& [c, p] : peers) if (p.joined) Send(c, w); }
@@ -2003,6 +2069,7 @@ namespace {
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
         }
+        SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
@@ -2310,6 +2377,12 @@ namespace {
             SendToJoined(f);
         }
     }
+    // (#1695) Net belt research gate: a tube gates on its own item's recipe (research.txt "unlocks recipe:<item>"),
+    // a belt on the Conveyor part as before.
+    bool NetBeltGateAllowed(ConduitKind kind, const std::string& item, const ResearchState& team) {
+        if (kind == ConduitKind::Tube) return ResearchGate_RecipeAllowed(team, item);
+        return ResearchGate_PartAllowed(team, PartType::Conveyor);
+    }
     // (#2054) A client's belt tool: lay a run (checked as the local tool checks it: open floor, ports, length; the team's
     // research; the conveyors charged) or take one up (refunded; the items riding it go back through the factory's refunds,
     // to this player). Everyone gets the edit, so every client's Plot::belts matches; the items on them resync by themselves
@@ -2335,25 +2408,27 @@ namespace {
             out.belt.id = q.belt.id;
         } else {
             ConduitRun run;
-            run.kind = ConduitKind::Belt; run.size = kBeltWidth;
             run.material = q.belt.material.empty() ? std::string(kBeltMaterial) : q.belt.material;
             for (size_t i = 0; i + 2 < q.belt.points.size(); i += 3) run.points.push_back({ q.belt.points[i], q.belt.points[i + 1], q.belt.points[i + 2] });
+            // (#1695) Kind and size follow the material: the wire carries neither, so a tube material makes a tube run here.
             const ConduitMaterial* mat = Conduit_Materials().find(run.material);
-            if (!mat || mat->kind != ConduitKind::Belt) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+            if (!mat || (mat->kind != ConduitKind::Belt && mat->kind != ConduitKind::Tube)) { RefusePart(conn, q.seq, NetPartRefusal::Kind); return; }
+            run.kind = mat->kind;
+            run.size = mat->kind == ConduitKind::Tube ? kTubeWidth : kBeltWidth;
             const CInt3 a = run.points.front(), b = run.points.back();
             const Vector3 atA = slotAt(a.x, a.y, a.z), atB = slotAt(b.x, b.y, b.z);
             if (!InBuildReach(world, rm, q.body, atA, p.scale) && !InBuildReach(world, rm, q.body, atB, p.scale)) { RefusePart(conn, q.seq, NetPartRefusal::Reach); return; }
             if (ClaimBlocks(session, &p, atA) || ClaimBlocks(session, &p, atB)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             const ConduitPlaceResult res = BeltTool_Check(*plot, run, BeltTool_Ground(p, *plot));
             if (!res.ok) { SendMsg(conn, MsgChat{ 0, "Can't lay the belt: " + res.why }); RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
-            if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !ResearchGate_PartAllowed(Research_Team(team), PartType::Conveyor)) {
-                SendMsg(conn, MsgChat{ 0, "Your team hasn't researched conveyors yet (Research tab)" });
+            if (!rm.creative && ResearchGate_On()) if (const int team = TeamOfSession(session); team && !NetBeltGateAllowed(run.kind, mat->item, Research_Team(team))) {
+                SendMsg(conn, MsgChat{ 0, std::string(run.kind == ConduitKind::Tube ? "Your team hasn't researched tubes yet" : "Your team hasn't researched conveyors yet") + " (Research tab)" });
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
             const int cost = BeltTool_Cost(run);
             const std::string item = BeltTool_Item(run);
             if (!rm.creative && rm.inventory.count(item.c_str()) < cost) { RefusePart(conn, q.seq, NetPartRefusal::Cost); return; }
-            const int id = plot->addBelt(run);
+            const int id = run.kind == ConduitKind::Tube ? plot->addRun(run) : plot->addBelt(run);
             if (id == 0) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (the check passed Conduit_ValidRun: not reached)
             if (!rm.creative) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.remove(item.c_str(), cost); }
             out.belt.id = (uint32_t)id; out.belt.material = run.material; out.belt.points = q.belt.points;
@@ -2992,6 +3067,23 @@ namespace {
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
                 return;
             }
+            case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
+                MsgArmourOp q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                ArmourWorn& worn = rit->second.survival.worn;
+                Inventory& inv = rit->second.inventory;
+                const bool ok = q.op == 1 ? Armour_Wear(worn, inv, q.item, q.data) : Armour_TakeOff(worn, inv, (ArmourSlot)q.slot);
+                if (!ok) {
+                    ++armourRefused;
+                    SendMsg(m.conn, MsgChat{ 0, q.op == 1 ? "Armour: that piece cannot be worn" : "Armour: nothing worn in that slot" });
+                    return;
+                }
+                ++armourActs;
+                SendArmourWorn(m.conn, worn);
+                return;
+            }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
                 MsgSetGem q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3252,6 +3344,19 @@ namespace {
     }
 }
 
+// (#3924) Joined players' feet in Host_ListPlayers order; Host_SpellCaster gives netId, Site::body is Planetoid::id,
+// so findNet translates.
+static std::vector<Fluid::Focus> HostFluidFoci() {
+    std::vector<Fluid::Focus> foci;
+    for (const HostPlayer& p : Host_ListPlayers()) {
+        if (!p.online) continue;
+        HostSpellCaster c;
+        if (!Host_SpellCaster(p.session, c) || c.body == 0) continue;
+        if (Planetoid* b = Planetoid::findNet(c.body)) foci.push_back(Fluid::Focus{ b->id, DVec3(c.feet.x, c.feet.y, c.feet.z) });
+    }
+    return foci;
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -3295,6 +3400,7 @@ bool Host_Start(uint16_t port, std::string& status) {
         const Claim* c = team ? Claims_At(body, local.toFloat()) : nullptr;
         return c && c->team == team;
     };
+    Fluid::SetFocusSource(HostFluidFoci); // (#3924) the far-skip focus follows every player
     if (!Net_Available()) { status = "built without ENABLE_GNS: the world runs, nobody can connect"; return false; }
     std::string err;
     if (!Net_Init(err)) { status = "network init failed: " + err; return false; }
@@ -3396,6 +3502,18 @@ void Host_SpellFx(uint64_t caster, const MsgSpellFx& m) {
         ++spellFxSent;
     }
 }
+// (#3907) A methane pocket went off: the blast fx to the joined players on that body within 150 m (Host_SpellFx's pattern).
+void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius) {
+    constexpr float kRange = 150.0f;
+    MsgCaveGasBlast k; k.id = pocketId; k.body = body; k.local = DVec3(centre); k.radius = radius;
+    for (const auto& [conn, p] : peers) {
+        if (!p.joined) continue;
+        auto rit = remotes.find(p.session);
+        uint64_t b = 0; Vector3 feet{}; double scale = 1.0;
+        if (rit == remotes.end() || !RemoteLocal(rit->second, b, feet, scale) || b != body || Vector3Distance(feet, centre) * (float)scale > kRange) continue;
+        SendMsg(conn, k);
+    }
+}
 int Host_CastRequests() { return castRequests; }
 int Host_CastsRefused() { return castsRefused; }
 int Host_CastResultsSent() { return castResultsSent; }
@@ -3450,6 +3568,31 @@ void Host_Update(Scene& world) {
     SendSnapshots(world);
     SendAnimals(world);   // (#334) and the animals near each player
     SendCreatureFx(world); // (#1343, #1364) their shots and calls
+    { // (#3945) dungeon traps: feed the joined players' bodies and feet, then broadcast the host's trap effects to peers on that body
+        std::vector<DungeonTrapRemote> feed;
+        for (auto& [session, r] : remotes) {
+            uint64_t bodyNet; Vector3 local; double scale;
+            if (!RemoteLocal(r, bodyNet, local, scale)) continue;
+            Planetoid* b = Planetoid::findNet(bodyNet);
+            if (!b) continue;
+            feed.push_back(DungeonTrapRemote{ session, b, local, &r.survival, &r.player });
+        }
+        DungeonTraps_FeedRemotes(feed);
+        std::vector<MsgTrapFx> fx;
+        DungeonTraps_TakeFx(fx);
+        for (const MsgTrapFx& m : fx) {
+            NetWriter w; NetWrite(w, m);
+            for (const auto& [conn, p] : peers) {
+                if (!p.joined) continue;
+                auto rit = remotes.find(p.session);
+                if (rit == remotes.end()) continue;
+                uint64_t body; Vector3 at{}; double scale;
+                if (!RemoteLocal(rit->second, body, at, scale)) continue;
+                if (body != m.body) continue;
+                Net_Send(conn, w.bytes.data(), (int)w.bytes.size(), false);
+            }
+        }
+    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
@@ -3668,6 +3811,8 @@ int Host_SkillSlots() { return skillSlots; }
 int Host_SkillSlotsRefused() { return skillSlotsRefused; }
 int Host_GearBenchActs() { return gearBenchActs; }
 int Host_GearBenchRefused() { return gearBenchRefused; }
+int Host_ArmourOps() { return armourActs; }
+int Host_ArmourOpsRefused() { return armourRefused; }
 double Host_TestSkillStat(uint32_t session, const std::string& stat) { // the remote's multiplier for that stat; -1: no such player
     auto it = remotes.find(session);
     return it == remotes.end() ? -1.0 : Skills_Stat(it->second.skills, stat);
@@ -3747,6 +3892,48 @@ TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_FALSE(Build_SameCommit("e5f5f1", "e5f5f132")) << "6 digits: too short to tell commits apart";
     EXPECT_FALSE(Build_SameCommit("unknown", "e5f5f13"));
     EXPECT_TRUE(Build_SameCommit("unknown", "unknown")) << "(unchanged: equal strings match)";
+}
+
+// (#3913) A plot's MachineStates go out when its working parts or its anvil workpieces changed since the last message.
+TEST(HostServer, MachineStatesGoOutWhenTheAnvilsChange) {
+    std::vector<int> sent{ 3, 5 }; const std::vector<int> parts{ 3, 5 };
+    const std::vector<std::pair<int, std::string>> now{ { 7, "iron_bloom" } };
+    std::vector<std::pair<int, std::string>> last = now;
+    EXPECT_FALSE(StatesOut(sent, parts, last, now)) << "neither the parts nor the workpieces changed";
+    const std::vector<std::pair<int, std::string>> struck{ { 7, "iron_ingot" } };
+    EXPECT_TRUE(StatesOut(sent, parts, last, struck)) << "the workpiece on the anvil changed";
+    EXPECT_EQ(last, struck);
+    EXPECT_FALSE(StatesOut(sent, parts, last, struck)) << "and it was sent";
+    const std::vector<std::pair<int, std::string>> none;
+    EXPECT_TRUE(StatesOut(sent, parts, last, none)) << "the workpiece was taken off";
+    EXPECT_TRUE(last.empty());
+    EXPECT_FALSE(StatesOut(sent, parts, last, none));
+    std::vector<int> parts2{ 3 };
+    EXPECT_TRUE(StatesOut(sent, parts2, last, none)) << "only the parts changed";
+    EXPECT_EQ(sent, parts2) << "the parts last sent are recorded";
+    EXPECT_FALSE(StatesOut(sent, parts2, last, none)) << "and nothing goes out again";
+}
+
+// (#3914) A plot's stalled or unpowered list going out again when that list changed since the last message.
+TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
+    std::vector<int> sent{ 3, 8 };
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3, 8 })) << "unchanged: no message";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
+    EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
+    EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#1695) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. "gunpowder" stands in for a
+// gated tube item: node gunpowder unlocks recipe:gunpowder, so an unresearched team is refused.
+TEST(HostBuild, TheTubeNetGateFollowsTheTubeItemNotTheConveyorPart) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    const bool was = ResearchGate_On();
+    ResearchGate_SetOn(true);
+    ResearchState team; // nothing researched
+    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "no node unlocks recipe:tube: a fresh team may lay tubes";
+    EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "gunpowder", team)) << "node gunpowder gates recipe:gunpowder; the team has not done it";
+    EXPECT_EQ(NetBeltGateAllowed(ConduitKind::Belt, "conveyor", team), ResearchGate_PartAllowed(team, PartType::Conveyor)) << "the belt path is unchanged";
+    ResearchGate_SetOn(was);
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
@@ -3872,6 +4059,37 @@ TEST(HostDefence, RemoteParryPaysXp) {
     remotes.erase(id);
 }
 
+TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
+    DamageEvent heat; heat.type = DamageType::Heat;
+    EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
+    DamageEvent bite; bite.kind = DamageKind::Bite;
+    EXPECT_EQ((int)Host_DamageStatusByte(bite), (int)StatusKind::Poison);
+    DamageEvent blunt;
+    EXPECT_EQ((int)Host_DamageStatusByte(blunt), (int)StatusKind::None);
+}
+
+TEST(HostStatus, RemoteStatusTimersDecayHere) {
+    const uint32_t id = 0xF4021;
+    Remote& r = remotes[id];
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.status.burn, 1.0f, 1e-4f);
+    r.survival.dead = true;
+    r.survival.status.poison = 5.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.status.poison, 5.0f) << "a dead player's timers stand still";
+    remotes.erase(id);
+}
+
+TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
+    // (#3685) No session: no connection, no widening.
+    EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
+    // A session with a connection but no transport (unit tests never init GameNetworkingSockets): ping unknown, 0.
+    const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
+    EXPECT_FLOAT_EQ(Host_ParryWidenFor(id), 0.0f) << "connection, unknown ping";
+    sessions.pop_back();
+}
+
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
 TEST(HostLoot, AJoinedKillersDropsGoIntoTheirBag) {
     const uint32_t id = 0xF3474;
@@ -3980,6 +4198,26 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+// (#3907) The feedback message carries the server's roll and the shove the hit added.
+TEST(HostDamage, FeedbackCarriesDealtTypeOutcome) {
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Pierce; e.extraAmount = 4.0f; e.extraType = DamageType::Cold;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult dr; dr.dealt = 9.0f; dr.blocked = true;
+    MsgDamage m = Host_DamageMsgFeedback(e, dr, body, Vector3{ 0, 0, 0 });
+    EXPECT_FLOAT_EQ(m.dealt, 9.0f);
+    EXPECT_EQ(m.type, (uint8_t)DamageType::Pierce);
+    EXPECT_FLOAT_EQ(m.extraAmount, 4.0f);
+    EXPECT_EQ(m.extraType, (uint8_t)DamageType::Cold);
+    EXPECT_EQ(m.outcome, 4) << "blocked bit";
+    EXPECT_EQ(m.hitFx, 2) << "blocked";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 0.0f) << "no shove: no knock";
+    DamageResult dr2; dr2.dealt = 12.0f; dr2.parried = true; dr2.dodged = true;
+    m = Host_DamageMsgFeedback(e, dr2, body, Vector3{ 0, 0, 3 });
+    EXPECT_EQ(m.outcome, 3) << "parried 1 | dodged 2";
+    EXPECT_EQ(m.hitFx, 3) << "parried or dodged";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 3.0f) << "the shove's length kept";
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.
@@ -4113,5 +4351,41 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
     lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
+}
+
+// (#3924) Joined sessions' feet in Host_ListPlayers order; offline sessions and sessions with no body are left out.
+TEST(HostFluidFoci, JoinedSessionsFeetInFixedOrder) {
+    Planetoid bodyA("fociA", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    Planetoid bodyB("fociB", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    bodyA.netId = 924001;
+    bodyB.netId = 924002;
+
+    const uint32_t idA = 0xF39241u;
+    const uint32_t idB = 0xF39242u;
+    const uint32_t idOff = 0xF39243u;
+    Session a; a.id = idA; a.online = true; sessions.push_back(a);
+    Session b; b.id = idB; b.online = true; sessions.push_back(b);
+    Session off; off.id = idOff; off.online = false; sessions.push_back(off);
+
+    Remote& ra = remotes[idA]; ra.player.nearest = &bodyA; ra.player.position = DVec3{ 1, 0, 0 };
+    Remote& rb = remotes[idB]; rb.player.nearest = &bodyB; rb.player.position = DVec3{ 0, 2, 0 };
+
+    // RemoteLocal's fallback: hostWorld null in unit tests.
+    const DVec3 la = bodyA.toLocalD(DVec3{ 1, 0, 0 });
+    const DVec3 lb = bodyB.toLocalD(DVec3{ 0, 2, 0 });
+
+    const std::vector<Fluid::Focus> f = HostFluidFoci();
+    ASSERT_EQ(f.size(), 2u);
+    EXPECT_EQ(f[0].body, bodyA.id);
+    EXPECT_EQ(f[1].body, bodyB.id);
+    EXPECT_DOUBLE_EQ(f[0].local.x, la.x);
+    EXPECT_DOUBLE_EQ(f[0].local.y, la.y);
+    EXPECT_DOUBLE_EQ(f[0].local.z, la.z);
+    EXPECT_DOUBLE_EQ(f[1].local.x, lb.x);
+    EXPECT_DOUBLE_EQ(f[1].local.y, lb.y);
+    EXPECT_DOUBLE_EQ(f[1].local.z, lb.z);
+
+    remotes.erase(idA); remotes.erase(idB);
+    sessions.pop_back(); sessions.pop_back(); sessions.pop_back();
 }
 #endif

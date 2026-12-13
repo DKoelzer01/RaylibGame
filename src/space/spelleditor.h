@@ -96,7 +96,7 @@ std::string SpellEditor_StepLine(const SpellPlan& p, int step, float costFactor 
 // trigger (depth + 1) and the trigger's children (depth + 2) - the same nodes and words as SpellPlan_Describe.
 struct CastRow { int depth; std::string text; int graphNode; };   // graphNode: the graph node a click centres on; -1: a trigger row
 std::vector<CastRow> SpellEditor_CastTree(const SpellPlan& p, int step);
-// "Parts 5/10, casts 2/12, depth 1/2, delay 0.35 s, recharge 1.2 s"; plan nullptr (errors): casts and depth show "-".
+// "Parts 5/10, casts 2/12, depth 1/2, delay 0.35 s, wait 1.2 s" (the longer of delay and recharge, #3695); plan nullptr (errors): casts and depth show "-".
 std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus);
 // The HUD line beside the mana bar: "2 Touch Burn" (slot shown from 1), the tokens for its icons, the pips.
 struct SpellHudLine { std::string text; int carrier = -1, effect = -1; int steps = 0, next = 0; };

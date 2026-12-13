@@ -4652,8 +4652,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
+                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
+                if (!WaterField::FilmDrapeOn()) {
+                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
+                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                }
             } else {
                 if (!genKind) continue;
                 if (pf) {

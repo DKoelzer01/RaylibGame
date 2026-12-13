@@ -12,7 +12,7 @@ verified: 2026-12-10 92d03199 kb-review
 status: draft
 ---
 `DVec3` (src/engine/dvec3.h) has +, -, *(double), +=, -=, `length()`, `toFloat()`, a constexpr (x,y,z) constructor and an EXPLICIT `DVec3(Vector3)`. No dot, cross or normalize,
-no implicit conversion either way. Consequences: `body->toLocalD(player.position)` does not compile, write `toLocalD(DVec3{ player.position })`; vector algebra on planet-scale
+no implicit conversion either way. `operator*` is member-only (`DVec3::operator*(double)`, src/engine/dvec3.h): there is no free `operator*(double, DVec3)`, so the scalar goes on the right: `v * 2.0`, never `2.0 * v`. Consequences: `body->toLocalD(player.position)` does not compile, write `toLocalD(DVec3{ player.position })`; vector algebra on planet-scale
 values needs local double helpers (dot/cross/normalize returning DVec3; the playtester collector src/space/ptobserve.cpp has an anonymous-namespace set). Do not fall back to float
 Vector3 maths for planet-scale values: authoritative positions stay double.
 

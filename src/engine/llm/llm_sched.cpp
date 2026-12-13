@@ -1,5 +1,6 @@
 #include "llm/llm_sched.h"
 #include "llm/llm_lora.h"
+#include "llm/llm_prefix_cache.h"
 
 #include <algorithm>
 #include <atomic>
@@ -142,7 +143,9 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
         impl_->done.push_back(LlmSchedResult{id, kSchedUnavailable, {}});
         return id;
     }
-    if (KvReqBytes(impl_->m, r) > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
+    const size_t own = KvReqBytes(impl_->m, r);
+    const size_t preBytes = r.prefix ? LlmPrefixCache::PrefixBytes(*r.prefix) : 0;
+    if (own + preBytes > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
         impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
@@ -202,13 +205,22 @@ bool LlmSched::Impl::StepOnce() {
 
     {
         std::lock_guard<std::mutex> lk(mu);
-        // Move from front into active while room and the KV budget allow.
+        // Move from front into active while room and the KV budget allow. Shared prefix bytes are charged once, per
+        // distinct key, however many active requests reuse the same prefix.
         size_t used = 0;
-        for (const auto& s : active) used += KvReqBytes(m, s->req);
+        std::set<uint64_t> charged;
+        for (const auto& s : active) {
+            used += KvReqBytes(m, s->req);
+            if (s->req.prefix && charged.insert(s->req.prefix->key).second)
+                used += LlmPrefixCache::PrefixBytes(*s->req.prefix);
+        }
         size_t i = 0;
         for (; i < survivors.size() && active.size() < opt.maxActive; ++i) {
-            const size_t bytes = KvReqBytes(m, survivors[i]->req);
+            size_t bytes = KvReqBytes(m, survivors[i]->req);
+            const std::shared_ptr<const LlmKvPrefix>& pre = survivors[i]->req.prefix;
+            if (pre && charged.find(pre->key) == charged.end()) bytes += LlmPrefixCache::PrefixBytes(*pre);
             if (used + bytes > opt.kvBudgetBytes) break;  // waits in pending until active finishes
+            if (pre) charged.insert(pre->key);
             used += bytes;
             active.push_back(std::move(survivors[i]));
         }
@@ -229,6 +241,11 @@ bool LlmSched::Impl::StepOnce() {
     });
 
     std::vector<std::unique_ptr<Seq>> keep;
+    // 7c (#3125): every decode row of this step goes into ONE Llm_ForwardRowsRef call; borrowed Seq* stay
+    // valid (moving a unique_ptr does not move the Seq).
+    std::vector<Seq*> rows;
+    std::vector<int32_t> rowTok;
+    std::vector<size_t> rowKeep;  // index into keep of each row's Seq
     for (auto& s : active) {
         // a. Init KV if needed.
         if (!s->inited) {
@@ -272,15 +289,47 @@ bool LlmSched::Impl::StepOnce() {
             Finish(*s, kSchedOk);
             continue;
         }
-        if (!Llm_ForwardToken(m, path, &s->kv, tok, &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-            Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);  // the flag stops it between layers
-            continue;
-        }
         keep.push_back(std::move(s));
+        rowKeep.push_back(keep.size() - 1);
+        rows.push_back(keep.back().get());
+        rowTok.push_back(tok);
+    }
+
+    if (!rows.empty()) {
+        std::vector<LlmKv*> kvs(rows.size());
+        std::vector<uint32_t> ids(rows.size());
+        std::vector<const LlmAdapter*> table;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            kvs[i] = &rows[i]->kv;
+            ids[i] = 0;
+            if (rows[i]->req.adapter) {
+                auto it = std::find(table.begin(), table.end(), rows[i]->req.adapter);
+                if (it == table.end()) {
+                    table.push_back(rows[i]->req.adapter);
+                    it = table.end() - 1;
+                }
+                ids[i] = static_cast<uint32_t>(it - table.begin()) + 1;
+            }
+        }
+
+        std::vector<std::vector<float>> rowsOut;
+        Llm_ForwardRowsRef(m, path, kvs, rowTok, ids, table, &rowsOut);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            Seq* s = rows[i];
+            const bool cancelled = s->cancel && s->cancel->load();
+            if (cancelled || rowsOut[i].empty()) {
+                // The rows call passes no cancel flag: a cancel landing during the batch is caught here.
+                Finish(*s, cancelled ? kSchedCancelled : kSchedFailed);
+                keep[rowKeep[i]].reset();
+                continue;
+            }
+            s->logits = std::move(rowsOut[i]);
+        }
     }
 
     // 3. Prefill: take the first seq in keep with fed < prompt.size() (keep stays in order).
     for (size_t ki = 0; ki < keep.size(); ++ki) {
+        if (!keep[ki]) continue;  // a decode row finished (cancelled or failed) in step 2
         auto& s = keep[ki];
         if (s->fed >= s->req.prompt.size()) continue;
 
@@ -434,6 +483,33 @@ static void RunAll(LlmSched& s, std::vector<LlmSchedResult>* res, std::vector<ui
         }
         if (!worked) break;
     }
+}
+
+// Mirrors MakeFixedAdapter, which lives in llm_forward.cpp's anonymous namespace and cannot be shared across files.
+LlmAdapter MakeSchedAdapter(const LlmModel& m, uint64_t tag, std::vector<std::vector<float>>* bufs) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn;
+    const uint32_t qDim = m.nHeads * m.headDim, kvDim = m.nKvHeads * m.headDim;
+    const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden}, {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+    LlmAdapter ad; ad.rank = 2; ad.scale = 0.5f;
+    ad.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const uint32_t in = dims[s][0], out = dims[s][1];
+            bufs->emplace_back(2u * in);
+            size_t i = 0;
+            for (float& v : bufs->back()) v = 0.01f * static_cast<float>((i++ + tag) % 7 + 1);
+            bufs->emplace_back(out * 2u);
+            i = 0;
+            for (float& v : bufs->back()) v = 0.02f * static_cast<float>((i++ + tag) % 5 + 1);
+            LlmMat a, b;
+            a.data = reinterpret_cast<const uint8_t*>(bufs->at(bufs->size() - 2).data());
+            b.data = reinterpret_cast<const uint8_t*>(bufs->back().data());
+            a.quant = b.quant = 0; a.rowLen = in; a.rows = 2; a.rowBytes = static_cast<uint64_t>(in) * 4;
+            b.rowLen = 2; b.rows = out; b.rowBytes = 8;
+            ad.layers[l][s].a = a; ad.layers[l][s].b = b; ad.layers[l][s].present = true;
+        }
+    }
+    return ad;
 }
 
 }  // namespace
@@ -758,6 +834,126 @@ TEST_F(LlmSchedTest, OversizeRequestFails) {
     EXPECT_EQ(results[0].id, id);
     EXPECT_EQ(results[0].status, kSchedFailed);
     EXPECT_TRUE(results[0].tokens.empty());
+}
+
+TEST_F(LlmSchedTest, SharedPrefixCountedOnce) {
+    // A shared prefix {259, 264, 10} costs 3 positions once, no matter how many requests reuse it: perPos is 512 B
+    // (32 kv floats x 2 layers x k+v x 4 B), each request owns (2 + 8) * 512 = 5120 B and the prefix adds 3 * 512 B.
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, {259, 264, 10}, &pre));
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+
+    {  // 10240 B fits only one own slab: the prefix (1536 B) plus a second request (5120 B) does not fit
+        LlmSchedOptions o;
+        o.maxActive = 4;
+        o.kvBudgetBytes = 10240;
+        LlmSched s(model, kLlmPathRef, o);
+        for (int i = 0; i < 2; ++i) {
+            LlmSchedRequest r;
+            r.prompt = {300, 7};
+            r.maxNew = 8;
+            r.prefix = shared;
+            s.Submit(r);
+        }
+        std::vector<LlmSchedResult> results;
+        size_t maxDecode = 0;
+        for (int step = 0; step < 500; ++step) {
+            const bool worked = s.StepOnce();
+            maxDecode = std::max(maxDecode, static_cast<size_t>(s.Stats().lastDecodeTokens));
+            std::vector<LlmSchedResult> tmp;
+            s.Drain(&tmp);
+            for (auto& r : tmp) results.push_back(r);
+            if (!worked && results.size() >= 2) break;
+        }
+        ASSERT_EQ(results.size(), 2u);
+        for (const auto& r : results) EXPECT_EQ(r.status, kSchedOk);
+        EXPECT_EQ(maxDecode, 1u);  // prefix charged once: 2 * 5120 + 1536 = 11776 B > 10240 B
+    }
+
+    {  // the same two requests fit once the prefix bytes are counted: 2 * 5120 + 1536 = 11776 B
+        LlmSchedOptions o;
+        o.maxActive = 4;
+        o.kvBudgetBytes = 11776;
+        LlmSched s(model, kLlmPathRef, o);
+        for (int i = 0; i < 2; ++i) {
+            LlmSchedRequest r;
+            r.prompt = {300, 7};
+            r.maxNew = 8;
+            r.prefix = shared;
+            s.Submit(r);
+        }
+        std::vector<LlmSchedResult> results;
+        size_t maxDecode = 0;
+        for (int step = 0; step < 500; ++step) {
+            const bool worked = s.StepOnce();
+            maxDecode = std::max(maxDecode, static_cast<size_t>(s.Stats().lastDecodeTokens));
+            std::vector<LlmSchedResult> tmp;
+            s.Drain(&tmp);
+            for (auto& r : tmp) results.push_back(r);
+            if (!worked && results.size() >= 2) break;
+        }
+        ASSERT_EQ(results.size(), 2u);
+        for (const auto& r : results) EXPECT_EQ(r.status, kSchedOk);
+        EXPECT_EQ(maxDecode, 2u);
+    }
+}
+
+TEST_F(LlmSchedTest, SharedPrefixMatchesFresh) {
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, {259, 264, 10}, &pre));
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+
+    LlmSched s(model, kLlmPathRef);
+    LlmSchedRequest r;
+    r.prompt = {300, 7, 12};
+    r.maxNew = 4;
+    r.prefix = shared;
+    s.Submit(r);
+
+    std::vector<LlmSchedResult> results;
+    std::vector<uint64_t> order;
+    RunAll(s, &results, &order);
+
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].status, kSchedOk);
+
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, {259, 264, 10, 300, 7, 12}, 4, -1, &ref));
+    EXPECT_EQ(results[0].tokens, ref);
+}
+
+TEST_F(LlmSchedTest, MixedBatchMatchesSoloRuns) {
+    // #3125 step 7c: three requests stepped together (ids 1, 2 with adapters, id 3 without) must give each
+    // sequence token-for-token what the same request alone in its own scheduler gives.
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeSchedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeSchedAdapter(model, 22, &bufsB);
+    LlmSchedRequest r[3];
+    r[0].prompt = {259, 264};
+    r[1].prompt = {264, 10};
+    r[2].prompt = {10, 259};
+    for (int i = 0; i < 3; ++i) {
+        r[i].maxNew = 6;
+        r[i].adapter = (i == 0) ? &adA : ((i == 1) ? &adB : nullptr);
+    }
+    LlmSched mixed(model, kLlmPathRef);
+    for (int i = 0; i < 3; ++i) mixed.Submit(r[i]);
+    std::vector<LlmSchedResult> mixedRes;
+    std::vector<uint64_t> order;
+    RunAll(mixed, &mixedRes, &order);
+    ASSERT_EQ(order.size(), 3u);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(mixedRes[i].id, static_cast<uint64_t>(i + 1));
+        ASSERT_EQ(mixedRes[i].status, kSchedOk);
+        LlmSched solo(model, kLlmPathRef);
+        solo.Submit(r[i]);
+        std::vector<LlmSchedResult> soloRes;
+        std::vector<uint64_t> soloOrder;
+        RunAll(solo, &soloRes, &soloOrder);
+        ASSERT_EQ(soloRes.size(), 1u);
+        ASSERT_EQ(soloRes[0].status, kSchedOk);
+        EXPECT_EQ(mixedRes[i].tokens, soloRes[0].tokens) << "sequence " << (i + 1);
+    }
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
