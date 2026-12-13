@@ -4,14 +4,14 @@ title: Driving the CPU fluid tick by hand in a unit test (rig pattern and its tr
 kind: recipe
 area: water
 topics: [fluids, tests, cpu-tick, unit-tests]
-sources: [src/engine/fluid.cpp:CpuTick, src/engine/fluid.cpp:CpuSlotTableClear, src/engine/fluid.cpp:LodQuiet, src/engine/fluid.cpp:cpuEvapTick, src/engine/fluid.cpp:SiteFor, src/engine/fluid.cpp:RunJob, "#3650", "#3651", "#3757", "#472"]
+sources: [src/engine/fluid.cpp:CpuTick, src/engine/fluid.cpp:CpuSlotTableClear, src/engine/fluid.cpp:LodQuiet, src/engine/fluid.cpp:cpuEvapTick, src/engine/fluid.cpp:SiteFor, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:RunPublishBench, "#3650", "#3651", "#3757", "#472"]
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 af46558e kb-cards
+verified: 2026-12-13 59939ba6 kb-cards-water-terrain-3893b
 status: draft
 ---
-Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` block at the end of `src/engine/fluid.cpp`. All `namespace { }` blocks there merge into one anonymous namespace, so tests call `CpuTick`, `PlaceOwed`, the file-static `sites` and switch globals (`gCpuSlots`, `gCpuLod`) directly. `RunJob` is not unit-testable (global `sites`, `WorldJobs()`, GPU and lockstep state): test an extracted helper, as FluidPublish does with `PublishSiteMap`.
+Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` block at the end of `src/engine/fluid.cpp`. All `namespace { }` blocks there merge into one anonymous namespace, so tests call `CpuTick`, `PlaceOwed`, the file-static `sites` and switch globals (`gCpuSlots`, `gCpuLod`) directly. `RunJob()` IS headless-callable once the rig's bricks are ready - `Fluid::RunPublishBench` calls it directly (precedent); `stepCount` advances 1-2 per call, so a few hundred calls span the settle windows. Rig variants and slot-routing traps: `water.gotcha-cpu-rig-pitfalls`.
 
 **Rig (see the `FluidCpuSlots` and `LodRig` tests):**
 1. Build a `Site` with axes {0,0,0}/{1,0,0}/{0,0,1}/{0,1,0}. A site pushed to `sites` without `SiteFor` must set `site->index = (int)sites.size()` first: publish indexes the previous and new snapshot by `Site::index`.

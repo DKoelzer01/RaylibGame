@@ -3,6 +3,7 @@
 #include "world.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -830,6 +831,9 @@ struct Pass {
     void markWet(int slot, int local) const { g.gmask[(size_t)slot * 6 + g.gcur * 2 + (local >> 11)] |= 1u << ((local >> 6) & 31); }
 };
 
+bool gPassTiming = false;
+double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
+
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const uint32_t* in = pass == 0 ? g.a.data() : g.b.data();
@@ -848,10 +852,16 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
                     for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
         }
     };
-    ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); // (#1671) no hang with one worker
+    if (!gPassTiming) { ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); return; } // (#1671) no hang with one worker
+    const auto t0 = std::chrono::steady_clock::now();
+    ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid);
+    gPassMs[pass] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 } // namespace
+
+void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) gPassMs[k] = 0.0; }
+void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
