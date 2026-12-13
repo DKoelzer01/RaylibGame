@@ -267,6 +267,14 @@ namespace {
         p.flyMode = false; // a rider is not a flyer: StateOf's fly flag stays off
         return true;
     }
+    uint8_t Host_DamageStatusByte(const DamageEvent& e) { // (#4021) Status_FromHit as the wire byte; 0 when combat 1 is off
+        if (!Combat1_On()) return 0;
+        return (uint8_t)Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite);
+    }
+    void Host_StepRemoteStatus(Remote& r, float dt) { // (#4021) a remote's status timers decay here; the DOT damage stays with #3907.
+        if (!Combat1_On() || r.survival.dead) return;
+        Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -321,6 +329,7 @@ namespace {
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
             }
+            Host_StepRemoteStatus(r, (float)SimDt());
         }
     }
     MsgPlayerState StateOf(Scene& world, uint32_t session, const Remote& r) {
@@ -1362,6 +1371,7 @@ namespace {
             if (!conn || !pl.nearest) return rh;
             MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
+            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
             SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
@@ -4046,6 +4056,28 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
+}
+
+TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
+    DamageEvent heat; heat.type = DamageType::Heat;
+    EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
+    DamageEvent bite; bite.kind = DamageKind::Bite;
+    EXPECT_EQ((int)Host_DamageStatusByte(bite), (int)StatusKind::Poison);
+    DamageEvent blunt;
+    EXPECT_EQ((int)Host_DamageStatusByte(blunt), (int)StatusKind::None);
+}
+
+TEST(HostStatus, RemoteStatusTimersDecayHere) {
+    const uint32_t id = 0xF4021;
+    Remote& r = remotes[id];
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.status.burn, 1.0f, 1e-4f);
+    r.survival.dead = true;
+    r.survival.status.poison = 5.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.status.poison, 5.0f) << "a dead player's timers stand still";
     remotes.erase(id);
 }
 
