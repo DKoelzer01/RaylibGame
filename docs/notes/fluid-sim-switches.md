@@ -37,6 +37,7 @@ this table current: a new unlisted read in either file fails it.
 | RAYLIBGAME_WATER_HF_HANDOVER | off | a column's records redraw where a tile changed hands | no | no |
 | RAYLIBGAME_WATER_SHUT | on | a partly solid cell keeps its ground share (#454) | yes | no |
 | VOLDBG | off | prints the cells it summed, per query | no | no |
+| RAYLIBGAME_FLUID_CENSUS | off | prints a read-only census of the CPU tick (brick classes, active cells, wake reasons, per-pass busy vs wall; #747) | no | no |
 | RAYLIBGAME_FLUID_DEBUG | off | the debug view's per-cell colouring | no | no |
 | RAYLIBGAME_FLUID_DIAG | off | reports what holds leftover water; off (#3895) | no | no |
 | RAYLIBGAME_FLUID_FLATSLEEP | on | a brick whose water surface stays flat to within 5 cm for 120 sim steps sleeps (#2762) | yes | no |

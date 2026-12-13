@@ -844,6 +844,7 @@ struct Pass {
 
 bool gPassTiming = false;
 double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
+double gPassBusyMs[4] = { 0.0, 0.0, 0.0, 0.0 }; // #747 census: summed per-slot busy ms per pass, only while gPassTiming
 
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
@@ -853,26 +854,37 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const int n = (int)list.size();
     if (n == 0) return;
     const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
-    auto run = [&ps, &list, &g, n, parts](int part) {
+    std::vector<double> busy; // #747 census: per-slot busy ms while gPassTiming, empty otherwise
+    auto run = [&ps, &list, &g, &busy, n, parts](int part) {
+        const bool t = !busy.empty(); // each list position i is owned by exactly one part (the i += parts split), so busy[i] writes never race
         for (int i = part; i < n; i += parts) {
             const int slot = list[i];
             const uint64_t on = g.gon[slot];
-            if (on == ~0ull) { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); continue; }
-            for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
-                if ((on >> grp) & 1ull)
-                    for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
+            const long long b0 = t ? std::chrono::steady_clock::now().time_since_epoch().count() : 0; // ns, for the busy time (ms)
+            if (on == ~0ull) { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); }
+            else {
+                for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
+                    if ((on >> grp) & 1ull)
+                        for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
+            }
+            if (t) busy[i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0; // ns -> ms
         }
     };
     if (!gPassTiming) { ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); return; } // (#1671) no hang with one worker
+    busy.assign((size_t)n, 0.0);
     const auto t0 = std::chrono::steady_clock::now();
     ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid);
     gPassMs[pass] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double sum = 0.0;
+    for (double v : busy) sum += v;
+    gPassBusyMs[pass] += sum;
 }
 
 } // namespace
 
-void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) gPassMs[k] = 0.0; }
+void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
+void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
@@ -1079,6 +1091,29 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     for (size_t i = 4096; i < g.a.size(); ++i) inLater += g.a[i] & 255u;
     EXPECT_GT(moved, 0) << "the water left the dam";
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
+}
+
+TEST(FluidKernel, DryCellSkipIsBitIdentical) {
+    // The same mixed wet / dry / solid fixture run twice: once with the dry-cell skip (#747, the default path), once
+    // over every cell (groupsFull = true before every Substep). The result must be bit-identical (#747).
+    const Params p = WaterParams();
+    Grid skip = DamBreak(2, true);
+    Grid full = DamBreak(2, true);
+    const std::vector<int> list = AllSlots(2);
+    BeginTick(skip, list, 2);
+    BeginTick(full, list, 2);
+    for (int k = 0; k < 40; ++k) {
+        Substep(skip, p, list);
+        if (k == 0) EXPECT_NE(skip.gon[1], ~0ull) << "brick 1 has dry groups: the skip is active";
+        full.groupsFull = true; // BeginTick and every Substep clear it; the full path needs it every substep
+        Substep(full, p, list);
+    }
+    for (size_t i = 0; i < skip.a.size(); ++i)
+        ASSERT_EQ(skip.a[i], full.a[i]) << "cell " << i << " after 40 substeps";
+    for (size_t i = 0; i < skip.pr.size(); ++i) ASSERT_EQ(skip.pr[i], full.pr[i]) << "pr " << i;
+    for (size_t i = 0; i < skip.prN.size(); ++i) ASSERT_EQ(skip.prN[i], full.prN[i]) << "prN " << i;
+    EXPECT_EQ(skip.flags[0], full.flags[0]);
+    EXPECT_EQ(skip.flags[1], full.flags[1]);
 }
 
 // A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
