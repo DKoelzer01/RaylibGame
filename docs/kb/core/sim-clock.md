@@ -17,6 +17,7 @@ status: reviewed
 - Each frame main.cpp passes `GameFrameTime()` to `SimClock_BeginFrame`, runs the gameplay block as many times as it
   returns, and calls `SimClock_EndStep()` after each.
 - At most `kSimMaxSteps = 6` steps a frame: a hitch drops the rest (`gSimDropped` counts the dropped seconds, #2734).
+- Dropped steps make `gSimTick` diverge between machines: every consumer stamped from `SimTime()`/`SimTick()` drifts with it (fluid ticks derive from `SimTime()`: `floor((SimTime() - gLockstepOrigin) / kTickSeconds)`, fluid.cpp). The determinism guards run single-process at a fixed frame time, so they cannot catch cross-machine divergence: lockstep needs zero dropped steps or a deterministic re-anchor (`LockstepAnchor`, fluid.cpp).
 - `SimAlpha()` (0..1) is how far the frame is into the next step; the camera interpolates the player by it.
 - The player's 120 Hz collision substeps run inside each step.
 - `GameFrameTime()` (world.h) is `gFixedFrameTime` when set (recording, `--fixed-dt`, scenarios), else `GetFrameTime()`.
