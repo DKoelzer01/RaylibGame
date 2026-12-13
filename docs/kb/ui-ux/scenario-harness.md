@@ -17,6 +17,8 @@ A scenario is a named test that runs inside the real game. Files live in `tests/
 
 **ScenarioCtx:** `c.world`, `c.body` (`world.objects[0]`), `c.field`, `c.t` (sim seconds in this step), `c.T` (since the scenario began), `c.frame`, `c.stepIndex`, `c.clock` (what the step deadline counts: sim time outside streaming and waits), `c.wall` (needs a `wall-clock:` comment). Checks: `c.check(name, ok, detail)`, `c.eq(name, v, want, tol)`, `c.near`, `c.lt`, `c.gt`, `c.between`, `c.timingLt`, `c.metric`, `c.note`, `c.fail`, `c.waitingFor`, `c.waitingForWall`, `c.shot(name, tolerancePct)` (320x180 compare against a baseline on the share), `c.hashState(label, subsystems)` (golden hashes in `tests/scenarios/golden_hashes.txt`), subsystems `"factory"`, `"edits"`, `"water"`; `c.camera(eye, target, up)` in body-local coordinates, `c.spawnDirLocal()`, `c.cue`, `c.grab`.
 
+**Check vs fail:** `c.check(name, ok, detail)` records the verdict and returns it - it does not stop the step; a step returning true after a failed check lets later steps run (the scenario still ends FAIL and names the failed check). `c.fail(reason)` ends the scenario now with FAIL (src/space/scenario.h): use it, not a bare `return`, when a step must not continue.
+
 **Run:** `game.exe --scenario NAME`. `Scenario_PrepareArgs` rewrites the command line (`--bench 0.1`, fixed dt, seed 42, 960x540 window, lockstep fluids, a recording unless `--scenario-no-record`; details in `ui-ux.switch-scenario-env-and-flags`). Results go to `<out>/<name>/results.json`. The process exit code is 0 for PASS and 1 otherwise (`Scenario_Shutdown`, #2137).
 
 **Hooks called by main.cpp:** `Scenario_PrepareArgs`, `Scenario_Setup`, `Scenario_Frame`, `Scenario_Loading`, `Scenario_Shutdown`, `Scenario_Active`.
