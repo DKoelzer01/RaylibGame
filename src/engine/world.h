@@ -288,4 +288,9 @@ inline std::function<void(const std::string&)> gSaveNoticeHook;
 struct LoadPhases { double regenMs = 0.0, regionsMs = 0.0, plotsMs = 0.0, fluidMs = 0.0; };
 const LoadPhases& LastLoadPhases();
 
+// (#3564) Counters for the grass-blocker snapshot rebuild in SyncGrassBlockers (world.cpp): they only grow; the
+// reader zeroes them (main thread), like FluidSnapStats (fluid.h).
+struct GrassBlockerStats { long grassBlockerRebuilds = 0, grassBlockerCells = 0, grassBlockerRemeshes = 0; };
+GrassBlockerStats& GrassBlocker_Stats();
+
 #endif
