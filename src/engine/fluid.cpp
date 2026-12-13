@@ -3498,6 +3498,17 @@ void SteadySamplePrint(const Site& s, int tick) {
 // Public API
 // ---------------------------------------------------------------------------------------------
 
+// (#747) The dam bench flag's parse; see fluid.h. Pure: the env it fills is read by RunCpuBench.
+Fluid::DamBenchArgs Fluid::ParseDamBenchArgs(const char* ticksS, const char* repeatsS, const char* outletsS) {
+    Fluid::DamBenchArgs a;
+    auto num = [](const char* s, int def) { return s && s[0] >= '0' && s[0] <= '9' ? atoi(s) : def; };
+    a.ticks = num(ticksS, 1200);
+    a.repeats = num(repeatsS, 3);
+    a.sceneEnv = "dam";
+    a.outletsEnv = std::to_string(std::clamp(num(outletsS, 6), 1, 6));
+    return a;
+}
+
 Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int bricks) {
     Fluid::CpuBenchResult res;
     res.slots = gCpuSlots; res.lod = gCpuLod; // the switches as the run saw them (the bench honours them, #3650)
@@ -5502,6 +5513,38 @@ TEST(FluidCpuBench, DamSceneConservesMassAndCensus) {
     unsetenv("RAYLIBGAME_BENCH_SCENE");
 #endif
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+// (#747) The dam bench flag's parse maps to the env values RunCpuBench reads.
+TEST(FluidCpuBench, DamFlagArgsMapToEnvValues) {
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs(nullptr, nullptr, nullptr);
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "6");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs("200", "2", "4");
+        EXPECT_EQ(a.ticks, 200);
+        EXPECT_EQ(a.repeats, 2);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "4");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs("x", "", "9");
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "6");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs(nullptr, nullptr, "0");
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "1");
+    }
 }
 
 // (#747) The steady bench's census is read-only and the bench conserves its water.

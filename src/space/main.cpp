@@ -1016,6 +1016,24 @@ int main(int argc, char** argv)
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuBricks = atoi(argv[i + 3]);
         }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-dam") {
+            // (#747) Dam-break bench: the same run as --bench-fluid-cpu; the scene comes from two env vars.
+            const Fluid::DamBenchArgs damArgs = Fluid::ParseDamBenchArgs(
+                (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) ? argv[i + 1] : nullptr,
+                (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) ? argv[i + 2] : nullptr,
+                (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) ? argv[i + 3] : nullptr);
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_BENCH_SCENE", damArgs.sceneEnv.c_str());
+            _putenv_s("RAYLIBGAME_BENCH_DAM_OUTLETS", damArgs.outletsEnv.c_str());
+#else
+            setenv("RAYLIBGAME_BENCH_SCENE", damArgs.sceneEnv.c_str(), 1);
+            setenv("RAYLIBGAME_BENCH_DAM_OUTLETS", damArgs.outletsEnv.c_str(), 1);
+#endif
+            benchFluidCpu = true;
+            benchFluidCpuLake = false;
+            benchFluidCpuTicks = damArgs.ticks;
+            benchFluidCpuRepeats = damArgs.repeats;
+        }
         if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river") {
             benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : 1;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidSteadyTicks = atoi(argv[i + 1]);
