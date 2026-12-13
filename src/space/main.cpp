@@ -151,6 +151,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "skillplay.h"
 #include "gearbenchplay.h"
 #include "fluid.h"
+#include "contraption.h"
 #include "fluidkernel.h" // --test-half (#968): FluidKernel::HalfRound
 #include "watersurface.h"
 #include "waterfield.h"
@@ -11569,6 +11570,7 @@ int main(int argc, char** argv)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
+            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world, simDt); } // (#3839 C1) assembled bodies' pistons
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }

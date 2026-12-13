@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "plots.h"
+#include "scene.h"
+#include "worldtypes.h"
 
 namespace {
 
@@ -122,6 +124,14 @@ void Contraption_Update(Plot& pl, float dt) {
             if (c.extension > kPistonMaxM) c.extension = kPistonMaxM;
         }
         ++i;
+    }
+}
+
+void Contraption_UpdateWorld(Scene& world, float dt) {
+    for (auto& obj : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(obj.get());
+        if (!p || !p->plots) continue;
+        for (auto& pl : p->plots->plots) if (pl) Contraption_Update(*pl, dt);
     }
 }
 
@@ -417,6 +427,25 @@ TEST(Contraption, PlotSaveRoundTripKeepsExtension) {
     EXPECT_DOUBLE_EQ(r.extension, 0.5);
     EXPECT_EQ(r.parts, (std::vector<int>{ 0 })) << PartsStr(r.parts);
     EXPECT_FALSE(r.powered);
+    ClearContraptionRegistry();
+}
+
+TEST(Contraption, UpdateWorldStepsBodiesOnLoadedPlanetoids) {
+    ClearContraptionRegistry();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* b = new Planetoid("snap", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    b->plots = std::make_unique<PlotSet>();
+    Plot* pl = b->plots->createAt(7u, { 0.0f, 0.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    EXPECT_EQ(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(pl->place({ PartType::Shaft, { 1, 0, 0 }, 0, 0 }), 1); // powers the piston
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*pl, 0, { 1 }, c));
+    Contraption_UpdateWorld(world, 0.5f); // powered: extends at kPistonSpeedM
+    EXPECT_NEAR(Contraption_All()[0].extension, 0.25, 1e-12);
     ClearContraptionRegistry();
 }
 #endif
