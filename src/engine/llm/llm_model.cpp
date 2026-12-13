@@ -46,6 +46,8 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
 
 void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y) {
     if (rowCount == 0 || n == 0) return;
+    // A range at or past w.rows would read past w.data: reject the whole call.
+    if (rowBegin > w.rows || rowCount > w.rows - rowBegin) return;
     if (path == kLlmPathTwin && (w.quant == 8 || w.quant == 12 || w.quant == 14)) {
         // Twin: quantise each token once, then the exact integer dot per (row, token) pair
         if (w.quant == 8) {
@@ -871,6 +873,25 @@ TEST(LlmModel, MatMatRowRange) {
         // Rows outside [rowBegin, rowBegin+rowCount) remain zero
         for (uint64_t i = 256; i < 512; ++i)
             EXPECT_EQ(y[i], 0.0f);
+    }
+}
+
+TEST(LlmModel, MatMatRowRangeGuard) {
+    // Ranges past w.rows are rejected with y untouched; the buffer holds 80 rows (w claims 64), so an unchecked read stays in the allocation.
+    const uint64_t rowLen = 128, rowBytes = 136;  // 4 Q8_0 blocks of 34 bytes
+    std::vector<uint8_t> wbuf;
+    MatMat_SynthQ8(80, rowLen, &wbuf);
+    LlmMat w = { wbuf.data(), 8, 128, 64, 136 };  // data, quant, rowLen, rows, rowBytes
+    std::vector<float> x;
+    MatMat_SynthX(rowLen, 1, &x);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (LlmPath path : { kLlmPathRef, kLlmPathTwin }) {
+        std::vector<float> y(32, nan);  // rowBegin 48 + rowCount 32 = 80 > 64 rows
+        Llm_MatMat(w, path, 48, 32, 1, x.data(), y.data());
+        for (float v : y) EXPECT_TRUE(std::isnan(v));
+        std::vector<float> y2(4, nan);  // rowBegin 64 is already past the last row
+        Llm_MatMat(w, path, 64, 4, 1, x.data(), y2.data());
+        for (float v : y2) EXPECT_TRUE(std::isnan(v));
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
