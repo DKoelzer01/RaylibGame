@@ -53,17 +53,23 @@ void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y
     }
 }
 
-void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base) {
+void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
     uint32_t half = headDim / 2;
     for (uint32_t i = 0; i < half; ++i) {
         float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
         float theta = (float)pos * freq;
         float c = cosf(theta);
         float s = sinf(theta);
-        float x0 = v[i];
-        float x1 = v[i + half];
-        v[i] = x0 * c - x1 * s;
-        v[i + half] = x0 * s + x1 * c;
+        // neox splits the head in halves; llama/granite interleave adjacent components.
+        float x0 = interleaved ? v[2 * i] : v[i];
+        float x1 = interleaved ? v[2 * i + 1] : v[i + half];
+        if (interleaved) {
+            v[2 * i] = x0 * c - x1 * s;
+            v[2 * i + 1] = x0 * s + x1 * c;
+        } else {
+            v[i] = x0 * c - x1 * s;
+            v[i + half] = x0 * s + x1 * c;
+        }
     }
 }
 
@@ -216,6 +222,8 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err) {
         arch = archMeta->s;
     }
     const std::string p = arch + ".";
+    // llama and granite interleave the rope pairs; qwen3 and qwen2 use the neox halves.
+    m.ropeInterleaved = (arch == "llama" || arch == "granite");
 
     uint64_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, ctx = 0;
     if (!GetU64(f, p + "block_count", &nLayers, true, 0, err)) return false;
@@ -601,6 +609,71 @@ TEST(LlmModel, RopePos1HeadDim2) {
     Llm_Rope(v, 2, 1, 10000.0f);
     EXPECT_NEAR(v[0], cosf(1.0f), 1e-6f);
     EXPECT_NEAR(v[1], sinf(1.0f), 1e-6f);
+}
+
+TEST(LlmModel, RopeInterleavedPairs) {
+    const float c1 = cosf(1.0f), s1 = sinf(1.0f);               // i = 0: freq 10000^0 = 1
+    const float c2 = cosf(0.01f), s2 = sinf(0.01f);             // i = 1: freq 10000^(-2/4) = 0.01
+    const float src[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+
+    float iv[4] = {src[0], src[1], src[2], src[3]};
+    Llm_Rope(iv, 4, 1, 10000.0f, true);
+    EXPECT_NEAR(iv[0], 1.0f * c1 - 2.0f * s1, 1e-6f);
+    EXPECT_NEAR(iv[1], 1.0f * s1 + 2.0f * c1, 1e-6f);
+    EXPECT_NEAR(iv[2], 3.0f * c2 - 4.0f * s2, 1e-6f);
+    EXPECT_NEAR(iv[3], 3.0f * s2 + 4.0f * c2, 1e-6f);
+
+    float nv[4] = {src[0], src[1], src[2], src[3]};
+    Llm_Rope(nv, 4, 1, 10000.0f);  // default: neox halves
+    EXPECT_NEAR(nv[0], 1.0f * c1 - 3.0f * s1, 1e-6f);
+    EXPECT_NEAR(nv[1], 2.0f * c2 - 4.0f * s2, 1e-6f);
+    EXPECT_NEAR(nv[2], 1.0f * s1 + 3.0f * c1, 1e-6f);
+    EXPECT_NEAR(nv[3], 2.0f * s2 + 4.0f * c2, 1e-6f);
+}
+
+// The fixture is qwen3; re-key its qwen3.* meta under another prefix to exercise the arch-dependent pairing.
+TEST(LlmModel, RopeStyleFromArch) {
+    std::vector<uint8_t> buf;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &buf, &err)) << err;
+
+    // Re-key every qwen3.* meta under `arch` (same kind and payload) and declare that architecture.
+    auto restyle = [&](const std::string& arch) {
+        RbmFile f;
+        EXPECT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &f, &err)) << err;
+        const std::string from = "qwen3.";
+        for (size_t i = 0; i < f.meta.size(); ++i) {
+            if (f.meta[i].key.compare(0, from.size(), from) != 0) continue;
+            const RbmMeta& src = f.meta[i];
+            RbmMeta c;
+            c.key = arch + "." + src.key.substr(from.size());
+            c.kind = src.kind;
+            c.u = src.u;
+            c.s = src.s;
+            f.meta.push_back(std::move(c));
+        }
+        for (RbmMeta& m : f.meta) {
+            if (m.key == "general.architecture") {
+                m.s = arch;
+                break;
+            }
+        }
+        return f;
+    };
+
+    LlmModel model;
+    RbmFile llama = restyle("llama");
+    EXPECT_TRUE(Llm_ModelLoad(llama, &model, &err)) << err;
+    EXPECT_TRUE(model.ropeInterleaved);
+
+    RbmFile granite = restyle("granite");
+    EXPECT_TRUE(Llm_ModelLoad(granite, &model, &err)) << err;
+    EXPECT_TRUE(model.ropeInterleaved);
+
+    RbmFile qwen3;
+    ASSERT_TRUE(Rbm_Parse(buf.data(), buf.size(), false, &qwen3, &err)) << err;
+    EXPECT_TRUE(Llm_ModelLoad(qwen3, &model, &err)) << err;
+    EXPECT_FALSE(model.ropeInterleaved);
 }
 
 TEST(LlmModel, SoftmaxUniform) {

@@ -156,8 +156,8 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             }
         }
 
-        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, pos, m.ropeBase);
-        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase);
+        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, pos, m.ropeBase, m.ropeInterleaved);
+        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, pos, m.ropeBase, m.ropeInterleaved);
 
         // Cache this position before attending: the query attends over positions 0..pos inclusive.
         const size_t off = KvOffset(m, *kv, l, ownPos);
@@ -352,8 +352,8 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
                 }
             }
 
-            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
-            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
         }
 
         // Attention for each position t: query at position t attends over positions 0..t.
@@ -492,8 +492,8 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             }
 
             const uint64_t p = pos(t);
-            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
-            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase, m.ropeInterleaved);
 
             // Cache this row before attending: the query attends over the ABSOLUTE positions 0..pos(t) inclusive.
             const uint32_t ownPos = static_cast<uint32_t>(p - plen);  // where this row lands in the own slab

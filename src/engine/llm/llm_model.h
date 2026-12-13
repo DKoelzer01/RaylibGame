@@ -22,6 +22,7 @@ struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm
 
 struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f;
     float attnScale = 0.0f, embScale = 1.0f, residScale = 1.0f, logitScale = 1.0f;  // attnScale 0 = use 1/sqrt(headDim)
+    bool ropeInterleaved = false;  // false = neox pairing (i, i + headDim/2), true = interleaved pairing (2i, 2i+1)
     LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers;
     // fnv1a64 of the .rbm bytes before the data section (header+meta+table), which holds every tensor checksum; 0 for a hand-built model.
     uint64_t id = 0; };
@@ -41,7 +42,8 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y);
-void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
+// Rotate one head: interleaved = false pairs i with i + headDim/2 (neox), true pairs 2i with 2i+1.
+void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved = false);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
