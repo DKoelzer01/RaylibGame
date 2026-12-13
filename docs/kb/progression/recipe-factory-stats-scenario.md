@@ -18,4 +18,4 @@ status: draft
 4. Wait on stats, not wall time: poll `Factory::StatsView` for the line's output item's `StatLine.made >= target`.
 5. Collect with `Factory::Extract`.
 
-**Timing floor.** Stat buckets roll per factory second, so to assert over M minutes of production wait until `coveredMinutes >= M` (factory_stats.cpp compares coveredMinutes against the expected seconds x kTicksPerSecond); a higher SetSpeed reaches the floor in less sim time.
+**Timing floor.** Stat buckets roll per factory second, so to assert over M minutes of production wait until `coveredMinutes >= M` (factory_stats.cpp turns coveredMinutes into factory ticks, `coveredMinutes * 60 * kTicksPerSecond`, for its EU totals); a higher SetSpeed reaches the floor in less sim time.
