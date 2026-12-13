@@ -1,6 +1,7 @@
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
 #include "llm/llm_quant.h"
+#include "llm/llm_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,18 @@
 #include <limits>
 #include <string>
 #include <vector>
+
+namespace {
+struct MatMatPoolCtx { const LlmMat* w; const void* blocks; float* y; uint64_t rowBegin; uint64_t rowCount; uint64_t n; };
+void MatMatPoolRowFn(void* ctx, uint64_t begin, uint64_t end) {
+    MatMatPoolCtx& c = *static_cast<MatMatPoolCtx*>(ctx);
+    std::vector<float> tmp(c.n);
+    for (uint64_t r = begin; r < end; ++r) {
+        Llm_DotRowsQ8_0(c.w->data + (c.rowBegin + r) * c.w->rowBytes, c.w->rowLen, c.n, c.blocks, tmp.data(), 1);
+        for (uint64_t t = 0; t < c.n; ++t) c.y[t * c.rowCount + r] = tmp[t];
+    }
+}
+}  // namespace
 
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
     if (path == kLlmPathTwin && (w.quant == 8 || w.quant == 12 || w.quant == 14)) {
@@ -44,7 +57,7 @@ void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y) {
     }
 }
 
-void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y) {
+void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y, LlmPool* pool) {
     if (rowCount == 0 || n == 0) return;
     // A range at or past w.rows would read past w.data: reject the whole call.
     if (rowBegin > w.rows || rowCount > w.rows - rowBegin) return;
@@ -54,9 +67,16 @@ void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCo
             uint64_t nblocks = w.rowLen / 32;
             std::vector<LlmQ8Block> blocks(n * nblocks);
             for (uint64_t t = 0; t < n; ++t) Llm_QuantizeQ8_0(x + t * w.rowLen, w.rowLen, blocks.data() + t * nblocks);
-            for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r)
-                for (uint64_t t = 0; t < n; ++t)
-                    y[t * rowCount + (r - rowBegin)] = Llm_DotRowQFast(8, w.data + r * w.rowBytes, w.rowLen, blocks.data() + t * nblocks);
+            if (pool != nullptr && pool->Threads() > 0 && rowCount >= 32) {
+                MatMatPoolCtx ctx{ &w, blocks.data(), y, rowBegin, rowCount, n };
+                pool->ParallelRows(rowCount, 32, MatMatPoolRowFn, &ctx);
+            } else {
+                std::vector<float> tmp(n);
+                for (uint64_t r = rowBegin; r < rowBegin + rowCount; ++r) {
+                    Llm_DotRowsQ8_0(w.data + r * w.rowBytes, w.rowLen, n, blocks.data(), tmp.data(), 1);
+                    for (uint64_t t = 0; t < n; ++t) y[t * rowCount + (r - rowBegin)] = tmp[t];
+                }
+            }
         } else {
             // quant 12 or 14
             uint64_t nblocks = w.rowLen / 256;
@@ -893,5 +913,27 @@ TEST(LlmModel, MatMatRowRangeGuard) {
         Llm_MatMat(w, path, 64, 4, 1, x.data(), y2.data());
         for (float v : y2) EXPECT_TRUE(std::isnan(v));
     }
+}
+
+TEST(LlmModel, MatMatPooledEqualsSerial) {
+    const uint64_t rows = 64, rowLen = 128, rowBytes = 136;  // 4 blocks of 34
+    std::vector<uint8_t> wbuf;
+    MatMat_SynthQ8(rows, rowLen, &wbuf);
+    LlmMat w = { wbuf.data(), 8, 128, 64, 136 };  // data, quant, rowLen, rows, rowBytes
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(4));
+    for (uint64_t n : {uint64_t(1), uint64_t(3), uint64_t(8)}) {
+        std::vector<float> x;
+        MatMat_SynthX(rowLen, n, &x);
+        for (const auto rc : { std::pair<uint64_t, uint64_t>{ 0, 64 }, { 16, 32 }, { 16, 16 } }) {
+            const uint64_t rowBegin = rc.first, rowCount = rc.second;
+            std::vector<float> ySerial(n * rowCount, 0.0f), yPooled(n * rowCount, 0.0f);
+            Llm_MatMat(w, kLlmPathTwin, rowBegin, rowCount, n, x.data(), ySerial.data());
+            Llm_MatMat(w, kLlmPathTwin, rowBegin, rowCount, n, x.data(), yPooled.data(), &pool);
+            ASSERT_EQ(std::memcmp(ySerial.data(), yPooled.data(), n * rowCount * sizeof(float)), 0)
+                << "rowBegin=" << rowBegin << " rowCount=" << rowCount << " n=" << n;
+        }
+    }
+    pool.Stop();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
