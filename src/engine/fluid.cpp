@@ -5521,10 +5521,23 @@ TEST(FluidCpuSubstepLod, PersistentLodRunsIdenticallyTwice) {
         unsigned long long h = 1469598103934665603ull;
         for (int bi = 0; bi < 3; ++bi) for (int k = 0; k < B3; ++k) h = (h ^ rig.bs[bi]->fill[k]) * 1099511628211ull;
         if (run == 0) h0 = h; else h1 = h;
+        CpuSlotTableClear(); // while the rig's bricks are alive: the table holds raw Brick pointers
     }
     EXPECT_EQ(h0, h1);
     EXPECT_GT(cpuSubstepLodSkipped, 0);
     gSubstepLod = gCpuSlots = gCpuLod = gCpuFar = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
+}
+
+TEST(FluidCpuSubstepLod, CalmLakeBesideADamBreakConservesMass) {
+    for (bool persistent : { false, true }) {
+        gSubstepLod = true; gCpuSlots = persistent; gCpuLod = gCpuFar = false; cpuSubstepLodSkipped = 0;
+        CpuSlotTableClear(); cpuEvapTick = 0;
+        LodRig rig; rig.Wet(0); rig.Wet(2); // the west brick full and busy, the middle dry, the east a calm lake
+        const unsigned long long t0 = rig.Total();
+        for (int t = 0; t < 120; ++t) { rig.Run(1); ASSERT_EQ(rig.Total(), t0) << "tick " << t << " persistent=" << persistent; }
+        EXPECT_GT(cpuSubstepLodSkipped, 0) << "persistent=" << persistent;
+        gSubstepLod = gCpuSlots = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
+    }
 }
 
 TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {

@@ -21,3 +21,5 @@ Two switches skip bricks in the CPU tick: `RAYLIBGAME_CPU_LOD` (#3650, `LodQuiet
 - `Brick::steady` is GPU-only (never set by the CPU path), so it cannot be a quiet criterion; use changed + idle.
 
 **Not:** do not design a skip that expects idle to stop aging, and do not mark a skipped brick processed.
+
+**Fewer substeps for a brick (#747, `RAYLIBGAME_FLUID_SUBSTEP_LOD`):** a brick that is stepped in only some of a tick's substeps must be `processed = 0` for the substeps it sits out, same as a skipped brick: `readCell` and the face handshake read `processed = 1` as "this brick applies inbound flux this pass", so a busy neighbour would book outflux into it and the mass vanishes. Run one list through every substep (calm bricks in substep 0, then `processed = 0` and a list without them); do not run a second `BeginTick` + `Substep` pass for the calm ones: `g.gcur` (the mask history index) is shared by all slots, so a second pass leaves the first pass's bricks saving their history from the wrong slot, and a second pass leaves the first one's bricks `processed = 1` with a stale `g.b`.
