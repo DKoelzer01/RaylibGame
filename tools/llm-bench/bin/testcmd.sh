@@ -35,7 +35,8 @@ if [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; then exec 9>> /gpulock/gpu.loc
 timeout 600 bash -c "$TEST_CMD" > /run/test-last.log 2>&1
 trc=$?
 if { [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; } && [ $trc = 0 ]; then
-  # (#2137) a single-name scenario run exits 0 even when its verdict is FAIL: the verdict in results.json decides
+  # (#2137) a FAIL verdict now exits 1, but the test command's exit code is not the verdict's: a test_cmd that
+  # runs the game more than once (the last code wins) or pipes it can exit 0 while a run failed - the verdicts decide
   n=0; bad=0
   for f in $(find /run/scenario-out -name results.json 2>/dev/null); do
     n=$((n + 1)); [ "$(jq -r .verdict "$f")" = PASS ] || bad=$((bad + 1))

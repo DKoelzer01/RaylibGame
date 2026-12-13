@@ -29,12 +29,14 @@ struct PerkDef {
     PerkKind kind = PerkKind::Passive;
     std::string family;                                   // "" = the keystone family is its skill id
 };
+struct AbilityDef { std::string id, family, kind; float stamina = 0.0f; double cooldown = 0.0; std::vector<double> params; }; // (#3433) params: the kind's numbers
 
 // One player's skills: XP per skill and perk ranks. Levels and points follow from them.
 struct SkillState {
     std::map<std::string, double> xp;                     // by skill id
     std::map<std::string, int> ranks;                     // by perk id
     std::vector<std::string> slotted[2];                  // keystone perk ids in the Combat / Work loadout (index = (int)Loadout)
+    std::map<std::string, std::string> abilityBind; // (#3433) family -> ability perk id; empty id unbinds
     // Anti-farming (not saved): ground this player filled (a cell key) and when, so filling a hole and digging it out again
     // pays little (digging on into the same spot, a hole going down, pays in full).
     std::unordered_map<uint64_t, double> filledCells;
@@ -47,6 +49,8 @@ const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
+const std::vector<AbilityDef>& Skills_Abilities();
+const AbilityDef* Skills_FindAbility(const std::string& id); // nullptr when unknown
 
 // The curve: the RuneScape curve; level 99 = 13,034,431 XP; no cap.
 double Skills_XpForLevel(int n);                          // the step to reach n (n >= 1; step(1) = 0)
@@ -97,6 +101,9 @@ bool Skills_IsSlotted(const SkillState& s, const std::string& perk);
 std::string Skills_CanSlot(const SkillState& s, const std::string& perk); // "" when it can be slotted
 bool Skills_Slot(SkillState& s, const std::string& perk);
 bool Skills_Unslot(SkillState& s, const std::string& perk);
+std::string Skills_CanBind(const SkillState& s, const std::string& family, const std::string& perk); // "" when bindable, else why
+bool Skills_BindAbility(SkillState& s, const std::string& family, const std::string& perk);
+const std::string* Skills_BoundAbility(const SkillState& s, const std::string& family); // bound perk id, nullptr when none
 // Swapping keystones needs a crafting station, bed or camp nearby (GUESS: no such helper exists yet, so the game sets this
 // to the nearest one in metres; unset or a negative result means none).
 constexpr double kSkillSwapRange = 4.0; // m (GUESS: no camp/bed/bench helper exists yet, so any crafting station within 4 m)

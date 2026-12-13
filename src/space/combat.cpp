@@ -23,6 +23,7 @@
 #include "skills.h"
 #include "melee.h"
 #include "menus.h" // (#3684) settings.hitStop and settings.shakeIntensity
+#include "plantedfault.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -40,7 +41,14 @@ static constexpr float kShieldBlockFraction = 0.75f;  // share of the damage a s
 static constexpr float kBlockedKnockback = 0.4f;      // share of the push left through a block
 static constexpr float kKnockLift = 2.0f;             // m/s up with a push on the ground: off it, a short hop
 static constexpr double kParryRecovery = 0.4;         // (#1776) s after a parry window before the next tap can parry (GUESS)
+// (#3688) Repeat-tap anti-spam (GUESS, Sekiro-style, for the user to confirm): each tap within kRepeatTapWindow of the
+// previous one degrades the next parry window by kRepeatTapFactor, never below kRepeatTapFloor of the base window.
+static constexpr double kRepeatTapWindow = 1.0; // s between taps that count as spam
+static constexpr float kRepeatTapFactor = 0.6f; // window x factor per consecutive tap
+static constexpr float kRepeatTapFloor = 0.4f;  // never below this share of the base window
+static float ParryTapScale(int spam) { return std::max(kRepeatTapFloor, std::pow(kRepeatTapFactor, (float)spam)); }
 static constexpr float kParryRefundStamina = 15.0f; // (#3433) Duellist: stamina a landed parry pays back
+static bool IsTowerShield(const std::string& id) { return id.find("tower_shield") != std::string::npos; } // (#3688) data file
 
 static bool testHoldBlock = false; // --test-combat: RMB held
 static void PickUpGraves(PlayerSession& s);
@@ -86,15 +94,18 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
-    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(offHandId); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = sh.parryWindow; sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(skills, "shields_parry_window"); }
+    const double now = SimTime();
+    const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
+    // (#3688) a tap within kRepeatTapWindow of the previous one degrades the next parry window (anti-spam).
+    if (held && !sv.rmbHeld) { sv.parrySpam = (now - sv.lastParryTapAt <= kRepeatTapWindow) ? sv.parrySpam + 1 : 0; sv.lastParryTapAt = now; }
+    if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(offHandId); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = (IsTowerShield(offHandId) ? 0.0f : sh.parryWindow) * ParryTapScale(sv.parrySpam); sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
     // the block. After each tap a short recovery before the next can parry (no spamming the window).
-    const double now = SimTime();
-    const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
+    // (#3688) a shield whose window is 0 (tower) cannot parry: the hold is a plain block.
     if (held && !sv.rmbHeld) {
         sv.rmbDownAt = now;
-        if (Combat4_On() && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
+        if (Combat4_On() && sv.shieldParryWindow > 0.0f && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
             sv.parryStartedAt = now; sv.parryLanded = false;
             sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
             if (announceParry) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
@@ -209,7 +220,11 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     return r;
 }
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills) {
+float Combat_ParryWidenSec(int pingMs) {
+    if (pingMs <= 0) return 0.0f;
+    return std::min(kParryLatencyWidenCapSec, (float)pingMs * 0.0005f); // one-way latency in seconds
+}
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double parryWiden) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
     if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
@@ -217,6 +232,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
     float extra = e.extraAmount;
+    if (PlantedFault("combat-damage-half")) amount *= 0.5f; // (#3715) planted fault: every hit lands at half its amount
     // Away from the source, level with the ground where the player stands.
     Vector3 away = { 0, 0, 0 };
     if (e.hasSource) {
@@ -236,7 +252,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // attacker staggers: animals.cpp). One parry per tap.
     if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
         const double t = SimTime(), ps = sv.parryStartedAt;
-        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow >= t - e.hitWindow - 1e-6) {
+        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
             r.parried = true; ++sv.parries;
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
@@ -1205,6 +1221,27 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
 }
 
+// (#3685) The parry window widens by half the round-trip ping, in seconds, capped; no ping widens nothing.
+TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(-1), 0.0f) << "unknown ping";
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(0), 0.0f);
+    EXPECT_NEAR(Combat_ParryWidenSec(100), 0.05f, 1e-6f) << "linear: half the round trip";
+    EXPECT_NEAR(Combat_ParryWidenSec(200), 0.10f, 1e-6f);
+    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(1000), kParryLatencyWidenCapSec) << "the cap binds";
+    EXPECT_FLOAT_EQ(kParryLatencyWidenCapSec, 0.15f);
+    // The widened window parries a blow the plain one misses.
+    if (!Combat4_On()) return; // the parry branch needs the combat-4 rules
+    SurvivalState sv; Player p;
+    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee; e.parryable = true;
+    e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
+    const double t = SimTime();
+    sv.shieldParryWindow = 0.2f; sv.parryStartedAt = t - sv.shieldParryWindow - e.hitWindow - 0.05; // 50 ms too late
+    EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
+    sv.parryLanded = false;
+    EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
+}
+
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.
 TEST(Combat, BlockedTwoPartHitCostsWholeDamage) {
     ASSERT_TRUE(Armour_Load());
@@ -1385,6 +1422,59 @@ TEST(Combat, DefenceBlockStep) {
     EXPECT_TRUE(sv.blocking);
     EXPECT_FALSE(sv.parrying);
     EXPECT_DOUBLE_EQ(sv.parryReadyAt, ready);
+}
+
+TEST(Combat, ParryMissBlocks) { // a missed tap held on is a plain block for the rest of the hold
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.parrying);
+    EXPECT_FALSE(sv.blocking); // inside the window: the parry, not the block (#1776)
+    gSimTick += 30; // +0.5 s, past the 0.33 s window: nothing parried it
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.blocking);
+    EXPECT_FALSE(sv.parrying);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryRepeatTap) { // each tap within 1 s degrades the window x0.6, floor 0.4; waiting resets
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_EQ(sv.parrySpam, 0);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f, 1e-5f);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false); // release
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);  // tap again within 1 s
+    EXPECT_EQ(sv.parrySpam, 1);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f * 0.6f, 1e-5f); // x0.6 (GUESS)
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);  // third tap
+    EXPECT_EQ(sv.parrySpam, 2);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f * 0.4f, 1e-5f); // 0.6^2 = 0.36 -> the 0.4 floor (GUESS)
+    sv.lastParryTapAt = SimTime() - 5.0; // waited it out (seeded in the past, #3657 pattern)
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_EQ(sv.parrySpam, 0);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f, 1e-5f);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryTowerBlockedOnly) { // the tower's window is 0 (data file): no parry, the hold is a block
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "steel_tower_shield", true, true, SimDt(), false);
+    EXPECT_LT(sv.shieldParryWindow, 0.001f);
+    EXPECT_FALSE(sv.parrying);
+    gSimTick += 30;
+    Combat_BlockStepFor(sv, sk, "steel_tower_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.blocking);
+    gSimTick = saved;
 }
 
 TEST(Combat, DefenceMoveStep) {

@@ -1194,7 +1194,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -4652,8 +4652,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
+                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
+                if (!WaterField::FilmDrapeOn()) {
+                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
+                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                }
             } else {
                 if (!genKind) continue;
                 if (pf) {

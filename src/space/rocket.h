@@ -63,6 +63,10 @@ void Rocket_DamagePart(Plot& plot, int part, float amount);
 enum class RocketState { None, OnPad, Flying };
 enum class RocketAutopilot { Off, Ascent, Circularize, Deorbit, Land };
 
+// #3693 (user ruling 2026-12-11): the orbit threshold -- "IN ORBIT" in the HUD and the tier-7 orbit quest use it.
+// 40 km clears the frame up-switch (1.05 x the 35 km air top = 36.75 km, frames.cpp Frames_Choose).
+inline constexpr double kRocketOrbitAltitude = 40000.0; // m above the reference body's surface
+
 struct RocketTelemetry {
     RocketState state = RocketState::None;
     double altitude = 0, groundAltitude = 0;   // above the reference body's radius / the ground

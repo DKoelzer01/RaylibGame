@@ -38,7 +38,7 @@ SCENARIO("factory/drill-deposit") {
         if (c.T < 1.0) return false;
         terrainTool.creative = true;
         const DepositDrill* dd = Deposits_Drill(Deposits_All(), "miner");
-        if (!c.check("deposits.txt has the miner's reach", dd != nullptr)) return true;
+        if (!c.check("deposits.txt has the miner's reach", dd != nullptr)) { c.fail("deposits.txt has no miner reach"); return true; }
         const Vector3 dir = c.spawnDirLocal();
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir)), north = Vector3CrossProduct(dir, east);
         // Rings of 24 m steps out to ~480 m: the first ground point with a deposit below it.
@@ -52,14 +52,14 @@ SCENARIO("factory/drill-deposit") {
                 VeinDeposit dep; int cx, cy, cz;
                 if (c.field->depositBelow(Vector3Subtract(g, Vector3Scale(at, 1.0f)), dd->reach - 8.0f, dep, cx, cy, cz)) { ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f); found = true; }
             }
-        if (!c.check("a deposit within reach of ground near the start", found)) return true;
+        if (!c.check("a deposit within reach of ground near the start", found)) { c.fail("no deposit within reach near the start"); return true; }
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
         bodyId = c.body->id;
         bool ok = Place(c, PartType::MvGenerator, { 0, 0, 0 }) && Place(c, PartType::Miner, { 3, 0, 0 }) && Place(c, PartType::Miner, { 6, 0, 0 });
         for (int x = 0; x <= 7 && ok; ++x) ok = Place(c, PartType::Cable, { x, 0, -1 });
         gen = plot->partAt({ 0, 0, 0 }); minerA = plot->partAt({ 3, 0, 0 }); minerB = plot->partAt({ 6, 0, 0 });
-        if (!c.check("a generator, two miners and a cable row placed", ok)) return true;
+        if (!c.check("a generator, two miners and a cable row placed", ok)) { c.fail("the parts would not place"); return true; }
         Factory::Insert(bodyId, plot->id, gen, "coal", 64);
         c.camera(plot->toBody({ 4.0f, 4.0f, 9.0f }), plot->toBody({ 4.0f, 0.5f, 0.0f }), plot->up);
         Factory::Sync(c.world);

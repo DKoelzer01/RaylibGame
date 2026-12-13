@@ -9,7 +9,7 @@ sources: [src/space/hostserver.cpp, src/engine/netproto.h:kNetProtocol, tools/ci
 paths: [src/space/hostserver.cpp, src/engine/netproto.h, src/space/rocket.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-12 33c3f7b8 Space
 status: reviewed
 ---
 **State on staging:** rocket flight and stations are not networked. hostserver.cpp calls nothing from `Rocket_*` and
@@ -26,7 +26,9 @@ several players) and #2358 (MP phase 3 leftovers, networked rockets among them).
 - Hatches: a joined player's toggle is machine action `kMachineActToggleHatch` = 18 (machineact.h); the host runs `Station_ToggleHatch(plot, part, &edits)`,
   broadcasts the edits, and refuses an interlocked airlock with "Interlocked: the other door of the lock is open".
 
-**Rules from the network side (UI/UX and Adventure):** `kNetProtocol` is 88 (the hatch took it). A change to any
+**Rules from the network side (UI/UX and Adventure):** The current `kNetProtocol` is the `constexpr` in
+`src/engine/netproto.h` and the highest reserved number is the last line of `tools/ci/protocol_reservations.txt` (the
+hatch took 88, #1275; the number moves, so never trust one quoted in a card). A change to any
 message reserves the next number in `tools/ci/protocol_reservations.txt` and adds a line to netproto.h's history
 comment; a static check enforces it. A protocol change is a manual-edit case, not a code_worker chunk.
 

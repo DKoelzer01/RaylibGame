@@ -4,11 +4,11 @@ title: The scene target: reverse-Z, HDR, exposure, tonemap, bloom and their swit
 kind: subsystem
 area: lighting
 topics: [rendering, hdr, tonemap, depth, post, switch]
-sources: [src/engine/scenetarget.h, src/engine/scenetarget.cpp:Init, src/engine/scenetarget.cpp:SceneTarget_Begin, src/engine/scenetarget.cpp:SceneTarget_SetBrightness, src/engine/scene.cpp:Scene::drawScene, "docs/notes/architecture.md HDR", "#131", "#134", "#135", "#137", "#140", "#933", "#1166"]
-paths: [src/engine/scenetarget.cpp, src/engine/scenetarget.h, src/engine/scene.cpp]
+sources: [src/engine/scenetarget.h, src/engine/scenetarget.cpp:Init, src/engine/scenetarget.cpp:SceneTarget_Begin, src/engine/scenetarget.cpp:SceneTarget_SetBrightness, src/engine/scene.cpp:Scene::drawScene, "docs/notes/architecture.md HDR", "#131", "#134", "#135", "#137", "#140", "#933", "#1166", "#3712"]
+paths: [src/engine/scenetarget.cpp, src/engine/scenetarget.h, src/engine/scene.cpp, src/space/menus.cpp]
 confidence: code-verified
 supersedes: [lighting.switch-tonemap, lighting.switch-revz]
-verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+verified: 2026-12-12 33c3f7b8 kbcard-hdr-tonemap
 status: reviewed
 ---
 The 3D scene is drawn into an offscreen framebuffer (src/engine/scenetarget.cpp), then composited to the window.
@@ -27,7 +27,7 @@ The 3D scene is drawn into an offscreen framebuffer (src/engine/scenetarget.cpp)
 
 **Switch: `RAYLIBGAME_REVZ=0`** (first character `0`; read once in `Init`). The whole scene target is off, also when the driver lacks clip control or a shader fails. `SceneTarget_Available()` is false and `drawScene` draws straight to the window in three depth ranges with depth clears: far (beyond 20 000 m), mid, near (split at 2000 m). Everything above is then gone: no HDR, tonemap, exposure, bloom or scene FXAA, no Hi-Z culling, no contact shadows or SSAO, no water SSR, no coverage clear. Use it to A/B depth precision; a change to `drawScene`'s near pass that touches depth state should be checked both ways.
 
-**Switch: `RAYLIBGAME_TONEMAP=knee|aces|clip`.** Mode 0 knee is the default and any other text also gives knee: colour is unchanged up to the knee (0.8), then rolls off. 1 aces: a filmic curve that changes the whole image's contrast. 2 clip: hard clamp at 1. `RAYLIBGAME_TONEMAP_KNEE` moves the knee (clamped 0.1..0.99).
+**Switch: `RAYLIBGAME_TONEMAP=knee|neutral|agx|aces|clip`** (case-sensitive; unknown text, including `knee` itself and unset, gives knee). The composite shader's mode numbers (what `SceneTarget_SetTonemap` takes, clamped 0..5; the `tonemap` field in src/engine/scenetarget.cpp): 0 knee (default) - colour unchanged up to the knee (0.8), then an exponential shoulder towards 1; 1 Khronos PBR Neutral - analytic, no LUT, output stays in 0..1; 2 AgX approx - analytic, NOT the full AgX LUT pipeline: log2 encode plus a smoothstep S-curve over the EV range -8..+4 (linear 0.0039..16.0), its result wrapped in a pow of 2.2 (back to linear) so the composite's pow(1/2.2) display gamma re-encodes it; 3 free - skipped, no LUT-free Tony McMapface; 4 ACES - Narkowicz fit with its 0.6 pre-scale, changes the whole image's contrast; 5 clip - hard clamp at 1. `RAYLIBGAME_TONEMAP_KNEE` moves the knee (clamped 0.1..0.99). Settings: `settings.tonemap` stays 0..2 (menu index); the Graphics tab curve list is Clip, Knee (default 1), ACES, and `kCurve[] = {5, 0, 4}` in src/space/menus.cpp maps those indices to shader modes 5, 0, 4 through `SceneTarget_SetTonemap` each frame. Neutral and AgX are reachable only via the env switch.
 
 **Other switches (read once in `Init`):** `RAYLIBGAME_HIZ=0`, `_CONTACT_SHADOWS=0`, `_SSAO=0`, `_SSAO_STRENGTH`, `_SSAO_RADIUS`, `_GROUNDING_STRENGTH` (0..1), `_AUTO_EXPOSURE=0`, `_EXPOSURE_KEY/_MIN/_MAX`, `_BLOOM=0`, `_BLOOM_STRENGTH`, `_MSAA_SAMPLES`. `RAYLIBGAME_EXPOSURE_LOG=1` prints exposure every ~2 s and stalls (it reads a buffer back).
 

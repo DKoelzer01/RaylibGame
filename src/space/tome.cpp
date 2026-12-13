@@ -313,6 +313,19 @@ TEST(Tome, EveryItemWithAspectsExists) {
     }
 }
 
+TEST(Tome, RarityShardsGiveScalingCrystalAspects) {
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt and tome.txt (tests run from the repo root)";
+    int prev = 0;
+    for (const char* id : { "shard_uncommon", "shard_rare", "shard_epic", "shard_mythic", "shard_ancient" }) {
+        const auto* m = Aspects_Of(std::string("item:") + id);
+        ASSERT_NE(m, nullptr) << id << ": no 'of item:' line";
+        const auto it = m->find("crystal");
+        ASSERT_NE(it, m->end()) << id << ": no crystal aspect";
+        EXPECT_GT(it->second, prev) << id << ": crystal must scale with rarity";
+        prev = it->second;
+    }
+}
+
 TEST(Tome, ValidationCatchesBadTables) {
     std::string error;
     ASSERT_TRUE(Aspects_LoadText("aspect a | A\naspect a | A again\nof item:x | a 1, b 2\nof nokind | a 1\n", error)) << error;

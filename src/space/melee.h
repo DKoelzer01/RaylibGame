@@ -55,9 +55,9 @@ float Weapon_BaseDamage(const std::string& itemId, const std::string& data);
 // iron head and the default parts: (weight / that weight)^0.35, 0.85-1.2 (GUESS); 1 for anything else. Weapon_SpecOf: the
 // class's spec with its wind-up, hit window and recovery scaled by it (reach, arc and costs stay the class's).
 float Weapon_TimeScale(const std::string& itemId, const std::string& data);
-// (#1219, combat doc: gem sockets; GUESS effects) What a copy's set gems add to its hits: the first ruby, sapphire or amethyst
-// sets the hit's effect (burn, chill, shock; it replaces the type's own), each quartz x1.5 poise damage. (An emerald adds
-// durability: Composed_Stats.)
+// (#1219, #2232, combat doc: gem sockets; GUESS effects) What a copy's set gems add to its hits: the first gem whose
+// gems.txt status word is not "none" sets the hit's effect (burn, chill, shock, bleed, poison; it replaces the type's
+// own), each gem's poise x multiplies the hit's poise damage (quartz x1.5). (Durability and damage x: Composed_Stats.)
 struct GemEffect { StatusKind status = StatusKind::None; float poiseScale = 1.0f; };
 GemEffect Weapon_GemEffect(const std::string& itemId, const std::string& data);
 // (#3368) The copy's added elemental damage (the add_heat, add_cold or add_energy affix, flat points per light hit): its type and amount; amount 0 when it has none. The first of heat, cold, energy that is present.

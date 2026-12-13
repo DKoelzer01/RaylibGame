@@ -86,6 +86,9 @@ enum class PartType : uint8_t {
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
     Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
+    Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
+    Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
+    ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -168,6 +171,7 @@ struct CellShape {
     int planes = 0;
     Vector3 n[2];
     float d[2];
+    bool unioned = false; // (#3727) true: the solid is the cube cut by the UNION of the half-spaces, not their intersection
 };
 
 // (#3405) The bits (1/16 cell) of a cell that a part's shape fills: bit (x,y,z)'s centre ((x+.5)/16 ...) is solid.
@@ -220,7 +224,9 @@ public:
     float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
+    // (#3812) Tube runs are placed here too, through addRun.
     std::vector<ConduitRun> belts;
+    int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
 

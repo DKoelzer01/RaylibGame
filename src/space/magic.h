@@ -1,13 +1,13 @@
 #pragma once
 
-// Magic (#1001, the magic doc; steps #1248-#1259). Everything magic is behind RAYLIBGAME_MAGIC (off by default) until the
-// first playable slice. Step 1 (#1248): the mana field of the start planet and a debug overlay.
+// Magic (#1001, the magic doc; steps #1248-#1259). Magic is on by default (#3792, user ruling 2026-12-11); RAYLIBGAME_MAGIC=0
+// (or "false"/"off") turns it off. Step 1 (#1248): the mana field of the start planet and a debug overlay.
 
 #include "manafield.h"
 
 class Scene;
 
-bool Magic_Enabled(); // RAYLIBGAME_MAGIC=1
+bool Magic_Enabled(); // on by default (#3792); RAYLIBGAME_MAGIC=0 turns it off
 
 // The start planet's mana field (built on first use from its terrain seed; nullptr without a planet with air, or with
 // magic off).

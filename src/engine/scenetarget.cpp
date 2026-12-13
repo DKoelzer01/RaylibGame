@@ -49,7 +49,7 @@ namespace {
         // HDR (#131): an RGBA16F scene, so values over 1 survive to the composite, which tonemaps them (and auto-exposure
         // measures the scene, kCsExposure). RAYLIBGAME_HDR=0: the old RGBA8 target, copied as it is.
         bool hdr = true, autoExposure = true;
-        int tonemap = 0;                       // tonemap: 0 knee (today's look up to the knee, highlights roll off), 1 ACES, 2 clip
+        int tonemap = 0;                       // tonemap: 0 knee (today's look up to the knee, highlights roll off), 1 Khronos PBR Neutral, 2 AgX approx, 4 ACES, 5 clip (#3712; 3 free)
         float knee = 0.8f, key = 0.35f, eMin = 0.35f, eMax = 1.0f, tau = 1.5f;
         float brightnessEV = getenv("RAYLIBGAME_BRIGHTNESS") ? std::clamp((float)atof(getenv("RAYLIBGAME_BRIGHTNESS")), -1.0f, 1.0f) : 0.0f; // (#1166) Settings > Brightness (stops); RAYLIBGAME_BRIGHTNESS for captures
         GLuint expProg = 0, expBuf = 0;         // the exposure (and the measured luminance) in a 2-float SSBO
@@ -201,6 +201,27 @@ vec3 aces(vec3 x) { // Narkowicz's fit, with its usual 0.6 pre-scale
     x *= 0.6;
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
+vec3 khronosNeutral(vec3 color) { // Khronos PBR Neutral (#3712): analytic, no LUT; output stays in 0..1
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.04;
+    float x = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < startCompression) return color;
+    const float d = 1. - startCompression;
+    float newPeak = 1. - d * d / (peak + d - startCompression);
+    color *= newPeak / peak;
+    float g = 1. - 1. / (desaturation * (peak - newPeak) + 1.);
+    return mix(color, vec3(newPeak), g);
+}
+vec3 agxApprox(vec3 x) { // (#3712) compact analytic AgX-style approximation, NOT the full AgX LUT pipeline:
+    // log2 encode + a smoothstep S-curve over the EV range [-8, +4] (linear 0.0039..16.0); output display-referred 0..1
+    const float kLo = -8.0; // EV: linear 0.0039 maps to 0 (blacks)
+    const float kHi = 4.0;  // EV: linear 16.0 maps to 1 (white point)
+    vec3 n = clamp((log2(max(x, vec3(1e-6))) - kLo) / (kHi - kLo), 0.0, 1.0);
+    return pow(n * n * (3.0 - 2.0 * n), vec3(2.2)); // smoothstep, then to linear: the composite applies the display gamma after
+}
 // Contact shadows (#137): a short march toward the sun through the resolved depth catches what the shadow maps' texels
 // miss up close (stones on the ground, grass bases, part edges, feet). View-space positions from reverse-Z depth
 // (d = near / -z); sun-facing pixels within 30 m only; darkens the lit colour by contactStrength (0: off).
@@ -328,7 +349,7 @@ void main() {
     if (ssaoStrength > 0.0) lin *= mix(ssao(), 1.0, cover); // #933
     if (bloomStrength > 0.0) lin = mix(lin, texture(bloomTex, gl_FragCoord.xy / vec2(textureSize(scene, 0))).rgb / bloomLevels, bloomStrength); // #140
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
-    vec3 t = tonemap == 1 ? aces(lin) : tonemap == 2 ? min(lin, vec3(1.0)) : kneeCurve(lin);
+    vec3 t = tonemap == 1 ? khronosNeutral(lin) : tonemap == 2 ? agxApprox(lin) : tonemap == 4 ? aces(lin) : tonemap == 5 ? min(lin, vec3(1.0)) : kneeCurve(lin); // (#3712) 0 knee, 1 Khronos neutral, 2 AgX approx, 4 ACES, 5 clip
     color = vec4(pow(t, vec3(1.0 / 2.2)), 1.0);
 }
 )";
@@ -647,7 +668,7 @@ void main() {
         S.hizValid = false;
         if (S.hdr && S.bloom && S.downProg && S.upProg) CreateBloom(w, h); // #140
         LOG_INFO("SceneTarget", "%dx%d, %d samples, float depth, reverse-Z, %s\n", w, h, S.samples,
-                    !S.hdr ? "RGBA8 (RAYLIBGAME_HDR=0)" : S.tonemap == 1 ? "HDR, ACES" : S.tonemap == 2 ? "HDR, clip" : "HDR, knee tonemap");
+                    !S.hdr ? "RGBA8 (RAYLIBGAME_HDR=0)" : S.tonemap == 1 ? "HDR, neutral" : S.tonemap == 2 ? "HDR, agx" : S.tonemap == 4 ? "HDR, ACES" : S.tonemap == 5 ? "HDR, clip" : "HDR, knee tonemap");
         return true;
     }
 
@@ -673,6 +694,16 @@ void main() {
         h = sc >= 1.0f ? oh : std::max(1, (int)lroundf(oh * sc));
     }
 
+    // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers; unknown text (including "knee", nullptr) gives 0.
+    int TonemapModeFromName(const char* name) {
+        if (!name) return 0;
+        if (!strcmp(name, "neutral")) return 1;
+        if (!strcmp(name, "agx")) return 2;
+        if (!strcmp(name, "aces")) return 4;
+        if (!strcmp(name, "clip")) return 5;
+        return 0;
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
@@ -682,7 +713,7 @@ void main() {
         S.clipControl = (PfnClipControl)glfwGetProcAddress("glClipControl");
         if (!S.clipControl) S.clipControl = (PfnClipControl)glfwGetProcAddress("glClipControlARB");
         if (!S.clipControl) { LOG_INFO("SceneTarget", "no glClipControl: reverse-Z off\n"); return false; }
-        // HDR switches (#131): RAYLIBGAME_HDR=0 (RGBA8, no tonemap), RAYLIBGAME_TONEMAP=knee|aces|clip,
+        // HDR switches (#131): RAYLIBGAME_HDR=0 (RGBA8, no tonemap), RAYLIBGAME_TONEMAP=knee|neutral|agx|aces|clip,
         // RAYLIBGAME_AUTO_EXPOSURE=0, RAYLIBGAME_EXPOSURE_KEY / _MIN / _MAX, RAYLIBGAME_TONEMAP_KNEE.
         auto envF = [](const char* n, float d) { const char* v = getenv(n); return v && v[0] ? (float)atof(v) : d; };
         if (const char* h = getenv("RAYLIBGAME_HDR"); h && h[0] == '0') S.hdr = false;
@@ -691,7 +722,7 @@ void main() {
         if (const char* c = getenv("RAYLIBGAME_SSAO"); c && c[0] == '0') S.ssao = false; // #933
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
         S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
-        if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = !strcmp(t, "aces") ? 1 : !strcmp(t, "clip") ? 2 : 0;
+        if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = TonemapModeFromName(t);
         if (const char* a = getenv("RAYLIBGAME_AUTO_EXPOSURE"); a && a[0] == '0') S.autoExposure = false;
         S.key = envF("RAYLIBGAME_EXPOSURE_KEY", S.key);
         S.eMin = envF("RAYLIBGAME_EXPOSURE_MIN", S.eMin);
@@ -1099,11 +1130,11 @@ void SceneTarget_Unload() {
     S = State{};
 }
 
-// #131: the tonemap chosen in Settings (0 knee, 1 ACES, 2 clip: the shader's numbering). RAYLIBGAME_TONEMAP, when set,
-// wins (benches and A/B runs stay as they were); otherwise the choice applies at once.
+// #131: the tonemap chosen in Settings (#3712: 0 knee, 1 Khronos neutral, 2 AgX approx, 4 ACES, 5 clip). RAYLIBGAME_TONEMAP,
+// when set, wins (benches and A/B runs stay as they were); otherwise the choice applies at once.
 void SceneTarget_SetTonemap(int curve) {
     if (getenv("RAYLIBGAME_TONEMAP")) return;
-    S.tonemap = std::clamp(curve, 0, 2);
+    S.tonemap = std::clamp(curve, 0, 5);
 }
 int SceneTarget_Tonemap() { return S.tonemap; }
 // (#1166) Settings > Brightness: an exposure offset in stops, after auto-exposure and before the tonemap (-1..+1).
@@ -1137,3 +1168,30 @@ void SceneTarget_ForceRenderScale(float scale) { S.scaleForced = false; SceneTar
 float SceneTarget_RenderScale() { return EffectiveScale(); }
 void SceneTarget_RenderSize(int& w, int& h) { w = S.w; h = S.h; }
 void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
+TEST(SceneTargetTonemap, NamesMapToShaderModes) {
+    EXPECT_EQ(TonemapModeFromName("knee"), 0);
+    EXPECT_EQ(TonemapModeFromName("neutral"), 1);
+    EXPECT_EQ(TonemapModeFromName("agx"), 2);
+    EXPECT_EQ(TonemapModeFromName("aces"), 4);
+    EXPECT_EQ(TonemapModeFromName("clip"), 5);
+    EXPECT_EQ(TonemapModeFromName(nullptr), 0);
+    EXPECT_EQ(TonemapModeFromName(""), 0);
+    EXPECT_EQ(TonemapModeFromName("Knee"), 0); // case-sensitive, as the other RAYLIBGAME_TONEMAP names
+    EXPECT_EQ(TonemapModeFromName("tony"), 0); // mode 3 skipped (no LUT-free Tony McMapface): unknown falls back to knee
+}
+
+// (#3712) The Settings choice clamps to the shader's mode range 0..5 (0..2 before the renumbering).
+TEST(SceneTargetTonemap, SetTonemapClampsToTheShaderModeRange) {
+    SceneTarget_SetTonemap(-3);
+    EXPECT_EQ(SceneTarget_Tonemap(), 0);
+    SceneTarget_SetTonemap(9);
+    EXPECT_EQ(SceneTarget_Tonemap(), 5);
+    SceneTarget_SetTonemap(2);
+    EXPECT_EQ(SceneTarget_Tonemap(), 2);
+}
+#endif

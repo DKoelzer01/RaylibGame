@@ -16,7 +16,7 @@ Symptom: an A/B shows no difference, or a "GPU-only" test passes with the switch
 Cause: `getenv` of a wrong name returns null and the default path runs, with no warning. And switches parse values
 differently:
 - `EnvFlag("X")` (envflag.h): off when unset, "", "0", "false", "off"; else on. `EnvFlagOr("X", def)`: unset or empty
-  gives `def`. `RAYLIBGAME_MAGIC` is a plain `EnvFlag`.
+  gives `def`. `RAYLIBGAME_MAGIC` is an `EnvFlagOr(..., true)`: on by default since #3792 (2026-12-11); "0"/"false"/"off" turn it off.
 - First character only: `RAYLIBGAME_EROSION` (on unless it starts with `0`), `RAYLIBGAME_3D` (on only if it starts
   with `1`).
 - Exact string: `RAYLIBGAME_GL_LIMIT` must be `43`.

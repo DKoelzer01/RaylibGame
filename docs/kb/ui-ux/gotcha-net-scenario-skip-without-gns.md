@@ -20,3 +20,4 @@ only in selfhosted.yml tier=full (the affected tier does not run them even when 
 Also: a scenario step lambda runs every frame until it returns true, so a helper that mutates the world
 (`Host_TestStationBeside`, `plot->place`) in the step body repeats each frame: do it behind a "sent once" flag or in a step of
 its own.
+Also (#440): in a GNS build the same SKIP can hide a host failure - `Host_Listening()` (src/space/hostserver.cpp) returns the global `listening`, which stays false when Net_Init or Net_Host fails, so a broken GNS setup prints 'SKIP: not listening' and passes. In a GNS run, check the log for a real host bind line.

@@ -7,7 +7,8 @@
 $ErrorActionPreference = 'SilentlyContinue'
 $cwd = $null
 $evt = ''
-try { $in = [Console]::In.ReadToEnd() | ConvertFrom-Json; $cwd = $in.cwd; $evt = [string]$in.hook_event_name } catch {}
+$src = ''
+try { $in = [Console]::In.ReadToEnd() | ConvertFrom-Json; $cwd = $in.cwd; $evt = [string]$in.hook_event_name; $src = [string]$in.source } catch {}
 # (#3612) Also registered for SubagentStart (context only, JSON additionalContext). Stands down there while the user-level
 # runner is installed (its copy runs staging's version; one injection per subagent).
 if ($evt -eq 'SubagentStart' -and -not $env:RAYLIBGAME_HOOK_RUNNER -and (Test-Path (Join-Path $env:USERPROFILE '.claude\hooks\rg-run-current.ps1'))) { exit 0 }
@@ -51,7 +52,10 @@ foreach ($line in (git -C $root log -200 --format= --raw --no-abbrev $ref -- CLA
     if ($p.Count -ge 4) { $old[$p[2]] = 1; $old[$p[3]] = 1 }
 }
 $branch = git -C $root rev-parse --abbrev-ref HEAD 2>$null
-if ($old.ContainsKey($have)) {
+if ($old.ContainsKey($have) -and $src -eq 'compact') {
+    # After a compaction the stale file is ~20K chars of reload on every compaction: a pointer, one Read away.
+    Emit "NOTE (#1911): the CLAUDE.md loaded above is an OLD version (this checkout is on '$branch'). Read the current one with: git show ${ref}:CLAUDE.md"
+} elseif ($old.ContainsKey($have)) {
     $text = (git -C $root show "${ref}:CLAUDE.md" 2>$null) -join "`n"
     Emit "NOTE (#1911): the CLAUDE.md loaded above is an OLD version (this checkout is on '$branch'). $ref's CLAUDE.md below is current and supersedes it where they differ:"
     Emit ''

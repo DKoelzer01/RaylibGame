@@ -3,6 +3,7 @@
 #include "world.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,8 @@ namespace FluidKernel {
 
 constexpr float kMatchPlan = 3.0f; // column pairs planning fewer units a substep carry only the momentum they moved (#855)
 constexpr int kCarryOne = 16384; // #2762: one fill unit in the carry's fixed point (2^14)
+static const bool advectQ = EnvFlag("FLUID_ADVECT_Q"); // #680 A/B: the discharge blend (colPair)
+static const bool quarter = EnvFlag("FLUID_COL_QUARTER"); // #680 A/B: the old quarter limit (colPair)
 
 void Grid::resize(int slots) {
     a.assign((size_t)slots * 4096, 0u); b.assign((size_t)slots * 4096, 0u);
@@ -24,6 +27,7 @@ void Grid::resize(int slots) {
     pr.assign((size_t)slots * 4096, 0); prN.assign((size_t)slots * 4096, 0);
     gmask.assign((size_t)slots * 6, 0u); gon.assign(slots, ~0ull); groupsFull = true;
     gRoot.assign(slots, 1.0f);
+    watchOf.assign(slots, -1); flux.clear();
 }
 
 namespace {
@@ -360,6 +364,12 @@ struct Pass {
     // room over it too), with their rows; ok when the cells it changes are in processed slots (the apply pass runs only there).
     // topRow / headRow: their rows over the reference row (the move pass walks back to them, #680 GPU layout).
     struct ColRun { int bottom = -1, top = -1, below = -1, head = -1; int bed = 0, surf = 0; int topRow = 0, headRow = 0; bool ok = false; };
+    struct Side { int cell = -1; bool proc = false; int face = -1; }; // one side's neighbour (#747)
+    Side sideOf(int s, int x, int y, int z, int dx, int dy) const {
+        Side sd;
+        sd.cell = neighbour(s, x, y, z, dx, dy, 0, sd.proc, sd.face);
+        return sd;
+    }
     ColRun runUp(int bottom, int rowOffset) const {
         ColRun r;
         const uint32_t kind = KIND(inC[bottom]);
@@ -434,7 +444,8 @@ struct Pass {
     // g.delta and returns the new Q (+: from this run toward the neighbour). A wet pair belongs to the -x / -y side's run.
     // k: the pair's slot in the run's record (0 +x, 1 +y, 2 -x, 3 -y); planned: the units it plans to move (0: none).
     // A: this run (runUp(gi, 0)), walked once for its four pairs (#747: each pair walked it again).
-    float colPair(int gi, const ColRun& A, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
+    // side / opp: this side's and the far side's neighbour, looked up once per bottom cell by cell() (#747).
+    float colPair(int gi, const ColRun& A, int s, const Side& side, const Side& opp, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
         planned = 0.0f;
         const size_t ci = (size_t)4 * gi + k; // #2762: this pair's carry, cleared here so every early return below leaves it 0
         int carryIn = 0;
@@ -442,20 +453,21 @@ struct Pass {
         const uint32_t c = inC[gi];
         const uint32_t kind = KIND(c);
         if (!A.ok) return 0.0f;
-        int s, x, y, z;
-        cellPos(gi, s, x, y, z);
-        bool pn; int face;
-        const int nb = neighbour(s, x, y, z, dx, dy, 0, pn, face);
-        if (nb < 0) { if (face >= 0 && F(c) >= (uint32_t)p.minSpread[kind]) g.flags[s] |= 1u << (1 + face); return 0.0f; }
+        const int minSp = p.minSpread[kind]; // #747: hoisted; read four times below
+        const int nb = side.cell; // #747: hoisted to cell()
+        if (nb < 0) { if (side.face >= 0 && F(c) >= (uint32_t)minSp) g.flags[s] |= 1u << (1 + side.face); return 0.0f; }
         // A sleeping neighbour brick (its cells are packed, read only): woken when water would move between the two (without
         // that a hole cut into a wall or a channel beyond it stayed asleep and the outflow started late, #680), not by resting
         // water beside it - asking every substep woke every neighbour of an awake brick and no pond ever slept (#855).
-        const bool sleepNb = !pn;
+        const bool sleepNb = !side.proc;
         const int topRows = (A.surf + 254) / 255; // rows A's water reaches over its bottom row
         ColRun B;
         bool wet = false, spill = false;
         int takerSpill = -1;
         const uint32_t n0 = inC[nb];
+        // #747: a wet pair belongs to the -x / -y side's run: the -side pair (owner false) returns 0 at "wet && !owner"
+        // below, and the wet walk and its runUp between here and there are pure reads - return 0 now, without the walk.
+        if (!owner && !sleepNb && waterOf(n0, kind)) return 0.0f;
         if (FL(n0) & SOLID) {
             int cur = nb, k = 0;
             bool pr = true;
@@ -466,7 +478,7 @@ struct Pass {
                 if (!(FL(inC[cur]) & SOLID)) break;
             }
             if (FL(inC[cur]) & SOLID) { return 0.0f; } // a wall over A's water
-            if (waterOf(inC[cur], kind)) { B = runUp(cur, k); wet = true; }
+            if (waterOf(inC[cur], kind)) { wet = true; if (owner || sleepNb) B = runUp(cur, k); } // #747: the -side pair returns 0 at wet && !owner with B never read
             else if (F(inC[cur]) > 0u) return 0.0f;          // another fluid
             else {                                           // a dry floor higher than A's bed
                 B.bottom = B.top = B.head = cur;
@@ -497,7 +509,7 @@ struct Pass {
             spill = true; takerSpill = nb;                   // air beside A's bottom: over the edge (it falls from there)
         }
         if (sleepNb) {
-            if (face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + face);
+            if (side.face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + side.face);
             return 0.0f;
         }
         if (wet && !owner) { return 0.0f; }
@@ -512,20 +524,20 @@ struct Pass {
         const int surfU = aUp ? A.surf : surfB, surfD = aUp ? surfB : A.surf;
         const int h = surfU - bedMax, dH = surfU - std::max(surfD, bedMax);
         const float hm = (float)h / p.hu, dHm = (float)dH / p.hu;
+        const float hmS = std::max(hm, 0.02f); // #747: hoisted; computed three times below
         float q = qPrev;
-        if (h >= p.minSpread[kind] && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
+        if (h >= minSp && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
         if (!wet && q < 0.0f) q = 0.0f;                      // a dry or lower neighbour never gives back
-        if (h < p.minSpread[kind]) q = 0.0f;                 // films rest
+        if (h < minSp) q = 0.0f;                 // films rest
         // Momentum is carried with the water (upwind advection, -u dQ/dx): a pair's flow eases toward the flow of the pair
         // upstream of it at u / cs a second. Without it water arriving in a column brought no momentum into the next pair,
         // which had to be pushed from rest by a rising surface: the front piled into a mound and crawled (#680).
-        if (p.advect && h >= p.minSpread[kind]) { // also from rest: a front is pushed by the water behind it
+        if (p.advect && h >= minSp) { // also from rest: a front is pushed by the water behind it
             const int k = dx != 0 ? 0 : 1, dir = dx + dy;  // axis; +1 toward +x / +y
             float qUp = 0.0f; bool have = false;
             const float way = q != 0.0f ? q : (aUp ? 1.0f : -1.0f); // the flow's direction (+: A gives)
             if (way > 0.0f) {                                // A gives: the pair behind A (on its far side)
-                bool pl; int fl2;
-                int lb = neighbour(s, x, y, z, -dx, -dy, 0, pl, fl2);
+                int lb = opp.cell; // #747: far side (pl, fl2 never read)
                 if (dir > 0) {
                     if (lb >= 0 && waterOf(inC[lb], kind)) {
                         for (int i = 0; i < 64; ++i) { bool pd; const int dn = stepZ(lb, -1, pd); if (dn < 0 || !waterOf(inC[dn], kind) || F(inC[dn]) < CAP(inC[dn])) break; lb = dn; }
@@ -542,19 +554,21 @@ struct Pass {
                 // never more than its discharge, the giver run's depth standing in for the upstream pair's (its true depth,
                 // the deeper of its two runs, left a thin tip no target: the front crawled). With one substep scale the
                 // dam-break's front runs 0.86x Ritter. FLUID_ADVECT_Q=1: the discharge blend (A/B).
-                static const bool advectQ = EnvFlag("FLUID_ADVECT_Q");
                 float qT = qUp;
                 if (!advectQ) {
                     const int gDepth = way > 0.0f ? A.surf - A.bed : B.surf - B.bed; // the giver run's depth (units)
                     qT *= std::min(1.0f, hm / std::max((float)gDepth / p.hu, 0.02f));
                 }
-                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * std::max(hm, 0.02f));
+                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * hmS);
                 q += std::min(1.0f, p.dt * u / p.cellSize) * (qT - q);
             }
         }
-        const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
+        // #747: a zero flow finishes as it started: fricDiv >= 1 leaves q at 0 with its sign of zero, and both
+        // returns below (carry: q == 0.0f; no carry: plan < 1.0f) return q unchanged.
+        if (q == 0.0f) return q;
+        const float speed = std::fabs(q) / (p.cellSize * hmS);
         const float damp = (p.dampLin > 0.0f && (q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
-        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
+        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / hmS);
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
         int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -584,7 +598,6 @@ struct Pass {
         // up to the whole avail / room, adds it to its giver's and taker's demand, and the move pass scales every pair by
         // min(1, avail / out, room / in): exact conservation, any order (integer atomics), no choke.
         // FLUID_COL_QUARTER=1: the old quarter limit, moved here (A/B).
-        static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
         const int units = (int)std::floor(std::min({ p.carry ? (float)want : plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
         if (units <= 0) { return q * 0.5f; }
         // A slow, nearly level pair's momentum is what it moved (#855): below kMatchPlan units a substep and 2 x wakeUnits of
@@ -642,23 +655,33 @@ struct Pass {
             // Column-pair flow (#680): a run's bottom cell plans its pairs (+x, +y always; -x, -y only toward a dry or lower
             // column: a wet pair belongs to the -side run); Q per side in the face record (x +x, y +y, z -x, w -y).
             Vec4 Q{}, U{}; // U: the units each pair plans (the move pass scales and moves them)
-            bool pb; int fb;
-            const int gb = neighbour(slot, x, y, z, 0, 0, -1, pb, fb);
+            // (#747) Bit-identical hoist: neighbour() is pure and pb/fb are never read here, so the below
+            // lookup and its load run only for a cell that could plan at all (not solid, holding water).
+            // A cell that plans nothing stores the zero flows directly: H(0.0f) is exactly 0.0f.
+            bool pb = false; int fb = -1;
+            int gb = -1;
+            const bool mayPlan = !(fl & SOLID) && F(c) > 0u;
+            if (mayPlan) gb = neighbour(slot, x, y, z, 0, 0, -1, pb, fb);
+            bool bottom = false;
+            if (mayPlan && gb >= 0) {
+                const uint32_t bc = inC[gb]; // one load: FL, F and KIND read the same word
+                bottom = (FL(bc) & SOLID) || (F(bc) > 0u && KIND(bc) != KIND(c));
+            }
             // A source's run plans its pairs too (#982: a column of generated water never gave sideways, so a cave dug out to a
             // river stayed dry); the pair's source rules keep it to giving into dug cells only, and it holds its level.
-            const bool bottom = !(fl & SOLID) && F(c) > 0u && gb >= 0 &&
-                                ((FL(inC[gb]) & SOLID) || (F(inC[gb]) > 0u && KIND(inC[gb]) != KIND(c)));
             if (bottom) {
                 const Vec4 P = g.faceP[gi];
+                const Side sides[4] = { sideOf(slot, x, y, z, 1, 0), sideOf(slot, x, y, z, 0, 1),
+                                        sideOf(slot, x, y, z, -1, 0), sideOf(slot, x, y, z, 0, -1) };
                 const ColRun A = runUp(gi, 0);
-                Q.x = colPair(gi, A, 1, 0, P.x, true, 0, U.x);
-                Q.y = colPair(gi, A, 0, 1, P.y, true, 1, U.y);
-                Q.z = colPair(gi, A, -1, 0, P.z, false, 2, U.z);
-                Q.w = colPair(gi, A, 0, -1, P.w, false, 3, U.w);
+                Q.x = colPair(gi, A, slot, sides[0], sides[2], 1, 0, P.x, true, 0, U.x);
+                Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
+                Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
+                Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
-            g.faceN[(size_t)2 * gi] = H(Q); // in half precision, as the GPU stores it (#680 GPU layout)
+            g.faceN[(size_t)2 * gi] = bottom ? H(Q) : Vec4{}; // in half precision, as the GPU stores it (#680 GPU layout)
             g.faceN[(size_t)2 * gi + 1] = U;
             return;
         }
@@ -691,6 +714,11 @@ struct Pass {
                 if (units <= 0) continue;
                 __atomic_fetch_sub(&g.delta[giver], units, __ATOMIC_RELAXED);
                 __atomic_fetch_add(&g.delta[taker], units, __ATOMIC_RELAXED);
+                // The flow readout (#392): both cells, as the GPU twin does; a cell may sit in another slot than the planner.
+                const int along = (aGives ? units : -units) * (k < 2 ? 1 : -1);
+                for (const int cell : { giver, taker }) {
+                    if (const int w = g.watchOf[cell / 4096]; w >= 0) __atomic_fetch_add(&g.flux[((size_t)w * 4096 + cell % 4096) * 4 + (k & 1)], along, __ATOMIC_RELAXED);
+                }
             }
             return;
         }
@@ -712,7 +740,10 @@ struct Pass {
             g.faceN[(size_t)2 * gi + 1] = H(M);
             return;
         }
-        if (fl & SOLID) { outC[gi] = c; if (pass == 2) g.faceP[gi] = Vec4{}; return; }
+        // (#747) Dropped bit-identically: the per-substep re-zero of a solid cell's faceP was redundant -
+        // nothing writes a non-zero faceP to a solid cell (the apply stores below run only for non-solid
+        // cells), solidity never changes and Grid::resize starts at zero. Pinned by the test below.
+        if (fl & SOLID) { outC[gi] = c; return; }
         const int f = (int)F(c);
         uint32_t kind = KIND(c);
         // (#1168) This substep's head becomes the one the next substep reads. Per cell in the apply pass (only the vertical
@@ -727,6 +758,7 @@ struct Pass {
             const uint32_t below = gb >= 0 ? inC[gb] : 0u, above = ga >= 0 ? inC[ga] : 0u;
             const uint32_t outF = f > 0 ? fall(c, gb, below, pB, gb >= 0) : 0u;
             const uint32_t inF = ga >= 0 ? fall(above, gi, c, true, true) * (uint32_t)pA : 0u;
+            if (const int w = g.watchOf[slot]; w >= 0) g.flux[((size_t)w * 4096 + local) * 4 + 2] -= (int)inF + (int)outF;
             if (gb < 0 && f > 0 && !(fl & SOURCE)) g.flags[slot] |= 1u << (1 + fB);
             // The pressure pass (#1168): this substep's head, and the water a full cell pushes up (out of this one, into
             // this one from below; the below cell's push only when its slot runs: a ring slot's heads are stale).
@@ -823,6 +855,9 @@ struct Pass {
     void markWet(int slot, int local) const { g.gmask[(size_t)slot * 6 + g.gcur * 2 + (local >> 11)] |= 1u << ((local >> 6) & 31); }
 };
 
+bool gPassTiming = false;
+double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
+
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const uint32_t* in = pass == 0 ? g.a.data() : g.b.data();
@@ -841,10 +876,16 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
                     for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
         }
     };
-    ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); // (#1671) no hang with one worker
+    if (!gPassTiming) { ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); return; } // (#1671) no hang with one worker
+    const auto t0 = std::chrono::steady_clock::now();
+    ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid);
+    gPassMs[pass] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 } // namespace
+
+void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) gPassMs[k] = 0.0; }
+void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
@@ -1476,5 +1517,23 @@ TEST(FluidKernel, CellsNeverOverfill) {
         }
     }
     EXPECT_EQ(TotalFill(g), before);
+}
+
+TEST(FluidKernel, SolidCellFacePStaysZero) {
+    // (#747) Pins the invariant the dropped re-zero relies on. Passes on the base too by design
+    // (the old re-zero only kept an already-zero entry zero): a guard, not a fix-failing test.
+    const Params p = WaterParams();
+    Grid g = SlopedSheet(18);
+    std::vector<uint32_t> solidMask(g.a.size(), 0u);
+    for (size_t i = 0; i < g.a.size(); ++i) solidMask[i] = (FL(g.a[i]) & SOLID) ? 1u : 0u;
+    RunSubsteps(g, p, 3);
+    const Vec4 zero{};
+    int solidSeen = 0;
+    for (size_t i = 0; i < g.faceP.size(); ++i) {
+        if (!solidMask[i]) continue;
+        ++solidSeen;
+        EXPECT_EQ(0, memcmp(&g.faceP[i], &zero, sizeof(Vec4))) << "solid cell " << i << " carries face momentum";
+    }
+    EXPECT_GT(solidSeen, 0) << "fixture has no solid cells; the check would be vacuous";
 }
 #endif

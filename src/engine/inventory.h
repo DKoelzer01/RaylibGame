@@ -54,6 +54,8 @@ private:
 
 extern ItemDB itemDB;
 
+extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of food id, 0 = not food; survival.cpp assigns it at static init
+
 // What mining a voxel material yields.
 // `soil`: a living world (a planet, not a moon or an asteroid): its regolith is dirt.
 const char* ItemForMaterial(VoxelMaterial m, bool soil = false);
@@ -79,6 +81,7 @@ struct InvSlot {
     float heat = 0.0f; // #580: 1 fresh out of a furnace, kiln or crucible, cooling to 0 (Inventory::cool); merges average it by amount
     std::string data;  // (#1446) this one item's own record (itemdata.h: parts, quality, sockets, wear); "" = a plain item.
                        // A cell with data holds exactly one unit and never merges with another.
+    int64_t freshLeft = -1; // (#3802) ticks the stack stays fresh (Inventory::spoil); -1 = untracked, merges average it by amount
     bool empty() const { return centi <= 0 || id.empty(); }
     bool hasData() const { return !data.empty(); }
     double amount() const { return centi / 100.0; }
@@ -117,6 +120,8 @@ public:
     void noteObtained(const std::string& id, double amount, const std::string& data = std::string());
     void cool(float dt);           // hot stacks cool to nothing over kCoolSeconds (#580)
     static constexpr float kCoolSeconds = 90.0f;
+    static constexpr int64_t kTicksPerDay = 72000; // (#3802) 1200 s day at 60 Hz
+    void spoil(int64_t dtTicks); // (#3802) age tracked stacks; spent ones become rot
     void add(const std::string& id, int count) { if (count > 0) addAmount(id, count); }
     bool remove(const std::string& id, int count) { return removeAmount(id, count); }
     // Plain items only (#1446): add, remove, count and amount never touch a cell with data, so paying for a recipe or a
