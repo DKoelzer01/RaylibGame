@@ -39,6 +39,8 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "subtitles.h"
+#include "creatures.h"
 #include "worldtypes.h"
 #include "world.h"
 #include <raymath.h>
@@ -124,6 +126,22 @@ namespace {
     // (#3916) Audible range: 48 m from the listener.
     static bool EditCueAudible(const DVec3& at) {
         return Vector3Distance(at.toFloat(), Audio_GetListener().pos.toFloat()) <= 48.0f;
+    }
+    static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
+        if (dm.hitFx == 0) return;
+        Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+        if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
+            if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
+        if (dm.hitFx != 1) return; // silent as the host for 2 and 3; never a toast (ruling 2026-12-12)
+        const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
+        if (ai < 0) return;
+        const auto sp = Animals_SpeciesOf(ai);
+        if (sp.second.empty()) return;
+        const CreatureSpec* cs = Creature_Spec(sp.first);
+        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
+        DVec3 at{};
+        if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
+        Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -383,6 +401,7 @@ namespace {
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -1456,5 +1475,15 @@ TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
     EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, b));
     ASSERT_EQ(pl.belts.size(), 2u);
     EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
+}
+
+TEST(NetClientHitFx, TheKnockLandsInPendingPush) {
+    auto b = std::make_unique<Planetoid>("terra", DVec3{0,0,0}, Vector3{0,40,0}, 1.0f, 42u, 60000.0f);
+    const Vector3 w{1.0f,-2.0f,5.5f}; const Vector3 loc = Vector3Scale(b->dirToLocal(w), Vector3Length(w));
+    Player pl; MsgDamage dm; dm.hitFx = 1; dm.knockX = loc.x; dm.knockY = loc.y; dm.knockZ = loc.z;
+    NetClient_ApplyHitFx(pl, dm, b.get());
+    EXPECT_LT(Vector3Length(Vector3Subtract(pl.pendingPush, w)), 1e-3f);
+    Player pl2; MsgDamage dm2; NetClient_ApplyHitFx(pl2, dm2, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl2.pendingPush), 0.0f);
+    Player pl3; MsgDamage dm3; dm3.hitFx = 2; NetClient_ApplyHitFx(pl3, dm3, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl3.pendingPush), 0.0f);
 }
 #endif
