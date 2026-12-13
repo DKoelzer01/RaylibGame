@@ -37,7 +37,8 @@ struct TraderTradeResult {
 // sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
 // ("no deal"); item not in stock ("item not in stock"); sell qty > stock ("not enough stock");
-// price outside lo..hi ("price outside band"); sell total > copper ("not enough copper").
+// buy qty over player items ("item not in stock"); price outside lo..hi on either side
+// ("price outside band"); sell total > copper ("not enough copper").
 // AiJson numbers are doubles: check IsInt(), cast static_cast<int64_t>.
 TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
                                     std::map<std::string, int64_t>* playerItems,
