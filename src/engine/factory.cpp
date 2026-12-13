@@ -18,6 +18,7 @@
 #include "oreveins.h"
 #include "orefamilies.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h"
 #include "worldtypes.h"
 #include "simclock.h"
 #include "scene.h"
@@ -2223,7 +2224,7 @@ constexpr int kParallelMinMachines = 800; // machines due this tick below which 
 int parallelMinMachines = kParallelMinMachines; // (the unit test lowers it)
 int workerCount = [] {
     if (const char* e = getenv("RAYLIBGAME_FACTORY_WORKERS")) return std::clamp(atoi(e), 1, kMaxWorkers);
-    return std::clamp((int)std::thread::hardware_concurrency() / kHardwareThreadsPerWorker, 1, kMaxWorkers);
+    return std::clamp((int)CpuThreads() / kHardwareThreadsPerWorker, 1, kMaxWorkers);
 }();
 
 struct PlotJob { PlotSim* ps; int dt; long long made = 0; int active = 0; };

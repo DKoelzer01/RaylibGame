@@ -17,6 +17,7 @@
 #include "glcaps.h"
 #include "gputimer.h"
 #include "plantedfault.h"
+#include "utils/cputhreads.h"
 #include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -1923,7 +1924,7 @@ void RunJob() {
     };
     {
         const int n = (int)outs.size();
-        const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
+        const int parts = std::max(1, std::min(n / 64, CpuThreads()));
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
@@ -2456,7 +2457,7 @@ void GpuReadback() {
         std::vector<int> drift(G.lastList.size(), 0);
         if (packed) {
             const int n = (int)G.lastList.size();
-            const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+            const int parts = std::max(1, std::min(n, CpuThreads()));
             auto unpack = [&](int part) {
                 for (int li = part; li < n; li += parts) {
                     if (!takes((size_t)li)) continue;
@@ -2875,7 +2876,7 @@ void TickMark() { // accumulate the time since the previous mark, then advance
 // unpacked its slots on one thread, ~9 ms a tick on a 500-brick basin). fn must touch only slot i's data.
 template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
     if (count <= 0) return;
-    const int parts = std::max(1, std::min(count, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(count, CpuThreads()));
     ParallelParts(WorldJobs(), parts, [&fn, count, parts](int part) { for (int i = part; i < count; i += parts) fn(i); }, -3.0f, JobTag::Fluid); // (#1671)
 }
 
