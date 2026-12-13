@@ -44,7 +44,7 @@ bool Has(const std::vector<int32_t>& list, int part) { return std::find(list.beg
 }
 
 SCENARIO("net/machine-stall") {
-    s.tags = { "multiplayer", "net", "factory" };
+    s.tags = { "multiplayer", "net" };
     s.args = { "--host", "saves/scenario-net-machine-stall.sav", "--port", std::to_string(kPort) };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 120.0;
