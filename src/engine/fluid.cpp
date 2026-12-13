@@ -3397,6 +3397,22 @@ std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
     }
     return all;
 }
+void SteadySamplePrint(const Site& s, int tick) {
+    int wet = 0, dry = 0;
+    long long units = 0;
+    for (const auto& kv : s.bricks) {
+        const Brick& b = *kv.second;
+        bool brickWet = false;
+        for (int i = 0; i < B3; ++i) {
+            if (b.flags[i] & kSolid) continue;
+            if (b.fill[i] > 0) { brickWet = true; break; }
+        }
+        if (brickWet) ++wet; else ++dry;
+        for (uint8_t f : b.fill) units += f;
+    }
+    printf("  steady sample tick %d: %d wet / %d dry bricks, %.3f m^3\n", tick, wet, dry,
+           (double)units * WaterField::CellVolume() / 255.0);
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -3456,6 +3472,42 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
     res.farSkippedMean = (double)farSum / ticksRun;
+    res.massOk = massOk;
+    return res;
+}
+
+Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures) {
+    Fluid::SteadyBenchResult res;
+    if (ticks < 1) ticks = 1;
+    if (repeats < 1) repeats = 1;
+    bool massOk = true;
+    long long awakeSum = 0;
+    int ticksRun = 0;
+    for (int r = 0; r < repeats; ++r) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0;
+        int awake = 0;
+        for (int t = 0; t < ticks; ++t) {
+            for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
+            cpuEvapTick = 0;
+            if (t % 10 == 0) SteadySamplePrint(*sp, t);
+            const auto t0 = std::chrono::steady_clock::now();
+            CpuTick(3);
+            const auto t1 = std::chrono::steady_clock::now();
+            res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            awakeSum += awake; awake = 0; ++ticksRun;
+        }
+        const long long end = BenchVolume(*sp);
+        if (end != start) massOk = false;
+        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0;
+        CpuSlotTableClear();
+        sites.pop_back();
+    }
+    res.awakeMean = (double)awakeSum / ticksRun;
     res.massOk = massOk;
     return res;
 }
@@ -5333,6 +5385,27 @@ TEST(FluidCpuBench, TickTimingSectionsRecorded) {
     double pt[4] = { 0.0, 0.0, 0.0, 0.0 };
     FluidKernel::PassTimingMs(pt); // timing is off again: the accumulators keep this run's values
     EXPECT_GT(pt[0], 0.0); EXPECT_GT(pt[1], 0.0); EXPECT_GT(pt[2], 0.0);
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+// (#747) The steady bench's census is read-only and the bench conserves its water.
+TEST(FluidSteadyBench, SamplingLeavesStateHashUnchanged) {
+    CpuSlotTableClear();
+    std::unique_ptr<Site> scene = BenchCanalScene(false, 1);
+    Site* sp = scene.get();
+    sites.push_back(std::move(scene));
+    cpuEvapTick = 0;
+    CpuTick(3);
+    const uint64_t h0 = Fluid::StateHash();
+    SteadySamplePrint(*sp, 1);
+    SteadySamplePrint(*sp, 2);
+    EXPECT_EQ(Fluid::StateHash(), h0) << "the census must not touch the sim state";
+    sites.pop_back();
+    CpuSlotTableClear();
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(false, 5, 1, 1);
+    EXPECT_TRUE(r.massOk) << "the steady bench conserved its water";
+    EXPECT_EQ(r.ms.size(), (size_t)5);
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
