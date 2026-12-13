@@ -69,7 +69,7 @@ def save_state(s):
 def board_post(subject, body, to="dewey"):
     """Same store board_post in server.py writes: messages + message_reads in the MCP sqlite db."""
     if DRY:
-        log("would post to board:", subject)
+        log("would post to board:", subject, "->", to)
         return
     c = sqlite3.connect(BOARD_DB, timeout=10)
     try:
@@ -80,7 +80,7 @@ def board_post(subject, body, to="dewey"):
             c.execute("INSERT OR IGNORE INTO message_reads VALUES (?,?,?)", (cur.lastrowid, "mergebot", now))
     finally:
         c.close()
-    log("posted to board:", subject)
+    log("posted to board:", subject, "->", to)
 
 
 def merge_method():
@@ -336,7 +336,7 @@ def task_lanes_for(pr_number):
             d = json.loads(links) if isinstance(links, str) else (links or {})
         except (ValueError, TypeError, AttributeError):
             continue
-        if lane and d.get("pr") == pr_number and lane not in lanes:
+        if lane and str(d.get("pr")) == str(pr_number) and lane not in lanes:
             lanes.append(lane)
     return lanes
 
