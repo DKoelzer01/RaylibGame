@@ -49,8 +49,7 @@ change (#2720, #2706 and #2119 have known lines). Look at `scenario_history(name
 a sandbox run, and do not raise a deadline to make a loaded run pass. A run-wide cascade is one load event, not many
 failures: on an oversubscribed runner a single run can end with many unrelated scenarios still RUNNING or TIMEOUT
 ("step ... still running after the scenario's ... of wall time", "sim only N s: the run stopped advancing"); before
-triaging, check `ci_summary(run=<id>)` for whether the failures cluster in one run, and never write a known_failures
-line for a cascade verdict. Since the shard step now waits for load (#4058), a fresh run-wide cascade means the gate
+triaging, check `ci_summary(run=<id>)` for whether the failures cluster in one run. Since the shard step now waits for load (#4058), a fresh run-wide cascade means the gate
 did not help: ask Infrastructure, do not line the scenarios.
 
 **The live machine (Deweyserver Infrastructure, read on the host 2026-12-04; not in the repository, so it can change
