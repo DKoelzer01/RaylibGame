@@ -1150,6 +1150,8 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
         const Grid on = runRig(true, columns);
         setApplyFast(name, saved.c_str()); // "1" is the default (on)
         const char* m = columns ? "col." : "face.";
+        for (const int xy : { 10 + 16 * 2, 13 + 16 * 10, 6 + 16 * 12 })
+            ASSERT_EQ(off.a[(size_t)2 * 4096 + xy + 256] & 255u, 0u) << m << "the seeded film " << xy << " evaporated (else the rig is vacuous)";
         ASSERT_EQ(on.a, off.a) << m << "a";
         ASSERT_EQ(on.b, off.b) << m << "b";
         ASSERT_EQ(on.pr, off.pr) << m << "pr";
