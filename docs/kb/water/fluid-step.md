@@ -4,7 +4,7 @@ title: How a fluid tick runs: clock, job, kernel, publish, sleep
 kind: subsystem
 area: water
 topics: [fluids, jobs, threads, gpu]
-sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:TicksDue, src/engine/fluid.cpp:GpuInit, src/engine/fluidkernel.h:FluidKernel::Substep, "#366", "#1425", "#654", "#674", "#675"]
+sources: [src/engine/fluid.cpp:kSleepSteps, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, src/engine/fluid.cpp:TicksDue, src/engine/fluid.cpp:GpuInit, src/engine/fluidkernel.h:FluidKernel::Substep, "#366", "#1425", "#654", "#674", "#675", "#747"]
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
 confidence: code-verified
 supersedes: []
@@ -47,6 +47,10 @@ moving neighbours wake it (`Touch`). `steady` (stable levels, net current over `
 GPU-only: since #674 the guard is `!lockstep`, so CPU mode marks it too; lockstep pins `kSteadyNet` to its default
 (`water.invariant-cpu-settle-net-current`). Sleeping bricks give their GPU slot back after
 `kSlotKeepTicks` = 80 ticks (2 s).
+The slot release itself - the `// Release walk` in `CpuTickPersistent` (fluid.cpp), which returns bricks idle past
+`kSlotKeepTicks` to `cpuFree` - stays serial on purpose: it walks the `cpuOwners` table and mutates shared
+slot-allocation state (`cpuOwners`, `cpuFree`, `cpuNbrDirty`, `Brick::cpuSlot`) under `simMx`, not per-cell numeric
+work, so a fan-out would add a barrier per tick and buy nothing.
 
 **Drying.** Kernel (awake bricks): a resting film under the kind's spread limit loses a unit about every 20 s
 (`kEvapEvery` = 2400 substeps). Host (sleeping bricks, every 2 s): specks of 1-2 units go; every 20 s films and puddles

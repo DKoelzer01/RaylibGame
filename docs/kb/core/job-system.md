@@ -4,7 +4,7 @@ title: The job system: one shared worker pool with priorities
 kind: subsystem
 area: core
 topics: [threads, jobs, workers]
-sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671"]
+sources: [src/engine/jobsystem.h:JobSystem, src/engine/jobsystem.h:ParallelParts, src/engine/jobsystem.h:JobTag, src/engine/jobsystem.cpp, src/engine/world.h:WorldJobs, src/engine/worldtypes.h:Planetoid, "#387", "#296", "#1671", "#747"]
 paths: [src/engine/jobsystem.h, src/engine/jobsystem.cpp, src/engine/world.h]
 confidence: code-verified
 supersedes: []
@@ -26,7 +26,9 @@ status: reviewed
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
   when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker). Parts must write
-  disjoint data.
+  disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then 50 microsecond sleep
+  steps - the old unbounded yield spin burned a core while helpers queued behind it (#747). `Fluid::WaitIdle`
+  (fluid.cpp) waits the same way.
 
 **Rules**
 - Jobs must not touch raylib or GL: workers produce CPU data, the main thread uploads it (`core.gl-main-thread`).
@@ -40,6 +42,14 @@ status: reviewed
 
 **Who uses it, seen in code:** the CPU fluid step is one job (`JobTag::Fluid`, priority -0.5, started by the main
 thread) that fans out with `ParallelParts` at -3.0 (fluid.cpp, fluidkernel.cpp). Other callers' priorities: read them.
+
+**Fan-out cost of one CPU fluid tick (#747).** A CPU tick fans out about fifteen times: the slot-table pack and
+unpack (`ParallelSlots`, fluid.cpp), `FluidKernel::BeginTick`, four `RunPass` per substep over `kSubsteps` substeps
+(fluidkernel.cpp), and the publish passes (fluid.cpp). Each fan-out ends in the caller's barrier wait. With the pool
+at its cap (`CpuThreads() - 1` workers, jobsystem.cpp) and `ParallelParts` called from inside a pool job (the fluid
+path `RunJob` -> `CpuTick`), the calling worker is one of the cap: parts = N wants N - 1 helpers plus the caller, so
+only N - 2 workers are free and the last helper queues while the caller waits - the single-worker case of #1671
+generalised. The dry-cell skip (#747) cut the work per fan-out, not the fan-out count.
 
 **Other threads** are not this pool (`core.threads`): the factory's own thread and workers, audio, the log flusher,
 world generation's own `std::thread` teams.
