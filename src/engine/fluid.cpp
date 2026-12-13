@@ -159,6 +159,7 @@ inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b);
 // Partly solid cells (#454): RAYLIBGAME_WATER_SHUT=0 treats every open cell as wholly open (the old model, for A/B).
 inline bool ShutOn() { static const bool on = !(getenv("RAYLIBGAME_WATER_SHUT") && getenv("RAYLIBGAME_WATER_SHUT")[0] == '0'); return on; }
 constexpr int kMaxShut = 240;          // a cell keeps at least ~6% room
+constexpr int kSubstepBusyFlux = 16; // GUESS (#747): fill units a cell moves per tick before its brick is busy; 16 = kSettleDiff
 
 struct Brick {
     int bi = 0, bj = 0, bk = 0;
@@ -184,6 +185,9 @@ struct Brick {
     bool cpuLodSkip = false;       // RAYLIBGAME_CPU_LOD (#3650): skipped this tick - keeps its slot, g.processed is 0
     bool cpuFarSkip = false;  // (#3757) skipped by distance, not quiet: splits the skip counters
     int cpuFarAge = 0;        // (#3757) ticks counted while ready+active; stepped when cpuFarAge % 4 == 0
+    bool cpuWaked = false; // (#747) waked by a neighbour: full substeps next tick
+    int cpuMoved = 0; // (#747) largest |fill change| any cell made last tick
+    uint8_t subLod = 0; // (#747) 0 all substeps, 1 sits out, 2 calm substep alone
     std::array<uint8_t, B3> check{}; long long checkStep = -1; // the cells a settle window ago (#366: resting water sleeps)
     long long flatSince = -1; // #2762: the stepCount when its surface last stopped being flat to within kFlatDiff (-1: no flat streak now)
     bool settled = false;           // put to sleep resting (#366): small changes (the GPU step at its edge) do not wake it
@@ -2798,12 +2802,27 @@ bool gCpuSlots = EnvFlag("RAYLIBGAME_CPU_SLOTS"); // persistent CPU slots, #3651
 constexpr int kLodIdleMin = 40; // idle units before a brick may be skipped (#3650); kSleepSteps is 120
 bool gCpuLod = EnvFlag("RAYLIBGAME_CPU_LOD"); // skip quiet bricks from the tick's list: off by default (#3650)
 long long cpuLodSkipped = 0;    // bricks skipped since start (#3650): tests and a debug readout
+bool gSubstepLod = EnvFlag("RAYLIBGAME_FLUID_SUBSTEP_LOD"); // (#747) calm bricks run fewer substeps
+long long cpuSubstepLodSkipped = 0; // (#747) substep-LOD sit-outs since start
 // A brick nothing changed since the last publish and idle >= kLodIdleMin (#3650). Safe to skip: the kernel's column pair
 // does not plan flow into an unprocessed neighbour and raises a wake flag on it instead (fluidkernel.cpp colPair, sleepNb).
 bool LodQuiet(const Brick& b) {
     if (b.changed || b.idle < kLodIdleMin) return false;
     for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && o->changed) return false;
     return true;
+}
+// (#747) phase: key hashed with the tick (lockstep-safe).
+inline int BrickPhase(const Brick& b, long long tick) {
+    uint64_t h = (uint64_t)Key(b.bi, b.bj, b.bk) * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 32;
+    return (unsigned)((h + (uint64_t)tick) % 3u);
+}
+// (#747) busy: over kSubstepBusyFlux last tick, or a face neighbour did.
+inline bool BrickBusy(const Brick& b) { return b.cpuMoved > kSubstepBusyFlux; }
+inline bool BrickBusyNear(const Brick& b) {
+    if (BrickBusy(b)) return true;
+    for (int fc = 0; fc < 6; ++fc) if (Brick* o = b.nbr[fc]; o && BrickBusy(*o)) return true;
+    return false;
 }
 // (#333) Sorted by (body, x, y, z), ordered compares only: any input order picks the same set.
 std::vector<Fluid::Focus> SortedFoci(std::vector<Fluid::Focus> foci) {
@@ -2881,7 +2900,6 @@ template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
 }
 
 static void CpuTickPersistent(int n) {
-    ++cpuTickNo;
     n *= SubstepScale();
     std::vector<int> list;
     std::vector<Brick*> skipped;
@@ -3115,6 +3133,7 @@ static bool RingTrimSkip(const Brick& o) {
 }
 
 void CpuTick(int n) {
+    ++cpuTickNo;
     if (gCpuSlots) { CpuTickPersistent(n); return; }
     const bool ringTrim = EnvFlagOr("RAYLIBGAME_FLUID_RING_TRIM", true); // (#747) perf-path A/B, default on
     TickMarkBegin();
@@ -4916,7 +4935,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
         "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
         "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
-        "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
+        "RAYLIBGAME_FLUID_SUBSTEP_LOD", "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
         "RAYLIBGAME_LOCKSTEP_SHARED_SKIPS",
         "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
         "RAYLIBGAME_WATER_SHUT",
@@ -5438,6 +5457,18 @@ TEST(FluidCpuFar, ABrickNearOneOfTwoFociIsStepped) {
     gCpuFoci = { { 0, DVec3(200, 0, 0) } };
     EXPECT_TRUE(FarSkip(*rig.sp, *rig.bs[2]));
     gCpuFar = false; gCpuFoci.clear();
+}
+
+TEST(FluidCpuSubstepLod, BusyRuleReadsLastTickAndFaces) {
+    Brick b; Brick o;
+    b.cpuMoved = kSubstepBusyFlux;
+    EXPECT_FALSE(BrickBusyNear(b));
+    b.cpuMoved = kSubstepBusyFlux + 1;
+    EXPECT_TRUE(BrickBusy(b));
+    EXPECT_TRUE(BrickBusyNear(b));
+    o.cpuMoved = kSubstepBusyFlux + 1;
+    b.nbr[1] = &o;
+    EXPECT_TRUE(BrickBusyNear(b));
 }
 
 TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {
