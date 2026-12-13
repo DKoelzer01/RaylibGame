@@ -5700,7 +5700,11 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
 TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
         gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0");
+#else
         setenv("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0", 1);
+#endif
         auto site = std::make_unique<Site>();
         Site& s = *site;
         s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
@@ -5727,7 +5731,11 @@ TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     long long pOff = 0, tOff = 0, pOn = 0, tOn = 0;
     run(false, off, pOff, tOff);
     run(true, on, pOn, tOn);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_RING_TRIM=");
+#else
     unsetenv("RAYLIBGAME_FLUID_RING_TRIM");
+#endif
     EXPECT_EQ(off[0], on[0]) << "hash equal with the trim on";
     EXPECT_EQ(off[1], on[1]) << "after 30 ticks";
     EXPECT_LE(pOn, pOff) << "ring packed on <= off";
