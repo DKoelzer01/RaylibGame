@@ -1,5 +1,6 @@
 #include "jobsystem.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h"
 #include <cstdio>
 
 #include <algorithm>
@@ -20,7 +21,7 @@ JobSystem::JobSystem(unsigned threadCount) {
     if (const char* e = getenv("RAYLIBGAME_JOB_THREADS"); e && threadCount == 0) threadCount = (unsigned)std::max(1, atoi(e));
     if (const char* e = getenv("RAYLIBGAME_JOB_PRIORITY")) lowPriority = e[0] != 'n'; // default low (#387); =normal for A/B
     if (threadCount == 0) {
-        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned hw = (unsigned)CpuThreads();
         threadCount = std::max(1u, hw > 1 ? hw - 1 : 1u); // leave a core for the main/render thread
     }
     workers.reserve(threadCount);
@@ -127,5 +128,13 @@ TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     js.clearQueued();
     release = true;
     EXPECT_EQ(runs.load(), 4);
+}
+
+// (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
+TEST(JobSystem, CpuThreadsCapsWorkerCount) {
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+    JobSystem js(0);
+    EXPECT_EQ(js.threadCount(), 1u); // cap 2 -> one worker, one thread left for main
+    unsetenv("RAYLIBGAME_CPU_THREADS");
 }
 #endif
