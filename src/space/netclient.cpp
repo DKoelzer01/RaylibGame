@@ -128,6 +128,20 @@ namespace {
     static bool EditCueAudible(const DVec3& at) {
         return Vector3Distance(at.toFloat(), Audio_GetListener().pos.toFloat()) <= 48.0f;
     }
+    // (#4021) The status a creature's hit brings to the joined victim: the wire byte is a StatusKind (damage.h); 0 (none) or past Shock (5) applies nothing.
+    static void NetClient_ApplyHitStatus(SurvivalState& sv, uint8_t status) {
+        if (status == 0 || status > 5) return;
+        Status_Apply(sv.status, (StatusKind)status);
+    }
+    // (#4021) The byte off the wire: MsgDamage::status once chunk A carries it; a default-constructed 0 until then (no status on a hit yet).
+    static uint8_t NetClient_DamageStatusByte(const MsgDamage& dm) {
+#if defined(MSG_DAMAGE_HAS_STATUS)
+        return dm.status;
+#else
+        (void)dm;
+        return 0;
+#endif
+    }
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
         Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
@@ -413,6 +427,7 @@ namespace {
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                NetClient_ApplyHitStatus(sv, NetClient_DamageStatusByte(dm)); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -1327,6 +1342,19 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+
+TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
+    SurvivalState sv;
+    NetClient_ApplyHitStatus(sv, 4); // StatusKind::Poison
+    EXPECT_GT(sv.status.poison, 0.0f);
+    NetClient_ApplyHitStatus(sv, (uint8_t)StatusKind::Burn);
+    EXPECT_GT(sv.status.burn, 0.0f);
+    sv.status = StatusState{};
+    NetClient_ApplyHitStatus(sv, 0); // none: nothing
+    EXPECT_FALSE(sv.status.any());
+    NetClient_ApplyHitStatus(sv, 6); // past Shock: a malformed byte applies nothing
+    EXPECT_FALSE(sv.status.any());
 }
 #endif
 
