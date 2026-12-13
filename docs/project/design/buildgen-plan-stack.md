@@ -143,8 +143,9 @@ written new for that kind.
   BuildingStyle palette and ValidateParts-style checks.
 - Linear (roads, bridges, pipes, rails, power lines): a new path builder. It reuses TerrainEdit grading and
   StructPlan_Wear. Roads are graded (cut/fill, switchbacks, tier surface) and hand off to bridges/tunnels;
-  bridges pick a form by span and era; dams hold real water (open questions). World roads: worldgen lays them
-  between towns by history, and older ones are worn (S).
+  bridges pick a form by span and era; dams hold real water, within the fluid-sim constraints recorded in section 8
+  (docs/notes/water-dams-reservoirs.md, staging, PR #3995). World roads:
+  worldgen lays them between towns by history, and older ones are worn (S).
 - Machine group: new siting, placement and routing. It reuses factory machine-group placement (staging) and the
   belt/conduit rules (belttool.h: Conduit_CheckPlace). Production lines come later (S).
 - Terrain order: reuses TerrainTool (terraintool.h: dig yield, TerrainTool_PlaceCost filler 2/m^3). Orders cost
@@ -244,4 +245,11 @@ The user answered the eight open questions on 2026-12-12 (#3981 comments; the Q8
 
 ### Still open
 
-- Dams: waiting on coordinator-1's answer on what the CPU fluid sim needs for large reservoirs (the Planner is asking).
+- Reservoir cap value (GUESS): the maximum reservoir volume a dam plan may hold; the cap value goes in data.
+
+The dam facts from docs/notes/water-dams-reservoirs.md (staging, PR #3995) are constraints on the dam plan, not design decisions:
+
+1. A reservoir is capped by what the CPU fluid sim can hold: a 200x200x10 m lake is ~7,500 bricks and must settle off the tick list (about 100 awake bricks fit the 25 ms tick).
+2. A dam edit is not instant: a ~1350-brick edit drains at 4 bricks per step (big edits) or 24 (small), so building a dam is staged, and opening a gate mid-fill risks lockstep divergence (no tick stamp on commands).
+3. No gate, spillway or turbine part exists: a spillway is a lowest-crest gap, overflow emerges; a turbine can read Fluid::FlowAt later.
+4. Site reach is 256 m per fluid site.
