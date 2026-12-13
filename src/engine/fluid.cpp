@@ -3154,9 +3154,14 @@ void CpuTick(int n) {
             ++b->cpuFarAge; // (#3757)
             const bool quiet = gCpuLod && LodQuiet(*b); // #3650: keeps its slot, g.processed 0, out of the list
             b->cpuFarSkip = !quiet && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b); // (#3757)
+            b->subLod = 0; // (#747)
+            if (gSubstepLod && !quiet && !b->cpuFarSkip && !b->changed && !b->cpuWaked && !BrickBusyNear(*b))
+                b->subLod = BrickPhase(*b, cpuTickNo) != 0 ? 1 : 2;
+            if (b->cpuWaked) b->cpuWaked = false;
             add(b, s.get());
             if (quiet) { skip.resize(slots.size(), 0); skip[b->cpuSlot] = 1; ++cpuLodSkipped; }
             else if (b->cpuFarSkip) { skip.resize(slots.size(), 0); skip[b->cpuSlot] = 1; ++cpuFarSkipped; }
+            else if (b->subLod == 1) { skip.resize(slots.size(), 0); skip[b->cpuSlot] = 1; ++cpuSubstepLodSkipped; } // (#747)
             // Its neighbours run too, as on the GPU (GpuTick 4.): not a brick of solid rock or a dry one above (#669) - those
             // are read-only ring here as there (#855: once bricks slept, running them here and not there parted CPU and GPU).
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get());
@@ -3164,6 +3169,7 @@ void CpuTick(int n) {
     const int ringStart = (int)slots.size();
     skip.resize(ringStart, 0);
     for (int i = 0; i < ringStart; ++i) if (!skip[i]) list.push_back(i);
+    std::vector<int> busyList, calmList; for (int i : list) if (slots[i]->subLod == 2) calmList.push_back(i); else busyList.push_back(i); // (#747)
     for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) { // read-only ring
         if (!o || !o->ready || o->cpuSlot >= 0) continue; // add() skips it anyway
         if (ringTrim && RingTrimSkip(*o)) { ++cpuRingTrimmed; continue; }
@@ -3218,10 +3224,19 @@ void CpuTick(int n) {
     if (fullFirst) g.groupsFull = true;
     else FluidKernel::BeginTick(g, list, S);
     TickMark();
-    for (int k = 0; k < n; ++k) {
+    if (!busyList.empty()) { // (#747)
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, busyList);
+        }
+    }
+    if (!calmList.empty()) { // (#747)
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+        FluidKernel::BeginTick(g, calmList, S);
+        for (int i : calmList) g.processed[i] = 1;
+        FluidKernel::Substep(g, p, calmList);
+        for (int i : calmList) g.processed[i] = 0;
     }
     TickMark();
     CpuFlowRead(g);
@@ -3254,12 +3269,14 @@ void CpuTick(int n) {
         int drift = 0;
         if (g.flags[i] & 1u) {
             const uint32_t* c = &g.a[(size_t)i * B3];
+            int moved = 0; if (gSubstepLod) for (int k = 0; k < B3; ++k) moved = std::max(moved, std::abs((int)(c[k] & 255u) - (int)br->fill[k]));
             for (int k = 0; k < B3; ++k) {
                 br->fill[k] = (uint8_t)(c[k] & 255u);
                 br->flags[k] = (uint8_t)((br->flags[k] & ~kKindMask) | (((c[k] >> 8) & 255u) & kKindMask));
             }
             if (br->settled) drift = SettleDrift(*br);
-        }
+            br->cpuMoved = moved;
+        } else br->cpuMoved = 0;
         slotDrift[li] = drift;
     });
     TickMark();
@@ -5469,6 +5486,15 @@ TEST(FluidCpuSubstepLod, BusyRuleReadsLastTickAndFaces) {
     o.cpuMoved = kSubstepBusyFlux + 1;
     b.nbr[1] = &o;
     EXPECT_TRUE(BrickBusyNear(b));
+}
+
+TEST(FluidCpuSubstepLod, BusyWaterKeepsAllThreeSubsteps) {
+    gSubstepLod = true; gCpuSlots = gCpuLod = gCpuFar = false; cpuSubstepLodSkipped = 0;
+    LodRig rig; rig.Wet(0); rig.bs[0]->cpuMoved = kSubstepBusyFlux + 1; rig.Run(1);
+    EXPECT_GT(rig.bs[1]->cpuMoved, 0);
+    EXPECT_EQ(0, rig.bs[0]->subLod);
+    EXPECT_EQ(0, rig.bs[1]->subLod);
+    gSubstepLod = false; cpuSubstepLodSkipped = 0; CpuSlotTableClear();
 }
 
 TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {
