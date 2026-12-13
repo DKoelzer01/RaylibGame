@@ -2790,6 +2790,21 @@ long long cpuTickNo = 0;
 int cpuHigh = 0;
 unsigned cpuEvapTick = 0;
 void CpuSlotTableClear() { for (Brick* b : cpuOwners) if (b) b->cpuSlot = -1; cpuOwners.clear(); cpuOwnerSites.clear(); cpuFree.clear(); cpuTickNo = 0; cpuHigh = 0; cpuNbrDirty = false; }
+// Per-section tick timing (#747), set by RunCpuBench; covers the old CpuTick path.
+enum { kSecList = 0, kSecPack, kSecBegin, kSecSubsteps, kSecUnpack, kSecPost, kSecFlush, kSecCount };
+const char* const kSecNames[kSecCount] = { "list", "pack", "begin", "substeps", "unpack", "post", "flush" };
+bool gTickTiming = false;
+double gTickSecMs[kSecCount] = { 0.0 };
+int gTickSec = 0;
+std::chrono::steady_clock::time_point gTickMark;
+void TickMarkBegin() { if (!gTickTiming) return; gTickSec = 0; gTickMark = std::chrono::steady_clock::now(); }
+void TickMark() { // accumulate the time since the previous mark, then advance
+    if (!gTickTiming) return;
+    const auto now = std::chrono::steady_clock::now();
+    gTickSecMs[gTickSec] += std::chrono::duration<double, std::milli>(now - gTickMark).count();
+    ++gTickSec; gTickMark = now;
+}
+
 // Runs fn(i) for i in [0, count) across the job system's workers, this thread taking a share (#747: CPU mode packed and
 // unpacked its slots on one thread, ~9 ms a tick on a 500-brick basin). fn must touch only slot i's data.
 template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
@@ -3019,6 +3034,7 @@ static void CpuTickPersistent(int n) {
 
 void CpuTick(int n) {
     if (gCpuSlots) { CpuTickPersistent(n); return; }
+    TickMarkBegin();
     n *= SubstepScale();
     std::vector<Brick*> slots;
     std::vector<Site*> slotSite;
@@ -3047,6 +3063,7 @@ void CpuTick(int n) {
     skip.resize(ringStart, 0);
     for (int i = 0; i < ringStart; ++i) if (!skip[i]) list.push_back(i);
     for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) add(o, slotSite[i]); // read-only ring
+    TickMark();
     if (list.empty()) {
         for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
         for (Brick* b : slots) b->cpuSlot = -1;
@@ -3081,6 +3098,7 @@ void CpuTick(int n) {
         uint32_t* m = &g.gmask[(size_t)i * 6];
         m[0] = b->cpuMask[0]; m[1] = b->cpuMask[1]; m[2] = 0u; m[3] = 0u; m[4] = b->cpuMask[2]; m[5] = b->cpuMask[3];
     });
+    TickMark();
     FluidKernel::Params p;
     for (int k = 0; k < 8; ++k) { p.minSpread[k] = kindMinSpread[k]; p.visc[k] = kindVisc[k]; KindFriction(k, p.frictionLin[k], p.frictionQuad[k]); }
     p.dt = kGpuSubstepSeconds / SubstepScale();
@@ -3091,10 +3109,12 @@ void CpuTick(int n) {
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
     if (fullFirst) g.groupsFull = true;
     else FluidKernel::BeginTick(g, list, S);
+    TickMark();
     for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
         FluidKernel::Substep(g, p, list);
     }
+    TickMark();
     CpuFlowRead(g);
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3133,6 +3153,7 @@ void CpuTick(int n) {
         }
         slotDrift[li] = drift;
     });
+    TickMark();
     for (int li = 0; li < (int)list.size(); ++li) {
         const int i = list[li];
         Brick* br = slots[i];
@@ -3158,9 +3179,11 @@ void CpuTick(int n) {
             }
     }
     for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
+    TickMark();
     FlushEnsures(); // the missing bricks asked for, in one fixed order (#982)
     for (int i = 0; i < ringStart; ++i) if (!slots[i]->active) { slots[i]->faces.clear(); slots[i]->carry.clear(); } // asleep: no momentum (#855, GpuTick)
     for (Brick* b : slots) b->cpuSlot = -1;
+    TickMark();
 }
 
 void GpuReset() {
@@ -3280,6 +3303,8 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     if (repeats < 1) repeats = 1;
     if (bricks < 4) bricks = 4;
     bool massOk = true;
+    FluidKernel::SetPassTiming(true); gTickTiming = true;
+    for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = 0.0;
     long long awakeSum = 0, skippedSum = 0, farSum = 0;
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
@@ -3307,6 +3332,14 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
+    gTickTiming = false; FluidKernel::SetPassTiming(false);
+    // (#747) ms per tick per host section and kernel pass, averaged over every tick.
+    static const char* const kPassNames[4] = { "pass0-fall", "pass1-plan", "pass2-apply", "pass3-move" };
+    double pt[4] = { 0.0, 0.0, 0.0, 0.0 };
+    FluidKernel::PassTimingMs(pt);
+    if (gCpuSlots) printf("  cpu-fluid host sections: not measured on the persistent-slot path\n");
+    for (int k = 0; k < kSecCount; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kSecNames[k], gTickSecMs[k] / ticksRun);
+    for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kPassNames[k], pt[k] / ticksRun);
     gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
@@ -5166,6 +5199,19 @@ TEST(FluidCpuBench, BrickCountKnobScalesAwakeBricks) {
     const Fluid::CpuBenchResult def = Fluid::RunCpuBench(false, 2, 1);
     EXPECT_GE(def.awakeMean, 30.0);
     EXPECT_LE(def.awakeMean, 40.0);
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+TEST(FluidCpuBench, TickTimingSectionsRecorded) {
+    for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = -1.0;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(false, 3, 1);
+    EXPECT_TRUE(r.massOk);
+    double sum = 0.0;
+    for (int k = 0; k < kSecCount; ++k) { EXPECT_GE(gTickSecMs[k], 0.0) << kSecNames[k]; sum += gTickSecMs[k]; }
+    EXPECT_GT(sum, 0.0) << "host sections recorded";
+    double pt[4] = { 0.0, 0.0, 0.0, 0.0 };
+    FluidKernel::PassTimingMs(pt); // timing is off again: the accumulators keep this run's values
+    EXPECT_GT(pt[0], 0.0); EXPECT_GT(pt[1], 0.0); EXPECT_GT(pt[2], 0.0);
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
