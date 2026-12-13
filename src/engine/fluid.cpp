@@ -3560,7 +3560,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     else gCpuFoci.clear(); // unset or <= 0: no focus, the run is unchanged
     // (#747) RAYLIBGAME_BENCH_SCENE picks the bench scene: "dam" (outlets from RAYLIBGAME_BENCH_DAM_OUTLETS, default 6,
     // clamped 1..6), "asleep" or "asleep-still"; unset or any other value: BenchScene, the run is unchanged.
-    const char* sceneEnv = getenv("RAYLIBGAME_BENCH_SCENE");
+    const char* sceneEnv = getenv("RAYLIBGAME_BENCH_SCENE"); // one read for all three scenes
     const std::string sceneName = sceneEnv ? sceneEnv : "";
     const bool asleepScene = sceneName == "asleep" || sceneName == "asleep-still";
     if (ticks < 1) ticks = 1;
@@ -3614,7 +3614,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     if (gCpuSlots) printf("  cpu-fluid host sections: not measured on the persistent-slot path\n");
     for (int k = 0; k < kSecCount; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kSecNames[k], gTickSecMs[k] / ticksRun);
     for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kPassNames[k], pt[k] / ticksRun);
-    if (asleepScene) printf("  cpu-fluid asleep census: awake %.1f / steady %.1f / asleep %.1f bricks per tick (awake excludes steady; the three sum to the scene's bricks)\n", gCpuBenchCensus.awakeMean, gCpuBenchCensus.steadyMean, gCpuBenchCensus.asleepMean);
+    if (asleepScene || sceneName == "dam") printf("  cpu-fluid census: awake %.1f / steady %.1f / asleep %.1f bricks per tick (awake excludes steady; the three sum to the scene's bricks)\n", gCpuBenchCensus.awakeMean, gCpuBenchCensus.steadyMean, gCpuBenchCensus.asleepMean);
     gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
