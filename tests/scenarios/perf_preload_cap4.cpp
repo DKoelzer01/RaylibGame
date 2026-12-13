@@ -26,7 +26,7 @@ SCENARIO("perf/preload-cap4") {
         }
         float p = 0.0f;
         if (SpawnPreloadPending(&p)) return false;
-        c.metric("ring wall time from BeginSpawnPreload (s)", c.wall, "s");
+        c.metric("ring wall time from BeginSpawnPreload (s)", c.wall, "s"); // wall-clock: a metric, how long the ring takes in real time
         c.check("the spawn preload finished at cap 4", p >= 1.0f);
         return true;
     });
