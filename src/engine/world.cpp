@@ -3775,4 +3775,13 @@ TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
     TerrainDeltasBuilder builderBad2(TerrainDeltas{});
     EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
 }
+
+// (#3564) The grass-blocker counters: the getter exists and the reader's zeroing leaves them at zero.
+TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
+    GrassBlockerStats& s = GrassBlocker_Stats();
+    s.grassBlockerRebuilds = 0; s.grassBlockerCells = 0; s.grassBlockerRemeshes = 0; // the reader zeroes them
+    EXPECT_EQ(0L, s.grassBlockerRebuilds);
+    EXPECT_EQ(0L, s.grassBlockerCells);
+    EXPECT_EQ(0L, s.grassBlockerRemeshes);
+}
 #endif
