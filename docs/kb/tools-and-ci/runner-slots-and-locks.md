@@ -47,7 +47,7 @@ above 0 explains a failing model scenario. Hosted CI does not run it.
 scenario past its deadline "waiting for an idle world", a run queued for hours: usually load on deweyserver, not the
 change (#2720, #2706 and #2119 have known lines). Look at `scenario_history(name)` and `runner_digest`, compare with
 a sandbox run, and do not raise a deadline to make a loaded run pass. A run-wide cascade is one load event, not many
-failures: on an oversubscribed runner a single run can end with dozens of unrelated scenarios still RUNNING or TIMEOUT
+failures: on an oversubscribed runner a single run can end with many unrelated scenarios still RUNNING or TIMEOUT
 ("step ... still running after the scenario's ... of wall time", "sim only N s: the run stopped advancing"); before
 triaging, check `ci_summary(run=<id>)` for whether the failures cluster in one run, and never write a known_failures
 line for a cascade verdict. Since the shard step now waits for load (#4058), a fresh run-wide cascade means the gate
