@@ -644,12 +644,20 @@ struct Pass {
             // Column-pair flow (#680): a run's bottom cell plans its pairs (+x, +y always; -x, -y only toward a dry or lower
             // column: a wet pair belongs to the -side run); Q per side in the face record (x +x, y +y, z -x, w -y).
             Vec4 Q{}, U{}; // U: the units each pair plans (the move pass scales and moves them)
-            bool pb; int fb;
-            const int gb = neighbour(slot, x, y, z, 0, 0, -1, pb, fb);
+            // (#747) Bit-identical hoist: neighbour() is pure and pb/fb are never read here, so the below
+            // lookup and its load run only for a cell that could plan at all (not solid, holding water).
+            // A cell that plans nothing stores the zero flows directly: H(0.0f) is exactly 0.0f.
+            bool pb = false; int fb = -1;
+            int gb = -1;
+            const bool mayPlan = !(fl & SOLID) && F(c) > 0u;
+            if (mayPlan) gb = neighbour(slot, x, y, z, 0, 0, -1, pb, fb);
+            bool bottom = false;
+            if (mayPlan && gb >= 0) {
+                const uint32_t bc = inC[gb]; // one load: FL, F and KIND read the same word
+                bottom = (FL(bc) & SOLID) || (F(bc) > 0u && KIND(bc) != KIND(c));
+            }
             // A source's run plans its pairs too (#982: a column of generated water never gave sideways, so a cave dug out to a
             // river stayed dry); the pair's source rules keep it to giving into dug cells only, and it holds its level.
-            const bool bottom = !(fl & SOLID) && F(c) > 0u && gb >= 0 &&
-                                ((FL(inC[gb]) & SOLID) || (F(inC[gb]) > 0u && KIND(inC[gb]) != KIND(c)));
             if (bottom) {
                 const Vec4 P = g.faceP[gi];
                 const ColRun A = runUp(gi, 0);
@@ -660,7 +668,7 @@ struct Pass {
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
-            g.faceN[(size_t)2 * gi] = H(Q); // in half precision, as the GPU stores it (#680 GPU layout)
+            g.faceN[(size_t)2 * gi] = bottom ? H(Q) : Vec4{}; // in half precision, as the GPU stores it (#680 GPU layout)
             g.faceN[(size_t)2 * gi + 1] = U;
             return;
         }
@@ -719,7 +727,10 @@ struct Pass {
             g.faceN[(size_t)2 * gi + 1] = H(M);
             return;
         }
-        if (fl & SOLID) { outC[gi] = c; if (pass == 2) g.faceP[gi] = Vec4{}; return; }
+        // (#747) Dropped bit-identically: the per-substep re-zero of a solid cell's faceP was redundant -
+        // nothing writes a non-zero faceP to a solid cell (the apply stores below run only for non-solid
+        // cells), solidity never changes and Grid::resize starts at zero. Pinned by the test below.
+        if (fl & SOLID) { outC[gi] = c; return; }
         const int f = (int)F(c);
         uint32_t kind = KIND(c);
         // (#1168) This substep's head becomes the one the next substep reads. Per cell in the apply pass (only the vertical
@@ -1493,5 +1504,23 @@ TEST(FluidKernel, CellsNeverOverfill) {
         }
     }
     EXPECT_EQ(TotalFill(g), before);
+}
+
+TEST(FluidKernel, SolidCellFacePStaysZero) {
+    // (#747) Pins the invariant the dropped re-zero relies on. Passes on the base too by design
+    // (the old re-zero only kept an already-zero entry zero): a guard, not a fix-failing test.
+    const Params p = WaterParams();
+    Grid g = SlopedSheet(18);
+    std::vector<uint32_t> solidMask(g.a.size(), 0u);
+    for (size_t i = 0; i < g.a.size(); ++i) solidMask[i] = (FL(g.a[i]) & SOLID) ? 1u : 0u;
+    RunSubsteps(g, p, 3);
+    const Vec4 zero{};
+    int solidSeen = 0;
+    for (size_t i = 0; i < g.faceP.size(); ++i) {
+        if (!solidMask[i]) continue;
+        ++solidSeen;
+        EXPECT_EQ(0, memcmp(&g.faceP[i], &zero, sizeof(Vec4))) << "solid cell " << i << " carries face momentum";
+    }
+    EXPECT_GT(solidSeen, 0) << "fixture has no solid cells; the check would be vacuous";
 }
 #endif
