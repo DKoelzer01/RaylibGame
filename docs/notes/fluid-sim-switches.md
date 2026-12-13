@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 43 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 44 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -36,6 +36,7 @@ this table current: a new unlisted read in either file fails it.
 | VOLDBG | off | prints the cells it summed, per query | no | no |
 | RAYLIBGAME_FLUID_DEBUG | off | the debug view's per-cell colouring | no | no |
 | RAYLIBGAME_FLUID_DIAG | off | reports what holds leftover water; off (#3895) | no | no |
+| RAYLIBGAME_FLUID_FLATSLEEP | on | a brick whose water surface stays flat to within 5 cm for 120 sim steps sleeps (#2762) | yes | no |
 | RAYLIBGAME_FLUID_GSCALE | 0 (unset) | forces the kernels' gravity scale on every body | yes | no |
 | RAYLIBGAME_FLUID_GROUPS | on | the dry-cell group skip, CPU and GPU (#747) | no | no |
 | RAYLIBGAME_FLUID_INIT | 0 (unset) | forces the bricks classified a step | yes | no |
