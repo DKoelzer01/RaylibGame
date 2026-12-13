@@ -6363,7 +6363,7 @@ TEST(FluidCensus, StableFillStreakCountsAPoolAtRest) {
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 
-// (#747) A pour on a settled pool: the pool at rest reaches a streak of 10, one poured cell (upload) moves water and breaks it.
+// (#747) A change to a settled pool: the pool at rest reaches a streak of 10, one changed cell (upload) moves water and breaks it.
 TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
     auto site = std::make_unique<Site>();
     Site& s = *site;
@@ -6373,10 +6373,9 @@ TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
     for (int bi = 0; bi < 3; ++bi) {
         auto up = std::make_unique<Brick>(); up->bi = bi;
         ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
-        for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
-            const int i = Idx(x, y, z);
-            up->fill[i] = (!(up->flags[i] & kSolid) && y <= 9) ? 255 : 0; // 8 cells deep on the ground, empty above
-        }
+        // Wet to the top, as the chunk-2 test: a pool with headroom keeps sloshing cell to cell for 80+ ticks on this rig
+        // (volume held, fill changing every tick), so it never builds a streak; a brim-full one is at rest.
+        for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
         bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
     }
     bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
@@ -6390,7 +6389,7 @@ TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
     };
     for (int t = 0; t < 12; ++t) tick();
     EXPECT_GE(bs[1]->censusStreak, 10) << "the pool at rest is stable";
-    bs[1]->fill[Idx(8, 10, 8)] = 255; // one cell poured on the surface
+    bs[1]->fill[Idx(8, 10, 8)] = 0; // one cell drawn off in the middle of the pool: the water around it has to move in
     bs[1]->upload = true;
     for (int t = 0; t < 3; ++t) tick();
     EXPECT_LT(bs[1]->censusStreak, 10) << "the pour moved the water: brick 1's streak broke";
