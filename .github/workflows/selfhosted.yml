@@ -273,7 +273,7 @@ jobs:
         # they run twice; that costs a few minutes.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 90
+        timeout-minutes: 110 # (#3987, lane 204) raised from 90: the full-tier drawing scenarios (the slow sandbox/planet ones, #2121) plus the GPU-lock wait (gpu_lock.sh shared 1200 s) need more than 90 min on a loaded runner
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
