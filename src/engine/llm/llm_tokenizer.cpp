@@ -556,4 +556,33 @@ TEST(TokLoad, DbrxPreAccepted) {
     EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "xyz", -1, 508, -1, &t, &err));
     EXPECT_EQ(err, "unknown pre-tokeniser");
 }
+
+TEST(TokLoad, SmolmPreAccepted) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+
+    LlmTokenizer t, q;
+    std::string err;
+    // smollm is accepted and uses the qwen2 split: no marks, no digit groups.
+    EXPECT_TRUE(Tok_FromParts(tokens, merges, types, "smollm", -1, 508, -1, &t, &err)) << err;
+    EXPECT_FALSE(t.marks);
+    EXPECT_FALSE(t.digitGroups);
+    EXPECT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 508, -1, &q, &err)) << err;
+    EXPECT_EQ(t.marks, q.marks);
+    EXPECT_EQ(t.digitGroups, q.digitGroups);
+
+    // Digits split as individual pieces; the letters run splits as the qwen2 rule does.
+    const std::string s = "ab12";
+    std::vector<std::pair<size_t, size_t>> pieces;
+    Tok_PreSplit(s, t.marks, &pieces, t.digitGroups);
+    std::vector<std::string> got;
+    for (const auto& p : pieces) got.push_back(s.substr(p.first, p.second - p.first));
+    EXPECT_EQ(got, (std::vector<std::string>{"ab", "1", "2"}));
+
+    // An unknown pre name still fails loudly.
+    err.clear();
+    EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "xyz", -1, 508, -1, &t, &err));
+    EXPECT_EQ(err, "unknown pre-tokeniser");
+}
 #endif // RAYLIBGAME_UNIT_TESTS
