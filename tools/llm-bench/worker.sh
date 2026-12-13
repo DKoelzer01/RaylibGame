@@ -136,7 +136,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   b=$(jq -r '.batch // empty' "$jd/job.json")
   if { [ -n "$b" ] && batch_running "$b"; } || ! mkdir "$jd/.claim" 2>/dev/null; then flock -u 9; continue; fi
   status "$id" running "started (lane $LANE)"; flock -u 9
-  job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"; rm -rf "$T"; mkdir -p "$T"
+  job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"
+  # (#4061) keep each attempt's spec.md and task.json in the job folder: $T is recreated on every run
+  if [ -f "$T/spec.md" ]; then n=$(( $(ls -d "$jd/attempts"/*/ 2>/dev/null | wc -l) + 1 )); mkdir -p "$jd/attempts/$n"; cp "$T/spec.md" "$jd/attempts/$n/spec.md"; [ -f "$T/task.json" ] && cp "$T/task.json" "$jd/attempts/$n/task.json"; fi
+  rm -rf "$T"; mkdir -p "$T"
   base_ref=$(jq -r .base "$job")
   # a branch or a commit on GitHub (GitHub serves any commit by its hash). (#2214) The commit is pinned in job.json
   # (base_sha) the first time, by the MCP at submission or here, so a re-run uses the same base, not a moved branch tip.
@@ -236,11 +239,17 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
     git -C "$W" bundle create -q "$PUB/batch-$batch.bundle" "batch-$batch" "^$(cat "$BD/base")"
     rm -f "$BD/check.json"   # the batch changed: its combined check is due again
   elif [ -n "$BD" ]; then echo "$id $s" >> "$BD/left_out"; fi
+  # (#4061) the commit this job produced and whether it landed, so a dataset builder need not match patch-ids
+  commit=""; landed=""
+  [ -n "$bundle" ] && commit=$(git -C "$W" rev-parse "job-$id" 2>/dev/null || true)
+  if [ -n "$BD" ]; then if [ "$s" = tests_pass ] && [ -n "$bundle" ]; then landed=true; echo "$id $commit" >> "$BD/landed"; else landed=false; fi; fi
   test_tail=$(tail -25 "$R/test-last.log" 2>/dev/null; grep -E 'error' "$R/build-last.log" 2>/dev/null | head -10)
-  jq -n --arg id "$id" --arg s "$s" --argjson row "$row" --arg base "$sha" --arg bundle "$bundle" --arg patch "$URL/$id.patch" \
+  jq -n --arg id "$id" --arg s "$s" --argjson row "$row" --arg base "$sha" --arg bundle "$bundle" --arg patch "$URL/$id.patch" --arg commit "$commit" --arg landed "$landed" \
      --arg batch "$batch" \
      --rawfile diff <(head -250 "$R/model.diff") --arg tail "$test_tail" --rawfile agent <(cat "$R/agent.json" 2>/dev/null || echo '{}') \
-     '{id: $id, status: $s, base: $base, rounds: $row.rounds, steps: $row.steps, wall_s: $row.wall_s,
+     '{id: $id, status: $s, base: $base, commit: (if $commit == "" then null else $commit end),
+       landed: (if $landed == "" then null else ($landed == "true") end),
+       rounds: $row.rounds, steps: $row.steps, wall_s: $row.wall_s,
        lines_changed: $row.lines_changed, out_of_scope: $row.scope_violations, new_warnings: $row.new_warnings,
        debug_lines: $row.debug_lines,
        fails_on_base: ({"0": "yes: the new tests fail without the fix", "10": "build only: the tests need code the fix adds (check they assert the behaviour)",
