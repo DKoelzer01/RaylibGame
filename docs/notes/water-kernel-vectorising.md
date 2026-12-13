@@ -9,12 +9,13 @@ Per substep, `Substep` (src/engine/fluidkernel.cpp:973-1012) runs the passes in 
 (fluidkernel.cpp:1008-1011): fall (pass 0), plan (pass 1), then - when columns are on and not
 quarter - the column pairs' scaled move (pass 3, #680), then apply (pass 2).
 
-- Fall (pass 0): Jacobi relaxation, cells independent. 12.8 ms on the -O3 dam bench.
+- Fall (pass 0): Jacobi relaxation, cells independent. 12.8 ms on the -O3 dam bench (UNVERIFIED: the worker's
+  figure; no card or PR records it, re-measure before relying on it).
 - Plan (pass 1): `colPair` (fluidkernel.cpp:450-627) plans each column pair's flow, walking each
   column's run with `runUp` (fluidkernel.cpp:375-403).
-- Apply (pass 2): the biggest cost, about 17 ms of the 36 ms/tick on the -O3 dam bench. `colApply`
-  (fluidkernel.cpp:630-648) updates each cell from the planned flows, inside `Pass::cell`
-  (fluidkernel.cpp:649-877).
+- Apply (pass 2): the biggest cost, about 17 ms of the 36 ms/tick on the -O3 dam bench (UNVERIFIED, as
+  above). `colApply` (fluidkernel.cpp:630-648) updates each cell from the planned flows, inside `Pass::cell`
+  (fluidkernel.cpp:649-876).
 - Move (pass 3): the column pairs' scaled move (#680).
 - The tick driver is `CpuTick` (src/engine/fluid.cpp:3244-3412). `RunPass`
   (fluidkernel.cpp:886-917) splits the slot list across workers and walks each slot's cells in
@@ -33,16 +34,16 @@ quarter - the column pairs' scaled move (pass 3, #680), then apply (pass 2).
 Ranked by gain per line changed:
 
 1. Row-loop restructure of pass 0 - `RunPass` (fluidkernel.cpp:886-917, the slot split and the
-   dry-group cell loops) and the pass-0 body of `Pass::cell` (fluidkernel.cpp:649-877); fall itself
+   dry-group cell loops) and the pass-0 body of `Pass::cell` (fluidkernel.cpp:649-876); fall itself
    is `Pass::fall` (fluidkernel.cpp:194-198) via `downFlux` (fluidkernel.cpp:84-91). Cells are
    independent, so this is the biggest structural win.
 2. Branch-free `downFlux` - fluidkernel.cpp:84-91: five early returns, all pure functions of the
    two packed words; maskable.
 3. Flag fix-up split - `colApply` (fluidkernel.cpp:630-648) and `markWet`
-   (fluidkernel.cpp:878-880): separate the rare flag writes from the per-cell fill update so the
+   (fluidkernel.cpp:878): separate the rare flag writes from the per-cell fill update so the
    fill loop stays vectorisable.
-4. `headNow` neighbour reuse - DONE (#4065), fluidkernel.cpp:121-157.
-5. Fill/flag SoA split - over the packed cell word (below); days of work, GUESS 1.2-1.6x.
+4. Fill/flag SoA split - over the packed cell word (fluidkernel.cpp:39-45, below); days of work, GUESS
+   1.2-1.6x.
 
 ## SIMD blockers
 
