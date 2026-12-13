@@ -2892,6 +2892,11 @@ template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
     ParallelParts(WorldJobs(), parts, [&fn, count, parts](int part) { for (int i = part; i < count; i += parts) fn(i); }, -3.0f, JobTag::Fluid); // (#1671)
 }
 
+// Forward declarations for the census hook (#747): CensusCollect runs at the end of CpuTickPersistent, defined below
+void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& list, const std::vector<char>& skip, int ringStart, const uint32_t* flags);
+void FluidCensusPrint(const char* label);
+constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census prints
+
 static void CpuTickPersistent(int n) {
     ++cpuTickNo;
     n *= SubstepScale();
@@ -3111,6 +3116,13 @@ static void CpuTickPersistent(int n) {
         if (CarryOn()) std::fill(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4, (int16_t)0);
         b->zeroFaces = false;
     }
+    if (gFluidCensus) { // (#747) the census on the persistent path too: same read-only pass, same env switch
+        std::vector<char> skip(cpuHigh, 0);
+        for (int i = 0; i < cpuHigh; ++i) skip[i] = cpuOwners[i] ? 1 : 0;
+        for (int li = 0; li < processedCount; ++li) skip[list[li]] = 0;
+        CensusCollect(cpuOwners, list, skip, cpuHigh, g.flags.data());
+        if (gCensus.ticks % kCensusPrintEvery == 0 && !gTickTiming) FluidCensusPrint("tick"); // (!gTickTiming: the bench keeps its output to the one final block)
+    }
 }
 
 // The census (#747): one read-only pass over the tick's slots, for the RAYLIBGAME_FLUID_CENSUS A/B. It reads the bricks and
@@ -3202,7 +3214,6 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
     }
 }
 
-constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census prints
 // One census block on stdout (#747): printf only, no locks, every share guarded against a zero divisor (ticks,
 // processed, cellsTotal). A read of the counts CensusCollect writes.
 void FluidCensusPrint(const char* label) {
