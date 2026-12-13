@@ -19,5 +19,5 @@ status: draft
   depend on thread count.
 - Unit-test files are found by a line starting exactly `#ifdef RAYLIBGAME_UNIT_TESTS`; `#if defined(RAYLIBGAME_UNIT_TESTS) && ...` builds zero tests and code_worker still reports
   tests_pass ("0 tests ran" in the output tail).
-- Q8_0 rows are 34-byte blocks (f16 scale + 32 int8 weights). `Llm_DotQ8_0_Avx2` processes one block per loop iteration, no unroll: the per-block float chain (f16 scale -> multiply -> accumulate into sumf) is a serial dependency across iterations, so short rows have little work to overlap; motivation #3598 (prefill over target).
+- Q8_0 rows are 34-byte blocks (f16 scale + 32 int8 weights). `Llm_DotQ8_0_Avx2` processes one block per loop iteration, no unroll; the per-block float accumulate into sumf is a serial chain across iterations (#3598).
 - Bit-identity contract: the integer part is exact - `isum` is the exact int32 dot of the block's 32 int8 pairs. The per-block float step is three roundings in this order: `(f16(wd) * act.d)`, `* (float)isum`, `sumf +=` - identical in the scalar twin (`DotQ8_0Block`) and the SIMD kernel. Token-blocking (batching tokens) preserves bits: each element's block order and roundings are unchanged. What breaks identity: reordering the per-block roundings, FMA contraction (off: `-ffp-contract=off` in CMakeLists.txt), or changing the int32 reduction.

@@ -16,7 +16,7 @@ Log lines carry the thread's name (`Log_SetThreadName`; an unnamed thread shows 
 | thread | log name | what runs there |
 |---|---|---|
 | main | `main` | all raylib and GL calls, the frame loop, the fixed 60 Hz gameplay steps (`core.sim-clock`), `Fluid::Update` and every `Fluid::` query, GPU uploads (`core.gl-main-thread`) |
-| job pool | `job0`, `job1`... | `WorldJobs()`: hardware threads - 1 workers, below normal priority (`core.job-system`): chunk prep and meshing, foliage, water meshes, the CPU fluid step |
+| job pool | `job0`, `job1`... | `WorldJobs()`: `CpuThreads() - 1` workers (hardware threads, capped by `RAYLIBGAME_CPU_THREADS`), below normal priority (`core.job-system`): chunk prep and meshing, foliage, water meshes, the CPU fluid step |
 | factory | `factory`, `factory-w` | the factory's own sim thread (20 Hz ticks x speed, granted by `Advance(simDt)` from the main thread) and its workers: `hardware_concurrency() / 4` clamped to 1..4, or `RAYLIBGAME_FACTORY_WORKERS` (1..4) |
 | audio mixing | unnamed | miniaudio's one mixing thread: raylib calls every stream callback from it (audiospatial.h); the per-voice effects run here |
 | audio simulation | unnamed | Steam Audio's `SimLoop` (steamaudio.cpp): occlusion and reverb rays about every 100 ms, results read by the mixing thread |

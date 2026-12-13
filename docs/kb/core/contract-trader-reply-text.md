@@ -19,6 +19,6 @@ Three twins change together: the datagen validator (on deweyserver), `Ai_Validat
 Tests: `AiGrammarTrade.AgreesWithValidator`, `AiSchema.TraderEvalFallbacksPass`. In a check file the reply is a JSON string with \n escapes. AiJson numbers are doubles: cast to long long
 before std::to_string when building grammar text, or you get "99.000000".
 
-**Invariant — text payloads splice into JSONL byte-exact.** The charsets `Ai_ParseTradeText` accepts contain no backslash, no double quote and no non-ASCII; the only JSON escape a reply value can contain is \n (line separator), so text payloads splice into JSONL byte-exact with no escaping logic (#3327).
+**Invariant — text payloads splice into JSONL byte-exact.** The charsets `Ai_ParseTradeText` accepts contain no backslash, no double quote and no non-ASCII; the only JSON escape a reply value can contain is \n (line separator), so a reply splices into a JSON string with only \n escaped (#3327).
 
-**Invariant — old-order text cannot pass `Ai_ParseTradeText`.** Old-order text (deal on line 2) can never pass: line 2 must be a say clause whose charset admits no digits, while every deal line carries qty/price digits; a parse failure of an old-format sample is therefore unambiguous evidence of old order — swap detection during dataset re-serialisation needs no other signal.
+**Invariant — old-order text cannot pass `Ai_ParseTradeText`.** Old-order text (deal on line 2) can never pass: line 2 must be a say clause whose charset admits no digits, while every deal line carries qty/price digits; a parse failure of an old-format sample is therefore unambiguous evidence of old order — a validator failure is the swap signal when re-serialising a dataset.

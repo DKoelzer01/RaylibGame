@@ -12,6 +12,4 @@ status: draft
 ---
 **Fresh quantisation per call.** The twin path of Llm_MatMat (src/engine/llm/llm_model.cpp) quantises each token of its float x into a fresh block vector on every call; there is no cache between calls.
 
-**Repeated cost on overlapping inputs.** The forward pass calls Llm_MatMat repeatedly on overlapping inputs: q, k, and v share XN (src/engine/llm/llm_forward.cpp), and gate and up share the post-attention activation. On the serial prefill path (#3598), XN is quantised up to three times per layer and the FFN input twice.
-
-**Why it stands.** The API takes float activations (contract-llm-matmat-no-pool).
+**Repeated cost on overlapping inputs.** The forward pass calls Llm_MatMat repeatedly on overlapping inputs: q, k, and v share XN (src/engine/llm/llm_forward.cpp), and gate and up share the post-attention activation. In the prefill forward (#3598), XN is quantised up to three times per layer and the FFN input twice.
