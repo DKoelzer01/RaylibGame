@@ -389,7 +389,10 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                     if (u == 1) { // (#3563) a bu is one cell: the 2x2 Pane2 would cover four bus and step
                         // a whole bu outward, off the wall. One 1-cell glass Pane per window bu, on the
                         // wall bu itself; no trim course (a 1-cell bu has no inner layer).
-                        add(Part{ PartType::Pane, { u * bx, base + u * lv, u * by }, po, glassM }, SpRole::Window);
+                        std::vector<std::pair<Int3, CellShape>> pf1;
+                        Plot::Footprint(Part{ PartType::Pane, { 0, 0, 0 }, po, glassM }, pf1);
+                        const Int3 mn1 = pf1[0].first; // the Pane is one cell
+                        add(Part{ PartType::Pane, { u * bx - mn1.x, base + u * lv - mn1.y, u * by - mn1.z }, po, glassM }, SpRole::Window);
                         continue;
                     }
                     // The pane fills the outer cell layer of the bu (0.5 cell behind the facade plane): the box's
@@ -811,6 +814,7 @@ TEST(StructShell, DoorStepsAndJambs) {
         const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;
         for (const std::string& culture : k->cultures) {
             if (StructStyle_Get(culture) == nullptr) continue;
+            const int u = StructStyle_Get(culture)->grid;
             for (unsigned seed = 0; seed < 20; ++seed) {
                 SiteBrief brief;
                 brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
@@ -819,7 +823,7 @@ TEST(StructShell, DoorStepsAndJambs) {
                 const std::string where = std::string(kindName) + " " + culture + " seed " + std::to_string(seed);
                 int steps = 0, columns = 0;
                 for (size_t i = 0; i < out.parts.size(); ++i) {
-                    if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim && out.parts[i].origin.y == 0) ++steps;
+                    if (out.parts[i].type == (u == 1 ? PartType::Slab : PartType::Slab2) && out.roles[i] == SpRole::Trim && out.parts[i].origin.y == 0) ++steps;
                     if (out.parts[i].type == PartType::Column && out.roles[i] == SpRole::Column) ++columns;
                 }
                 ++built; if (steps >= 1) ++withStep; // a porch volume over the door leaves no step (manual edit: the worker asserted every building)
@@ -889,7 +893,8 @@ TEST(StructShell, ModulesWalled) {
                         ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
                         ASSERT_EQ(out.roles.size(), out.parts.size());
                         ASSERT_EQ(out.doors.size(), doors.size());
-                        const int levels = st->storeyCells / 2;
+                        const int u = st->grid;
+                        const int levels = st->storeyCells / u;
                         for (size_t v = 0; v < m.volumes.size(); ++v) {
                             const SpRect& V = m.volumes[v];
                             const std::string& kindV = m.kinds[v];
@@ -898,10 +903,10 @@ TEST(StructShell, ModulesWalled) {
                                     for (int by = V.y; by < V.y + V.h; ++by) {
                                         if (bx != V.x && bx != V.x + V.w - 1 && by != V.y && by != V.y + V.h - 1) continue;
                                         if (RingSkip(m, V, 0, bx, by)) continue;
-                                        const Int3 top{ 2 * bx, 2 * (levels - 1), 2 * by };
+                                        const Int3 top{ u * bx, u * (levels - 1), u * by };
                                         bool found = false;
                                         for (const Part& part : out.parts)
-                                            if ((part.type == PartType::Block || part.type == PartType::Column) && part.origin == top) { found = true; break; } // native corners are Columns (D2)
+                                            if ((part.type == SpUnitPart(u) || part.type == PartType::Column) && part.origin == top) { found = true; break; } // native corners are Columns (D2)
                                         EXPECT_TRUE(found) << kindV << " bx=" << bx << " by=" << by;
                                     }
                             }
@@ -915,14 +920,14 @@ TEST(StructShell, ModulesWalled) {
                                 int cols = 0, roof = 0;
                                 for (size_t j = 0; j < out.parts.size(); ++j) {
                                     if (out.roles[j] == SpRole::Column
-                                        && out.parts[j].origin.x >= 2 * V.x && out.parts[j].origin.x < 2 * (V.x + V.w)
-                                        && out.parts[j].origin.z >= 2 * V.y && out.parts[j].origin.z < 2 * (V.y + V.h))
+                                        && out.parts[j].origin.x >= u * V.x && out.parts[j].origin.x < u * (V.x + V.w)
+                                        && out.parts[j].origin.z >= u * V.y && out.parts[j].origin.z < u * (V.y + V.h))
                                         ++cols;
-                                    if (out.roles[j] == SpRole::Roof && out.parts[j].origin.y == 2 * levels)
+                                    if (out.roles[j] == SpRole::Roof && out.parts[j].origin.y == u * levels)
                                         ++roof;
                                 }
                                 EXPECT_GE(cols, 2 * levels);
-                                EXPECT_GE(roof, 4 * V.w * V.h);
+                                EXPECT_GE(roof, u * u * V.w * V.h);
                             }
                         }
                     }
@@ -958,9 +963,9 @@ TEST(StructShell, WindowsPerFacade) {
                         const int u = SpUnit(p);
                         const int levels = st->storeyCells / u;
                         (void)levels;
-                        const int bw = std::max(1, (st->windowW + 1) / u);
+                        const int bw = std::max(1, (st->windowW + u - 1) / u);
                         const int sb = std::max(bw + 1, st->windowSpacing / u);
-                        const int gw = std::max(1, (st->doorW + 1) / u);
+                        const int gw = std::max(1, (st->doorW + u - 1) / u);
                         const int lvLo = std::max(1, st->windowSill / u);
                         const int lvHi = std::min(levels - 2, (st->windowSill + st->windowH - 1) / u);
                         const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
@@ -970,11 +975,8 @@ TEST(StructShell, WindowsPerFacade) {
                         for (size_t j = 0; j < out.parts.size(); ++j) {
                             if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
                             const Int3 mn = SpMinCell(out.parts[j]);
-                            // A pane's min cell is offset along the pane axis when the facing is positive (the box's
-                            // min corner is the cell nearest the wall line, not the bu corner): step back to it, then
-                            // divide by u.
                             const int k = mn.y / st->storeyCells;
-                            const int bx = mn.x % u ? mn.x / u - 1 : mn.x / u, by = mn.z % u ? mn.z / u - 1 : mn.z / u;
+                            const int bx = mn.x / u, by = mn.z / u; // the min cell lies inside its bu
                             bool found = false;
                             for (size_t i = 0; i < L.rooms.size(); ++i)
                                 if (p.rooms[i].floor == k && SpExteriorBU(p, m, L, i, k, bx, by)) { found = true; break; }
@@ -1006,8 +1008,8 @@ TEST(StructShell, WindowsPerFacade) {
                                         if (!(SpIsGlass(out.parts[j]) && out.roles[j] == SpRole::Window)) continue;
                                         const Int3 mn = SpMinCell(out.parts[j]);
                                         if (mn.y / st->storeyCells != k) continue;
-                                        // Same bu recovery as (1): step back to the bu corner the same way.
-                                        const int fx = mn.x % u ? mn.x / u - 1 : mn.x / u, fy = mn.z % u ? mn.z / u - 1 : mn.z / u;
+                                        // Same bu recovery as (1).
+                                        const int fx = mn.x / u, fy = mn.z / u;
                                         const bool onSide = lineX ? (fy == fixed && fx >= R.x && fx < R.x + R.w)
                                                                   : (fx == fixed && fy >= R.y && fy < R.y + R.h);
                                         if (onSide) ++wins;
@@ -1041,9 +1043,10 @@ TEST(StructShell, DoorFrameTrim) {
                         ASSERT_TRUE(StructPlan_BuildShellV2(p, m, L, doors, out));
                         ASSERT_EQ(out.roles.size(), out.parts.size());
                         ASSERT_EQ(out.doors.size(), doors.size());
-                        const int levels = st->storeyCells / 2;
-                        const int gw = std::max(1, (st->doorW + 1) / 2);
-                        const int dl = std::min(levels - 1, (st->doorH + 1) / 2);
+                        const int u = st->grid;
+                        const int levels = st->storeyCells / u;
+                        const int gw = std::max(1, (st->doorW + u - 1) / u);
+                        const int dl = std::min(levels - 1, (st->doorH + u - 1) / u);
                         const uint8_t trimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
                         // (#3244 P1) A recessed culture's window sill Slabs (the style's palette trim) sit on the outer
                         // cell layer, which may be the across bu of a gap: they are trim, not a part in the doorway.
@@ -1056,28 +1059,28 @@ TEST(StructShell, DoorFrameTrim) {
                             const int ay = onX ? 0 : (d.y == R.y ? -1 : 1);
                             const std::vector<SpDoor> one{ d };
                             for (const std::array<int, 3>& g : SpDoorGapBUs(p, L, one, gw)) {
-                                const Int3 gap{ 2 * g[1], base, 2 * g[2] };
-                                const Int3 across{ 2 * (g[1] + ax), base, 2 * (g[2] + ay) };
+                                const Int3 gap{ u * g[1], base, u * g[2] };
+                                const Int3 across{ u * (g[1] + ax), base, u * (g[2] + ay) };
                                 for (int lv = 0; lv < dl; ++lv) { // gap cells hold no part below the top
-                                    const Int3 cell{ gap.x, base + 2 * lv, gap.z };
-                                    const Int3 cell2{ across.x, base + 2 * lv, across.z };
+                                    const Int3 cell{ gap.x, base + u * lv, gap.z };
+                                    const Int3 cell2{ across.x, base + u * lv, across.z };
                                     bool occupied = false; // an upper floor's slab under the across bu is the walk surface (E10)
                                     for (size_t q = 0; q < out.parts.size() && !occupied; ++q)
                                         occupied = out.roles[q] != SpRole::Floor
-                                                   && !(out.parts[q].type == PartType::Slab2 && out.roles[q] == SpRole::Trim) // a door step (D5) lies on the across bu
+                                                   && !(out.parts[q].type == (u == 1 ? PartType::Slab : PartType::Slab2) && out.roles[q] == SpRole::Trim) // a door step (D5) lies on the across bu
                                                    && !(sillSlab && out.parts[q].type == PartType::Slab && out.roles[q] == SpRole::Trim) // a recessed window's sill course (#3244 P1)
-                                                   && (out.parts[q].type == PartType::Pane2 // a turned pane's origin is not its first cell (manual edit, #3244 P1)
+                                                   && (out.parts[q].type == PartType::Pane2 || (u == 1 && out.parts[q].type == PartType::Pane) // a turned pane's origin is not its first cell (manual edit, #3244 P1)
                                                            ? (SpMinCell(out.parts[q]) == cell || SpMinCell(out.parts[q]) == cell2)
                                                            : (out.parts[q].origin == cell || out.parts[q].origin == cell2));
                                     EXPECT_FALSE(occupied) << " bu " << g[1] << "," << g[2] << " lv " << lv;
                                 }
-                                const Int3 top{ gap.x, base + 2 * dl, gap.z };
-                                const Int3 top2{ across.x, base + 2 * dl, across.z };
+                                const Int3 top{ gap.x, base + u * dl, gap.z };
+                                const Int3 top2{ across.x, base + u * dl, across.z };
                                 bool arch = false, flat = false;
                                 for (size_t q = 0; q < out.parts.size(); ++q) {
                                     if (!(out.parts[q].origin == top || out.parts[q].origin == top2)) continue;
                                     if (out.parts[q].type == PartType::Arch) arch = true;
-                                    if (out.parts[q].type == PartType::Block && out.parts[q].material == trimM
+                                    if (out.parts[q].type == SpUnitPart(u) && out.parts[q].material == trimM
                                         && out.roles[q] == SpRole::Trim) flat = true;
                                 }
                                 if (st->doorTop == "flat") EXPECT_TRUE(flat);
@@ -1124,7 +1127,8 @@ TEST(StructShell, SharedWallOnce) {
                                 << " duplicate type " << (int)parts[i].type << " at "
                                 << parts[i].origin.x << "," << parts[i].origin.y << "," << parts[i].origin.z;
                         }
-                        const int levels = st->storeyCells / 2;
+                        const int u = st->grid;
+                        const int levels = st->storeyCells / u;
                         for (size_t i = 0; i < L.rooms.size(); ++i) {
                             const SpRect& A = L.rooms[i];
                             if (!SpPlaced(A)) continue;
@@ -1144,9 +1148,9 @@ TEST(StructShell, SharedWallOnce) {
                                     else if (B.x + B.w == A.x) { fax = A.x; fay = t; fbxf = B.x + B.w - 1; fbyf = t; }
                                     else if (A.y + A.h == B.y) { fax = t; fay = A.y + A.h - 1; fbxf = t; fbyf = B.y; }
                                     else { fax = t; fay = A.y; fbxf = t; fbyf = B.y + B.h - 1; }
-                                    const int y = kA * st->storeyCells + 2 * (levels - 1);
-                                    const Int3 pa{ 2 * fax, y, 2 * fay };
-                                    const Int3 pb{ 2 * fbxf, y, 2 * fbyf };
+                                    const int y = kA * st->storeyCells + u * (levels - 1);
+                                    const Int3 pa{ u * fax, y, u * fay };
+                                    const Int3 pb{ u * fbxf, y, u * fbyf };
                                     int count = 0;
                                     for (const Part& part : out.parts) {
                                         // (#3563) A turned part's origin is not always a cell of its footprint: a turned Pane2 (window,
@@ -1428,6 +1432,7 @@ TEST(StructShell, RecessedWindows) {
         { "cottage", "medieval" }, { "hall", "steampunk" }, { "temple", "native" }, { "hab", "colony" },
     };
     for (const Case& c : cases) {
+        const int u = StructStyle_Get(c.culture)->grid;
         for (unsigned seed = 0; seed < 20; ++seed) {
             SiteBrief brief;
             brief.building = c.building;
@@ -1440,12 +1445,12 @@ TEST(StructShell, RecessedWindows) {
             int frames = 0, panes = 0;
             for (size_t j = 0; j < out.parts.size(); ++j) {
                 if (out.parts[j].type == PartType::WindowFrame) ++frames;
-                if (!(out.parts[j].type == PartType::Pane2 && out.roles[j] == SpRole::Window)) continue;
+                if (!(out.roles[j] == SpRole::Window && (out.parts[j].type == PartType::Pane2 || (u == 1 && out.parts[j].type == PartType::Pane)))) continue;
                 ++panes;
                 const Int3 mn = SpMinCell(out.parts[j]);
                 std::vector<std::pair<Int3, CellShape>> fp;
                 Plot::Footprint(out.parts[j], fp);
-                ASSERT_EQ(fp.size(), 4u) << where; // a Pane2 is a 2 x 2 board: four cells
+                if (out.parts[j].type == PartType::Pane2) ASSERT_EQ(fp.size(), 4u) << where; // a 1-cell Pane has one cell
                 bool oneZ = true, oneX = true;
                 for (size_t q = 1; q < fp.size(); ++q) {
                     if (fp[q].first.z != fp[0].first.z) oneZ = false;
