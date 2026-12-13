@@ -51,8 +51,7 @@ All of the payloads are new except StructPlan, which the building kind already h
 Text handling per kind:
 
 - Building keeps its .sp format, via StructPlan_Write/Parse.
-- The other kinds are line text.
-- There is no new save format.
+- The other kinds are line text in the one versioned plan format ruled in section 8 (Q2).
 
 ### Inputs today
 
@@ -117,7 +116,7 @@ The suggested mode for the outcrop case is surface.
 
 Slopes and foundations depend on the building's age and size:
 
-- Small, less advanced structures avoid slopes: the site check rejects them.
+- Small, primitive structures avoid slopes: the site check rejects them.
 - Larger old builds clear the area and fortify embankments (cut, fill, retaining walls).
 - Newer structures use foundation pads, pier and beam and similar.
 
@@ -191,7 +190,8 @@ Claims (S) decide who may act. A player's own claim is always yes. Another playe
 Unclaimed land is open. The host validates the claim and runs the result.
 
 Saves keep the existing formats. The .sp text stays as it is. Ghosts save with the world. Terrain and plot
-edits use the existing plot/site edits. There is no save-format change.
+edits use the existing plot/site edits. The new kinds' plan text uses the versioned format of Q2 (section 8),
+which is the one format-level addition (a new save format for plans, not a change to existing saves).
 
 MP is claim-based and authority-only, following the pattern at structures.cpp:1587.
 
@@ -235,12 +235,12 @@ step 9 (#3126) and #3598 must come first.
 The user answered the eight open questions on 2026-12-12 (#3981 comments; the Q8 correction replaces the earlier Q8 answer). The rulings:
 
 1. Q1 clearAbove height per roof kind: a per-style field, with per-roof-type defaults stored in data.
-2. Q2 plan text: one versioned format for all kinds, with a kind header.
+2. Q2 plan text: one versioned format for all kinds, with a kind header: `plan v1 <kind> <mode>`. Kind tokens: building, structure, linear, machine-group, terrain-order. Mode tokens: surface, embedded, hanging, cave-wall, underground.
 3. Q3 TerrainOrder bulk yield rates and storage caps: GUESS values kept in data files.
 4. Q4 bridge form table by span/era: drafted by a delegate; still to be reviewed.
 5. Q5 planner-machine compute numbers (storage compute per plan, energy): GUESS values kept in data files.
 6. Q6 claim permission: per-request approval. A request touching another team's claim sends that team a prompt with the ghost preview; any member with build rights approves or declines; it times out to declined. Teams can also set standing rules (e.g. allies may build roads through our land).
-7. Q7 road surface tiers per era/tier (corrected ruling, 2026-12-12, which replaces the earlier GUESS answer): bridge and road wear and speed values live in a data table by era and tier under resources/data, not flat GUESS values. Table shape: one row per (era, tier) with speed and wear columns.
+7. Q7 road surface tiers per era/tier (corrected ruling, 2026-12-12, which replaces the earlier GUESS answer): bridge and road wear and speed values live in a data table by era and tier under resources/data, not flat GUESS values. Proposed table shape, not ruled: one row per (era, tier) with speed and wear columns.
 8. Q8 artificer scope (corrected ruling, which replaces the earlier answer): both. Artificer magic works (1) do ordinary terrain work orders (dig, flatten, tunnel, raise) as a short ritual paid with mana and charged items instead of colonist labour, yielding less or no material (the earth is moved, not mined), with bigger works needing a more skilled artificer; and (2) make unique shapes labour can't: floating platforms, living-stone bridges, self-repairing walls.
 
 ### Still open
