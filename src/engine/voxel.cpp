@@ -6616,15 +6616,26 @@ TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
     EXPECT_EQ(differ, 0) << "the load sweep left the lattice unlike the fields' own expiry";
     EXPECT_EQ(TerrainDeltasBuilder(*swept).unfillAll(field), 0) << "a field point left after the sweep";
 }
+namespace {
+// (#1883) w64devkit (MinGW) has _putenv_s but no setenv/unsetenv; one helper keeps the test portable.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
 TEST(Voxel, SpawnScoringABSwitchMovesTheSeed42Start) {
     PlanetField scored(42u, 60000.0f, false);
     const Vector3 a = scored.findSpawnDir(42u);
     const Vector3 b = scored.findSpawnDir(42u);
     EXPECT_GT(Vector3DotProduct(a, b), 0.999999f) << "the scored pick is not deterministic";
-    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+    SetEnvVar("RAYLIBGAME_SPAWN_SCORE", "0");
     PlanetField legacy(42u, 60000.0f, false);
     const Vector3 oldPick = legacy.findSpawnDir(42u);
-    unsetenv("RAYLIBGAME_SPAWN_SCORE");
+    SetEnvVar("RAYLIBGAME_SPAWN_SCORE", nullptr);
     EXPECT_LT(Vector3DotProduct(a, oldPick), 0.999999f) << "scoring moved the start nowhere";
     const float ea = scored.elevation(a);
     EXPECT_GE(ea, 8.0f);
