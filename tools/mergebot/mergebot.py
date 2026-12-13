@@ -321,11 +321,11 @@ def lane_owner(pr, task_lanes=()):
 
 
 def task_lanes_for(pr_number):
-    """Lanes of the BOARD_DB tasks whose links carry pr=pr_number (#4055), in task order; [] when none or unreadable (read-only: never creates it)."""
+    """Lanes of the BOARD_DB lane_tasks rows whose links carry pr=pr_number (#4055); open tasks first, then newest (id DESC); [] when none or unreadable (read-only: never creates it)."""
     try:
         c = sqlite3.connect("file:%s?mode=ro" % BOARD_DB, uri=True, timeout=10)
         try:
-            rows = c.execute("SELECT lane, links FROM tasks").fetchall()
+            rows = c.execute("SELECT lane, links FROM lane_tasks ORDER BY done IS NOT NULL, id DESC").fetchall()
         finally:
             c.close()
     except sqlite3.Error:
@@ -336,7 +336,9 @@ def task_lanes_for(pr_number):
             d = json.loads(links) if isinstance(links, str) else (links or {})
         except (ValueError, TypeError, AttributeError):
             continue
-        if lane and str(d.get("pr")) == str(pr_number) and lane not in lanes:
+        prs = d.get("prs") if isinstance(d.get("prs"), list) else [d.get("prs")]
+        nums = {m[-1] for v in [d.get("pr")] + prs if v for m in [re.findall(r"\d+", str(v))] if m}
+        if lane and str(pr_number) in nums and lane not in lanes:
             lanes.append(lane)
     return lanes
 
