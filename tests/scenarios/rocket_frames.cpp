@@ -3,6 +3,9 @@
 //   rocket/orbit-closure: a near-circular orbit 45 km over Terra, 10 orbits at 100x warp; the drift of its lowest and
 //     highest points from the first orbit to the 10th (Luna's pull makes it ~400 m: compare the frames-off and -pose runs,
 //     which must agree; the gate only guards against a blow-up).
+//   rocket/dock-warp: K (Act::Dock) and U (Act::Undock) through the real input path (gFakeHeld), a one-cube station 20 m
+//     ahead on the same orbit: K docks at 100x warp (the gap to the station's part holds 5-35 m, and K deploys no second
+//     station), U undocks where it was docked (the gap back to it within 2 m of the one before docking).
 //   rocket/soi-trip: a flyby of Luna, from 1.3 SOI radii out, passing ~2 radii from its centre: it enters Luna's SOI
 //     (Centred(Terra) -> Centred(Luna)) and leaves again. Each frame, the global path's second difference (a smooth path:
 //     ~a dt^2) is measured; at every frame switch it must stay under 1 mm (a switch re-expresses the same state).
@@ -11,6 +14,7 @@
 #include "buildtool.h"
 #include "inventory.h"
 #include "player.h"
+#include "playerinput.h"
 #include "plots.h"
 #include "rocket.h"
 #include "station.h"
@@ -20,6 +24,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace {
 struct RState {
@@ -188,6 +193,74 @@ static void SoiTrip(ScenarioDef& s) {
     });
 }
 
+namespace {
+struct DState { int phase = 0; long frame0 = 0; Planetoid* st = nullptr; double gap0 = 0.0; };
+DState D;
+constexpr uint64_t kDockBit = 1ull << (int)Act::Dock, kUndockBit = 1ull << (int)Act::Undock;
+}
+// (#3504) K (Act::Dock) and U (Act::Undock) through the real input path, a one-cube station 20 m ahead on the same orbit.
+static void DockWarp(ScenarioDef& s) {
+    Common(s);
+    s.tags = { "space" };
+    s.step("K docks at 100x warp; U undocks beside the station", 60.0, [](ScenarioCtx& c) {
+        Planetoid& t = *S.terra;
+        switch (D.phase) {
+        case 0: {
+            const double r = t.radius * t.scale + 45000.0, mu = Mu(t);
+            const DVec3 pos = t.worldPos + DVec3(0.0, 1.0, 0.0) * r;
+            const DVec3 v = DVec3(t.linearVelocity) + DVec3(1.0, 0.0, 0.0) * sqrt(mu / r);
+            if (!Rocket_TestSetState(pos, v.toFloat())) { c.fail("not flying"); return true; }
+            D.st = Station_Create(c.world, t, pos + DVec3(20.0, 0.0, 0.0), v.toFloat(), { 0, 0, 0, 1 }, 6.0f);
+            if (!D.st) { c.fail("no station"); return true; }
+            if (!D.st->plots) D.st->plots = std::make_unique<PlotSet>();
+            Plot* plot = D.st->plots->plotFor({ 0.0f, 0.0f, 0.0f }, 0.0f, true);
+            if (!plot || plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }) < 0) { c.fail("no station part"); return true; }
+            D.frame0 = c.frame; D.phase = 1;
+            return false;
+        }
+        case 1: // a few frames at 1x: the gap; then 100x
+            if (c.frame < D.frame0 + 10) return false;
+            D.gap0 = Rocket_TestStationGap();
+            c.between("the station's part beside the rocket (m)", D.gap0, 5.0, 35.0);
+            Rocket_SetWarp(6);
+            D.frame0 = c.frame; D.phase = 2;
+            return false;
+        case 2: // two frames into the warp: K for one frame
+            if (c.frame < D.frame0 + 2) return false;
+            c.gt("warp still on beside the station", Rocket_Warp(), 50.0);
+            gScenarioInput = true; gFakeHeld |= kDockBit;
+            D.frame0 = c.frame; D.phase = 3;
+            return false;
+        case 3:
+            if (c.frame > D.frame0) gFakeHeld &= ~kDockBit;
+            if (!Rocket_DockedAtStation()) {
+                if (c.frame < D.frame0 + 30) return false;
+                gFakeHeld &= ~kDockBit; gScenarioInput = false;
+                c.check("K docked at 100x warp", false, TextFormat("gap %.1f m, %d station(s)", Rocket_TestStationGap(), Station_Count()));
+                return true;
+            }
+            c.check("K docked at 100x warp", true);
+            c.eq("one station (K did not deploy another)", Station_Count(), 1);
+            gFakeHeld |= kUndockBit; // U for one frame
+            D.frame0 = c.frame; D.phase = 4;
+            return false;
+        default: { // the first frame it flies again: where it was docked
+            if (c.frame > D.frame0) gFakeHeld &= ~kUndockBit;
+            DVec3 com; Vector3 vel;
+            if (!Rocket_TestState(com, vel)) {
+                if (c.frame < D.frame0 + 30) return false;
+                gFakeHeld &= ~kUndockBit; gScenarioInput = false;
+                c.fail("U did not undock");
+                return true;
+            }
+            gFakeHeld &= ~kUndockBit; gScenarioInput = false;
+            c.near("undocked where it was docked: the gap to the station (m)", Rocket_TestStationGap(), D.gap0, 2.0);
+            return true;
+        }
+        }
+    });
+}
+
 // rocket/station-hold (F5 stations): a station created 20 m beside the coasting rocket on its 45 km circular orbit, at
 // the same velocity; for 30 s both fall freely, so their separation must hold (the tidal divergence over 20 m is far under
 // a centimetre). Inside the station's small SOI a framed rocket flies in Fixed(station): if that frame's own acceleration
@@ -327,5 +400,6 @@ SCENARIO("rocket/orbit-closure") { OrbitClosure(s); }
 SCENARIO("rocket/orbit-closure-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitClosure(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/soi-trip") { SoiTrip(s); }
 SCENARIO("rocket/soi-trip-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; SoiTrip(s); s.tags = { "pose", "local" }; }
+SCENARIO("rocket/dock-warp") { D = DState{}; DockWarp(s); }
 SCENARIO("rocket/station-hold") { StationHold(s); }
 SCENARIO("rocket/station-hold-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; StationHold(s); s.tags = { "pose", "local" }; }
