@@ -1,3 +1,6 @@
+#include "llm/aieval.h"
+#include "llm/aievalgen.h"
+#include "llm/aievalrun.h"
 #include "llm/aigrammar.h"
 #include "llm/aijson.h"
 #include "llm/aischema.h"
@@ -16,7 +19,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -28,6 +33,9 @@ static const std::string kDefaultCtx =
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
+    // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
+    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
@@ -184,6 +192,88 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
     for (int32_t id : gen) std::printf(" %d", id);
     std::printf("\n");
     std::printf("text: %s\n", Tok_Decode(tok, gen).c_str());
+    return 0;
+}
+
+int Eval(const std::string& modelPath, const std::string* adapterPath, const std::string& casesPath,
+         size_t limit, const std::string& outDir, int threads) {
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<uint8_t> adiaData;
+    if (adapterPath != nullptr && !Rbm_ReadFile(adapterPath->c_str(), &adiaData, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    AiEvalEngine eng;
+    if (!AiEval_EngineLoad(data, adapterPath != nullptr ? &adiaData : nullptr, &eng, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+
+    std::vector<AiEvalCase> cases;
+    {
+        std::ifstream in(casesPath);
+        std::string line;
+        size_t n = 0;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            ++n;
+            AiEvalCase c;
+            ++n;
+            if (!AiEval_ParseCase(line, &c, &err)) {
+                std::fprintf(stderr, "llmrun: case %zu: %s\n", n, err.c_str());
+                return 1;
+            }
+            cases.push_back(c);
+            if (limit > 0 && cases.size() == limit) break;
+        }
+    }
+    if (cases.empty()) {
+        std::fprintf(stderr, "llmrun: no cases in %s\n", casesPath.c_str());
+        return 1;
+    }
+
+    const std::string outPath = outDir + "/eval_results.jsonl";
+    AiEvalRunOut run;
+    if (threads <= 1) {
+        if (!AiEval_RunToFile(eng, cases, outPath, &run, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    } else {
+        std::vector<std::string> replies(cases.size());
+        std::vector<std::string> gerr(cases.size());
+        std::vector<size_t> tokens(cases.size(), 0);
+        std::vector<std::thread> pool;
+        for (int t = 0; t < threads; ++t) {
+            pool.emplace_back([&, t] {
+                for (size_t i = (size_t)t; i < cases.size(); i += (size_t)threads) {
+                    AiEval_GenOne(eng, cases[i], &replies[i], &tokens[i], &gerr[i]);
+                }
+            });
+        }
+        for (auto& th : pool) th.join();
+
+        size_t idx = 0;
+        run = AiEval_RunAll(cases, [&](const AiEvalCase&, std::string* reply, size_t* genTokens,
+                                      std::string* genErr) {
+            const size_t k = idx++;  // AiEval_RunAll calls the generator once per case, in order: claim this case's index before reading it.
+            *reply = replies[k];
+            *genTokens = tokens[k];
+            *genErr = gerr[k];
+            return gerr[k].empty();
+        });
+    }
+
+    if (!AiEval_WriteResults(outPath, run.results, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("%s\n", AiEval_SummaryJson(run.summary).c_str());
     return 0;
 }
 
@@ -1329,6 +1419,50 @@ int main(int argc, char** argv) {
             else { Usage(); return 2; }
         }
         return ServeBench(argv[2], requests, maxNew, promptTokens);
+    }
+    if (cmd == "eval") {
+        if (argc < 3) { Usage(); return 2; }
+        const std::string modelPath = argv[2];
+        const std::string* adapterPath = nullptr;
+        std::string adapterStore;
+        std::string casesPath = "resources/ai/evals/trader-v1.jsonl";
+        size_t limit = 0;
+        std::string outDir = ".";
+        int threads = 1;
+
+        int i = 3;
+        while (i < argc) {
+            const std::string arg = argv[i];
+            if (arg == "--adapter") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                adapterStore = argv[i + 1];
+                adapterPath = &adapterStore;
+                i += 2;
+            } else if (arg == "--cases") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                casesPath = argv[i + 1];
+                i += 2;
+            } else if (arg == "--limit") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--out") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                outDir = argv[i + 1];
+                i += 2;
+            } else if (arg == "--threads") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                const int v = std::atoi(argv[i + 1]);
+                if (v < 1) { Usage(); return 2; }
+                threads = v;
+                i += 2;
+            } else {
+                Usage();
+                return 2;
+            }
+        }
+
+        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads);
     }
     Usage();
     return 2;
