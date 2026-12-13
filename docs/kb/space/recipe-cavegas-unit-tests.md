@@ -1,16 +1,20 @@
 ---
 id: space.recipe-cavegas-unit-tests
-title: Cave-gas unit tests: a stack-built Planetoid, test pockets, the Burnt helper
+title: Cave gas unit tests: stack-construct a Planetoid, CaveGas_TestAdd ids come from a base constant above every seed id
 kind: recipe
 area: space
-topics: [tests, cave-gas, planetoid]
-sources: [src/space/cavegas.cpp:CaveGas_TestAdd, src/space/cavegas.h:CaveGas_BlastSeen, src/engine/worldtypes.h:Planetoid, "#3907"]
-paths: [src/space/cavegas.cpp, src/space/cavegas.h, src/engine/worldtypes.h]
+topics: [cave-gas, testing, planetoid]
+sources: [src/space/cavegas.cpp, src/space/cavegas.h, src/engine/worldtypes.h, "#3907", "#2109"]
+paths: [src/space/cavegas.cpp, src/space/cavegas.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8d1bcd14 Space
+verified: 2026-12-13 6f48ccde p2-3893-cards-batch5-space
 status: draft
 ---
-**Recipe.** A `Planetoid` constructs on the stack for cave-gas tests with the six-argument constructor (name, world position, rotation, scale, seed, radius — src/engine/worldtypes.h): `Planetoid body("unit", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 60000.0f);` (the pattern of the existing `TEST(CaveGas, BlastSeenBurnsThePocketAndCounts)`, src/space/cavegas.cpp). No world or Scene is needed.
+**Stack-construct a body.** `CaveGas_TestAdd` and `CaveGas_BlastSeen` take a `const Planetoid&`, not `player.nearest` (cavegas.h, #2109: under a spawn's loading screen the player is not updated yet and nearest can be unset), so a test builds one on the stack with the 6-arg ctor in src/engine/worldtypes.h - `Planetoid(name, DVec3 worldPos, Vector3 rotation, float scale, unsigned seed, float radius)` - e.g. the CaveGas suite's own pattern: `Planetoid body("unit", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 60000.0f)` (TEST(CaveGas, BlastSeenBurnsThePocketAndCounts) in cavegas.cpp's RAYLIBGAME_UNIT_TESTS block).
 
-**Test pockets.** `CaveGas_TestAdd(body, p)` copies the pocket and gives it an id from the fixed test base in that function (above every real pocket id; an existing test asserts real ids stay below it), then clears the body's gas cache. The anonymous-namespace helper `Burnt(id)` (src/space/cavegas.cpp) is callable directly from the file's unit-test block. `CaveGas_Reset()` clears burnt pockets and the stats; `CaveGas_Stats().blasts` counts blasts. `CaveGas_BlastSeen(body, pocketId, centre, radius)` (src/space/cavegas.h) is the host-side blast entry. Related: space.gotcha-planetoid-edits-in-unit-tests.
+**Test pocket ids.** `CaveGas_TestAdd` (cavegas.cpp) overwrites the pocket's id with the literal base `0xF0000000u` plus the number of test pockets already added (no named constant), so after a `CaveGas_Reset` the first pocket added gets the base. The base sits above every seed-derived id (`CaveGas_PocketsNear` masks ids to 31 bits), and the seed test asserts real ids stay below it. The BlastSeen test repeats the literal, so change both if the base moves.
+
+**Reset and helpers.** `CaveGas_Reset` clears the burnt pockets, the blast history, the test pockets, the near/flame caches and the stats. The anonymous namespace's `Burnt(id)` helper and the `testPockets` vector are reachable from the TESTs in the same file's test block - no header hook.
+
+**A field for seed tests.** A test that builds a `PlanetField` sets `PlanetField::tIgnoreBake = true` before and sets it back to `false` after (not the previous value) (the PocketsComeFromTheSeedAndSitInCaveSpans pattern in cavegas.cpp).
