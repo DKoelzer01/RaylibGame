@@ -234,7 +234,8 @@ bool Tok_FromParts(const std::vector<std::string>& tokens, const std::vector<std
 
     bool marks = false;
     bool digitGroups = false;
-    if (pre.empty() || pre == "qwen2") {
+    // smollm uses the same split as qwen2: GPT-2 style, every digit its own piece.
+    if (pre.empty() || pre == "qwen2" || pre == "smollm") {
         marks = false;
     } else if (pre == "qwen35") {
         marks = true;
@@ -545,7 +546,14 @@ TEST(TokLoad, DbrxPreAccepted) {
     EXPECT_TRUE(t.digitGroups);
 
     err.clear();
-    EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "smollm", -1, 508, -1, &t, &err));
+    // smollm is accepted: the same split as qwen2 (GPT-2 style, every digit its own piece).
+    EXPECT_TRUE(Tok_FromParts(tokens, merges, types, "smollm", -1, 508, -1, &t, &err)) << err;
+    EXPECT_FALSE(t.marks);
+    EXPECT_FALSE(t.digitGroups);
+
+    err.clear();
+    // An unknown pre name still fails loudly.
+    EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "xyz", -1, 508, -1, &t, &err));
     EXPECT_EQ(err, "unknown pre-tokeniser");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
