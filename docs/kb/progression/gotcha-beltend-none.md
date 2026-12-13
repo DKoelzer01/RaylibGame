@@ -7,6 +7,7 @@ topics: [belts, beltsim, conduit, factory]
 sources: [src/engine/factory.cpp:BuildBelts, src/engine/beltsim.cpp:Belt_Step, src/engine/beltsim.h:BeltEnd, "#1735"]
 paths: [src/engine/factory.cpp, src/engine/beltsim.cpp, src/engine/beltsim.h]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-13 458db3cf delegate-p2-3893-b4
 status: draft
 ---
