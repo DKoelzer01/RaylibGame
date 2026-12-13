@@ -26,8 +26,10 @@ status: reviewed
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
   when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker). Parts must write
-  disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then 50 microsecond sleep
-  steps - the old unbounded yield spin burned a core while helpers queued behind it (#747). `Fluid::WaitIdle`
+  disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then pause-spin rounds (x86
+  `pause`, one `yield` per round) until done - it never sleeps, because on Windows a `sleep_for` shorter than one timer
+  tick costs the whole tick (~15.6 ms measured) and PR #4095's 50 us sleep steps cost more than the unbounded yield
+  spin they replaced (#747). `Fluid::WaitIdle`
   (fluid.cpp) waits the same way.
 
 **Rules**
