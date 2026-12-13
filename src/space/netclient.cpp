@@ -26,6 +26,7 @@
 #include "survival.h"
 #include "playersession.h"
 #include "hostserver.h"
+#include "cavegas.h"
 #include "net.h"
 #include "world.h"
 #include "inventory.h"
@@ -415,6 +416,13 @@ namespace {
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
+                return;
+            }
+            case NetMsg::CaveGasBlast: { // (#3907) a methane pocket went off on the host's body: the same burn, sound and particles here
+                MsgCaveGasBlast k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                if (gNetRole != NetRole::Client) return;
+                if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
