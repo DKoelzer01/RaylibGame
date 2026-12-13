@@ -53,6 +53,7 @@ struct MachineView {             // published per machine each tick
     std::vector<std::pair<std::string, int>> inSlots, outSlots; // per slot ("", 0 when empty); chests use inSlots
     std::vector<int> inCenti;                                   // (#1102) per input slot, a fraction more (hundredths): a chest's 0.4 dirt
     std::vector<std::string> inData;                            // (#1446 2b) per input slot, an item's own record ("" plain)
+    std::vector<int64_t> inFresh; // (#3906) per input slot, ticks the stack stays fresh (Inventory::spoil); -1 untracked
     std::vector<std::string> outData;                           // (#1446 2c) per output slot, likewise (a composed item a machine made)
     bool hasFuelSlot = false;       // fuel-burning machines and generators (#194)
     std::pair<std::string, int> fuelSlot;
