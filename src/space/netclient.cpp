@@ -143,6 +143,16 @@ namespace {
         if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
         Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
     }
+    // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
+    // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
+    static void DamageFeedbackNumbers(const Planetoid* pb, const DVec3& local, const MsgDamage& dm) {
+        if (!pb || dm.dealt <= 0.0f || (dm.outcome & 3) != 0) return;
+        float p1 = 0.0f, p2 = 0.0f;
+        DamageNumbers_Split(dm.dealt, dm.amount, dm.extraAmount, p1, p2);
+        DVec3 src{}; bool has = dm.hasSource;
+        if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
+        DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
+    }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
@@ -394,13 +404,16 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, dm)) return;
                 ++c.damageTaken;
                 c.lastDamage = dm.amount;
+                c.lastDamageDealt = dm.dealt; c.lastDamageType = dm.type; c.lastDamageExtraType = dm.extraType;
+                c.lastDamageExtraAmount = dm.extraAmount; c.lastDamageOutcome = dm.outcome;
+                c.lastDamageBlocked = (dm.outcome & 4) != 0;
                 if (gNetRole != NetRole::Client) return; // (a host's in-process test client: the host's own player isn't the one hit)
                 // (#337) the server's copy took the damage (its health arrives in Vitals) and the shove: here only the hit's feel
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
-                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
                 return;
             }
@@ -1486,5 +1499,39 @@ TEST(NetClientHitFx, TheKnockLandsInPendingPush) {
     EXPECT_LT(Vector3Length(Vector3Subtract(pl.pendingPush, w)), 1e-3f);
     Player pl2; MsgDamage dm2; NetClient_ApplyHitFx(pl2, dm2, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl2.pendingPush), 0.0f);
     Player pl3; MsgDamage dm3; dm3.hitFx = 2; NetClient_ApplyHitFx(pl3, dm3, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl3.pendingPush), 0.0f);
+}
+
+// (#3907) The mirror records the server's hit (Offline: the client-only half returns early).
+TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Offline;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 12.0f; dm.kind = (uint8_t)DamageKind::Bite; dm.dealt = 9.0f;
+    dm.type = (uint8_t)DamageType::Pierce; dm.extraAmount = 4.0f; dm.extraType = (uint8_t)DamageType::Cold; dm.outcome = 4; dm.hitFx = 2;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_FLOAT_EQ(c.lastDamageDealt, 9.0f);
+    EXPECT_EQ(c.lastDamageType, (uint8_t)DamageType::Pierce);
+    EXPECT_FLOAT_EQ(c.lastDamageExtraAmount, 4.0f);
+    EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
+    EXPECT_EQ(c.lastDamageOutcome, 4);
+    EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+// (#3907) The victim's number: Split's parts when it landed; nothing when turned aside or nothing dealt.
+TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    DVec3 local{ 1, 2, 3 };
+    MsgDamage dm; dm.hasSource = false; dm.dealt = 12.0f; dm.amount = 8.0f; dm.extraAmount = 4.0f; dm.outcome = 0;
+    DamageNumbers_Reset(); DamageFeedbackNumbers(&body, local, dm);
+    ASSERT_EQ(DamageNumbers_Live(), 1);
+    const DamageNumber* n = DamageNumbers_At(0); ASSERT_TRUE(n);
+    float p1 = 0.0f, p2 = 0.0f; DamageNumbers_Split(12.0f, 8.0f, 4.0f, p1, p2);
+    EXPECT_FLOAT_EQ(n->value, p1); EXPECT_FLOAT_EQ(n->extra, p2); EXPECT_TRUE(n->taken);
+    DamageNumbers_Reset(); dm.outcome = 3; DamageFeedbackNumbers(&body, local, dm); // turned aside
+    EXPECT_EQ(DamageNumbers_Live(), 0);
+    DamageNumbers_Reset(); dm.outcome = 0; dm.dealt = 0.0f; DamageFeedbackNumbers(&body, local, dm); // nothing dealt
+    EXPECT_EQ(DamageNumbers_Live(), 0);
 }
 #endif
