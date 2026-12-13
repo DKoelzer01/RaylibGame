@@ -3666,8 +3666,13 @@ void SteadySamplePrint(const Site& s, int tick) {
 } // namespace
 
 // (#747) The last RunCpuBench run's brick census: means per tick over every tick of every repeat; the three means
-// sum to every brick of the scene.
-struct CpuBenchCensus { double awakeMean = 0.0, steadyMean = 0.0, asleepMean = 0.0; };
+// sum to every brick of the scene. tail* = means over the run's last 100 ticks, finalAwake = awake count after
+// the last repeat's last tick.
+struct CpuBenchCensus {
+    double awakeMean = 0.0, steadyMean = 0.0, asleepMean = 0.0;
+    double tailAwakeMean = 0.0, tailSteadyMean = 0.0, tailAsleepMean = 0.0;
+    int tailTicks = 0, finalAwake = 0;
+};
 CpuBenchCensus gCpuBenchCensus;
 
 // ---------------------------------------------------------------------------------------------
@@ -3706,6 +3711,9 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = 0.0;
     long long awakeSum = 0, skippedSum = 0, farSum = 0, censusAwakeSum = 0, censusSteadySum = 0, censusAsleepSum = 0;
     int ticksRun = 0;
+    // (#747) ring of the last 100 ticks' census counts
+    int ringAwake[100] = { 0 }, ringSteady[100] = { 0 }, ringAsleep[100] = { 0 };
+    int ringNext = 0, ringCount = 0, finalAwake = 0;
     gCensus.Reset();
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
@@ -3733,15 +3741,27 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
             CpuTick(3); // the tick a step job runs (RunJob, 1548)
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            ringAwake[ringNext] = censusAwake; ringSteady[ringNext] = censusSteady; ringAsleep[ringNext] = censusAsleep;
+            ringNext = (ringNext + 1) % 100; if (ringCount < 100) ++ringCount;
             awakeSum += awake; awake = 0; censusAwakeSum += censusAwake; censusSteadySum += censusSteady; censusAsleepSum += censusAsleep; censusAwake = censusSteady = censusAsleep = 0; skippedSum += cpuLodSkipped - skipped0; farSum += cpuFarSkipped - far0; ++ticksRun;
         }
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
         if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0; // m^3, as volumeStart
+        int awakeNow = 0;
+        for (const auto& kv : sp->bricks) if (kv.second->ready && kv.second->active) ++awakeNow;
+        finalAwake = awakeNow; // the last repeat's count is the end state
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
     gCpuBenchCensus = { (double)censusAwakeSum / ticksRun, (double)censusSteadySum / ticksRun, (double)censusAsleepSum / ticksRun };
+    double tailAwake = 0.0, tailSteady = 0.0, tailAsleep = 0.0;
+    for (int i = 0; i < ringCount; ++i) { tailAwake += ringAwake[i]; tailSteady += ringSteady[i]; tailAsleep += ringAsleep[i]; }
+    gCpuBenchCensus.tailAwakeMean = tailAwake / ringCount; // ringCount >= 1: ticks >= 1
+    gCpuBenchCensus.tailSteadyMean = tailSteady / ringCount;
+    gCpuBenchCensus.tailAsleepMean = tailAsleep / ringCount;
+    gCpuBenchCensus.tailTicks = ringCount;
+    gCpuBenchCensus.finalAwake = finalAwake;
     gTickTiming = false; FluidKernel::SetPassTiming(false);
     // (#747) ms per tick per host section and kernel pass, averaged over every tick.
     static const char* const kPassNames[4] = { "pass0-fall", "pass1-plan", "pass2-apply", "pass3-move" };
@@ -3755,6 +3775,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     FluidKernel::PassBusyMs(pb);
     for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick busy, %5.2fx of wall\n", kPassNames[k], pb[k] / ticksRun, pt[k] > 0.0 ? pb[k] / pt[k] : 0.0);
     if (asleepScene || sceneName == "dam") printf("  cpu-fluid census: awake %.1f / steady %.1f / asleep %.1f bricks per tick (awake excludes steady; the three sum to the scene's bricks)\n", gCpuBenchCensus.awakeMean, gCpuBenchCensus.steadyMean, gCpuBenchCensus.asleepMean);
+    if (asleepScene || sceneName == "dam") printf("  cpu-fluid census tail (%d ticks): awake %.1f / steady %.1f / asleep %.1f bricks per tick, final awake %d bricks\n", gCpuBenchCensus.tailTicks, gCpuBenchCensus.tailAwakeMean, gCpuBenchCensus.tailSteadyMean, gCpuBenchCensus.tailAsleepMean, gCpuBenchCensus.finalAwake);
     gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
@@ -5707,7 +5728,7 @@ TEST(FluidCpuBench, DamSceneConservesMassAndCensus) {
 }
 
 // (#747) The ripple wakes most of the lake, so the census must see both awake and asleep bricks and the three means
-// sum to the scene's 324.
+// sum to the scene's 324. The run is 120 ticks, so the tail census (last 100) is asserted too.
 TEST(FluidCpuBench, AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep) {
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep");
@@ -5715,13 +5736,16 @@ TEST(FluidCpuBench, AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep) {
     setenv("RAYLIBGAME_BENCH_SCENE", "asleep", 1);
 #endif
     gCpuSlots = false; gCpuLod = false;
-    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 60, 1, 324);
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 120, 1, 324);
     EXPECT_TRUE(r.massOk);
     EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart);
-    EXPECT_EQ(r.ms.size(), (size_t)60);
+    EXPECT_EQ(r.ms.size(), (size_t)120);
     EXPECT_GT(gCpuBenchCensus.awakeMean, 0.0);
     EXPECT_GT(gCpuBenchCensus.asleepMean, 0.0);
     EXPECT_NEAR(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean + gCpuBenchCensus.asleepMean, 324.0, 1.0);
+    EXPECT_EQ(gCpuBenchCensus.tailTicks, 100); // the ring holds the last 100 of the 120 ticks
+    EXPECT_GE(gCpuBenchCensus.finalAwake, 0);
+    EXPECT_LE(gCpuBenchCensus.finalAwake, 324); // within the scene's brick count
 #ifdef _WIN32
     _putenv("RAYLIBGAME_BENCH_SCENE=");
 #else
@@ -5762,7 +5786,8 @@ TEST(FluidCpuBench, DamFlagArgsMapToEnvValues) {
     }
 }
 
-// (#747) No ripple: every brick stays asleep, so the asleep mean is exactly 324 and nothing wakes.
+// (#747) No ripple: every brick stays asleep, so the asleep mean is exactly 324 and nothing wakes; the tail asserts
+// (60 ticks, all asleep) hold too.
 TEST(FluidCpuBench, AsleepStillSceneStaysAsleepAndConserves) {
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep-still");
@@ -5776,6 +5801,9 @@ TEST(FluidCpuBench, AsleepStillSceneStaysAsleepAndConserves) {
     EXPECT_EQ(r.ms.size(), (size_t)60);
     EXPECT_DOUBLE_EQ(gCpuBenchCensus.asleepMean, 324.0);
     EXPECT_DOUBLE_EQ(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean, 0.0);
+    EXPECT_EQ(gCpuBenchCensus.tailTicks, 60); // fewer ticks than the ring: it holds every tick of the run
+    EXPECT_EQ(gCpuBenchCensus.finalAwake, 0); // still pond: nothing wakes
+    EXPECT_DOUBLE_EQ(gCpuBenchCensus.tailAsleepMean, 324.0);
 #ifdef _WIN32
     _putenv("RAYLIBGAME_BENCH_SCENE=");
 #else
