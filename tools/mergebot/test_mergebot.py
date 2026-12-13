@@ -328,5 +328,40 @@ class PcStopRerun(unittest.TestCase):
         self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
 
 
+class LaneOwner(unittest.TestCase):
+    """(#4055) A notice goes to the lane that owns the PR, not "dewey"."""
+    def test_resolution_order(self):
+        self.assertEqual(mb.lane_owner({"number": 7, "head": {"ref": "p2-7"}}, ["coordinator-3"]), "coordinator-3")
+        self.assertEqual(mb.lane_owner({"number": 8, "head": {"ref": "p2-8-batch2"}}), "coordinator-2")
+        self.assertEqual(mb.lane_owner({"number": 9, "head": {"ref": "delegate-p2-9"}}), "coordinator-2")
+        self.assertEqual(mb.lane_owner({"number": 10, "head": {"ref": "fix-widget"}}), "dewey")
+
+    def test_task_lanes_for(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE tasks(id INTEGER, lane TEXT, links TEXT)")
+            c.executemany("INSERT INTO tasks(lane, links) VALUES (?,?)",
+                          [("coordinator-3", '{"pr": 7}'), ("coordinator-1", '{"pr": 8}'),
+                           ("coordinator-2", "not json"), ("coordinator-4", '{"pr": 7}')])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-3", "coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(9), [])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_post_once_routes(self):
+        posts, saved = [], mb.board_post
+        mb.board_post = lambda s, b, t="dewey": posts.append(t)
+        try:
+            mb.post_once({"posted": []}, "7:abc:conflict", "subj", "body", "coordinator-2")
+            self.assertEqual(posts, ["coordinator-2"])
+        finally:
+            mb.board_post = saved
+
+
 if __name__ == "__main__":
     unittest.main()

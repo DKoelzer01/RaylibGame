@@ -66,7 +66,7 @@ def save_state(s):
     os.replace(STATE + ".tmp", STATE)
 
 
-def board_post(subject, body):
+def board_post(subject, body, to="dewey"):
     """Same store board_post in server.py writes: messages + message_reads in the MCP sqlite db."""
     if DRY:
         log("would post to board:", subject)
@@ -76,7 +76,7 @@ def board_post(subject, body):
         with c:
             now = time.time()
             cur = c.execute("INSERT INTO messages(sender,recipient,subject,body,reply_to,created) VALUES (?,?,?,?,?,?)",
-                            ("mergebot", "dewey", subject, body, None, now))
+                            ("mergebot", to, subject, body, None, now))
             c.execute("INSERT OR IGNORE INTO message_reads VALUES (?,?,?)", (cur.lastrowid, "mergebot", now))
     finally:
         c.close()
@@ -307,10 +307,47 @@ def handle_stack(pr, state):
     log("#%s: update-branch done" % n)
 
 
-def post_once(state, key, subject, body):
+# (#4055) a lane post wakes that lane's coordinator (sessions.md "Board delivery"); "dewey" wakes nobody.
+LANE_RE = re.compile(r"(?:^|-)p([1-4])-")  # e.g. "p2-122", "delegate-p2-3893"
+
+
+def lane_owner(pr, task_lanes=()):
+    """Recipient of a notice about pr (#4055): 1. a lane task linking it; 2. branch prefix p1-..p4- -> coordinator-N; 3. else "dewey"."""
+    for lane in task_lanes:
+        if lane:
+            return lane
+    m = LANE_RE.search((pr.get("head") or {}).get("ref") or "")
+    return "coordinator-" + m.group(1) if m else "dewey"
+
+
+def task_lanes_for(pr_number):
+    """Lanes of the BOARD_DB tasks whose links carry pr=pr_number (#4055), in task order; [] when none or unreadable (read-only: never creates it)."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % BOARD_DB, uri=True, timeout=10)
+        try:
+            rows = c.execute("SELECT lane, links FROM tasks").fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return []
+    lanes = []
+    for lane, links in rows:
+        try:
+            d = json.loads(links) if isinstance(links, str) else (links or {})
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if lane and d.get("pr") == pr_number and lane not in lanes:
+            lanes.append(lane)
+    return lanes
+
+
+def post_once(state, key, subject, body, to=None):
     if key in state["posted"]:
         return
-    board_post(subject, body)
+    if to is None:  # existing tests patch a 2-arg board_post
+        board_post(subject, body)
+    else:
+        board_post(subject, body, to)
     if not DRY:
         state["posted"].append(key)
 
@@ -376,6 +413,7 @@ def cycle(method, state):
                             else:
                                 req("PUT", "/repos/%s/pulls/%s/merge" % (REPO, n), {"merge_method": method.lower(), "sha": sha})
                                 log("#%s: merged now (%s, %s, CI ok green) into %s" % (n, method, st, base))
+            owner = lane_owner(pr, task_lanes_for(n))  # (#4055)
             names, ci_failed = failing_checks(sha)
             if ci_failed:
                 rs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=1" % (REPO, sha))["workflow_runs"]
@@ -385,10 +423,10 @@ def cycle(method, state):
                     ci_failed = False
             if ci_failed:
                 post_once(state, "%s:%s:ci" % (n, sha), "mergebot: #%s %s: CI red (%s)" % (n, pr["title"], ", ".join(names)),
-                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)))
+                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)), owner)
             if req("GET", "/repos/%s/pulls/%s" % (REPO, n)).get("mergeable_state") == "dirty":
                 post_once(state, "%s:%s:conflict" % (n, sha), "mergebot: #%s %s: conflicts with %s" % (n, pr["title"], base),
-                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]))
+                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]), owner)
         except Exception as e:
             log("#%s: error %s" % (n, e))
 
