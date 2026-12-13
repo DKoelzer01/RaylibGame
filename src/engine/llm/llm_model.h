@@ -11,6 +11,8 @@
 #include "llm/llm_quant.h"
 #include "llm/llm_sampler.h"
 
+class LlmPool;
+
 enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
 
 struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowLen = 0, rows = 0, rowBytes = 0; };
@@ -49,10 +51,12 @@ void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8 = false
 void Llm_KvTruncate(LlmKv* kv, uint32_t len);
 // cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
-bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr, LlmPool* pool = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
 // Batched prefill: one pass feeds every prompt token as a row of ONE sequence and writes K/V into the cache; bit-identical to the token-by-token Llm_ForwardToken loop. False on bad args or a position that does not fit, or when cancel is set (cache untouched, kv->len unchanged).
-bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr, LlmPool* pool = nullptr);
 // R rows, one decode step each: row r feeds tokens[r] into (*kvs)[r] with adapter adapters[adapterIds[r]-1]; id 0 = none.
 bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
                      const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
