@@ -1,0 +1,34 @@
+#pragma once
+// Zero-shot trader-v1 eval (#3216): prompt = case.player encoded raw (LlmEngineRun encodes only the last user message); grammar = trade_reply schema over case.ctx.
+#include <cstdint>
+#include <cstddef>
+#include <string>
+#include <vector>
+#include "llm/aieval.h"
+#include "llm/aievalrun.h"
+#include "llm/aischema.h"
+#include "llm/llm_adapter.h"
+#include "llm/llm_format.h"
+#include "llm/llm_gmask.h"
+#include "llm/llm_model.h"
+#include "llm/llm_tokenizer.h"
+
+const uint32_t kAiEvalMaxNew = 128;  // Trader_RequestTrade's maxTokens
+
+// RbmFile's buf is not owned (llm_format.h:35): keep the engine alive while in use.
+struct AiEvalEngine {
+    std::vector<uint8_t> rbmBytes;
+    std::vector<uint8_t> rbaBytes;
+    RbmFile file;
+    LlmModel model;
+    LlmTokenizer tok;
+    LlmAdapter adapter;
+    bool hasAdapter = false;
+    AiSchema schema;  // "trade_reply"
+    GTrie trie;
+};
+
+bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err);
+bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr);
+bool AiEval_WriteResults(const std::string& outPath, const std::vector<AiEvalResult>& results, std::string* err);
+bool AiEval_RunToFile(const AiEvalEngine& e, const std::vector<AiEvalCase>& cases, const std::string& outPath, AiEvalRunOut* out, std::string* err);

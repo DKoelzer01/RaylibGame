@@ -21,11 +21,19 @@ namespace FluidKernel {
 struct Vec4 { float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f; };
 float HalfRound(float f); // tests (#968): a float through IEEE half (nearest even), as the CPU kernel stores face flows
 
+// Film evaporation depth (#3681, ruling 2026-12-12): a GUESS, tunable. Metres.
+inline constexpr float kFilmEvapDepth = 0.02f;
+
 struct Params {
     int minSpread[8] = {}, visc[8] = {};
     float frictionLin[8] = {}, frictionQuad[8] = {};
     float dt = 1.0f / 120.0f;
     bool evaporate = false;
+    // Film evaporation (#3681): host-set on the evap fire substeps; a resting wet cell below
+    // filmEvapUnits loses its whole fill. Gated by RAYLIBGAME_FILM_EVAP in fluid.cpp; minSpread
+    // thinning keeps running beside it. No wall clock, no per-cell timer.
+    bool filmEvap = false;
+    int filmEvapUnits = 20; // fill units at 0.25 m cells; setCell rescales
     // The cell edge (m, W4c #642): fill units per m^3 (units) and per metre of height (hu); the column depth looks this many
     // cells down (columnCells, ~8 m). Set with setCell.
     float cellSize = 1.0f, units = 255.0f, hu = 255.0f;
@@ -58,6 +66,7 @@ struct Params {
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));
+        filmEvapUnits = (int)(kFilmEvapDepth * hu + 0.5f);
     }
 };
 

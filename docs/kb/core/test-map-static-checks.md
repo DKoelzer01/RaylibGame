@@ -32,8 +32,9 @@ twice; 13 is missing from its header; .github/CI.md and `reservation_clash.sh`'s
 | 12 | art assets: LFS pointers, budgets, licences | error |
 | 13 | self-tests of `tools/ci/mark_failures.sh` (#2468) | error |
 | 14 | src/engine includes no game code (`core.engine-boundary`) | error |
+| 16 | self-tests of `tools/ci/save_summary.sh` (`save_summary.tests.sh`, #4058) | error |
 
-Every "error" row makes the job exit 1 (checks 9-14 too: the header's exit-code line is out of date). Checks 9 and 11
+Every "error" row makes the job exit 1 (checks 9-16 too: the header's exit-code line is out of date). Checks 9 and 11
 only warn about lines older than BASE; a dated line past its date (8, 10) is a warning.
 
 Before review or the `ready` label run `tools/ci/prereview.sh [BASE]`: scope, diff size, CR in `.sh` files (a blocker),

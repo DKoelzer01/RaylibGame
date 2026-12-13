@@ -32,7 +32,7 @@ node batteries        | Batteries                   | tier 4 | core            |
 node basic_macerator  | Basic macerator x1.5        | tier 4 | core              | units 30 | time 15 | packs steam_pack lv_pack | needs lv_power | unlocks machine:macerator
 node rifles           | Rifles and repeaters        | tier 4 | branch combat   | units 30 | time 15 | packs steam_pack lv_pack | needs gunpowder | unlocks recipe:rifle
 node dynamite         | Dynamite (~5 m)             | tier 4 | branch mining   | units 30 | time 15 | packs steam_pack lv_pack | needs blasting_powder | unlocks recipe:dynamite
-node filters          | Filters and splitters       | tier 4 | branch logistics | units 30 | time 15 | packs steam_pack lv_pack | needs chutes | unlocks machine:splitter
+node filters | Filters and splitters | tier 4 | branch logistics | units 30 | time 15 | packs steam_pack lv_pack | needs chutes | unlocks machine:splitter recipe:tube
 node overclocking_1   | Overclocking I              | tier 4 | branch efficiency | units 40 | time 15 | packs steam_pack lv_pack | needs basic_circuits | unlocks recipe:overclocker
 node mana_dynamo      | Mana dynamo and scholar's ward | tier 4 | branch magic | units 30 | time 15 | packs steam_pack lv_pack | needs resonance_tuning | unlocks machine:mana_dynamo | tome insight
 

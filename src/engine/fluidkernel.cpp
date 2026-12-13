@@ -1,6 +1,7 @@
 #include "fluidkernel.h"
 #include "jobsystem.h"
 #include "world.h"
+#include "utils/cputhreads.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -14,6 +15,8 @@ namespace FluidKernel {
 
 constexpr float kMatchPlan = 3.0f; // column pairs planning fewer units a substep carry only the momentum they moved (#855)
 constexpr int kCarryOne = 16384; // #2762: one fill unit in the carry's fixed point (2^14)
+static const bool advectQ = EnvFlag("FLUID_ADVECT_Q"); // #680 A/B: the discharge blend (colPair)
+static const bool quarter = EnvFlag("FLUID_COL_QUARTER"); // #680 A/B: the old quarter limit (colPair)
 
 void Grid::resize(int slots) {
     a.assign((size_t)slots * 4096, 0u); b.assign((size_t)slots * 4096, 0u);
@@ -32,6 +35,7 @@ namespace {
 
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
+bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -121,14 +125,15 @@ struct Pass {
         int32_t h = 255, hc = INT32_MIN / 2; // h: the open maximum (unmarked sources), hc: the confined one
         const bool meCapped = capped(slot * 4096 + x + 16 * y + 256 * z);
         auto take = [&](int32_t v, bool marked) { (marked ? hc : h) = std::max(marked ? hc : h, v); };
+        int gnOf[6]; bool pnOf[6]; int faceOf[6]; // (#747) Bit-identical reuse: neighbour() is pure, so the wake loop reads the head loop's lookups instead of refetching them.
         for (int k = 0; k < 6; ++k) {
             const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
-            bool pn; int face;
-            const int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
+            gnOf[k] = neighbour(slot, x, y, z, dx, dy, dz, pnOf[k], faceOf[k]);
+            const int gn = gnOf[k];
             if (gn < 0 || !sameWater(inC[gn], kind)) continue;
-            const int32_t hn = headPrev(gn, pn);
-            if (dz > 0) take(hn + 255, confinedPrev(gn, pn));
-            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) take(hn - 256, confinedPrev(gn, pn)); }
+            const int32_t hn = headPrev(gn, pnOf[k]);
+            if (dz > 0) take(hn + 255, confinedPrev(gn, pnOf[k]));
+            else if (dz < 0) { if (F(inC[gn]) >= CAP(inC[gn])) take(hn - 256, confinedPrev(gn, pnOf[k])); }
             // Sideways only through confined water: into or out of a capped cell. Between two open cells (a channel, a pond)
             // the ordinary flow levels the water; a head carried along an open channel at 1 unit a cell, while its bed drops
             // a row at a time, pushed water up and held falls in moving streams (the leak drained slow, a spring's trench
@@ -141,13 +146,12 @@ struct Pass {
         // column pairs ask): resting water used to sleep before the pressure crossed it, and a covered tunnel never passed it.
         for (int k = 0; k < 6; ++k) {
             const int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0, dz = k == 4 ? -1 : k == 5 ? 1 : 0;
-            bool pn; int face;
-            const int gn = neighbour(slot, x, y, z, dx, dy, dz, pn, face);
-            if (gn < 0 || pn || !sameWater(inC[gn], kind)) continue;
+            const int gn = gnOf[k];
+            if (gn < 0 || pnOf[k] || !sameWater(inC[gn], kind)) continue;
             if (dz == 0 && !meCapped && !capped(gn)) continue; // (no sideways head between open cells)
             const bool nFull = F(inC[gn]) >= CAP(inC[gn]);
             const int32_t want = dz > 0 ? h - 256 : dz < 0 ? h + 255 : h - 1; // what this cell would give it
-            if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + face);
+            if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + faceOf[k]);
         }
         return confined ? (h | kConfined) : h;
     }
@@ -362,6 +366,12 @@ struct Pass {
     // room over it too), with their rows; ok when the cells it changes are in processed slots (the apply pass runs only there).
     // topRow / headRow: their rows over the reference row (the move pass walks back to them, #680 GPU layout).
     struct ColRun { int bottom = -1, top = -1, below = -1, head = -1; int bed = 0, surf = 0; int topRow = 0, headRow = 0; bool ok = false; };
+    struct Side { int cell = -1; bool proc = false; int face = -1; }; // one side's neighbour (#747)
+    Side sideOf(int s, int x, int y, int z, int dx, int dy) const {
+        Side sd;
+        sd.cell = neighbour(s, x, y, z, dx, dy, 0, sd.proc, sd.face);
+        return sd;
+    }
     ColRun runUp(int bottom, int rowOffset) const {
         ColRun r;
         const uint32_t kind = KIND(inC[bottom]);
@@ -436,7 +446,8 @@ struct Pass {
     // g.delta and returns the new Q (+: from this run toward the neighbour). A wet pair belongs to the -x / -y side's run.
     // k: the pair's slot in the run's record (0 +x, 1 +y, 2 -x, 3 -y); planned: the units it plans to move (0: none).
     // A: this run (runUp(gi, 0)), walked once for its four pairs (#747: each pair walked it again).
-    float colPair(int gi, const ColRun& A, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
+    // side / opp: this side's and the far side's neighbour, looked up once per bottom cell by cell() (#747).
+    float colPair(int gi, const ColRun& A, int s, const Side& side, const Side& opp, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
         planned = 0.0f;
         const size_t ci = (size_t)4 * gi + k; // #2762: this pair's carry, cleared here so every early return below leaves it 0
         int carryIn = 0;
@@ -444,20 +455,21 @@ struct Pass {
         const uint32_t c = inC[gi];
         const uint32_t kind = KIND(c);
         if (!A.ok) return 0.0f;
-        int s, x, y, z;
-        cellPos(gi, s, x, y, z);
-        bool pn; int face;
-        const int nb = neighbour(s, x, y, z, dx, dy, 0, pn, face);
-        if (nb < 0) { if (face >= 0 && F(c) >= (uint32_t)p.minSpread[kind]) g.flags[s] |= 1u << (1 + face); return 0.0f; }
+        const int minSp = p.minSpread[kind]; // #747: hoisted; read four times below
+        const int nb = side.cell; // #747: hoisted to cell()
+        if (nb < 0) { if (side.face >= 0 && F(c) >= (uint32_t)minSp) g.flags[s] |= 1u << (1 + side.face); return 0.0f; }
         // A sleeping neighbour brick (its cells are packed, read only): woken when water would move between the two (without
         // that a hole cut into a wall or a channel beyond it stayed asleep and the outflow started late, #680), not by resting
         // water beside it - asking every substep woke every neighbour of an awake brick and no pond ever slept (#855).
-        const bool sleepNb = !pn;
+        const bool sleepNb = !side.proc;
         const int topRows = (A.surf + 254) / 255; // rows A's water reaches over its bottom row
         ColRun B;
         bool wet = false, spill = false;
         int takerSpill = -1;
         const uint32_t n0 = inC[nb];
+        // #747: a wet pair belongs to the -x / -y side's run: the -side pair (owner false) returns 0 at "wet && !owner"
+        // below, and the wet walk and its runUp between here and there are pure reads - return 0 now, without the walk.
+        if (!owner && !sleepNb && waterOf(n0, kind)) return 0.0f;
         if (FL(n0) & SOLID) {
             int cur = nb, k = 0;
             bool pr = true;
@@ -468,7 +480,7 @@ struct Pass {
                 if (!(FL(inC[cur]) & SOLID)) break;
             }
             if (FL(inC[cur]) & SOLID) { return 0.0f; } // a wall over A's water
-            if (waterOf(inC[cur], kind)) { B = runUp(cur, k); wet = true; }
+            if (waterOf(inC[cur], kind)) { wet = true; if (owner || sleepNb) B = runUp(cur, k); } // #747: the -side pair returns 0 at wet && !owner with B never read
             else if (F(inC[cur]) > 0u) return 0.0f;          // another fluid
             else {                                           // a dry floor higher than A's bed
                 B.bottom = B.top = B.head = cur;
@@ -499,7 +511,7 @@ struct Pass {
             spill = true; takerSpill = nb;                   // air beside A's bottom: over the edge (it falls from there)
         }
         if (sleepNb) {
-            if (face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + face);
+            if (side.face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + side.face);
             return 0.0f;
         }
         if (wet && !owner) { return 0.0f; }
@@ -514,20 +526,20 @@ struct Pass {
         const int surfU = aUp ? A.surf : surfB, surfD = aUp ? surfB : A.surf;
         const int h = surfU - bedMax, dH = surfU - std::max(surfD, bedMax);
         const float hm = (float)h / p.hu, dHm = (float)dH / p.hu;
+        const float hmS = std::max(hm, 0.02f); // #747: hoisted; computed three times below
         float q = qPrev;
-        if (h >= p.minSpread[kind] && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
+        if (h >= minSp && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
         if (!wet && q < 0.0f) q = 0.0f;                      // a dry or lower neighbour never gives back
-        if (h < p.minSpread[kind]) q = 0.0f;                 // films rest
+        if (h < minSp) q = 0.0f;                 // films rest
         // Momentum is carried with the water (upwind advection, -u dQ/dx): a pair's flow eases toward the flow of the pair
         // upstream of it at u / cs a second. Without it water arriving in a column brought no momentum into the next pair,
         // which had to be pushed from rest by a rising surface: the front piled into a mound and crawled (#680).
-        if (p.advect && h >= p.minSpread[kind]) { // also from rest: a front is pushed by the water behind it
+        if (p.advect && h >= minSp) { // also from rest: a front is pushed by the water behind it
             const int k = dx != 0 ? 0 : 1, dir = dx + dy;  // axis; +1 toward +x / +y
             float qUp = 0.0f; bool have = false;
             const float way = q != 0.0f ? q : (aUp ? 1.0f : -1.0f); // the flow's direction (+: A gives)
             if (way > 0.0f) {                                // A gives: the pair behind A (on its far side)
-                bool pl; int fl2;
-                int lb = neighbour(s, x, y, z, -dx, -dy, 0, pl, fl2);
+                int lb = opp.cell; // #747: far side (pl, fl2 never read)
                 if (dir > 0) {
                     if (lb >= 0 && waterOf(inC[lb], kind)) {
                         for (int i = 0; i < 64; ++i) { bool pd; const int dn = stepZ(lb, -1, pd); if (dn < 0 || !waterOf(inC[dn], kind) || F(inC[dn]) < CAP(inC[dn])) break; lb = dn; }
@@ -544,19 +556,21 @@ struct Pass {
                 // never more than its discharge, the giver run's depth standing in for the upstream pair's (its true depth,
                 // the deeper of its two runs, left a thin tip no target: the front crawled). With one substep scale the
                 // dam-break's front runs 0.86x Ritter. FLUID_ADVECT_Q=1: the discharge blend (A/B).
-                static const bool advectQ = EnvFlag("FLUID_ADVECT_Q");
                 float qT = qUp;
                 if (!advectQ) {
                     const int gDepth = way > 0.0f ? A.surf - A.bed : B.surf - B.bed; // the giver run's depth (units)
                     qT *= std::min(1.0f, hm / std::max((float)gDepth / p.hu, 0.02f));
                 }
-                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * std::max(hm, 0.02f));
+                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * hmS);
                 q += std::min(1.0f, p.dt * u / p.cellSize) * (qT - q);
             }
         }
-        const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
+        // #747: a zero flow finishes as it started: fricDiv >= 1 leaves q at 0 with its sign of zero, and both
+        // returns below (carry: q == 0.0f; no carry: plan < 1.0f) return q unchanged.
+        if (q == 0.0f) return q;
+        const float speed = std::fabs(q) / (p.cellSize * hmS);
         const float damp = (p.dampLin > 0.0f && (q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
-        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
+        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / hmS);
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
         int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -586,7 +600,6 @@ struct Pass {
         // up to the whole avail / room, adds it to its giver's and taker's demand, and the move pass scales every pair by
         // min(1, avail / out, room / in): exact conservation, any order (integer atomics), no choke.
         // FLUID_COL_QUARTER=1: the old quarter limit, moved here (A/B).
-        static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
         const int units = (int)std::floor(std::min({ p.carry ? (float)want : plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
         if (units <= 0) { return q * 0.5f; }
         // A slow, nearly level pair's momentum is what it moved (#855): below kMatchPlan units a substep and 2 x wakeUnits of
@@ -614,14 +627,12 @@ struct Pass {
     }
     // A cell's new fill from the column flows: its own delta (clamped), a head's overflow from the cell below, a top's
     // shortfall taken from it when it lies under one.
-    int colApply(int gi, uint32_t c, uint32_t& kindOut) const {
+    int colApply(int gi, uint32_t c, uint32_t& kindOut, int bl, bool pb, int ab, bool pa) const {
         // A cell holding more than its room before this substep keeps it (the GPU twin can find one: a CPU change placed by
         // a mirror a tick old; clamping it deleted the excess). The overflow passed up counts only what this substep's flows
         // push past that bound. On the CPU no cell is over its room, so this changes nothing here.
         const int f = (int)F(c), cap = std::max((int)CAP(c), (int)F(c));
         int nf = std::clamp(f + g.delta[gi], 0, cap);
-        bool pb, pa;
-        const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
         // Only processed cells move water (an unprocessed brick's scratch holds whatever it last had: on the GPU slots persist).
         if (bl >= 0 && pb) {
             const uint32_t b = inC[bl];
@@ -660,11 +671,13 @@ struct Pass {
             // river stayed dry); the pair's source rules keep it to giving into dug cells only, and it holds its level.
             if (bottom) {
                 const Vec4 P = g.faceP[gi];
+                const Side sides[4] = { sideOf(slot, x, y, z, 1, 0), sideOf(slot, x, y, z, 0, 1),
+                                        sideOf(slot, x, y, z, -1, 0), sideOf(slot, x, y, z, 0, -1) };
                 const ColRun A = runUp(gi, 0);
-                Q.x = colPair(gi, A, 1, 0, P.x, true, 0, U.x);
-                Q.y = colPair(gi, A, 0, 1, P.y, true, 1, U.y);
-                Q.z = colPair(gi, A, -1, 0, P.z, false, 2, U.z);
-                Q.w = colPair(gi, A, 0, -1, P.w, false, 3, U.w);
+                Q.x = colPair(gi, A, slot, sides[0], sides[2], 1, 0, P.x, true, 0, U.x);
+                Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
+                Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
+                Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
@@ -766,12 +779,25 @@ struct Pass {
             // Column-pair flow (#680): the planned units, a head's overflow and a top's shortfall.
             g.faceP[gi] = H(g.faceN[(size_t)2 * gi]);
             uint32_t inKind = kind;
-            int nf = colApply(gi, c, inKind);
+            bool pb, pa;
+            const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
+            // (#747) Bit-identical: delta[gi]==0 keeps nf==f, outC[gi]==c makes the writes no-ops; markWet still runs.
+            const bool quiet = gApplyFast && outC[gi] == c && g.delta[gi] == 0
+                && !(fl & (SOURCE | SINK))
+                && (bl < 0 || !pb || g.delta[bl] <= 0) && (ab < 0 || !pa || g.delta[ab] >= 0)
+                && (!p.evaporate || f == 0 || f >= p.minSpread[kind])
+                && (!p.filmEvap || f == 0 || f >= p.filmEvapUnits); // film evaporation (#3681) reaches past minSpread
+            if (quiet) {
+                if (f > 0) markWet(slot, local);
+                return;
+            }
+            int nf = colApply(gi, c, inKind, bl, pb, ab, pa);
             // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
             // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
             if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
             if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c)); // a sink's net intake (#656, #875: the columns counted none)
             if (fl & SOURCE) nf = (int)TG(c);
+            else if (p.filmEvap && nf > 0 && nf < p.filmEvapUnits && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = 0; // films below the depth evaporate (#3681)
             else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && g.delta[gi] == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
             // Changed against the cell before this substep (A, as the face rules compare), not after the vertical pass: water
             // that only fell inside a brick left it unflagged, so the unpack skipped it and the fall was lost (#680: the leak
@@ -783,6 +809,15 @@ struct Pass {
         }
         float mine[4];
         outward(gi, mine);
+        // (#747) Bit-identical: mine all zero -> applied stays empty (H(0.0f)==0.0f, #968), nf stays f.
+        const bool quiet = gApplyFast && outC[gi] == c && !(fl & (SOURCE | SINK))
+            && f < p.minSpread[kind] && (!p.evaporate || f == 0) && (!p.filmEvap || f == 0)
+            && mine[0] == 0.0f && mine[1] == 0.0f && mine[2] == 0.0f && mine[3] == 0.0f;
+        if (quiet) {
+            g.faceP[gi] = Vec4{};
+            if (f > 0) markWet(slot, local);
+            return;
+        }
         float myScale = -1.0f; // computed when a face first needs them (#669)
         int myRoom = -1;
         int net = 0;
@@ -831,6 +866,7 @@ struct Pass {
         // counts against.
         if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) g.sinkOut[slot] += (uint32_t)(nf - (int)TG(c));
         if (fl & SOURCE) nf = (int)TG(c);
+        else if (p.filmEvap && nf > 0 && nf < p.filmEvapUnits && moving == 0u && onGround(slot, x, y, z)) nf = 0; // films below the depth evaporate (#3681)
         else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && moving == 0u && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
         const uint32_t old = outC[gi];
         const uint32_t res = Pack((uint32_t)nf, (fl & 31u) | (kind << 5), c);
@@ -853,7 +889,7 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     const Pass ps{ g, p, pass, in, out };
     const int n = (int)list.size();
     if (n == 0) return;
-    const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(n, CpuThreads()));
     std::vector<double> busy; // #747 census: per-slot busy ms while gPassTiming, empty otherwise
     auto run = [&ps, &list, &g, &busy, n, parts](int part) {
         const bool t = !busy.empty(); // each list position i is owned by exactly one part (the i += parts split), so busy[i] writes never race
@@ -889,11 +925,13 @@ void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyM
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
     // without asking whether they are processed), then per processed slot its face records and its wet groups.
-    std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0);
     const int n = (int)list.size();
-    if (n == 0) { g.groupsFull = false; return; }
-    const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
-    auto run = [&g, &list, n, parts](int part) {
+    if (n == 0) { std::fill(g.delta.begin(), g.delta.begin() + (size_t)slots * 4096, 0); g.groupsFull = false; return; }
+    const int parts = std::max(1, std::min(n, CpuThreads()));
+    auto run = [&g, &list, n, parts, slots](int part) {
+        const size_t lo = (size_t)slots * (size_t)part / (size_t)parts * 4096;       // (#747) the delta zero-fill rides
+        const size_t hi = (size_t)slots * (size_t)(part + 1) / (size_t)parts * 4096; // the fan-out: one contiguous
+        std::fill(g.delta.begin() + lo, g.delta.begin() + hi, 0);                    // slot slice (4096 cells each) per part
         for (int i = part; i < n; i += parts) {
             const int s = list[i];
             std::fill(g.faceN.begin() + (size_t)s * 4096 * 2, g.faceN.begin() + (size_t)(s + 1) * 4096 * 2, Vec4{});
@@ -947,6 +985,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
         }
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
+    gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1114,6 +1153,55 @@ TEST(FluidKernel, DryCellSkipIsBitIdentical) {
     for (size_t i = 0; i < skip.prN.size(); ++i) ASSERT_EQ(skip.prN[i], full.prN[i]) << "prN " << i;
     EXPECT_EQ(skip.flags[0], full.flags[0]);
     EXPECT_EQ(skip.flags[1], full.flags[1]);
+}
+
+// (#747) apply fast path identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_APPLY_FAST=0 vs unset, column and face modes, DamBreak rig.
+TEST(FluidKernel, ApplyFastIsBitIdentical) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setApplyFast = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_APPLY_FAST";
+    const std::string saved = getenv(name) ? getenv(name) : "1"; // a copy: putenv may move the environment's strings
+    auto runRig = [name, &setApplyFast](bool fast, bool columns) -> Grid {
+        setApplyFast(name, fast ? "1" : "0");
+        Params p = WaterParams();
+        p.evaporate = true;
+        p.filmEvap = true; // films of 10..19 units (past minSpread, under filmEvapUnits) must still evaporate
+        p.columns = columns;
+        Grid g = DamBreak(3, true);
+        for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        for (int y = 0; y < 16; ++y) for (int x = 4; x < 16; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, 1)] = Cell(12); // a uniform film at rest (a lone film would spread first)
+        g.b = g.a;
+        RunSubsteps(g, p, 60);
+        return g;
+    };
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool columns = mode == 0;
+        const Grid off = runRig(false, columns);
+        const Grid on = runRig(true, columns);
+        setApplyFast(name, saved.c_str()); // "1" is the default (on)
+        const char* m = columns ? "col." : "face.";
+        ASSERT_EQ(off.a[(size_t)2 * 4096 + Idx(10, 8, 1)] & 255u, 0u) << m << "the seeded film evaporated (else the rig is vacuous)";
+        ASSERT_EQ(on.a, off.a) << m << "a";
+        ASSERT_EQ(on.b, off.b) << m << "b";
+        ASSERT_EQ(on.pr, off.pr) << m << "pr";
+        ASSERT_EQ(on.carry, off.carry) << m << "carry";
+        ASSERT_EQ(on.flags, off.flags) << m << "flags";
+        ASSERT_EQ(on.gmask, off.gmask) << m << "gmask";
+        for (size_t i = 0; i < off.faceP.size(); ++i) {
+            ASSERT_EQ(on.faceP[i].x, off.faceP[i].x) << m << "faceP[" << i << "].x";
+            ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
+            ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
+            ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
 }
 
 // A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
@@ -1557,5 +1645,68 @@ TEST(FluidKernel, SolidCellFacePStaysZero) {
         EXPECT_EQ(0, memcmp(&g.faceP[i], &zero, sizeof(Vec4))) << "solid cell " << i << " carries face momentum";
     }
     EXPECT_GT(solidSeen, 0) << "fixture has no solid cells; the check would be vacuous";
+}
+
+// (#747) The headNow reuse is bit-identical: a falling column over the dam pool, 60 substeps, and the FNV-1a 64
+// hash of every cell (g.a) and head (g.pr) equals the hash the unchanged kernel recorded. A guard: it passes
+// on the base too by design (precedent: SolidCellFacePStaysZero).
+TEST(FluidKernel, HeadNowReuseKeepsTheSimHash) {
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(2, true); // pool in brick 0 (x 0..7, z 1..11), solid floor per brick, no dam
+    for (int z = 8; z < 16; ++z) g.a[(size_t)1 * 4096 + Idx(12, 8, z)] = Cell(255); // falling column, brick 1
+    g.b = g.a;
+    RunSubsteps(g, p, 60);
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
+}
+// (#747) The delta zero-fill moved into BeginTick's fan-out is bit-identical: after BeginTick every delta cell in
+// [0, slots * 4096) is zero, including slots the list does not name; then one tick (3 substeps) over a 4-brick
+// DamBreak scene and the FNV-1a hash of every cell (g.a) and head (g.pr). A guard: the pinned hash passes on the
+// base too by design (precedent: HeadNowReuseKeepsTheSimHash, SolidCellFacePStaysZero) - the change moves no bit.
+TEST(FluidKernel, BeginTickDeltaFillIsBitIdentical) {
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(4, false);
+    const std::vector<int> list = AllSlots(4);
+    std::fill(g.delta.begin(), g.delta.begin() + (size_t)4 * 4096, 7); // dirty first: the slices must cover every cell
+    BeginTick(g, list, 4);
+    for (size_t i = 0; i < (size_t)4 * 4096; ++i) ASSERT_EQ(0, g.delta[i]) << "delta cell " << i << " not zeroed";
+    for (int k = 0; k < 3; ++k) Substep(g, p, list);
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 665546769507321091ull) << "hash of g.a and g.pr after one tick";
+}
+// Film evaporation (#3681): a uniform 10-unit film rests on the floor.
+static Grid FilmGrid(int fill) {
+    Grid g;
+    g.resize(1);
+    g.processed[0] = 1;
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) g.a[Idx(x, y, 0)] = Cell(0, kSolidFlag);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y) g.a[Idx(x, y, 1)] = Cell((uint32_t)fill);
+    g.b = g.a;
+    return g;
+}
+
+TEST(FluidKernel, FilmBelowTheDepthEvaporatesAndTheSwitchKeepsIt) {
+    Params p = WaterParams();
+    EXPECT_EQ(p.filmEvapUnits, 20);
+    p.filmEvap = false;
+    Grid g = FilmGrid(10);
+    RunSubsteps(g, p, 30); // the uniform film rests; old rule: 10 is not < minSpread 10
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 10u) << "cell " << x << ", " << y;
+    p.filmEvap = true;
+    g = FilmGrid(10);
+    RunSubsteps(g, p, 30);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 0u) << "cell " << x << ", " << y;
+    g = FilmGrid(25); // the depth gates it
+    RunSubsteps(g, p, 30);
+    for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
+        EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 25u) << "cell " << x << ", " << y;
 }
 #endif

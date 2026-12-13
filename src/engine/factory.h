@@ -104,6 +104,10 @@ struct FactoryStats {
     double meanTickMs = 0.0, p99TickMs = 0.0, worstRecentMs = 0.0, cmdMs = 0.0, tickOnlyMs = 0.0, viewMs = 0.0;
 };
 
+// (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
+struct FactoryLayoutStats { long layoutPartsScanned = 0; };
+FactoryLayoutStats& Factory_LayoutStats();
+
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
 // used by machines (crafts, fuel burnt) and put in and taken out by players, per minute over a window and in total; per
 // machine kind: how many there are, their status now, ticks spent in each status, EU made and used per tick.
@@ -223,9 +227,9 @@ namespace Factory {
     void TakeSlotToCursor(uint64_t bodyId, uint32_t plotId, int part, int slot, int which, int count, uint32_t to = 0);
     // (#862) `count` of item into one storage slot of a chest (empty, or the same item up to its cap), as a held stack is put
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
-    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more
-    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record
-    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data); // (#854) the one set (a joined client puts a server take on the cursor)
+    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more; fresh (#3802): ticks the sending stack carries, -1 = untracked
+    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data, int64_t fresh)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record; fresh (#3802): ticks the stack carries, -1 = untracked
+    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data, int64_t fresh); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
@@ -247,6 +251,10 @@ namespace Factory {
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();
+    // (#3699) Per-region checksums of the simulated state, sorted by (body, plot): each plot's StateHash (machines,
+    // item networks, shafts, belts, drills) mixed with its power nets' layout state (voltage, machine count). Between
+    // ticks. Slice 1 of #3699 (host-local): the per-region half of the desync table.
+    std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> RegionHashes();
     void SetSpeed(int multiplier);                   // tests: run the 20 Hz clock this many times faster
     // Saves: machine contents per body index (the plots themselves are saved with the body).
     void Save(FILE* f, uint64_t bodyId);

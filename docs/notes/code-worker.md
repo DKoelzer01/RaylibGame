@@ -34,12 +34,16 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
   - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
     sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
     a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
-    model is down or art-mode is on (jobs fail then), a one-line fix to code_worker's own output or to docs, or a hook or PowerShell script change whose tests run only on the PC (`hook-tests`).
+    model is down or art-mode is on (jobs fail then), a one-line fix to code_worker's own output or to docs, or a hook or PowerShell script change whose tests run only on the PC (`hook-tests`),
+    or a pure keep-both merge-conflict join while merging staging into a branch (`merge-join`, user 2026-12-13): keep
+    both sides as they are, with no other change, under a code slot. A conflict that needs new code goes back to a
+    delegate. CI tests the result.
     Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
-    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests. Off: RAYLIBGAME_EDIT_GUARD=0.
+    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join. Off: RAYLIBGAME_EDIT_GUARD=0.
   - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
   - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
     splits, queueing, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude reviews"); subagents
-    review the results only (#3623); Haiku runs only mechanical gates; code_worker writes the code.
+    review the results only (#3623); Haiku runs the mechanical gates, and reviews docs-only, test-only and all-clear
+    batches (sessions.md, "Review subagent model by batch", user 2026-12-13); code_worker writes the code.
   Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.

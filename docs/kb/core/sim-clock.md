@@ -13,12 +13,13 @@ verified: 2026-12-04 b86e3ffe Coordinator
 status: reviewed
 ---
 **The clock** (src/engine/simclock.h)
-- `kSimHz = 60`; `SimDt()` = 1/60 s; `SimTick()` = steps run since start; `SimTime()` = `gSimTick / 60` (seconds).
+- `kSimHz` steps a second; `SimDt()` = 1/`kSimHz` s; `SimTick()` = steps run since start; `SimTime()` = `gSimTick / kSimHz` (seconds).
 - Each frame main.cpp passes `GameFrameTime()` to `SimClock_BeginFrame`, runs the gameplay block as many times as it
   returns, and calls `SimClock_EndStep()` after each.
-- At most `kSimMaxSteps = 6` steps a frame: a hitch drops the rest (`gSimDropped` counts the dropped seconds, #2734).
+- At most `kSimMaxSteps` steps a frame: a hitch drops the rest (`gSimDropped` counts the dropped seconds, #2734).
+- Dropped steps make `gSimTick` diverge between machines: every consumer stamped from `SimTime()`/`SimTick()` drifts with it (fluid ticks derive from `SimTime()`: `floor((SimTime() - gLockstepOrigin) / kTickSeconds)`, fluid.cpp). Lockstep needs zero dropped steps or a deterministic re-anchor (`Fluid::LockstepAnchor`, fluid.h; scenarios call it per step).
 - `SimAlpha()` (0..1) is how far the frame is into the next step; the camera interpolates the player by it.
-- The player's 120 Hz collision substeps run inside each step.
+- The player's collision substeps run inside each step.
 - `GameFrameTime()` (world.h) is `gFixedFrameTime` when set (recording, `--fixed-dt`, scenarios), else `GetFrameTime()`.
 - `WorldTime()` (world.h): seconds of simulated world time; advances only while playing; saved; synced to clients.
   Body spin and orbits are computed from it (`angle = spinPhase + spin * WorldTime()`, worldtypes.h), so every machine
