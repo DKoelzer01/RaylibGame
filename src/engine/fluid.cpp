@@ -3941,7 +3941,7 @@ static void UpdatePartSnaps(Scene& world) {
             PROFILE_SCOPE("fluid part snaps"); // (#3564) the per-plot rebuild block
             auto it = indexOf.find(pl->id);
             const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
-            if (was && was->version == pl->version) { snap->plots.push_back(*was); ++Fluid_SnapStats().snapCopies; } // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
+            if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
             else if (!was) { // a new plot: full build, every cell noted added
                 PlotSnap ps = BuildPlotSnap(*pl);
                 for (const Int3& c : *ps.solid) NoteBucket(buckets, ps, c, true);
@@ -3958,6 +3958,7 @@ static void UpdatePartSnaps(Scene& world) {
                     for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
                 } else {
                     auto next = std::make_shared<std::unordered_set<Int3>>(*was->solid); // one copy per edit
+                    ++Fluid_SnapStats().snapCopies; // (#3564) one solid-set copy per edited plot
                     Fluid_SnapStats().snapCopiedCells += (long)was->solid->size();
                     std::unordered_set<Int3> touched; // the old set's cells under a delivered section
                     std::vector<Int3> addedCells;
