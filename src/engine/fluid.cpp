@@ -187,6 +187,8 @@ struct Brick {
     std::array<uint8_t, B3> check{}; long long checkStep = -1; // the cells a settle window ago (#366: resting water sleeps)
     long long flatSince = -1; // #2762: the stepCount when its surface last stopped being flat to within kFlatDiff (-1: no flat streak now)
     bool settled = false;           // put to sleep resting (#366): small changes (the GPU step at its edge) do not wake it
+    uint64_t censusHash = 0;   // (#747) FNV-1a of the previous tick's fill, flags and shut bytes: census-only, never saved
+    uint16_t censusStreak = 0; // (#747) consecutive ticks the hash held, saturated at 60000: census-only
     // CPU mode's dry-cell skip (#747): the wet groups of its last two substeps, kept across ticks (the kernel's masks belong
     // to slots, handed out afresh each tick). Without them a group that dried in a tick's last substep was skipped from the
     // next tick on and kept a stale momentum in its face records.
@@ -2926,6 +2928,9 @@ struct FluidCensus {
     long long cellsSolid, cellsWet, cellsDry, cellsDryWetNb, cellsActive, cellsTotal;
     long long hist[5]; // active cells per brick: 0, 1-16, 17-256, 257-1024, 1025-4096
     long long wakeFlag, wakeChanged, wakeUpload, wakeIdle, wakeOther;
+    long long stable1, stable10, stable40;             // (#747) wet bricks at streak >= 1, >= 10, >= 40 ticks
+    long long stable1Flow, stable10Flow, stable40Flow; // of those, the ones with a nonzero flow vector
+    long long stable1Film, stable10Film, stable40Film; // of those, the ones with any film cell (0 < fill < FilmMinFill)
     void Reset() { *this = FluidCensus{}; }
 };
 FluidCensus gCensus{};
@@ -2937,6 +2942,11 @@ template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
     const int parts = std::max(1, std::min(count, CpuThreads()));
     ParallelParts(WorldJobs(), parts, [&fn, count, parts](int part) { for (int i = part; i < count; i += parts) fn(i); }, -3.0f, JobTag::Fluid); // (#1671)
 }
+
+// Forward declarations for the census hook (#747): CensusCollect runs at the end of CpuTickPersistent, defined below
+void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& list, const std::vector<char>& skip, int ringStart, const uint32_t* flags);
+void FluidCensusPrint(const char* label);
+constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census prints
 
 static void CpuTickPersistent(int n) {
     ++cpuTickNo;
@@ -3157,6 +3167,13 @@ static void CpuTickPersistent(int n) {
         if (CarryOn()) std::fill(&g.carry[(size_t)i * B3 * 4], &g.carry[(size_t)i * B3 * 4] + (size_t)B3 * 4, (int16_t)0);
         b->zeroFaces = false;
     }
+    if (gFluidCensus) { // (#747) the census on the persistent path too: same read-only pass, same env switch
+        std::vector<char> skip(cpuHigh, 0);
+        for (int i = 0; i < cpuHigh; ++i) skip[i] = cpuOwners[i] ? 1 : 0;
+        for (int li = 0; li < processedCount; ++li) skip[list[li]] = 0;
+        CensusCollect(cpuOwners, list, skip, cpuHigh, g.flags.data());
+        if (gCensus.ticks % kCensusPrintEvery == 0 && !gTickTiming) FluidCensusPrint("tick"); // (!gTickTiming: the bench keeps its output to the one final block)
+    }
 }
 
 // The census (#747): one read-only pass over the tick's slots, for the RAYLIBGAME_FLUID_CENSUS A/B. It reads the bricks and
@@ -3213,6 +3230,25 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
         else if (b->upload) ++gCensus.wakeUpload;
         else if (b->idle < kSleepSteps) ++gCensus.wakeIdle;
         else ++gCensus.wakeOther;
+        // (#747) stable fill: FNV-1a of fill, flags and shut (constants as at 5461-5468), and how many ticks it held.
+        uint64_t h = 1469598103934665603ull;
+        for (int i = 0; i < B3; ++i) {
+            h = (h ^ b->fill[i]) * 1099511628211ull;
+            h = (h ^ b->flags[i]) * 1099511628211ull;
+            h = (h ^ b->shut[i]) * 1099511628211ull;
+        }
+        if (h == b->censusHash) b->censusStreak = (uint16_t)std::min((int)b->censusStreak + 1, 60000);
+        else b->censusStreak = 0;
+        b->censusHash = h;
+        if (nWet > 0) { // a solid or dry brick is not stable water
+            const bool hasFlow = !((b->faces.empty() || noFace(b->faces)) && (b->colFlow.empty() || noCurrent(b->colFlow)));
+            const int filmUnits = WaterField::FilmMinFill(); // named filmUnits: filmMin is taken at 3180 in this scope
+            bool hasFilm = false;
+            for (int i = 0; i < B3 && !hasFilm; ++i) if (!(b->flags[i] & kSolid) && b->fill[i] > 0 && b->fill[i] < filmUnits) hasFilm = true;
+            if (b->censusStreak >= 1) { ++gCensus.stable1; if (hasFlow) ++gCensus.stable1Flow; if (hasFilm) ++gCensus.stable1Film; }
+            if (b->censusStreak >= 10) { ++gCensus.stable10; if (hasFlow) ++gCensus.stable10Flow; if (hasFilm) ++gCensus.stable10Film; }
+            if (b->censusStreak >= 40) { ++gCensus.stable40; if (hasFlow) ++gCensus.stable40Flow; if (hasFilm) ++gCensus.stable40Film; }
+        }
         // What kind of brick it is (GUESS: first match wins), the solid rock and the dry one before the flow ones.
         if (nSolid == B3) { ++gCensus.clsSolid; continue; }
         if (nWet == 0) { ++gCensus.clsDry; continue; }
@@ -3248,7 +3284,6 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
     }
 }
 
-constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census prints
 // One census block on stdout (#747): printf only, no locks, every share guarded against a zero divisor (ticks,
 // processed, cellsTotal). A read of the counts CensusCollect writes.
 void FluidCensusPrint(const char* label) {
@@ -3272,6 +3307,10 @@ void FluidCensusPrint(const char* label) {
            pct((double)gCensus.wakeFlag, (double)gCensus.processed), pct((double)gCensus.wakeChanged, (double)gCensus.processed),
            pct((double)gCensus.wakeUpload, (double)gCensus.processed), pct((double)gCensus.wakeIdle, (double)gCensus.processed),
            pct((double)gCensus.wakeOther, (double)gCensus.processed));
+    printf("  stable fill (%% of processed): >=1 %6.1f (flow %6.1f film %6.1f)  >=10 %6.1f (flow %6.1f film %6.1f)  >=40 %6.1f (flow %6.1f film %6.1f)\n",
+           pct((double)gCensus.stable1, (double)gCensus.processed), pct((double)gCensus.stable1Flow, (double)gCensus.processed), pct((double)gCensus.stable1Film, (double)gCensus.processed),
+           pct((double)gCensus.stable10, (double)gCensus.processed), pct((double)gCensus.stable10Flow, (double)gCensus.processed), pct((double)gCensus.stable10Film, (double)gCensus.processed),
+           pct((double)gCensus.stable40, (double)gCensus.processed), pct((double)gCensus.stable40Flow, (double)gCensus.processed), pct((double)gCensus.stable40Film, (double)gCensus.processed));
 }
 
 // (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
@@ -6379,6 +6418,74 @@ TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
         return h;
     };
     EXPECT_EQ(run(false), run(true)) << "the census leaves the StateHash unchanged";
+}
+
+// (#747) stable-fill measure: a pool at rest records its hash every tick, so its streak counts up to the tick count.
+TEST(FluidCensus, StableFillStreakCountsAPoolAtRest) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255; // wet: no dry cells to move
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    for (int t = 0; t < 45; ++t) {
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->changed = false; bs[bi]->active = true; bs[bi]->idle = 0; }
+        CpuTick(3);
+    }
+    EXPECT_EQ(gCensus.ticks, 45);
+    for (int bi = 0; bi < 3; ++bi) EXPECT_EQ(bs[bi]->censusStreak, 44); // streak at t is t-1
+    EXPECT_EQ(gCensus.stable40, 15); // ticks 41-45, 3 bricks
+    EXPECT_EQ(gCensus.stable10, 105); // ticks 11-45
+    EXPECT_EQ(gCensus.stable1, 132); // ticks 2-45
+    EXPECT_EQ(gCensus.stable1Film, 0); // every wet cell is full, no film
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747) A change to a settled pool: the pool at rest reaches a streak of 10, one changed cell (upload) moves water and breaks it.
+TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        // Wet to the top, as the chunk-2 test: a pool with headroom keeps sloshing cell to cell for 80+ ticks on this rig
+        // (volume held, fill changing every tick), so it never builds a streak; a brim-full one is at rest.
+        for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    const auto tick = [&]() {
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->changed = false; bs[bi]->active = true; bs[bi]->idle = 0; }
+        CpuTick(3);
+    };
+    for (int t = 0; t < 12; ++t) tick();
+    EXPECT_GE(bs[1]->censusStreak, 10) << "the pool at rest is stable";
+    bs[1]->fill[Idx(8, 10, 8)] = 0; // one cell drawn off in the middle of the pool: the water around it has to move in
+    bs[1]->upload = true;
+    for (int t = 0; t < 3; ++t) tick();
+    EXPECT_LT(bs[1]->censusStreak, 10) << "the pour moved the water: brick 1's streak broke";
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:

@@ -1,0 +1,22 @@
+---
+id: water.subsystem-fluid-census
+title: "The fluid census: class chain, wake reasons and the stable-fill streak"
+kind: subsystem
+area: water
+topics: [fluids, census, diagnostics]
+sources: [src/engine/fluid.cpp:CensusCollect, src/engine/fluid.cpp:FluidCensusPrint, src/engine/fluid.cpp:CpuTickPersistent, src/engine/fluidkernel.cpp:colPair, "#747"]
+paths: [src/engine/fluid.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-13 8e0fc7f1
+status: draft
+---
+`gFluidCensus` (`EnvFlag` `RAYLIBGAME_FLUID_CENSUS`) gates `CensusCollect`, a read-only pass at the end of both CPU tick paths: the old `CpuTick` path, and `CpuTickPersistent` since #747 (before that only the old path counted). `FluidCensusPrint` prints one block every `kCensusPrintEvery` ticks (not while `gTickTiming`).
+
+**Class chain:** first match wins and ends in the catch-all `clsOther`: a brick with a nonzero flow vector that is not steady, settled, deep-calm or thin lands there, so a large `clsOther` share does not mean "moving water". `clsNoFlow` needs exactly zero flow vectors (`noFace`/`noCurrent`). `clsSteady` reads `Brick::steady`, which is set only in `RunJob`'s publish lambda (the CPU path too, but not by the tick itself), so a bench that ticks directly reads `steady` 0.
+
+**Stable-fill streak:** `Brick::censusHash` / `censusStreak` (census-only, never saved, not in the state hash) count consecutive ticks with identical fill, flags and shut bytes (not flux); the census counts wet bricks at streak >= 1, >= 10, >= 40, each split by nonzero flow and by film cells. Counted before the class chain's `continue`s; percentages divide by processed bricks.
+
+**Wake bit 0 is not "fill changed":** column-pair flow plans and moving pressure heads in `fluidkernel.cpp` set it too.
+
+**Tests:** a still pool on the persistent path must reset `active = true` and `idle = 0` per tick: `CpuTick(3)` adds `SubstepScale()` to idle and `kSleepSteps` sleeps a quiet brick near tick 40. A rig pool with headroom (8 cells deep, empty above) kept changing fill every tick for 80+ ticks (volume held), so no streak builds; the tests use brim-full bricks.
