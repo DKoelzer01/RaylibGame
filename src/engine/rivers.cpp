@@ -1866,9 +1866,17 @@ TEST(Rivers, LakeLevelIsTheSpillHeight) {
 
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
 TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
     EXPECT_GE(RiverThreads(), 1);
     EXPECT_LE(RiverThreads(), 2);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
     unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
 }
 #endif

@@ -132,9 +132,17 @@ TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
 
 // (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
 TEST(JobSystem, CpuThreadsCapsWorkerCount) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
     JobSystem js(0);
     EXPECT_EQ(js.threadCount(), 1u); // cap 2 -> one worker, one thread left for main
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
     unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
 }
 #endif
