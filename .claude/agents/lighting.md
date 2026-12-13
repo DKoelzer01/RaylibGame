@@ -1,7 +1,7 @@
 ---
 name: lighting
 description: The Lighting and Graphics area's engineer for RaylibGame: rendering (scene target, HDR, sky, shadows, light grid, local lights, particles, translucent queue, shaders), terrain streaming and LOD, and the gameplay it owns (creatures, combat, projectiles, composed tools, item data, spell and ward visuals, machine looks). Use for any change, bug or test in src/engine render/scene/shader/sky/shadow/stream files, resources/*.vs|fs|glsl, creatures, combat, projectiles or items.
-model: inherit
+model: sonnet
 color: yellow
 skills:
   - capture

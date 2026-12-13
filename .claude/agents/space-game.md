@@ -1,7 +1,7 @@
 ---
 name: space-game
 description: Engineering agent for the RaylibGame planet survival game (C++17, raylib 5.5 with OpenGL 4.3+, CMake + MinGW on Windows). Use for any code, shader, data, test, build or debugging work in this repository, including visual bugs (it can record and inspect the running game).
-model: inherit
+model: sonnet
 color: green
 skills:
   - capture
