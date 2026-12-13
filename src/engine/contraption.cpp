@@ -125,14 +125,30 @@ void Contraption_Update(Plot& pl, float dt) {
     }
 }
 
+static void Contraption_SaveLine(FILE* f, const Contraption& c) {
+    fprintf(f, "contraption %u %d %d %d %.6f %d", c.plotId, c.anchor, c.axis, c.dir,
+            c.extension, (int)c.parts.size());
+    for (int p : c.parts) fprintf(f, " %d", p);
+    fprintf(f, "\n");
+}
+
 void Contraption_Save(FILE* f) {
     // (#3839 C1d) One line per registered body; the save-file wiring comes with C1e.
-    for (const Contraption& c : gContraptions) {
-        fprintf(f, "contraption %u %d %d %d %.6f %d", c.plotId, c.anchor, c.axis, c.dir,
-                c.extension, (int)c.parts.size());
-        for (int p : c.parts) fprintf(f, " %d", p);
-        fprintf(f, "\n");
-    }
+    for (const Contraption& c : gContraptions) Contraption_SaveLine(f, c);
+}
+
+// (#3839 C1e) Plot ids are per-PlotSet counters: two bodies can share one id (a known C1 limit).
+static bool BodyInSet(const PlotSet& set, const Contraption& c) {
+    for (const auto& p : set.plots) if (p->id == c.plotId) return true;
+    return false;
+}
+int Contraption_CountFor(const PlotSet& set) {
+    int n = 0;
+    for (const Contraption& c : gContraptions) if (BodyInSet(set, c)) ++n;
+    return n;
+}
+void Contraption_SaveFor(const PlotSet& set, FILE* f) {
+    for (const Contraption& c : gContraptions) if (BodyInSet(set, c)) Contraption_SaveLine(f, c);
 }
 
 bool Contraption_LoadLine(const std::string& line) {
@@ -155,6 +171,7 @@ bool Contraption_LoadLine(const std::string& line) {
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <memory>
 #include <string>
 #include "unit_helpers.h"
 
@@ -363,6 +380,43 @@ TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
     Contraption loaded; loaded.plotId = 42; loaded.anchor = 0;
     EXPECT_TRUE(Contraption_Disassemble(pl, loaded));
     EXPECT_EQ(Contraption_All().size(), 0u);
+    ClearContraptionRegistry();
+}
+
+TEST(Contraption, PlotSaveRoundTripKeepsExtension) {
+    ClearContraptionRegistry();
+    auto plot = std::make_unique<Plot>();
+    plot->id = 61; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    EXPECT_EQ(plot->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(plot->place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1);
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, 0, { 2 }, c)) << PartsStr(c.parts);
+    Contraption_Update(*plot, 1.0f);
+    ASSERT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5);
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_contraption_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+    ClearContraptionRegistry();
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "the plots10 section did not load";
+    fclose(f);
+    std::remove(path);
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(Contraption_All().size(), 1u) << "no contraption line survived the plot save";
+    const Contraption& r = Contraption_All()[0];
+    EXPECT_EQ(r.plotId, 61u);
+    EXPECT_EQ(r.anchor, 0);
+    EXPECT_EQ(r.axis, 2); EXPECT_EQ(r.dir, 1);
+    EXPECT_DOUBLE_EQ(r.extension, 0.5);
+    EXPECT_EQ(r.parts, (std::vector<int>{ 0 })) << PartsStr(r.parts);
+    EXPECT_FALSE(r.powered);
     ClearContraptionRegistry();
 }
 #endif

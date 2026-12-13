@@ -7,6 +7,7 @@
 #include "microtext.h"
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
+#include "contraption.h"
 #include "translucent.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
@@ -1912,6 +1913,8 @@ void PlotSet::save(FILE* f) const {
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
+    const int nc = Contraption_CountFor(*this); // (#3839 C1e) bodies registered on these plots
+    if (nc > 0) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1921,7 +1924,7 @@ void PlotSet::save(FILE* f) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    fprintf(f, "%s %d\n", anyMicro ? "plots9" : "plots7", live);
+    fprintf(f, "%s %d\n", nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
@@ -1947,14 +1950,19 @@ void PlotSet::save(FILE* f) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
+    if (nc > 0) { // plots10 (#3839 C1e)
+        fprintf(f, "contraptions %d\n", nc);
+        Contraption_SaveFor(*this, f);
+    }
 }
 
 bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0)) return false;
-    const bool hasMicro = strcmp(tag, "plots9") == 0;                // (#3405)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0)) return false;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0; // (#3839 C1e)
+    const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
     const bool wear = strcmp(tag, "plots5") == 0 || hasFormed;
@@ -2046,6 +2054,13 @@ bool PlotSet::load(FILE* f) {
         Multiblock_Recheck(*p); // a definition that changed between versions loads unformed (also sorts and dedupes)
         nextId = std::max(nextId, id + 1);
         plots.push_back(std::move(p));
+    }
+    if (hasContraptions) { // (#3839 C1e) plots10: the section's bodies, one line each
+        int nc = 0;
+        static char cline[16384];
+        if (fscanf(f, " contraptions %d", &nc) != 1 || nc < 0 || !fgets(cline, sizeof cline, f)) return false; // (the rest of that line)
+        for (int k = 0; k < nc; ++k)
+            if (!fgets(cline, sizeof cline, f) || !Contraption_LoadLine(cline)) return false;
     }
     return true;
 }

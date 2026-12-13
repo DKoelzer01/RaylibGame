@@ -11,6 +11,7 @@
 #include <vector>
 
 class Plot;
+class PlotSet;
 
 // (#3839) The part indices connected to `anchor`, sorted ascending; `anchor` is in the result when it
 // is live (in range, not removed) and is always expanded. Two parts connect when a cell of one is
@@ -52,5 +53,8 @@ void Contraption_Update(Plot& pl, float dt);
 // line and registers the body. The save-file wiring comes with C1e.
 void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
+// (#3839 C1e) The registered bodies on any plot of `set`, and their lines in Contraption_Save's format.
+int Contraption_CountFor(const PlotSet& set);
+void Contraption_SaveFor(const PlotSet& set, FILE* f);
 
 #endif
