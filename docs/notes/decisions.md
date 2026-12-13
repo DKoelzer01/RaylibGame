@@ -1397,6 +1397,11 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   behaviour gets fixed so joined players get the same game (e.g. food spoiling, #3906; flares, #2079). Don't park a
   host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
   batch. Host authority itself and server admin commands stay with the host.
+- **No text pop-ups narrating events (user, 2026-12-12, #4024):** a toast explaining what just happened ("X bites
+  you", parried, dodged, blocked) is a UI/UX failure. The player must be able to tell by seeing it happen or hearing
+  it. The words go only through Subtitles, an accessibility option (Settings > Subtitles, #1244). This holds for the
+  host and for joined players alike. Messages about results the player can't see (death drops, grave contents, no room)
+  stay.
 
 ## Structure planning stack (user, 2026-12-12, #3981; full table S1-S19 on the issue)
 
