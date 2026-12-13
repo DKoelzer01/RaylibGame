@@ -88,10 +88,13 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
    sections the envelope names. (A reader with a checkout uses `git show <base>:path`.)
 3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
 4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
-5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting. Only facts that
-   hold on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report,
-   marked `branch <name>: re-propose after merge`, and is not proposed. Tool complaints (spec_lint, caps) are not
-   facts either: report them in "Not done / blocked".
+5. Write every fact it learned that the cards lacked or got wrong as card edits in a docs chunk of the same batch
+   (`docs/kb/<area>/<card>.md`, plus the `docs/kb/INDEX.md` line for a new card), queued with the code chunks (user,
+   2026-12-13). The batch's review subagent checks them with the code and they merge in the same PR. A run with no
+   batch (investigation, triage) proposes them with `kb_propose` instead, at most about 10 a run. Only facts that hold
+   on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report, marked
+   `branch <name>: re-propose after merge`, and is neither written nor proposed. Tool complaints (spec_lint, caps) are
+   not facts either: report them in "Not done / blocked".
 6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
    held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
    batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
@@ -111,20 +114,22 @@ What and why; what would unblock it.
 ## Escalations
 Questions only the coordinator or user can answer, each with the delegate's recommendation.
 ## New facts learned            (required; "none" is an answer)
-- <fact> -> kb_propose #<proposal id> (or: corrects <card id>; or: branch <name>: re-propose after merge)
+- <fact> -> chunk <chunk> (card <card id>) (no batch: kb_propose #<proposal id>; or: branch <name>: re-propose after merge)
 ## Cards that misled me
-- <card id>: what was wrong (also proposed as a correction)
+- <card id>: what was wrong (also corrected in the docs chunk, or proposed when there is no batch)
 ```
 
-A report without "New facts learned" is incomplete. The coordinator reviews the proposals (`kb_proposals`) and closes
-each one (`kb_proposal_close`); accepted ones become cards in the next docs/kb PR.
+A report without "New facts learned" is incomplete. Card edits in a batch are checked by the batch's review subagent.
+For a run with no batch, the coordinator reviews its proposals (`kb_proposals`) with the report and closes each one
+(`kb_proposal_close`); accepted ones become cards in its next docs/kb PR.
 
 **No volatile values in cards (#3893):** a card names where a value lives (`kNetProtocol` in netproto.h, the save
 version, a tier bound, a known-failures line), never the value itself, and never "as of <date>" states of data
 files or issues. Such values go stale within one merge cycle; proposals that pin them are rejected or rewritten.
 
-**Review at 100 (user, 2026-12-12, #3893):** when 100 proposals are open (the cap is 200), the Planner reviews all of
-them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
+**Review at 100, now a backstop (user, 2026-12-12, #3893; 2026-12-13):** most facts now arrive as card edits in their
+batch (step 5), so the queue holds only proposals from runs with no batch that their coordinator has not closed yet.
+If 100 are ever open, the Planner reviews all of them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
 lane tasks (by area; one docs PR per lane), which verify session-claims, write the cards and close each proposal as
 merged or rejected. The server adds a `planner` lane task when the open count reaches 100.
 

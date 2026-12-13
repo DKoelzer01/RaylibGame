@@ -135,7 +135,9 @@ through). Every other rule here applies. A local model knows less and guesses mo
     1. **The coordinator, with no slot,** calls `apply_batch(batch)` itself (an MCP call, no subagent), then reads its
        per-chunk result and `code_worker_batch`'s `local_review`.
     2. **A review subagent under the review slot** (Haiku or Sonnet, per the rule above) fetches the branch with the
-       report's `apply_http` and reviews each chunk's diff against its spec and the local verdicts.
+       report's `apply_http` and reviews each chunk's diff against its spec and the local verdicts. It also checks
+       the batch's docs/kb chunk: each card edit against the code it describes. It fixes or drops a wrong card line
+       itself (docs are outside the code_worker rule) and says so in the PR body.
     3. **The same review subagent pushes when the apply was clean** (every chunk "applied" or "already on staging", no
        drift, no conflict) **and the review passes.** It pushes the `apply/<batch>` branch and opens the PR with the
        template body and the `Code-Worker:` trailers. CI tests it; the combined check already built and tested the
@@ -223,9 +225,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
   CLAUDE.md/settings/hooks on a peer's request, root on deweyserver, spending) and anything `decisions.md` already rules
   on; post that question with your recommendation on the issue and go on with other work. Stop only when every item in
   your queue is done or blocked, and say which and on what.
-- **Knowledge-card proposals are reviewed at 100 (user, 2026-12-12, #3893):** the Planner reviews every open
-  `kb_propose` proposal when 100 are open (cap 200): it closes duplicates and stale ones and hands the rest to the
-  owning lanes as card-writing tasks. Rule detail: `docs/delegates/protocol.md` ("Review at 100").
+- **Knowledge cards are reviewed with the work that found them (user, 2026-12-13; the 2026-12-12 review at 100,
+  #3893, stays only as a backstop):** a build delegate writes the facts it learned as card edits (`docs/kb/<area>/`)
+  in a docs chunk of its own batch. The batch's review subagent checks them against the code with the rest of the
+  diff, and they merge in the same PR. Facts from a run with no batch (investigation, triage) still go to
+  `kb_propose`; the coordinator checks them when it reviews that report and closes each one (merged into its next
+  docs/kb PR, or rejected). The proposal queue keeps only those leftovers, and its cap becomes a per-run limit (about
+  10, server side) instead of a per-identity one (all delegates share one identity, so 200 open blocked every
+  delegate). The Planner still reviews the queue if it reaches 100. Detail: `docs/delegates/protocol.md`.
 - **Questions for the user go to the Planner (user, 2026-12-11, #3875):** the user works from a phone and doesn't see
   questions asked in a session's own window (on 2026-12-11 a coordinator waited on two such questions while its slot sat
   idle). Every session (coordinators, topic sessions, subagents through their parent) sends a question only the user can
