@@ -40,7 +40,7 @@ Also check:
 - The host's place request (the `NetPart` handler in src/space/hostserver.cpp) refuses `type >= Count` and a list of
   types players may not place (`Meteorite`, `PressurePlate`, `GasVent`, `Lever`, `RuinCache`): a world-only part is
   added to that list.
-- Ignore the enum comments that say "saved by index" or "saves ... go by order" (at `LvLab`, `Lever`): stale since
+- Ignore the enum comments that say "saved by index" or "saves ... go by order" (at `LvLab`, `Lever`): stale since saves carry a name palette
   version 14. The append rule still holds for the network and the range predicates.
 - The unit test PartFurniture.AppendedWithNamesCostsAndOneCell (src/engine/plots.cpp, in the unit-test block) pins the type appended last before Count (an EXPECT_EQ of the last type against Count - 1) plus its save name, item and recipe, so every appended part type breaks this test until the pin moves to the new last type. The kPartSaveNames static_assert (src/engine/plots.cpp, "a part type without a save name") fails the build first when the new type has no save name (step 2 already covers that assert; the last-type pin is the new fact).
 - `Plot::cells` (the occupied-cell map) is a runtime cache rebuilt from part footprints on load (`PartCells` via `Plot::Footprint`, src/engine/plots.cpp); parts are saved by name (`kPartSaveNames`, read back with `PartFromSaveName`). A `CellShape` change therefore needs no save-version bump: old saves re-derive the cells.

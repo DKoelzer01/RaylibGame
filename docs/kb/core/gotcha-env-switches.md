@@ -22,7 +22,7 @@ differently:
 - Exact string: `RAYLIBGAME_GL_LIMIT` must be `43`.
 - By context: `RAYLIBGAME_PROFILE` is on in play only when it starts with `1`, on in a scenario unless it starts
   with `0`.
-- Thread count: one derivation for every consumer - `CpuThreads()` (src/engine/utils/cputhreads.h) returns `hardware_concurrency()` capped by `RAYLIBGAME_CPU_THREADS`, minimum 1 (#4052); river passes read it (rivers.cpp). The only direct `hardware_concurrency()` reads left are the `CpuThreads()` fallback and a scenario's "cores" metric (scenario.cpp).
+- Thread count: one derivation for every consumer - `CpuThreads()` (src/engine/utils/cputhreads.h) returns `hardware_concurrency()` capped by `RAYLIBGAME_CPU_THREADS`, minimum 1 (#4052); river passes read it (rivers.cpp). Under src/ the only direct `hardware_concurrency()` reads left are the `CpuThreads()` fallback and a scenario's "cores" metric (scenario.cpp).
 
 What to do: look up the exact `getenv` / `EnvFlag` line (`code_grep`) before an A/B; in a scenario set it in `s.env`;
 confirm from the log that it took effect. A new switch uses `EnvFlag`. More: `water.gotcha-env-flag-styles`.
