@@ -336,7 +336,7 @@ def task_lanes_for(pr_number):
             d = json.loads(links) if isinstance(links, str) else (links or {})
         except (ValueError, TypeError, AttributeError):
             continue
-        if lane and d.get("pr") == pr_number and lane not in lanes:
+        if lane and str(d.get("pr")) == str(pr_number) and lane not in lanes:
             lanes.append(lane)
     return lanes
 

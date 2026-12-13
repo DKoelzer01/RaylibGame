@@ -353,6 +353,21 @@ class LaneOwner(unittest.TestCase):
         finally:
             mb.BOARD_DB = saved; os.remove(path)
 
+    def test_task_lanes_for_accepts_string_pr(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE tasks(id INTEGER, lane TEXT, links TEXT)")
+            c.executemany("INSERT INTO tasks(lane, links) VALUES (?,?)",
+                          [("coordinator-5", '{"pr": "7"}')])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-5"])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
     def test_post_once_routes(self):
         posts, saved = [], mb.board_post
         mb.board_post = lambda s, b, t="dewey": posts.append(t)
