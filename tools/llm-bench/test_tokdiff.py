@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -130,6 +131,24 @@ class TestTokDiff(unittest.TestCase):
         result = tokdiff.compare_ids(strings, ids_a, ids_b)
         expected = tokdiff.compare(strings, enc_cp, enc_mod)
         self.assertEqual(result, expected)
+
+    def test_llmrun_backend_skips_unpassable_strings(self):
+        with tempfile.TemporaryDirectory() as d:
+            strings_path = os.path.join(d, "strings.jsonl")
+            with open(strings_path, "w", encoding="utf-8") as f:
+                for s in ["plain", "back\\slash", "cr\rhere", "also plain"]:
+                    f.write(json.dumps(s) + "\n")
+            fake = write_fake_llmrun(d)
+            proc = subprocess.run([sys.executable, tokdiff.__file__, strings_path,
+                                   "--tok-a", "/fake/model.gguf", "--tok-b", "/fake/model.gguf",
+                                   "--llmrun", fake], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["total"], 2)
+            self.assertEqual(report["matched"], 2)
+            self.assertEqual(report["skipped"], 2)
+            self.assertEqual(report["skipped_examples"], ["back\\slash", "cr\rhere"])
+            self.assertIn("skipped 2", proc.stderr)
 
 
 if __name__ == "__main__":
