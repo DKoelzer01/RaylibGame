@@ -42,7 +42,8 @@ bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
 // Batched: rows [rowBegin, rowBegin + rowCount) of w for n tokens in one call. x packs the n tokens back to back (token t at x + t*w.rowLen); y packs n rowCount-float rows back to back (token t at y + t*rowCount). Every output float is bit-identical to a per-token Llm_MatVec over the same rows. No-op when rowCount or n is 0, and when [rowBegin, rowBegin + rowCount) would reach past w.rows.
-void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y);
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y, LlmPool* pool = nullptr);
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y);
 // Rotate one head: interleaved = false pairs i with i + headDim/2 (neox), true pairs 2i with 2i+1.
 void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved = false);
