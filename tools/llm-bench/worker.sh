@@ -197,7 +197,8 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   if docs_only "$job"; then
     jq -r .spec "$job" > "$T/spec.md"   # (#3943) docs-only job: no rules block in the prompt
   else
-    { jq -r .spec "$job"; echo; model_rules; } > "$T/spec.md"
+    # (#4061) model_rules strips the marker lines; re-wrap the block so mini_agent's rules_block() can find it for the invariants hash
+    { jq -r .spec "$job"; echo; echo '<!-- model-rules:start -->'; model_rules; echo '<!-- model-rules:end -->'; } > "$T/spec.md"
   fi
   : > "$T/test.patch"; : > "$T/ref.patch"
   mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
