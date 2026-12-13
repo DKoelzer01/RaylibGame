@@ -119,6 +119,20 @@ namespace {
     int maxPlayers = 8;
     bool pvp = false; // (#2820) --pvp: players of other teams may hurt each other with spells; off by default
 
+    // (#3907) The wire chunk of a hit: hitFx 1 landed, 2 blocked, 3 parried or dodged, and knockX/knockY/knockZ the shove the
+    // hit gave in m/s along the body's own axes. It rides after MsgDamage's last field on the wire (sourceId), so a client
+    // that stops reading there still gets the bite it knows; the fields go into the message's tail once netproto.h carries them.
+    struct HostHitFxChunk { uint8_t hitFx = 0; float knockX = 0.0f, knockY = 0.0f, knockZ = 0.0f; };
+    static void Host_WriteHitFx(NetWriter& w, const HostHitFxChunk& c) { w.u8(c.hitFx); w.f32(c.knockX); w.f32(c.knockY); w.f32(c.knockZ); }
+    static void Host_FillHitFx(const Planetoid& body, const RemoteHit& rh, const Vector3& pushDelta, HostHitFxChunk& m) {
+        m.hitFx = (rh.parried || rh.dodged) ? 3 : (rh.blocked ? 2 : 1);
+        m.knockX = m.knockY = m.knockZ = 0.0f; // the chunk travels on its own: no shove left over from the last hit
+        const float len = Vector3Length(pushDelta);
+        if (len <= 0.0f) return; // turned aside, or no shove at all: the class is all there is
+        const Vector3 loc = Vector3Scale(body.dirToLocal(pushDelta), len); // dirToLocal normalises: rescale
+        m.knockX = loc.x; m.knockY = loc.y; m.knockZ = loc.z;
+    }
+
     // The connection lifecycle (#321). A peer is a connection; a session is a player, kept by name for the server's
     // run, so a reconnect under the same name gets its session (and later its PlayerSession) back.
     struct Peer { uint32_t session = 0; bool joined = false; double lastHeard = 0.0, firstHeard = 0.0; NetGuard guard; // guard, firstHeard: #349
@@ -1342,15 +1356,19 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
+            const Vector3 pushBefore = pl.pendingPush; // (#3907) pre-hit push
             const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
+            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) exact post-block push; zero when parried, dodged or none
             if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
             for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return rh;
             MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
+            HostHitFxChunk fx; Host_FillHitFx(*pl.nearest, rh, pushDelta, fx); // (#3907) the class and the shove the hit gave
             SendMsg(conn, m);
+            NetWriter tw; Host_WriteHitFx(tw, fx); Net_Send(conn, tw.bytes.data(), (uint32_t)tw.bytes.size(), true);
             ++animalBites;
             return rh;
         };
@@ -4023,6 +4041,31 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
     remotes.erase(id);
+}
+
+// (#3907) The wire chunk of a hit: what class it was, and the shove it gave in the body's own frame (m/s).
+TEST(HostHitFx, TheHitIsClassedOnTheWire) {
+    auto b = std::make_unique<Planetoid>("terra", DVec3{ 0, 0, 0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
+    HostHitFxChunk m;
+    Host_FillHitFx(*b, RemoteHit{ true, false, false, true, 4.0f }, Vector3{ 0, 0, 6 }, m);
+    EXPECT_EQ(m.hitFx, 2);
+    EXPECT_NEAR(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 6.0f, 1e-3f); // a blocked hit still shoves
+    Host_FillHitFx(*b, RemoteHit{ true, true, false, false, 0.0f }, Vector3{ 0, 0, 0 }, m);
+    EXPECT_EQ(m.hitFx, 3); // parried
+    EXPECT_FLOAT_EQ(m.knockX, 0.0f); EXPECT_FLOAT_EQ(m.knockY, 0.0f); EXPECT_FLOAT_EQ(m.knockZ, 0.0f);
+    Host_FillHitFx(*b, RemoteHit{ true, false, false, false, 8.0f }, Vector3{ 0, 5, 0 }, m);
+    EXPECT_EQ(m.hitFx, 1); // landed
+}
+
+// (#3907) The shove keeps its length as it turns into the body's frame, and turns back into the same world vector.
+TEST(HostHitFx, TheShoveTravelsRescaledInBodyFrame) {
+    auto b = std::make_unique<Planetoid>("terra", DVec3{ 0, 0, 0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
+    HostHitFxChunk m;
+    const Vector3 w{ 1.0f, -2.0f, 5.5f };
+    Host_FillHitFx(*b, RemoteHit{ true, false, false, false, 3.0f }, w, m);
+    const Vector3 loc{ m.knockX, m.knockY, m.knockZ };
+    EXPECT_NEAR(Vector3Length(loc), Vector3Length(w), 1e-3f);
+    EXPECT_LT(Vector3Length(Vector3Subtract(Vector3Scale(b->dirToWorld(loc), Vector3Length(w)), w)), 1e-3f);
 }
 
 TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
