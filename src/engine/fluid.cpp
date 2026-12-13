@@ -2843,7 +2843,6 @@ void GpuTick(int n) {
 // for the columns and the cells beside), then unpacked with the GPU readback's rules for waking and sleeping.
 FluidKernel::Grid cpuGrid;
 bool gCpuSlots = EnvFlag("RAYLIBGAME_CPU_SLOTS"); // persistent CPU slots, #3651; off until the A/B
-bool gOneFanOut = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747 step 2) one fan-out per tick (A/B); off until the A/B
 constexpr int kLodIdleMin = 40; // idle units before a brick may be skipped (#3650); kSleepSteps is 120
 bool gCpuLod = EnvFlag("RAYLIBGAME_CPU_LOD"); // skip quiet bricks from the tick's list: off by default (#3650)
 long long cpuLodSkipped = 0;    // bricks skipped since start (#3650): tests and a debug readout
@@ -3094,22 +3093,12 @@ static void CpuTickPersistent(int n) {
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (gOneFanOut) {
-        if (fullFirst) g.groupsFull = true;
-        else FluidKernel::BeginTick(g, list, cpuHigh);
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, list);
-        }
-    } else {
-        if (fullFirst) g.groupsFull = true;
-        else FluidKernel::BeginTick(g, list, cpuHigh);
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, list);
-        }
+    if (fullFirst) g.groupsFull = true;
+    else FluidKernel::BeginTick(g, list, cpuHigh);
+    for (int k = 0; k < n; ++k) {
+        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+        FluidKernel::Substep(g, p, list);
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3423,24 +3412,13 @@ void CpuTick(int n) {
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (gOneFanOut) {
-        if (fullFirst) g.groupsFull = true;
-        else FluidKernel::BeginTick(g, list, S);
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, list);
-        }
-        TickMark();
-    } else {
-        if (fullFirst) g.groupsFull = true;
-        else FluidKernel::BeginTick(g, list, S);
-        TickMark();
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, list);
-        }
+    if (fullFirst) g.groupsFull = true;
+    else FluidKernel::BeginTick(g, list, S);
+    TickMark();
+    for (int k = 0; k < n; ++k) {
+        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+        FluidKernel::Substep(g, p, list);
     }
     TickMark();
     CpuFlowRead(g);
@@ -6541,38 +6519,6 @@ TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
     const std::array<uint64_t, 2> a = run(), b = run();
     EXPECT_EQ(a[0], b[0]) << "film evap keeps lockstep deterministic";
     EXPECT_EQ(a[1], b[1]) << "film evap keeps lockstep deterministic";
-}
-
-// (#747 step 2: the fused runner must not change the sim result)
-TEST(FluidOneFanOut, StateHashMatchesTheOldPathOnBothSlotModes) {
-    auto hashRun = [](bool persistent, bool fused) -> uint64_t {
-        gCpuSlots = persistent; gOneFanOut = fused; gCpuLod = false; cpuEvapTick = kEvapEvery - 1;
-        auto site = std::make_unique<Site>();
-        Site& s = *site;
-        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
-        s.index = (int)sites.size();
-        Brick* bs[3];
-        for (int bi = 0; bi < 3; ++bi) {
-            auto up = std::make_unique<Brick>(); up->bi = bi;
-            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
-            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
-            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
-        }
-        // A few films below the evap depth (0 02f: filmEvapUnits 20 units at 0.25 m cells): the candidates the fire
-        // substeps evaporate (#3681).
-        for (int x = 0; x < 4; ++x) bs[2]->fill[Idx(x, 4, 3)] = 10;
-        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
-        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
-        sites.push_back(std::move(site));
-        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
-        const uint64_t h1 = Fluid::StateHash();
-        gCpuSlots = false; gOneFanOut = false; CpuSlotTableClear(); sites.pop_back();
-        return h1;
-    };
-    const uint64_t perOld = hashRun(true, false), perFused = hashRun(true, true);
-    const uint64_t oldOld = hashRun(false, false), oldFused = hashRun(false, true);
-    EXPECT_EQ(perFused, perOld) << "persistent slots: fused vs old path";
-    EXPECT_EQ(oldFused, oldOld) << "old slots: fused vs old path";
 }
 
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
