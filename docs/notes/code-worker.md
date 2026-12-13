@@ -41,5 +41,6 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
   - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
     splits, queueing, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude reviews"); subagents
-    review the results only (#3623); Haiku runs only mechanical gates; code_worker writes the code.
+    review the results only (#3623); Haiku runs the mechanical gates, and reviews docs-only, test-only and all-clear
+    batches (sessions.md, "Review subagent model by batch", user 2026-12-13); code_worker writes the code.
   Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.
