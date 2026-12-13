@@ -9,7 +9,7 @@ game's source files are 27-70K tokens, more than a 32K slot holds, so whole-file
 Reads /task/task.json and /task/spec.md, works in the current directory (the repo), runs /bench/testcmd.sh for the
 `test` tool, writes /run/agent.json (stats) and /run/transcript.jsonl.
 """
-import argparse, json, os, re, subprocess, time, urllib.request, urllib.error
+import argparse, hashlib, json, os, re, subprocess, time, urllib.request, urllib.error
 
 SYSTEM = """You are a careful C++ engineer implementing one small, fully specified change in the RaylibGame repository
 (a C++17 raylib planet game). Claude designed the change; you implement exactly the spec, nothing more.
@@ -48,6 +48,33 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}}},
 ]
 
+TEMPERATURE = 0.2
+MAX_TOKENS = 6144
+LOG_DELTA_CAP = 100000
+TOOL_LOG_CAP = 60000
+TOOL_CUT = 4000
+TOOLS_SCHEMA = hashlib.sha256(json.dumps(TOOLS, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def file_sha(path, n=16):
+    """(#4061) sha256 hex of the file bytes, first n digits; None on OSError."""
+    try:
+        return hashlib.sha256(open(path, "rb").read()).hexdigest()[:n]
+    except OSError:
+        return None
+
+
+def quant_of(model):
+    """(#4061) extract the quantisation string from the model name (e.g. q4_k_m)."""
+    m = re.search(r"(?i)\b(?:iq\d+[a-z0-9_]*|q\d+[a-z0-9_]*)\b", model or "")
+    return m.group(0).lower() if m else None
+
+
+def rules_block(spec):
+    """(#4061) extract the model-rules block from the spec (between start/end markers)."""
+    m = re.search(r"<!-- model-rules:start -->(.*?)<!-- model-rules:end -->", spec, re.S)
+    return m.group(1).strip() if m else ""
+
 
 class Agent:
     def __init__(self, a):
@@ -75,6 +102,7 @@ class Agent:
                       "summary": "", "stop": ""}
         self.log = open(f"{a.run}/transcript.jsonl", "a")
         self.reads = {}  # (#2777) path -> [(step, start, end)] of every read
+        self._prev_msgs = None
 
     # ---------------------------------------------------------------- tools
     def t_grep(self, pattern, path="src"):
@@ -232,9 +260,47 @@ class Agent:
         return f"{'PASS' if p.returncode == 0 else 'FAIL'} (run {self.stats['tests']} of {self.a.max_tests})\n{out}"
 
     # ---------------------------------------------------------------- model
+    def log_call(self, messages):
+        rec = {"step": self.stats["steps"], "tools_schema": TOOLS_SCHEMA,
+               "messages_sha256": hashlib.sha256(json.dumps(messages).encode()).hexdigest()}
+        prev = self._prev_msgs
+        full = prev is None
+        if full:
+            rec["delta"] = messages
+        else:
+            rec["delta"] = [{"i": i, "m": m} for i, m in enumerate(messages)
+                            if i >= len(prev) or m != prev[i]]
+        if len(json.dumps(rec["delta"])) > LOG_DELTA_CAP:
+            rec["truncated"] = True
+            logged = json.loads(json.dumps(rec["delta"]))  # deep copy: never cut the live messages
+            for d in logged:
+                m = d if full else d["m"]  # first call: raw message; later: {"i","m"} dict
+                c = m.get("content")
+                if isinstance(c, str) and len(c) > TOOL_CUT:
+                    sha = hashlib.sha256(c.encode()).hexdigest()
+                    m["content"] = c[:TOOL_CUT] + f"\n[log truncated: {len(c)} chars, sha256 {sha}]"
+            rec["delta"] = logged
+        self.log.write(json.dumps(rec) + "\n")
+        self._prev_msgs = json.loads(json.dumps(messages))  # deep copy so later edits show in the delta
+
+    def tool_rec(self, name, args, out):
+        """(#4061) build a tool-call transcript record, truncating very large outputs."""
+        sha = hashlib.sha256(out.encode()).hexdigest()
+        rec = {"step": self.stats["steps"], "tool": name, "args": args, "out": out, "out_len": len(out), "out_sha256": sha, "t": time.time()}
+        if len(out) > TOOL_LOG_CAP:
+            rec["truncated"] = True
+            rec["out"] = out[:TOOL_CUT] + f"\n[log truncated: {len(out)} chars, sha256 {sha}]"
+        return rec
+
+    def prompt_version(self):
+        """(#4061) identify the prompt version (invariants block + agent file hash + base commit)."""
+        block = rules_block(self.spec)
+        return {"mini_agent": file_sha(__file__), "invariants": hashlib.sha256(block.encode()).hexdigest()[:16] if block else None, "base": self.task.get("base")}
+
     def chat(self, messages):
+        self.log_call(messages)
         # 6144: room for a ~60-line write or edit plus the model's thinking (2048 cut long tool calls off, #2214)
-        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": 0.2, "max_tokens": 6144}
+        body = {"model": self.a.model, "messages": messages, "tools": TOOLS, "temperature": TEMPERATURE, "max_tokens": MAX_TOKENS}
         if self.a.no_think:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         req = urllib.request.Request(f"{self.a.api}/chat/completions", json.dumps(body).encode(),
@@ -369,8 +435,7 @@ class Agent:
                 except Exception as e:
                     self.stats["tool_errors"] += 1
                     out = f"tool error: {e}"
-                self.log.write(json.dumps({"step": self.stats["steps"], "tool": name, "args": args, "out": out[:4000],
-                                           "t": time.time()}) + "\n")
+                self.log.write(json.dumps(self.tool_rec(name, args, out)) + "\n")
                 messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": out})
             if self.stats["finished"]:
                 break
@@ -378,6 +443,10 @@ class Agent:
             self.stats["stop"] = "max steps"
         if self.strict:   # (#2971) the strict verdict: the test passes AND nothing is missing here
             self.stats["missing_tests"] = self.missing_tests()
+        self.stats["meta"] = {"prompt_version": self.prompt_version(), "model": self.a.model, "quant": quant_of(self.a.model), "host": self.a.api,
+                              "sampling": {"temperature": TEMPERATURE, "max_tokens": MAX_TOKENS, "no_think": self.a.no_think},
+                              "caps": {"max_steps": self.a.max_steps, "max_tests": self.a.max_tests, "ctx_chars": self.a.ctx_chars},
+                              "tools_schema": TOOLS_SCHEMA}
         json.dump(self.stats, open(f"{self.a.run}/agent.json", "w"), indent=2)
 
 

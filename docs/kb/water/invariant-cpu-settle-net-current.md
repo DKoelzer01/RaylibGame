@@ -24,6 +24,10 @@ a spreading sheet dilutes net current, so a flat puddle can fail the gate while 
 Since #674 the guard is `!lockstep` only - "steady is gpuMode-only" is wrong. A steady brick changes nothing on CPU
 beyond stats and the `SteadyAt` publish.
 
+A steady brick keeps ticking, but its readback and publish are thinned to once every `kSteadySampleTicks`, staggered by
+brick slot: code that assumes fresh per-tick cell data from a steady brick is wrong between samples. Steady bricks never
+accumulate an idle count, so idleness never makes one an LOD candidate.
+
 Not lockstep-gated either: the settle branch (settled -> inactive, faces and carry cleared, `zeroFaces`, colFlow
 zeroed) runs on every machine, so `RAYLIBGAME_STEADY_NET` / `RAYLIBGAME_STEADY_SNAPSHOT` change the sim even inside a
 lockstep session - env agreement is part of the MP handshake (#333).

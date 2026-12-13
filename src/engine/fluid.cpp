@@ -17,6 +17,7 @@
 #include "glcaps.h"
 #include "gputimer.h"
 #include "plantedfault.h"
+#include "utils/cputhreads.h"
 #include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -1923,7 +1924,7 @@ void RunJob() {
     };
     {
         const int n = (int)outs.size();
-        const int parts = std::max(1, std::min(n / 64, (int)std::thread::hardware_concurrency()));
+        const int parts = std::max(1, std::min(n / 64, CpuThreads()));
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.
@@ -2456,7 +2457,7 @@ void GpuReadback() {
         std::vector<int> drift(G.lastList.size(), 0);
         if (packed) {
             const int n = (int)G.lastList.size();
-            const int parts = std::max(1, std::min(n, (int)std::thread::hardware_concurrency()));
+            const int parts = std::max(1, std::min(n, CpuThreads()));
             auto unpack = [&](int part) {
                 for (int li = part; li < n; li += parts) {
                     if (!takes((size_t)li)) continue;
@@ -2833,6 +2834,8 @@ std::vector<Fluid::Focus> QuantisedFoci(std::vector<Fluid::Focus> foci) {
 }
 double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
+long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
+long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
     if (!gCpuFar) return false;
@@ -2873,7 +2876,7 @@ void TickMark() { // accumulate the time since the previous mark, then advance
 // unpacked its slots on one thread, ~9 ms a tick on a 500-brick basin). fn must touch only slot i's data.
 template <typename Fn> void ParallelSlots(int count, Fn&& fn) {
     if (count <= 0) return;
-    const int parts = std::max(1, std::min(count, (int)std::thread::hardware_concurrency()));
+    const int parts = std::max(1, std::min(count, CpuThreads()));
     ParallelParts(WorldJobs(), parts, [&fn, count, parts](int part) { for (int i = part; i < count; i += parts) fn(i); }, -3.0f, JobTag::Fluid); // (#1671)
 }
 
@@ -3018,6 +3021,7 @@ static void CpuTickPersistent(int n) {
     p.dt = kGpuSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
+    static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
@@ -3025,6 +3029,7 @@ static void CpuTickPersistent(int n) {
     else FluidKernel::BeginTick(g, list, cpuHigh);
     for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
         FluidKernel::Substep(g, p, list);
     }
     // Unpack, as the GPU readback (GpuTick 1.).
@@ -3096,8 +3101,22 @@ static void CpuTickPersistent(int n) {
     }
 }
 
+// (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
+// recount sets changed), and no wet neighbour reads it - the brick below answers the same packed or absent;
+// a wet lateral or above neighbour raises a wake flag the packed brick does not.
+static bool RingTrimSkip(const Brick& o) {
+    if (!o.statSet || o.statKinds != 0 || o.statSolid != 0 || o.changed) return false;
+    for (int fc = 0; fc < 6; ++fc) {
+        if (fc == 4) continue; // the brick below reads upward: equal for any state
+        const Brick* d = o.nbr[fc];
+        if (d && d->ready && !(d->statSet && d->statKinds == 0 && !d->changed)) return false;
+    }
+    return true;
+}
+
 void CpuTick(int n) {
     if (gCpuSlots) { CpuTickPersistent(n); return; }
+    const bool ringTrim = EnvFlagOr("RAYLIBGAME_FLUID_RING_TRIM", true); // (#747) perf-path A/B, default on
     TickMarkBegin();
     n *= SubstepScale();
     std::vector<Brick*> slots;
@@ -3126,7 +3145,12 @@ void CpuTick(int n) {
     const int ringStart = (int)slots.size();
     skip.resize(ringStart, 0);
     for (int i = 0; i < ringStart; ++i) if (!skip[i]) list.push_back(i);
-    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) add(o, slotSite[i]); // read-only ring
+    for (int i = 0; i < ringStart; ++i) for (Brick* o : slots[i]->nbr) { // read-only ring
+        if (!o || !o->ready || o->cpuSlot >= 0) continue; // add() skips it anyway
+        if (ringTrim && RingTrimSkip(*o)) { ++cpuRingTrimmed; continue; }
+        ++cpuRingPacked;
+        add(o, slotSite[i]);
+    }
     TickMark();
     if (list.empty()) {
         for (int i = 0; i < ringStart; ++i) if (skip[i] && slots[i]->active && (slots[i]->idle += n) > kSleepSteps) slots[i]->active = false;
@@ -3168,6 +3192,7 @@ void CpuTick(int n) {
     p.dt = kGpuSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
+    static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
@@ -3176,6 +3201,7 @@ void CpuTick(int n) {
     TickMark();
     for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
         FluidKernel::Substep(g, p, list);
     }
     TickMark();
@@ -3309,10 +3335,147 @@ std::unique_ptr<Site> BenchScene(bool lake, int bricks = kbenchN * kbenchN) {
         }
     return site;
 }
+constexpr int kCanalLen = 6, kCanalWide = 2; // 6 x 2 bricks of 4 m = 24 x 8 m (#747)
+// (#747) Steady-flow bench scene, built like BenchScene: no world, no window, no GPU. Canal (river = false):
+// the west 2 columns (bi < 2) wet rows 1..12 at fill 255, the rest dry - the head drives an eastward flow.
+// River (river = true): each column's channel brick (bj == bi % 2) wet rows 1..8 at 255, the rest dry.
+// structures: one structure brick per row at bi == 3 - cells z 0..7 forced solid (fill 0), open cells
+// z 8..15 wet at 255. The fill loop runs z 0..B-1, so the open cells z 8..15 do end up wet.
+std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
+    auto site = std::make_unique<Site>();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    std::vector<std::vector<Brick*>> bs(kCanalLen, std::vector<Brick*>(kCanalWide));
+    BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
+    for (int bj = 0; bj < kCanalWide; ++bj)
+        for (int bi = 0; bi < kCanalLen; ++bi) {
+            auto up = std::make_unique<Brick>();
+            up->bi = bi; up->bj = bj;
+            uint8_t faces = 0;
+            up->keepFill = false; up->displace = false;
+            ::Classify(s, *up, ref, faces);
+            const int top = river ? 8 : 12;
+            const bool wet = river ? (bj == bi % 2) : (bi < 2);
+            if (wet)
+                for (int z = 1; z <= top; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+            if (structures && bi == 3)
+                for (int z = 0; z < B; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) {
+                            int i = Idx(x, y, z);
+                            if (z < 8) { up->flags[i] |= kSolid; up->fill[i] = 0; }
+                            else if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+                        }
+            bs[bi][bj] = up.get();
+            s.bricks[Key(bi, bj, 0)] = std::move(up);
+        }
+    for (int bj = 0; bj < kCanalWide; ++bj)
+        for (int bi = 0; bi < kCanalLen; ++bi) {
+            if (bi + 1 < kCanalLen) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; } // east and back
+            if (bj + 1 < kCanalWide) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+            bs[bi][bj]->ready = true; bs[bi][bj]->active = true;
+        }
+    return site;
+}
+// Dam-break scene: 14 x 5 x 9 bricks of 4 m; reservoir (bi 0..5), wall (bi == 6) with `outlets` 2 m holes, clamped 1..6.
+std::unique_ptr<Site> BenchSceneDam(int outlets) {
+    const int o = std::clamp(outlets, 1, 6);
+    auto site = std::make_unique<Site>();
+    site->index = (int)sites.size();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    std::vector<std::vector<std::vector<Brick*>>> bs(14, std::vector<std::vector<Brick*>>(5, std::vector<Brick*>(9)));
+    for (int bk = 0; bk < 9; ++bk)
+        for (int bj = 0; bj < 5; ++bj)
+            for (int bi = 0; bi < 14; ++bi) {
+                auto up = std::make_unique<Brick>();
+                up->bi = bi; up->bj = bj; up->bk = bk;
+                up->keepFill = false; up->displace = false;
+                const bool wall = (bi == 6 && bk >= 1 && bk <= 8);
+                if (bk == 0 || wall) // the floor, or the wall
+                    for (int z = 0; z < B; ++z)
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) up->flags[Idx(x, y, z)] = kSolid;
+                if (wall)
+                    for (int i = 0; i < o; ++i)
+                        if (bk == 2 + i) // a hole: one 2 m band, cells z 4..11, every x and y
+                            for (int z = 4; z <= 11; ++z)
+                                for (int y = 0; y < B; ++y)
+                                    for (int x = 0; x < B; ++x) {
+                                        int c = Idx(x, y, z);
+                                        up->flags[c] = kDug;
+                                        up->fill[c] = 0;
+                                    }
+                if (bi >= 0 && bi <= 5 && bk >= 1 && bk <= 7) // the reservoir's water: whole bricks
+                    for (int z = 0; z < B; ++z)
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) {
+                                int c = Idx(x, y, z);
+                                up->flags[c] = kDug;
+                                up->fill[c] = 255;
+                            }
+                bs[bi][bj][bk] = up.get();
+                s.bricks[Key(bi, bj, bk)] = std::move(up);
+            }
+    const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+    for (int bk = 0; bk < 9; ++bk)
+        for (int bj = 0; bj < 5; ++bj)
+            for (int bi = 0; bi < 14; ++bi) {
+                Brick* b = bs[bi][bj][bk];
+                b->ready = true;
+                b->active = true;
+                for (int f = 0; f < 6; ++f) {
+                    const int ni = bi + d[f][0], nj = bj + d[f][1], nk = bk + d[f][2];
+                    if (ni < 0 || ni >= 14 || nj < 0 || nj >= 5 || nk < 0 || nk >= 9) continue;
+                    Brick* nb = bs[ni][nj][nk];
+                    b->nbr[f] = nb;
+                    nb->nbr[f ^ 1] = b; // both ways, as Site::ensure does
+                }
+            }
+    return site;
+}
 long long BenchVolume(const Site& s) { // every brick's fill units summed (LodRig::Total, 4592)
     long long t = 0;
     for (const auto& kv : s.bricks) for (uint8_t f : kv.second->fill) t += f;
     return t;
+}
+// (#747) Asleep bench scene, built like BenchScene: a 324-brick lake born asleep; !still pours one ripple at one
+// edge, still leaves every brick asleep so a tick measures the scan alone.
+std::unique_ptr<Site> AsleepBenchScene(bool still) {
+    constexpr int n = 18; // 18 x 18 = 324 bricks
+    auto site = std::make_unique<Site>();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    std::vector<std::vector<Brick*>> bs(n, std::vector<Brick*>(n)); // [bi][bj], west to east, south to north
+    BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
+    for (int bj = 0; bj < n; ++bj)
+        for (int bi = 0; bi < n; ++bi) {
+            auto up = std::make_unique<Brick>();
+            up->bi = bi; up->bj = bj;
+            uint8_t faces = 0;
+            up->keepFill = false; up->displace = false;
+            ::Classify(s, *up, ref, faces);
+            for (int z = 1; z <= kbenchWaterTop; ++z)
+                for (int y = 0; y < B; ++y)
+                    for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+            if (!still && bi == 9 && bj == 17) // the one ripple, poured at one edge
+                for (int z = kbenchWaterTop + 1; z <= kbenchWaterTop + 2; ++z)
+                    for (int y = 7; y <= 9; ++y)
+                        for (int x = 7; x <= 9; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+            bs[bi][bj] = up.get();
+            s.bricks[Key(bi, bj, 0)] = std::move(up);
+        }
+    for (int bj = 0; bj < n; ++bj)
+        for (int bi = 0; bi < n; ++bi) {
+            if (bi + 1 < n) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; } // east and back
+            if (bj + 1 < n) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+            bs[bi][bj]->ready = true;
+            bs[bi][bj]->active = !still && bi == 9 && bj == 17; // only the pour brick is awake, the rest are born asleep
+            bs[bi][bj]->idle = kSleepSteps + 1;
+        }
+    return site;
 }
 // Publish bench scene (#472, #3650): builds siteCount sites of n x n bricks on BenchGround, returns every brick in build order.
 std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
@@ -3349,11 +3512,43 @@ std::vector<Brick*> PublishBenchScene(int siteCount, int n) {
     }
     return all;
 }
+void SteadySamplePrint(const Site& s, int tick) {
+    int wet = 0, dry = 0;
+    long long units = 0;
+    for (const auto& kv : s.bricks) {
+        const Brick& b = *kv.second;
+        bool brickWet = false;
+        for (int i = 0; i < B3; ++i) {
+            if (b.flags[i] & kSolid) continue;
+            if (b.fill[i] > 0) { brickWet = true; break; }
+        }
+        if (brickWet) ++wet; else ++dry;
+        for (uint8_t f : b.fill) units += f;
+    }
+    printf("  steady sample tick %d: %d wet / %d dry bricks, %.3f m^3\n", tick, wet, dry,
+           (double)units * WaterField::CellVolume() / 255.0);
+}
 } // namespace
+
+// (#747) The last RunCpuBench run's brick census: means per tick over every tick of every repeat; the three means
+// sum to every brick of the scene.
+struct CpuBenchCensus { double awakeMean = 0.0, steadyMean = 0.0, asleepMean = 0.0; };
+CpuBenchCensus gCpuBenchCensus;
 
 // ---------------------------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------------------------
+
+// (#747) The dam bench flag's parse; see fluid.h. Pure: the env it fills is read by RunCpuBench.
+Fluid::DamBenchArgs Fluid::ParseDamBenchArgs(const char* ticksS, const char* repeatsS, const char* outletsS) {
+    Fluid::DamBenchArgs a;
+    auto num = [](const char* s, int def) { return s && s[0] >= '0' && s[0] <= '9' ? atoi(s) : def; };
+    a.ticks = num(ticksS, 1200);
+    a.repeats = num(repeatsS, 3);
+    a.sceneEnv = "dam";
+    a.outletsEnv = std::to_string(std::clamp(num(outletsS, 6), 1, 6));
+    return a;
+}
 
 Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int bricks) {
     Fluid::CpuBenchResult res;
@@ -3363,24 +3558,38 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     const double focusOff = foEnv ? atof(foEnv) : 0.0;
     if (focusOff > 0.0) { gCpuFoci = { { 0, DVec3(12.0 + focusOff, 0.0, 0.0) } }; }
     else gCpuFoci.clear(); // unset or <= 0: no focus, the run is unchanged
+    // (#747) RAYLIBGAME_BENCH_SCENE picks the bench scene: "dam" (outlets from RAYLIBGAME_BENCH_DAM_OUTLETS, default 6,
+    // clamped 1..6), "asleep" or "asleep-still"; unset or any other value: BenchScene, the run is unchanged.
+    const char* sceneEnv = getenv("RAYLIBGAME_BENCH_SCENE"); // one read for all three scenes
+    const std::string sceneName = sceneEnv ? sceneEnv : "";
+    const bool asleepScene = sceneName == "asleep" || sceneName == "asleep-still";
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
     if (bricks < 4) bricks = 4;
     bool massOk = true;
     FluidKernel::SetPassTiming(true); gTickTiming = true;
     for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = 0.0;
-    long long awakeSum = 0, skippedSum = 0, farSum = 0;
+    long long awakeSum = 0, skippedSum = 0, farSum = 0, censusAwakeSum = 0, censusSteadySum = 0, censusAsleepSum = 0;
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear(); cpuLodSkipped = 0; cpuFarSkipped = 0; // a fresh slot table and counter per repeat
-        std::unique_ptr<Site> scene = BenchScene(lake, bricks);
+        std::unique_ptr<Site> scene;
+        if (sceneName == "dam") {
+            const char* outEnv = getenv("RAYLIBGAME_BENCH_DAM_OUTLETS");
+            const int outlets = outEnv ? std::clamp(atoi(outEnv), 1, 6) : 6;
+            scene = BenchSceneDam(outlets);
+        } else if (asleepScene) {
+            scene = AsleepBenchScene(sceneName == "asleep-still");
+        } else {
+            scene = BenchScene(lake, bricks);
+        }
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
         if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0; // m^3: a fill unit is CellVolume / 255
-        int awake = 0;
+        int awake = 0, censusAwake = 0, censusSteady = 0, censusAsleep = 0;
         for (int t = 0; t < ticks; ++t) {
-            for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
+            for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) { ++awake; if (kv.second->steady) ++censusSteady; else ++censusAwake; } else if (kv.second->ready) ++censusAsleep; }
             cpuEvapTick = 0; // evaporation fires every kEvapEvery = 2400 substeps (2788): the reset keeps repeats identical, mass exact
             const long long skipped0 = cpuLodSkipped;
             const long long far0 = cpuFarSkipped;
@@ -3388,7 +3597,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
             CpuTick(3); // the tick a step job runs (RunJob, 1548)
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
-            awakeSum += awake; awake = 0; skippedSum += cpuLodSkipped - skipped0; farSum += cpuFarSkipped - far0; ++ticksRun;
+            awakeSum += awake; awake = 0; censusAwakeSum += censusAwake; censusSteadySum += censusSteady; censusAsleepSum += censusAsleep; censusAwake = censusSteady = censusAsleep = 0; skippedSum += cpuLodSkipped - skipped0; farSum += cpuFarSkipped - far0; ++ticksRun;
         }
         const long long end = BenchVolume(*sp);
         if (end != start) massOk = false;
@@ -3396,6 +3605,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
         CpuSlotTableClear(); // before the site goes: the table's Brick* would dangle (the next clear writes through them)
         sites.pop_back();
     }
+    gCpuBenchCensus = { (double)censusAwakeSum / ticksRun, (double)censusSteadySum / ticksRun, (double)censusAsleepSum / ticksRun };
     gTickTiming = false; FluidKernel::SetPassTiming(false);
     // (#747) ms per tick per host section and kernel pass, averaged over every tick.
     static const char* const kPassNames[4] = { "pass0-fall", "pass1-plan", "pass2-apply", "pass3-move" };
@@ -3404,10 +3614,47 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     if (gCpuSlots) printf("  cpu-fluid host sections: not measured on the persistent-slot path\n");
     for (int k = 0; k < kSecCount; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kSecNames[k], gTickSecMs[k] / ticksRun);
     for (int k = 0; k < 4; ++k) printf("  cpu-fluid %-11s %8.4f ms/tick\n", kPassNames[k], pt[k] / ticksRun);
+    if (asleepScene || sceneName == "dam") printf("  cpu-fluid census: awake %.1f / steady %.1f / asleep %.1f bricks per tick (awake excludes steady; the three sum to the scene's bricks)\n", gCpuBenchCensus.awakeMean, gCpuBenchCensus.steadyMean, gCpuBenchCensus.asleepMean);
     gCpuFoci.clear();
     res.awakeMean = (double)awakeSum / ticksRun;
     res.lodSkippedMean = (double)skippedSum / ticksRun;
     res.farSkippedMean = (double)farSum / ticksRun;
+    res.massOk = massOk;
+    return res;
+}
+
+Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures) {
+    Fluid::SteadyBenchResult res;
+    if (ticks < 1) ticks = 1;
+    if (repeats < 1) repeats = 1;
+    bool massOk = true;
+    long long awakeSum = 0;
+    int ticksRun = 0;
+    for (int r = 0; r < repeats; ++r) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0;
+        int awake = 0;
+        for (int t = 0; t < ticks; ++t) {
+            for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
+            cpuEvapTick = 0;
+            if (t % 10 == 0) SteadySamplePrint(*sp, t);
+            const auto t0 = std::chrono::steady_clock::now();
+            CpuTick(3);
+            const auto t1 = std::chrono::steady_clock::now();
+            res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            awakeSum += awake; awake = 0; ++ticksRun;
+        }
+        const long long end = BenchVolume(*sp);
+        if (end != start) massOk = false;
+        if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0;
+        CpuSlotTableClear();
+        sites.pop_back();
+    }
+    res.awakeMean = (double)awakeSum / ticksRun;
     res.massOk = massOk;
     return res;
 }
@@ -3674,6 +3921,7 @@ static void NoteBucket(std::unordered_map<int64_t, std::pair<Vector3, bool>>& bu
     auto it = buckets.find(k);
     if (it == buckets.end()) buckets[k] = { c, added }; else it->second.second = it->second.second || added;
 }
+FluidSnapStats& Fluid_SnapStats() { static FluidSnapStats s; return s; } // (#3564)
 static void UpdatePartSnaps(Scene& world) {
     for (auto& o : world.objects) {
         Planetoid* p = dynamic_cast<Planetoid*>(o.get());
@@ -3690,6 +3938,7 @@ static void UpdatePartSnaps(Scene& world) {
         if (prev) for (size_t i = 0; i < prev->plots.size(); ++i) indexOf[prev->plots[i].id] = i;
         std::unordered_map<int64_t, std::pair<Vector3, bool>> buckets; // moved above the loop
         for (const auto& pl : p->plots->plots) {
+            PROFILE_SCOPE("fluid part snaps"); // (#3564) the per-plot rebuild block
             auto it = indexOf.find(pl->id);
             const PlotSnap* was = (prev && it != indexOf.end()) ? &prev->plots[it->second] : nullptr;
             if (was && was->version == pl->version) snap->plots.push_back(*was); // (#3652) unchanged: the copy shares the solid set, no rebuild, no diff
@@ -3704,10 +3953,13 @@ static void UpdatePartSnaps(Scene& world) {
                 const SectionRead rd = pl->readSections(ps.secCursor, [&](Int3 key) { delivered.insert(key); });
                 if (rd.lost || delivered.empty()) { // ring gap, or a belt / adopt bump: everything changed once
                     ps = BuildPlotSnap(*pl);
+                    ++Fluid_SnapStats().snapFullRebuilds;
                     for (const Int3& c : *ps.solid) if (!was->solid->count(c)) NoteBucket(buckets, ps, c, true);
                     for (const Int3& c : *was->solid) if (!ps.solid->count(c)) NoteBucket(buckets, ps, c, false);
                 } else {
                     auto next = std::make_shared<std::unordered_set<Int3>>(*was->solid); // one copy per edit
+                    ++Fluid_SnapStats().snapCopies; // (#3564) one solid-set copy per edited plot
+                    Fluid_SnapStats().snapCopiedCells += (long)was->solid->size();
                     std::unordered_set<Int3> touched; // the old set's cells under a delivered section
                     std::vector<Int3> addedCells;
                     Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
@@ -4501,7 +4753,7 @@ Fluid::Stats Fluid::GetStats() { std::lock_guard<std::mutex> p(pubMx); return pu
 bool Fluid::GpuMode() { return gpuMode; }
 
 void Fluid::WaitIdle() {
-    while (running.load()) std::this_thread::yield();
+    SpinWaitBackoff([] { return !running.load(); }); // running is file-static, so no capture is needed
 }
 
 void Fluid::SetSpeed(int steps) { speed = std::max(1, steps); }
@@ -4661,14 +4913,14 @@ bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
 }
 
 std::vector<FluidSimSwitch> Fluid_SimSwitches() {
-    // (#333) The env switches read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp that change
-    // fluid sim results: a client whose env differs from the host's on any of these desyncs silently.
-    // The FluidSimSwitchAudit companion test fails on a new unlisted read in either file.
+    // (#333) The env switches read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and
+    // src/engine/fluidkernel.h that change fluid sim results: a client whose env differs from the host's on any of
+    // these desyncs silently. The FluidSimSwitchAudit companion test fails on a new unlisted read in any of the three.
     static const char* kSimSwitches[] = {
-        "FLUID_ADVECT_Q", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_NOADVECT",
-        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
+        "FLUID_ADVECT_Q", "FLUID_CARRY", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_DAMP", "FLUID_NOADVECT",
+        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
-        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_SITE_BRICKS",
+        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
         "RAYLIBGAME_LOCKSTEP_SHARED_SKIPS",
         "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
@@ -5288,6 +5540,131 @@ TEST(FluidCpuBench, TickTimingSectionsRecorded) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
+// (#747) RAYLIBGAME_BENCH_SCENE=dam runs the dam-break scene: the bench's water is the reservoir (not BenchScene's
+// basin), and its mass holds over the 40 ticks.
+TEST(FluidCpuBench, DamSceneConservesMassAndCensus) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_SCENE", "dam");
+#else
+    setenv("RAYLIBGAME_BENCH_SCENE", "dam", 1);
+#endif
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(false, 40, 1);
+    {
+        std::unique_ptr<Site> d = BenchSceneDam(6);
+        EXPECT_DOUBLE_EQ(r.volumeStart, (double)BenchVolume(*d) * WaterField::CellVolume() / 255.0);
+    }
+    EXPECT_TRUE(r.massOk);
+    EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart); // exact, as SceneVolumeConservedOver50Ticks
+    EXPECT_GT(r.awakeMean, 0.0);
+    EXPECT_EQ(r.ms.size(), (size_t)40);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_SCENE=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_SCENE");
+#endif
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+// (#747) The ripple wakes most of the lake, so the census must see both awake and asleep bricks and the three means
+// sum to the scene's 324.
+TEST(FluidCpuBench, AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep");
+#else
+    setenv("RAYLIBGAME_BENCH_SCENE", "asleep", 1);
+#endif
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 60, 1, 324);
+    EXPECT_TRUE(r.massOk);
+    EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart);
+    EXPECT_EQ(r.ms.size(), (size_t)60);
+    EXPECT_GT(gCpuBenchCensus.awakeMean, 0.0);
+    EXPECT_GT(gCpuBenchCensus.asleepMean, 0.0);
+    EXPECT_NEAR(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean + gCpuBenchCensus.asleepMean, 324.0, 1.0);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_SCENE=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_SCENE");
+#endif
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+// (#747) The dam bench flag's parse maps to the env values RunCpuBench reads.
+TEST(FluidCpuBench, DamFlagArgsMapToEnvValues) {
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs(nullptr, nullptr, nullptr);
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "6");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs("200", "2", "4");
+        EXPECT_EQ(a.ticks, 200);
+        EXPECT_EQ(a.repeats, 2);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "4");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs("x", "", "9");
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "6");
+    }
+    {
+        const Fluid::DamBenchArgs a = Fluid::ParseDamBenchArgs(nullptr, nullptr, "0");
+        EXPECT_EQ(a.ticks, 1200);
+        EXPECT_EQ(a.repeats, 3);
+        EXPECT_EQ(a.sceneEnv, "dam");
+        EXPECT_EQ(a.outletsEnv, "1");
+    }
+}
+
+// (#747) No ripple: every brick stays asleep, so the asleep mean is exactly 324 and nothing wakes.
+TEST(FluidCpuBench, AsleepStillSceneStaysAsleepAndConserves) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_SCENE", "asleep-still");
+#else
+    setenv("RAYLIBGAME_BENCH_SCENE", "asleep-still", 1);
+#endif
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, 60, 1, 324);
+    EXPECT_TRUE(r.massOk);
+    EXPECT_DOUBLE_EQ(r.volumeEnd, r.volumeStart);
+    EXPECT_EQ(r.ms.size(), (size_t)60);
+    EXPECT_DOUBLE_EQ(gCpuBenchCensus.asleepMean, 324.0);
+    EXPECT_DOUBLE_EQ(gCpuBenchCensus.awakeMean + gCpuBenchCensus.steadyMean, 0.0);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_SCENE=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_SCENE");
+#endif
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+// (#747) The steady bench's census is read-only and the bench conserves its water.
+TEST(FluidSteadyBench, SamplingLeavesStateHashUnchanged) {
+    CpuSlotTableClear();
+    std::unique_ptr<Site> scene = BenchCanalScene(false, 1);
+    Site* sp = scene.get();
+    sites.push_back(std::move(scene));
+    cpuEvapTick = 0;
+    CpuTick(3);
+    const uint64_t h0 = Fluid::StateHash();
+    SteadySamplePrint(*sp, 1);
+    SteadySamplePrint(*sp, 2);
+    EXPECT_EQ(Fluid::StateHash(), h0) << "the census must not touch the sim state";
+    sites.pop_back();
+    CpuSlotTableClear();
+    gCpuSlots = false; gCpuLod = false;
+    const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(false, 5, 1, 1);
+    EXPECT_TRUE(r.massOk) << "the steady bench conserved its water";
+    EXPECT_EQ(r.ms.size(), (size_t)5);
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
 TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
     // (#747) the path line: "[fluid] path=cpu" for the CPU kernel, printed once however often it is asked.
     FILE* tmp = std::tmpfile();
@@ -5671,6 +6048,85 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
 }
 
+// (#747): the trim must leave the state hash equal.
+TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
+    auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0");
+#else
+        setenv("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0", 1);
+#endif
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[2];
+        for (int bi = 0; bi < 2; ++bi) { // stacked: bs[1] above bs[0]
+            auto up = std::make_unique<Brick>(); up->bk = bi;
+            bs[bi] = up.get(); s.bricks[Key(0, 0, bi)] = std::move(up);
+        }
+        for (int i = 0; i < B3; ++i) { bs[0]->fill[i] = 255; bs[0]->flags[i] = 0; }
+        bs[1]->statSet = true; bs[1]->statKinds = 0; bs[1]->statSolid = 0; bs[1]->changed = false;
+        bs[1]->active = false; // the ring candidate: pass 1 skips it, RunsBeside(*bs[1], 5) is false
+        bs[0]->nbr[5] = bs[1]; bs[1]->nbr[4] = bs[0]; // 5 up, 4 down
+        bs[0]->ready = true; bs[0]->active = true; bs[1]->ready = true;
+        sites.push_back(std::move(site));
+        const long long p0 = cpuRingPacked, t0 = cpuRingTrimmed;
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 2; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        hh = { h0, h1 }; p = cpuRingPacked - p0; t = cpuRingTrimmed - t0;
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    };
+    std::array<uint64_t, 2> off{}, on{};
+    long long pOff = 0, tOff = 0, pOn = 0, tOn = 0;
+    run(false, off, pOff, tOff);
+    run(true, on, pOn, tOn);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_RING_TRIM=");
+#else
+    unsetenv("RAYLIBGAME_FLUID_RING_TRIM");
+#endif
+    EXPECT_EQ(off[0], on[0]) << "hash equal with the trim on";
+    EXPECT_EQ(off[1], on[1]) << "after 30 ticks";
+    EXPECT_LE(pOn, pOff) << "ring packed on <= off";
+    EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
+}
+
+// (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
+// the switch adds no clock, no per-cell timer and no order of its own.
+TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
+    auto run = []() {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = kEvapEvery - 1; // the fire substep lands within the first few CpuTick calls
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        // A few films below the evap depth (0 02f: filmEvapUnits 20 units at 0.25 m cells): the candidates the fire
+        // substeps evaporate (#3681).
+        for (int x = 0; x < 4; ++x) bs[2]->fill[Idx(x, 4, 3)] = 10;
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return std::array<uint64_t, 2>{ h0, h1 };
+    };
+    const std::array<uint64_t, 2> a = run(), b = run();
+    EXPECT_EQ(a[0], b[0]) << "film evap keeps lockstep deterministic";
+    EXPECT_EQ(a[1], b[1]) << "film evap keeps lockstep deterministic";
+}
+
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
     const std::vector<Fluid::Focus> pa = { { 7, DVec3(200.0, 0.0, 0.0) }, { 7, DVec3(150.0, 0.0, 0.0) } };
     const std::vector<Fluid::Focus> pb = { { 7, DVec3(150.0, 0.0, 0.0) }, { 7, DVec3(200.0, 0.0, 0.0) } };
@@ -5792,15 +6248,18 @@ TEST(FluidLockstepSharedSkips, QuantisedFociSnapsSubQuantumDriftToOneLatticePoin
 }
 
 TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
-    // (#333) Every env switch read in src/engine/fluid.cpp or src/engine/fluidkernel.cpp must be in
+    // (#333) Every env switch read in the three fluid sim files - src/engine/fluid.cpp,
+    // src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - must be in
     // Fluid_SimSwitches() (the allowlist of switches that change sim results, what the future
     // handshake will send) or in kNonSim below (draw-only, logging, diagnostics, or a perf-path
     // A/B whose identity is claimed in a comment or covered by a test). A new read fails here
     // until it is classified here and in docs/notes/fluid-sim-switches.md.
     static const char* kNonSim[] = {
-        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_FOCUS_OFFSET", "RAYLIBGAME_CPU_SLOTS",
-        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
+        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
         "RAYLIBGAME_LOAD_PROFILE", "RAYLIBGAME_RIVERFLOW_LOG", "RAYLIBGAME_RIVERFLOW_WALL",
@@ -5808,7 +6267,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "RAYLIBGAME_WATER_HF_DRAW", "RAYLIBGAME_WATER_HF_HANDOVER", "VOLDBG",
     };
     std::set<std::string> read, listed, allow;
-    for (const char* path : { "src/engine/fluid.cpp", "src/engine/fluidkernel.cpp" }) {
+    for (const char* path : { "src/engine/fluid.cpp", "src/engine/fluidkernel.cpp", "src/engine/fluidkernel.h" }) {
         std::ifstream in(path);
         ASSERT_TRUE(in) << "cannot open " << path << " (the tests run from the repo root)";
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -5829,7 +6288,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     for (const std::string& n : read)
         EXPECT_TRUE(listed.count(n)) << n << " is read in the fluid sim files and is in no list (#333): classify it in kNonSim or Fluid_SimSwitches(), and add a docs row";
     for (const std::string& n : allow)
-        EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the two fluid sim files: stale entry";
+        EXPECT_TRUE(read.count(n)) << n << " is in Fluid_SimSwitches() but read nowhere in the three fluid sim files: stale entry";
 }
 
 TEST(FluidCpuSteady, ChannelFlowTurnsSteadyAndClears) {
@@ -5867,6 +6326,52 @@ TEST(FluidCpuSteady, ChannelFlowTurnsSteadyAndClears) {
     for (int t = 0; t < 800; ++t) { RunJob(); steadyAgain = steadyAgain || bs->steady; }
     EXPECT_FALSE(steadyAgain) << "steady after the pour stopped";
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+TEST(FluidCpuDam, SceneBuilds) {
+    { // six outlets
+        std::unique_ptr<Site> site = BenchSceneDam(6);
+        Site& s = *site;
+        EXPECT_EQ(s.bricks.size(), (size_t)630) << "14 x 5 x 9 bricks";
+        EXPECT_EQ(BenchVolume(s), 210LL * 4096 * 255) << "reservoir fill units";
+        EXPECT_TRUE(s.find(0, 0, 0)->flags[Idx(0, 0, 0)] & kSolid); // the floor
+        EXPECT_TRUE(s.find(6, 0, 1)->flags[Idx(0, 0, 0)] & kSolid);
+        EXPECT_TRUE(s.find(6, 0, 8)->flags[Idx(0, 0, 0)] & kSolid);
+        Brick* hole = s.find(6, 2, 2);
+        ASSERT_TRUE(hole);
+        for (int z = 4; z <= 11; ++z)
+            for (int x = 0; x < B; ++x)
+                for (int y = 0; y < B; ++y) EXPECT_FALSE(hole->flags[Idx(x, y, z)] & kSolid) << "cell z " << z;
+        EXPECT_EQ(hole->fill[Idx(0, 0, 4)], 0) << "the hole holds no water";
+        EXPECT_TRUE(hole->flags[Idx(0, 0, 3)] & kSolid);
+        EXPECT_TRUE(hole->flags[Idx(0, 0, 12)] & kSolid);
+        Brick* wet = s.find(3, 2, 4);
+        ASSERT_TRUE(wet);
+        EXPECT_FALSE(wet->flags[Idx(7, 8, 0)] & kSolid); // reservoir water
+        EXPECT_EQ(wet->fill[Idx(7, 8, 0)], 255);
+        Brick* low = s.find(0, 0, 1);
+        ASSERT_TRUE(low);
+        EXPECT_EQ(low->nbr[5], s.find(0, 0, 2));
+        EXPECT_EQ(low->nbr[1], s.find(1, 0, 1));
+        EXPECT_EQ(s.find(6, 0, 3)->nbr[4], s.find(6, 0, 2));
+    }
+    { // two outlets
+        std::unique_ptr<Site> site = BenchSceneDam(2);
+        Site& s = *site;
+        Brick* open = s.find(6, 4, 2); // outlet 0
+        ASSERT_TRUE(open);
+        for (int z = 4; z <= 11; ++z)
+            for (int x = 0; x < B; ++x)
+                for (int y = 0; y < B; ++y) EXPECT_FALSE(open->flags[Idx(x, y, z)] & kSolid) << "cell z " << z;
+        Brick* open1 = s.find(6, 4, 3); // outlet 1, one row up
+        ASSERT_TRUE(open1);
+        for (int z = 4; z <= 11; ++z)
+            EXPECT_FALSE(open1->flags[Idx(0, 0, z)] & kSolid) << "cell z " << z;
+        Brick* next = s.find(6, 4, 4); // outlet 2, absent: solid in full
+        ASSERT_TRUE(next);
+        for (int z = 0; z < B; ++z)
+            EXPECT_TRUE(next->flags[Idx(0, 0, z)] & kSolid) << "cell z " << z;
+    }
 }
 
 // The kernel's accumulation is pinned by FluidKernel.CarryKeepsEveryUnit

@@ -25,6 +25,9 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::SkillSlot: return "skill slot"; // (#3377)
         case NetMsg::GearBench: return "gear bench"; // (#3353)
         case NetMsg::TrapFx: return "trap fx"; // (#3945)
+        case NetMsg::ArmourOp: return "armour op"; // (#3345)
+        case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
+        case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
         default: return "?";
     }
 }
@@ -673,6 +676,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
+    case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
+    case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -686,6 +691,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::BeltSnapshot: { MsgBeltSnapshot m; return NetRead(r, m); }
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
+        case NetMsg::CaveGasBlast: { MsgCaveGasBlast m; return NetRead(r, m); } // (#3907)
         default: return false;
     }
 }
@@ -1185,10 +1191,20 @@ bool NetRead(NetReader& r, MsgCreatureFx& m) {
 void NetWrite(NetWriter& w, const MsgDamage& m) {
     Id(w, NetMsg::Damage);
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
+    w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
+    w.f32(m.knockX); w.f32(m.knockY); w.f32(m.knockZ); w.u8(m.hitFx);
+    w.u8(m.status);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
-    if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)) r.ok = false;
+    m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
+    m.knockX = r.f32(); m.knockY = r.f32(); m.knockZ = r.f32(); m.hitFx = r.u8();
+    m.status = r.u8();
+    if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
+        || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
+        || m.type > 6 || m.extraType > 6 || m.outcome > 7
+        || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
+        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 3 || m.status > 5) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
@@ -1701,12 +1717,22 @@ bool NetRead(NetReader& r, MsgSpellFx& m) {
     auto sane = [](double v) { return v == v && v > -1e9 && v < 1e9; }; // (a number, within any body)
     return Done(r) && sane(m.x) && sane(m.y) && sane(m.z);
 }
+void NetWrite(NetWriter& w, const MsgCaveGasBlast& m) { Id(w, NetMsg::CaveGasBlast); w.u32(m.id); w.varu(m.body); w.pos(m.local); w.f32(m.radius); } // (#3907)
+bool NetRead(NetReader& r, MsgCaveGasBlast& m) {
+    m.id = r.u32(); m.body = r.varu(); m.local = r.pos(); m.radius = r.f32();
+    if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a pocket radius in m; bigger is garbage)
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
 bool NetRead(NetReader& r, MsgSkillSlot& m) { m.perk = r.str(64); const uint64_t on = r.varu(); m.slot = on != 0; return Done(r) && !m.perk.empty() && on <= 1; }
 void NetWrite(NetWriter& w, const MsgGearBench& m) { Id(w, NetMsg::GearBench); w.varu(m.op); w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); w.str(m.affix.substr(0, 24)); if (m.op == 5) { w.str(m.item2.substr(0, 64)); w.str(m.data2.substr(0, 255)); } } // (#3353; op 5 adds the target copy, #3354)
 bool NetRead(NetReader& r, MsgGearBench& m) { const uint64_t op = r.varu(); m.item = r.str(64); m.data = r.str(255); m.affix = r.str(24); if (!ItemData::Valid(m.data)) r.ok = false; m.item2.clear(); m.data2.clear(); if (op == 5) { m.item2 = r.str(64); m.data2 = r.str(255); if (!ItemData::Valid(m.data2)) r.ok = false; } return Done(r) && (op >= 1 && op <= 6) && !m.item.empty() && (op != 2 || !m.affix.empty()) && (op != 5 || !m.item2.empty()) && ((m.op = (uint8_t)op), true); } // (#3353; ops 3 and 4, reroll and raise, need no affix: #3354; op 5, transfer, adds the target record; op 6 is the bench socket (#3354))
+void NetWrite(NetWriter& w, const MsgArmourOp& m) { Id(w, NetMsg::ArmourOp); w.varu(m.op); w.varu(m.slot); if (m.op == 1) { w.str(m.item.substr(0, 64)); w.str(m.data.substr(0, 255)); } } // (#3345; op 2 carries only the slot)
+bool NetRead(NetReader& r, MsgArmourOp& m) { const uint64_t op = r.varu(); const uint64_t slot = r.varu(); if (op == 1) { m.item = r.str(64); m.data = r.str(255); if (!ItemData::Valid(m.data)) r.ok = false; } return Done(r) && (op == 1 || op == 2) && (op == 1 ? !m.item.empty() : slot < (uint64_t)kNetArmourSlots) && ((m.op = (uint8_t)op, m.slot = (uint8_t)slot, true)); } // (#3345)
+void NetWrite(NetWriter& w, const MsgArmourWorn& m) { Id(w, NetMsg::ArmourWorn); for (int i = 0; i < kNetArmourSlots; ++i) { w.str(m.item[i].substr(0, 64)); w.str(m.data[i].substr(0, 255)); } } // (#3345)
+bool NetRead(NetReader& r, MsgArmourWorn& m) { for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.str(64); m.data[i] = r.str(255); if (!m.item[i].empty() && !ItemData::Valid(m.data[i])) r.ok = false; } return Done(r); } // (#3345)
 
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
@@ -1771,6 +1797,60 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
     MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
     EXPECT_FALSE(RoundTrip(bad, b));
+}
+
+TEST(NetProto, DamageStatusRoundTrips) {
+    MsgDamage a, b; // (#4021) field by field: order-safe beside later MsgDamage fields
+    a.amount = 8.0f; a.kind = 2; a.hasSource = true; a.body = 1; a.local = DVec3{ 10.0, 60000.0, -3.0 }; a.knockback = 3.0f; a.sourceId = 0x2000000000000005ull;
+    a.status = 4; // StatusKind::Poison
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 4);
+    EXPECT_EQ(a.sourceId, b.sourceId);
+    a.status = 5; // StatusKind::Shock: the largest valid byte
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 5);
+    a.status = 6; // past Shock: malformed
+    EXPECT_FALSE(RoundTrip(a, b));
+    a.status = 0; // none: the common case
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.status, 0);
+}
+
+TEST(NetProto, ArmourOpAndWornRoundTrip) {
+    MsgArmourOp wear{ 1, 0, "armour_head", "h=bronze;g=wood;b=bronze" }, wearOut;
+    EXPECT_TRUE(RoundTrip(wear, wearOut));
+    EXPECT_EQ(wearOut.op, 1);
+    EXPECT_EQ(wearOut.item, "armour_head");
+    EXPECT_EQ(wearOut.data, "h=bronze;g=wood;b=bronze");
+
+    MsgArmourOp off{ 2, 3 }, offOut;
+    EXPECT_TRUE(RoundTrip(off, offOut));
+    EXPECT_EQ(offOut.op, 2);
+    EXPECT_EQ(offOut.slot, 3);
+
+    MsgArmourOp past{ 2, 4 }, pastOut;
+    EXPECT_FALSE(RoundTrip(past, pastOut));
+
+    MsgArmourWorn set, setOut;
+    set.item[1] = "armour_chest"; set.data[1] = "h=flint;g=oak;w=12";
+    EXPECT_TRUE(RoundTrip(set, setOut));
+    EXPECT_EQ(setOut.item[1], "armour_chest");
+    EXPECT_EQ(setOut.data[1], "h=flint;g=oak;w=12");
+    for (int i = 0; i < kNetArmourSlots; ++i) if (i != 1) EXPECT_TRUE(setOut.item[i].empty()) << "slot " << i;
+
+    MsgArmourWorn bare, bareOut;
+    EXPECT_TRUE(RoundTrip(bare, bareOut));
+    for (int i = 0; i < kNetArmourSlots; ++i) EXPECT_TRUE(bareOut.item[i].empty()) << "slot " << i;
+}
+
+TEST(NetProto, CaveGasBlastRoundTrips) {
+    MsgCaveGasBlast a{ 0xF0000003u, 1234567890123ull, DVec3{ -1234.567, 0.001, 98765.432 }, 5.0f }, b; // (#3907) pos() quantises to 1 mm
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.id, 0xF0000003u); EXPECT_EQ(b.body, 1234567890123ull);
+    EXPECT_NEAR(b.local.x, -1234.567, 0.0005 + 1e-9); EXPECT_NEAR(b.local.y, 0.001, 0.0005 + 1e-9); EXPECT_NEAR(b.local.z, 98765.432, 0.0005 + 1e-9);
+    EXPECT_FLOAT_EQ(b.radius, 5.0f);
+    MsgCaveGasBlast bad = a; bad.radius = 1000.0f; MsgCaveGasBlast badOut;
+    EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
 }
 
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {
@@ -2065,5 +2145,57 @@ TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
         mv3.view.inFresh[2] = 48000;
         EXPECT_FALSE(RoundTrip(mv3, mvr3)) << "inFresh slot index >= inSlots.size() is refused";
     }
+}
+
+TEST(NetProto, DamageCarriesDealtTypeAndOutcome) {
+    MsgDamage a{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull, 5.5f, 2, 4, 1.5f, 6 }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_FLOAT_EQ(b.dealt, 5.5f);
+    EXPECT_FLOAT_EQ(b.extraAmount, 1.5f);
+    EXPECT_EQ((int)b.type, 2);
+    EXPECT_EQ((int)b.extraType, 4);
+    EXPECT_EQ((int)b.outcome, 6);
+
+    MsgDamage d, d2;
+    EXPECT_TRUE(RoundTrip(d, d2));
+    EXPECT_FLOAT_EQ(d2.dealt, 0.0f);
+    EXPECT_EQ((int)d2.type, 0);
+    EXPECT_EQ((int)d2.outcome, 0);
+
+    MsgDamage bad = a;
+    bad.outcome = 8;
+    MsgDamage x;
+    EXPECT_FALSE(RoundTrip(bad, x));
+
+    MsgDamage bad2 = a;
+    bad2.type = 7;
+    EXPECT_FALSE(RoundTrip(bad2, x));
+}
+
+TEST(NetProto, DamageKnockAndHitFxRoundTrip) { // (#3907)
+    // MsgDamage with a post-block shove and a blocked hit
+    MsgDamage a, b;
+    a.amount = 8.0f; a.kind = 2; a.hasSource = true; a.body = 1; a.local = DVec3{ 10, 60000, -3 };
+    a.knockback = 3.0f; a.sourceId = 5; a.knockX = -2.5f; a.knockY = 0.0f; a.knockZ = 7.25f; a.hitFx = 2;
+    EXPECT_TRUE(RoundTrip(a, b)) << "damage with a knock and a hit kind round-trips";
+    EXPECT_FLOAT_EQ(b.knockX, -2.5f);
+    EXPECT_FLOAT_EQ(b.knockY, 0.0f);
+    EXPECT_FLOAT_EQ(b.knockZ, 7.25f);
+    EXPECT_EQ(b.hitFx, 2);
+    // MsgDamage with the defaults: no knock, no new feel
+    MsgDamage c, d;
+    c.amount = 4.0f;
+    EXPECT_TRUE(RoundTrip(c, d)) << "a plain damage still round-trips";
+    EXPECT_EQ(d.hitFx, 0);
+    EXPECT_FLOAT_EQ(d.knockX, 0.0f);
+    EXPECT_FLOAT_EQ(d.knockY, 0.0f);
+    EXPECT_FLOAT_EQ(d.knockZ, 0.0f);
+    // Refused: a shove past 100 m/s, and an unknown hit kind
+    MsgDamage e, f;
+    e.amount = 4.0f; e.knockX = 150.0f;
+    EXPECT_FALSE(RoundTrip(e, f)) << "a 150 m/s shove is refused";
+    MsgDamage g, h;
+    g.amount = 4.0f; g.hitFx = 4;
+    EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 4 is refused";
 }
 #endif

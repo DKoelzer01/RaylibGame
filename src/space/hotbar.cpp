@@ -244,7 +244,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         // mode's own action (build shape, terraform brush); the telescope keeps it for its zoom.
         const float wheel = in.wheel;
         const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
-        if (wheel != 0.0f && !mod && !piloting && !telescope.active) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
+        if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
     }
     // Food or feed really in hand (not just selected: the last one eaten or fed leaves bare hands): RMB
     // never places terrain with it (#201). Derived each frame so it cannot go stale.
@@ -461,5 +461,28 @@ TEST(Hotbar, TheTubeItemArmsTheBeltToolTubeMode) {
     inventory.clear();
     Hotbar_Reset();
     buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+}
+
+// (#3997) no hotbar scroll on the wheel click that lifts a belt drag's end.
+TEST(Hotbar, WheelDoesNotScrollTheHotbarDuringABeltDrag) {
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (first call resets the bindings)
+    PlayerInput in; in.enabled = true; in.wheel = 1.0f; // bare wheel up, no Ctrl/Alt
+    const int before = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, (before + kHotbarSlots - 1) % kHotbarSlots) << "no drag: wheel scrolls the hotbar";
+    Plot plot;
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    BeltTool_BenchDrag(&body, &plot, { 0, 0, 24 }, { 24, 0, 24 }, true);
+    ASSERT_TRUE(BeltTool_Dragging());
+    const int held = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, held) << "drag on: hotbar must stay";
+    BeltTool_ForgetWorld();
+    inventory.clear();
+    Hotbar_Reset();
 }
 #endif

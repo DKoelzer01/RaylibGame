@@ -1,5 +1,6 @@
 #include "caveislands.h"
 #include "voxel.h"
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 
 #include <raymath.h>
 #include <algorithm>
@@ -196,7 +197,7 @@ CaveIslands CaveIslands_Measure(const PlanetField& pf, unsigned seed, float R, b
             if (progress) ++progress->done;
         }
     };
-    const unsigned cores = std::thread::hardware_concurrency();
+    const unsigned cores = (unsigned)CpuThreads();
     const size_t threads = std::min<size_t>(rooms.size(), std::clamp<size_t>(cores > 1 ? cores - 1 : 1, 1, 8));
     std::vector<std::thread> pool;
     for (size_t k = 1; k < threads; ++k) pool.emplace_back(work);
