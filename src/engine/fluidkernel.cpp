@@ -14,6 +14,8 @@ namespace FluidKernel {
 
 constexpr float kMatchPlan = 3.0f; // column pairs planning fewer units a substep carry only the momentum they moved (#855)
 constexpr int kCarryOne = 16384; // #2762: one fill unit in the carry's fixed point (2^14)
+static const bool advectQ = EnvFlag("FLUID_ADVECT_Q"); // #680 A/B: the discharge blend (colPair)
+static const bool quarter = EnvFlag("FLUID_COL_QUARTER"); // #680 A/B: the old quarter limit (colPair)
 
 void Grid::resize(int slots) {
     a.assign((size_t)slots * 4096, 0u); b.assign((size_t)slots * 4096, 0u);
@@ -362,6 +364,12 @@ struct Pass {
     // room over it too), with their rows; ok when the cells it changes are in processed slots (the apply pass runs only there).
     // topRow / headRow: their rows over the reference row (the move pass walks back to them, #680 GPU layout).
     struct ColRun { int bottom = -1, top = -1, below = -1, head = -1; int bed = 0, surf = 0; int topRow = 0, headRow = 0; bool ok = false; };
+    struct Side { int cell = -1; bool proc = false; int face = -1; }; // one side's neighbour (#747)
+    Side sideOf(int s, int x, int y, int z, int dx, int dy) const {
+        Side sd;
+        sd.cell = neighbour(s, x, y, z, dx, dy, 0, sd.proc, sd.face);
+        return sd;
+    }
     ColRun runUp(int bottom, int rowOffset) const {
         ColRun r;
         const uint32_t kind = KIND(inC[bottom]);
@@ -436,7 +444,8 @@ struct Pass {
     // g.delta and returns the new Q (+: from this run toward the neighbour). A wet pair belongs to the -x / -y side's run.
     // k: the pair's slot in the run's record (0 +x, 1 +y, 2 -x, 3 -y); planned: the units it plans to move (0: none).
     // A: this run (runUp(gi, 0)), walked once for its four pairs (#747: each pair walked it again).
-    float colPair(int gi, const ColRun& A, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
+    // side / opp: this side's and the far side's neighbour, looked up once per bottom cell by cell() (#747).
+    float colPair(int gi, const ColRun& A, int s, const Side& side, const Side& opp, int dx, int dy, float qPrev, bool owner, int k, float& planned) const {
         planned = 0.0f;
         const size_t ci = (size_t)4 * gi + k; // #2762: this pair's carry, cleared here so every early return below leaves it 0
         int carryIn = 0;
@@ -444,20 +453,21 @@ struct Pass {
         const uint32_t c = inC[gi];
         const uint32_t kind = KIND(c);
         if (!A.ok) return 0.0f;
-        int s, x, y, z;
-        cellPos(gi, s, x, y, z);
-        bool pn; int face;
-        const int nb = neighbour(s, x, y, z, dx, dy, 0, pn, face);
-        if (nb < 0) { if (face >= 0 && F(c) >= (uint32_t)p.minSpread[kind]) g.flags[s] |= 1u << (1 + face); return 0.0f; }
+        const int minSp = p.minSpread[kind]; // #747: hoisted; read four times below
+        const int nb = side.cell; // #747: hoisted to cell()
+        if (nb < 0) { if (side.face >= 0 && F(c) >= (uint32_t)minSp) g.flags[s] |= 1u << (1 + side.face); return 0.0f; }
         // A sleeping neighbour brick (its cells are packed, read only): woken when water would move between the two (without
         // that a hole cut into a wall or a channel beyond it stayed asleep and the outflow started late, #680), not by resting
         // water beside it - asking every substep woke every neighbour of an awake brick and no pond ever slept (#855).
-        const bool sleepNb = !pn;
+        const bool sleepNb = !side.proc;
         const int topRows = (A.surf + 254) / 255; // rows A's water reaches over its bottom row
         ColRun B;
         bool wet = false, spill = false;
         int takerSpill = -1;
         const uint32_t n0 = inC[nb];
+        // #747: a wet pair belongs to the -x / -y side's run: the -side pair (owner false) returns 0 at "wet && !owner"
+        // below, and the wet walk and its runUp between here and there are pure reads - return 0 now, without the walk.
+        if (!owner && !sleepNb && waterOf(n0, kind)) return 0.0f;
         if (FL(n0) & SOLID) {
             int cur = nb, k = 0;
             bool pr = true;
@@ -468,7 +478,7 @@ struct Pass {
                 if (!(FL(inC[cur]) & SOLID)) break;
             }
             if (FL(inC[cur]) & SOLID) { return 0.0f; } // a wall over A's water
-            if (waterOf(inC[cur], kind)) { B = runUp(cur, k); wet = true; }
+            if (waterOf(inC[cur], kind)) { wet = true; if (owner || sleepNb) B = runUp(cur, k); } // #747: the -side pair returns 0 at wet && !owner with B never read
             else if (F(inC[cur]) > 0u) return 0.0f;          // another fluid
             else {                                           // a dry floor higher than A's bed
                 B.bottom = B.top = B.head = cur;
@@ -499,7 +509,7 @@ struct Pass {
             spill = true; takerSpill = nb;                   // air beside A's bottom: over the edge (it falls from there)
         }
         if (sleepNb) {
-            if (face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + face);
+            if (side.face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + side.face);
             return 0.0f;
         }
         if (wet && !owner) { return 0.0f; }
@@ -514,20 +524,20 @@ struct Pass {
         const int surfU = aUp ? A.surf : surfB, surfD = aUp ? surfB : A.surf;
         const int h = surfU - bedMax, dH = surfU - std::max(surfD, bedMax);
         const float hm = (float)h / p.hu, dHm = (float)dH / p.hu;
+        const float hmS = std::max(hm, 0.02f); // #747: hoisted; computed three times below
         float q = qPrev;
-        if (h >= p.minSpread[kind] && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
+        if (h >= minSp && dH >= 2) q += p.dt * gAt(gi) * hm * dHm * (aUp ? 1.0f : -1.0f);
         if (!wet && q < 0.0f) q = 0.0f;                      // a dry or lower neighbour never gives back
-        if (h < p.minSpread[kind]) q = 0.0f;                 // films rest
+        if (h < minSp) q = 0.0f;                 // films rest
         // Momentum is carried with the water (upwind advection, -u dQ/dx): a pair's flow eases toward the flow of the pair
         // upstream of it at u / cs a second. Without it water arriving in a column brought no momentum into the next pair,
         // which had to be pushed from rest by a rising surface: the front piled into a mound and crawled (#680).
-        if (p.advect && h >= p.minSpread[kind]) { // also from rest: a front is pushed by the water behind it
+        if (p.advect && h >= minSp) { // also from rest: a front is pushed by the water behind it
             const int k = dx != 0 ? 0 : 1, dir = dx + dy;  // axis; +1 toward +x / +y
             float qUp = 0.0f; bool have = false;
             const float way = q != 0.0f ? q : (aUp ? 1.0f : -1.0f); // the flow's direction (+: A gives)
             if (way > 0.0f) {                                // A gives: the pair behind A (on its far side)
-                bool pl; int fl2;
-                int lb = neighbour(s, x, y, z, -dx, -dy, 0, pl, fl2);
+                int lb = opp.cell; // #747: far side (pl, fl2 never read)
                 if (dir > 0) {
                     if (lb >= 0 && waterOf(inC[lb], kind)) {
                         for (int i = 0; i < 64; ++i) { bool pd; const int dn = stepZ(lb, -1, pd); if (dn < 0 || !waterOf(inC[dn], kind) || F(inC[dn]) < CAP(inC[dn])) break; lb = dn; }
@@ -544,19 +554,21 @@ struct Pass {
                 // never more than its discharge, the giver run's depth standing in for the upstream pair's (its true depth,
                 // the deeper of its two runs, left a thin tip no target: the front crawled). With one substep scale the
                 // dam-break's front runs 0.86x Ritter. FLUID_ADVECT_Q=1: the discharge blend (A/B).
-                static const bool advectQ = EnvFlag("FLUID_ADVECT_Q");
                 float qT = qUp;
                 if (!advectQ) {
                     const int gDepth = way > 0.0f ? A.surf - A.bed : B.surf - B.bed; // the giver run's depth (units)
                     qT *= std::min(1.0f, hm / std::max((float)gDepth / p.hu, 0.02f));
                 }
-                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * std::max(hm, 0.02f));
+                const float u = 0.5f * (std::fabs(q) + std::fabs(qT)) / (p.cellSize * hmS);
                 q += std::min(1.0f, p.dt * u / p.cellSize) * (qT - q);
             }
         }
-        const float speed = std::fabs(q) / (p.cellSize * std::max(hm, 0.02f));
+        // #747: a zero flow finishes as it started: fricDiv >= 1 leaves q at 0 with its sign of zero, and both
+        // returns below (carry: q == 0.0f; no carry: plan < 1.0f) return q unchanged.
+        if (q == 0.0f) return q;
+        const float speed = std::fabs(q) / (p.cellSize * hmS);
         const float damp = (p.dampLin > 0.0f && (q * (aUp ? 1.0f : -1.0f) < 0.0f)) ? p.dampLin : 0.0f; // #3437
-        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / std::max(hm, 0.02f));
+        const float fricDiv = 1.0f + p.dt * (p.frictionLin[kind] + damp + p.frictionQuad[kind] * speed / hmS);
         q /= fricDiv;
         const float plan = std::fabs(q) * p.dt * p.units;
         int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -586,7 +598,6 @@ struct Pass {
         // up to the whole avail / room, adds it to its giver's and taker's demand, and the move pass scales every pair by
         // min(1, avail / out, room / in): exact conservation, any order (integer atomics), no choke.
         // FLUID_COL_QUARTER=1: the old quarter limit, moved here (A/B).
-        static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
         const int units = (int)std::floor(std::min({ p.carry ? (float)want : plan, (float)avail / (quarter ? 4.0f : 1.0f), (float)room / (quarter ? 4.0f : 1.0f) }));
         if (units <= 0) { return q * 0.5f; }
         // A slow, nearly level pair's momentum is what it moved (#855): below kMatchPlan units a substep and 2 x wakeUnits of
@@ -660,11 +671,13 @@ struct Pass {
             // river stayed dry); the pair's source rules keep it to giving into dug cells only, and it holds its level.
             if (bottom) {
                 const Vec4 P = g.faceP[gi];
+                const Side sides[4] = { sideOf(slot, x, y, z, 1, 0), sideOf(slot, x, y, z, 0, 1),
+                                        sideOf(slot, x, y, z, -1, 0), sideOf(slot, x, y, z, 0, -1) };
                 const ColRun A = runUp(gi, 0);
-                Q.x = colPair(gi, A, 1, 0, P.x, true, 0, U.x);
-                Q.y = colPair(gi, A, 0, 1, P.y, true, 1, U.y);
-                Q.z = colPair(gi, A, -1, 0, P.z, false, 2, U.z);
-                Q.w = colPair(gi, A, 0, -1, P.w, false, 3, U.w);
+                Q.x = colPair(gi, A, slot, sides[0], sides[2], 1, 0, P.x, true, 0, U.x);
+                Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
+                Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
+                Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
                 if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
