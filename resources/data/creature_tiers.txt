@@ -14,3 +14,4 @@ tier tunnel_lurker 3
 tier ruin_sentinel 3
 tier creature_nest 4
 tier shade 1
+tier settler 1

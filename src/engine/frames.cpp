@@ -150,7 +150,7 @@ DVec3 Frames_Acceleration(const std::vector<Planetoid*>& bodies, const FramePos&
 
 double Frames_AltitudeLine(const Planetoid& b) {
     switch (b.kind) {
-        case BodyKind::Planet: return 35000.0; // the top of the air (rocket.cpp kAirTop): orbits (periapsis above it) are Centred
+        case BodyKind::Planet: return 35000.0; // the top of the air (rocket.cpp kAirTop); the frame switches above 1.05 x this; orbit is 40 km (#3693)
         case BodyKind::Moon: return std::max(2000.0, 0.2 * SurfaceRadius(b));
         default: return kInf;                   // asteroids, ring rocks: Fixed over their whole SOI
     }

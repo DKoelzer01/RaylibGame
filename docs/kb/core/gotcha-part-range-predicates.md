@@ -16,9 +16,7 @@ Symptom: a newly added part is silently treated as a machine (or not), as a rota
 
 Cause: the inline predicates in src/engine/plots.h compare enum ranges, for example `IsMachine`:
 `(t >= Chest && t <= SteamMacerator) || (t >= OreWasher && t <= PrecisionAssembler) || ... || (t >= Bloomery && t <=
-Wiremill) || (t >= TripHammer && t <= InfusionCoil) || ...`. `IsRotationPart`, `IsMultiblockPart` (`MbController..MbHatch`),
-`IsRocketPart`, `IsShape` (`t <= Beam8` or `Slab..Post`) and `ClaimBannerTier` (`ClaimBanner..ClaimBanner4`, tier =
-offset) work the same way.
+Wiremill) || (t >= TripHammer && t <= InfusionCoil) || ...`. Not every predicate is a pure range: `IsMultiblockPart` (`MbController..MbHatch`), `IsRocketPart`, `IsShape` (`t <= Beam8` or `Slab..Post`) and `ClaimBannerTier` (`ClaimBanner..ClaimBanner4`, tier = offset) compare ranges, but `IsRotationPart` (plots.h:99, #1614/#1734/#2071) is two ranges (Shaft..Windmill, SteamEngine..SteamLab) plus nine explicit `|| t == PartType::X` clauses (Bellows, SteamAssembler, Lathe, Wiremill, TripHammer, Mixer, RotarySieve, RotaryPump, BoreholeRig), and `IsMachine` (plots.h:97) mixes ranges with explicit FusionReactor, MassDriver, ManaSiphon, ManaDynamo. A new rotation machine therefore usually needs its own `|| t == PartType::X` clause, not a range extension.
 
 What to do: append the new type before `Count` (`core.part-type-order`), then add it to each predicate it belongs to
 with an explicit `|| t == PartType::X` (or extend the last range if it sits right after it). In the spec, name every

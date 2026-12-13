@@ -53,6 +53,7 @@ struct MachineView {             // published per machine each tick
     std::vector<std::pair<std::string, int>> inSlots, outSlots; // per slot ("", 0 when empty); chests use inSlots
     std::vector<int> inCenti;                                   // (#1102) per input slot, a fraction more (hundredths): a chest's 0.4 dirt
     std::vector<std::string> inData;                            // (#1446 2b) per input slot, an item's own record ("" plain)
+    std::vector<int64_t> inFresh; // (#3906) per input slot, ticks the stack stays fresh (Inventory::spoil); -1 untracked
     std::vector<std::string> outData;                           // (#1446 2c) per output slot, likewise (a composed item a machine made)
     bool hasFuelSlot = false;       // fuel-burning machines and generators (#194)
     std::pair<std::string, int> fuelSlot;
@@ -144,7 +145,7 @@ namespace Factory {
     // View() follows one machine at a time (the open machine screen) - never call it for many machines.
     bool Working(uint64_t bodyId, uint32_t plotId, int part);
     // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
-    // the last one put on; "" when bare (and on a joined client for now).
+    // the last one put on; "" when bare (on a joined client until its host sends the plot's list, #3913).
     std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
@@ -222,9 +223,9 @@ namespace Factory {
     void TakeSlotToCursor(uint64_t bodyId, uint32_t plotId, int part, int slot, int which, int count, uint32_t to = 0);
     // (#862) `count` of item into one storage slot of a chest (empty, or the same item up to its cap), as a held stack is put
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
-    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more
-    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record
-    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data); // (#854) the one set (a joined client puts a server take on the cursor)
+    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more; fresh (#3802): ticks the sending stack carries, -1 = untracked
+    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data, int64_t fresh)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record; fresh (#3802): ticks the stack carries, -1 = untracked
+    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data, int64_t fresh); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
@@ -246,6 +247,10 @@ namespace Factory {
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();
+    // (#3699) Per-region checksums of the simulated state, sorted by (body, plot): each plot's StateHash (machines,
+    // item networks, shafts, belts, drills) mixed with its power nets' layout state (voltage, machine count). Between
+    // ticks. Slice 1 of #3699 (host-local): the per-region half of the desync table.
+    std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> RegionHashes();
     void SetSpeed(int multiplier);                   // tests: run the 20 Hz clock this many times faster
     // Saves: machine contents per body index (the plots themselves are saved with the body).
     void Save(FILE* f, uint64_t bodyId);
@@ -256,6 +261,9 @@ namespace Factory {
     void LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines);
     // A plot moved to another body / id (a rocket launching or landing): its machines go with it.
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
+    // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
+    // the destination places them by the same part indices. Ids and indices only, never a world pose.
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
 
     // ---- Multiplayer (#332): the server simulates, clients see views ----
     // Server: more machines to publish a full view of each tick (the ones its players have open), as View does for one.
@@ -268,16 +276,20 @@ namespace Factory {
                                                     // (with nobody about, every plot runs in the summary sim)
     // The machines working on one plot now (near plots only): what clients get for animations (MachineStates).
     std::vector<int> WorkingParts(uint64_t bodyId, uint32_t plotId);
+    std::vector<std::pair<int, std::string>> AnvilWorkpieces(uint64_t bodyId, uint32_t plotId); // (#3913) a near plot's anvils and the piece each shows
     // (#1243) The machines on a near plot stopped for a reason now (no power, overvoltage, output full, no fuel, no water;
-    // not plain idle): machine sounds' stall cues. Local simulation only (empty on a joined client).
+    // not plain idle): machine sounds' stall cues. A joined client gets both lists from the host (#3914).
     std::vector<int> StalledParts(uint64_t bodyId, uint32_t plotId);
-    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look). Local simulation only.
+    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look); as StalledParts, a joined
+    // client gets it from the host (#3914).
     std::vector<int> UnpoweredParts(uint64_t bodyId, uint32_t plotId);
     // Client: the server's views stand in for the simulation (which then runs no ticks): View / Working read these.
     void SetRemote(bool remote);
     bool Remote();
     void SetRemoteView(const MachineKey& key, const MachineView& view);
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
+    void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
+    void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)

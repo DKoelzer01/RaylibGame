@@ -14,3 +14,5 @@ scavenger | hostile: player, lurker | fears: construct
 ooze      | hostile: player, scavenger
 undead    | hostile: player, scavenger
 construct | hostile: player, scavenger, lurker
+# The settler (#3776 slice 1): a villager of a settlement; friendly to every player, it never fights.
+villager   | friendly: player

@@ -17,7 +17,7 @@ From the issue index and staging code, not a handoff. Issues stay open until dev
 - #2917 (Spell phase 4: editor polish): labelled fixed, but only undo (`SpellEditor_Undo`) is on staging; no box select or zoom symbol in `spelleditor.*` (keyboard navigation not found either way). Treat those as not done.
 - #2923 (Spell phase 4: hold-to-cast toggle): fixed; `GameSettings::holdToCast`, the "Hold to cast" row and `MagicSight_CastPress` are on staging.
 - #2921 (Spell phase 4: starter wand quest): fixed; `resources/data/quests.txt` has the quest (task `spell_cast 1`).
-- #2918 (Spell phase 4: dry-run dummy and aim preview): open, no label; no aim-preview setting, `SpellWorld_AimCtx` or `SpellFx_AimDots` on staging.
+- #2918 (Spell phase 4: dry-run dummy and aim preview): the aim preview is on staging (`SpellWorld_AimCtx`, `SpellFx_AimDots`, scenario `magic/aim-preview`, `ui-ux.test-map-aim-preview`); whether the dry-run dummy half landed was not checked.
 - #2919 (Spell phase 4: scroll item), #2920 (Spell phase 4: personal spell library and team spellbook; needs messages and a save block), #2922 (Spell phase 4: focus-book sweep for destroyed items): open, no label.
 - Looks: #2782 (Spell UI look 4: projectile, impact and cast-hand looks by element), open.
 - No ritual system exists on staging (plan only: `docs/plans/magic-pass-2.md`); the only traces are a cure value in `burden.h`, an `arcane_ritual` quest task id and a tome heading.

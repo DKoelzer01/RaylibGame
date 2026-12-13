@@ -327,11 +327,23 @@ TEST(Armour, DefaultFileLoadsFourSets) {
     ArmourTablesGuard g;
     ASSERT_TRUE(Armour_Load());
     const std::vector<std::string> sets = Armour_Sets();
-    ASSERT_EQ(sets.size(), 4u);
+    ASSERT_EQ(sets.size(), 5u);
     EXPECT_EQ(sets[0], "leather"); EXPECT_EQ(sets[1], "bronze"); EXPECT_EQ(sets[2], "iron"); EXPECT_EQ(sets[3], "steel");
+    EXPECT_EQ(sets[4], "chitin");
     EXPECT_EQ(Armour_SlotOfClass("armour_legs"), 2);
     EXPECT_EQ(Armour_SlotOfClass("weapon_sword"), -1);
     EXPECT_STREQ(Armour_ClassOf(ArmourSlot::Feet), "armour_feet");
+}
+
+TEST(Armour, ChitinPlateShips) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ASSERT_NE(Composed_Material("chitin"), nullptr) << "part_materials.txt has no chitin row";
+    const ArmourMaterial* m = Armour_Material("chitin", "plate");
+    ASSERT_NE(m, nullptr) << "armour_materials.txt has no chitin plate row";
+    EXPECT_GT(m->flat, 1.0f) << "more protection than the leather plate (flat 1.0)";
+    EXPECT_LT(m->flat, 1.8f) << "less protection than bronze (flat 1.8)";
+    EXPECT_LT(m->kg, 4.5f) << "lighter than the leather plate (4.5 kg)";
 }
 
 // The hide set (leather plate, fibre lining, leather fittings) keeps the numbers the data-only slice had: flat 1, 6 kg,

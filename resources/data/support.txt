@@ -1,0 +1,20 @@
+# support.txt (#3728): sideways support in pieces per build material, by its name in
+# kBuildMaterials (src/engine/plots.cpp); one spent per piece along a sideways run.
+# Unlisted: 0. GUESS until a playtest: wood about 10 sideways, stone none (#3728).
+Oak | 10
+Birch | 10
+Pine | 10
+Maple | 10
+Spruce | 10
+Oak log | 10
+Birch log | 10
+Maple log | 10
+Pine log | 10
+Spruce log | 10
+Stone brick | 0
+Granite brick | 0
+Basalt brick | 0
+Sandstone brick | 0
+Limestone brick | 0
+Marble brick | 0
+Brick | 0

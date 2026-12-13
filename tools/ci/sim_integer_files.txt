@@ -9,6 +9,8 @@ src/engine/conduit.cpp
 src/engine/conduit.h
 src/engine/conduitnet.cpp
 src/engine/conduitnet.h
+src/engine/pipetank.cpp
+src/engine/pipetank.h
 src/engine/rotation.cpp
 src/engine/rotation.h
 src/engine/rotationparts.cpp

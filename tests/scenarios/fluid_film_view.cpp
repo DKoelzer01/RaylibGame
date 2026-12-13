@@ -131,7 +131,7 @@ void NoteBricks(ScenarioCtx& c, const char* view) {
     int shown = 0, wetBricks = 0, movingBricks = 0, thinAsleep = 0;
     for (const WaterField::Site& site : snap->sites) {
         if (site.body != c.body->id) continue;
-        for (const auto& kv : site.bricks) {
+        for (const auto& kv : *site.bricks) {
             const WaterField::Brick& b = *kv.second;
             int wet = 0, thin = 0;
             for (int i = 0; i < WaterField::kBrick3; ++i) {
@@ -208,7 +208,7 @@ void CheckFilmRule(ScenarioCtx& c) {
     const float cs = WaterField::CellSize();
     for (const WaterField::Site& site : snap->sites) {
         if (site.body != c.body->id) continue;
-        for (const auto& kv : site.bricks) {
+        for (const auto& kv : *site.bricks) {
             const WaterField::Brick& b = *kv.second;
             bool any = false;
             for (int i = 0; i < WaterField::kBrick3 && !any; ++i) any = b.fill[i] > 0 && b.fill[i] < 64;

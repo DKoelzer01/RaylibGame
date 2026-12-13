@@ -64,6 +64,7 @@ namespace {
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
+    int toastCount = 0; // (#4024) GameUI_Toast calls since process start, for tests
     struct Container { bool open = false; uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; } container;
     // The game window (#821): the screen shown; Quests' view; the database pop-up (#826: alt-click an item).
     GameScreen screen = GameScreen::Inventory;
@@ -205,7 +206,8 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; }
+void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
 
@@ -280,7 +282,7 @@ static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
     if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited); // still as hot (#580)
+    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
     --inventory.muted;
     cursorStack = InvSlot{};
     cursorCredited = false;
@@ -507,7 +509,7 @@ struct ContainerGrid : SlotGrid {
         const int n = (int)(amount / 100), frac = keepsFractions() ? (int)(amount % 100) : 0;
         if ((n <= 0 && frac <= 0) || room(i, held.id) <= 0) return 0;
         if (which == 2) MachineAct_Insert(container.body, container.plot, container.part, held.id, n, true);
-        else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac);
+        else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac, {}, held.freshLeft);
         else MachineAct_Insert(container.body, container.plot, container.part, held.id, n);
         Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
         return (int64_t)n * 100 + frac;
@@ -697,7 +699,7 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
     return ok;
 }
 
-static void CursorSink(const std::string& id, int count, float heat, const std::string& data);
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data, int64_t fresh);
 void GameUI_TestHover(int cell) { gTestHoverCell = cell; }
 void GameUI_TestHoverArmour(int slot) { gTestHoverArmour = slot; }
 
@@ -748,9 +750,9 @@ bool GameUI_TestCursorStack() {
         Combat_Step(s, 1.0f / 60.0f, none); check(inventory.count("stone") == 10 && Combat_DroppedPiles() == piles0, "coming back picks it all up");
     } else check(false, "the player is on a body");
     // #580: a stack taken hot out of a furnace stays hot on the cursor, and when put down; a cold one joining it averages.
-    CursorSink("iron_ingot", 4, 1.0f, std::string());
+    CursorSink("iron_ingot", 4, 1.0f, std::string(), -1);
     check(cursorStack.id == "iron_ingot" && cursorStack.heat > 0.99f, "a hot stack onto the cursor stays hot (#580)");
-    CursorSink("iron_ingot", 4, 0.0f, std::string());
+    CursorSink("iron_ingot", 4, 0.0f, std::string(), -1);
     check(fabsf(cursorStack.heat - 0.5f) < 0.01f, "a cold one joining it halves the heat");
     int empty = -1; for (int k = 0; k < Inventory::kGrid && empty < 0; ++k) if (g[k].empty()) empty = k;
     if (empty >= 0) CellClick(empty, false, false);
@@ -957,6 +959,14 @@ static void QueuePlan(const CraftPlan& p) {
     for (const CraftStep& s : p.steps) craftQueue.push_back({ s.recipe, s.times, g });
 }
 
+// (#3912) Joined Craft/x5/All: screenCanMake is what the screen counted (canMake: carried plus nearby chests).
+// Chests hold the missing ones: the (#854) chest-pull craft; else the (#946) recursive request. Not joined
+// (no gCraftRequest hook) both return false, as before.
+static bool Crafting_RequestJoined(int index, int count, bool screenCanMake) {
+    if (screenCanMake && Crafting_Request(index, count)) return true; // (#854)
+    return Crafting_RequestRecursive(index, count); // (#946)
+}
+
 static void DrawCrafting() {
     const bool creative = terrainTool.creative;
     if (creative) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Creative: crafting costs nothing");
@@ -1150,7 +1160,7 @@ static void DrawCrafting() {
         // Queues n: in creative, or with everything carried, as it was; else the plan's steps, intermediates first.
         auto queueN = [&](int n) {
             if (creative || inventory.canCraft(r)) { craftQueue.push_back({ selectedRecipe, n }); return; }
-            if (Crafting_RequestRecursive(selectedRecipe, n)) return; // (#946) joined: one request, the server plans and crafts it whole
+            if (Crafting_RequestJoined(selectedRecipe, n, canMake(r))) return; // (#946, #3912) joined: the (#854) chest pull when the screen counted the chests, else the server plans it whole
             const CraftPlan p = n == 1 ? plan1 : CraftPlan_Make(recipes, known, carried, selectedRecipe, n, machineMade);
             if (p.ok) QueuePlan(p); else craftQueue.push_back({ selectedRecipe, n });
         };
@@ -2065,21 +2075,29 @@ static void ModuleSlot(int i, float cell) {
 }
 
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
-// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+// empty-handed, a click takes it off. Joined games send the op (ArmourOp); the ArmourWorn reply updates the mirror.
 static void ArmourSlotUI(int slot, float cell) {
     ImGui::PushID(2000 + slot);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string worn = survival.worn.id[slot];
     const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
-    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn);
     if (click) {
-        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
-            const std::string id = cursorStack.id, data = cursorStack.data;
-            ReturnCursorStack();
-            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        if (gNetClient) { // (#3345) joined: the server is authoritative; the ArmourWorn reply updates survival.worn
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty())
+                NetClient_SendArmourOp(*gNetClient, 1, (uint8_t)slot, cursorStack.id, cursorStack.data);
+            else if (cursorStack.empty() && !worn.empty())
+                NetClient_SendArmourOp(*gNetClient, 2, (uint8_t)slot);
         }
-        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        if (!gNetClient) {
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+                const std::string id = cursorStack.id, data = cursorStack.data;
+                ReturnCursorStack();
+                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+            }
+            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        }
     }
     const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
     dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
@@ -2092,8 +2110,7 @@ static void ArmourSlotUI(int slot, float cell) {
     }
     dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
     if (hover) {
-        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
-        else if (!worn.empty()) {
+        if (!worn.empty()) {
             ImGui::BeginTooltip(); // (#3351) the rarity header and the affixes in colour
             if (Gear_RarityOf(wornData) > 0) GearTipText(Gear_HeaderLine(Composed_DisplayName(worn, wornData), wornData));
             ImGui::Text("%s", Armour_Text(worn, wornData).c_str());
@@ -2490,7 +2507,7 @@ namespace {
 }
 // Items taken from a machine or chest slot onto the cursor (#192), a tick after the click: onto the held stack when it is
 // empty or the same item, else into the inventory.
-static void CursorSink(const std::string& id, int count, float heat, const std::string& data) { // heat: fresh out of a furnace stays hot on the cursor (#580)
+static void CursorSink(const std::string& id, int count, float heat, const std::string& data, int64_t fresh) { // heat: fresh out of a furnace stays hot on the cursor (#580)
     if (count <= 0) return;
     // (#1728) A take that goes straight onto the cursor never passes addAmount: count it here (a joined client's server already did)
     const bool count1728 = gNetRole != NetRole::Client;
@@ -2505,7 +2522,7 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         return;
     }
     if (cursorStack.empty()) {
-        cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat;
+        cursorStack.id = id; cursorStack.centi = (int64_t)count * 100; cursorStack.heat = heat; cursorStack.freshLeft = fresh; // (#3802) the ticks ride along
         if (count1728) inventory.noteObtained(id, count);
         cursorCredited = true;
         return;
@@ -2513,12 +2530,14 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
     if (cursorStack.id == id && !cursorStack.hasData()) {
         const int64_t add = (int64_t)count * 100;
         cursorStack.heat = (float)((cursorStack.heat * cursorStack.centi + heat * add) / (double)(cursorStack.centi + add));
+        const int64_t oldC = cursorStack.centi; // (#3802) the ticks average by amount, as the heat above does
+        if (cursorStack.freshLeft < 0) cursorStack.freshLeft = fresh; else if (fresh >= 0) cursorStack.freshLeft = (cursorStack.freshLeft * oldC + fresh * add) / (oldC + add);
         cursorStack.centi += add;
         if (count1728) inventory.noteObtained(id, count);
         cursorCredited = true;
         return;
     }
-    ++inventory.muted; inventory.addAmount(id, count, heat); --inventory.muted;
+    ++inventory.muted; inventory.addAmount(id, count, heat, true, fresh); --inventory.muted;
 }
 void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
@@ -2743,6 +2762,13 @@ void GameUI_InstallKeyHints() { gKeyHintsHook = DrawKeyHints; }
 // ---- Unit tests (#892): dragging over the player preview turns it (a headless ImGui context, the mouse injected) ----
 #include "unit_helpers.h"
 
+TEST(GameUIToastSeam, CountsEveryToast) {
+    const int t0 = GameUI_TestToastCount();
+    GameUI_Toast("one");
+    GameUI_Toast("two");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
     ImGuiContext* prev = ImGui::GetCurrentContext();
     ImGuiContext* ctx = ImGui::CreateContext();
@@ -2870,6 +2896,22 @@ TEST(GameUiCursor, AClickOutsideEveryWindowIsOutside) {
     ui.Frame(1000.0f, 650.0f, false, [] {});
     ui.Frame(1000.0f, 650.0f, true, [&] { outside = PointerOutsideWindows(); });
     EXPECT_TRUE(outside) << "past the window: a held stack is dropped at the feet";
+}
+
+TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
+    UnitTest::EnsureItemDB();
+    ReturnCursorStack(); inventory.clear();
+    cursorStack = InvSlot{}; cursorCredited = false;
+    CursorSink("stone", 5, 0.0f, "", 3000);
+    EXPECT_EQ(cursorStack.centi, 500);
+    EXPECT_EQ(cursorStack.freshLeft, 3000);
+    CursorSink("stone", 5, 0.0f, "", 1000); // merge averages by amount
+    EXPECT_EQ(cursorStack.centi, 1000);
+    EXPECT_EQ(cursorStack.freshLeft, 2000) << "(3000 * 500 + 1000 * 500) / 1000";
+    ReturnCursorStack(); // put back: the ticks ride into the grid
+    EXPECT_EQ(inventory.grid()[0].centi, 1000);
+    EXPECT_EQ(inventory.grid()[0].freshLeft, 2000) << "not recomputed from shelf days, not -1";
+    cursorStack = InvSlot{}; cursorCredited = false;
 }
 
 // ---- Unit tests (#921): the recipe page pop-up's clicks (creative: every recipe known, crafts free) ----
@@ -3094,9 +3136,9 @@ TEST_F(InventoryMoves, TheBinTheWindowCloseAndAServerTakeKeepTheRecord) {
     EXPECT_GE(Holding(kRec), 0);
 
     // a take from a chest or machine arrives through the cursor sink: with its record, onto an empty cursor
-    CursorSink("tool_pickaxe", 1, 0.0f, kRec2);
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec2, -1);
     EXPECT_EQ(cursorStack.data, kRec2); EXPECT_EQ(cursorStack.centi, 100);
-    CursorSink("tool_pickaxe", 1, 0.0f, kRec3); // the cursor is busy: into the inventory as it is
+    CursorSink("tool_pickaxe", 1, 0.0f, kRec3, -1); // the cursor is busy: into the inventory as it is
     EXPECT_EQ(cursorStack.data, kRec2);
     EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 2);
     CellClick(Free(), false, false);
@@ -3138,5 +3180,45 @@ TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
     EXPECT_EQ(inv.count("stone"), 6);
     EXPECT_EQ(Combat_DroppedPiles(), 0);
     Combat_Reset();
+}
+
+// ---- Unit tests (#3912): joined Craft/x5/All pulls what the chests hold, else asks the server to plan it ----
+TEST(GameUiCraftRequest, ChestPullElseRecursive) {
+    UnitTest::EnsureItemDB();
+    int index = -1;
+    for (size_t k = 0; k < itemDB.recipes().size(); ++k)
+        if (!itemDB.recipes()[k].inputs.empty()) { index = (int)k; break; }
+    ASSERT_GE(index, 0);
+    const std::string output = itemDB.recipes()[index].output;
+    auto saved = gCraftRequest;
+    struct Call { int index; std::string output; int count; bool useChests; bool recursive; };
+    std::vector<Call> calls;
+    gCraftRequest = [&](int index, const std::string& output, int count, bool useChests, bool recursive) {
+        calls.push_back({ index, output, count, useChests, recursive });
+    };
+    inventory.clear();
+    // the screen counted the chests: the (#854) chest pull goes to the server
+    EXPECT_TRUE(Crafting_RequestJoined(index, 1, true));
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].index, index);
+    EXPECT_EQ(calls[0].output, output);
+    EXPECT_EQ(calls[0].count, 1);
+    EXPECT_TRUE(calls[0].useChests);
+    EXPECT_FALSE(calls[0].recursive);
+    // not counted: the (#946) recursive request; an empty inventory, so the chest pull would not craft here
+    EXPECT_TRUE(Crafting_RequestJoined(index, 1, false));
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[1].index, index);
+    EXPECT_EQ(calls[1].output, output);
+    EXPECT_EQ(calls[1].count, 1);
+    EXPECT_FALSE(calls[1].useChests);
+    EXPECT_TRUE(calls[1].recursive);
+    // not joined: no call at all, false as before
+    gCraftRequest = nullptr;
+    EXPECT_FALSE(Crafting_RequestJoined(index, 1, true));
+    EXPECT_FALSE(Crafting_RequestJoined(index, 1, false));
+    EXPECT_EQ(calls.size(), 2u);
+    gCraftRequest = saved;
+    inventory.clear();
 }
 #endif

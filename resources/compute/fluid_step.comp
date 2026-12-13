@@ -70,7 +70,8 @@ layout(std430, binding = 12) buffer SinkOut { uint sinkOut[]; };     // per slot
 // (16 bits each: aGives | (giver row + 64) << 1 | (taker row - giver row + 110) << 9, rows from the run's bottom).
 uniform int columns;       // 1: the column-pair flow
 uniform int advect;        // 1: momentum is carried with the water
-uniform int carryOn;       // #2762: 1: the sub-unit carry (FLUID_CARRY; fluidkernel.cpp Params::carry)
+uniform int carryOn;       // #2762: 1: the sub-unit carry (FLUID_CARRY, default on; fluidkernel.cpp Params::carry)
+uniform float dampLin;     // #3437: extra 1/s friction on counter-flowing column pairs (FLUID_DAMP, default on; Params::dampLin)
 struct ColCell { int delta; uint dem; uint cap; uint code01; uint code23; uint carry01; uint carry23; }; // #2762: carry01 / carry23: the four pairs' sub-unit carries, signed 16 bits each (1/16384 unit), pair k in word k / 2, low half for even k
 layout(std430, binding = 13) buffer ColScratch { ColCell col[]; };
 // The pressure pass (#1168, FluidKernel's twin): each cell's head (fill units above its own bottom) as the last substep left
@@ -410,6 +411,24 @@ int stepZ(int g, int dz, out bool proc) {
     int face;
     return neighbour(s, x, y, z, 0, 0, dz, proc, face);
 }
+// kindFor for the column flow (fluidkernel.cpp kindForColumn): a taker may lie a row above or below its giver, so when no side
+// neighbour at its own row holds water the rows below, then above, the side neighbours are asked.
+uint kindForColumn(uint slot, int x, int y, int z) {
+    uint best = 0u, kind = 0u;
+    for (int pass = 0; pass < 3 && best == 0u; ++pass) {
+        for (int k = 0; k < 4; ++k) {
+            int dx = k == 0 ? -1 : k == 1 ? 1 : 0, dy = k == 2 ? -1 : k == 3 ? 1 : 0;
+            bool proc; int face;
+            int g = neighbour(slot, x, y, z, dx, dy, 0, proc, face);
+            if (g >= 0 && pass > 0) g = stepZ(g, pass == 1 ? -1 : 1, proc);
+            if (g < 0) continue;
+            uint c = readCell(g, proc);
+            if ((FL(c) & SOLID) != 0u || F(c) <= best) continue;
+            best = F(c); kind = KIND(c);
+        }
+    }
+    return kind;
+}
 struct ColRun { int bottom, top, below, head; int bed, surf, topRow, headRow; bool ok; };
 ColRun runUp(int bottom, int rowOffset) {
     ColRun r;
@@ -570,7 +589,8 @@ float colPair(int gi, ColRun A, int dx, int dy, float qPrev, bool owner, int car
         }
     }
     precise float speed = divRN(abs(q), cellSize * max(hm, 0.02));
-    precise float fricDiv = 1.0 + dt * (frictionLin[kind] + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
+    precise float damp = (dampLin > 0.0 && (q * (aUp ? 1.0 : -1.0) < 0.0)) ? dampLin : 0.0; // #3437 (fluidkernel.cpp)
+    precise float fricDiv = 1.0 + dt * (frictionLin[kind] + damp + divRN(frictionQuad[kind] * speed, max(hm, 0.02)));
     q = divRN(q, fricDiv);
     precise float plan = abs(q) * dt * UNITS;
     int want = 0, acc = 0; // #2762: with the carry, the whole units due: carry + plan in 1/16384 unit, toward zero
@@ -781,7 +801,7 @@ void main() {
         int nf = colApply(g, c, inKind);
         // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
         // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
-        if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindFor(slot, x, y, z);
+        if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
         if ((fl & (SOURCE | SINK)) == (SOURCE | SINK)) atomicAdd(sinkOut[slot], uint(nf - int(TG(c)))); // a sink's net intake (#656, #875: the columns counted none)
         if ((fl & SOURCE) != 0u) nf = int(TG(c));
         else if (evaporate != 0 && nf > 0 && nf < minSpread[kind] && col[g].delta == 0 && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)

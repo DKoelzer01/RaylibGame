@@ -32,8 +32,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   take a slot while the user playtests.
 - **This is the user's home PC (user, 2026-11-30):** nothing an agent runs may affect their normal use. Game windows open
   unfocused; never inject real keyboard or mouse input into the desktop (no computer-use tools, no SendKeys or SendInput;
-  scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`). Ask the user before
-  any run that opens a window while they are at the PC. A window that steals focus is an incident: log it in `incidents.md`.
+  scenario input is synthetic inside the game); start helper processes hidden (`-WindowStyle Hidden`). A run whose windows open
+  unfocused needs no ask (user, 2026-12-10, #3584); still ask during a playtest, and before anything that takes focus or sends input. A window that steals focus is an incident: log it in `incidents.md`.
 - Prefer the self-hosted runner and the **build sandbox** (`tools/sandbox.sh '<command>'`, deweyserver, no slot) for headless
   checks. Keep captures and bench output on the share (`Z:\claude-media\...`), not under `build/` (disk rules in `testing.md`).
   Findings, plans and audits go to `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md`.
@@ -61,12 +61,13 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   user carries a short title in parentheses** (user, 2026-11-28): "#2300 (stale shared erosion bake cache)", never a bare
   "#2300". Lists, reports and board lines included.
 - Feature sessions and subagents never merge, delete branches, push to main/develop or force-push. Update a branch by
-  merging its base in. When your PR is done (tests, evidence, not a draft) label it `ready`; the merge bot merges on "CI ok"
-  (add `runner-evidence` when the evidence is a runner scenario; start that `selfhosted.yml` run yourself). Details: `sessions.md`.
+  merging its base in. When your PR is done (tests, evidence, not a draft) label it `ready`; the merge bot merges it into staging on `ready` + "CI ok"
+  (merges into develop and main need the user's explicit OK; add `runner-evidence` when the evidence is a runner scenario; start that `selfhosted.yml` run yourself). Details: `sessions.md`.
 - Quote a commit hash only after git printed it; never `reset --soft` onto a moved origin tip; check `git diff --stat` before
   pushing a shared branch. Worktree sessions refuse compound git commands: one per call, or a script under build/.
-- Commit trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: <session link>`; PR bodies
-  end with the Claude Code line and the session link.
+- Commit trailers: `Co-Authored-By: Claude <your model, e.g. Opus 5.5 or Sonnet 5.5> <noreply@anthropic.com>` (the model that wrote the
+  change; user, 2026-12-10, #3584) and `Claude-Session: <session link>`; a commit with code_worker-applied code adds `Code-Worker: <local model>`.
+  PR bodies end with the Claude Code line and the session link.
 - Save-breaking changes are fine (note them in the PR); only RGN5 terrain edits load.
 
 ## GitHub issues (required before starting work)
@@ -81,14 +82,39 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 
 ## Sessions, subagents and waiting
 
+- **Coordinator lanes (user, 2026-12-11, #3653):** a coordinator or planner session calls deweyserver `lane_join(lane,
+  name)` first and again after every compaction; its state is what that returns. Work comes from `task_next`; lanes pull
+  issues labelled `lane-ready` (not the PR label `ready`). Rules: "Coordinator lanes" in `sessions.md`.
+- **Lane coordinators are dispatchers (user, 2026-12-11, #3856):** they queue delegate envelopes, start subagents and update lane tasks; they never read diffs, CI logs or captures, and never edit, apply or push. A slot-held subagent per task reviews, applies and pushes. Details: "Lane coordinators are dispatchers" in `sessions.md`.
 - Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
-  constraints, escalate when). At most **2 active code subagents per coordinator**, plus one design-only subagent (no code, no
-  delegate or code_worker jobs, no CI, no machine slot). A subagent opens its PR without `ready`; its coordinator reviews
-  and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
+  constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
+  before starting any subagent, call slot_acquire(coordinator, task); start it only on a lease, and call
+  slot_release(lease) when its result is in. A refusal is not a block: carry on and ask again at your next check. When the
+  pool shrinks, running subagents finish their task and nothing new starts. If the MCP is unreachable: at most 1
+  subagent. Numbers and
+  reasons: slots_status. Coordinators list held leases in their handoff. **Register yourself at start and each subagent
+  you start (#3608):** session_register(name, session_id), e.g. "pilot 2" and "pilot 2 / #N <task> (subagent)" with the
+  subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its
+  coordinator reviews and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
   stops; its parent starts a fresh subagent from that handoff.
+- **Local models draft, Claude reviews (user, 2026-12-10, #3605; v3 #3623; reversible):** Claude does high-level planning, design and
+  architecture; the Qwen4 stack does mid-level design and implementation. Topic subagents no longer write specs, the split
+  into code_worker jobs, first-pass diff reviews or CI failure triage themselves: a delegate drafts each one (`delegate_request`;
+  envelope kinds `build`, `review`, `triage` in docs/delegates/protocol.md). **Subagents review only (v3, user 2026-12-11,
+  #3623):** a `build` delegate writes the spec chunks AND queues them as one code_worker batch; the subagent does not check
+  specs before they are queued and never queues jobs itself. It reviews the result: the delegate's report, the `review`
+  delegate's verdicts and the batch's diffs once it passes. A wrong spec or diff goes back to a delegate (a new request,
+  or the chunk resubmitted from its saved spec), never to a hand fix. **Haiku** (`model: "haiku"`) only for mechanical
+  yes/no gates: did a diff stay inside its job's files, did the named tests run, a first sort of CI failures. Whoever
+  applies a batch keeps its `Code-Worker:` trailer. **Keep the local models fed (user 2026-12-11, #3627):** each
+  coordinator keeps 2-3 delegates queued ahead of its subagents (the next steps' or issues' `build` envelopes);
+  "why does X happen" investigations go to a delegate (it has the code tools and can queue probe or scenario jobs), the
+  subagent reviews its findings; batches split by file so independent chunks run side by side. Coordinators keep architecture, cross-topic design and the final
+  review before `ready`. Manual work only for what local workers can't do (visual or screenshot checks; the code-worker.md
+  exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
   (`tools/coord/cycle_session.sh check <name>`, write `build/session-handoff.md` with done, PRs, next, blocked, then
   `tools/coord/cycle_session.sh self` and end the turn); **coordinators restart at 250K, between tasks only** (also the
@@ -113,3 +139,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   Ready issue of your area. A revertible choice with a recommendation is yours (comment on pinned issue #2479); anything
   irreversible or outward-facing is held for the user. Reports end with: what was done, PR numbers, evidence, what's next,
   board changes ("#N -> field"), decisions needed. Messages: send only what someone needs; no acknowledgements of FYIs.
+- **Questions for the user go to the Planner (user, 2026-12-11, #3875):** a question only the user can answer is never
+  left in your own window. Send it to the Planner (a `planner` lane task via `lane_task_add`, or a message to the
+  "Planner" session) with the issue, the options, your recommendation and what it blocks; post it on the issue too, then
+  carry on with other work. The Planner keeps the list, answers what rulings already settle, brings the rest to the user
+  as cards, and sends each answer back to you and onto the issue. Detail: `sessions.md` ("Do not wait").

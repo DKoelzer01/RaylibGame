@@ -9,6 +9,7 @@
 #include "artdraw.h"
 #include "artregistry.h"
 #include "buildtool.h"
+#include "machinemodels.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
@@ -48,6 +49,8 @@ SCENARIO("visual/art-early-parts") {
             c.check(std::string(pc.id) + " placed", BuildTool_Place(*c.body, *plot, { pc.type, { x, 0, 0 }, 0, 0 }, false));
             x += 3;
         }
+        // (#2685) a second kiln turned 90 degrees: its smoke must come out of its model's chimney
+        c.check("a turned kiln placed", BuildTool_Place(*c.body, *plot, { PartType::Kiln, { 51, 0, 0 }, (uint8_t)RotateOrientation(0, 1), 0 }, false));
         c.camera(plot->toBody({ 2.0f, 2.4f, 6.0f }), plot->toBody({ 2.0f, 0.5f, 0.5f }), plot->up); // (the row runs right to left from here: the campfire at the right)
         return true;
     });
@@ -88,6 +91,34 @@ SCENARIO("visual/art-early-parts") {
         c.waitingFor("0.5 s at the torch");
         if (c.t < 0.5) return false;
         c.shot("art_early_torch", 100.0);
+        c.camera(plot->toBody({ 27.5f, 3.2f, 3.5f }), plot->toBody({ 26.0f, 0.6f, 0.5f }), plot->up);
+        return true;
+    });
+    // (#2685) The turned kiln's smoke point: behind the model's front and to its left, as the chimney the model carries
+    // (0.3 m back, 0.3 m left of the floor centre, along the part's own front F and right R = (F.z, 0, -F.x)).
+    s.step("a turned kiln smokes from its chimney", 5.0, [](ScenarioCtx& c) {
+        c.waitingFor("0.5 s at the turned kiln");
+        if (c.t < 0.5) return false;
+        int i = -1;
+        for (size_t k = 0; k < plot->parts.size(); ++k)
+            if (plot->parts[k].type == PartType::Kiln && plot->parts[k].orient != 0) i = (int)k;
+        c.check("the turned kiln is found", i >= 0);
+        if (i < 0) return true;        const int* m = Orientation(plot->parts[i].orient);
+        const Vector3 F = Vector3Normalize({ (float)m[2], 0.0f, (float)m[8] }), R = { F.z, 0.0f, -F.x };
+        c.check("the kiln is turned off +z", fabsf(F.z) < 0.5f);
+        Vector3 smoke[4];
+        const int n = Machine_SmokePoints(*plot, (size_t)i, smoke, 4);
+        c.check("one smoke point", n == 1);
+        if (n != 1) return true;
+        int x0 = 1 << 20, x1 = -(1 << 20), z0 = 1 << 20, z1 = -(1 << 20); // its footprint's cells, wherever the turn put them
+        for (int x = 45; x <= 57; ++x)
+            for (int z = -6; z <= 6; ++z)
+                if (plot->partAt({ x, 0, z }) == i) { x0 = std::min(x0, x); x1 = std::max(x1, x); z0 = std::min(z0, z); z1 = std::max(z1, z); }
+        const Vector3 at = plot->toPlot(smoke[0]), centre = { (x0 + x1 + 1) * 0.25f, 0.0f, (z0 + z1 + 1) * 0.25f }; // its floor centre (0.5 m cells)
+        const Vector3 off = { at.x - centre.x, 0.0f, at.z - centre.z };
+        c.near("smoke along the front (m)", Vector3DotProduct(off, F), -0.3, 0.02);
+        c.near("smoke along the right (m)", Vector3DotProduct(off, R), -0.3, 0.02);
+        c.shot("art_early_kiln_turned", 100.0);
         return true;
     });
 }

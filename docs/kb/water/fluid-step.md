@@ -22,7 +22,7 @@ In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and
    ticks = 2 s); nothing to do = no job. It snapshots each body's field, edits, parts and gravity scale into `refs`.
 2. GPU mode: `GpuTick` runs on the main thread under `simMx` (the kernel substeps as compute dispatches, async readback
    next tick). Then the job is submitted: `WorldJobs().submit(-0.5f, ...)`, tag `JobTag::Fluid`.
-3. `RunJob` (worker, holds `simMx`): applies the commands (`ApplyCommand`), classifies up to `kInitPerStep` = 24 queued
+3. `RunJob` (worker, holds `simMx`): applies the commands (`ApplyCommand`), classifies up to `InitPace(pending)` queued (24 while `pending <= kInitSmallQueue` = 48, else 4; `RAYLIBGAME_FLUID_INIT=<n>` forces n; #3618, #3635; a fixed 4 left poured water unclassified, 24 on a large queue stalled the step about 70 ms)
    bricks in parallel (`Classify`), steps springs and the levelling pass (`LevelSite`, see `water.levelling`), runs
    `CpuTick` in CPU mode, then publishes.
 4. Publish: per brick on the workers; a new `WaterField::Snapshot` shares unchanged bricks, and the changed boxes go out
@@ -30,23 +30,31 @@ In lockstep (`water.switch-fluid-lockstep`) ticks follow `SimTime()` instead and
 
 **Rates.** The kernel runs `kSubsteps` = 3 substeps a tick = 120 a second, `Params::dt` = 1/120 s. The host's step
 counter (springs, levelling) advances 1.5 a tick = 60 a second. `Fluid::SetSpeed(n)` multiplies both (tests).
-A substep is four kernel passes with column flow on (`water.gpu-step-invariants`).
+A substep is four kernel passes with column flow on (`water.gpu-step-invariants`). Kernel rate hoists keep the multiplication order: the flow expressions are left-associative (`q * p.dt * p.units` in fluidkernel.cpp); hoisting `p.dt * p.units` into one constant re-associates the product and changes float rounding (#747). Only pure lookups and index math hoist freely.
 
 **GPU or CPU.** Decided once in `Update`: `gpuMode = !EnvFlag("FLUID_CPU") && GpuInit()`. No compute shaders (a headless
 server) = the CPU kernel. The host keeps a CPU mirror of every brick in both modes; CPU-side changes reach the GPU as
 deltas (`GpuDelta`), newly classified bricks as a whole upload.
 
+**CPU ring trim.** In the old CPU path (`CpuTick`, `gCpuSlots` false), pass 1 lists a neighbour only when `active` or `RunsBeside`: solid rock (`statSolid == B3`; never trimmed) and a dry brick above (`fc == 5`, `statKinds == 0`) are read-only ring. `RingTrimSkip` skips even the packing of a quiet-dry brick (`statSet`, `statKinds == 0`, `statSolid == 0`, `!changed`) whose ready neighbours are all quiet-dry (face 4 skipped: the brick below reads upward); `RAYLIBGAME_FLUID_RING_TRIM` (default on) gates it. A skipped brick never gets a `cpuSlot` (`add` is not called).
+
+**Flow watch.** `CpuFlowResolve` skips a cell whose neighbour cannot be resolved (`Site::cell` fails or `cpuSlot < 0`). `Fluid::StateHash` hashes brick fill, flags, target and shut.
+
 **Sleep.** A brick sleeps when it saw no change for more than `kSleepSteps` = 120 kernel substeps: **about 1 s** (the
 code comment says 2 s; the counter adds 3 a tick). It sleeps as `settled` when, over a `kSettleSteps` = 180-step (3 s)
 window, no cell moved more than `kSettleDiff` (1.6 cm = 16 units at 0.25 m) and its volume held. Edits, commands and
-moving neighbours wake it (`Touch`). `steady` (stable levels, net current of 5 cm/s or more, keeps running) exists only
-in GPU mode outside lockstep: never in CPU mode or in a scenario. Sleeping bricks give their GPU slot back after
+moving neighbours wake it (`Touch`). `steady` (stable levels, net current over `kSteadyNet`, keeps running) is not
+GPU-only: since #674 the guard is `!lockstep`, so CPU mode marks it too; lockstep pins `kSteadyNet` to its default
+(`water.invariant-cpu-settle-net-current`). Sleeping bricks give their GPU slot back after
 `kSlotKeepTicks` = 80 ticks (2 s).
 
 **Drying.** Kernel (awake bricks): a resting film under the kind's spread limit loses a unit about every 20 s
 (`kEvapEvery` = 2400 substeps). Host (sleeping bricks, every 2 s): specks of 1-2 units go; every 20 s films and puddles
 under `kPuddleDryDepth` = 5 cm lose a unit. Deeper pools never dry (`water.decision-fluid-rulings`).
-`RAYLIBGAME_FLUID_NOEVAP=1` turns both off.
+`RAYLIBGAME_FLUID_NOEVAP=1` turns both off. Both kernel evaporation branches (resting-film thinning and the
+below-depth film rule) write the cell's fill directly and never touch the mass ledger; the host-side dry pass is the
+only place that records dried water (`kLedgerDried`). Any ledger or scenario assertion on total water must account for
+kernel evaporation separately.
 
 Do not: read or write `sites` outside `simMx`; call `GetTime()` for sim decisions in new code (lockstep runs must
 repeat); add a kernel rule on one side only.

@@ -3,6 +3,7 @@
 #include "textobject.h"
 #include "gameobject.h"
 #include "simclock.h"
+#include "waterhf.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include "terrainlayers.h"
@@ -133,6 +134,7 @@ void Chunk::uploadWater(const ChunkMeshData& data) {
     if (waterMesh.vaoId > 0) UnloadMesh(waterMesh);
     waterMesh = Mesh{};
     waterSeq = data.waterSeq;
+    waterHandVerts = data.waterPositions.empty() ? 0 : data.waterHandVerts;
     if (data.waterPositions.empty()) return;
     waterMesh.vertexCount = (int)(data.waterPositions.size() / 3);
     waterMesh.triangleCount = (int)(data.waterIndices.size() / 3);
@@ -266,6 +268,8 @@ void ChunkBatch::setUniform(int loc, const void* value, int uniformType) {
     if (loc >= 0) rlSetUniform(loc, value, uniformType, 1);
 }
 
+void ChunkBatch::rebind() { rlEnableShader(material.shader.id); }
+
 void ChunkBatch::draw(const Mesh& mesh, const Matrix& model) {
     const int* locs = material.shader.locs;
     if (locs[SHADER_LOC_MATRIX_MODEL] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MODEL], model);
@@ -309,9 +313,22 @@ float Chunk::lodFade(double now) const {
     return fadeOut ? -s : s;
 }
 
-void Chunk::drawWater(const RenderContext& ctx, const Matrix& m) {
-    if (!isActive || waterMesh.vaoId == 0 || !ctx.batch) return;
-    if (!visible(ctx, m)) return;
+bool Chunk::drawWater(const RenderContext& ctx, const Matrix& m, int pass) {
+    if (!isActive || waterMesh.vaoId == 0 || !ctx.batch) return false;
+    if (!visible(ctx, m)) return false;
+    // (#3453) The flagged top surface is the height surface's inside its range: every tile touching this chunk is drawn when the
+    // chunk's farthest point is within it (a tile reaches 3.5 m past the chunk's, and the range counts to the tile's centre).
+    // A chunk beyond it, or without flags, draws all of its water as before.
+    int mode = 0;
+    if (pass > 0) mode = 2;
+    else if (ctx.waterHandOver && waterHandVerts > 0) {
+        const float h = key.size() * 0.5f;
+        const Vector3 centre = Vector3Transform({ h, h, h }, m);
+        const float reach = Vector3Distance(centre, Vector3Transform({ 0, 0, 0 }, m));
+        if (Vector3Distance(centre, ctx.cameraPos) + reach <= WaterHF::HandOverRange()) mode = 1;
+    }
+    if (pass > 0 && waterHandVerts == 0) return false;
+    ctx.batch->setUniform(ctx.waterHandLoc, &mode, SHADER_UNIFORM_INT);
     // Same per-chunk uniforms as the terrain (wrapped texturing origin for ripples, overlap clip).
     const Vector3 o = key.origin();
     const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
@@ -322,6 +339,7 @@ void Chunk::drawWater(const RenderContext& ctx, const Matrix& m) {
     ctx.batch->setUniform(ctx.waterTexOriginLoc, &texOrigin, SHADER_UNIFORM_VEC3);
     ctx.batch->setUniform(ctx.waterClipLoc, &clip, SHADER_UNIFORM_VEC3);
     ctx.batch->draw(waterMesh, m);
+    return mode == 1;
 }
 
 void Chunk::drawChunkDepth(const RenderContext& ctx, const Matrix& m) {

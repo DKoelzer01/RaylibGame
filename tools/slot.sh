@@ -18,6 +18,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #   tools/slot.sh queue-rm <name> | queue-top <name> coordinator: drop or move an entry to the front
 # "quiet" = nobody else compiles or runs anything (timing, A/B, screenshots that need a calm machine).
 # A hold expires at its end time (+2 min grace), so a crashed session can't block the machine.
+# A queued request whose heartbeat (6th field) is 60 s+ stale is dropped by any slot.sh call (#4012).
 
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "slot: not in a git checkout" >&2; exit 2; }
 ROOT=$(dirname "$common")
@@ -40,6 +41,22 @@ current() {
   echo "$h|$m|$u|$w|$s"
 }
 holder() { current | cut -d'|' -f1; }
+
+# Queue heartbeat (#4012): a line's last field is the epoch seconds its waiter last saw it; any slot.sh call drops
+# lines 60+ s stale, so a dead requester cannot hold the queue head. A 5-field line (older slot.sh) is stamped
+# with now: fresh on first seen. The caller's own line is always refreshed. Caller must hold the lock.
+queue_beat() {
+  [ -s "$QUEUE" ] || return 0
+  local t tmp
+  t=$(now); tmp="$QUEUE.tmp.beat"
+  awk -F'|' -v t="$t" -v me="$me" '
+    $1 == me && NF >= 5 { print $1 "|" $2 "|" $3 "|" $4 "|" $5 "|" t; next }
+    NF >= 6 && $NF ~ /^[0-9]+$/ && (t - $NF) > 60 { next }
+    NF == 5 { print $0 "|" t; next }
+    { print $0 }' "$QUEUE" > "$tmp"
+  mv "$tmp" "$QUEUE"
+}
+sweep() { lockon; queue_beat; lockoff; }
 
 parse() { # minutes [quiet] what...
   mins=$1; shift; mode=run
@@ -67,19 +84,20 @@ cmd=$1; shift
 case "$cmd" in status|take|request) disk_check ;; esac
 case "$cmd" in
   status)
+    sweep
     if c=$(current); then IFS='|' read -r h m u w s <<< "$c"; echo "held by $h ($m) until $(hhmm $u): $w${s:+ [session ${s:0:8}]}"; else echo "free"; fi
     if [ -s "$QUEUE" ]; then echo "queue:"; n=1; while IFS='|' read -r qn qm qmode qw qt; do echo "  $n. $qn $qm min $qmode: $qw"; n=$((n+1)); done < "$QUEUE"; else echo "queue: empty"; fi ;;
   take)
-    parse "$@"; lockon
+    parse "$@"; lockon; queue_beat
     h=$(holder)
     if [ -z "$h" ] || [ "$h" = "$me" ]; then write_hold; lockoff; echo "slot: $me holds the machine ($mode) until $(hhmm $(( $(now)+mins*60 )))"
     else lockoff; echo "slot: busy, held by $h. Use: tools/slot.sh request $mins ${mode/run/} $what" >&2; exit 1; fi ;;
   request)
     parse "$@"
-    lockon; grep -v "^$me|" "$QUEUE" 2>/dev/null > "$QUEUE.tmp"; echo "$me|$mins|$mode|$what|$(now)" >> "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff
+    lockon; queue_beat; grep -v "^$me|" "$QUEUE" 2>/dev/null > "$QUEUE.tmp"; echo "$me|$mins|$mode|${what//|//}|$(now)|$(now)" >> "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff
     end=$(( $(now) + 3600 )); last=""
     while :; do
-      lockon
+      lockon; queue_beat
       h=$(holder); first=$(head -1 "$QUEUE" 2>/dev/null | cut -d'|' -f1)
       if { [ -z "$h" ] || [ "$h" = "$me" ]; } && [ "$first" = "$me" ]; then
         write_hold; tail -n +2 "$QUEUE" > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff
@@ -97,7 +115,7 @@ case "$cmd" in
     if [ "$h" = "$me" ]; then echo "$h|$m|$(( $(now) + $1*60 ))|$w|$s" > "$LOCK"; lockoff; echo "slot: extended to $(hhmm $(( $(now)+$1*60 )))"
     else lockoff; echo "slot: you don't hold the machine" >&2; exit 1; fi ;;
   free)
-    lockon; h=$(holder)
+    lockon; queue_beat; h=$(holder)
     if [ "$h" = "$me" ] || [ "${1:-}" = "--force" ]; then rm -f "$LOCK"
     else # (#2880) not the holder: this cancels my waiting requests. A holder's free keeps its own next queued request
         grep -v "^$me|" "$QUEUE" 2>/dev/null > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE" 2>/dev/null
@@ -111,7 +129,7 @@ case "$cmd" in
   wait-quiet)
     end=$(( $(now) + 1800 ))
     while q=$("$0" quiet-other); do [ "$(now)" -gt $end ] && { echo "slot: quiet window still on after 30 min ($q)" >&2; exit 1; }; sleep 15; done ;;
-  queue-rm) lockon; grep -v "^$1|" "$QUEUE" > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
-  queue-top) lockon; { grep "^$1|" "$QUEUE"; grep -v "^$1|" "$QUEUE"; } > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
+  queue-rm) lockon; queue_beat; grep -v "^$1|" "$QUEUE" > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
+  queue-top) lockon; queue_beat; { grep "^$1|" "$QUEUE"; grep -v "^$1|" "$QUEUE"; } > "$QUEUE.tmp"; mv "$QUEUE.tmp" "$QUEUE"; lockoff ;;
   *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

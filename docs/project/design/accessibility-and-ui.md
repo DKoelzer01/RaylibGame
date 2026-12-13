@@ -1,6 +1,6 @@
 # Interface, map and accessibility
 
-State: no row in features.md (2026-12-08). The game window slices (#821-#828) and accessibility parts 1-2 (#1432,
+State: row in features.md ("Interface, map and accessibility (#810, #1017)", Shipped; checked 2026-12-11). The game window slices (#821-#828) and accessibility parts 1-2 (#1432,
 #1433) are closed; the map zoom levels (#1725) and POI pointers (#1692) are designed with no build found.
 Area: ui-ux. Flag: none found. Tracking: #810 (UI overhaul), #1017 (accessibility), #1725 (map zoom levels),
 #1692 (POI pointers).
