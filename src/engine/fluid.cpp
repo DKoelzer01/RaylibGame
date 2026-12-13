@@ -2958,7 +2958,7 @@ static void CpuTickPersistent(int n) {
     // Pass 2: read-only ring (neighbours of processed bricks)
     for (int li = 0; li < processedCount; ++li)
         for (Brick* o : cpuOwners[list[li]]->nbr) add(o, cpuOwnerSites[list[li]], false);
-    std::vector<int> busyList, calmList; for (int i : list) if (cpuOwners[i]->subLod == 2) calmList.push_back(i); else busyList.push_back(i); // (#747)
+    std::vector<int> busyList, calmList; for (int li = 0; li < (int)list.size(); ++li) if (li < processedCount && cpuOwners[list[li]]->subLod == 2) calmList.push_back(list[li]); else busyList.push_back(list[li]); // (#747) ring slots are never calm
 
     if (list.empty()) {
         // Release walk
@@ -3050,21 +3050,16 @@ static void CpuTickPersistent(int n) {
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
     if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, busyList, cpuHigh);
-    if (!busyList.empty()) { // (#747)
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, busyList);
-        }
-    }
-    if (!calmList.empty()) { // (#747)
+    else FluidKernel::BeginTick(g, list, cpuHigh);
+    // (#747) Substep LOD: a calm brick takes part in substep 0 only; from substep 1 on it is unprocessed (the LOD-skip
+    // handshake), so no flux is booked on one side only. gcur is shared, so every brick's mask history stays aligned.
+    for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        FluidKernel::BeginTick(g, calmList, cpuHigh);
-        for (int i : calmList) g.processed[i] = 1;
-        FluidKernel::Substep(g, p, calmList);
-        for (int i : calmList) g.processed[i] = 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+        if (k == 1) for (int i : calmList) g.processed[i] = 0;
+        FluidKernel::Substep(g, p, k == 0 ? list : busyList);
     }
+    for (int i : calmList) g.processed[i] = 1;
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
     static std::vector<int> slotDrift;
@@ -3241,20 +3236,15 @@ void CpuTick(int n) {
     if (fullFirst) g.groupsFull = true;
     else FluidKernel::BeginTick(g, list, S);
     TickMark();
-    if (!busyList.empty()) { // (#747)
-        for (int k = 0; k < n; ++k) {
-            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-            FluidKernel::Substep(g, p, busyList);
-        }
-    }
-    if (!calmList.empty()) { // (#747)
+    // (#747) Substep LOD: a calm brick takes part in substep 0 only. From substep 1 on it is unprocessed (the LOD-skip
+    // handshake: no flow is planned into it, a wake flag is raised instead), so no flux is booked on one side only.
+    for (int k = 0; k < n; ++k) {
         p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        FluidKernel::BeginTick(g, calmList, S);
-        for (int i : calmList) g.processed[i] = 1;
-        FluidKernel::Substep(g, p, calmList);
-        for (int i : calmList) g.processed[i] = 0;
+        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+        if (k == 1) for (int i : calmList) g.processed[i] = 0;
+        FluidKernel::Substep(g, p, k == 0 ? list : busyList);
     }
+    for (int i : calmList) g.processed[i] = 1;
     TickMark();
     CpuFlowRead(g);
     // Unpack, as the GPU readback (GpuTick 1.).

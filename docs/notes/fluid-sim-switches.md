@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 45 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 55 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
