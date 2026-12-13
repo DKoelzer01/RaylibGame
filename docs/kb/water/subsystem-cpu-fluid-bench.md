@@ -4,10 +4,10 @@ title: "The CPU fluid bench harness: RunCpuBench, BenchScene, the headless flags
 kind: subsystem
 area: water
 topics: [fluids, benches, cpu-tick, testing]
-sources: [src/engine/fluid.cpp:RunCpuBench, src/engine/fluid.cpp:BenchScene, src/engine/fluid.cpp:PublishBenchScene, src/engine/fluid.h:CpuBenchResult, src/space/main.cpp, "#747", "#3650", "#472"]
+sources: [src/engine/fluid.cpp:RunCpuBench, src/engine/fluid.cpp:BenchScene, src/engine/fluid.cpp:PublishBenchScene, src/engine/fluid.cpp:publishBrick, src/engine/fluid.h:CpuBenchResult, src/space/main.cpp, "#747", "#3650", "#472"]
 paths: [src/engine/fluid.cpp, src/engine/fluid.h, src/space/main.cpp]
 confidence: code-verified
-verified: 2026-12-13 kb-light-water-core-cards-3893e
+verified: 2026-12-13 98350d9f kb-water-cards-3893h
 status: draft
 ---
 **Fluid::RunCpuBench** (`bool lake, int ticks, int repeats, int bricks = 36`, fluid.cpp, declared in fluid.h) returns `Fluid::CpuBenchResult`: the ms list per tick (repeats concatenated), `awakeMean`, `lodSkippedMean` and `farSkippedMean` (#3757), `volumeStart` / `volumeEnd` in m^3, `massOk` (every repeat ended with its own start's water), and the slots / lod switches as the run saw them.
@@ -21,3 +21,5 @@ status: draft
 **Headless flags** in src/space/main.cpp: `--bench-fluid-cpu` and `--bench-fluid-cpu-lake` [TICKS] [REPEATS] [BRICKS] (#3650; `--bench-fluid-cpu-dam` selects the dam scene through env switches, `--bench-fluid-cpu-asleep` [TICKS] [REPEATS] [STILL] runs the asleep scene), `--bench-fluid-cpu-canal` and `--bench-fluid-cpu-river` [TICKS] [REPEATS] [STRUCTURES] (#747), `--bench-fluid-publish` [BRICKS_PER_SIDE] [TICKS] (#472). The cpu, steady and asleep benches exit 0 only when every repeat conserved the water mass (massOk ? 0 : 1); `--bench-fluid-publish` exits 0 unconditionally - it measures publish cost, not conservation.
 
 **RAYLIBGAME_BENCH_FOCUS_OFFSET** is read inside RunCpuBench (#3757) - the precedent for an env-driven bench option. A new env read in fluid.cpp must be classified in the kNonSim list of the FluidSimSwitchAudit unit test (`water.contract-fluid-sim-switches`). Complements `water.subsystem-cpu-bench-harness`.
+
+**What the bench never runs:** `RunCpuBench` calls only `CpuTick(3)` per tick, never the game's step job or its publish path, so the game-side sleep rules never fire in a bench: `Brick::steady` is set only in `publishBrick`'s settle window (#674; `water.invariant-cpu-settle-net-current`) and flat sleep (#2762) lives there too, so a bench census steadyMean is structurally 0 - comparing the bench census with game-side steady or flat-sleep behaviour is a category error. The bench's only sleep path is `CpuTick`'s idle rule (`idle += n` substeps past `kSleepSteps`). Evaporation never fires: `cpuEvapTick` resets to 0 every tick and a tick is far fewer substeps than `kEvapEvery` - by design, repeats are identical and mass is exact. Waking is the designed kernel-flag cascade only: a fill-change flag wakes the brick and its `RunsBeside` neighbours, face flags wake the neighbour brick (`water.gotcha-fluid-search-anchors`).
