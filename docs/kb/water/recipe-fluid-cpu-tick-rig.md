@@ -25,3 +25,5 @@ Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` block at the end of `src/en
 - `Fluid::GetStats().meshMs` is the publish section only (t2 - t1), not the step; `GetStats()` is a non-static member.
 - Mass checks are exact: sum the fill bytes and `EXPECT_EQ`.
 - A ring-trim A/B rig must make the candidate quiet on both axes: `active = false` AND `changed = false` (pass 1 skips inactive; `RingTrimSkip` needs `!changed`), `ready` stays true - see the `FluidRingTrim` rig in fluid.cpp.
+
+**Pass timing:** `FluidKernel::SetPassTiming(bool)` / `FluidKernel::PassTimingMs(double out[4])` give per-pass wall time (`gPassMs[4]`; names `kPassNames` in fluid.cpp: fall, plan, apply, move); `RunCpuBench` turns it on beside `gTickTiming`. `SetPassTiming(false)` does not zero the accumulators - only `true` does - so a read after turning it off keeps the last run's values. A per-position clock accumulator (indexed by list position, written inside a kernel run lambda) needs no atomics: the kernel's run lambdas stride `for (int i = part; i < n; i += parts)`, so every position has exactly one owning part; gate clock reads on the accumulator being non-empty.

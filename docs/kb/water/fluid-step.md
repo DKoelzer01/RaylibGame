@@ -43,14 +43,18 @@ deltas (`GpuDelta`), newly classified bricks as a whole upload.
 **Sleep.** A brick sleeps when it saw no change for more than `kSleepSteps` = 120 kernel substeps: **about 1 s** (the
 code comment says 2 s; the counter adds 3 a tick). It sleeps as `settled` when, over a `kSettleSteps` = 180-step (3 s)
 window, no cell moved more than `kSettleDiff` (1.6 cm = 16 units at 0.25 m) and its volume held. Edits, commands and
-moving neighbours wake it (`Touch`). `steady` (stable levels, net current of 5 cm/s or more, keeps running) exists only
-in GPU mode outside lockstep: never in CPU mode or in a scenario. Sleeping bricks give their GPU slot back after
+moving neighbours wake it (`Touch`). `steady` (stable levels, net current over `kSteadyNet`, keeps running) is not
+GPU-only: since #674 the guard is `!lockstep`, so CPU mode marks it too; lockstep pins `kSteadyNet` to its default
+(`water.invariant-cpu-settle-net-current`). Sleeping bricks give their GPU slot back after
 `kSlotKeepTicks` = 80 ticks (2 s).
 
 **Drying.** Kernel (awake bricks): a resting film under the kind's spread limit loses a unit about every 20 s
 (`kEvapEvery` = 2400 substeps). Host (sleeping bricks, every 2 s): specks of 1-2 units go; every 20 s films and puddles
 under `kPuddleDryDepth` = 5 cm lose a unit. Deeper pools never dry (`water.decision-fluid-rulings`).
-`RAYLIBGAME_FLUID_NOEVAP=1` turns both off.
+`RAYLIBGAME_FLUID_NOEVAP=1` turns both off. Both kernel evaporation branches (resting-film thinning and the
+below-depth film rule) write the cell's fill directly and never touch the mass ledger; the host-side dry pass is the
+only place that records dried water (`kLedgerDried`). Any ledger or scenario assertion on total water must account for
+kernel evaporation separately.
 
 Do not: read or write `sites` outside `simMx`; call `GetTime()` for sim decisions in new code (lockstep runs must
 repeat); add a kernel rule on one side only.
