@@ -83,17 +83,14 @@ constexpr const char* kPartSaveNames[] = {
     "TransmutationCircle", // (#2391)
     "TransmutationChamberLv", "TransmutationChamberMv", // (#2392)
     "Hatch", "Airlock", // (#1275)
-<<<<<<< HEAD
+    "Piston", // (#3839) last type, enum order.
+    "Table", "Shelf", "Bench", "Seat", // (#3775) appended
+    "ValleyRoof", // (#3727) appended
     // (#3244)
     "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
     "SlopeLow", // (#3244 R4)
     "Brace", // (#3244 P4)
     "Board", // (#3244)
-=======
-    "Piston", // (#3839) last type, enum order.
-    "Table", "Shelf", "Bench", "Seat", // (#3775) appended
-    "ValleyRoof", // (#3727) appended
->>>>>>> origin/staging
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -738,7 +735,6 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int z = 0; z < n; ++z) out.push_back({ { 0, 0, z }, full });
             break;
         }
-<<<<<<< HEAD
         case PartType::Slab2: { // (#3244 E1) the lower half of a 2 x 2 footprint (Slab over x,z)
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
             for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, s });
@@ -811,7 +807,6 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.125f;
             out.push_back({ { 0, 0, 0 }, s });
             break; }
-=======
         case PartType::ValleyRoof: { // (#3727) one cell: union of two 45-degree roof wedges, valley line along x at z = 0.5
             CellShape s; s.full = false; s.planes = 2;
             s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;   // wedge 0: y + z <= 0.5
@@ -820,7 +815,6 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             out.push_back({ { 0, 0, 0 }, s });
             break;
         }
->>>>>>> origin/staging
         default: break;
     }
 }
@@ -2201,8 +2195,6 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
 #include "inventory.h"
-<<<<<<< HEAD
-=======
 
 // (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
 TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
@@ -2236,7 +2228,6 @@ TEST(PlotMicroSave, BitsOnlyPlotSetHasContentAndSurvivesSave) {
     ASSERT_EQ(back.plots.size(), 1u);
     EXPECT_EQ(back.plots[0]->micro.at(Int3{ 0, 0, 0 }).bitCount(2), 64);
 }
->>>>>>> origin/staging
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
@@ -2522,7 +2513,6 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
 
-<<<<<<< HEAD
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 14);
@@ -2711,7 +2701,8 @@ TEST(PlotsNewParts, DecorPattern) {
     EXPECT_EQ(pat(PartType::Decor, 200), PatConcrete);  // out of range: no entry to read
     for (PartType t : { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall })
         EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
-=======
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -2723,7 +2714,7 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
 }
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
-    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Count - 1); // (#3727)
+    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -2970,6 +2961,5 @@ TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
     ASSERT_TRUE(p.remove(a));
     EXPECT_NE(p.sectionCells({ 0, 0, 0 }), nullptr); // the section entry stays
     EXPECT_EQ(p.sectionCells({ 0, 0, 0 })->size(), 0u);
->>>>>>> origin/staging
 }
 #endif

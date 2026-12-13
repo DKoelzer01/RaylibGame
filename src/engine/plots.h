@@ -86,17 +86,14 @@ enum class PartType : uint8_t {
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
     Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
-<<<<<<< HEAD
+    Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
+    Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
+    ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
     Slab2, Slope2, Corner2, Pane2, Panel2, Stair,                   // (#3244 E1) structure pieces of the bigger sizes
     Arch, Column, WindowFrame, Decor, DecorTall,                    // (#3244 E1) decoration: shapes, not a structure (built by hand, not from a material)
     SlopeLow,   // (#3244 R4) low roof wedge: 2 wide, 2 high, 4 long (rise 1 per 2 run), material shape
     Brace,   // (#3244 P4) diagonal board in a 2 x 2 (x,y) box, 1 cell deep (z), material shape
     Board,   // (#3244) thin board, 1/8 cell thick: shutter, sill, trapdoor; will convert to microblocks (#3405)
-=======
-    Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
-    Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
-    ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
->>>>>>> origin/staging
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }

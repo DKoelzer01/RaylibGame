@@ -519,7 +519,7 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start) {
             d = Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, cosf(phi) * r), Vector3Scale(t2, sinf(phi) * r))));
             if (Wet(pf, d)) continue;
             if (GroundDistance(d, start, pf.radius) < kSpawnKeepOut) continue;
-            if (!SpotOk(pf, d, sets[set], nullptr)) continue;
+            if (!SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
             if (k == 1 && GroundDistance(pair.ends[0].dir, d, pf.radius) < kRiftApart) continue;
             s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
             // End 1's soft biome preference: a draw whose biome differs from end 0's replaces it and stops.
@@ -2451,7 +2451,7 @@ int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
-<<<<<<< HEAD
+#include "unit_helpers.h"
 #include <gtest/gtest.h>
 
 TEST(StructurePlans, PoolSetLoads) {
@@ -2604,10 +2604,6 @@ TEST(StructuresSite, BatterCuts) {
     }
 }
 
-#endif // RAYLIBGAME_UNIT_TESTS
-=======
-#include "unit_helpers.h"
-
 // (#3804 step 1) The rift arch set loads from its file: the pair placement needs it.
 TEST(Structures, RiftArchSetLoads) {
     Set s;
@@ -2664,4 +2660,3 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
 }
 #endif
->>>>>>> origin/staging
