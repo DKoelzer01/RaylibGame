@@ -25,6 +25,8 @@ CPU only: they are not in `gpuNoiseParams`, so they must not change base density
 reads per-variant multipliers (`BiomeVariantTable::BakeMul`: k, talus, creep, glacial, ponds). The table is parsed by
 `BiomeVariants_Parse`; unit test `BiomeVariants.ShippedFileLoads`.
 
+**Looking a variant up under a position.** The recipe src/space/survival.cpp's `AirTemperature` uses: `player.nearest` (a `Planetoid*`); then `dynamic_cast<const PlanetField*>(p->field.get())` - skip when null or `pf->moon` (a flat body has no planet field to query; `NearestPlanetoid` ranks flat bodies last rather than rejecting them); then `p->toLocalOf(player.position, world.renderOrigin)` for the body-local vector, `normalize`d for `up`; `pf->variantAt(up, pf->elevation(up))` gives the id to index `BiomeVariants().defs`. `elevation()` samples the field: fine per frame (survival), not per cell.
+
 **Strata** (`src/engine/strata.h`): `RockType` (Soft 0, Granite, Basalt, Sandstone, Limestone, Marble).
 `Strata_Column(s, continent, seed)` gives a column (province, beds, per-rock multipliers, caprock);
 `Strata_RockAt` / `Strata_RockAtDepth` name the rock at a height or depth; `Strata_Hardness` and
