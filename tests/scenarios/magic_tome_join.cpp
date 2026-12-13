@@ -86,7 +86,7 @@ SCENARIO("magic/tome-join") {
         c.check("the host's Tome_Team has it", Tome_Team(S.bobTeam).Has("first_sight"));
         c.eq("bob's client has the host's version", (int)S.bob.tomeVersion, (int)Tome_Team(S.bobTeam).version);
         c.check("the version went up", S.bob.tomeVersion > 0);
-        c.lt("s from the request to the answer (sent at once, not on a timer)", c.clock - S.t0, 2.0);
+        c.lt("s from the request to the answer (sent at once, not on a timer)", c.clock, 2.0); // (#3539) asked on the last step's last frame: this step's clock is the wait
         S.versionAfterFirst = S.bob.tomeVersion;
         // A page that needs one not written (Far Sight needs Wider Sight)
         // is refused: nothing changes, nothing is sent.
