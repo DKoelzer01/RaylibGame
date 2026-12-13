@@ -191,8 +191,16 @@ void DungeonTraps_Update(Scene& world) {
         f.landed = true;
         Plot* plot = PlotOf(f.body, f.plot);
         if (!plot) continue;
-        const bool under = FeetNear(world, *f.body, *plot, f.at, 0.6f, 0.5f, 1.9f);
-        if (authority && under) { Hit(world, *f.body, *plot, Vector3Add(f.at, { 0, f.top, 0 }), kBlockDamage, DamageKind::Other, 3.0f); ++stats.blockHits; }
+        const bool localUnder = FeetNear(world, *f.body, *plot, f.at, 0.6f, 0.5f, 1.9f);
+        // A joined player under the block counts as under so no rubble lands round them,
+        // but only the local player takes the local hit.
+        bool under = localUnder;
+        if (Net_IsAuthority() && !under) {
+            for (const DungeonTrapRemote& r : remotes) {
+                if (r.body == f.body && FeetInBox(plot->toPlot(r.feet), f.at, 0.6f, 0.5f, 1.9f)) { under = true; break; }
+            }
+        }
+        if (authority && localUnder) { Hit(world, *f.body, *plot, Vector3Add(f.at, { 0, f.top, 0 }), kBlockDamage, DamageKind::Other, 3.0f); ++stats.blockHits; }
         if (Net_IsAuthority()) {
             for (const DungeonTrapRemote& r : remotes) {
                 if (r.body != f.body) continue;
@@ -205,7 +213,8 @@ void DungeonTraps_Update(Scene& world) {
                 ++stats.blockHits;
             }
         }
-        if (f.part < (int)plot->parts.size() && plot->parts[f.part].type == PartType::PressurePlate) {
+        // Clients never edit the plot: the host's PartEdits already spent the plate.
+        if (gNetRole != NetRole::Client && f.part < (int)plot->parts.size() && plot->parts[f.part].type == PartType::PressurePlate) {
             const Int3 cell = plot->parts[f.part].origin;
             const Part rubble = Part{ PartType::Cube, cell, 0, (uint8_t)StoneMaterial() };
             std::vector<PartEdit> edits;
