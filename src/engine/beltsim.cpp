@@ -498,4 +498,27 @@ TEST(BeltSim, Geometry) {
         EXPECT_EQ(Belt_PosOf(r, { q.x / kBeltSub, q.y / kBeltSub, q.z / kBeltSub }), p);
     }
 }
+
+TEST(BeltSim, VerticalLiftCarry) {
+    ConduitRun r;
+    r.id = 7; r.kind = ConduitKind::Belt; r.material = "basic"; r.size = kBeltWidth;
+    r.points = { { 2, 0, 4 }, { 2, 8, 4 }, { 18, 8, 4 } };   // up 8 slots, then 16 along x (#3997)
+    const BeltLine l = Belt_MakeLine(r, 4);
+    EXPECT_EQ(l.length, 24 * kBeltSub);                              // (8 + 16) slots * kBeltSub
+    EXPECT_EQ(Belt_PointAt(r, 4 * kBeltSub), (CInt3{ 16, 32, 32 })); // mid-lift: 4 slots up
+    EXPECT_EQ(Belt_PosOf(r, { 2, 4, 4 }), 4 * kBeltSub);
+    EXPECT_EQ(Belt_PosOf(r, { 10, 8, 4 }), 16 * kBeltSub);
+    EXPECT_EQ(Belt_PosOf(r, { 2, 8, 5 }), -1);
+    std::vector<BeltLine> lines{ l };
+    lines[0].end = BeltEnd::Sink; lines[0].sink = 3;
+    std::vector<int> got;
+    const auto sink = [&](int, int item) { got.push_back(item); return true; };
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 10, 0));
+    for (int t = 0; t < 4; ++t) Belt_Step(lines, sink);   // the tail clears kBeltGap from position 0
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 11, 0));
+    for (int t = 0; t < 4; ++t) Belt_Step(lines, sink);
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 12, 0));
+    for (int t = 0; t < 60; ++t) Belt_Step(lines, sink);
+    EXPECT_EQ(got, (std::vector<int>{ 10, 11, 12 }));     // FIFO up the lift and off the end
+}
 #endif
