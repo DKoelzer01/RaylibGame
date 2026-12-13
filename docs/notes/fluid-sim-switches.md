@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 51 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 56 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -54,6 +54,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | RAYLIBGAME_FLUID_LEVEL | on | runs the levelling pass; =0 skips it (A/B) | yes | no |
 | RAYLIBGAME_FLUID_LOCKSTEP | off | the deterministic path: one clock, one order | yes | it is the gate |
 | RAYLIBGAME_FLUID_NOEVAP | off | keeps evaporation and drying off (tests) | yes | no |
+| RAYLIBGAME_FLUID_ONEFANOUT | off | folds a CPU tick's ParallelParts barriers into one fan-out per 4 substeps via PhaseBarrier (#747 step 2, A/B) | no | no |
 | RAYLIBGAME_FLUID_PRESSURE | on | the pressure pass: full cells carry the free surface's head (#1168); =0 for the fluid/u-bend-off baselines | yes | no |
 | RAYLIBGAME_FLUID_REALFLOW | on | the drawn current comes from the solver | no | no |
 | RAYLIBGAME_FLUID_SHARE_INT | off | the old integer levelling share, for A/B (#1041) | yes | no |
