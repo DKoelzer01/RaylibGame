@@ -1,10 +1,11 @@
 // fluid/mass-ledger (#1885): water is neither made nor lost by the simulation. In the sandbox, a closed 2 x 2 m pen of stone-brick
 // cubes (plot cells, 0.5 m; walls 1 m high) on a floating floor; 1.9 m^3 is poured into one corner over 2 s (it sloshes across),
 // 0.5 m^3 is taken from the middle at 10 s (Fluid::Take), and it settles until 40 s. Evaporation is off
-// (RAYLIBGAME_FLUID_NOEVAP=1). Twice a second the simulation's volume (Fluid::GetStats().volume) is compared with the CPU
-// ledger (Fluid::GetLedger: poured - taken - dried): their difference may drift by at most 0.5% of what was poured. Samples
-// within 1 s of a pour or a take are skipped (the ledger counts a command when it is applied, the stats when its bricks are
-// next published). The -cpu twin runs the CPU kernel; "volume at the end" in both is the CPU/GPU parity scalar.
+// (RAYLIBGAME_FLUID_NOEVAP=1). The baseline (volume and ledger) is taken before the first pour; then twice a second, by the
+// clock, the simulation's volume (Fluid::GetStats().volume) is compared with the CPU ledger (Fluid::GetLedger: poured -
+// taken - dried): their difference may drift by at most 0.5% of what was poured. Samples within 1 s of a pour or a take are
+// skipped (the ledger counts a command when it is applied, the stats when its bricks are next published). The -cpu twin runs
+// the CPU kernel; "volume at the end" in both is the CPU/GPU parity scalar.
 // Not in the ledger: the kernels' own source refills and sink intake (no sources or sinks here).
 #include "scenario.h"
 #include "fluid.h"
@@ -25,6 +26,8 @@ struct State {
     Plot* plot = nullptr;
     Int3 base{};
     double nextPour = 0.0, lastOp = 0.0;
+    double nextCheck = 0.0;
+    bool haveBase = false;
     float poured = 0.0f, taken = 0.0f;
     bool tookOnce = false;
     double v0 = 0.0, worst = 0.0;
@@ -68,6 +71,7 @@ void Build(ScenarioDef& s) {
     });
     s.step("pour 1.9 m^3 into a corner, take 0.5 m^3 at 10 s, settle to 40 s", 60.0, [](ScenarioCtx& c) {
         const float cx = S.cell(1, S.base.x), cz = S.cell(1, S.base.z);
+        if (!S.haveBase) { S.haveBase = true; S.v0 = Fluid::GetStats().volume; S.l0 = Fluid::GetLedger(); } // (#3482) the baseline before the first pour: the poured water is checked against the grid
         if (c.t >= S.nextPour && c.t < 2.0) {
             S.nextPour = c.t + 0.1;
             S.poured += Fluid::Pour(*c.body, S.at(cx, S.floorTop() + 0.6f, cz), 0.1f);
@@ -80,10 +84,12 @@ void Build(ScenarioDef& s) {
             S.lastOp = c.t;
         }
         if (c.t > 40.0) return true;
-        if ((int)(c.t * 60.0) % 30 != 0 || c.t - S.lastOp < 1.0) return false; // twice a second, 1 s clear of a pour or take
+        if (c.t < S.nextCheck) return false;
+        S.nextCheck = c.t + 0.5; // twice a second by the clock (#2242: not the frame grid)
+        if (c.t - S.lastOp < 1.0) return false; // drift samples stay 1 s clear of a pour or take
         const double v = Fluid::GetStats().volume;
         const Fluid::Ledger l = Fluid::GetLedger();
-        if (S.samples++ == 0) { S.v0 = v; S.l0 = l; } // (the sandbox's own water, if any, is in both)
+        ++S.samples;
         const double err = (v - S.v0) - (LedgerNet(l) - LedgerNet(S.l0));
         S.worst = std::max(S.worst, std::fabs(err));
         return false;
@@ -98,6 +104,8 @@ void Build(ScenarioDef& s) {
         c.metric("largest drift from the ledger", S.worst, "m^3");
         c.gt("water poured", l.poured, 1.5);
         c.gt("water taken", l.taken, 0.2);
+        c.near("grid volume gained against the ledger (poured - taken)", v - S.v0, LedgerNet(l) - LedgerNet(S.l0), 0.005 * l.poured);
+        c.near("grid volume gained against what was asked", v - S.v0, (double)S.poured - S.taken, 0.1);
         c.gt("samples", S.samples, 40);
         c.lt("drift from the ledger under 0.5% of the poured", S.worst, 0.005 * l.poured);
         return true;
