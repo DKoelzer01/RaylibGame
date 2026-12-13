@@ -13,6 +13,7 @@
 #include "teamstore.h"
 #include "tome.h"
 #include "factory.h"
+#include "dungeontraps.h"
 #include "farming.h"
 #include "claims.h"
 #include "trees.h"
@@ -495,6 +496,14 @@ namespace {
                     const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
                     SpellFx_Ring(b, at, f.a, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
                 }
+                return;
+            }
+            case NetMsg::TrapFx: { // (#3945) dungeon trap effect near us: a falling block or dart to animate
+                MsgTrapFx k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                ++c.trapFxMsgs;
+                if (gNetRole != NetRole::Client) return;
+                DungeonTraps_NetFx(k);
                 return;
             }
             case NetMsg::Claims: { // (#343) the land claims: the map's circles and the border near another team's

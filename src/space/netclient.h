@@ -115,7 +115,7 @@ struct NetClient {
     CastGate cast;
     std::deque<MsgCastResult> castResults;
     MsgCastResult lastCastResult; MsgSpellFx lastSpellFx;
-    int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0;
+    int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
