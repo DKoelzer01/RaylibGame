@@ -8,7 +8,7 @@ sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci
 paths: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-dispatch-cancels-run, tools-and-ci.gotcha-repeat-run-verdict]
-verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+verified: 2026-12-13 8d1bcd14 Tools and CI
 status: draft
 ---
 **Triggers:** a push to `develop`, the crons `0 5 * * *` (the nightly) and `0 5 * * 4` (the weekly run, Thursday
@@ -27,8 +27,9 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
    `linux-cpu`): LFS models (`tools/ci/lfs_models.sh`), paths and slot (`tools/ci/selfhosted_env.sh`),
    `tools/ci/gpu_changes.sh`, an incremental build, the run folder (the `nvidia-smi` sampler), then: the GPU bit-exact
    check (`--seed 42 --bench 3 --test-terrain-gpu`, only when `gpu_changes.sh` says so); fluid parity with the
-   pressure pass (the batch and full tiers, gated on `gpu_changes.sh`, informational); GPU fluid scenarios
-   (`tag:fluid`, full tier only, `gpu_changes.sh` gate); drawing scenarios (`RAYLIBGAME_SCENARIO_PICTURES: only`: the
+   pressure pass (the batch and full tiers, gated on `gpu_changes.sh`, informational); the GPU fluid scenarios step is
+   gone (#3993, part of #3987; its leftover log references in the file are inert,
+   `tools-and-ci.gotcha-gpu-fluid-step-leftovers`); drawing scenarios (`RAYLIBGAME_SCENARIO_PICTURES: only`: the
    affected ones on a PR's run, the cpu job's whole selection outside it only on the weekly cron or `drawing=1`,
    #3902); the affected tier with `AFFECTED != ALL` takes the path-mapped list, every other run the full
    `tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net` list;
@@ -84,4 +85,4 @@ the job themselves, the regression input description "(the nightly does)" (:34: 
 Do not: add `pull_request` (`tools-and-ci.invariant-no-pr-trigger-on-runner`); reorder or reword the four
 `--scenario tag:` lists without static check 5 in mind (`tools-and-ci.invariant-scenario-one-runner-step`).
 
-**Two more scenario steps (#3408, #3537; added 2026-12-12).** "GPU fluid scenarios" runs the GPU twins of fluid scenarios on the server GPU (the cpu job sets `RAYLIBGAME_SCENARIO_GPU_FLUID: skip`; the step fails with "the listing found none" when its list is empty). "Drawing scenarios" runs with `RAYLIBGAME_SCENARIO_PICTURES: only`: the scenarios that need to draw, which a runner that cannot draw (the PC runner, WSL D3D12, sets `skip`) leaves out. A new fluid or drawing scenario must be tagged so that exactly one of these steps picks it up; check 5 of `tools/ci/static_checks.sh` covers the tag lists.
+**Two more scenario steps (#3408, #3537; added 2026-12-12).** The "GPU fluid scenarios" step is gone (#3993, part of #3987): its leftover log references in selfhosted.yml (the `rm -f` cleanup list, the mark_failures.sh arguments, the artifact upload paths) are inert, the cpu job still sets `RAYLIBGAME_SCENARIO_GPU_FLUID: skip` (#3537) and the `-cpu` twins of those scenarios still run (`tools-and-ci.gotcha-gpu-fluid-step-leftovers`). "Drawing scenarios" runs with `RAYLIBGAME_SCENARIO_PICTURES: only`: the scenarios that need to draw, which a runner that cannot draw (the PC runner, WSL D3D12, sets `skip`) leaves out. A new fluid or drawing scenario must be tagged so that exactly one of these steps picks it up; check 5 of `tools/ci/static_checks.sh` covers the tag lists.
