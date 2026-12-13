@@ -94,9 +94,9 @@ void DungeonTraps_NetFx(const MsgTrapFx& m) {
     Planetoid* b = Planetoid::findNet(m.body);
     if (!b) return;
     if (m.kind == 0) {
-        falling.push_back({ b, m.plot, m.part, { m.at.x, m.at.y, m.at.z }, m.top, SimTime() });
+        falling.push_back({ b, m.plot, m.part, { (float)m.at.x, (float)m.at.y, (float)m.at.z }, m.top, SimTime() });
     } else if (m.kind == 1) {
-        const Vector3 from = { m.from.x, m.from.y, m.from.z }, to = { m.to.x, m.to.y, m.to.z };
+        const Vector3 from = { (float)m.from.x, (float)m.from.y, (float)m.from.z }, to = { (float)m.to.x, (float)m.to.y, (float)m.to.z };
         darts.push_back({ b, m.plot, from, to, SimTime(), Vector3Length(Vector3Subtract(to, from)) });
     }
 }
