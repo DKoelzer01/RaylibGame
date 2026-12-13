@@ -1728,4 +1728,45 @@ TEST(FluidKernel, FilmBelowTheDepthEvaporatesAndTheSwitchKeepsIt) {
     for (int x = 0; x < 16; ++x) for (int y = 0; y < 16; ++y)
         EXPECT_EQ(g.a[Idx(x, y, 1)] & 255u, 25u) << "cell " << x << ", " << y;
 }
+
+TEST(FluidKernel, PhaseBarrierCompletesWithOneWorker) {
+    // #747 step 1: 1 worker, 4 parts, 3 phases x 4 units: each unit once, phases monotonic, done < 5 s.
+    // One claim per participant deadlocks here; the drain terminates it.
+    JobSystem js(1);
+    constexpr int kW = 4, kPhases = 3;
+    PhaseBarrier bar(kW);
+    std::atomic<int> runs[kPhases * kW]{};
+    std::atomic<int> seq{ 0 };
+    int order[kPhases * kW]{};
+    auto body = [&](int) {
+        for (int ph = 0; ph < kPhases; ++ph)
+            bar.runPhase(ph, [&](int p, int u) {
+                runs[p * kW + u].fetch_add(1);
+                order[seq.fetch_add(1)] = p * kW + u;
+            });
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    ParallelParts(js, kW, body, -3.0f, JobTag::Fluid);
+    EXPECT_LT((std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)).count(), 5000.0);
+    for (int k = 0; k < kPhases * kW; ++k) EXPECT_EQ(runs[k].load(), 1) << "unit " << k;
+    for (int i = 1; i < kPhases * kW; ++i) EXPECT_GE(order[i], order[i - 1]) << "order@" << i;
+}
+
+TEST(FluidKernel, PhaseBarrierResultsMatchSerialAcrossCaps) {
+    // Determinism gate (note §4): the claim loop changes who runs a unit, not what it computes.
+    constexpr int kW = 4, kPhases = 4;
+    std::vector<int64_t> serial(kW, 0);
+    for (int ph = 0; ph < kPhases; ++ph) for (int u = 0; u < kW; ++u) serial[u] = serial[u] * 31 + ph * 131 + u;
+    for (unsigned workers : { 1u, 2u, 4u }) { // == RAYLIBGAME_JOB_THREADS caps (read only at threadCount 0)
+        JobSystem js(workers);
+        PhaseBarrier bar(kW);
+        std::vector<int64_t> state(kW, 0);
+        auto body = [&](int) {
+            for (int ph = 0; ph < kPhases; ++ph)
+                bar.runPhase(ph, [&](int p, int u) { state[u] = state[u] * 31 + p * 131 + u; });
+        };
+        ParallelParts(js, kW, body, -3.0f, JobTag::Fluid);
+        EXPECT_EQ(state, serial) << "at " << workers << " workers";
+    }
+}
 #endif
