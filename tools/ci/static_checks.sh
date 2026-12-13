@@ -456,6 +456,17 @@ fi
 sum ""; sum "**Shader text rules (check 15):** $(printf '%s\n' "$sl_out" | grep '^shader_lint:' | sed 's/^shader_lint: //')"
 [ "$sl_rc" -ne 0 ] && errors=$((errors + 1))
 
+# ---- 16. (#4058) the run-summary script's own tests (tools/ci/save_summary.tests.sh): errors fail the job ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then ss_out="ok (skipped)"; ss_rc=0; else
+ss_out=$("$BASH" tools/ci/save_summary.tests.sh 2>&1)
+ss_rc=$?
+fi
+if [ "$ss_rc" -ne 0 ]; then
+    printf '%s\n' "$ss_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/save_summary.sh::save_summary test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**save_summary tests (check 16):** $(printf '%s\n' "$ss_out" | grep -c '^ok') ok, $(printf '%s\n' "$ss_out" | grep -c '^FAIL') failed"
+
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
     echo "static_checks: $errors error(s)"
