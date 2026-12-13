@@ -19,4 +19,4 @@ status: draft
 
 **Wake bit 0 is not "fill changed":** column-pair flow plans and moving pressure heads in `fluidkernel.cpp` set it too.
 
-**Tests:** a still pool on the persistent path must reset `active = true` and `idle = 0` per tick: `CpuTick(3)` adds `SubstepScale()` to idle and `kSleepSteps` sleeps a quiet brick near tick 40.
+**Tests:** a still pool on the persistent path must reset `active = true` and `idle = 0` per tick: `CpuTick(3)` adds `SubstepScale()` to idle and `kSleepSteps` sleeps a quiet brick near tick 40. A rig pool with headroom (8 cells deep, empty above) kept changing fill every tick for 80+ ticks (volume held), so no streak builds; the tests use brim-full bricks.
