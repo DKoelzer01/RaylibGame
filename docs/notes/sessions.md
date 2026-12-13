@@ -121,6 +121,14 @@ through). Every other rule here applies. A local model knows less and guesses mo
     of anything escalates to a Sonnet review rather than deciding. The coordinator's final review is unchanged, and
     "local models draft, Claude reviews" stays. Cost (24 h data): a Sonnet review about $0.30-0.60, a Haiku review
     $0.02-0.05 ($0.10-0.25 above 100k tokens a request); saving about $15-30 a day.
+  - **Review slots (user, 2026-12-13):**
+    - Before starting a review subagent, call `slot_acquire(coordinator, task, kind="review")`. Each coordinator has
+      one. It is granted even when the code pool is full or the spend brake is on; only a hard stop or PAUSE refuses
+      it. It has no queue.
+    - The lease ends after 30 min. Call `slot_release(lease)` when the review ends.
+    - Review subagents only: apply, build, capture and bench work keep using code slots.
+    - `code_worker_batch` also returns `local_review`, the local model's first-pass verdict per chunk, once that step
+      is switched on.
     Whether dropping the pre-queue checks sends more jobs back is judged on the escalation rate (jobs handed back / jobs
     finished, `watch_findings().info.escalation`; baseline 18.2% on 2026-12-10).
     **A subagent still writes by hand:** delegate envelopes; its review verdicts; the design notes for its task when the
