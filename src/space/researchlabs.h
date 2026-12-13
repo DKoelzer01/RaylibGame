@@ -7,6 +7,10 @@
 
 class Scene;
 
+#include <raylib.h>
+#include <string>
+
 int ResearchLabs_Update(Scene& world, double now, bool force = false); // units counted this call
 int ResearchLabs_UnitsCounted();                                         // (tests) since the reset
 void ResearchLabs_Reset();
+int ResearchLabs_OwnerTeam(const std::string& body, Vector3 local, int fallback); // the team whose claim covers the point (Claims_At), else `fallback` (unclaimed land: the host's own team)
