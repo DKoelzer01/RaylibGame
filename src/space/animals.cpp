@@ -733,13 +733,12 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
     if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
-    std::string got;
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        inventory.add(d.first, n); got += TextFormat("  +%d %s", n, d.first.c_str());
+        inventory.add(d.first, n);
     }
     // (#3352) gear drop roll
     std::string gsrc;
@@ -758,7 +757,6 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
                 // a server's kill with no gear list: nothing
             } else {
                 if (inventory.addInstance(st.id, st.data) < 0) Combat_Drop(LocalSession(), st);
-                got += TextFormat("  +%s", GearLoot_Text(drop).c_str());
             }
         }
     }
@@ -772,13 +770,12 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
                 continue;
             }
             if (inventory.addInstance(st.id, st.data, st.heat) < 0) Combat_Drop(LocalSession(), st); // no room: as the gear above
-            got += TextFormat("  +1 %s", st.id.c_str());
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n); got += TextFormat("  +%d %s", n, st.id.c_str());
+        inventory.add(st.id, n);
     }
-    if (!dropsTo && !toGround) GameUI_Toast(TextFormat("The %s fell.%s", DisplayName(a).c_str(), got.c_str())); // (#3355)
+    // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
     std::vector<Animal> pieces;
     if (a.elite && Elites_Mod(a.elite) && Elites_Mod(a.elite)->key == "splitting" && !(cs && cs->split) && a.generation == 0) {
@@ -1180,7 +1177,10 @@ bool Animals_Feed(int i) {
         }
     std::string want;
     for (const std::string& f : s.diet) want += (want.empty() ? "" : " or ") + f;
-    GameUI_Toast(TextFormat("The %s eats %s", s.name.c_str(), want.c_str()));
+    // (#4024) What it would eat reads by caption at the creature, not by toast.
+    Planetoid* b = Planetoid::find(BodyIdOf(a.body));
+    const DVec3 at = b ? b->toWorldD(DVec3(a.pos)) : DVec3(a.pos);
+    Subtitles_Event(TextFormat("The %s eats %s", s.name.c_str(), want.c_str()), true, b ? &at : nullptr, Audio_GetListener());
     return false;
 }
 
@@ -1213,7 +1213,8 @@ ProjNext CreatureShotEvent(const ProjHit& h) {
         if (h.session == 0) {
             const DamageResult r = Combat_Damage(LocalSession(), e);
             const bool dart = h.kind == ProjKind::Dart;
-            GameUI_Toast(r.parried ? (dart ? "You parry a dart" : "You parry a thrown stone") : dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : h.kind == ProjKind::Spear ? "A spear hits you!" : "A thrown stone hits you!");
+            // (#4024) The hit on you reads by caption from where the shot came, not by toast.
+            Subtitles_Event(r.parried ? (dart ? "You parry a dart" : "You parry a thrown stone") : dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : h.kind == ProjKind::Spear ? "A spear hits you!" : "A thrown stone hits you!", true, &from, Audio_GetListener());
         } else if (gAnimalDamageRemote) gAnimalDamageRemote(h.session, e);
         ++projectileHits;
     }
@@ -4660,6 +4661,75 @@ TEST(AnimalSettler, TheSettlerRowLoads) {
 TEST(AnimalsSwingCue, ClientSwingCuesLocallySoloStaysSilent) { // (#3916)
     EXPECT_TRUE(SwingCueIsClientPredicted(true));
     EXPECT_FALSE(SwingCueIsClientPredicted(false));
+}
+// (#4024) The three narrations below read as captions or not at all: no toast, and the caption is on the list.
+TEST(AnimalNarration, FeedingTheWrongFoodIsACaptionNotAToast) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 7001;
+    animals.push_back(a);
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int t0 = GameUI_TestToastCount();
+    EXPECT_FALSE(Animals_Feed(0));
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    std::string expected = "The " + species[thorn].name + " eats ";
+    for (const std::string& f : species[thorn].diet) expected += (expected.size() > std::string("The " + species[thorn].name + " eats ").size() ? " or " : "") + f;
+    float ang = 0.0f;
+    bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine(expected, &ang, &dir));
+    Subtitles_SetLevel(lvl);
+    animals.clear();
+    inventory.clear();
+}
+
+TEST(AnimalNarration, AShotThatHitsIsACaptionNotAToast) {
+    ProjHit h;
+    h.authoritative = true;
+    h.what = ProjEvent::Player;
+    h.session = 0;
+    h.kind = ProjKind::Dart;
+    h.damage = 5.0f;
+    h.owner = 7;
+    h.body = 0;
+    h.from = DVec3(1, 2, 3);
+    const float hp = LocalSession().survival.health;
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int t0 = GameUI_TestToastCount();
+    CreatureShotEvent(h);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    float ang = 0.0f;
+    bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("A dart hits you!", &ang, &dir));
+    LocalSession().survival.health = hp;
+    Subtitles_SetLevel(lvl);
+}
+
+TEST(AnimalNarration, AKillIsNotANarratedToast) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 7002;
+    animals.push_back(a);
+    const int t0 = GameUI_TestToastCount();
+    Kill(0);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    EXPECT_TRUE(animals.empty());
+    animals.clear();
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

@@ -241,6 +241,15 @@ namespace Fluid {
     };
     CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats, int bricks = 36);
 
+    // Steady-flow CPU bench (#747; game.exe --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]).
+    struct SteadyBenchResult {
+        std::vector<double> ms;                    // ms per tick, repeats concatenated
+        double awakeMean = 0.0;                    // awake bricks per tick, mean
+        double volumeStart = 0.0, volumeEnd = 0.0; // m^3: first repeat's start, last repeat's end
+        bool massOk = false;                       // every repeat ended with its own start's water
+    };
+    SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures = 0);
+
     // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
     // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed
     // brick per tick. `big` is one site of bricksPerSide x bricksPerSide; `many` is 64 sites of 4 x 4.

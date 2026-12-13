@@ -35,6 +35,7 @@ namespace {
 
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
+bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -626,14 +627,12 @@ struct Pass {
     }
     // A cell's new fill from the column flows: its own delta (clamped), a head's overflow from the cell below, a top's
     // shortfall taken from it when it lies under one.
-    int colApply(int gi, uint32_t c, uint32_t& kindOut) const {
+    int colApply(int gi, uint32_t c, uint32_t& kindOut, int bl, bool pb, int ab, bool pa) const {
         // A cell holding more than its room before this substep keeps it (the GPU twin can find one: a CPU change placed by
         // a mirror a tick old; clamping it deleted the excess). The overflow passed up counts only what this substep's flows
         // push past that bound. On the CPU no cell is over its room, so this changes nothing here.
         const int f = (int)F(c), cap = std::max((int)CAP(c), (int)F(c));
         int nf = std::clamp(f + g.delta[gi], 0, cap);
-        bool pb, pa;
-        const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
         // Only processed cells move water (an unprocessed brick's scratch holds whatever it last had: on the GPU slots persist).
         if (bl >= 0 && pb) {
             const uint32_t b = inC[bl];
@@ -780,7 +779,19 @@ struct Pass {
             // Column-pair flow (#680): the planned units, a head's overflow and a top's shortfall.
             g.faceP[gi] = H(g.faceN[(size_t)2 * gi]);
             uint32_t inKind = kind;
-            int nf = colApply(gi, c, inKind);
+            bool pb, pa;
+            const int bl = stepZ(gi, -1, pb), ab = stepZ(gi, 1, pa);
+            // (#747) Bit-identical: delta[gi]==0 keeps nf==f, outC[gi]==c makes the writes no-ops; markWet still runs.
+            const bool quiet = gApplyFast && outC[gi] == c && g.delta[gi] == 0
+                && !(fl & (SOURCE | SINK))
+                && (bl < 0 || !pb || g.delta[bl] <= 0) && (ab < 0 || !pa || g.delta[ab] >= 0)
+                && (!p.evaporate || f == 0 || f >= p.minSpread[kind])
+                && (!p.filmEvap || f == 0 || f >= p.filmEvapUnits); // film evaporation (#3681) reaches past minSpread
+            if (quiet) {
+                if (f > 0) markWet(slot, local);
+                return;
+            }
+            int nf = colApply(gi, c, inKind, bl, pb, ab, pa);
             // A dry cell that takes water sideways (no fall from above or below named a kind) is the kind its fullest side
             // neighbour holds, as in the face rules: left at its own stale kind it turned lava into water (#2291).
             if (f == 0 && nf > 0) kind = inKind != kind ? inKind : kindForColumn(slot, x, y, z);
@@ -798,6 +809,15 @@ struct Pass {
         }
         float mine[4];
         outward(gi, mine);
+        // (#747) Bit-identical: mine all zero -> applied stays empty (H(0.0f)==0.0f, #968), nf stays f.
+        const bool quiet = gApplyFast && outC[gi] == c && !(fl & (SOURCE | SINK))
+            && f < p.minSpread[kind] && (!p.evaporate || f == 0) && (!p.filmEvap || f == 0)
+            && mine[0] == 0.0f && mine[1] == 0.0f && mine[2] == 0.0f && mine[3] == 0.0f;
+        if (quiet) {
+            g.faceP[gi] = Vec4{};
+            if (f > 0) markWet(slot, local);
+            return;
+        }
         float myScale = -1.0f; // computed when a face first needs them (#669)
         int myRoom = -1;
         int net = 0;
@@ -951,6 +971,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
         }
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
+    gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1095,6 +1116,55 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     for (size_t i = 4096; i < g.a.size(); ++i) inLater += g.a[i] & 255u;
     EXPECT_GT(moved, 0) << "the water left the dam";
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
+}
+
+// (#747) apply fast path identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_APPLY_FAST=0 vs unset, column and face modes, DamBreak rig.
+TEST(FluidKernel, ApplyFastIsBitIdentical) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setApplyFast = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_APPLY_FAST";
+    const std::string saved = getenv(name) ? getenv(name) : "1"; // a copy: putenv may move the environment's strings
+    auto runRig = [name, &setApplyFast](bool fast, bool columns) -> Grid {
+        setApplyFast(name, fast ? "1" : "0");
+        Params p = WaterParams();
+        p.evaporate = true;
+        p.filmEvap = true; // films of 10..19 units (past minSpread, under filmEvapUnits) must still evaporate
+        p.columns = columns;
+        Grid g = DamBreak(3, true);
+        for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        for (int y = 0; y < 16; ++y) for (int x = 4; x < 16; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, 1)] = Cell(12); // a uniform film at rest (a lone film would spread first)
+        g.b = g.a;
+        RunSubsteps(g, p, 60);
+        return g;
+    };
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool columns = mode == 0;
+        const Grid off = runRig(false, columns);
+        const Grid on = runRig(true, columns);
+        setApplyFast(name, saved.c_str()); // "1" is the default (on)
+        const char* m = columns ? "col." : "face.";
+        ASSERT_EQ(off.a[(size_t)2 * 4096 + Idx(10, 8, 1)] & 255u, 0u) << m << "the seeded film evaporated (else the rig is vacuous)";
+        ASSERT_EQ(on.a, off.a) << m << "a";
+        ASSERT_EQ(on.b, off.b) << m << "b";
+        ASSERT_EQ(on.pr, off.pr) << m << "pr";
+        ASSERT_EQ(on.carry, off.carry) << m << "carry";
+        ASSERT_EQ(on.flags, off.flags) << m << "flags";
+        ASSERT_EQ(on.gmask, off.gmask) << m << "gmask";
+        for (size_t i = 0; i < off.faceP.size(); ++i) {
+            ASSERT_EQ(on.faceP[i].x, off.faceP[i].x) << m << "faceP[" << i << "].x";
+            ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
+            ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
+            ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
 }
 
 // A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
