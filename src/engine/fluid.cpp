@@ -2781,9 +2781,20 @@ std::vector<Fluid::Focus> SortedFoci(std::vector<Fluid::Focus> foci) {
 std::vector<Fluid::Focus> gCpuFoci;
 std::function<std::vector<Fluid::Focus>()> gCpuFocusSource; // set once by the host, main thread only
 bool gCpuFar = EnvFlag("RAYLIBGAME_CPU_FAR"); // far bricks step every 4th tick: off by default (#3757)
-// (#333 step 2) The focus-dependent skips off under lockstep: their selection reads this machine's focus
-// (water.gotcha-cpu-focus-lockstep); the skips are tick-based and self-healing.
-void LockstepForceSkips(bool lockstep) { if (lockstep) { gCpuLod = false; gCpuFar = false; } }
+// (#333 step 2b, ruling D6): =0 restores the #4002 safe path (lockstep forces both skips off, water.gotcha-cpu-focus-lockstep).
+bool gLockstepSharedSkips = EnvFlagOr("RAYLIBGAME_LOCKSTEP_SHARED_SKIPS", true);
+void LockstepForceSkips(bool lockstep) { if (lockstep && !gLockstepSharedSkips) { gCpuLod = false; gCpuFar = false; } }
+// (#333 step 2b) shared foci snap to this lattice: one 0.25 m fluid cell; floor(v/q+0.5)*q per component is the same double on every peer.
+double kFocusQuantumMetres = 0.25;
+std::vector<Fluid::Focus> QuantisedFoci(std::vector<Fluid::Focus> foci) {
+    for (Fluid::Focus& f : foci) {
+        const double q = kFocusQuantumMetres;
+        f.local.x = std::floor(f.local.x / q + 0.5) * q;
+        f.local.y = std::floor(f.local.y / q + 0.5) * q;
+        f.local.z = std::floor(f.local.z / q + 0.5) * q;
+    }
+    return foci;
+}
 double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a brick is far; not tuned, named for review
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
@@ -3975,6 +3986,7 @@ void Fluid::Update(Scene& world, float dt) {
         if (player.nearest) gCpuFoci.push_back({ player.nearest->id, player.nearest->toLocalD(player.position) });
         if (gCpuFocusSource) for (const Fluid::Focus& f : gCpuFocusSource()) gCpuFoci.push_back(f);
     }
+    if (lockstep && gLockstepSharedSkips) gCpuFoci = QuantisedFoci(std::move(gCpuFoci));
     gCpuFoci = SortedFoci(std::move(gCpuFoci));
     (void)world;
     { std::lock_guard<std::mutex> c(cmdMx); jobCommands.swap(commands); } // this tick's commands: those issued before it (#814)
@@ -4622,6 +4634,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
         "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
+        "RAYLIBGAME_LOCKSTEP_SHARED_SKIPS",
         "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
         "RAYLIBGAME_WATER_SHUT",
     };
@@ -5625,8 +5638,8 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
     const std::vector<Fluid::Focus> pa = { { 7, DVec3(200.0, 0.0, 0.0) }, { 7, DVec3(150.0, 0.0, 0.0) } };
     const std::vector<Fluid::Focus> pb = { { 7, DVec3(150.0, 0.0, 0.0) }, { 7, DVec3(200.0, 0.0, 0.0) } };
-    const std::vector<Fluid::Focus> sa = SortedFoci(pa);
-    const std::vector<Fluid::Focus> sb = SortedFoci(pb);
+    const std::vector<Fluid::Focus> sa = SortedFoci(QuantisedFoci(pa));
+    const std::vector<Fluid::Focus> sb = SortedFoci(QuantisedFoci(pb));
     ASSERT_EQ(sa.size(), 2u);
     EXPECT_EQ(sb.size(), 2u);
     for (int i = 0; i < 2; ++i) {
@@ -5666,16 +5679,80 @@ TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) 
     EXPECT_EQ(a[1], b[1]) << "far skip on: the focus order changed nothing";
 }
 
-TEST(FluidLockstepForces, LockstepPinsTheSteadyGateAndForcesTheSkipSwitchesOff) {
+// (#333 step 2b) Same two foci, opposite player order, far-skip on under lockstep: the far test reads the focus
+// lattice, so the quantised + sorted set must hand every peer the same skip mask and the same state every tick.
+TEST(FluidLockstepSharedSkips, TwoFociOrdersGiveTheSameSkipSetAndStateHashWithFarSkipOn) {
+    const std::vector<Fluid::Focus> pa = { { 7, DVec3(200.0, 0.0, 0.0) }, { 7, DVec3(150.0, 0.0, 0.0) } };
+    const std::vector<Fluid::Focus> pb = { { 7, DVec3(150.0, 0.0, 0.0) }, { 7, DVec3(200.0, 0.0, 0.0) } };
+    struct Out { std::vector<uint64_t> hashes; std::vector<uint8_t> skips; long long far = 0, lod = 0; };
+    auto run = [&](const std::vector<Fluid::Focus>& in) {
+        Out out; const bool was = gLockstepSharedSkips;
+        gLockstepSharedSkips = true; gCpuSlots = false; gCpuLod = false; gCpuFar = true;
+        cpuEvapTick = 0; cpuFarSkipped = 0; cpuLodSkipped = 0;
+        // RIG: the FluidLockstepFoci rig, both foci on body 7, the west brick full (a dam break).
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        s.body = 7;
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        gCpuFoci = SortedFoci(QuantisedFoci(in)); // Fluid::Update's lockstep pipeline
+        out.hashes.push_back(Fluid::StateHash());
+        for (int t = 0; t < 30; ++t) {
+            for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false;
+            CpuTick(3);
+            uint8_t m = 0;
+            for (int bi = 0; bi < 3; ++bi) if (bs[bi]->cpuFarSkip) m |= (uint8_t)(1u << bi);
+            out.skips.push_back(m);
+            out.hashes.push_back(Fluid::StateHash());
+        }
+        out.far = cpuFarSkipped; out.lod = cpuLodSkipped;
+        gCpuFar = false; gCpuFoci.clear(); CpuSlotTableClear(); sites.pop_back();
+        gLockstepSharedSkips = was;
+        return out;
+    };
+    const Out a = run(pa), b = run(pb);
+    EXPECT_EQ(a.skips, b.skips) << "identical skip set every tick";
+    EXPECT_GT(a.far, 0) << "the far bricks were actually skipped";
+    EXPECT_EQ(a.far, b.far); EXPECT_EQ(a.lod, b.lod);
+    EXPECT_EQ(a.hashes, b.hashes) << "identical StateHash after 30 ticks, far-skip on";
+}
+
+TEST(FluidLockstepForces, LockstepPinsTheSteadyGateAndTheSafePathForcesTheSkipsOff) {
     EXPECT_FLOAT_EQ(SteadyNetFrom("0", true), 5.0f);  // lockstep: the env cannot change the gate
     EXPECT_FLOAT_EQ(SteadyNetFrom("0", false), 0.0f); // play: the env's value
     EXPECT_FLOAT_EQ(SteadyNetFrom(nullptr, false), 5.0f);
     EXPECT_FLOAT_EQ(SteadyNetFrom(nullptr, true), 5.0f);
-    gCpuLod = true; gCpuFar = true; LockstepForceSkips(true);
+    const bool was = gLockstepSharedSkips;
+    gLockstepSharedSkips = false; gCpuLod = gCpuFar = true; LockstepForceSkips(true); // safe path: both off
     EXPECT_FALSE(gCpuLod); EXPECT_FALSE(gCpuFar);
-    gCpuLod = true; gCpuFar = true; LockstepForceSkips(false);
-    EXPECT_TRUE(gCpuLod); EXPECT_TRUE(gCpuFar); // play keeps the env's values
-    gCpuLod = false; gCpuFar = false;
+    gLockstepSharedSkips = true; gCpuLod = gCpuFar = true; LockstepForceSkips(true); // shared path: env values stay
+    EXPECT_TRUE(gCpuLod); EXPECT_TRUE(gCpuFar);
+    gCpuLod = gCpuFar = true; LockstepForceSkips(false); // play keeps the env's values
+    EXPECT_TRUE(gCpuLod); EXPECT_TRUE(gCpuFar);
+    gCpuLod = gCpuFar = false; gLockstepSharedSkips = was;
+}
+
+TEST(FluidLockstepSharedSkips, QuantisedFociSnapsSubQuantumDriftToOneLatticePoint) {
+    const auto a = QuantisedFoci({ { 7, DVec3(199.9, 0.0, -0.1) } });
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_DOUBLE_EQ(a[0].local.x, 200.0);
+    EXPECT_DOUBLE_EQ(a[0].local.y, 0.0);
+    EXPECT_DOUBLE_EQ(a[0].local.z, 0.0);
+    const auto b = QuantisedFoci({ { 7, DVec3(200.1, 0.0, 0.1) } });
+    ASSERT_EQ(b.size(), 1u);
+    EXPECT_DOUBLE_EQ(b[0].local.x, 200.0);
+    EXPECT_DOUBLE_EQ(b[0].local.y, 0.0);
+    EXPECT_DOUBLE_EQ(b[0].local.z, 0.0);
 }
 
 TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
