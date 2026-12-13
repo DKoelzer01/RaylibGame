@@ -105,6 +105,7 @@ struct NetClient {
     int machineViews = 0, machineStates = 0;    // (#332) machine views and working lists heard
     BeltClient belts;                           // (#1735) the near plots' belts, replayed from the server's (beltsync.h)
     MsgMachineView lastMachineView;             // (#2181) the last one, as sent (tests: a cache's lock charge from the host)
+    MsgMachineStates lastMachineStates;  // (#3907) the last MachineStates as sent (tests: a plot's stalled and unpowered lists)
     int plantLists = 0, plantsRemoved = 0, farmLists = 0; // (#335) plant removals and farm field lists heard
     int claimLists = 0;                          // (#343) claims lists heard
     SkillState skills;                           // (#920) this player's skills as the server keeps them (main.cpp applies gJoin's)
