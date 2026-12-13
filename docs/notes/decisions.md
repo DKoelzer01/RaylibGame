@@ -264,6 +264,11 @@ Rulings 2026-11-23 (user)
   about 45-50 h.)*
 - Logistics (#1695): all 5 accepted: tubes on the conduit sub-grid; storage without type limits; one logistics step per
   tier; cross-plot storage later at EV; the slowest belt sets the budget.
+- **Tubes and the storage network stay separate (user, 2026-12-12, #1695):** tubes are purely the higher-tier
+  replacement for belts, the Ender IO item conduit analogue: machine to machine, per-side in/out, filters, routing. The
+  storage network (T5) gets its own cable, **fiber optic cable**, the AE2 cable analogue without channels: it connects
+  the controller, drives, interfaces and terminals and carries no tube traffic. A tube network never becomes a storage
+  network. *(Replaces design §5's "a tube network with a controller is a storage network".)*
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
   proposed. **Added: fission; liquid and gas fuels in generators/turbines; physical power plants** (heat pipes -> heat
   exchangers -> boiling -> steam -> turbines through the rotation system -> electricity; several heat/steam sources =
