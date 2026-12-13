@@ -467,7 +467,6 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         Llm_MatMat(layer.k, path, 0, kvDim, T, XN.data(), K.data());
         Llm_MatMat(layer.v, path, 0, kvDim, T, XN.data(), V.data());
 
-        std::vector<float> xn(hidden);
         for (size_t t = 0; t < T; ++t) {
             float* q = Q.data() + t * qDim;
             float* k = K.data() + t * kvDim;
@@ -544,19 +543,24 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += O[t * hidden + i] * m.residScale;
         }
 
-        // FFN for each row.
+        // FFN for every row: one batched Llm_MatMat per projection, bit-identical to the per-row matmuls it replaces.
+        for (size_t t = 0; t < T; ++t)
+            Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, XN.data() + t * hidden);
+        std::vector<float> G(T * ffn), U(T * ffn), A2(T * ffn);
+        Llm_MatMat(layer.gate, path, 0, ffn, T, XN.data(), G.data());
+        Llm_MatMat(layer.up, path, 0, ffn, T, XN.data(), U.data());
         for (size_t t = 0; t < T; ++t) {
-            Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
-            std::vector<float> g(ffn), u(ffn), a(ffn);
-            MatVecP(pool, layer.gate, path, xn.data(), g.data());
-            LoraAt(ad, l, 4, path, xn.data(), g.data());
-            MatVecP(pool, layer.up, path, xn.data(), u.data());
-            LoraAt(ad, l, 5, path, xn.data(), u.data());
-            for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
-            std::vector<float> dn(hidden);
-            MatVecP(pool, layer.down, path, a.data(), dn.data());
-            LoraAt(ad, l, 6, path, a.data(), dn.data());
-            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i] * m.residScale;
+            const float* xrow = XN.data() + t * hidden;
+            LoraAt(ad, l, 4, path, xrow, G.data() + t * ffn);
+            LoraAt(ad, l, 5, path, xrow, U.data() + t * ffn);
+            for (uint32_t i = 0; i < ffn; ++i)
+                A2[t * ffn + i] = Llm_Silu(G[t * ffn + i]) * U[t * ffn + i];
+        }
+        std::vector<float> DN(T * hidden);
+        Llm_MatMat(layer.down, path, 0, hidden, T, A2.data(), DN.data());
+        for (size_t t = 0; t < T; ++t) {
+            LoraAt(ad, l, 6, path, A2.data() + t * ffn, DN.data() + t * hidden);
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += DN[t * hidden + i] * m.residScale;
         }
     }
 
@@ -1817,6 +1821,41 @@ TEST_F(LlmForward, PrefillEqualsTokenByToken) {
         EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvA.k.size() * sizeof(float)), 0) << "path " << path;
         EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvA.v.size() * sizeof(float)), 0) << "path " << path;
     }
+}
+
+TEST_F(LlmForward, PrefillBatchedEqualsTokenByToken) {
+    // 16 tokens: the batched prefill equals the token-by-token loop bit for bit, both paths, pooled and not.
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42, 100, 101, 5, 9, 333, 77, 1, 2, 3, 4};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv kvA;
+        Llm_KvInit(model, &kvA);
+        std::vector<float> logitsA;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, path, &kvA, T, &logitsA)) << "path " << path;
+        ASSERT_EQ(kvA.len, 16u);
+        LlmKv kvB;
+        Llm_KvInit(model, &kvB);
+        std::vector<float> logitsB;
+        for (int32_t t : T)
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kvB, t, &logitsB, nullptr)) << "path " << path << " token " << t;
+        ASSERT_EQ(logitsA.size(), 512u);
+        EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0) << "path " << path;
+        ASSERT_EQ(kvA.k.size(), kvB.k.size());
+        ASSERT_EQ(kvA.v.size(), kvB.v.size());
+        EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvA.k.size() * sizeof(float)), 0) << "path " << path;
+        EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvA.v.size() * sizeof(float)), 0) << "path " << path;
+    }
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(4));
+    LlmKv kvC;
+    Llm_KvInit(model, &kvC);
+    std::vector<float> logitsC;
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathTwin, &kvC, T, &logitsC, nullptr, nullptr, &pool));
+    pool.Stop();
+    LlmKv kvD;
+    Llm_KvInit(model, &kvD);
+    std::vector<float> logitsD;
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathTwin, &kvD, T, &logitsD));
+    EXPECT_EQ(std::memcmp(logitsC.data(), logitsD.data(), logitsD.size() * sizeof(float)), 0);
 }
 
 TEST_F(LlmForward, ForwardTokenPooledEqualsSerial) {
