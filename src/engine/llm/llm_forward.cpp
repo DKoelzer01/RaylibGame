@@ -1,5 +1,6 @@
 #include "llm/llm_model.h"
 #include "llm/llm_lora.h"
+#include "llm/llm_pool.h"
 #include "llm/llm_quant.h"
 
 #include <algorithm>
@@ -95,9 +96,15 @@ static inline void LoraAt(const LlmAdapter* ad, uint32_t l, uint32_t slot, LlmPa
     if (ad && l < ad->layers.size()) Llm_LoraAdd(ad->layers[l][slot], path, ad->scale, x, y);
 }
 
+// Llm_MatVecPool's own fallback is the twin path, so pooling is only bit-safe under kLlmPathTwin.
+static inline void MatVecP(LlmPool* pool, const LlmMat& w, LlmPath path, const float* x, float* y) {
+    if (pool != nullptr && path == kLlmPathTwin) Llm_MatVecPool(pool, w, x, y);
+    else Llm_MatVec(w, path, x, y);
+}
+
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
                       std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad,
-                      const std::atomic<bool>* cancel) {
+                      const std::atomic<bool>* cancel, LlmPool* pool) {
     const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
     const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
     const uint32_t headsPerKv = nHeads / nKvHeads;
@@ -121,11 +128,11 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
         const LlmLayer& layer = m.layers[l];
 
         Llm_RmsNorm(h.data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
-        Llm_MatVec(layer.q, path, xn.data(), q.data());
+        MatVecP(pool, layer.q, path, xn.data(), q.data());
         LoraAt(ad, l, 0, path, xn.data(), q.data());
-        Llm_MatVec(layer.k, path, xn.data(), k.data());
+        MatVecP(pool, layer.k, path, xn.data(), k.data());
         LoraAt(ad, l, 1, path, xn.data(), k.data());
-        Llm_MatVec(layer.v, path, xn.data(), v.data());
+        MatVecP(pool, layer.v, path, xn.data(), v.data());
         LoraAt(ad, l, 2, path, xn.data(), v.data());
         // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
         if (!layer.qBias.empty()) for (uint32_t i = 0; i < q.size(); ++i) q[i] += layer.qBias[i];
@@ -184,19 +191,19 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
         }
 
         std::vector<float> o(hidden);
-        Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+        MatVecP(pool, layer.o, path, attnOut.data(), o.data());
         LoraAt(ad, l, 3, path, attnOut.data(), o.data());
         for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i];
 
         Llm_RmsNorm(h.data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
         std::vector<float> g(ffn), u(ffn), a(ffn);
-        Llm_MatVec(layer.gate, path, xn.data(), g.data());
+        MatVecP(pool, layer.gate, path, xn.data(), g.data());
         LoraAt(ad, l, 4, path, xn.data(), g.data());
-        Llm_MatVec(layer.up, path, xn.data(), u.data());
+        MatVecP(pool, layer.up, path, xn.data(), u.data());
         LoraAt(ad, l, 5, path, xn.data(), u.data());
         for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
         std::vector<float> dn(hidden);
-        Llm_MatVec(layer.down, path, a.data(), dn.data());
+        MatVecP(pool, layer.down, path, a.data(), dn.data());
         LoraAt(ad, l, 6, path, a.data(), dn.data());
         for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i];
 
@@ -208,7 +215,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     kv->len++;
     Llm_RmsNorm(h.data(), m.outNorm.data(), hidden, m.eps, xn.data());
     logits->resize(m.vocab);
-    Llm_MatVec(m.head, path, xn.data(), logits->data());
+    MatVecP(pool, m.head, path, xn.data(), logits->data());
     return true;
 }
 
@@ -410,7 +417,7 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
 // write, and every row's K/V of the layer is cached before the last row attends: per row the calls, in order, are
 // those Llm_ForwardToken makes for that position, which is what keeps the result bit-identical to the loop.
 bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens,
-                        std::vector<float>* logitsLast, const LlmAdapter* ad, const std::atomic<bool>* cancel) {
+                        std::vector<float>* logitsLast, const LlmAdapter* ad, const std::atomic<bool>* cancel, LlmPool* pool) {
     const size_t T = tokens.size();
     // Validation first: a rejected call leaves the cache untouched (kv->len unchanged) and the logits alone.
     if (!kv || !logitsLast || T == 0) return false;
@@ -452,11 +459,11 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         std::vector<float> xn(hidden);
         for (size_t t = 0; t < T; ++t) {
             Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
-            Llm_MatVec(layer.q, path, xn.data(), Q[t].data());
+            MatVecP(pool, layer.q, path, xn.data(), Q[t].data());
             LoraAt(ad, l, 0, path, xn.data(), Q[t].data());
-            Llm_MatVec(layer.k, path, xn.data(), K[t].data());
+            MatVecP(pool, layer.k, path, xn.data(), K[t].data());
             LoraAt(ad, l, 1, path, xn.data(), K[t].data());
-            Llm_MatVec(layer.v, path, xn.data(), V[t].data());
+            MatVecP(pool, layer.v, path, xn.data(), V[t].data());
             LoraAt(ad, l, 2, path, xn.data(), V[t].data());
             // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
             if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) Q[t][i] += layer.qBias[i];
@@ -517,7 +524,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
             }
 
             std::vector<float> o(hidden);
-            Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+            MatVecP(pool, layer.o, path, attnOut.data(), o.data());
             LoraAt(ad, l, 3, path, attnOut.data(), o.data());
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
         }
@@ -526,13 +533,13 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
         for (size_t t = 0; t < T; ++t) {
             Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
             std::vector<float> g(ffn), u(ffn), a(ffn);
-            Llm_MatVec(layer.gate, path, xn.data(), g.data());
+            MatVecP(pool, layer.gate, path, xn.data(), g.data());
             LoraAt(ad, l, 4, path, xn.data(), g.data());
-            Llm_MatVec(layer.up, path, xn.data(), u.data());
+            MatVecP(pool, layer.up, path, xn.data(), u.data());
             LoraAt(ad, l, 5, path, xn.data(), u.data());
             for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
             std::vector<float> dn(hidden);
-            Llm_MatVec(layer.down, path, a.data(), dn.data());
+            MatVecP(pool, layer.down, path, a.data(), dn.data());
             LoraAt(ad, l, 6, path, a.data(), dn.data());
             for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
         }
@@ -543,7 +550,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
     std::vector<float> xn(hidden);
     Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
     logitsLast->resize(m.vocab);
-    Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
+    MatVecP(pool, m.head, path, xn.data(), logitsLast->data());
     return true;
 }
 
@@ -603,7 +610,7 @@ int32_t Llm_Argmax(const float* v, size_t n) {
 }
 
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
-                  int32_t stopId, std::vector<int32_t>* out) {
+                  int32_t stopId, std::vector<int32_t>* out, LlmPool* pool) {
     out->clear();
     if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
 
@@ -612,7 +619,7 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
 
     for (uint32_t i = 0; i < maxNew; ++i) {
@@ -620,14 +627,14 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
         if (next == stopId) break;
         out->push_back(next);
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
     return true;
 }
 
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
-                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs) {
+                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool) {
     out->clear();
     if (finished != nullptr) *finished = false;
     if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
@@ -638,7 +645,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
 
     std::vector<int> set;
@@ -663,7 +670,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         set.swap(nxt);
         out->push_back(next);
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, nullptr, nullptr, pool)) return false;
     }
     return true;
 }
@@ -754,6 +761,7 @@ bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<in
 #include "llm/llm_grammar.h"
 #include "llm/llm_tokenizer.h"
 #include "llm/llm_adapter.h"
+#include "llm/llm_pool.h"
 
 namespace {
 
@@ -1728,6 +1736,94 @@ TEST_F(LlmForward, PrefillEqualsTokenByToken) {
         EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvA.k.size() * sizeof(float)), 0) << "path " << path;
         EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvA.v.size() * sizeof(float)), 0) << "path " << path;
     }
+}
+
+TEST_F(LlmForward, ForwardTokenPooledEqualsSerial) {
+    const std::vector<int32_t> tokens{259, 264, 10, 300, 7};
+    for (int threads : {1, 2, 4}) {
+        LlmPool pool;
+        ASSERT_TRUE(pool.Start(threads));
+
+        // Serial run on kLlmPathTwin
+        LlmKv kvA;
+        Llm_KvInit(model, &kvA);
+        std::vector<float> logitsA;
+        for (int32_t t : tokens) {
+            ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathTwin, &kvA, t, &logitsA, nullptr, nullptr, nullptr));
+        }
+
+        // Pooled run on kLlmPathTwin
+        LlmKv kvB;
+        Llm_KvInit(model, &kvB);
+        std::vector<float> logitsB;
+        for (int32_t t : tokens) {
+            ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathTwin, &kvB, t, &logitsB, nullptr, nullptr, nullptr, &pool));
+        }
+
+        ASSERT_EQ(logitsA.size(), 512u);
+        EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), 512u * sizeof(float)), 0) << "threads " << threads;
+
+        // Pooled run on kLlmPathRef must equal serial kLlmPathRef (guard keeps ref serial)
+        LlmKv kvC;
+        Llm_KvInit(model, &kvC);
+        std::vector<float> logitsC;
+        for (int32_t t : tokens) {
+            ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvC, t, &logitsC, nullptr, nullptr, nullptr));
+        }
+
+        LlmKv kvD;
+        Llm_KvInit(model, &kvD);
+        std::vector<float> logitsD;
+        for (int32_t t : tokens) {
+            ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvD, t, &logitsD, nullptr, nullptr, nullptr, &pool));
+        }
+
+        ASSERT_EQ(logitsC.size(), 512u);
+        EXPECT_EQ(std::memcmp(logitsC.data(), logitsD.data(), 512u * sizeof(float)), 0) << "ref threads " << threads;
+
+        pool.Stop();
+    }
+}
+
+TEST_F(LlmForward, ForwardPrefillPooledEqualsSerial) {
+    const std::vector<int32_t> T{259, 264, 10, 300, 7};
+    for (int threads : {1, 2, 4}) {
+        LlmPool pool;
+        ASSERT_TRUE(pool.Start(threads));
+
+        // Serial run
+        LlmKv kvA;
+        Llm_KvInit(model, &kvA);
+        std::vector<float> logitsA;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathTwin, &kvA, T, &logitsA, nullptr, nullptr, nullptr));
+
+        // Pooled run
+        LlmKv kvB;
+        Llm_KvInit(model, &kvB);
+        std::vector<float> logitsB;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathTwin, &kvB, T, &logitsB, nullptr, nullptr, &pool));
+
+        ASSERT_EQ(logitsA.size(), 512u);
+        EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), 512u * sizeof(float)), 0) << "threads " << threads;
+        ASSERT_EQ(kvA.k.size(), kvB.k.size());
+        ASSERT_EQ(kvA.v.size(), kvB.v.size());
+        EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvA.k.size() * sizeof(float)), 0) << "threads " << threads;
+        EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvA.v.size() * sizeof(float)), 0) << "threads " << threads;
+
+        pool.Stop();
+    }
+}
+
+TEST_F(LlmForward, GeneratePoolEqualsSerial) {
+    const std::vector<int32_t> prompt{259, 264, 10};
+    std::vector<int32_t> a, b;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathTwin, prompt, 8, -1, &a));
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(4));
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathTwin, prompt, 8, -1, &b, &pool));
+    pool.Stop();
+    EXPECT_FALSE(a.empty());
+    EXPECT_EQ(a, b);
 }
 
 // A rejected prefill (no tokens, a token outside the vocab, a position that does not fit the cache, a cache never
