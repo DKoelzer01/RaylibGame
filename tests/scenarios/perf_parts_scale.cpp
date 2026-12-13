@@ -3,7 +3,10 @@
 #include "scenario.h"
 #include "gpumem.h"
 #include "plots.h"
+#include "factory.h"
+#include "fluid.h"
 #include "profiler.h"
+#include "waterworks.h"
 #include "scene.h"
 #include "world.h"
 #include <raymath.h>
@@ -69,6 +72,32 @@ void ViewCamera(ScenarioCtx& c, int v) { // 0 in a street between buildings, 1 f
     } else if (v == 1) c.camera(out, Vector3Add(ctr, Vector3Scale(S.dir, 3.0f)), S.dir);
     else if (v == 2) c.camera(out, Vector3Add(out, Vector3Scale(S.east, -100.0f)), S.dir);
     else c.camera(Vector3Add(ctr, Vector3Add(Vector3Scale(S.east, -(S.half + 1000.0f)), Vector3Scale(S.dir, 150.0f))), ctr, S.dir);
+}
+void ResetScaleCounters() {
+    GrassBlocker_Stats() = GrassBlockerStats{}; Fluid_SnapStats() = FluidSnapStats{}; Factory_LayoutStats() = FactoryLayoutStats{};
+    Waterworks_ScanStats() = WaterworksScanStats{}; Plot_Stats() = PlotStats{};
+}
+// The #3564 counters and zones, divided by `per` (frames, or edits); the zone means are per call, so also their sum a frame is not formed here.
+void ReportScaleCounters(ScenarioCtx& c, const std::string& tag, double per) {
+    const std::string p = tag + ": ";
+    const GrassBlockerStats g = GrassBlocker_Stats(); const FluidSnapStats f = Fluid_SnapStats();
+    const PlotStats ps = Plot_Stats();
+    c.metric(p + "grassBlockerRebuilds /", g.grassBlockerRebuilds / per);
+    c.metric(p + "grassBlockerCells /", g.grassBlockerCells / per);
+    c.metric(p + "grassBlockerRemeshes /", g.grassBlockerRemeshes / per);
+    c.metric(p + "snapCopies /", f.snapCopies / per);
+    c.metric(p + "snapCopiedCells /", f.snapCopiedCells / per);
+    c.metric(p + "snapFullRebuilds /", f.snapFullRebuilds / per);
+    c.metric(p + "layoutPartsScanned /", Factory_LayoutStats().layoutPartsScanned / per);
+    c.metric(p + "waterworksPartsScanned /", Waterworks_ScanStats().waterworksPartsScanned / per);
+    c.metric(p + "byIdCalls /", ps.byIdCalls / per);
+    c.metric(p + "farDraws /", ps.farDraws / per);
+    c.metric(p + "farTileDraws /", ps.farTileDraws / per);
+    c.metric(p + "sectionBuilds /", ps.sectionBuilds / per);
+    for (const char* z : { "grass blockers", "fluid part snaps", "factory layout", "waterworks scan", "plot remesh", "plot section build" }) {
+        c.metric(p + "zone " + z + " mean", std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
+        c.metric(p + "zone " + z + " max", std::max(0.0, Profiler_ZoneMaxMs(z)), "ms");
+    }
 }
 }
 
@@ -151,6 +180,26 @@ SCENARIO("perf/parts-scale") {
         return false;
     });
 
+    s.step("no-edit baseline", 100000.0, [](ScenarioCtx& c) { // (#3564) the same camera and frames as the edit step, no edits: what a frame costs at this size
+        static int n = 0;
+        static std::vector<double> ms;
+        static Clock::time_point last;
+        EditCamera(c);
+        if (n == 0) { if (c.T < 1.0 || !WorldIdle()) return false; }
+        if (n == 30) { Profiler_Reset(); ResetScaleCounters(); last = Clock::now(); } // wall-clock: a timing metric
+        else if (n > 30) { ms.push_back(MsSince(last)); last = Clock::now(); } // wall-clock: a timing metric
+        if (++n < 30 + 241) return false;
+        c.metric("baseline: frame p50", Pct(ms, 0.5), "ms");
+        c.metric("baseline: frame p99", Pct(ms, 0.99), "ms");
+        c.metric("baseline: frame max", Pct(ms, 1.0), "ms");
+        double sum = 0.0; for (double x : ms) sum += x;
+        c.metric("baseline: frame mean", sum / ms.size(), "ms");
+        c.metric("baseline: fps", 1000.0 * ms.size() / sum, "fps");
+        ReportScaleCounters(c, "baseline", (double)ms.size());
+        if (getenv("RAYLIBGAME_PARTS_SCALE_PROFILE")) { printf("parts-scale: profile of the no-edit baseline\n"); Profiler_PrintSummary(); fflush(stdout); }
+        return true;
+    });
+
     s.step("single edits", 100000.0, [](ScenarioCtx& c) { // 20 cubes onto the middle roof (every other one on a section face), then removed; one edit every 10 frames
         static std::vector<Edit> ed;
         static int f = 0;
@@ -160,7 +209,8 @@ SCENARIO("perf/parts-scale") {
         EditCamera(c);
         const double frameMs = MsSince(last);
         last = Clock::now(); // wall-clock: a timing metric
-        if (f == 0) Profiler_Reset();
+        static std::vector<double> allMs;
+        if (f == 0) { Profiler_Reset(); ResetScaleCounters(); } else allMs.push_back(frameMs);
         if (!ed.empty() && !ed.back().timed) { ed.back().frameMs = frameMs; ed.back().timed = true; } // the frame the edit was made in
         for (Edit& e : ed) if (e.visibleMs < 0.0) { ++e.frames; if (!pl->sectionDirtyAt(e.cell) || e.frames > 600) e.visibleMs = MsSince(e.t0); }
         if (f++ % 10 == 5 && ed.size() < 40) {
@@ -181,15 +231,17 @@ SCENARIO("perf/parts-scale") {
             c.metric(p + "call p50", Pct(call, 0.5), "ms");
             c.metric(p + "call max", Pct(call, 1.0), "ms");
             c.metric(p + "edit frame p50", Pct(frame, 0.5), "ms");
+            c.metric(p + "edit frame p99", Pct(frame, 0.99), "ms");
             c.metric(p + "edit frame max", Pct(frame, 1.0), "ms");
             c.metric(p + "to visible p50", Pct(vis, 0.5), "ms");
             c.metric(p + "to visible max", Pct(vis, 1.0), "ms");
             c.metric(p + "frames to visible max", Pct(frames, 1.0), "frames");
         }
-        for (const char* z : { "plot remesh", "plot section build", "grass blockers" }) {
-            c.metric(std::string("edits: zone ") + z + " mean", std::max(0.0, Profiler_ZoneMeanMs(z)), "ms");
-            c.metric(std::string("edits: zone ") + z + " max", std::max(0.0, Profiler_ZoneMaxMs(z)), "ms");
-        }
+        c.metric("edits: all frames p50", Pct(allMs, 0.5), "ms");
+        c.metric("edits: all frames p99", Pct(allMs, 0.99), "ms");
+        c.metric("edits: all frames max", Pct(allMs, 1.0), "ms");
+        ReportScaleCounters(c, "edits (per edit)", 40.0);
+        if (getenv("RAYLIBGAME_PARTS_SCALE_PROFILE")) { printf("parts-scale: profile of the edit window\n"); Profiler_PrintSummary(); fflush(stdout); }
         return true;
     });
 
