@@ -342,10 +342,10 @@ class LaneOwner(unittest.TestCase):
         saved = mb.BOARD_DB
         try:
             c = sqlite3.connect(path)
-            c.execute("CREATE TABLE tasks(id INTEGER, lane TEXT, links TEXT)")
-            c.executemany("INSERT INTO tasks(lane, links) VALUES (?,?)",
-                          [("coordinator-3", '{"pr": 7}'), ("coordinator-1", '{"pr": 8}'),
-                           ("coordinator-2", "not json"), ("coordinator-4", '{"pr": 7}')])
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-4", '{"pr": 7}'), (2, "coordinator-1", '{"pr": 8}'),
+                           (3, "coordinator-2", "not json"), (4, "coordinator-3", '{"pr": 7}')])
             c.commit(); c.close()
             mb.BOARD_DB = path
             self.assertEqual(mb.task_lanes_for(7), ["coordinator-3", "coordinator-4"])
@@ -359,12 +359,52 @@ class LaneOwner(unittest.TestCase):
         saved = mb.BOARD_DB
         try:
             c = sqlite3.connect(path)
-            c.execute("CREATE TABLE tasks(id INTEGER, lane TEXT, links TEXT)")
-            c.executemany("INSERT INTO tasks(lane, links) VALUES (?,?)",
-                          [("coordinator-5", '{"pr": "7"}')])
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-5", '{"pr": "7"}')])
             c.commit(); c.close()
             mb.BOARD_DB = path
             self.assertEqual(mb.task_lanes_for(7), ["coordinator-5"])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_task_lanes_for_link_shapes(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-1", '{"pr": 4095}'),
+                           (2, "coordinator-2", '{"pr": "#4035"}'),
+                           (3, "coordinator-3", '{"pr": "https://github.com/DKoelzer01/RaylibGame/pull/4099"}'),
+                           (4, "coordinator-4", '{"pr": 8, "prs": [9, "10"]}'),
+                           (5, "coordinator-5", "not json")])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(4095), ["coordinator-1"])
+            self.assertEqual(mb.task_lanes_for(4035), ["coordinator-2"])
+            self.assertEqual(mb.task_lanes_for(4099), ["coordinator-3"])
+            self.assertEqual(mb.task_lanes_for(9), ["coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(10), ["coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(77), [])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_task_lanes_for_done_task_orders_last(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.execute("INSERT INTO lane_tasks VALUES (1, 'coordinator-8', '{\"pr\": 7}', '2026-12-01T00:00:00Z')")
+            c.execute("INSERT INTO lane_tasks VALUES (2, 'coordinator-7', '{\"pr\": 7}', NULL)")
+            c.execute("INSERT INTO lane_tasks VALUES (3, 'coordinator-6', '{\"pr\": 7}', NULL)")
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-6", "coordinator-7", "coordinator-8"])
         finally:
             mb.BOARD_DB = saved; os.remove(path)
 
