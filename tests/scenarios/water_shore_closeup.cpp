@@ -9,6 +9,7 @@
 #include "world.h"
 #include "waterfield.h"
 #include "voxel.h"
+#include "weather.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -144,6 +145,9 @@ SCENARIO("water/shore-closeup") {
         return c.t >= 25.0; // settled: NOEVAP keeps the film till the view
     });
     s.step("hold the close-up", 30.0, [](ScenarioCtx& c) {
+        // Daylight: the scenario world starts at night, where a film is a dark patch. Sun 35 deg up, shining down the slope.
+        c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(S.down, cosf(35.0f * DEG2RAD)), Vector3Scale(S.up, sinf(35.0f * DEG2RAD)))));
+        Weather_Force((int)WeatherKind::Clear);
         if (!S.cued) { // the first frame: what the view holds, and the eye past the film's edge
             int thin = 0, deep = 0;
             Count(c, thin, deep);
