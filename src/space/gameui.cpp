@@ -2073,21 +2073,29 @@ static void ModuleSlot(int i, float cell) {
 }
 
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
-// empty-handed, a click takes it off. Joined games do not replicate armour yet, so the clicks do nothing there.
+// empty-handed, a click takes it off. Joined games send the op (ArmourOp); the ArmourWorn reply updates the mirror.
 static void ArmourSlotUI(int slot, float cell) {
     ImGui::PushID(2000 + slot);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string worn = survival.worn.id[slot];
     const std::string wornData = survival.worn.data[slot];
     const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
-    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn) && !gNetClient;
+    const bool click = ImGui::InvisibleButton("armour", ImVec2(cell, cell)) && !OpenIfAlt(worn);
     if (click) {
-        if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
-            const std::string id = cursorStack.id, data = cursorStack.data;
-            ReturnCursorStack();
-            if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+        if (gNetClient) { // (#3345) joined: the server is authoritative; the ArmourWorn reply updates survival.worn
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty())
+                NetClient_SendArmourOp(*gNetClient, 1, (uint8_t)slot, cursorStack.id, cursorStack.data);
+            else if (cursorStack.empty() && !worn.empty())
+                NetClient_SendArmourOp(*gNetClient, 2, (uint8_t)slot);
         }
-        else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        if (!gNetClient) {
+            if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
+                const std::string id = cursorStack.id, data = cursorStack.data;
+                ReturnCursorStack();
+                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_Play(Sfx::Build, 0.4f, 1.3f);
+            }
+            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_Play(Sfx::Build, 0.4f, 1.3f); }
+        }
     }
     const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
     dl->AddRectFilled(p, q, IM_COL32(26, 32, 44, 230), 4.0f);
@@ -2100,8 +2108,7 @@ static void ArmourSlotUI(int slot, float cell) {
     }
     dl->AddRect(p, q, hover ? IM_COL32(200, 200, 200, 255) : IM_COL32(70, 76, 90, 255), 4.0f, 0, 1.0f);
     if (hover) {
-        if (gNetClient) ImGui::SetTooltip("Armour is not available in joined games yet");
-        else if (!worn.empty()) {
+        if (!worn.empty()) {
             ImGui::BeginTooltip(); // (#3351) the rarity header and the affixes in colour
             if (Gear_RarityOf(wornData) > 0) GearTipText(Gear_HeaderLine(Composed_DisplayName(worn, wornData), wornData));
             ImGui::Text("%s", Armour_Text(worn, wornData).c_str());
