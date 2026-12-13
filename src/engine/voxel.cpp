@@ -5910,10 +5910,18 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
 
 // (#4052) The bake pool is capped by the machine cap, never above it.
 TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
     EXPECT_GE(BakeThreads(), 1);
     EXPECT_LE(BakeThreads(), 2);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
     unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
 }
 
 // (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
