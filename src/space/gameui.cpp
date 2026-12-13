@@ -64,6 +64,7 @@ namespace {
     bool inventoryOpen = false;
     std::string toast;
     double toastUntil = 0.0;
+    int toastCount = 0; // (#4024) GameUI_Toast calls since process start, for tests
     struct Container { bool open = false; uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; } container;
     // The game window (#821): the screen shown; Quests' view; the database pop-up (#826: alt-click an item).
     GameScreen screen = GameScreen::Inventory;
@@ -205,7 +206,8 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; }
+void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
 
@@ -2757,6 +2759,13 @@ void GameUI_InstallKeyHints() { gKeyHintsHook = DrawKeyHints; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#892): dragging over the player preview turns it (a headless ImGui context, the mouse injected) ----
 #include "unit_helpers.h"
+
+TEST(GameUIToastSeam, CountsEveryToast) {
+    const int t0 = GameUI_TestToastCount();
+    GameUI_Toast("one");
+    GameUI_Toast("two");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
 
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
     ImGuiContext* prev = ImGui::GetCurrentContext();
