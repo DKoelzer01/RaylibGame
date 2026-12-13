@@ -348,7 +348,10 @@ struct MsgGraves { // #804 (at most 256: the nearest matter, and a world with mo
                     bool dropped = false; std::vector<std::string> items; }; // (#865) a dropped pile: what it holds, up to 3 ids (its bundle's colours)
     std::vector<Entry> graves;
 };
-struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false; uint64_t body = 0; DVec3 local{}; float knockback = 0.0f; uint64_t sourceId = 0; };
+struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false; uint64_t body = 0; DVec3 local{}; float knockback = 0.0f; uint64_t sourceId = 0;
+    // (#3907) trailing, defaulted: what the hit dealt, its types, and how it went (outcome bits: 1 parried,
+    // 2 dodged, 4 blocked). type/extraType: DamageType (damage.h).
+    float dealt = 0.0f; uint8_t type = 0, extraType = 0; float extraAmount = 0.0f; uint8_t outcome = 0; };
 // (#1343, #1364) What a client needs to see and hear creatures: shots launched (it flies them itself: start, velocity, kind: a
 // projectiles.txt row, 0 stone, 1 spear, 2 dart, then the players' shots since #1222), shots ended (hit or stopped), and creature
 // events (CreatureEvent: 0 idle, 1 alert, 2 telegraph, 3 hurt, 4 death; the creature, its species index, where). Sent each tick

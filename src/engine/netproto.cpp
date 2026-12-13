@@ -1189,10 +1189,14 @@ bool NetRead(NetReader& r, MsgCreatureFx& m) {
 void NetWrite(NetWriter& w, const MsgDamage& m) {
     Id(w, NetMsg::Damage);
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
+    w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
-    if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)) r.ok = false;
+    m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
+    if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
+        || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
+        || m.type > 6 || m.extraType > 6 || m.outcome > 7) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
@@ -2100,5 +2104,30 @@ TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
         mv3.view.inFresh[2] = 48000;
         EXPECT_FALSE(RoundTrip(mv3, mvr3)) << "inFresh slot index >= inSlots.size() is refused";
     }
+}
+
+TEST(NetProto, DamageCarriesDealtTypeAndOutcome) {
+    MsgDamage a{ 8.0f, 2, true, 1, DVec3{ 10.0, 60000.0, -3.0 }, 3.0f, 0x2000000000000005ull, 5.5f, 2, 4, 1.5f, 6 }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_FLOAT_EQ(b.dealt, 5.5f);
+    EXPECT_FLOAT_EQ(b.extraAmount, 1.5f);
+    EXPECT_EQ((int)b.type, 2);
+    EXPECT_EQ((int)b.extraType, 4);
+    EXPECT_EQ((int)b.outcome, 6);
+
+    MsgDamage d, d2;
+    EXPECT_TRUE(RoundTrip(d, d2));
+    EXPECT_FLOAT_EQ(d2.dealt, 0.0f);
+    EXPECT_EQ((int)d2.type, 0);
+    EXPECT_EQ((int)d2.outcome, 0);
+
+    MsgDamage bad = a;
+    bad.outcome = 8;
+    MsgDamage x;
+    EXPECT_FALSE(RoundTrip(bad, x));
+
+    MsgDamage bad2 = a;
+    bad2.type = 7;
+    EXPECT_FALSE(RoundTrip(bad2, x));
 }
 #endif
