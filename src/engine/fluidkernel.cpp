@@ -1096,6 +1096,44 @@ TEST(FluidKernel, DamBreakConservesWaterExactly) {
     EXPECT_GT(inLater, 0u) << "and crossed into the next brick";
 }
 
+// (#747) apply fast path identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_APPLY_FAST=0 vs unset, column and face modes, DamBreak rig.
+TEST(FluidKernel, ApplyFastIsBitIdentical) {
+    const char* name = "RAYLIBGAME_FLUID_APPLY_FAST";
+    const char* saved = getenv(name);
+    auto runRig = [name](bool fast, bool columns) -> Grid {
+        if (fast) unsetenv(name); else setenv(name, "0", 1);
+        Params p = WaterParams();
+        p.evaporate = true;
+        p.columns = columns;
+        Grid g = DamBreak(3, true);
+        for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        g.b = g.a;
+        RunSubsteps(g, p, 60);
+        return g;
+    };
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool columns = mode == 0;
+        const Grid off = runRig(false, columns);
+        const Grid on = runRig(true, columns);
+        if (saved) setenv(name, saved, 1); else unsetenv(name);
+        const char* m = columns ? "col." : "face.";
+        ASSERT_EQ(on.a, off.a) << m << "a";
+        ASSERT_EQ(on.b, off.b) << m << "b";
+        ASSERT_EQ(on.pr, off.pr) << m << "pr";
+        ASSERT_EQ(on.carry, off.carry) << m << "carry";
+        ASSERT_EQ(on.flags, off.flags) << m << "flags";
+        ASSERT_EQ(on.gmask, off.gmask) << m << "gmask";
+        for (size_t i = 0; i < off.faceP.size(); ++i) {
+            ASSERT_EQ(on.faceP[i].x, off.faceP[i].x) << m << "faceP[" << i << "].x";
+            ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
+            ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
+            ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
+}
+
 // A 5 % sloped bed over 3 bricks with `waterUnits` of water on the first two bricks.
 static Grid SlopedSheet(int waterUnits) {
     Grid g = DamBreak(3, true);
