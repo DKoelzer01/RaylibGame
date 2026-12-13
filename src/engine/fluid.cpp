@@ -3313,6 +3313,50 @@ std::unique_ptr<Site> BenchScene(bool lake, int bricks = kbenchN * kbenchN) {
         }
     return site;
 }
+constexpr int kCanalLen = 6, kCanalWide = 2; // 6 x 2 bricks of 4 m = 24 x 8 m (#747)
+// (#747) Steady-flow bench scene, built like BenchScene: no world, no window, no GPU. Canal (river = false):
+// the west 2 columns (bi < 2) wet rows 1..12 at fill 255, the rest dry - the head drives an eastward flow.
+// River (river = true): each column's channel brick (bj == bi % 2) wet rows 1..8 at 255, the rest dry.
+// structures: one structure brick per row at bi == 3 - cells z 0..7 forced solid (fill 0), open cells
+// z 8..15 wet at 255. The fill loop runs z 0..B-1, so the open cells z 8..15 do end up wet.
+std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
+    auto site = std::make_unique<Site>();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    std::vector<std::vector<Brick*>> bs(kCanalLen, std::vector<Brick*>(kCanalWide));
+    BodyRef ref; ref.field = std::make_shared<BenchGround>(1.0f);
+    for (int bj = 0; bj < kCanalWide; ++bj)
+        for (int bi = 0; bi < kCanalLen; ++bi) {
+            auto up = std::make_unique<Brick>();
+            up->bi = bi; up->bj = bj;
+            uint8_t faces = 0;
+            up->keepFill = false; up->displace = false;
+            ::Classify(s, *up, ref, faces);
+            const int top = river ? 8 : 12;
+            const bool wet = river ? (bj == bi % 2) : (bi < 2);
+            if (wet)
+                for (int z = 1; z <= top; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) { int i = Idx(x, y, z); if (!(up->flags[i] & kSolid)) up->fill[i] = 255; }
+            if (structures && bi == 3)
+                for (int z = 0; z < B; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) {
+                            int i = Idx(x, y, z);
+                            if (z < 8) { up->flags[i] |= kSolid; up->fill[i] = 0; }
+                            else if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+                        }
+            bs[bi][bj] = up.get();
+            s.bricks[Key(bi, bj, 0)] = std::move(up);
+        }
+    for (int bj = 0; bj < kCanalWide; ++bj)
+        for (int bi = 0; bi < kCanalLen; ++bi) {
+            if (bi + 1 < kCanalLen) { bs[bi][bj]->nbr[1] = bs[bi + 1][bj]; bs[bi + 1][bj]->nbr[0] = bs[bi][bj]; } // east and back
+            if (bj + 1 < kCanalWide) { bs[bi][bj]->nbr[3] = bs[bi][bj + 1]; bs[bi][bj + 1]->nbr[2] = bs[bi][bj]; } // north and back
+            bs[bi][bj]->ready = true; bs[bi][bj]->active = true;
+        }
+    return site;
+}
 long long BenchVolume(const Site& s) { // every brick's fill units summed (LodRig::Total, 4592)
     long long t = 0;
     for (const auto& kv : s.bricks) for (uint8_t f : kv.second->fill) t += f;
