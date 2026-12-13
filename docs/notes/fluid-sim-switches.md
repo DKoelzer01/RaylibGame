@@ -4,10 +4,12 @@ Every env switch read in src/engine/fluid.cpp and src/engine/fluidkernel.cpp - 4
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
+Step 2 (#333) gates the four switches marked yes below: lockstep forces RAYLIBGAME_CPU_FAR and RAYLIBGAME_CPU_LOD off (their selection reads the machine's focus, water.gotcha-cpu-focus-lockstep), pins RAYLIBGAME_STEADY_NET to its 5.0 cm/s default and RAYLIBGAME_STEADY_SNAPSHOT off, and the focus set is sorted by (body, x, y, z) before use.
+This is the safe first step: the skips are simply off under lockstep. The follow-up (ruling D6) re-enables far-skip and LOD there on the sorted, shared foci.
 The in-code allowlist is Fluid_SimSwitches() in src/engine/fluid.cpp, and the FluidSimSwitchAudit unit test keeps
 this table current: a new unlisted read in either file fails it.
 
-| name | default | what it changes | affects sim result | gated by lockstep already |
+| name | default | what it changes | affects sim result | gated by lockstep |
 | --- | --- | --- | --- | --- |
 | FLUID_ADVECT_Q | off | the pair target blends the giver's discharge (A/B) | yes | no |
 | FLUID_COLUMNS | on | the column-pair flow model, CPU and GPU | yes | no |
@@ -16,8 +18,8 @@ this table current: a new unlisted read in either file fails it.
 | FLUID_CPU_FULLFIRST | off | the tick's first CPU substep runs every cell (A/B) | no | no |
 | FLUID_NOADVECT | on | the GPU step's advection pass | yes | no |
 | RAYLIBGAME_BENCH_FOCUS_OFFSET | 0.0 | metres of the bench basin's focus offset | no | no |
-| RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | no |
-| RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | no |
+| RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes |
+| RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes |
 | RAYLIBGAME_CPU_SLOTS | off | persistent CPU slots, #3651; off until the A/B | no | no |
 | RAYLIBGAME_FILM_HOLD | 300 steps | how long a brick's films stay drawn after moving | no | no |
 | RAYLIBGAME_GEN_ORIGINAL_GROUND | on | generated water judged over the original ground (#1520) | yes | no |
@@ -25,8 +27,8 @@ this table current: a new unlisted read in either file fails it.
 | RAYLIBGAME_RIVERFLOW_LOG | off | diagnostics: each reach's measure once a second | no | no |
 | RAYLIBGAME_RIVERFLOW_WALL | off | the old per-wall-second outflow measure (A/B) | no | no |
 | RAYLIBGAME_SOAK | off | soil sampling and film drying, #3681 | yes | no |
-| RAYLIBGAME_STEADY_NET | 5.0 (cm/s) | a held-level brick's net current counting as flow | yes | no |
-| RAYLIBGAME_STEADY_SNAPSHOT | off | the last readback alone decides steady flow (A/B) | yes | no |
+| RAYLIBGAME_STEADY_NET | 5.0 (cm/s) | a held-level brick's net current counting as flow | yes | yes |
+| RAYLIBGAME_STEADY_SNAPSHOT | off | the last readback alone decides steady flow (A/B) | yes | yes |
 | RAYLIBGAME_WATER_HF | off | the water surface's height-field tiles | no | no |
 | RAYLIBGAME_WATER_HF_BLEND | off | blends the surface between two syncs | no | no |
 | RAYLIBGAME_WATER_HF_CHECK | off | compares the tile buffer's records with the C++ ones | no | yes |
