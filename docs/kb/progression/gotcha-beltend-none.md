@@ -17,4 +17,4 @@ status: draft
 
 **No wake rescues it.** `Belt_TryInsert`/`Belt_Wake` clear `asleep` and `Belt_Step`'s re-wake loop only wakes `BeltEnd::Belt` lines whose outLine changed: a `None` run re-packs and sleeps again. The front item waits until the layout changes (`BuildBelts` re-checks every end on each LayoutMsg) or the run is edited. A Factory unit test pins the miss case: a run one slot short of a machine's port docks nowhere ("one slot short of the macerator: no end").
 
-**What to do.** For a belt that carries items but delivers nothing, check where its last point lands: a machine item port or another belt's centreline. `BeltEnd` (src/engine/beltsim.h) is None, Sink, Belt.
+**What to do.** For a belt that carries items but delivers nothing, check where its last point lands: a machine item port or another belt's centreline. `BeltEnd` (src/engine/beltsim.h) is None, Sink, Belt. A run that ends vertically (the top of a lift column) docks nowhere: a belt end must sit on a cell floor within one slot of a face-centre port slot (progression.contract-belt-geometry), so the column must continue horizontally to a machine, a sink or another belt's port to deliver.
