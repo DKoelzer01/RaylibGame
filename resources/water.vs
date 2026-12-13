@@ -18,6 +18,7 @@ flat out int fragKind;   // fluid kind
 out vec4 fragFlow;       // the current: xyz direction (body-aligned, as fragTexPos), w speed (m/s)
 out vec3 fragFlowW;      // the current's direction in world (render) space, as fragNormal: for tilting the normal
 out float fragGen;       // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
+out float fragHF;        // (#3453) 1: the top surface of a column the height surface draws (water.fs hfMode holds it back)
 
 void main()
 {
@@ -27,7 +28,10 @@ void main()
     fragChunkPos = vertexPosition;
     fragDepth = vertexTexCoord.x;
     fragKind = int(vertexTexCoord.y + 0.5);
-    fragGen = fract(vertexTexCoord.y) > 0.1 ? 1.0 : 0.0; // the mesher adds 0.25 for generated water
+    // The mesher adds 0.25 for generated water and 0.125 for a handed-over top surface (in eighths: bit 1 and bit 0).
+    int eighths = int(fract(vertexTexCoord.y) * 8.0 + 0.5);
+    fragGen = (eighths & 2) != 0 ? 1.0 : 0.0;
+    fragHF = (eighths & 1) != 0 ? 1.0 : 0.0;
     fragFlow = vec4(vertexColor.rgb * 2.0 - 1.0, vertexColor.a * 4.0);
     fragFlowW = mat3(matModel) * fragFlow.xyz;
     gl_Position = mvp * vec4(vertexPosition, 1.0);

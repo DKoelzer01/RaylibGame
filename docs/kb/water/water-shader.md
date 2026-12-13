@@ -57,3 +57,9 @@ level-of-detail copies do not blend twice.
 the mesher: the + 0.25 generated flag (a kind stays a whole number, the flag under 0.5), the speed / 4 encoding, the
 signed depth. Keep pattern wavelengths dividing the 20 m wrap or chunk borders show seams. Do not index `fluidColors`
 past 7.
+
+Far-water calming (#3448, PR #3512): `resources/water.fs` widens the sun glint where the normal changes across a pixel
+(dFdx/dFdy of n, Toksvig-style; exponent 800 kept for calm water, variance capped at 0.3), and the reflection uses the
+mesh's own normal blended in from 15 m to fully at 60 m (smoothstep; the distances and cap are GUESS values) instead of the
+rippled one. `scene.cpp` sets the `farCalm` uniform. `RAYLIBGAME_WATER_FAR_HIGHLIGHT=0` restores the old shading (A/B);
+default on. Not captured: the wide lobe with the sun in the reflection direction, shimmer across frames, lakes.

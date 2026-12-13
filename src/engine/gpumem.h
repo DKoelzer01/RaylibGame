@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <map>
 #include <string>
+#include <vector>
 
 void GpuMem_Install();          // after the GL context exists
 bool GpuMem_Active();
@@ -30,7 +31,11 @@ std::map<std::string, size_t> GpuMem_BytesByTag(); // live bytes per GpuMemTag
 // "" when a and b are equal; else "tag A->B; tag A->B" (bytes), one entry per tag whose bytes differ (a missing tag is 0), tags sorted.
 std::string GpuMem_DiffTags(const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b);
 
-struct GpuMemTag {               // the subsystem allocations in this scope are counted under
+// (#3439) One line per live object of a tag ("<bytes> B <what> @ <caller return addresses>"), biggest first, so a test can
+// name the object that differs between two points (the addresses map with `nm game.exe` as GpuMem_Report's do).
+std::vector<std::string> GpuMem_ListTag(const char* tag);
+
+struct GpuMemTag {             // the subsystem allocations in this scope are counted under
     const char* prev;
     explicit GpuMemTag(const char* tag);
     ~GpuMemTag();

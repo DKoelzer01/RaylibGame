@@ -14,8 +14,8 @@ powershell -ExecutionPolicy Bypass -File "${CLAUDE_SKILL_DIR}/scripts/capture.ps
 ```
 - `-Name`: a short label. The script appends the time; the game files it under `<root>/<YYYY-MM-DD>/<name>-<HHMMSS>/`.
 - `-GameArgs`: the scenario that shows the problem. Always include `--seed N`. Options:
-  - a scripted bench or test (`--bench 10 --test-walk`, `--test-ledge`, `--shot-forest`, `--day`, ...; see CLAUDE.md "Testing");
-  - a saved world (`--load --at-save`, a read-only copy as in CLAUDE.md);
+  - a scripted bench or test (`--bench 10 --test-walk`, `--test-ledge`, `--shot-forest`, `--day`, ...; see docs/notes/testing.md);
+  - a saved world (`--load --at-save`, a read-only copy as in docs/notes/testing.md);
   - a fixed camera (`--cam dx dy dz`).
   The recorder waits for the loading screen and `WorldIdle()` before frame 0, and recording implies `--fixed-dt 1/60` with gameplay randomness seeded from `--seed`, so runs are reproducible.
 - `-Frames` (120) and `-Every` (1): 120 frames, one per rendered frame (2 s at 60 FPS). Use `-Every 1` for flicker or jitter; `-Every 5` to cover a longer action.
@@ -52,3 +52,7 @@ Report the `capture.gif` path (and the sheet). Don't paste images into chat.
 - Never while the user is playtesting (ask first). Never overwrite `./game.exe` (the script uses `build/check`).
 - Captures take a while (loading + frames + writing; ~1 s per 30 frames extra over SMB): run in the background and check the output 15-45 s in (CLAUDE.md).
 - If the build has no recorder yet (#375 not merged into the branch), the script falls back to the bench screenshots (`bench*.png`) and says so.
+
+## Capture gate and baseline diff (#3716)
+
+capture_stats gates every capture and diffs it against the baseline by default. The gate fails a capture on an all-black or blank frame set, a frozen run (no consecutive sampled frame changes) or a saturated single-colour frame (magenta shader error, near-white or near-black saturation). A failed gate means the capture is unusable: recapture, and do not report numbers from it. The baseline diff reports the changed-pixel fraction against the newest older capture with the same name; it never fails, but a large fraction against a known-good baseline means the scene changed unexpectedly. Thresholds are GUESS constants in tools/llm-bench/server/mcp-patches/capture_gate.py.

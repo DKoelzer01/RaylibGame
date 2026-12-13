@@ -10,32 +10,83 @@
 #include <vector>
 
 // Positions of layer l, position p inside the cache: one contiguous block of kvDim floats per (layer, position), so
-// the whole cache is nLayers*cap*kvDim floats and cap is recovered from its size.
+// the whole cache is nLayers*cap*kvDim floats (Q8_0 rows: one 32-float block per 32 floats of it) and cap is the
+// capacity Llm_KvInit recorded, falling back to the slab size when that field is still zero.
+static uint32_t KvCap(const LlmModel& m, const LlmKv& kv) {
+    if (kv.cap != 0u) return kv.cap;
+    const uint32_t kvDim = m.nKvHeads * m.headDim;
+    const size_t floatsPerRow = kv.q8 ? static_cast<size_t>(kvDim / 32) * sizeof(LlmQ8Block) : kvDim;
+    const size_t rows = kv.q8 ? kv.kq.size() : kv.k.size();
+    return static_cast<uint32_t>(rows / (static_cast<size_t>(m.nLayers) * floatsPerRow));
+}
+
 static size_t KvOffset(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t p) {
     const uint32_t kvDim = m.nKvHeads * m.headDim;
-    const uint32_t cap = static_cast<uint32_t>(kv.k.size()) / (m.nLayers * kvDim);
+    const uint32_t cap = KvCap(m, kv);
     return (static_cast<size_t>(l) * cap + p) * kvDim;
 }
 
 // One cached row (key or value) of layer l at ABSOLUTE position t: the shared prefix owns t < its length, the cache's
-// own slab owns the rest, so the caller never has to know which of the two segments a position fell in.
-static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t t, bool key) {
+// own slab owns the rest, so the caller never has to know which of the two segments a position fell in. A q8 segment
+// holds no floats, so its row is dequantised into `scratch` (kvDim floats) and that buffer is returned instead.
+static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t t, bool key, float* scratch) {
     const uint32_t kvDim = m.nKvHeads * m.headDim;
+    const uint32_t blocks = kvDim / 32u;  // one Q8_0 block per 32 floats of a row
+    size_t base = 0;  // the row's first block, in the segment's block storage
+    const std::vector<LlmQ8Block>* q = nullptr;
     if (kv.prefix && t < kv.prefix->len) {
-        return (key ? kv.prefix->k : kv.prefix->v).data() + (static_cast<size_t>(l) * kv.prefix->len + t) * kvDim;
+        const size_t row = static_cast<size_t>(l) * kv.prefix->len + t;
+        if (kv.prefix->q8) {
+            q = key ? &kv.prefix->kq : &kv.prefix->vq;
+            base = row * blocks;
+        } else {
+            return (key ? kv.prefix->k : kv.prefix->v).data() + row * kvDim;
+        }
+    } else {
+        const uint32_t p = t - (kv.prefix ? kv.prefix->len : 0u);
+        const size_t off = KvOffset(m, kv, l, p);
+        if (!kv.q8) return (key ? kv.k : kv.v).data() + off;
+        q = key ? &kv.kq : &kv.vq;
+        base = off / 32u;  // off is a multiple of kvDim, hence of 32
     }
-    const uint32_t p = t - (kv.prefix ? kv.prefix->len : 0u);
-    return (key ? kv.k : kv.v).data() + KvOffset(m, kv, l, p);
+    for (uint32_t i = 0; i < blocks; ++i) {
+        const LlmQ8Block& blk = (*q)[base + i];
+        for (uint32_t j = 0; j < 32; ++j) scratch[i * 32u + j] = blk.d * static_cast<float>(blk.q[j]);
+    }
+    return scratch;
 }
 
-void Llm_KvInit(const LlmModel& m, LlmKv* kv) {
+void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8) {
     const uint32_t kvDim = m.nKvHeads * m.headDim;
-    // A cache longer than the model context is never read, so the budget stays flat at 4096 positions per layer.
-    const uint32_t cap = m.ctx < 4096u ? m.ctx : 4096u;
     const size_t n = static_cast<size_t>(m.nLayers) * cap * kvDim;
+    kv->cap = cap;
+    kv->len = 0;
+    // Q8_0 rows: a row is kvDim/32 blocks, which only works when kvDim is a multiple of the block size.
+    if (q8 && kvDim % 32u == 0u) {
+        kv->q8 = true;
+        kv->kq.assign(static_cast<size_t>(m.nLayers) * cap * (kvDim / 32u), LlmQ8Block{0.0f, {0}});
+        kv->vq = kv->kq;  // the same layout, so the two can be filled in place
+        kv->k.clear();
+        kv->v.clear();
+        return;
+    }
+    kv->q8 = false;
+    kv->kq.clear();
+    kv->vq.clear();
     kv->k.assign(n, 0.0f);
     kv->v.assign(n, 0.0f);
-    kv->len = 0;
+}
+
+void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8) {
+    // beyond the model context a cache is never read: flat 4096 positions per layer
+    Llm_KvInitSized(m, kv, m.ctx < 4096u ? m.ctx : 4096u, q8);
+}
+
+void Llm_KvTruncate(LlmKv* kv, uint32_t len) {
+    const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
+    if (len < plen) len = plen;
+    if (len > kv->len) len = kv->len;
+    kv->len = len;
 }
 
 // The LoRA delta for one slot of one layer, on the same buffers as that slot's Llm_MatVec. Null adapter or a layer the
@@ -51,7 +102,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
     const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
     const uint32_t headsPerKv = nHeads / nKvHeads;
     const uint32_t kvDim = nKvHeads * headDim;
-    const uint32_t cap = static_cast<uint32_t>(kv->k.size()) / (static_cast<size_t>(m.nLayers) * kvDim);
+    const uint32_t cap = KvCap(m, *kv);
     const uint32_t pos = kv->len;  // absolute position: prefix positions plus own positions, RoPE angles included
     const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
     const uint32_t ownPos = pos - plen;  // where this row lands in the own slab
@@ -62,6 +113,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
     // The token id becomes the first residual state: the dequantised embedding row `token`.
     std::vector<float> h(hidden), xn(hidden), q(nHeads * headDim), k(kvDim), v(kvDim);
+    std::vector<float> rowBuf(kvDim);  // one cached row dequantised on the fly, reused by every attention read
     Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(token) * m.embd.rowBytes, m.embd.rowLen, h.data());
 
     for (uint32_t l = 0; l < m.nLayers; ++l) {
@@ -101,8 +153,14 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
         // Cache this position before attending: the query attends over positions 0..pos inclusive.
         const size_t off = KvOffset(m, *kv, l, ownPos);
-        std::memcpy(kv->k.data() + off, k.data(), kvDim * sizeof(float));
-        std::memcpy(kv->v.data() + off, v.data(), kvDim * sizeof(float));
+        if (kv->q8) {
+            // off is a multiple of kvDim, hence of 32, so the row starts on a block boundary.
+            Llm_QuantizeQ8_0(k.data(), kvDim, &kv->kq[off / 32u]);
+            Llm_QuantizeQ8_0(v.data(), kvDim, &kv->vq[off / 32u]);
+        } else {
+            std::memcpy(kv->k.data() + off, k.data(), kvDim * sizeof(float));
+            std::memcpy(kv->v.data() + off, v.data(), kvDim * sizeof(float));
+        }
 
         // Grouped-query attention: two query heads share one cached key/value head.
         std::vector<float> attnOut(nHeads * headDim), s(pos + 1);
@@ -111,7 +169,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             const uint32_t kvh = hq / headsPerKv;
             const float* qh = q.data() + hq * headDim;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* kh = KvRow(m, *kv, l, t, true) + kvh * headDim;
+                const float* kh = KvRow(m, *kv, l, t, true, rowBuf.data()) + kvh * headDim;
                 float acc = 0.0f;
                 for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
                 s[t] = acc * scale;
@@ -120,7 +178,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             float* out = attnOut.data() + hq * headDim;
             for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* vh = KvRow(m, *kv, l, t, false) + kvh * headDim;
+                const float* vh = KvRow(m, *kv, l, t, false, rowBuf.data()) + kvh * headDim;
                 for (uint32_t d = 0; d < headDim; ++d) out[d] += s[t] * vh[d];
             }
         }
@@ -157,26 +215,41 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 // The shared prefix is the cache of the persona tokens, replayed once on a throwaway cache and then copied out: the
 // caller shares it by const reference instead of re-running those positions on every session.
 bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens,
-                       LlmKvPrefix* out) {
+                       LlmKvPrefix* out, bool q8) {
     if (tokens.empty()) return false;
     LlmKv tmp;
-    Llm_KvInit(m, &tmp);
+    Llm_KvInit(m, &tmp, q8);
     std::vector<float> logits;
     for (int32_t tok : tokens) {
         if (!Llm_ForwardToken(m, path, &tmp, tok, &logits, nullptr, ad)) return false;
     }
     const uint32_t n = tmp.len;
     const uint32_t kvDim = m.nKvHeads * m.headDim;
-    out->k.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
-    out->v.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
+    if (tmp.q8) {
+        const size_t nB = static_cast<size_t>(m.nLayers) * n * (kvDim / 32u);
+        out->kq.assign(nB, LlmQ8Block{0.0f, {0}});
+        out->vq.assign(nB, LlmQ8Block{0.0f, {0}});
+    } else {
+        out->k.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
+        out->v.assign(static_cast<size_t>(m.nLayers) * n * kvDim, 0.0f);
+    }
     for (uint32_t l = 0; l < m.nLayers; ++l) {
         // The throwaway cache has no prefix, so its layer stride is its own capacity and its first n positions are the
         // whole prefix; the copy re-packs them with a layer stride of n.
         const size_t src = KvOffset(m, tmp, l, 0);
+        if (tmp.q8) {
+            const size_t srcB = src / 32u;  // one Q8_0 block per 32 floats of a row
+            const size_t dstB = static_cast<size_t>(l) * n * (kvDim / 32u);
+            const size_t nB = static_cast<size_t>(n) * (kvDim / 32u);
+            std::memcpy(out->kq.data() + dstB, tmp.kq.data() + srcB, nB * sizeof(LlmQ8Block));
+            std::memcpy(out->vq.data() + dstB, tmp.vq.data() + srcB, nB * sizeof(LlmQ8Block));
+            continue;
+        }
         const size_t dst = static_cast<size_t>(l) * n * kvDim;
         std::memcpy(out->k.data() + dst, tmp.k.data() + src, static_cast<size_t>(n) * kvDim * sizeof(float));
         std::memcpy(out->v.data() + dst, tmp.v.data() + src, static_cast<size_t>(n) * kvDim * sizeof(float));
     }
+    out->q8 = tmp.q8;
     out->len = n;
 
     // FNV-1a over the model identity, the adapter identity and the tokens, so a cache is only reused for the same
@@ -189,6 +262,7 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
     const uint64_t modelId = m.id;
     const uint64_t baseHash = ad ? ad->baseHash : 0ull;
     const uint32_t rank = ad ? ad->rank : 0u;
+    const uint8_t quant = tmp.q8 ? 1u : 0u;  // a q8 prefix must never be reused as an f32 one
     const uint64_t adId = ad ? ad->id : 0ull;
     // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
     const float adScale = ad ? ad->scale : 0.0f;
@@ -199,6 +273,7 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
     mix(&rank, sizeof(rank));
     mix(&adId, sizeof(adId));
     mix(&scaleBits, sizeof(scaleBits));
+    mix(&quant, sizeof(quant));
     for (int32_t tok : tokens) {
         const uint32_t t = static_cast<uint32_t>(tok);
         mix(&t, sizeof(t));
@@ -327,6 +402,191 @@ bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<in
         Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
     }
     return true;
+}
+
+// Batched prefill of `tokens` into the cache, rows of ONE sequence: row t reads the cache at the ABSOLUTE positions
+// start..pos(t) (start = kv->len before the call), so the K/V it writes are exactly the ones the token-by-token
+// Llm_ForwardToken loop writes for the same positions. Row t's attention therefore runs after that row's own cache
+// write, and every row's K/V of the layer is cached before the last row attends: per row the calls, in order, are
+// those Llm_ForwardToken makes for that position, which is what keeps the result bit-identical to the loop.
+bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens,
+                        std::vector<float>* logitsLast, const LlmAdapter* ad, const std::atomic<bool>* cancel) {
+    const size_t T = tokens.size();
+    // Validation first: a rejected call leaves the cache untouched (kv->len unchanged) and the logits alone.
+    if (!kv || !logitsLast || T == 0) return false;
+    for (size_t i = 0; i < T; ++i) {
+        if (tokens[i] < 0 || static_cast<uint32_t>(tokens[i]) >= m.vocab) return false;
+    }
+
+    const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
+    const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * headDim;
+    const uint32_t start = kv->len;  // absolute position of row 0: prefix positions plus own positions, RoPE angles included
+    const uint32_t plen = kv->prefix ? kv->prefix->len : 0u;
+    const uint32_t cap = KvCap(m, *kv);
+    // The position row t takes in the cache and in the RoPE angles; its slot in the own slab is the difference.
+    auto pos = [start](size_t t) { return static_cast<uint64_t>(start) + static_cast<uint64_t>(t); };
+    for (size_t t = 0; t < T; ++t) {
+        if (pos(t) >= static_cast<uint64_t>(m.ctx)) return false;
+        if (pos(t) - plen >= static_cast<uint64_t>(cap)) return false;
+    }
+
+    // The token ids become the first residual states: H[t] is the dequantised embedding row `tokens[t]`.
+    std::vector<std::vector<float>> H(T, std::vector<float>(hidden));
+    std::vector<float> rowBuf(kvDim);  // one cached row dequantised on the fly, reused by every attention read
+    for (size_t t = 0; t < T; ++t) {
+        Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes,
+                       m.embd.rowLen, H[t].data());
+    }
+
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;  // logits untouched, kv->len not advanced
+        const LlmLayer& layer = m.layers[l];
+
+        // Q, K and V of every row of this layer, at the RoPE angles of their own absolute position.
+        std::vector<std::vector<float>> Q(T, std::vector<float>(nHeads * headDim));
+        std::vector<std::vector<float>> K(T, std::vector<float>(kvDim));
+        std::vector<std::vector<float>> V(T, std::vector<float>(kvDim));
+
+        std::vector<float> xn(hidden);
+        for (size_t t = 0; t < T; ++t) {
+            Llm_RmsNorm(H[t].data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
+            Llm_MatVec(layer.q, path, xn.data(), Q[t].data());
+            LoraAt(ad, l, 0, path, xn.data(), Q[t].data());
+            Llm_MatVec(layer.k, path, xn.data(), K[t].data());
+            LoraAt(ad, l, 1, path, xn.data(), K[t].data());
+            Llm_MatVec(layer.v, path, xn.data(), V[t].data());
+            LoraAt(ad, l, 2, path, xn.data(), V[t].data());
+            // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
+            if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) Q[t][i] += layer.qBias[i];
+            if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) K[t][i] += layer.kBias[i];
+            if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) V[t][i] += layer.vBias[i];
+
+            // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
+            if (!layer.qNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nHeads; ++i) {
+                    Llm_RmsNorm(Q[t].data() + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(Q[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                }
+            }
+            if (!layer.kNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nKvHeads; ++i) {
+                    Llm_RmsNorm(K[t].data() + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
+                    std::memcpy(K[t].data() + i * headDim, tmp.data(), headDim * sizeof(float));
+                }
+            }
+
+            const uint64_t p = pos(t);
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(Q[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(K[t].data() + i * headDim, headDim, static_cast<uint32_t>(p), m.ropeBase);
+
+            // Cache this row before attending: the query attends over the ABSOLUTE positions 0..pos(t) inclusive.
+            const uint32_t ownPos = static_cast<uint32_t>(p - plen);  // where this row lands in the own slab
+            const size_t off = KvOffset(m, *kv, l, ownPos);
+            if (kv->q8) {
+                // off is a multiple of kvDim, hence of 32, so the row starts on a block boundary.
+                Llm_QuantizeQ8_0(K[t].data(), kvDim, &kv->kq[off / 32u]);
+                Llm_QuantizeQ8_0(V[t].data(), kvDim, &kv->vq[off / 32u]);
+            } else {
+                std::memcpy(kv->k.data() + off, K[t].data(), kvDim * sizeof(float));
+                std::memcpy(kv->v.data() + off, V[t].data(), kvDim * sizeof(float));
+            }
+
+            // Grouped-query attention: two query heads share one cached key/value head.
+            std::vector<float> attnOut(nHeads * headDim), s(static_cast<size_t>(p) + 1);
+            const float scale = 1.0f / sqrtf(static_cast<float>(headDim));
+            for (uint32_t hq = 0; hq < nHeads; ++hq) {
+                const uint32_t kvh = hq / headsPerKv;
+                const float* qh = Q[t].data() + hq * headDim;
+                for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
+                    const float* kh = KvRow(m, *kv, l, u, true, rowBuf.data()) + kvh * headDim;
+                    float acc = 0.0f;
+                    for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
+                    s[u] = acc * scale;
+                }
+                Llm_Softmax(s.data(), static_cast<uint32_t>(p) + 1);
+                float* out = attnOut.data() + hq * headDim;
+                for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
+                for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
+                    const float* vh = KvRow(m, *kv, l, u, false, rowBuf.data()) + kvh * headDim;
+                    for (uint32_t d = 0; d < headDim; ++d) out[d] += s[u] * vh[d];
+                }
+            }
+
+            std::vector<float> o(hidden);
+            Llm_MatVec(layer.o, path, attnOut.data(), o.data());
+            LoraAt(ad, l, 3, path, attnOut.data(), o.data());
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += o[i];
+        }
+
+        // FFN for each row.
+        for (size_t t = 0; t < T; ++t) {
+            Llm_RmsNorm(H[t].data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
+            std::vector<float> g(ffn), u(ffn), a(ffn);
+            Llm_MatVec(layer.gate, path, xn.data(), g.data());
+            LoraAt(ad, l, 4, path, xn.data(), g.data());
+            Llm_MatVec(layer.up, path, xn.data(), u.data());
+            LoraAt(ad, l, 5, path, xn.data(), u.data());
+            for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
+            std::vector<float> dn(hidden);
+            Llm_MatVec(layer.down, path, a.data(), dn.data());
+            LoraAt(ad, l, 6, path, a.data(), dn.data());
+            for (uint32_t i = 0; i < hidden; ++i) H[t][i] += dn[i];
+        }
+    }
+
+    // Only once every row ran: the cache then holds start..start+T-1 absolute positions.
+    kv->len = start + static_cast<uint32_t>(T);
+    std::vector<float> xn(hidden);
+    Llm_RmsNorm(H[T - 1].data(), m.outNorm.data(), hidden, m.eps, xn.data());
+    logitsLast->resize(m.vocab);
+    Llm_MatVec(m.head, path, xn.data(), logitsLast->data());
+    return true;
+}
+
+bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
+                     const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                     std::vector<std::vector<float>>* logitsOut) {
+    if (!kvs || !logitsOut) return false;
+    const size_t R = kvs->size();
+    if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
+    logitsOut->assign(R, std::vector<float>());
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        const LlmAdapter* ad = nullptr;
+        if (id != 0) {
+            if (id > adapters.size() || adapters[id - 1] == nullptr) return false;
+            ad = adapters[id - 1];
+        }
+        if (!Llm_ForwardToken(m, path, &(*kvs)[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) return false;
+    }
+    return true;
+}
+
+bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
+                        const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                        std::vector<std::vector<float>>* logitsOut) {
+    if (!logitsOut) return false;
+    const size_t R = kvs.size();
+    if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
+    // All ids validated before the first row runs: a bad id must not leave a half-advanced cache set.
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        if (id != 0 && (id > adapters.size() || adapters[id - 1] == nullptr)) return false;
+    }
+    logitsOut->assign(R, std::vector<float>());
+    bool allOk = true;
+    for (size_t r = 0; r < R; ++r) {
+        const uint32_t id = adapterIds[r];
+        const LlmAdapter* ad = nullptr;
+        if (id != 0) ad = adapters[id - 1];
+        // A failed row leaves its logits empty (never resized); later rows still run.
+        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) allOk = false;
+    }
+    return allOk;
 }
 
 int32_t Llm_Argmax(const float* v, size_t n) {
@@ -493,6 +753,7 @@ bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<in
 #include "llm/llm_format.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_adapter.h"
 
 namespace {
 
@@ -1062,6 +1323,131 @@ TEST_F(LlmForward, KvPrefixTwoSequencesShareOne) {
     EXPECT_NE(other.key, pre.key);
 }
 
+// Q8_0 KV rows round each row to 8-bit scales. The synthetic model's attention scores are in the thousands (softmax is
+// effectively an argmax), so a rounding step can flip which position wins at some later steps: an absolute 2e-2 logit
+// bound (the spec's GUESS) does not hold for it. What is checked instead: the first steps' logits stay within 2% of the
+// largest logit, and the layer-0 rows (which depend only on the token and position) are within the Q8_0 rounding bound.
+TEST_F(LlmForward, KvQ8CloseToF32) {
+    LlmKv a, b;
+    Llm_KvInit(model, &a);
+    Llm_KvInit(model, &b, true);
+    ASSERT_TRUE(b.q8);  // kvDim = 2 kv heads * 16 = 32, a whole Q8_0 block
+
+    float maxDiff = 0.0f;
+    for (uint32_t i = 0; i < 64u; ++i) {
+        const int32_t token = static_cast<int32_t>((i * 37u + 11u) % 512u);
+        std::vector<float> la, lb;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &a, token, &la, nullptr)) << "step " << i << " token " << token;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &b, token, &lb, nullptr)) << "step " << i << " token " << token;
+        ASSERT_EQ(la.size(), lb.size()) << "step " << i;
+        float stepDiff = 0.0f, stepAbs = 0.0f;
+        for (size_t j = 0; j < la.size(); ++j) {
+            stepDiff = std::max(stepDiff, std::fabs(la[j] - lb[j]));
+            stepAbs = std::max(stepAbs, std::fabs(la[j]));
+        }
+        maxDiff = std::max(maxDiff, stepDiff);
+        if (i < 8u) EXPECT_LE(stepDiff, 2e-2f * stepAbs) << "step " << i << " max |logit| " << stepAbs;
+    }
+    EXPECT_GT(maxDiff, 0.0f) << "the quantisation must really change the logits";
+
+    // Layer 0, every position: |q8 row - f32 row| <= half a quantisation step (d/2, d = block amax/127) per element.
+    const uint32_t kvDim = model.nKvHeads * model.headDim;
+    for (uint32_t p = 0; p < 64u; ++p) {
+        const size_t off = KvOffset(model, a, 0, p);
+        for (int kind = 0; kind < 2; ++kind) {
+            const float* ref = (kind == 0 ? a.k : a.v).data() + off;
+            const LlmQ8Block& blk = (kind == 0 ? b.kq : b.vq)[off / 32u];
+            float amax = 0.0f;
+            for (uint32_t d = 0; d < kvDim; ++d) amax = std::max(amax, std::fabs(ref[d]));
+            for (uint32_t d = 0; d < kvDim; ++d) {
+                EXPECT_LE(std::fabs(blk.d * static_cast<float>(blk.q[d]) - ref[d]), amax / 254.0f * 1.01f + 1e-6f)
+                    << "pos " << p << (kind == 0 ? " k " : " v ") << d;
+            }
+        }
+    }
+}
+
+// A q8 cache started on a shared prefix must be bit-equal to a fresh q8 run of the same sequence: the prefix rows are
+// the rows the fresh run would have written, so the only difference is where they live.
+TEST_F(LlmForward, KvQ8PrefixSharedEqualsFresh) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12};
+
+    // Fresh q8 run over P then S.
+    LlmKv fresh;
+    Llm_KvInit(model, &fresh, true);
+    ASSERT_TRUE(fresh.q8);
+    std::vector<float> freshLogits;
+    for (const std::vector<int32_t>& seq : {P, S}) {
+        for (int32_t t : seq) {
+            ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &fresh, t, &freshLogits, nullptr)) << "token " << t;
+        }
+    }
+
+    // Prefix run: build the prefix once, then share it from the session cache.
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre, true));
+    ASSERT_TRUE(pre.q8);
+
+    LlmKv kv;
+    Llm_KvInit(model, &kv, true);
+    kv.prefix = std::make_shared<const LlmKvPrefix>(pre);
+    kv.len = pre.len;  // len is the ABSOLUTE position count: the prefix already owns its three positions
+    std::vector<float> logits;
+    for (int32_t t : S) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+    ASSERT_EQ(logits.size(), freshLogits.size());
+    EXPECT_EQ(std::memcmp(logits.data(), freshLogits.data(), logits.size() * sizeof(float)), 0);
+}
+
+// A rolled-back tail must not change the result: the rows the next tokens write overwrite the stale ones, so the
+// truncated run is bit-equal to a fresh run of the same sequence. Truncation clamps to the prefix and never extends.
+TEST_F(LlmForward, KvTruncateRollsBackTail) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12}, T{5, 400, 9};
+
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre));
+    ASSERT_EQ(pre.len, 3u);
+
+    // Build the three prefix positions, run a tail, roll it back, then run the tail that counts: the discarded
+    // rows are overwritten by Llm_ForwardToken, so the cache ends up as if the stale tail had never run.
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    kv.prefix = std::make_shared<const LlmKvPrefix>(pre);
+    kv.len = pre.len;
+    std::vector<float> logits;
+    for (int32_t t : S) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+    Llm_KvTruncate(&kv, pre.len);
+    ASSERT_EQ(kv.len, 3u);
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    }
+
+    LlmKv fresh;
+    std::vector<float> refLogits;
+    RunSequence(model, kLlmPathRef, std::vector<int32_t>{259, 264, 10, 5, 400, 9}, &refLogits, &fresh, nullptr);
+    ASSERT_EQ(logits.size(), refLogits.size());
+    EXPECT_EQ(std::memcmp(logits.data(), refLogits.data(), logits.size() * sizeof(float)), 0);
+
+    // Clamped to the prefix (a shared prefix is never truncated) and never extends past the current length.
+    Llm_KvTruncate(&kv, 1u);
+    ASSERT_EQ(kv.len, 3u);
+    Llm_KvTruncate(&kv, 999u);
+    ASSERT_EQ(kv.len, 3u);
+
+    // With no prefix the floor is zero: the whole own tail is fair game.
+    LlmKv plain;
+    Llm_KvInit(model, &plain);
+    for (int32_t t : P) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &plain, t, &logits, nullptr)) << "token " << t;
+    }
+    ASSERT_EQ(plain.len, 3u);
+    Llm_KvTruncate(&plain, 2u);
+    ASSERT_EQ(plain.len, 2u);
+}
+
 // The key is the identity of the whole run: same weights, same adapter (id, weights hash, rank, scale), same tokens.
 TEST_F(LlmForward, KvPrefixKeyIdentity) {
     const std::vector<int32_t> P{259, 264, 10};
@@ -1126,5 +1512,385 @@ TEST_F(LlmForward, CancelStopsBetweenLayers) {
     ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &fresh, 259, &plain, nullptr, nullptr, nullptr));
     ASSERT_EQ(logits.size(), plain.size());
     EXPECT_EQ(std::memcmp(logits.data(), plain.data(), logits.size() * sizeof(float)), 0);
+}
+
+TEST_F(LlmForward, RowsIdZeroMatchesBase) {
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvBase;
+    Llm_KvInit(model, &kvBase);
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {0}, {}, &rowsOut)) << "token " << t;
+        std::vector<float> base;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvBase, t, &base, nullptr, nullptr)) << "token " << t;
+        ASSERT_EQ(rowsOut[0].size(), 512u);
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), base.data(), base.size() * sizeof(float)), 0) << "token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvBase.len);
+}
+
+LlmAdapter MakeFixedAdapter(const LlmModel& m, uint64_t tag, std::vector<std::vector<float>>* bufs) {
+    const uint32_t hidden = m.hidden, ffn = m.ffn;
+    const uint32_t qDim = m.nHeads * m.headDim, kvDim = m.nKvHeads * m.headDim;
+    const uint32_t dims[7][2] = {{hidden, qDim}, {hidden, kvDim}, {hidden, kvDim}, {qDim, hidden}, {hidden, ffn}, {hidden, ffn}, {ffn, hidden}};
+    LlmAdapter ad; ad.rank = 2; ad.scale = 0.5f;
+    ad.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const uint32_t in = dims[s][0], out = dims[s][1];
+            bufs->emplace_back(2u * in);
+            size_t i = 0;
+            for (float& v : bufs->back()) v = 0.01f * static_cast<float>((i++ + tag) % 7 + 1);
+            bufs->emplace_back(out * 2u);
+            i = 0;
+            for (float& v : bufs->back()) v = 0.02f * static_cast<float>((i++ + tag) % 5 + 1);
+            LlmMat a, b;
+            a.data = reinterpret_cast<const uint8_t*>(bufs->at(bufs->size() - 2).data());
+            b.data = reinterpret_cast<const uint8_t*>(bufs->back().data());
+            a.quant = b.quant = 0; a.rowLen = in; a.rows = 2; a.rowBytes = static_cast<uint64_t>(in) * 4;
+            b.rowLen = 2; b.rows = out; b.rowBytes = 8;
+            ad.layers[l][s].a = a; ad.layers[l][s].b = b; ad.layers[l][s].present = true;
+        }
+    }
+    return ad;
+}
+
+TEST_F(LlmForward, RowsAdapterMatchesAloneRun) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 7, &bufs);
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvAlone;
+    Llm_KvInit(model, &kvAlone);
+    std::vector<const LlmAdapter*> table{&ad};
+    std::vector<std::vector<float>> rowsOut;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {1}, table, &rowsOut)) << "token " << t;
+        std::vector<float> alone;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvAlone, t, &alone, nullptr, &ad)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), alone.data(), alone.size() * sizeof(float)), 0) << "token " << t;
+    }
+}
+
+// A .rba adapter loaded from file bytes must change the rows output: both runs feed the SAME
+// tokens {259, 264, 10} on fresh KVs (same 3-token history) and differ only in the adapter.
+TEST_F(LlmForward, RowsWithFileLoadedAdapter) {
+    // Synth_Rba seed 1 = the fixture model's seed, so its base_hash equals Llm_ModelHash(file).
+    std::string err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    RbmFile adapterFile;
+    ASSERT_TRUE(Rbm_Parse(rba.data(), rba.size(), true, &adapterFile, &err)) << err;
+    LlmAdapter adapter;
+    ASSERT_TRUE(Llm_AdapterLoad(adapterFile, model, Llm_ModelHash(file), &adapter, &err)) << err;
+    EXPECT_NE(adapter.id, 0u);
+
+    // The loaded delta is not all zeros.
+    bool anyNonzero = false;
+    for (uint32_t l = 0; l < model.nLayers && !anyNonzero; ++l) {
+        for (uint32_t s = 0; s < 7 && !anyNonzero; ++s) {
+            const LlmLoraMat& m = adapter.layers[l][s];
+            ASSERT_TRUE(m.present) << "layer " << l << " slot " << s;
+            ASSERT_EQ(m.a.quant, static_cast<uint32_t>(kRbmF32));
+            const float* pa = reinterpret_cast<const float*>(m.a.data);
+            const float* pb = reinterpret_cast<const float*>(m.b.data);
+            for (uint64_t i = 0; i < m.a.rowLen * m.a.rows; ++i) if (pa[i] != 0.0f) { anyNonzero = true; break; }
+            for (uint64_t i = 0; i < m.b.rowLen * m.b.rows; ++i) if (pb[i] != 0.0f) { anyNonzero = true; break; }
+        }
+    }
+    EXPECT_TRUE(anyNonzero) << "the loaded adapter's low-rank delta is all zeros";
+
+    // Adapted run: rows with adapter id 1, KV accumulates 3 tokens; each row bit-equal to
+    // Llm_ForwardToken with the same adapter on its own KV fed the same sequence.
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    LlmKv kvTok;
+    Llm_KvInit(model, &kvTok);
+    const std::vector<const LlmAdapter*> table{&adapter};
+    std::vector<std::vector<float>> rowsOut;
+    std::vector<float> lastAdapted;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t}, {1}, table, &rowsOut)) << "token " << t;
+        ASSERT_EQ(rowsOut.size(), 1u);
+        lastAdapted = rowsOut[0];
+        std::vector<float> tok;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvTok, t, &tok, nullptr, &adapter)) << "token " << t;
+        ASSERT_EQ(lastAdapted.size(), tok.size());
+        EXPECT_EQ(std::memcmp(lastAdapted.data(), tok.data(), tok.size() * sizeof(float)), 0) << "token " << t;
+    }
+    ASSERT_EQ(kvs[0].len, 3u);
+
+    // Base run: the SAME tokens with adapter id 0 on its own fresh KV.
+    std::vector<LlmKv> kvsBase(1);
+    Llm_KvInit(model, &kvsBase[0]);
+    std::vector<std::vector<float>> baseOut;
+    std::vector<float> lastBase;
+    for (int32_t t : {259, 264, 10}) {
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvsBase, {t}, {0}, {}, &baseOut)) << "token " << t;
+        lastBase = baseOut[0];
+    }
+    ASSERT_EQ(kvsBase[0].len, 3u);
+
+    // Mutation check: if Llm_AdapterLoad returned a zero adapter (all-zero lora_a/lora_b),
+    // Llm_LoraAdd would add exactly 0.0, the two runs would be bit-identical (maxDiff == 0)
+    // and this assertion would fail.
+    ASSERT_EQ(lastAdapted.size(), lastBase.size());
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < lastAdapted.size(); ++i) maxDiff = std::max(maxDiff, std::fabs(lastAdapted[i] - lastBase[i]));
+    EXPECT_GT(maxDiff, 1e-6f) << "the file-loaded adapter had no effect on the rows output";
+}
+
+TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeFixedAdapter(model, 22, &bufsB);
+    std::vector<LlmKv> kvs(2);
+    Llm_KvInit(model, &kvs[0]);
+    Llm_KvInit(model, &kvs[1]);
+    LlmKv kvA, kvB;
+    Llm_KvInit(model, &kvA);
+    Llm_KvInit(model, &kvB);
+    std::vector<const LlmAdapter*> table{&adA, &adB};
+    for (int32_t t : {259, 264, 10}) {
+        std::vector<std::vector<float>> rowsOut;
+        ASSERT_TRUE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {t, t}, {1, 2}, table, &rowsOut)) << "token " << t;
+        ASSERT_EQ(rowsOut.size(), 2u);
+        std::vector<float> aloneA, aloneB;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvA, t, &aloneA, nullptr, &adA)) << "token " << t;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &aloneB, nullptr, &adB)) << "token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[0].data(), aloneA.data(), aloneA.size() * sizeof(float)), 0) << "row 0 token " << t;
+        EXPECT_EQ(std::memcmp(rowsOut[1].data(), aloneB.data(), aloneB.size() * sizeof(float)), 0) << "row 1 token " << t;
+    }
+    EXPECT_EQ(kvs[0].len, kvA.len);
+    EXPECT_EQ(kvs[1].len, kvB.len);
+}
+
+TEST_F(LlmForward, RowsBadArgsFail) {
+    // Validation fails before any row runs: no cache is advanced.
+    std::vector<LlmKv> kvs(1);
+    Llm_KvInit(model, &kvs[0]);
+    const std::vector<uint32_t> ids0{0};
+    const std::vector<const LlmAdapter*> none;
+    std::vector<std::vector<float>> out;
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, nullptr, {259}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259, 264}, ids0, none, &out));
+    EXPECT_FALSE(Llm_ForwardRows(model, kLlmPathRef, &kvs, {259}, {1}, none, &out));
+    EXPECT_EQ(kvs[0].len, 0u);
+}
+
+TEST_F(LlmForward, RowsRefMatchesSoloRuns) {
+    // Mixed adapter ids 1, 2, 0: each row bit-equal to the token run alone.
+    std::vector<std::vector<float>> bufsA, bufsB;
+    LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
+    LlmAdapter adB = MakeFixedAdapter(model, 22, &bufsB);
+    LlmKv kv[3];
+    for (int i = 0; i < 3; ++i) Llm_KvInit(model, &kv[i]);
+    std::vector<LlmKv*> kvs{&kv[0], &kv[1], &kv[2]};
+    std::vector<const LlmAdapter*> table{&adA, &adB};
+    const int32_t toks[3] = {259, 264, 10};
+    std::vector<std::vector<float>> rowsOut;
+    const std::vector<int32_t> tokVec(toks, toks + 3);
+    ASSERT_TRUE(Llm_ForwardRowsRef(model, kLlmPathRef, kvs, tokVec, {1, 2, 0}, table, &rowsOut));
+    LlmAdapter* aloneAd[] = {&adA, &adB, nullptr};
+    for (int i = 0; i < 3; ++i) {
+        LlmKv alone;
+        Llm_KvInit(model, &alone);
+        std::vector<float> want;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &alone, toks[i], &want, nullptr, aloneAd[i])) << "row " << i;
+        ASSERT_EQ(rowsOut[i].size(), want.size()) << "row " << i;
+        EXPECT_EQ(std::memcmp(rowsOut[i].data(), want.data(), want.size() * sizeof(float)), 0);
+    }
+}
+
+TEST_F(LlmForward, PrefillEqualsTokenByToken) {
+    // One batched prefill pass is bit-equal to feeding the same six tokens one by one: same logits, same cache rows.
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKv kvA;
+        Llm_KvInit(model, &kvA);
+        std::vector<float> logitsA;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, path, &kvA, T, &logitsA)) << "path " << path;
+        ASSERT_EQ(kvA.len, 6u) << "path " << path;
+
+        LlmKv kvB;
+        Llm_KvInit(model, &kvB);
+        std::vector<float> logitsB;
+        for (int32_t t : T) {
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kvB, t, &logitsB, nullptr)) << "path " << path << " token " << t;
+        }
+
+        ASSERT_EQ(logitsA.size(), 512u) << "path " << path;
+        EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0) << "path " << path;
+        ASSERT_EQ(kvA.k.size(), kvB.k.size()) << "path " << path;
+        ASSERT_EQ(kvA.v.size(), kvB.v.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvA.k.size() * sizeof(float)), 0) << "path " << path;
+        EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvA.v.size() * sizeof(float)), 0) << "path " << path;
+    }
+}
+
+// A rejected prefill (no tokens, a token outside the vocab, a position that does not fit the cache, a cache never
+// sized) leaves the cache length at zero and produces no logits.
+TEST_F(LlmForward, PrefillRejectsBadInput) {
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    std::vector<int32_t> tooLong;  // 129 positions: row 128 sits at absolute position 128, past the ctx of 128
+    for (size_t i = 0; i < 129; ++i) tooLong.push_back(static_cast<int32_t>((i * 37u + 11u) % 512u));
+    const std::vector<std::vector<int32_t>> bad{std::vector<int32_t>(), std::vector<int32_t>{512},
+                                                std::vector<int32_t>{-1}, tooLong};
+    for (const std::vector<int32_t>& x : bad) {
+        EXPECT_FALSE(Llm_ForwardPrefill(model, kLlmPathRef, &kv, x, &logits)) << "tokens " << x.size();
+    }
+
+    // An uninitialized cache holds no positions at all, so even a single token does not fit.
+    LlmKv fresh;
+    EXPECT_FALSE(Llm_ForwardPrefill(model, kLlmPathRef, &fresh, std::vector<int32_t>{259}, &logits));
+    EXPECT_EQ(kv.len, 0u);
+    EXPECT_TRUE(logits.empty());
+}
+
+// Resuming a prefill mid-sequence gives the same logits and cache rows as feeding the whole sequence one token at a
+// time: row t reads the cache at its absolute position, so the split is invisible.
+TEST_F(LlmForward, PrefillResumeEqualsTokenByToken) {
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42};
+    LlmKv kvA;
+    Llm_KvInit(model, &kvA);
+    std::vector<float> logitsA1, logitsA2;
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kvA, std::vector<int32_t>{259, 264, 10}, &logitsA1));
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kvA, std::vector<int32_t>{300, 7, 42}, &logitsA2));
+    EXPECT_EQ(kvA.len, 6u);
+
+    LlmKv kvB;
+    Llm_KvInit(model, &kvB);
+    std::vector<float> logitsB;
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &logitsB, nullptr)) << "token " << t;
+    }
+
+    ASSERT_EQ(logitsA2.size(), logitsB.size());
+    EXPECT_EQ(std::memcmp(logitsA2.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0);
+    ASSERT_EQ(kvA.k.size(), kvB.k.size());
+    ASSERT_EQ(kvA.v.size(), kvB.v.size());
+    EXPECT_EQ(std::memcmp(kvA.k.data(), kvB.k.data(), kvB.k.size() * sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(kvA.v.data(), kvB.v.data(), kvB.v.size() * sizeof(float)), 0);
+}
+
+// A cancel flag set before the call stops the prefill: no logits, kv->len stays at zero. Once the flag is cleared the
+// same call succeeds and advances the cache by all six positions.
+TEST_F(LlmForward, PrefillCancelLeavesLen) {
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42};
+    std::atomic<bool> c(true);
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    EXPECT_FALSE(Llm_ForwardPrefill(model, kLlmPathRef, &kv, T, &logits, nullptr, &c));
+    EXPECT_EQ(kv.len, 0u);
+    EXPECT_TRUE(logits.empty());
+
+    c.store(false);
+    EXPECT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kv, T, &logits, nullptr, &c));
+    EXPECT_EQ(kv.len, 6u);
+}
+
+// A prefill that starts on a shared prefix is bit-equal to feeding the same tokens one by one: the batched pass reads
+// the prefix rows at their absolute position and writes only its own rows, so the split is invisible.
+TEST_F(LlmForward, PrefillWithPrefixEqualsTokenByToken) {
+    const std::vector<int32_t> P{259, 264, 10}, S{300, 7, 12};
+    const uint32_t kvDim = model.nKvHeads * model.headDim;  // 32 floats per cached row
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        LlmKvPrefix pre;
+        ASSERT_TRUE(Llm_KvPrefixBuild(model, path, nullptr, P, &pre)) << "path " << path;
+        ASSERT_EQ(pre.len, 3u) << "path " << path;
+
+        LlmKv kvA;
+        Llm_KvInit(model, &kvA);
+        kvA.prefix = std::make_shared<const LlmKvPrefix>(pre);
+        kvA.len = pre.len;  // len is the ABSOLUTE position count: the prefix already owns its three positions
+        std::vector<float> logitsA;
+        ASSERT_TRUE(Llm_ForwardPrefill(model, path, &kvA, S, &logitsA)) << "path " << path;
+
+        LlmKv kvB;
+        Llm_KvInit(model, &kvB);
+        kvB.prefix = kvA.prefix;
+        kvB.len = pre.len;
+        std::vector<float> logitsB;
+        for (int32_t t : S) {
+            ASSERT_TRUE(Llm_ForwardToken(model, path, &kvB, t, &logitsB, nullptr)) << "path " << path << " token " << t;
+        }
+        EXPECT_EQ(kvA.len, 6u) << "path " << path;
+        ASSERT_EQ(logitsA.size(), 512u) << "path " << path;
+        EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0) << "path " << path;
+
+        // A fresh run of all six tokens must agree too, and its own slab holds the three prefix rows the shared one
+        // read from the prefix: the same bytes, at absolute position p instead of p + 3.
+        LlmKv freshKv;
+        std::vector<float> fresh;
+        RunSequence(model, path, {259, 264, 10, 300, 7, 12}, &fresh, &freshKv, nullptr);
+        ASSERT_EQ(logitsA.size(), fresh.size()) << "path " << path;
+        EXPECT_EQ(std::memcmp(logitsA.data(), fresh.data(), logitsA.size() * sizeof(float)), 0) << "path " << path;
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t p = 0; p < pre.len; ++p) {
+                const size_t off = KvOffset(model, kvA, l, p);
+                const size_t want = KvOffset(model, freshKv, l, p + pre.len);
+                EXPECT_EQ(std::memcmp(kvA.k.data() + off, freshKv.k.data() + want, kvDim * sizeof(float)), 0)
+                    << "path " << path << " layer " << l << " key pos " << p;
+                EXPECT_EQ(std::memcmp(kvA.v.data() + off, freshKv.v.data() + want, kvDim * sizeof(float)), 0)
+                    << "path " << path << " layer " << l << " value pos " << p;
+            }
+        }
+    }
+}
+
+// A q8 prefill writes Q8_0 rows exactly like the token-by-token loop: the quantised cache bytes are identical, so the
+// logits are too.
+TEST_F(LlmForward, PrefillQ8EqualsTokenByQ8) {
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42};
+
+    LlmKv kvA;
+    Llm_KvInit(model, &kvA, true);
+    ASSERT_TRUE(kvA.q8);
+    std::vector<float> logitsA;
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kvA, T, &logitsA));
+
+    LlmKv kvB;
+    Llm_KvInit(model, &kvB, true);
+    std::vector<float> logitsB;
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &logitsB, nullptr)) << "token " << t;
+    }
+
+    EXPECT_EQ(kvA.len, 6u);
+    ASSERT_EQ(logitsA.size(), 512u);
+    EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0);
+    ASSERT_EQ(kvA.kq.size(), kvB.kq.size());
+    ASSERT_EQ(kvA.vq.size(), kvB.vq.size());
+    EXPECT_EQ(std::memcmp(kvA.kq.data(), kvB.kq.data(), kvA.kq.size() * sizeof(LlmQ8Block)), 0);
+    EXPECT_EQ(std::memcmp(kvA.vq.data(), kvB.vq.data(), kvA.vq.size() * sizeof(LlmQ8Block)), 0);
+}
+
+// The batched pass must apply the adapter exactly once per position, like the token-by-token loop does: with the
+// weights of MakeFixedAdapter the two runs agree bit for bit.
+TEST_F(LlmForward, PrefillAdapterMatchesTokenByToken) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 7, &bufs);
+    const std::vector<int32_t> T{259, 264, 10, 300, 7, 42};
+
+    LlmKv kvA;
+    Llm_KvInit(model, &kvA);
+    std::vector<float> logitsA;
+    ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &kvA, T, &logitsA, &ad));
+
+    LlmKv kvB;
+    Llm_KvInit(model, &kvB);
+    std::vector<float> logitsB;
+    for (int32_t t : T) {
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kvB, t, &logitsB, nullptr, &ad)) << "token " << t;
+    }
+
+    EXPECT_EQ(kvA.len, 6u);
+    ASSERT_EQ(logitsA.size(), 512u);
+    EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

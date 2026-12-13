@@ -1,6 +1,7 @@
 #include "ruincache.h"
 #include "buildtool.h"
 #include "cacheopeners.h"
+#include "gearloot.h"
 #include "inventory.h"
 #include "worldtypes.h"
 #include "research.h"
@@ -91,7 +92,8 @@ CacheTeam CacheTeamOf(int team) {
 }
 
 bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team, std::vector<CacheRoll>& rolls,
-                std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why) {
+                std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why,
+                CacheGear* gear) {
     auto no = [&](const std::string& w) { if (why) *why = w; return false; };
     if (part < 0 || part >= (int)plot.parts.size() || plot.parts[part].type != PartType::RuinCache) return no("");
     const Part p = plot.parts[part];
@@ -113,6 +115,24 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
         if (r > 1.0f) band = Caches_BandAtDepth(pf->radius + pf->elevation(Vector3Scale(at, 1.0f / r)) - r);
     }
     rolls = Caches_Roll(pf ? (uint64_t)pf->foliageSeed : 0, CacheId(body, plot, p), kind, band, CacheTeamOf(team));
+    if (gear) { // (#3352) one gear drop for the opener: the kind names the source, the team's tier lifts it in the deep band
+        const std::string source = kind == CacheKind::Small ? "cache_small" : kind == CacheKind::Vault ? "cache_vault" : "cache_deep_vault";
+        const int tier = CacheTeamOf(team).tier + (band >= 2 ? 1 : 0);
+        const std::string key = "cache:" + std::to_string(CacheId(body, plot, p));
+        const GearDrop d = GearLoot_Roll(source, tier, pf ? (uint64_t)pf->foliageSeed : 0, key, gear->player,
+                                         LootOdds{ gear->combatLevel, worldDifficulty });
+        if (!d.cls.empty()) {
+            InvSlot s;
+            s.id = d.cls;
+            s.centi = 100; // one unit
+            s.data = d.data;
+            gear->found.push_back(s);
+            CacheRoll g;
+            g.kind = CacheReward::Gear;
+            g.text = GearLoot_Text(d);
+            rolls.push_back(g);
+        }
+    }
     for (const CacheRoll& r : rolls) {
         if (r.kind != CacheReward::Parts) continue; // blueprints: with the team-library slice; alts and boosts: ApplyTeam
         for (const auto& [item, n] : r.items) {

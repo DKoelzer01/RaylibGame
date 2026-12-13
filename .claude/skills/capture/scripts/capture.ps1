@@ -28,7 +28,7 @@ if (-not (Test-Path "$BuildDir/CMakeCache.txt")) {
 }
 # Merge stderr inside cmd, not PowerShell: PS 5.1 turns each stderr line (any compiler warning) into a
 # NativeCommandError, which $ErrorActionPreference = 'Stop' makes fatal (#492). Success = the exit code only.
-cmd /c "cmake --build `"$BuildDir`" -j 8 2>&1" | Select-Object -Last 15 | Out-Host
+cmd /c "cmake --build `"$BuildDir`" -j 4 2>&1" | Select-Object -Last 15 | Out-Host
 if ($LASTEXITCODE -ne 0) { Write-Error "capture: build failed - fix it before capturing"; exit 1 }
 $exe = Join-Path $repo "$BuildDir/bin/game.exe"
 if (-not (Test-Path $exe)) { Write-Error "capture: $exe not found"; exit 1 }

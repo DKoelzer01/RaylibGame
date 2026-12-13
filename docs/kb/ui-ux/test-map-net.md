@@ -20,3 +20,9 @@ status: reviewed
 **Runner SERVER step:** `tools/test_server.sh`, `tools/test_join.sh` (two real processes). `tools/ci/scenario_map.txt`: a change to `net*`, `hostserver`, `hostprocess`, `serveradmin`, `claims`, `mpbots`, `gamesave` selects `SERVER,tag:world`; `serverconsole`, `joininfo`, `savemigrate`, `saveversion` select `SERVER,tag:world,tag:craft,tag:factory`. `teamstore` and `teamquests` match no line (DEFAULT `tag:world`).
 
 **Known failures (`tools/ci/known_failures.txt`, lines expire):** `net/late-join-lag` (#1972; also quarantined to nightly until 2026-12-12), the join test (#1421, #2720), a "waiting for an idle world" line (#2119). Check that file and `scenario_history(name)` before diagnosing a red net test.
+
+Update 2026-12-10: also `net/skill-melee-xp` (port 27966, #3433) and `net/elite-tells` (port 27967, #3622); ports run 27953-27967.
+`net/elite-tells`: the client decodes the elite id from MsgAnimals flags via `NetClient::animalFlags`, recorded before the
+`gAnimalsReplicated` early return (a host process keeps no animal copies). The "13 scenarios" count above is stale. Net
+scenarios run on the runner only in selfhosted.yml tier=full; the sandbox has no GNS and passes only the SKIP check
+(`ui-ux.gotcha-net-scenario-skip-without-gns`).

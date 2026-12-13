@@ -27,6 +27,8 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # 2026-11-26, #1897): the restarted session would lose its folder and any unpushed commits. So the old entry is removed
 # only when its cwd is not under .claude/worktrees/; otherwise it stays listed (stopped) and this script says so.
 #
+# Thresholds (#3584): subagent 120K handoff, topic session 180K (default here), coordinator 250K (CYCLE_THRESHOLD=250000;
+# also the backstop for topic sessions), --autocompact 300000 only the safety net above all of them.
 # Env: CYCLE_THRESHOLD (tokens, default 180000), CYCLE_AUTOCOMPACT (default 300000).
 set -u
 threshold=${CYCLE_THRESHOLD:-180000}

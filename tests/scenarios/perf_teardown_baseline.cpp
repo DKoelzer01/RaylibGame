@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 struct State {
@@ -14,6 +15,7 @@ struct State {
     std::string save;
     std::map<std::string, size_t> tags1;
     GpuMemStats st1;
+    std::vector<std::string> other1;
 };
 State S;
 
@@ -55,6 +57,7 @@ SCENARIO("perf/teardown-baseline") {
         if (c.body || c.frame - S.f0 < 10) return false;
         S.tags1 = GpuMem_BytesByTag();
         S.st1 = GpuMem_Stats();
+        S.other1 = GpuMem_ListTag("other");
         c.metric("live GPU bytes after the 1st return", (double)S.st1.liveBytes, "B");
         c.metric("live GL objects after the 1st return", (double)S.st1.liveObjects(), "");
         Request(MenuAction::LoadGame, S.save);
@@ -77,6 +80,10 @@ SCENARIO("perf/teardown-baseline") {
         const std::map<std::string, size_t> tags2 = GpuMem_BytesByTag();
         const GpuMemStats st2 = GpuMem_Stats();
         const std::string diff = GpuMem_DiffTags(S.tags1, tags2);
+        if (!diff.empty()) { // name the objects behind an 'other' difference (#3439: the minimap texture outlived the world)
+            for (const std::string& l : S.other1) c.note("1st other: " + l);
+            for (const std::string& l : GpuMem_ListTag("other")) c.note("2nd other: " + l);
+        }
         c.check("live GPU bytes per tag after the 2nd return equal the 1st", diff.empty(), diff);
         c.eq("live GPU bytes", (double)st2.liveBytes, (double)S.st1.liveBytes);
         c.eq("live GL objects", (double)st2.liveObjects(), (double)S.st1.liveObjects());

@@ -83,16 +83,16 @@ void SegSlots(const ConduitRun& run, const CInt3& a, const CInt3& b, int axis, s
 
 int FloorDiv8(int v) { return (v >= 0 ? v : v - 7) / 8; }
 
-const char* const kKindNames[] = { "cable", "pipe", "belt" };
+const char* const kKindNames[] = { "cable", "pipe", "belt", "tube" };
 bool ParseKind(const std::string& s, ConduitKind& k) {
-    for (int i = 0; i < 3; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
+    for (int i = 0; i < 4; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
     return false;
 }
 
 const char* const kPortKinds[] = { "power_in", "power_out", "fluid_in", "fluid_out", "item_in", "item_out", "rotation" };
 bool PortKindFits(ConduitKind run, ConduitPortKind port) {
     if (run == ConduitKind::Cable) return port == ConduitPortKind::PowerIn || port == ConduitPortKind::PowerOut;
-    if (run == ConduitKind::Belt) return port == ConduitPortKind::ItemIn || port == ConduitPortKind::ItemOut;
+    if (run == ConduitKind::Belt || run == ConduitKind::Tube) return port == ConduitPortKind::ItemIn || port == ConduitPortKind::ItemOut;
     return port == ConduitPortKind::FluidIn || port == ConduitPortKind::FluidOut;
 }
 } // namespace
@@ -117,7 +117,7 @@ ConduitCatalog Conduit_ParseMaterials(const std::string& text, std::vector<std::
         const std::vector<std::string> parts = Split(line, '|');
         const std::vector<std::string> head = Words(parts[0]);
         ConduitMaterial m;
-        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>' or 'belt <id>'"); continue; }
+        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>', 'belt <id>' or 'tube <id>'"); continue; }
         m.id = head[1];
         bool ok = true;
         for (size_t i = 1; i < parts.size() && ok; ++i) {
@@ -130,12 +130,12 @@ ConduitCatalog Conduit_ParseMaterials(const std::string& text, std::vector<std::
             else if (kv[0] == "volts" && m.kind == ConduitKind::Cable) m.volts = n;
             else if (kv[0] == "flow" && m.kind == ConduitKind::Pipe) m.flow = n;
             else if (kv[0] == "maxtemp" && m.kind == ConduitKind::Pipe) m.maxTempC = n;
-            else if (kv[0] == "speed" && m.kind == ConduitKind::Belt) m.speed = n;
+            else if (kv[0] == "speed" && (m.kind == ConduitKind::Belt || m.kind == ConduitKind::Tube)) m.speed = n;
             else { err("unknown field '" + kv[0] + "' for this kind"); ok = false; }
         }
         if (!ok) continue;
         if (m.item.empty()) { err("missing 'item'"); continue; }
-        if (m.kind == ConduitKind::Belt && m.speed < 1) { err("a belt needs 'speed' of at least 1"); continue; }
+        if ((m.kind == ConduitKind::Belt || m.kind == ConduitKind::Tube) && m.speed < 1) { err("a belt or a tube needs 'speed' of at least 1"); continue; }
         if (m.unitsPerItem < 1) { err("'units' must be at least 1"); continue; }
         if (cat.find(m.id)) { err("duplicate material '" + m.id + "'"); continue; }
         cat.mats.push_back(m);
@@ -503,7 +503,7 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         int n = 0;
         if (w.size() < 6 || w[0] != "run") return fail("expected 'run <id> <kind> <material> <size> <n> ...'");
         if (!ParseInt(w[1], r.id)) return fail("bad id");
-        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe or belt");
+        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe, belt or tube");
         r.material = w[3];
         if (!ParseInt(w[4], r.size)) return fail("bad size");
         if (!ParseInt(w[5], n) || n < 0) return fail("bad point count");
@@ -581,6 +581,26 @@ TEST(Conduit, TheGameFileParses) {
     EXPECT_EQ(cat.find("iron")->flow, 40);
     EXPECT_EQ(cat.find("iron")->maxTempC, 250);
     EXPECT_EQ(cat.find("iron")->item, "pipe");
+    ASSERT_NE(cat.find("tube"), nullptr) << "(#3812) the game file declares the tube material";
+    EXPECT_TRUE(cat.find("tube")->kind == ConduitKind::Tube);
+    EXPECT_EQ(cat.find("tube")->speed, 4);
+}
+
+TEST(Conduit, ParseTubeMaterial) {
+    std::vector<std::string> errors;
+    ConduitCatalog cat = Conduit_ParseMaterials("tube t | item tube | units 8 | speed 4\n", &errors);
+    EXPECT_TRUE(errors.empty());
+    ASSERT_EQ(cat.mats.size(), 1u);
+    EXPECT_TRUE(cat.mats[0].kind == ConduitKind::Tube);
+    EXPECT_EQ(cat.mats[0].id, "t");
+    EXPECT_EQ(cat.mats[0].item, "tube");
+    EXPECT_EQ(cat.mats[0].unitsPerItem, 8);
+    EXPECT_EQ(cat.mats[0].speed, 4);
+    std::vector<std::string> e2;
+    EXPECT_EQ(Conduit_ParseMaterials("tube t | item tube | units 8\n", &e2).mats.size(), 0u) << "a tube needs speed";
+    std::vector<std::string> e4;
+    EXPECT_EQ(Conduit_ParseMaterials("belt basic | item conveyor | units 8 | speed 6\ntube basic | item tube | units 8 | speed 4\n", &e4).mats.size(), 1u);
+    EXPECT_EQ(e4.size(), 1u);
 }
 
 TEST(Conduit, BadMaterialLinesError) {
@@ -1209,5 +1229,40 @@ TEST(Conduit, BeltSaveLoad) {
     EXPECT_EQ(back[0].kind, ConduitKind::Belt);
     EXPECT_TRUE(back[0].points == runs[0].points);
     EXPECT_EQ(back[1].kind, ConduitKind::Cable);
+}
+
+TEST(Conduit, ParseTubeKind) {
+    ConduitKind k;
+    EXPECT_TRUE(ParseKind("tube", k)); EXPECT_EQ((int)k, 3);
+    EXPECT_TRUE(ParseKind("cable", k)); EXPECT_EQ((int)k, 0);
+    EXPECT_TRUE(ParseKind("pipe", k)); EXPECT_EQ((int)k, 1);
+    EXPECT_TRUE(ParseKind("belt", k)); EXPECT_EQ((int)k, 2);
+    EXPECT_FALSE(ParseKind("Tube", k));
+    EXPECT_FALSE(ParseKind("conduit", k));
+    EXPECT_FALSE(ParseKind("", k));
+}
+
+TEST(Conduit, SaveLoadTubeRunRoundTrip) {
+    const std::string text = "run 7 tube glass 2 2 0 0 0 0 0 24\n";
+    std::vector<ConduitRun> back;
+    std::string why;
+    ASSERT_TRUE(Conduit_LoadRuns(text, back, &why)) << why;
+    ASSERT_EQ(back.size(), 1u);
+    EXPECT_EQ((int)back[0].kind, 3);
+    EXPECT_EQ(back[0].material, "glass");
+    EXPECT_EQ(back[0].size, 2);
+    ASSERT_EQ(back[0].points.size(), 2u);
+    EXPECT_EQ(back[0].points[0], (CInt3{ 0, 0, 0 }));
+    EXPECT_EQ(back[0].points[1], (CInt3{ 0, 0, 24 }));
+    EXPECT_EQ(Conduit_SaveRuns(back), text);
+}
+
+TEST(Conduit, TubePortFitsLikeBelt) {
+    const ConduitKind tube = (ConduitKind)3;
+    EXPECT_TRUE(PortKindFits(tube, ConduitPortKind::ItemIn));
+    EXPECT_TRUE(PortKindFits(tube, ConduitPortKind::ItemOut));
+    EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::PowerIn));
+    EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::FluidIn));
+    EXPECT_TRUE(PortKindFits(ConduitKind::Belt, ConduitPortKind::ItemIn));
 }
 #endif

@@ -13,6 +13,7 @@
 #include "survival.h"
 #include "suit.h"
 #include "toolwear.h"
+#include "gearbenchplay.h"
 #include "composed.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -960,6 +961,7 @@ static void DrawCrafting() {
     const bool creative = terrainTool.creative;
     if (creative) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Creative: crafting costs nothing");
     ToolWear_DrawRepairUI();
+    if (uiWorld) GearBenchPlay_DrawUI(*uiWorld); // (#3353) the gear bench: salvage, and a chosen affix on a plain copy
     static char query[64] = {};
     static CraftCat cat = CraftCat::All;
     static int pending = -1;           // a craft waiting for items pulled from chests

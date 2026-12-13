@@ -1,6 +1,6 @@
 # Learned creature minds
 
-State: Designed (features.md, 2026-12-08). Area: research (owner of the first steps: Lighting and Graphics).
+State: Building (features.md, 2026-12-11: S1a merged; #3092-#3095 open). Area: research (owner of the first steps: Lighting and Graphics).
 Flag: -. Tracking: #3089 (creature mind stack), #3091 (S1a motor action machine), #3092 (S1 Scavenger moves and
 picker), #3093 (S2 sparring bot and gym tick), #3094 (pack danger memory), #3095 (adaptive pattern fighters and
 bosses), #3075 (trained policies study), #3074 (LLM intent layer study), #3088 (foot IK, S0).
@@ -29,13 +29,14 @@ Levels of mind (each creature has the layers its sentience allows):
 3. Cunning: squad roles and memory of the current fight.
 4. Sentient: the LLM intent layer with goals, memory and speech (#3074).
 5. Human-like: schedules, jobs, relationships, an economy (#3079), faction memory. Deferred (life sim, step S10).
+   Ruling 2026-12-11 (decisions.md "Cross-route rules, the world, quests"): NPC towns and their economy exist from
+   world start; town v0 (#3818 (NPC town v0 at world start)) runs 5-10 townsfolk on the settler-lite body and schedule
+   (#3776) with a fixed-price stall and a quest board until #3079's market replaces the prices. Natives stay gone.
 
 Far creatures become population numbers per region (food chains, migration), fitting #1740 and #1650.
 
 Today: `Brain_Step` (src/space/creatures.cpp) is a pure, unit-tested hand-written state machine with moods Idle,
-Wander, Alert, Chase, Attack, Retreat, Flee, Sleep. It gives a creature one move and also owns the attack timing
-(windUp 0.5 s, cooldown 1.2 s by default), so there is nothing yet for a learned layer to choose between
-(knowledge card lighting.creatures-brain; #3091).
+Wander, Alert, Chase, Attack, Retreat, Flee, Sleep. It gives a creature one move and also owns the attack timing (windUp 0.5 s, cooldown 1.2 s by default). A motor action machine is now on staging (S1a, #3091, merged: creatures.h has MotorState motor; src/space/creatures.cpp), so a learned layer has moves to choose between; card lighting.creatures-brain describes the pre-S1a brain.
 
 Learned backbone:
 - First a scripted weighted picker (S1); then a search over its weights (CMA-ES); then PPO as a go/no-go. A neural
@@ -93,12 +94,12 @@ Budget: 200 active within 300 m, 30 engaged, 2 ms mean / 4 ms p99 on the user's 
   fallback stays for "off" and failures. This replaces Q6's "weights an optional download".
 
 ## Build status and steps
-Issue states from gh api on 2026-12-08; code_grep on staging 770d59b8 finds no motor action machine yet.
+Issue states from gh api on 2026-12-11; the motor action machine is on staging (creatures.h MotorState; S1a merged).
 
 | Step | What | Issue | State |
 |---|---|---|---|
 | S0 | Foot IK, stride-matched swing, body tilt to slope | #3088 | open |
-| S1a | Motor action machine, no behaviour change; all `creatures_*` scenarios pass unchanged | #3091 | open, not started |
+| S1a | Motor action machine, no behaviour change; all `creatures_*` scenarios pass unchanged | #3091 | merged (PRs #3226 #3273, closed 2026-12-10) |
 | S1 | Cave Scavenger moves (circle, back off, heavy, feint or dodge) with telegraphs; weighted picker; fight logging | #3092 | open, needs S1a |
 | S2 | Sparring bot entity, headless gym tick, speed measurement | #3093 | open, needs S1 |
 | - | Weight search over the picker (CMA-ES) | - | not filed (unknown) |
@@ -110,6 +111,20 @@ Issue states from gh api on 2026-12-08; code_grep on staging 770d59b8 finds no m
 
 Owners: S1a, S1, #3094, #3095 Lighting and Graphics (Art for poses in S1); S2 UI/UX and Adventure with Tools and CI.
 #3089 comment of 2026-12-08 07:19: no open user questions remain in the mind stack.
+
+### Difficulty x mind features (#3294)
+`resources/data/mind_difficulty.txt` has one row per difficulty (peaceful, easy, normal, hard); the mind level never changes with it (rule R4). All values GUESS:
+
+| Feature | Easy | Normal | Hard |
+|---|---|---|---|
+| `cunning_cap` (x on the mind level's cap) | 0.5 | 1 | 1 |
+| `habit_cap` (per-habit shift cap) | 1.25 | 1.5 | 2 |
+| `habit_evidence` (events for full confidence) | 5 | 4 | 2 |
+| `habit_tau` (s, decay time constant) | 10 | 20 | 30 |
+| `aim_sigma` (deg, 1 sigma) | 6 | 3.5 | 2 |
+| squad tokens (`tokens_delta`, `tokens_big_bonus` at 4+ members) | -1 | 0 | +1 at 4+ |
+
+Normal equals what shipped before (habit cap 1.5, 4 events, tau 20 s); the plan's x1.6 and 3 events were not taken so Normal does not move. The table is applied once per world difficulty: `AllMut()` resolves each row (`MindDiff_Apply`), like `Difficulty_Apply`. A row's `squadtokens@<difficulty>=` or `cunning@<difficulty>=` exception wins over the table. `game.exe --gym-mind-difficulty --gym-creature <id>` prints the measured features per difficulty and exits 1 unless they are ordered.
 
 ## Open questions
 - #3094: region size, decay rate and weights (guesses), and whether danger differs per species (a predator could be

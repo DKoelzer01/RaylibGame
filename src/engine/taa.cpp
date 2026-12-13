@@ -108,6 +108,22 @@ bool IsCut(const Pose& p, const Pose& c, double dt) {
     return d0 * d0 + d1 * d1 + d2 * d2 > 50.0 * 50.0 || dot < 0.5 /* cos 60 degrees */ || dt > 0.25;
 }
 
+bool ReprojectNdc(const Matrix& m, float x, float y, float d, float& px, float& py) {
+    const double c[4] = { x, y, d, 1.0 };
+    double r[4];
+    for (int row = 0; row < 4; ++row) r[row] = (double)MatAt(m, row, 0) * c[0] + MatAt(m, row, 1) * c[1] + MatAt(m, row, 2) * c[2] + MatAt(m, row, 3) * c[3];
+    if (!(r[3] > 1e-12)) return false;
+    px = (float)(r[0] / r[3]); py = (float)(r[1] / r[3]);
+    return true;
+}
+
+float SampleWeight(float dx, float dy, float jx, float jy) {
+    const float ex = dx - jx, ey = dy - jy;
+    return std::exp(-2.29f * (ex * ex + ey * ey));
+}
+
+float BlendWeight(bool historyUsable) { return historyUsable ? kCurrentWeight : 1.0f; }
+
 } // namespace Taa
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -314,5 +330,50 @@ TEST(Taa, StoredOnNoBodyRoundTripsInTheWorldFrame) {
     EXPECT_NEAR(back.eye[0], 5.0 - 1024.0, 1e-9);
     EXPECT_NEAR(back.eye[1], 6.0, 1e-9);
     EXPECT_NEAR(back.back[0], cur.back[0], 1e-6);
+}
+
+// The resolve shader sends (ndc.x, ndc.y, depth, 1) through the reprojection matrix: the same as the full clip position.
+TEST(Taa, ReprojectNdcMatchesTheFullClipProductAndHandlesTheSky) {
+    const Pose prev = Yawed(10.0, 1.7, -4.0, 0.0);
+    const Pose cur = Yawed(12.5, 1.9, -6.0, 14.0);
+    const Matrix rp = Reprojection(prev, cur);
+    const double pts[3][3] = { { 11.0, 1.0, -30.0 }, { 5.0, 3.0, -12.0 }, { 40.0, -2.0, -80.0 } };
+    for (const auto& w : pts) {
+        const H4 c = Clip(cur, w), want = Clip(prev, w);
+        float px = 0, py = 0;
+        ASSERT_TRUE(ReprojectNdc(rp, (float)(c.v[0] / c.v[3]), (float)(c.v[1] / c.v[3]), (float)(c.v[2] / c.v[3]), px, py));
+        EXPECT_NEAR(px, want.v[0] / want.v[3], 1e-4);
+        EXPECT_NEAR(py, want.v[1] / want.v[3], 1e-4);
+    }
+    // At infinity (depth 0) only the camera's turn counts, not its movement: moving the eye leaves the lookup unchanged.
+    const Pose turned = Yawed(10.0, 1.7, -4.0, 14.0), moved = Yawed(300.0, 9.0, 80.0, 14.0);
+    float ax = 0, ay = 0, bx = 0, by = 0;
+    ASSERT_TRUE(ReprojectNdc(Reprojection(prev, turned), 0.2f, -0.1f, 0.0f, ax, ay));
+    ASSERT_TRUE(ReprojectNdc(Reprojection(Yawed(10.0, 1.7, -4.0, 0.0), moved), 0.2f, -0.1f, 0.0f, bx, by));
+    EXPECT_NEAR(ax, bx, 1e-5); EXPECT_NEAR(ay, by, 1e-5);
+    // A pixel straight behind the previous camera has no lookup.
+    float px = 0, py = 0;
+    EXPECT_FALSE(ReprojectNdc(Reprojection(Yawed(0, 0, 0, 0), Yawed(0, 0, 0, 180.0)), 0.0f, 0.0f, 0.5f, px, py));
+}
+
+TEST(Taa, SampleWeightsUnJitterTheCurrentFrame) {
+    EXPECT_FLOAT_EQ(SampleWeight(0, 0, 0, 0), 1.0f);
+    // The sample nearest the true position weighs most: with the image shifted right by 0.4 px, content at pixel offset +1 sits at
+    // +0.6 and the pixel at 0 sits at -0.4... the centre pixel's own content lies at -0.4, so the pixel at -1 (at -1.4) is farther
+    // than the pixel at 0 and the pixel at +1 (at +0.6).
+    EXPECT_GT(SampleWeight(0, 0, 0.4f, 0), SampleWeight(1, 0, 0.4f, 0));
+    EXPECT_GT(SampleWeight(1, 0, 0.4f, 0), SampleWeight(-1, 0, 0.4f, 0));
+    // The weights of a 3 x 3 neighbourhood sum to a stable total whatever the offset (no brightness change from the jitter).
+    for (float j : { -0.5f, 0.0f, 0.3f, 0.5f }) {
+        float s = 0.0f;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) s += SampleWeight((float)x, (float)y, j, -j);
+        EXPECT_GT(s, 1.1f); EXPECT_LT(s, 1.9f);
+    }
+}
+
+TEST(Taa, BlendWeightIsTheCurrentFrameAloneWithoutHistory) {
+    EXPECT_FLOAT_EQ(BlendWeight(false), 1.0f);
+    EXPECT_FLOAT_EQ(BlendWeight(true), kCurrentWeight);
+    EXPECT_GT(kCurrentWeight, 0.0f); EXPECT_LT(kCurrentWeight, 0.5f);
 }
 #endif

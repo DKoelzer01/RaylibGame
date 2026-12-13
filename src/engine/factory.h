@@ -144,7 +144,7 @@ namespace Factory {
     // View() follows one machine at a time (the open machine screen) - never call it for many machines.
     bool Working(uint64_t bodyId, uint32_t plotId, int part);
     // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
-    // the last one put on; "" when bare (and on a joined client for now).
+    // the last one put on; "" when bare (on a joined client until its host sends the plot's list, #3913).
     std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
@@ -256,6 +256,9 @@ namespace Factory {
     void LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines);
     // A plot moved to another body / id (a rocket launching or landing): its machines go with it.
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
+    // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
+    // the destination places them by the same part indices. Ids and indices only, never a world pose.
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
 
     // ---- Multiplayer (#332): the server simulates, clients see views ----
     // Server: more machines to publish a full view of each tick (the ones its players have open), as View does for one.
@@ -268,16 +271,20 @@ namespace Factory {
                                                     // (with nobody about, every plot runs in the summary sim)
     // The machines working on one plot now (near plots only): what clients get for animations (MachineStates).
     std::vector<int> WorkingParts(uint64_t bodyId, uint32_t plotId);
+    std::vector<std::pair<int, std::string>> AnvilWorkpieces(uint64_t bodyId, uint32_t plotId); // (#3913) a near plot's anvils and the piece each shows
     // (#1243) The machines on a near plot stopped for a reason now (no power, overvoltage, output full, no fuel, no water;
-    // not plain idle): machine sounds' stall cues. Local simulation only (empty on a joined client).
+    // not plain idle): machine sounds' stall cues. A joined client gets both lists from the host (#3914).
     std::vector<int> StalledParts(uint64_t bodyId, uint32_t plotId);
-    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look). Local simulation only.
+    // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look); as StalledParts, a joined
+    // client gets it from the host (#3914).
     std::vector<int> UnpoweredParts(uint64_t bodyId, uint32_t plotId);
     // Client: the server's views stand in for the simulation (which then runs no ticks): View / Working read these.
     void SetRemote(bool remote);
     bool Remote();
     void SetRemoteView(const MachineKey& key, const MachineView& view);
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
+    void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
+    void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)

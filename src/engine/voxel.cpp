@@ -1194,7 +1194,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
         // lattice points normalised with sqrtf (exact in IEEE, as WorldFingerprint's, #1905), no cosf/sinf.
@@ -4296,8 +4296,10 @@ static ChunkWaterGen GeneratedWaterOf(const DensityField& field, Vector3 origin,
 // the terrain (the chunk's own density) are dropped, so the water meets the shore at the chunk's resolution; the
 // generated water also stays out of caves under it (only over the original bed), the simulated water does not
 // (cave water, dug channels). The vertex's second texcoord carries the fluid kind (water.fs colours it).
-static constexpr float kSkin = 0.15f; // m: water shallower than this over the ground is not drawn (MeshChunkWater)
-static constexpr float kSkinMoving = 0.02f; // m: the same for moving water (#649: films are lifted ~5 cm, waterfield.cpp)
+// m: water within this of the ground is not drawn (MeshChunkWater). One value for awake and sleeping water (#3420, user 2026-12-09: resting
+// water under 15 cm shows; the old 15 cm skin for sleeping bricks hid it and cut the film's edge in straight lines at brick borders).
+// Which cells are films at all is decided per cell in waterfield.cpp (kFilmMin); films are lifted ~5 cm there.
+static constexpr float kSkin = 0.02f;
 static std::atomic<long long> gWaterPhaseNs[4];
 static std::atomic<long long> gWaterSamples[2]; // exact water density samples, all samples (#381)
 void ChunkWaterPhases(long long out[6]) { for (int i = 0; i < 4; ++i) out[i] = gWaterPhaseNs[i].load(); out[4] = gWaterSamples[0].load(); out[5] = gWaterSamples[1].load(); }
@@ -4647,13 +4649,15 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
             const Vector3 wc = Vector3Add(origin, Vector3Scale(c, stride));
             const bool covered = simKind && sim.covered(wc);
             if (covered) {
-                // Simulated water as a skin over the ground (under ~15 cm deep): not drawn. Its plane at the ground's own
-                // height broke up over every ripple of the bed into a grid of spikes (the films a drained pond leaves).
-                // Generated shores keep their shallow band (#382 review). Moving water keeps a thinner skin (#649): a film running
-                // over the ground is drawn (it was hidden, so the water seemed to skip to where it pooled).
-                const float skin = sim.moving(wc) ? kSkinMoving : kSkin;
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -skin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
+                // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
+                // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
+                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
+                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
+                if (!WaterField::FilmDrapeOn()) {
+                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
+                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                }
             } else {
                 if (!genKind) continue;
                 if (pf) {
@@ -4687,6 +4691,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     Vector3 simFlow{}; float simSpeed = 0.0f; // simulated water's current (#677)
                     float depth = 50.0f;
                     bool genVert = false; // (#1164) undisturbed generated water (sea, lake): its shores foam (water.fs)
+                    bool handVert = false; // (#3453) the top surface of a column the height surface draws (waterhf.cpp): water.fs holds it back for the nearer water
                     if (simKind && sim.covered(bp)) {
                         // Moving fluid: the surface's own normal (falls, steps), the fluid under it for the tint.
                         const float h = 0.5f;
@@ -4701,6 +4706,7 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                                (trilinear(wd.data(), { g.x, g.y, z1 }) - trilinear(wd.data(), { g.x, g.y, z0 })) / std::max(1e-3f, z1 - z0) };
                         const float gl = Vector3Length(grad);
                         if (gl > 1e-6f) n = Vector3Scale(grad, -1.0f / gl);
+                        handVert = Vector3DotProduct(n, radial) > 0.5f && sim.handedOver(bp); // a surface facing up (60 degrees): not a fall, an underside or a bank
                         // (#2493) A filling pit read as crumpled foil: over a near-level fill the density's gradient is mostly the
                         // tiny steps between columns, so it tilts every vertex its own way. The columns' surface heights over ~1 m
                         // (slope(), the current's own grade) give the surface's real tilt: take that normal for a surface, and keep
@@ -4720,7 +4726,17 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                                 n = Vector3Normalize(Vector3Lerp(n, hn, w));
                             }
                         }
-                        depth = std::max(0.3f, sim.depthBelow(bp, kind));
+                        // (#3446) The real depth, no 0.3 m floor: water.fs fades a film's opacity and tint by the thickness it sees
+                        // behind each pixel, which a floor here painted over as a half-opaque 0.3 m pool with a hard edge.
+                        // RAYLIBGAME_WATER_THICKNESS=0: the floor and the old shading (A/B; the shader reads the same switch).
+                        static const bool thicknessShading = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+                        depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind));
+                        if (thicknessShading && kind == 0 && Vector3DotProduct(n, radial) > 0.5f) {
+                            // A film (under ~6 cm: GUESS, as kFilmThin in water.fs) has no surface shape of its own: the fill grid's
+                            // gradient only tilts it from vertex to vertex. Blend to the planet's up as the depth goes to 0.
+                            const float tf = std::clamp((depth - 0.03f) / 0.03f, 0.0f, 1.0f), film = 1.0f - tf * tf * (3.0f - 2.0f * tf);
+                            if (film > 0.0f) n = Vector3Normalize(Vector3Lerp(n, radial, film));
+                        }
                         // Its current (#677): down the simulated surface's slope at Manning's speed, v = depth^(2/3) sqrt(slope) /
                         // n (n 0.03, at most 4 m/s): a channel runs, a level pool stands still - awake, steady or asleep alike.
                         // One point's current: the solver's own flow, published per column (#695), else Manning down the slope.
@@ -4776,9 +4792,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                             if (dl > 1e-4f) {
                                 downhill = Vector3Scale(downhill, 1.0f / dl);
                                 const float steep = std::clamp((0.97f - upN) / 0.6f, 0.0f, 1.0f);
+                                // (#3420) Only water that moves, or a real fall: a film at rest tilted past 14 degrees by the
+                                // chunk lattice was forced to 3 * steep m/s and drew a stripe mosaic of fast water.
+                                const bool runs = simSpeed > 0.05f || steep >= 0.5f;
                                 const Vector3 f = Vector3Add(Vector3Scale(along, 1.0f - steep), Vector3Scale(downhill, steep));
                                 const float fl = Vector3Length(f);
-                                if (fl > 1e-4f) { simFlow = Vector3Scale(f, 1.0f / fl); simSpeed = std::min(4.0f, std::max(simSpeed, 3.0f * steep)); }
+                                if (runs && fl > 1e-4f) { simFlow = Vector3Scale(f, 1.0f / fl); simSpeed = std::min(4.0f, std::max(simSpeed, 3.0f * steep)); }
                             }
                         }
                         if (sim.moving(bp)) {
@@ -4811,7 +4830,9 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     }
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
-                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) }); // +0.25: generated (fragKind rounds it away)
+                    // +0.25: generated, +0.125: handed over (#3453); fragKind rounds both away, water.vs reads them back
+                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) + (handVert ? 0.125f : 0.0f) });
+                    out.waterHandVerts += handVert ? 1 : 0;
                     // The current (#361): generated river water flows downstream, ~1 m/s mid-channel, slower to the banks.
                     // Lakes and the sea stand still here; simulated water runs down its surface (#677, above).
                     Vector3 flow = simFlow; float speed = simSpeed;

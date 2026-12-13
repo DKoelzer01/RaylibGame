@@ -32,7 +32,7 @@ CInt3 Conduit_CellOf(CInt3 slot);
 // (#1735) Belt: a thin conveyor lying on a cell floor. Its cross-section is kBeltWidth slots across (half a cell) and
 // kBeltHeight slots up: the belt's own slot layer plus one open slot above for the items it carries (a quarter-cell
 // placement box). Cables and pipes run in the 6 slots above. A belt run's points are its centreline on that floor layer.
-enum class ConduitKind : uint8_t { Cable, Pipe, Belt };
+enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube }; // Tube (#3811): parse and save only
 constexpr int kBeltWidth = 4;
 constexpr int kBeltHeight = 2;
 
@@ -158,7 +158,7 @@ CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& por
 // until a machine declares its own). The one place the game, the belt tool and the factory take their ports from.
 std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared);
 
-// "run <id> <cable|pipe|belt> <material> <size> <n> x y z x y z ..." one run per line.
+// "run <id> <cable|pipe|belt|tube> <material> <size> <n> x y z x y z ..." one run per line.
 std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs);
 bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std::string* why);
 

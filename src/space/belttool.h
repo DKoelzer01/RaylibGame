@@ -50,6 +50,9 @@ ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const
 std::function<bool(CInt3 cell)> BeltTool_Ground(const Planetoid& body, const Plot& plot);
 int BeltTool_RunAt(const Plot& plot, CInt3 slot);   // the belt whose slots hold `slot` (or the slot above it), 0 none
 constexpr const char* kBeltMaterial = "basic";      // conduits.txt: the belt a run without a material is
+constexpr const char* kTubeMaterial = "tube"; // (#1695) the material a tube run is laid with (conduits.txt)
+constexpr int kTubeWidth = 2;   // (#1695) a tube run's size in slots
+constexpr int kTubeVariant = 1; // (#1695) buildTool.variant when the hotbar's tube item is selected (no PartType is a tube)
 int BeltTool_Cost(const ConduitRun& run);           // conveyor items (conduits.txt's basic belt)
 const char* BeltTool_Item(const ConduitRun& run);   // the item BeltTool_Cost counts
 // (#2054) Joined to a server: the tool asks it to lay `run` (removeId 0) or take up belt `removeId`; the server checks,

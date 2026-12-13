@@ -37,6 +37,7 @@ int MachineAt(const Plot& plot, Int3 cell) {
 
 // The tool's state (the local player's: a remote player's placing arrives as a finished run in a later PR).
 bool beltMode = true;               // false: the conveyor item places the old cell conveyor
+bool TubeMode() { return buildTool.variant == kTubeVariant; } // (#1695) the hotbar's tube item arms tube runs
 struct Drag {
     bool on = false, bench = false;
     uint64_t body = 0;
@@ -199,9 +200,8 @@ const char* BeltTool_Item(const ConduitRun& run) {
 }
 
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why) {
-    run.kind = ConduitKind::Belt;
-    run.size = kBeltWidth;
-    if (run.material.empty()) run.material = kBeltMaterial;
+    if (TubeMode()) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; if (run.material.empty()) run.material = kTubeMaterial; }
+    else { run.kind = ConduitKind::Belt; run.size = kBeltWidth; if (run.material.empty()) run.material = kBeltMaterial; }
     const ConduitPlaceResult res = BeltTool_Check(plot, run, BeltTool_Ground(body, plot));
     if (!res.ok) { if (why) *why = res.why; return false; }
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), PartType::Conveyor)) {
@@ -215,7 +215,8 @@ bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, st
         if (why) *why = TextFormat("needs %d %s (have %d)", cost, item, inventory.count(item));
         return false;
     }
-    if (plot.addBelt(std::move(run)) == 0) { // (the check passed Conduit_ValidRun: not reached)
+    const int placed = run.kind == ConduitKind::Tube ? plot.addRun(std::move(run)) : plot.addBelt(std::move(run));
+    if (placed == 0) { // (the check passed Conduit_ValidRun: not reached)
         if (charge && !terrainTool.creative) inventory.add(item, cost);
         if (why) *why = "not a valid belt";
         return false;
@@ -319,7 +320,8 @@ void Replan() {
     planned = ConduitRun{};
     plannedCheck = ConduitPlaceResult{};
     if (!drag.on || !planPlot) return;
-    planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial;
+    if (TubeMode()) { planned.kind = ConduitKind::Tube; planned.size = kTubeWidth; planned.material = kTubeMaterial; }
+    else { planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial; }
     planned.points = drag.reversed ? BeltTool_Plan(*planPlot, drag.b, drag.a, drag.xFirst) : BeltTool_Plan(*planPlot, drag.a, drag.b, drag.xFirst);
     if (planned.points.size() < 2) { plannedCheck.why = "drag to lay a belt"; return; }
     plannedCheck = planBody ? BeltTool_Check(*planPlot, planned, BeltTool_Ground(*planBody, *planPlot)) : BeltTool_Check(*planPlot, planned, nullptr);
@@ -371,9 +373,9 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
             std::string why;
             if (check.ok && BeltTool_Place(*body, *dp, run, true, &why)) {
                 Audio_Play(Sfx::Build, 0.5f, 1.2f);
-                GameUI_Toast(TextFormat("Belt laid: %.1f cells", Conduit_Length(run) / 8.0f));
+                GameUI_Toast(TextFormat("%s laid: %.1f cells", run.kind == ConduitKind::Tube ? "Tube" : "Belt", Conduit_Length(run) / 8.0f));
             } else {
-                GameUI_Toast(TextFormat("Can't lay the belt: %s", check.ok ? why.c_str() : check.why.c_str()));
+                GameUI_Toast(TextFormat("Can't lay the %s: %s", run.kind == ConduitKind::Tube ? "tube" : "belt", check.ok ? why.c_str() : check.why.c_str()));
                 Audio_Play(Sfx::Error, 0.5f);
             }
         }
@@ -604,6 +606,52 @@ TEST(BeltTool, CheckRefusesFloatingCrossingAndPartCells) {
     EXPECT_EQ(BeltTool_RunAt(t.plot, { 20, 0, 32 }), 0);
     run.points = { { 0, 0, -16 }, { 400, 0, -16 } };
     EXPECT_FALSE(BeltTool_Check(t.plot, run, [](CInt3 c) { return c.y < 0; }).ok) << "longer than 32 cells";
+}
+
+// (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
+// clears it: a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and Conduit_CheckPlace's
+// floor exemption is belt-only, so on the floor a tube is blocked (the first batch's tests failed that way). The belt
+// row at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is
+// below ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
+TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    EXPECT_EQ(t.plot.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(t.plot.belts[0].size, kTubeWidth);
+    EXPECT_EQ(t.plot.belts[0].material, kTubeMaterial);
+    buildTool.variant = 0;
+    ConduitRun belt; belt.points = { { 0, 0, 40 }, { 40, 0, 40 } };
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, belt, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 2u);
+    EXPECT_EQ(t.plot.belts[1].kind, ConduitKind::Belt);
+    EXPECT_EQ(t.plot.belts[1].size, kBeltWidth);
+    EXPECT_EQ(t.plot.belts[1].material, kBeltMaterial);
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
+
+// (#1695) Tube mode plans a tube run for the drag ghost; belt mode still plans a belt run.
+TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 56 }, { 40, 0, 56 }, true);
+    EXPECT_EQ(BeltTool_Planned().kind, ConduitKind::Tube);
+    EXPECT_EQ(BeltTool_Planned().size, kTubeWidth);
+    EXPECT_EQ(BeltTool_Planned().material, kTubeMaterial);
+    EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
+    buildTool.variant = 0;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 40 }, { 40, 0, 40 }, true);
+    EXPECT_EQ(BeltTool_Planned().kind, ConduitKind::Belt);
+    EXPECT_EQ(BeltTool_Planned().size, kBeltWidth);
+    EXPECT_EQ(BeltTool_Planned().material, kBeltMaterial);
+    EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
 }
 
 #endif

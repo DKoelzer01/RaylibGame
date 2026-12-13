@@ -5,7 +5,7 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job), the GPU bit-exact check (`--test-terrain-gpu` on EGL), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh`, the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` |
+| Self-hosted runner on deweyserver (server runners: `raylibgame-linux`, `gpu`, `cpu`; PC runner: `raylibgame-linux`, `cpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL) and fluid parity (`gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | The user's PC | none (agents and the user) | by hand, the midnight regression | rendering, visual baselines and captures, perf timing (quiet windows), the local half of the regression (`tools/regression.sh planet --only local`; the full run when asked) |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -60,18 +60,18 @@ The runners (three ephemeral GPU runners in Docker on deweyserver, all with the 
 free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
 curl, libssl-dev, libegl1) plus ccache, the NVIDIA container runtime with `NVIDIA_VISIBLE_DEVICES=all` and
 `NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility` (the GPU step fails loudly on the null GL), and the labels
-`raylibgame-linux` and `gpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
+`raylibgame-linux`, `gpu` and `cpu`. The PC runner carries `raylibgame-linux` and `cpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
 **Slots (#1410):** jobs run at once on several runners, which may share that volume, so each job claims a slot,
 `ci-persist/slotN` with its own `out/` (the build and binary) and `run/` (saves, the bake, test scratch), held by a
 `flock` for the whole job (`tools/ci/selfhosted_env.sh`); ccache is shared. A job's log starts with its runner, the
 volume's device and inode, and its slot. (Before, concurrent jobs shared one `out/` and `run/` and overwrote each
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
-After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
+After the tests, the CPU and GPU jobs' summaries list every `-> FAIL` line of their logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
-**The GPU job is red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+**These jobs are red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
 step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
 matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
-timeout). The build, GPU check, server and join steps still fail the job themselves. A green GPU job with amber steps
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green job with amber steps
 means known failures only; read them in the summary.
 **The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
 turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
@@ -97,9 +97,10 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact), `linux-gpu` (the GPU bit-exact check, the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
-whose host and client logs go into the `selfhosted-test-results` artifact) and `regression` (below; nightly or on
-request). **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
+request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check, fluid parity) and the `perf` job (full tier only) run on label `gpu`.
+**GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
 the GPU bit-exact check (`--test-terrain-gpu`) and the fluid CPU = GPU parity run only when a shader, the terrain
 generation (voxel, noise, erosion, rivers, strata, the GPU terrain, meshing, world-gen data), fluid, render-target or
 build file changed (the affected tier gates the same way on the PR's diff from its merge base). Which scenarios and
@@ -107,7 +108,7 @@ whether the server and join tests run depends on the tier (see "Tiers"); a sched
 everything, as does a push whose base isn't in the checkout's last 50 commits. The step summary says which and why. The
 host-side fetch script takes the newest push run whose `package` job succeeded, so a failing test elsewhere in the run
 no longer holds a server build back. Each later job rebuilds incrementally first (a no-op unless another branch's run
-used the build folder in between).
+used the build folder in between). The `linux-gpu` job is skipped when the plan says there are no GPU changes (#1392).
 
 ## Tiers (#1871)
 

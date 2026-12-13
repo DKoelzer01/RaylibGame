@@ -35,7 +35,7 @@ Per open PR, `mergebot.py:cycle` does this:
 
 Messages: `CI ok` failed, or a conflict (`mergeable_state` dirty), is posted to the board inbox once per head commit.
 After a merge (PRs merged in the last 2 days, each once), `label_merged` labels every issue the PR names with a
-closing keyword (`CLOSES_RE`: fix, close or resolve forms before `#N`, in title or body) `fixed in open PR`, unless
+closing keyword (`CLOSES_RE`: complete(s/d), fix, close or resolve forms before `#N`, in title or body) `fixed in open PR`, unless
 the issue is closed, is a PR, has a tracking label or has sub-issues. See `tools-and-ci.gotcha-closing-keywords`
 before writing that keyword.
 

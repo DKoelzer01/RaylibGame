@@ -19,7 +19,7 @@ Callers: buckets (`src/engine/terraintool.cpp`), pumps (`src/space/waterworks.cp
 - All of `Fluid::` is main-thread, except `GeneratedWaterValid(uint64_t body, Vector3 local)`. Positions are
   body-local.
 - Queries answer from the last published step and never block: `Wet`, `Simulated`, `SurfaceAbove`, `WaterAt` /
-  `FluidAt` (m^3 within a radius), `AnyWaterNear`, `PressureAt`, `FlowAt` (m/s).
+  `FluidAt` (m^3 within a radius), `AnyWaterNear`, `PressureAt`, `FlowAt` (a discharge vector in m^3/s, not a speed; rotationsources divides it by kWheelDipArea).
 - `float Take(body, local, m3, radius = 1.5f, kind = 0)` returns the volume that **will** be taken (may be less than
   asked; reserved against other takes, #1677). `float Pour(body, local, m3, kind = 0)` returns `m3`, or 0 on a body
   without a planet field; the water appears at the next step.

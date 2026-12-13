@@ -15,6 +15,8 @@
 #include "plots.h"
 #include "ruincache.h"
 #include "cacheopeners.h"
+#include "gear.h"
+#include "gearloot.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <algorithm>
@@ -108,6 +110,7 @@ SCENARIO("net/ruin-cache") {
         if (!c.check("a crowbar opener (cache_openers.txt)", crowbar != nullptr)) return true;
         const uint8_t material = (uint8_t)((int)CacheKind::Vault | CacheOpenerBits(crowbar->index));
         c.check("the vault placed on the host", plot->place({ PartType::RuinCache, S.cell, 0, material }) >= 0);
+        std::string e; c.check("a table that always drops a Rare stone sword from a vault", GearLoot_LoadText("source cache_vault | chance 100 | weights 0 0 1 0 0 0\npool 0 | weapon_sword stone - -\n", e), e);
         for (const char* item : { "crowbar" }) {
             const int have = Host_ItemCount(S.bob.welcome.session, item);
             if (have > 0) Host_TestGive(S.bob.welcome.session, item, -have);
@@ -148,6 +151,10 @@ SCENARIO("net/ruin-cache") {
         c.check("bob heard the result's title", Heard(S.bob, "Opened the sealed vault:"));
         c.note("bob's reward: " + Said(S.bob));
         c.check("bob saw it opened too", SawOpened(S.bob));
+        c.check("bob heard his gear line", std::find(rewards.begin(), rewards.end(), std::string("Rare stone sword")) != rewards.end());
+        c.eq("bob's sword copy on the host", Host_InstanceCount(S.bob.welcome.session, "weapon_sword"), 1);
+        c.eq("carol has none", Host_InstanceCount(S.carol.welcome.session, "weapon_sword"), 0);
+        GearLoot_Load();
         c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && Rewards(S.carol).empty());
         // bob's game: its chat loop gives each line from the server to the result panel (main.cpp)
         int taken = 0;

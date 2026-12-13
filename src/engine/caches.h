@@ -13,7 +13,8 @@
 #include <vector>
 
 enum class CacheKind : uint8_t { Small, Vault, DeepVault };
-enum class CacheReward : uint8_t { Parts, Blueprint, Alt, Boost, Page }; // Page (#2405): a tome page, free, only with magic on
+enum class CacheReward : uint8_t { Parts, Blueprint, Alt, Boost, Page, // Page (#2405): a tome page, free, only with magic on
+    Gear }; // (#3352) a rolled weapon, tool or armour copy; text only: the opener's inventory gets it
 enum class CacheRarity : uint8_t { Common, Uncommon, Rare };
 
 struct CacheTeam {                          // the opening team's progress, as the host holds it

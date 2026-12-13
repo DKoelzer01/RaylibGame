@@ -1,7 +1,13 @@
-// Async LLM API: scripted backend, plus the dev backend (#3116).
+// Async LLM API: scripted backend, plus the dev backend (#3116), plus the engine backend (#3126).
 #include "llm.h"
 #include "ptllm.h"
 #include "ptjson.h"
+#include "llm/llm_format.h"
+#include "llm/llm_tokenizer.h"
+#include "llm/llm_model.h"
+#include "llm/llm_grammar.h"
+#include "llm/llm_gmask.h"
+#include "llm/llm_sampler.h"
 
 #include <algorithm>
 #include <chrono>
@@ -51,6 +57,7 @@ struct PendingEntry {
     double deadlineSec;
     std::string text;
     bool dev = false;          // false: scripted reply, ready at once; true: the detached thread fills dev
+    bool engine = false;       // true: the thread runs the engine runtime; on failure the pump delivers the scripted reply
     std::string devPath;       // the request body file the thread wrote (removed once the entry is delivered)
     bool cancelled = false;    // Llm_Cancel'd: the pump drops the entry without calling back
     std::shared_ptr<DevState> devState;
@@ -85,6 +92,82 @@ double SteadyNowSec() {
 std::string DevBackendUrl() {
     const char* v = getenv("RAYLIBGAME_LLM_DEV_BACKEND");
     return (v && *v) ? std::string(v) : std::string();
+}
+
+// Engine backend flag (#3126): on when RAYLIBGAME_LLM_ENGINE_BACKEND is set non-empty and not "0".
+bool EngineBackendEnabled() {
+    const char* v = getenv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    return v && *v && std::strcmp(v, "0") != 0;
+}
+
+struct EngineModel {
+    bool loaded = false;
+    std::vector<uint8_t> bytes;
+    RbmFile file;
+    LlmTokenizer tok;
+    LlmModel model;
+};
+EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+// Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
+bool LlmEngineLoad(std::string* err) {
+    EngineModel& em = LlmEngineModel();
+    if (em.loaded) return true;
+    std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like Llm_WeightsPresent (lines 240-259): FindFirstFileA("models/*.rbm", &fd) + FindNextFileA loop under _WIN32, opendir("models") + readdir otherwise
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd; // FindFirstFileA writes the first match here; it must not be null
+    const HANDLE h = FindFirstFileA("models/*.rbm", &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            names.push_back(fd.cFileName);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR* d = opendir("models");
+    if (d) {
+        struct dirent* e;
+        while ((e = readdir(d)) != nullptr) {
+            const size_t n = std::strlen(e->d_name);
+            if (n >= 4 && std::strcmp(e->d_name + (n - 4), ".rbm") == 0) names.push_back(e->d_name);
+        }
+        closedir(d);
+    }
+#endif
+    if (names.empty()) { *err = "no .rbm in models"; return false; }
+    std::sort(names.begin(), names.end());
+    const std::string path = "models/" + names.front();
+    if (!Rbm_ReadFile(path.c_str(), &em.bytes, err)) return false;
+    if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
+    if (!Tok_Load(em.file, &em.tok, err)) return false;
+    if (!Llm_ModelLoad(em.file, &em.model, err)) return false;
+    em.loaded = true;
+    return true;
+}
+
+// One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
+bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lock(mu);
+    if (req.messages.empty()) { *err = "no messages"; return false; }
+    if (req.grammar.empty()) { *err = "no grammar"; return false; }
+    if (!LlmEngineLoad(err)) return false;
+    EngineModel& em = LlmEngineModel();
+    std::vector<int32_t> ids;
+    Tok_Encode(em.tok, req.messages.back().content, false, &ids);
+    if (ids.empty()) { *err = "empty prompt"; return false; }
+    LlmGrammar g;
+    if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
+    GTrie trie;
+    GMask_BuildTrie(em.tok, &trie);
+    LlmSampler sampler;
+    Samp_Seed(&sampler, 0);
+    const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
+    std::vector<int32_t> out;
+    bool finished = false;
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr)) { *err = "generation failed"; return false; }
+    if (!finished) { *err = "generation did not finish"; return false; }
+    *text = Tok_Decode(em.tok, out);
+    return true;
 }
 
 } // namespace
@@ -125,6 +208,25 @@ LlmRequestId Llm_Submit(const LlmRequest & req, LlmCallback onDone) {
                 st->ok = true;
             }
             st->ms = rep.ms;
+            st->done = true;
+        }).detach();
+        g_pending.push_back(e);
+        return id;
+    }
+    if (EngineBackendEnabled() && Llm_WeightsPresent()) {
+        e.dev = true;
+        e.engine = true;
+        e.devState = std::make_shared<DevState>();
+        std::shared_ptr<DevState> st = e.devState;
+        const LlmRequest reqCopy = req;
+        std::thread([st, reqCopy] {
+            std::string text, err;
+            const double t0 = SteadyNowSec();
+            const bool ok = LlmEngineRun(reqCopy, &text, &err);
+            std::lock_guard<std::mutex> lock(st->m);
+            st->ok = ok;
+            if (ok) st->text = std::move(text); else st->error = std::move(err);
+            st->ms = SteadyNowSec() - t0;
             st->done = true;
         }).detach();
         g_pending.push_back(e);
@@ -221,8 +323,14 @@ void Llm_Pump() {
 
         // Dev entry, done (not cancelled, not expired): deliver now.
         LlmResult res;
-        res.status = ok ? LlmStatus::Ok : LlmStatus::Failed;
-        res.text = ok ? std::move(text) : std::string();
+        if (!ok && it->engine) {
+            // Engine backend failed: fall back to the scripted reply, computed here on the main thread.
+            res.status = LlmStatus::Ok;
+            res.text = ScriptedReply();
+        } else {
+            res.status = ok ? LlmStatus::Ok : LlmStatus::Failed;
+            res.text = ok ? std::move(text) : std::string();
+        }
         res.ms = ms;
         ready.emplace_back(it->cb, std::move(res));
         std::remove(it->devPath.c_str());
@@ -260,6 +368,9 @@ bool Llm_WeightsPresent() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include "llm/llm_convert.h"
+#include "llm/aigrammar.h"
+#include "llm/aischema.h"
 #ifdef _WIN32
 #include <direct.h> // _mkdir/_rmdir
 #else
@@ -401,5 +512,160 @@ TEST(Llm, WeightsDetectedFromModelsDir) {
     rmdir("models");
 #endif
     EXPECT_FALSE(Llm_WeightsPresent());
+}
+
+namespace {
+// Steps 1-2 of the synthetic-weights setup: mkdir "models", Synth_Rbm(1, ...), write models/llm_engine_test.rbm.
+bool WriteSyntheticWeights(std::string* err) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> bytes;
+    if (!Synth_Rbm(1, &bytes, err)) return false;
+    if (!PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size()))) {
+        if (err) *err = "cannot write models/llm_engine_test.rbm";
+        return false;
+    }
+    return true;
+}
+// Step 5: remove the file and the folder it created.
+void RemoveSyntheticWeights() {
+    std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+}
+} // namespace
+
+TEST(Llm, EngineModelLoadsSyntheticRbm) {
+    ASSERT_TRUE(WriteSyntheticWeights(nullptr)) << "failed to write the synthetic weights file";
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_EQ(LlmEngineModel().model.vocab, 512u);
+    EXPECT_EQ(LlmEngineModel().tok.tokens.size(), 512u);
+    RemoveSyntheticWeights();
+}
+
+TEST(Llm, EngineRunSyntheticTradeReply) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> bytes;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &bytes, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size())));
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = gtext;
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(text.empty(), false);
+    EXPECT_EQ(text.back(), '\n');
+
+    AiJson out;
+    out.kind = AiJson::Str;
+    out.s = text;
+    std::string reason;
+    EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
+
+    r.grammar.clear();
+    std::string t2;
+    EXPECT_FALSE(LlmEngineRun(r, &t2, &err));
+
+    std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+}
+
+TEST(Llm, EngineBackendRunsWhenFlagAndWeights) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = gtext;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) { // the detached thread runs the engine; the pump delivers it
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_TRUE(fired);
+    ASSERT_EQ(status, LlmStatus::Ok);
+    EXPECT_NE(text.find("scripted reply"), 0u) << text;
+    AiJson out;
+    out.kind = AiJson::Str;
+    out.s = text;
+    std::string reason;
+    EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
+}
+
+TEST(Llm, EngineBackendFallsBackToScriptedWithoutWeights) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    ASSERT_FALSE(Llm_WeightsPresent());
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text.find("scripted reply"), 0u);
+}
+
+TEST(Llm, EngineBackendOffByDefault) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    EXPECT_FALSE(EngineBackendEnabled());
+    bool fired = false;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; text = res.text; });
+    Llm_Pump();
+    RemoveSyntheticWeights();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(text.find("scripted reply"), 0u);
 }
 #endif

@@ -280,5 +280,53 @@ class LabelMerged(unittest.TestCase):
         self.assertEqual(self.labelled(f), [])
 
 
+class PcStopRerun(unittest.TestCase):
+    """(#3648) A run killed by a gaming stop: rerun once, hold, never red, never counted."""
+    def setUp(self):
+        mb.DRY = False
+        self.killed = set()
+        mb.pc_stop_killed = lambda rid: rid in self.killed
+        self.posted = []
+        mb.board_post = lambda s, b: self.posted.append((s, b))
+
+    def fake(self, rid, conclusion, extra=()):
+        # head_sha "tip": train dispatches nothing
+        return Fake([(("GET", "/actions/workflows/selfhosted.yml/runs"),
+                      {"workflow_runs": [run(rid, "tip", conclusion=conclusion)]}),
+                     (("POST", "/rerun-failed-jobs"), None)] + list(extra))
+
+    def test_a_killed_run_is_rerun_once_and_holds(self):
+        self.killed.add(9)
+        f = self.fake(9, "cancelled")
+        install(f)
+        st = {"posted": []}
+        s, why = mb.runner_state_sha("h", "staging", 7, st)
+        self.assertEqual(s, "wait")
+        self.assertIn("pc stop", why)
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+        mb.runner_state_sha("h", "staging", 7, st)  # no more rerun
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+        self.assertTrue(st.get("reruns"))
+
+    def test_a_killed_run_without_state_still_holds(self):
+        self.killed.add(9)
+        f = self.fake(9, "failure")
+        install(f)
+        s, why = mb.runner_state_sha("h", "staging", 7)
+        self.assertEqual(s, "wait")
+        self.assertIn("pc stop", why)
+        self.assertEqual(f.made("POST", "/rerun-failed-jobs"), [])
+
+    def test_train_does_not_judge_a_killed_batch(self):
+        self.killed.add(3)
+        f = self.fake(3, "failure", [(("GET", "/branches/staging"), {"commit": {"sha": "tip"}})])
+        install(f)
+        st = {"posted": [], "train": {"staging": {"judged": [], "green": "tip"}}}
+        mb.train(st)
+        self.assertEqual(st["train"]["staging"]["judged"], [])
+        self.assertEqual(self.posted, [])
+        self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,5 @@
+# micro_stamps: name cat boxes in bits (16 per cell); x0 y0 z0 x1 y1 z1
+stamp shutter cat=windows box 0 0 0 16 32 2 box 1 3 2 15 5 3 box 1 27 2 15 29 3
+stamp sill cat=trim box 0 0 0 16 2 4
+stamp corbel cat=trim box 0 0 0 8 2 8 box 0 2 0 4 8 4
+stamp board cat=trim box 0 0 0 16 16 2

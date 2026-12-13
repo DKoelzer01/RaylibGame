@@ -42,6 +42,7 @@ struct DamageEvent {
     bool heavy = false;           // a heavy attack (a slash heavy bleeds)
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
+    bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
 };
 
 struct DamageResult {
@@ -54,9 +55,37 @@ struct DamageResult {
     bool dodged = false;          // (#1218) a dodge's invulnerability let it pass
 };
 
+// (#3356) Critical hits exist only as affix stats (crit_chance, crit_dmg) plus a small base crit on knives (gear-rarity.md).
+// chance: 0..1 per hit; bonus: the crit_dmg affix as a fraction added to the base multiplier (x1.5), so bonus 0.5 means x2.0.
+struct CritStats { float chance = 0.0f; float bonus = 0.0f; };
+constexpr float kCritBaseMultiplier = 1.5f; // GUESS
+// Rolls one crit for a hit and applies it to the event. Chance <= 0 returns false and does not advance the generator.
+// The 3-arg form takes its own generator state (tests); the 2-arg form uses the shared one (Crit_Seed), so a server's crits are
+// deterministic for a given seed and hit sequence.
+bool Crit_Roll(DamageEvent& e, const CritStats& c, uint32_t& state);
+bool Crit_Roll(DamageEvent& e, const CritStats& c);
+// (#3473) predicted == true is a joined client's prediction (the server rolls the crit and sends the real hit): it never rolls,
+// e stays unchanged and the result is false; otherwise it is Crit_Roll(e, c).
+bool Crit_RollAuthoritative(DamageEvent& e, const CritStats& c, bool predicted);
+void Crit_Seed(uint32_t seed);
+
 DamageResult Combat_Damage(PlayerSession& target, const DamageEvent& e);
 struct SurvivalState;
-DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e); // (#337) any player's state (a server's remote players)
+struct SkillState; // defined in skills.h
+struct SkillXpEvent; // defined in skillplay.h
+void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills);
+void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry);
+void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in);
+bool Combat_IsShield(const std::string& id);
+// (#3685) parryWiden: seconds added to the parry window for a defender's latency (Combat_ParryWidenSec); 0 for the local player.
+DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double parryWiden = 0.0); // (#337) any player's state (a server's remote players)
+// (#3685) Latency-fair parries (ruling 2026-12-11: the defender wins): the parry window widens by the one-way latency,
+// half the round-trip ping (ms), capped at kParryLatencyWidenCapSec. A GUESS for the cap. Unknown ping (< 0) widens nothing.
+constexpr float kParryLatencyWidenCapSec = 0.15f;
+float Combat_ParryWidenSec(int pingMs);
+// (#3433) The defence XP one hit pays, in order: "parry" or "block", and "armour_hit_" + the load class ("light", "medium" or
+// "heavy") for a blow the armour stopped; n = Skills_CombatXpScale(Skills_DamageTier(e.amount), 0) for each.
+std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r);
 
 // One sim step of a player's combat state: the block (RMB with a shield in the off hand), stamina back at rest.
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);

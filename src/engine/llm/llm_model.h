@@ -8,6 +8,7 @@
 #include "llm/llm_format.h"
 #include "llm/llm_gdfa.h"
 #include "llm/llm_gmask.h"
+#include "llm/llm_quant.h"
 #include "llm/llm_sampler.h"
 
 enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
@@ -22,13 +23,15 @@ struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHead
     uint64_t id = 0; };
 
 // A read-only shared prefix (persona tokens), built once: slabs hold nLayers * len * kvDim floats, layer stride = len.
-struct LlmKvPrefix { std::vector<float> k, v; uint32_t len = 0; uint64_t key = 0; };
+// When q8 the f32 slabs are empty and kq/vq hold the same rows as Q8_0 blocks (layer stride len*kvDim/32 blocks).
+struct LlmKvPrefix { std::vector<float> k, v; std::vector<LlmQ8Block> kq, vq; bool q8 = false; uint32_t len = 0; uint64_t key = 0; };
 // len = ABSOLUTE position count (prefix->len + positions in the own slab); position t < prefix->len lives in the prefix.
-struct LlmKv { std::vector<float> k, v; uint32_t len = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
+// cap = positions the own slab holds; q8 as above, so k/v are empty and kq/vq carry the rows.
+struct LlmKv { std::vector<float> k, v; std::vector<LlmQ8Block> kq, vq; bool q8 = false; uint32_t len = 0; uint32_t cap = 0; std::shared_ptr<const LlmKvPrefix> prefix; };
 
 struct LlmAdapter;  // llm/llm_lora.h; only a pointer crosses this header.
 
-bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out);
+bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, const std::vector<int32_t>& tokens, LlmKvPrefix* out, bool q8 = false);
 
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
@@ -37,11 +40,29 @@ void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y
 void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
-void Llm_KvInit(const LlmModel& m, LlmKv* kv);
+void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
+// A cache of exactly `cap` positions per layer; the scheduler sizes each request to prompt+maxNew.
+void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8 = false);
+// Rolls the own tail back to `len` absolute positions, clamped to [prefixLen, kv->len]: the shared prefix
+// segment (kv->prefix) is never truncated and truncation never extends. Discarded rows stay in the slab
+// until the next Llm_ForwardToken overwrites them.
+void Llm_KvTruncate(LlmKv* kv, uint32_t len);
 // cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
 bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
+// Batched prefill: one pass feeds every prompt token as a row of ONE sequence and writes K/V into the cache; bit-identical to the token-by-token Llm_ForwardToken loop. False on bad args or a position that does not fit, or when cancel is set (cache untouched, kv->len unchanged).
+bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
+// R rows, one decode step each: row r feeds tokens[r] into (*kvs)[r] with adapter adapters[adapterIds[r]-1]; id 0 = none.
+bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
+                     const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                     std::vector<std::vector<float>>* logitsOut);
+
+// R rows, one decode step each, KV caches owned by the caller (pointers); row r feeds tokens[r] to kvs[r], adapter
+// adapters[adapterIds[r]-1] (0 = none). Validated first; a failed row leaves its logits empty; true only if all succeeded.
+bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
+                        const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
+                        std::vector<std::vector<float>>* logitsOut);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
 // Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed.

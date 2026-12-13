@@ -1,7 +1,7 @@
 # Affixes (#3351, design/gear-rarity.md). id | kinds | group | minr | weight | live | scale | t0 lo-hi | t7 lo-hi | text
 # live=1: consumed in slice 1: dmg_pct (Composed_Stats.damage), atk_speed (Weapon_TimeScale), poise_dmg (Weapon_GemEffect),
 #   stamina_cost (Weapon_StaminaScale), flat_armour/res_*/res_all/lighter/durability (ArmourStatsOf, Composed_Stats),
-#   add_heat/add_cold/add_energy (Weapon_AddedDamage, DamageEvent second component).
+#   add_heat/add_cold/add_energy (Weapon_AddedDamage, DamageEvent second component), crit_chance/crit_dmg (Weapon_CritStats, Crit_Roll; base multiplier x1.5, crit_dmg is added to it).
 # live=0: in the table, never rolled, never applied until a later slice. Every number is a GUESS until a combat sim.
 # Ranges are raw units (fraction or flat) at tier 0 and tier 7; durability stays LAST (file order is the roll's tie-break).
 dmg_pct | weapon | - | 0 | 100 | 1 | 100 | 0.05-0.10 | 0.25-0.40 | +{v}% damage
@@ -9,8 +9,8 @@ add_heat | weapon,ranged | added_elem | 0 | 40 | 1 | 1 | 1-2 | 10-16 | +{v} heat
 add_cold | weapon,ranged | added_elem | 0 | 40 | 1 | 1 | 1-2 | 10-16 | +{v} cold damage
 add_energy | weapon,ranged | added_elem | 0 | 40 | 1 | 1 | 1-2 | 10-16 | +{v} energy damage
 atk_speed | weapon | - | 0 | 60 | 1 | 100 | 0.03-0.05 | 0.10-0.15 | +{v}% attack speed
-crit_chance | weapon,ranged | - | 0 | 40 | 0 | 100 | 0.02-0.03 | 0.08-0.12 | +{v}% crit chance
-crit_dmg | weapon,ranged | - | 0 | 40 | 0 | 100 | 0.10-0.20 | 0.40-0.75 | +{v}% crit damage
+crit_chance | weapon,ranged | - | 0 | 40 | 1 | 100 | 0.02-0.03 | 0.08-0.12 | +{v}% crit chance
+crit_dmg | weapon,ranged | - | 0 | 40 | 1 | 100 | 0.10-0.20 | 0.40-0.75 | +{v}% crit damage
 bleed_on_hit | weapon | - | 0 | 30 | 0 | 100 | 0.05-0.10 | 0.20-0.30 | {v}% chance to bleed on hit
 poison_on_hit | weapon | - | 0 | 30 | 0 | 100 | 0.05-0.10 | 0.20-0.30 | {v}% chance to poison on hit
 poise_dmg | weapon | - | 0 | 50 | 1 | 100 | 0.10-0.15 | 0.40-0.60 | +{v}% poise damage

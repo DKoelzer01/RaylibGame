@@ -32,10 +32,12 @@
 #include "erosion.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "belttool.h" // (#1695) kTubeWidth
 #include "multiblock.h"
 #include "player.h"
 #include "scene.h"
 #include "simclock.h"
+#include "audio.h"
 #include "worldtypes.h"
 #include "world.h"
 #include <raymath.h>
@@ -101,6 +103,26 @@ namespace {
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
+    }
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
+    // own edit; NewPlot/Micro have no single cell -> silent. NetPartOp: netproto.h:408.
+    static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
+        if (session == ownSession || session == 0) return 0;
+        switch (op) {
+            case NetPartOp::Place: case NetPartOp::BeltAdd: return 1;
+            case NetPartOp::Form: return formed ? 1 : 2;
+            case NetPartOp::Remove: case NetPartOp::BeltRemove: return 2;
+            default: return 0; // NewPlot, Micro, unknown
+        }
+    }
+    // (#3916) World centre of a plot cell: fluid.cpp:3443 pattern.
+    static DVec3 EditCellWorld(const Planetoid& p, const Plot& plot, const Int3& cell) {
+        return p.toWorldD(DVec3(plot.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize })));
+    }
+    // (#3916) Audible range: 48 m from the listener.
+    static bool EditCueAudible(const DVec3& at) {
+        return Vector3Distance(at.toFloat(), Audio_GetListener().pos.toFloat()) <= 48.0f;
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -222,6 +244,16 @@ namespace {
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
+                const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
+                DVec3 at{};
+                bool have = false;
+                if (cue) {
+                    if (e.op == NetPartOp::Place) { at = EditCellWorld(*p, *plot, { e.part.x, e.part.y, e.part.z }); have = true; }
+                    else if (e.op == NetPartOp::Form || e.op == NetPartOp::Remove) {
+                        if (e.partIndex < plot->parts.size()) { const Int3 o = plot->parts[e.partIndex].origin; at = EditCellWorld(*p, *plot, o); have = true; }
+                    }
+                    // Belt ops: no single cell -> silent.
+                }
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
@@ -230,7 +262,13 @@ namespace {
                 } else if (e.op == NetPartOp::Form) { // (#1429 PR 3) a controller formed or unformed (the server's verdict)
                     const bool changed = Multiblock_SetFormed(*plot, (int)e.partIndex, e.formed != 0);
                     if (changed || e.session == c.welcome.session) BuildTool_NoteFormed(*p, *plot, (int)e.partIndex, e.formed != 0); // (our own wrench says so again)
+                } else if (e.op == NetPartOp::Micro) {
+                    plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
+                // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
+                // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
+                if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -270,7 +308,7 @@ namespace {
             }
             case NetMsg::SyncData: {
                 MsgSyncData d;
-                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || !c.syncWanted[d.entry]) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
                 std::vector<uint8_t>& buf = c.syncBuf[d.entry];
                 if (c.syncGot[d.entry] == 0 && buf.empty()) buf.assign(d.size, 0);
@@ -317,6 +355,7 @@ namespace {
                 MsgAnimals am;
                 if (c.state != NetClient::State::Joined || !NetRead(r, am)) return;
                 ++c.animalMsgs;
+                for (const MsgAnimals::Entry& e : am.entries) c.animalFlags[e.netId] = e.flags; // (#3622) the flags a joined client decodes (net/elite-tells): recorded even when this process also hosts
                 if (!gAnimalsReplicated) return;
                 static std::vector<AnimalNet> in; in.clear();
                 for (const MsgAnimals::Entry& e : am.entries) in.push_back({ e.netId, e.species, e.body, e.pos.toFloat(), e.heading, e.state, e.health, e.age, e.flags });
@@ -342,7 +381,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
-                { Player& pl = LocalSession().player; DVec3 src{}; if (dm.hasSource) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = sb->toWorldD(dm.local); } DamageNumbers_Taken(pl.position, pl.up, dm.hasSource && src.length() > 0.0, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -357,7 +396,13 @@ namespace {
                 MsgMachineStates s;
                 if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
                 ++c.machineStates;
-                if (Planetoid* b = Planetoid::findNet(s.body)) Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                if (Planetoid* b = Planetoid::findNet(s.body)) {
+                    Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                    std::vector<std::pair<int, std::string>> anvils; anvils.reserve(s.anvils.size()); // (#3913) the piece drawn on each anvil
+                    for (const auto& a : s.anvils) anvils.push_back({ (int)a.first, a.second });
+                    Factory::SetRemoteAnvils(b->id, s.plot, anvils);
+                    Factory::SetRemoteStalled(b->id, s.plot, std::vector<int>(s.stalled.begin(), s.stalled.end()), std::vector<int>(s.unpowered.begin(), s.unpowered.end())); // (#3914)
+                }
                 return;
             }
             case NetMsg::BeltSnapshot: { // (#1735) a near plot's belts to replay from
@@ -684,8 +729,28 @@ Player::NetState NetClient_FromMsg(const MsgPlayerState& s) {
     return n;
 }
 
+static void NetClient_SendSteps(NetClient& c) {
+    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
+    MsgInputs m;
+    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
+    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
+    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
+        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
+        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
+        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
+        s.aboard = it->aboard; // (#3701) a rider's seat pose, flagged
+        m.steps.push_back(s);
+    }
+    NetWriter w; NetWrite(w, m);
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+}
+
 void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
     if (c.state != NetClient::State::Joined) return;
+    // (#3701) The first on-foot step after a ride carries the exit spot's pose, so the host's copy is placed there
+    // instead of staying at the last seat pose (a snap-back of the ride's length) until the next state.
+    const bool exitPose = c.aboardLast;
+    c.aboardLast = false;
     // Reconcile first: where were we, by our own reckoning, when the server applied that input?
     if (c.haveOwn) {
         c.haveOwn = false;
@@ -729,20 +794,34 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
         step.fly = true; step.flyBody = body->netId; step.flyLocal = step.local;
         step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
+    if (exitPose && body) { // (#3701) the exit spot, as a rider's pose (the fly fields carry it)
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
+    }
     c.history.push_back(step);
     while (c.history.size() > 600) c.history.pop_front(); // 10 s unacknowledged: something is wrong; don't grow forever
-    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
-    MsgInputs m;
-    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
-    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
-    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
-        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
-        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
-        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
-        m.steps.push_back(s);
+    NetClient_SendSteps(c);
+}
+
+// (#3701) Aboard: the craft (ship pilot seat, rocket cockpit) moves the player, so no prediction here; each step
+// sends the seat pose as the flyer's pose is sent (#1922), flagged aboard, and the host's copy rides with it.
+void NetClient_AboardStep(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
+    if (c.state != NetClient::State::Joined) return;
+    Planetoid* body = self.nearest;
+    NetPredicted step;
+    step.tick = ++c.tick; step.in = in;
+    if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
+    if (body) {
+        step.local = body->toLocalD(self.position); // (the seat pose, where the craft carries the player)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
-    NetWriter w; NetWrite(w, m);
-    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    c.aboardLast = true;
+    c.history.push_back(step);
+    while (c.history.size() > 600) c.history.pop_front(); // (the same cap as NetClient_Step)
+    NetClient_SendSteps(c);
 }
 
 bool NetClient_OtherState(const NetClient& c, uint32_t session, MsgPlayerState& out) {
@@ -858,7 +937,10 @@ bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
     ConduitRun run;
     run.material = e.belt.material;
     for (size_t i = 0; i + 2 < e.belt.points.size(); i += 3) run.points.push_back({ e.belt.points[i], e.belt.points[i + 1], e.belt.points[i + 2] });
-    const int id = plot.addBelt(std::move(run));
+    // (#1695) Kind and size follow the material (the wire carries neither); addBelt would force Belt.
+    const ConduitMaterial* mat = Conduit_Materials().find(run.material);
+    if (mat && mat->kind == ConduitKind::Tube) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; }
+    const int id = run.kind == ConduitKind::Tube ? plot.addRun(std::move(run)) : plot.addBelt(std::move(run));
     if (id == 0) return false;
     // The server's id (the same one when both plots hold the same belts: addBelt gives the next free id); kept so a
     // later BeltRemove finds it either way.
@@ -884,6 +966,15 @@ uint32_t NetClient_RequestForm(NetClient& c, const Planetoid& body, const Plot& 
     if (c.state != NetClient::State::Joined || partIndex < 0) return 0;
     MsgPartRequest q;
     q.seq = ++c.partSeq; q.op = NetPartOp::Form; q.body = body.netId; q.plot = plot.id; q.partIndex = (uint32_t)partIndex; q.formed = formed ? 1 : 0;
+    SendMsg(c, q);
+    return q.seq;
+}
+
+uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot& plot, const NetMicro& m) {
+    if (c.state != NetClient::State::Joined) return 0;
+    if (m.mode > 2 || (m.boxes.empty() && m.stamp.empty())) return 0;
+    MsgPartRequest q;
+    q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
     SendMsg(c, q);
     return q.seq;
 }
@@ -1077,9 +1168,9 @@ int NetSync_ScatterStrokes(Scene& world, int strokes, uint32_t seed) {
     return (int)edits.size();
 }
 
-void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags) {
+void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags, const std::string& item, const std::string& data) {
     if (c.state != NetClient::State::Joined || !netId) return;
-    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3) });
+    SendMsg(c, MsgAnimalHit{ netId, 0, (uint8_t)(flags & 3), item, data });
 }
 void NetClient_Fire(NetClient& c, const MsgFire& f) {
     if (c.state != NetClient::State::Joined || !f.body) return;
@@ -1112,6 +1203,11 @@ void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
@@ -1294,5 +1390,48 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(c.state, NetClient::State::Joined);
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+TEST(NetClientEditSounds, OwnSessionAndServerAreSilent) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 5), 0); // own session: predicted already
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 0, 7), 0); // server's own edit
+}
+TEST(NetClientEditSounds, RemoteOpsMapToBuildAndDig) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltAdd, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, true, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Remove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltRemove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, false, 5, 7), 2); // unform = removal
+    EXPECT_EQ(EditCueOf(NetPartOp::NewPlot, false, 5, 7), 0);
+    EXPECT_EQ(EditCueOf(NetPartOp::Micro, false, 5, 7), 0);
+}
+TEST(NetClientEditSounds, CullBeyond48Metres) {
+    Audio_SetListener(DVec3(Vector3{0,0,0}), Vector3{0,1,0}, Vector3{0,0,1});
+    EXPECT_TRUE(EditCueAudible(DVec3(Vector3{10,0,0})));
+    EXPECT_FALSE(EditCueAudible(DVec3(Vector3{60,0,0})));
+}
+
+// (#1695) A tube-material net belt edit makes a tube run on the client's plot too (the wire carries neither kind
+// nor size).
+TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
+    Plot pl;
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "tube";
+    e.belt.points = { 0, 0, 56, 40, 0, 56 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    ASSERT_EQ(pl.belts.size(), 1u);
+    EXPECT_EQ(pl.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(pl.belts[0].size, kTubeWidth);
+    EXPECT_EQ(pl.belts[0].id, 7) << "the server's id, fixed up at 909";
+    MsgPlotEdit b;
+    b.op = NetPartOp::BeltAdd; b.belt.id = 8; b.belt.material = "basic";
+    b.belt.points = { 0, 0, 40, 40, 0, 40 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, b));
+    ASSERT_EQ(pl.belts.size(), 2u);
+    EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
 }
 #endif

@@ -20,7 +20,7 @@ Model to copy: `tests/scenarios/fluid_lava_spread.cpp` (about 50 lines). A new f
 2. **Prefer the sandbox.** Flat ground, no generated water, runs on the hosted null-GL shards (CPU kernel) and the
    runner. A planet scenario runs on the runner only and must find its spot: print what the spot is
    (`water.gotcha-check-the-spot`).
-3. **Settle first:** a step that waits for `c.T >= 2.0 && WorldIdle()`.
+3. **Settle first:** a step that waits for `c.T >= 2.0 && WorldIdle()`. Before pouring, also wait for `Fluid::Asleep()`: `WorldIdle()` ignores the fluid pending queue, so bricks from a fresh dig can still be unclassified; unready bricks hold no flow and a pour drops its leftover there (`Fluid::PourDropped()`). `fluid/u-bend` failed this way.
 4. **Act through the API:** `Fluid::Pour(*c.body, localPos, m3, kind)`, `Fluid::Take`, terrain edits. Positions are
    body-local. Look a kind up with `Fluid::KindByName` and fail clearly if it is -1.
 5. **Wait in fluid time or on a state.** `c.t` is sim seconds in the step; for long waits count

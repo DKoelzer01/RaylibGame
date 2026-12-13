@@ -207,6 +207,22 @@ std::map<std::string, size_t> GpuMem_BytesByTag() { // (#3336) the same per-tag 
     return all;
 }
 
+std::vector<std::string> GpuMem_ListTag(const char* tag) {
+    std::vector<std::pair<size_t, std::string>> rows;
+    for (auto* m : { &buffers, &textures, &renderbuffers })
+        for (auto& kv : *m) {
+            if (std::strcmp(kv.second.tag, tag) != 0) continue;
+            char line[256];
+            int n = snprintf(line, sizeof(line), "%zu B %s id %u @", kv.second.total(), kv.second.desc, (unsigned)kv.first);
+            for (void* p : kv.second.stack) if (p && n > 0 && n < (int)sizeof(line) - 24) n += snprintf(line + n, sizeof(line) - n, " %p", p);
+            rows.push_back({ kv.second.total(), line });
+        }
+    std::sort(rows.rbegin(), rows.rend());
+    std::vector<std::string> out;
+    for (auto& r : rows) out.push_back(r.second);
+    return out;
+}
+
 std::string GpuMem_DiffTags(const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b) {
     std::string out; // (#3336) one entry per tag whose bytes differ; both maps are sorted, so the tags come out sorted
     for (auto& kv : a) {

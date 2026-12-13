@@ -56,12 +56,20 @@ class Agent:
         self.spec = open(f"{a.task}/spec.md").read()
         # (#2971) worker-rules.md: the tests the spec asks for must be in the change (STRICT_TESTS=0 turns it off)
         self.strict = os.environ.get("STRICT_TESTS", "1") != "0"
-        named = sorted({m for m in re.findall(r"TEST(?:_F)?\((\w+),\s*(\w+)\)", self.spec) if m[1] != "Name"})
-        scen = sorted(set(re.findall(r'SCENARIO\("([^"]+)"\)', self.spec)))
+        # (#3943) the rules block worker.sh appends is harness text, not the spec asking for tests: drop it before extracting
+        spec = self.spec
+        try:
+            rules = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worker-rules.md"),
+                         errors="replace").read().replace("\r", "")
+            spec = spec.replace(rules.split("<!-- model-rules:start -->")[1].split("<!-- model-rules:end -->")[0].strip(), "")
+        except (OSError, IndexError):
+            pass
+        named = sorted({m for m in re.findall(r"TEST(?:_F)?\((\w+),\s*(\w+)\)", spec) if m[1] != "Name"})
+        scen = sorted({n for n in re.findall(r'SCENARIO\("([^"]+)"\)', spec) if n != "area/name"})
         self.req_tests = [(s, n) for s, n in named if not self.in_base(rf"TEST(_F)?\({s}, *{n}\)")]
         self.req_scen = [n for n in scen if not self.in_base(f'SCENARIO\\("{n}"')]
         self.wants_new = bool(self.req_tests or self.req_scen) or (
-            not named and not scen and bool(re.search(r"TEST|SCENARIO|\bdef test_|unittest", self.spec)))
+            not named and not scen and bool(re.search(r"TEST|SCENARIO|\bdef test_|unittest", spec)))
         self.stats = {"steps": 0, "tests": 0, "edits": 0, "edit_errors": 0, "out_of_scope": 0, "tool_errors": 0,
                       "prompt_tokens": 0, "completion_tokens": 0, "model_s": 0.0, "test_s": 0.0, "finished": False,
                       "summary": "", "stop": ""}
