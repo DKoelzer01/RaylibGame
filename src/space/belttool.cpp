@@ -268,6 +268,8 @@ const ConduitPlaceResult& BeltTool_PlannedCheck() { return plannedCheck; }
 
 bool BeltTool_On() { return buildTool.active && beltMode && buildTool.part == (int)PartType::Conveyor; }
 
+bool BeltTool_Dragging() { return drag.on; } // (#3997)
+
 void BeltTool_ForgetWorld() {
     drag = Drag{}; hover = Hover{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{};
     planPlot = nullptr; planBody = nullptr; benchShow = nullptr;

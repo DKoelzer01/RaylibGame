@@ -20,6 +20,7 @@ class Plot;
 struct PlayerInput;
 
 bool BeltTool_On();      // build mode, the conveyor selected, belts chosen
+bool BeltTool_Dragging(); // (#3997) true while a belt drag is in progress
 // Once a frame from BuildTool_Update. True while the crosshair is on a belt (or a run is being dragged): LMB is the belt
 // tool's then, so the part break is skipped.
 bool BeltTool_Update(Scene& world, const PlayerInput& in);
