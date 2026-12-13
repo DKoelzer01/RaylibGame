@@ -31,9 +31,9 @@ wrong spec or diff comes back as a new envelope of the same kind whose Known sec
 is resubmitted from its saved spec); a second miss goes to the requester's coordinator.
 - **build** (the default flow): the delegate reads the pinned code, writes the spec chunks (section 1 size limits, chunk
   rules in tools/llm-bench/worker-rules.md section 3), runs `spec_lint` and queues them as ONE code_worker batch
-  (section 2). It does not stop for a check between spec and queue. A task too big for one envelope is split by the
-  requester into several `build` envelopes, each queueing its own batch (later ones may base on an earlier job's result
-  commit sha). **Split by file (user 2026-12-11, #3627):** give chunks disjoint file sets wherever the work allows;
+  (section 2). It does not stop for a check between spec and queue. A task too big for one envelope is split into
+  several `build` envelopes, each queueing its own batch (later ones may base on an earlier job's result commit sha):
+  by the requester up front, or by the delegate itself as a split plan (section 2, "Split plans"). **Split by file (user 2026-12-11, #3627):** give chunks disjoint file sets wherever the work allows;
   chunks of one batch that share a file run one after another, independent ones run side by side.
 - **investigate** (a `build` or `triage` envelope whose Goal is a question, user 2026-12-11, #3627): "why does X
   happen" work. The delegate reads the code with the lookups, may queue probe or scenario jobs (budget as given) and
@@ -100,11 +100,32 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
    batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
    delegate with a sharper envelope.
 
+### Split plans (user, 2026-12-13)
+After step 2, a **top-level** `build` delegate checks whether the task fits one batch. It splits when the work needs
+more than 3 chunks or more than 6 jobs, or holds several independent parts (separate behaviours, separate file sets
+that could merge on their own). It does **not** split when:
+- the envelope says `no-split` (in Constraints), or
+- it is itself a part (its prompt says "part of <parent>"; a part never splits again: if it still does not fit, it
+  reports `escalated`), or
+- the pieces must land together (one would break the build or a test without the other): that is one part, or an
+  escalation if it is still too big.
+
+To split, write 2-4 parts to `out/split/1.md`, `out/split/2.md`, ... Each part is a full envelope (section 1: Task,
+base, issue, kind, Goal, Known, Constraints, Escalate when, reading cap, budget) plus:
+```
+## Owns
+- <path>          (every file this part may change; no file in two parts)
+```
+Order the parts so a later part that needs an earlier one's code says so in Known ("bases on part 1's result").
+Then write REPORT.md with `status: split`, one line per part under "Done" (`<n>: <task line> - owns <files>`),
+"New facts learned" as usual (proposed with `kb_propose`, since there is no batch), and stop. It writes no specs
+and queues no jobs. A part does only its own Goal and changes only its Owns files.
+
 ## 3. The report (delegate -> coordinator)
 
 ```
 # Report: <task line>
-status: queued | partial | blocked | escalated
+status: queued | split | partial | blocked | escalated
 ## Done
 What changed, branch or job ids, the tests that now pass (names), evidence.
 ## Jobs
