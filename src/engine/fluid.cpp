@@ -5696,6 +5696,44 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
 }
 
+// (#747): the trim must leave the state hash equal.
+TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
+    auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        setenv("RAYLIBGAME_FLUID_RING_TRIM", trim ? "1" : "0", 1);
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[2];
+        for (int bi = 0; bi < 2; ++bi) { // stacked: bs[1] above bs[0]
+            auto up = std::make_unique<Brick>(); up->bk = bi;
+            bs[bi] = up.get(); s.bricks[Key(0, 0, bi)] = std::move(up);
+        }
+        for (int i = 0; i < B3; ++i) { bs[0]->fill[i] = 255; bs[0]->flags[i] = 0; }
+        bs[1]->statSet = true; bs[1]->statKinds = 0; bs[1]->statSolid = 0; bs[1]->changed = false;
+        bs[1]->active = false; // the ring candidate: pass 1 skips it, RunsBeside(*bs[1], 5) is false
+        bs[0]->nbr[5] = bs[1]; bs[1]->nbr[4] = bs[0]; // 5 up, 4 down
+        bs[0]->ready = true; bs[0]->active = true; bs[1]->ready = true;
+        sites.push_back(std::move(site));
+        const long long p0 = cpuRingPacked, t0 = cpuRingTrimmed;
+        const uint64_t h0 = Fluid::StateHash();
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 2; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h1 = Fluid::StateHash();
+        hh = { h0, h1 }; p = cpuRingPacked - p0; t = cpuRingTrimmed - t0;
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    };
+    std::array<uint64_t, 2> off{}, on{};
+    long long pOff = 0, tOff = 0, pOn = 0, tOn = 0;
+    run(false, off, pOff, tOff);
+    run(true, on, pOn, tOn);
+    unsetenv("RAYLIBGAME_FLUID_RING_TRIM");
+    EXPECT_EQ(off[0], on[0]) << "hash equal with the trim on";
+    EXPECT_EQ(off[1], on[1]) << "after 30 ticks";
+    EXPECT_LE(pOn, pOff) << "ring packed on <= off";
+    EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
+}
+
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
 // the switch adds no clock, no per-cell timer and no order of its own.
 TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
