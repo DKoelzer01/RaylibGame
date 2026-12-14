@@ -114,6 +114,11 @@ SCENARIO("net/milestone-hand-in") {
             if (c.t - S.t0 > 5.0) c.fail(TextFormat("hand-in did not run (plates %d, bob %s)", Have("steel_plate"), NetClient_StateName(S.bob.state)));
             return false;
         }
+        if (!Heard(S.bob, "Tier 3 milestone")) { // the completed line is still on the wire when the plates vanish on the host
+            c.waitingFor("the completed line as chat");
+            if (c.t - S.t0 > 5.0) c.fail("the completed line did not come back as chat within 5 s");
+            return false;
+        }
         c.check("the lab took his 50 steel plates", Have("steel_plate") == 0);
         c.check("tier 3 line 0 latched in his team's research", Research_Team(S.bobTeam).milestoneDone.count({ 3, 0 }) == 1);
         c.check("the completed line came back as chat", Heard(S.bob, "Tier 3 milestone"));
