@@ -854,6 +854,7 @@ int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.ta
 int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
 void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
 bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
+bool SceneTarget_TaaResetPending() { return S.taaResetPending; }
 Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
 const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
 bool SceneTarget_TaaMode() { return S.taaMode; }
@@ -1193,5 +1194,14 @@ TEST(SceneTargetTonemap, SetTonemapClampsToTheShaderModeRange) {
     EXPECT_EQ(SceneTarget_Tonemap(), 5);
     SceneTarget_SetTonemap(2);
     EXPECT_EQ(SceneTarget_Tonemap(), 2);
+}
+
+TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
+    SceneTarget_ResetHistory();
+    EXPECT_TRUE(SceneTarget_TaaResetPending());
+    const Taa::Pose cur{};
+    SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
+    EXPECT_FALSE(SceneTarget_TaaResetPending());
+    EXPECT_FALSE(SceneTarget_TaaHistoryValid());
 }
 #endif
