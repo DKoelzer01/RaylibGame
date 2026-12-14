@@ -29,10 +29,13 @@
 
 #include <raylib.h>
 #include "dvec3.h"
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Scene;
@@ -144,6 +147,24 @@ namespace Fluid {
     // (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash: sites sorted by
     // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
     uint64_t StateHash();
+
+    struct FluidSnapshot {
+        struct FaceFlow { float x, y, z, w; }; struct LostCell { uint16_t cell; uint8_t units, kind; };
+        struct Brick {
+            int bi, bj, bk;
+            std::array<uint8_t, 4096> fill, flags, target, shut, check;
+            bool ready, keepFill, displace, basin, reach, active, settled;
+            int idle, cpuFarAge; long long checkStep, flatSince; int sinkRelease, blockRelease, blocked;
+            uint32_t cpuMask[4]; std::array<uint64_t, 64> soil;
+            std::vector<LostCell> lost; std::vector<int16_t> carry; std::vector<int32_t> press; std::vector<FaceFlow> faces;
+        };
+        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; };
+        struct Release { int ci, cj, piece, upPiece, peakBlocked; float r, natQ, share; Vector3 centre, down; double sinkUnits; };
+        struct Site { uint64_t body; int index; Vector3 origin, e, n, u; std::vector<Brick> bricks; std::vector<Spring> springs; std::vector<Release> releases; };
+        uint64_t body; long long stepCount; std::vector<Site> sites; std::vector<std::pair<int, float>> riverCur, riverSet;
+    };
+    std::shared_ptr<const FluidSnapshot> Capture(uint64_t bodyId);
+    void Restore(std::shared_ptr<const FluidSnapshot> snap);
 
     struct Stats {
         int sites = 0, bricks = 0, activeBricks = 0, basinBricks = 0, settled = 0; // basinBricks: holding a pond's (finite) water

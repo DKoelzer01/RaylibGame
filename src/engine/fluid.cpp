@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -5013,6 +5014,46 @@ uint64_t Fluid::StateHash() {
     uint64_t h = 1469598103934665603ull;
     for (const auto& [key, sh] : bySite) for (uint64_t v : { key.first, (uint64_t)key.second, sh }) h = F(h, v);
     return h;
+}
+
+// (#333, lockstep step 2): the CPU water state of one body as an immutable copy the caller holds, under simMx between
+// ticks (as Save): every field the step reads back, so Restore can put the sim into this state. No save-format change.
+std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
+    WaitIdle();
+    std::lock_guard<std::mutex> lock(simMx);
+    auto snap = std::make_shared<Fluid::FluidSnapshot>(); snap->body = bodyId; snap->stepCount = stepCount;
+    for (const auto& sp : sites) {
+        if (sp->body != bodyId) continue;
+        assert(sp->pending.empty() && sp->owed.empty());
+        Fluid::FluidSnapshot::Site ss;
+        ss.body = sp->body; ss.index = sp->index; ss.origin = sp->origin; ss.e = sp->e; ss.n = sp->n; ss.u = sp->u;
+        for (const auto& kv : sp->bricks) {
+            const Brick& b = *kv.second; Fluid::FluidSnapshot::Brick sb;
+            sb.bi = b.bi; sb.bj = b.bj; sb.bk = b.bk; sb.fill = b.fill; sb.flags = b.flags; sb.target = b.target;
+            sb.shut = b.shut; sb.check = b.check;
+            sb.ready = b.ready; sb.keepFill = b.keepFill; sb.displace = b.displace; sb.basin = b.basin; sb.reach = b.reach;
+            sb.active = b.active; sb.settled = b.settled; sb.idle = b.idle; sb.cpuFarAge = b.cpuFarAge; sb.checkStep = b.checkStep;
+            sb.flatSince = b.flatSince; sb.sinkRelease = b.sinkRelease; sb.blockRelease = b.blockRelease; sb.blocked = b.blocked;
+            for (int i = 0; i < 4; ++i) sb.cpuMask[i] = b.cpuMask[i];
+            for (const Brick::Lost& o : b.lost) sb.lost.push_back({ o.cell, o.units, o.kind });
+            sb.carry = b.carry; sb.press = b.press; sb.soil = b.soil;
+            for (const FluidKernel::Vec4& f : b.faces) sb.faces.push_back({ f.x, f.y, f.z, f.w });
+            ss.bricks.push_back(std::move(sb));
+        }
+        for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStep; q.head = p.head; q.acc = p.acc;
+            q.rel = p.rel; q.scale = p.scale;
+            ss.springs.push_back(q);
+        }
+        for (const Site::Release& r : sp->releases) { Fluid::FluidSnapshot::Release q;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQ;
+            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            ss.releases.push_back(q);
+        }
+        snap->sites.push_back(std::move(ss));
+    }
+    if (const RiverNetwork* net = RiversOf(bodyId)) net->flowState(snap->riverCur, snap->riverSet);
+    return snap;
 }
 
 void Fluid::Load(FILE* f, uint64_t bodyId) {
