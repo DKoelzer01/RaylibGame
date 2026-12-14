@@ -20,6 +20,16 @@ struct TraderRecord {
 };
 // One earlier exchange of a wire2 history (#3104): d = user turn, reply = assistant reply.
 struct TraderTurn { std::string d; std::string reply; };
+// An in-progress trade conversation (#3104): the wire2 history so far, completed player turns and
+// the current deal. round counts completed player turns, capped at 3 (the wire2 "round: r/3" max).
+struct Trader_Conversation {
+    std::vector<TraderTurn> history;
+    int round = 0;
+    std::string deal = "none";
+};
+// Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
+// oldest), then round = min(round + 1, 3).
+void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, const std::string& reply);
 // Parses the stock file: skip blank lines and lines starting with '#'. "trader <name>" exactly once,
 // name non-empty. "item <id> <price> <qty>" exactly 4 tokens, price 1..99999, qty 1..999,
 // no duplicate item id. false + *err (short reason) on any violation or unreadable file.
@@ -71,3 +81,10 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
 TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems,
                                   const std::string& playerLine, TraderReply* reply);
+
+// Conversation overload (#3104): the request carries conv's history, round and deal; after a
+// non-fallback reply the exchange (sent sanitized turn d, model reply) is recorded in conv.
+// A fallback or refusal records nothing.
+TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
+                                  Trader_Conversation& conv, int64_t* playerCopper,
+                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply);
