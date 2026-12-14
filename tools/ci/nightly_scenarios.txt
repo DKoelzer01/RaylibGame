@@ -23,6 +23,7 @@ render/picture-sanity-night # [L&G, until 2026-12-24] #3519 TIMEOUT on the serve
 light/flare-cave           # [L&G, until 2026-12-24] #3519 TIMEOUT waiting for an idle world (9/20 pass); 600 s
 render/taa-resolve         # [L&G, until 2026-12-24] #3519 the "converged" checks fail on the server GPU (0/1); 580 s
 fluid/luna-pour            # [UI/UX, until 2026-12-28] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
+creatures/arena-sentinel   # [Coordinator, until 2026-12-28] #4303 "darts shot in 9 s" 1/10 on the hosted null-GL shards (thin-margin count check, 18/20 self-hosted)
 
 # Over 100 s (the rest of the 22: 4,121 s of the 6,718 s total; the quarantined ones above are among them)
 frames/still               # 608
