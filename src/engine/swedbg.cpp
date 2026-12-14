@@ -16,12 +16,17 @@ static bool g_seam = false;
 
 bool Active() { return EnvFlag("RAYLIBGAME_SWE_DEBUG"); }
 
+static constexpr int kMaxDebugQuads = 16384; // uint16_t indices cap: 16384 quads * 4 verts = 65536 max base
+static int g_skippedQuads = 0; // wet columns skipped past the cap; reset each BuildSurfaceQuads call
+
 void BuildSurfaceQuads(const swe::Grid& g, SurfaceQuads* out) {
-    out->pos.clear(); out->nrm.clear(); out->uv.clear(); out->col.clear(); out->idx.clear(); out->wet = 0;
+    out->pos.clear(); out->nrm.clear(); out->uv.clear(); out->col.clear(); out->idx.clear(); out->wet = 0; g_skippedQuads = 0;
 
     for (int j = 0; j < g.ny(); ++j) {
         for (int i = 0; i < g.nx(); ++i) {
             if (g.depthUm(i, j) <= 0) continue;
+
+            if ((int)(out->idx.size() / 6) >= kMaxDebugQuads) { ++g_skippedQuads; continue; } // cap: stop adding quads past 16384
 
             const float dx = g.config().cellMm * 1e-3f;
             const float x0 = i * dx;
@@ -110,9 +115,7 @@ void Draw3D(Scene& world) {
     m.vertices = g_quads.pos.data(); m.normals = g_quads.nrm.data();
     m.texcoords = g_quads.uv.data(); m.colors = g_quads.col.data();
     m.indices = (unsigned short*)g_quads.idx.data();
-    UploadMesh(&m, false); // copies to the GPU; null the CPU pointers (alias g_quads vectors) so UnloadMesh does not RL_FREE them
-    m.vertices = nullptr; m.normals = nullptr;
-    m.texcoords = nullptr; m.colors = nullptr; m.indices = nullptr;
+    UploadMesh(&m, false); // copies to the GPU; the CPU pointers stay alive for DrawMesh below
     BeginShaderMode(ws);
     static int clipLoc = 0, texLoc = 0, occlLoc = 0, hfLoc = 0; // 0 = not fetched (a location 0 just refetches; harmless)
     if (!clipLoc) { clipLoc = GetShaderLocation(ws, "chunkClipMax"); texLoc = GetShaderLocation(ws, "chunkTexOrigin"); occlLoc = GetShaderLocation(ws, "sunOccluder"); hfLoc = GetShaderLocation(ws, "hfMode"); }
@@ -128,6 +131,12 @@ void Draw3D(Scene& world) {
     DrawMesh(m, world.waterMaterial, g_place);
     rlEnableBackfaceCulling();
     EndShaderMode();
+    // raylib DrawMesh draws indexed only if mesh.indices != NULL (rmodels.c:1613,1635) - with indices NULL it draws
+    // plain triangles (wrong geometry); UnloadMesh RL_FREEs CPU pointers when set, so null them before UnloadMesh and
+    // the vector-owned g_quads memory is not freed. This order cannot be unit-tested headlessly (needs a GPU and the
+    // water shader).
+    m.vertices = nullptr; m.normals = nullptr;
+    m.texcoords = nullptr; m.colors = nullptr; m.indices = nullptr;
     UnloadMesh(m);
 }
 
@@ -264,6 +273,27 @@ TEST(SweDbg, QuadIndicesStayInVertexRange) {
     uint16_t maxIdx = 0;
     for (uint16_t v : q.idx) if (v > maxIdx) maxIdx = v;
     EXPECT_EQ((int)maxIdx, vertexCount - 1); // last quad's indices stay in range
+}
+
+TEST(SweDbg, QuadCapStopsAt16384) {
+    swe::Config c;
+    c.nx = 130;
+    c.ny = 130;
+    c.cellMm = 1000;
+    swe::Grid g(c);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i)
+            g.setDepthUm(i, j, 1000000); // 16900 wet columns
+    swedbg::SurfaceQuads q;
+    swedbg::BuildSurfaceQuads(g, &q);
+    EXPECT_EQ(q.wet, 16384);                   // capped: first 16384 wet columns only
+    EXPECT_EQ(q.pos.size(), 16384u * 4u * 3u); // 65536 vertices
+    const int vertexCount = (int)(q.pos.size() / 3);
+    ASSERT_EQ(vertexCount, 65536);
+    uint16_t maxIdx = 0;
+    for (uint16_t v : q.idx) if (v > maxIdx) maxIdx = v;
+    EXPECT_LT((int)maxIdx, vertexCount);       // every index fits uint16_t, stays in range
+    EXPECT_EQ((int)maxIdx, vertexCount - 1);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
