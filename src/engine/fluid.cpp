@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -5015,6 +5016,103 @@ uint64_t Fluid::StateHash() {
     return h;
 }
 
+// (#333, lockstep step 2): the CPU water state of one body as an immutable copy the caller holds, under simMx between
+// ticks (as Save): every field the step reads back, so Restore can put the sim into this state. No save-format change.
+std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
+    WaitIdle();
+    std::lock_guard<std::mutex> lock(simMx);
+    auto snap = std::make_shared<Fluid::FluidSnapshot>(); snap->body = bodyId; snap->stepCount = stepCount;
+    for (const auto& sp : sites) {
+        if (sp->body != bodyId) continue;
+        assert(sp->pending.empty() && sp->owed.empty());
+        Fluid::FluidSnapshot::Site ss;
+        ss.body = sp->body; ss.index = sp->index; ss.origin = sp->origin; ss.e = sp->e; ss.n = sp->n; ss.u = sp->u;
+        for (const auto& kv : sp->bricks) {
+            const Brick& b = *kv.second; Fluid::FluidSnapshot::Brick sb;
+            sb.bi = b.bi; sb.bj = b.bj; sb.bk = b.bk; sb.fill = b.fill; sb.flags = b.flags; sb.target = b.target;
+            sb.shut = b.shut; sb.check = b.check;
+            sb.ready = b.ready; sb.keepFill = b.keepFill; sb.displace = b.displace; sb.basin = b.basin; sb.reach = b.reach;
+            sb.active = b.active; sb.settled = b.settled; sb.idle = b.idle; sb.cpuFarAge = b.cpuFarAge; sb.checkStep = b.checkStep;
+            sb.flatSince = b.flatSince; sb.sinkRelease = b.sinkRelease; sb.blockRelease = b.blockRelease; sb.blocked = b.blocked;
+            for (int i = 0; i < 4; ++i) sb.cpuMask[i] = b.cpuMask[i];
+            for (const Brick::Lost& o : b.lost) sb.lost.push_back({ o.cell, o.units, o.kind });
+            sb.carry = b.carry; sb.press = b.press; sb.soil = b.soil;
+            for (const FluidKernel::Vec4& f : b.faces) sb.faces.push_back({ f.x, f.y, f.z, f.w });
+            ss.bricks.push_back(std::move(sb));
+        }
+        for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStep; q.head = p.head; q.acc = p.acc;
+            q.rel = p.rel; q.scale = p.scale;
+            ss.springs.push_back(q);
+        }
+        for (const Site::Release& r : sp->releases) { Fluid::FluidSnapshot::Release q;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQ;
+            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            ss.releases.push_back(q);
+        }
+        snap->sites.push_back(std::move(ss));
+    }
+    if (const RiverNetwork* net = RiversOf(bodyId)) net->flowState(snap->riverCur, snap->riverSet);
+    return snap;
+}
+
+void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
+    WaitIdle();
+    std::lock_guard<std::mutex> lock(simMx);
+    // Drop the body's sites. The CPU slot table holds raw Brick* that die with them (#3769), so clear it too.
+    for (auto it = sites.begin(); it != sites.end();) {
+        if ((*it)->body == snap->body) it = sites.erase(it); else ++it;
+    }
+    CpuSlotTableClear();
+    stepCount = snap->stepCount; // flatSince/checkStep are absolute values compared against it
+    for (const auto& ss : snap->sites) {
+        auto s = std::make_unique<Site>();
+        s->body = ss.body; s->index = ss.index;
+        s->origin = ss.origin; s->e = ss.e; s->n = ss.n; s->u = ss.u;
+        for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
+            Site::Spring q;
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
+            q.perStep = p.perStep; q.head = p.head; q.acc = p.acc; q.rel = p.rel; q.scale = p.scale;
+            s->springs.push_back(q);
+        }
+        for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
+            Site::Release q;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down;
+            q.natQ = r.natQ; q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share;
+            q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            s->releases.push_back(q);
+        }
+        for (const auto& sb : ss.bricks) { // bricks arrive with their final flags: no Classify, no keepFill reclassification (not Load's)
+            auto up = std::make_unique<Brick>();
+            Brick& b = *up;
+            b.bi = sb.bi; b.bj = sb.bj; b.bk = sb.bk;
+            b.fill = sb.fill; b.flags = sb.flags; b.target = sb.target; b.shut = sb.shut; b.check = sb.check;
+            b.ready = sb.ready; b.keepFill = sb.keepFill; b.displace = sb.displace; b.basin = sb.basin; b.reach = sb.reach;
+            b.active = sb.active; b.settled = sb.settled; b.idle = sb.idle; b.cpuFarAge = sb.cpuFarAge;
+            b.checkStep = sb.checkStep; b.flatSince = sb.flatSince;
+            b.sinkRelease = sb.sinkRelease; b.blockRelease = sb.blockRelease; b.blocked = sb.blocked;
+            for (int i = 0; i < 4; ++i) b.cpuMask[i] = sb.cpuMask[i];
+            for (const auto& o : sb.lost) b.lost.push_back({ o.cell, o.units, o.kind }); // vector order, as captured
+            b.carry = sb.carry; b.press = sb.press; b.soil = sb.soil;
+            for (const auto& f : sb.faces) b.faces.push_back({ f.x, f.y, f.z, f.w });
+            b.upload = true; // the next CPU tick packs cells, faces, carry, press and cpuMask from the brick (:3066)
+            s->bricks[Key(b.bi, b.bj, b.bk)] = std::move(up);
+        }
+        // Rebuild the nbr wiring as Site::ensure does (:328-330): offsets -x +x -y +y -z +z, both directions.
+        const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+        for (auto& kv : s->bricks) {
+            Brick& b = *kv.second;
+            for (int f = 0; f < 6; ++f)
+                if (Brick* o = s->find(b.bi + d[f][0], b.bj + d[f][1], b.bk + d[f][2])) { b.nbr[f] = o; o->nbr[f ^ 1] = &b; }
+        }
+        cpuNbrDirty = true; // as Site::ensure (:331)
+        sites.push_back(std::move(s));
+    }
+    // River flow (#656): empty vectors must not build the network (#737), as Load (:5090).
+    if (!snap->riverCur.empty() || !snap->riverSet.empty())
+        if (const RiverNetwork* net = RiversOf(snap->body)) net->setFlowState(snap->riverCur, snap->riverSet);
+}
+
 void Fluid::Load(FILE* f, uint64_t bodyId) {
     int n = 0;
     if (fscanf(f, " water %d", &n) != 1) return;
@@ -6599,6 +6697,49 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], b[1]) << "and after 30 CPU ticks";
     EXPECT_NE(a[0], c[0]) << "one changed cell differs";
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
+}
+
+// (#333): Capture -> 30 ticks -> Restore into an identically rebuilt rig -> 30 ticks reproduces the hash.
+TEST(FluidSnapshot, RoundTripRestoresStateHash) {
+    auto rig = [](Brick* out[3]) { // rig pattern as FluidStateHash
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            out[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        Brick* bs[3] = { out[0], out[1], out[2] };
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+    };
+    auto tick30 = [](Brick* bs[3]) { // the rig clears changed on every brick before each tick
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+    };
+    Brick* a[3];
+    rig(a);
+    tick30(a);
+    auto snap = Fluid::Capture(0); // the rig's Site body is 0
+    tick30(a);
+    const uint64_t hA = Fluid::StateHash();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    Brick* b[3];
+    rig(b);
+    tick30(b);
+    Fluid::Restore(snap); // clears the slot table itself; b[] and the old site are gone with it
+    Site& s = *sites.back(); // the restored site: the only one left
+    for (int t = 0; t < 30; ++t) {
+        for (auto& kv : s.bricks) kv.second->changed = false; // the restored bricks arrive changed = true (the default)
+        CpuTick(3);
+    }
+    const uint64_t hB = Fluid::StateHash();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    EXPECT_EQ(hB, hA) << "Capture/Restore round trip reproduces the state hash";
 }
 
 // (#747): the trim must leave the state hash equal.
