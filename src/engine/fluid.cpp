@@ -6791,6 +6791,88 @@ TEST(FluidSnapshot, RoundTripRestoresStateHash) {
     EXPECT_EQ(hB, hA) << "Capture/Restore round trip reproduces the state hash";
 }
 
+// (#333 step 2) tests; rig as FluidSnapshot.
+namespace {
+struct StampRig {
+    std::unique_ptr<Site> site; Brick* bs[3];
+    StampRig() {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        site = std::make_unique<Site>(); Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+    }
+    ~StampRig() { gCpuSlots = false; CpuSlotTableClear(); sites.pop_back(); }
+    void StepTick() { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(1); }
+};
+void StampReset() { gStampRingFill = 0; gStampLagging = false; gStampMismatch = 0; for (auto& e : gStampRing) e = { -1, 0 }; }
+uint64_t HostHashAt40() { // host world after 40 ticks
+    StampRig rig; gLockstepLast = 0;
+    for (long long t = 1; t <= 40; ++t) { rig.StepTick(); gLockstepLast = t; }
+    return Fluid::StateHash();
+}
+}
+
+TEST(FluidStampClock, BehindClientStepToTickMatchesAnUninterruptedRun) {
+    StampReset();
+    const long long T = 80;
+    uint64_t hStart = 0, hRun = 0;
+    { StampRig rig; gLockstepLast = 0; hStart = Fluid::StateHash();
+      for (long long t = 1; t <= T; ++t) { rig.StepTick(); gLockstepLast = t; }
+      hRun = Fluid::StateHash(); }
+    EXPECT_NE(hRun, hStart) << "the rig must move: not vacuous";
+    StampReset();
+    { StampRig rig; gLockstepLast = 0;
+      Fluid::StepToTick(T); // within the 200 cap
+      EXPECT_EQ(Fluid::LockstepTick(), T); EXPECT_FALSE(gStampLagging);
+      EXPECT_EQ(Fluid::StateHash(), hRun); }
+}
+
+TEST(FluidStampClock, AheadClientComparesFromTheRingAndStaysEqual) {
+    StampReset();
+    const uint64_t hHost40 = HostHashAt40();
+    { StampRig rig; gLockstepLast = 0; // client ahead: ring holds 40, 80
+      Fluid::StepToTick(80);
+      EXPECT_EQ(gStampRingFill, 2);
+      EXPECT_EQ(Fluid::NoteStamp(40, hHost40), Fluid::StampResult::Equal);
+      EXPECT_EQ(Fluid::MismatchCount(), 0);
+      EXPECT_EQ(Fluid::LockstepTick(), 80); // a ring hit must not step
+    }
+}
+
+TEST(FluidStampClock, OneCorruptCellGivesMismatchAndCountsOnce) {
+    StampReset();
+    const uint64_t hHost40 = HostHashAt40();
+    { StampRig rig; gLockstepLast = 0;
+      rig.bs[1]->flags[Idx(0, 0, 0)] |= kSolid; rig.bs[1]->fill[Idx(0, 0, 0)] = 200; // one cell desynced (solid, hashed)
+      EXPECT_EQ(Fluid::NoteStamp(40, hHost40), Fluid::StampResult::Mismatch); // behind: step to 40 and compare
+      EXPECT_EQ(Fluid::MismatchCount(), 1);
+      EXPECT_EQ(Fluid::LockstepTick(), 40);
+      EXPECT_NE(gStampRing[0].hash, hHost40); // must change the hash
+    }
+}
+
+TEST(FluidStampClock, TickOlderThanTheRingWantsResync) {
+    StampReset();
+    { StampRig rig; gLockstepLast = 0;
+      Fluid::StepToTick(200); // records 40..200
+      Fluid::StepToTick(360); // ring keeps the last 8 of nine
+      EXPECT_EQ(gStampRingFill, 8);
+      EXPECT_EQ(gStampRing[0].tick, 80); // tick 40 pushed out
+      EXPECT_FALSE(gStampLagging);
+      EXPECT_EQ(Fluid::NoteStamp(40, 1), Fluid::StampResult::ResyncWant);
+      EXPECT_EQ(Fluid::MismatchCount(), 0); // not a mismatch
+    }
+}
+
 // (#747): the trim must leave the state hash equal.
 TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
