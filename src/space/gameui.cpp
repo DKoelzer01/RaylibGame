@@ -281,11 +281,23 @@ static bool cursorCredited = false;
 static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
-    if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+    InvSlot left; // (#3500) what did not fit: dropped at the feet, not deleted
+    if (cursorStack.hasData()) {
+        if (inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited) < 0) left = cursorStack; // (#1446) one item, record and all
+    } else {
+        const double rem = inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+        if (rem > 0.0) { left = cursorStack; left.centi = (int64_t)llround(rem * 100.0); }
+    }
     --inventory.muted;
-    cursorStack = InvSlot{};
-    cursorCredited = false;
+    if (left.empty()) { cursorStack = InvSlot{}; cursorCredited = false; return; }
+    // (#3500) The rest drops as a pile at the feet (as DropCursor does, gameui.cpp:301-309); if it cannot drop (fly
+    // mode, no body) it stays on the cursor. Either way nothing was lost: clear overflowed so the game does not toast
+    // "Inventory full: some items were lost" (gameui.cpp:2631).
+    inventory.overflowed = false;
+    if (Combat_Drop(LocalSession(), left)) {
+        cursorStack = InvSlot{}; cursorCredited = false;
+        Audio_Play(Sfx::Pickup, 0.4f, 0.6f); // as DropCursor
+    } else cursorStack = left;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
 // back out until another goes in or the window closes. A click outside the window drops the held stack (right-click:
