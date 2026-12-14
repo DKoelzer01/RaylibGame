@@ -5056,6 +5056,63 @@ std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
     return snap;
 }
 
+void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
+    WaitIdle();
+    std::lock_guard<std::mutex> lock(simMx);
+    // Drop the body's sites. The CPU slot table holds raw Brick* that die with them (#3769), so clear it too.
+    for (auto it = sites.begin(); it != sites.end();) {
+        if ((*it)->body == snap->body) it = sites.erase(it); else ++it;
+    }
+    CpuSlotTableClear();
+    stepCount = snap->stepCount; // flatSince/checkStep are absolute values compared against it
+    for (const auto& ss : snap->sites) {
+        auto s = std::make_unique<Site>();
+        s->body = ss.body; s->index = ss.index;
+        s->origin = ss.origin; s->e = ss.e; s->n = ss.n; s->u = ss.u;
+        for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
+            Site::Spring q;
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
+            q.perStep = p.perStep; q.head = p.head; q.acc = p.acc; q.rel = p.rel; q.scale = p.scale;
+            s->springs.push_back(q);
+        }
+        for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
+            Site::Release q;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down;
+            q.natQ = r.natQ; q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share;
+            q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            s->releases.push_back(q);
+        }
+        for (const auto& sb : ss.bricks) { // bricks arrive with their final flags: no Classify, no keepFill reclassification (not Load's)
+            auto up = std::make_unique<Brick>();
+            Brick& b = *up;
+            b.bi = sb.bi; b.bj = sb.bj; b.bk = sb.bk;
+            b.fill = sb.fill; b.flags = sb.flags; b.target = sb.target; b.shut = sb.shut; b.check = sb.check;
+            b.ready = sb.ready; b.keepFill = sb.keepFill; b.displace = sb.displace; b.basin = sb.basin; b.reach = sb.reach;
+            b.active = sb.active; b.settled = sb.settled; b.idle = sb.idle; b.cpuFarAge = sb.cpuFarAge;
+            b.checkStep = sb.checkStep; b.flatSince = sb.flatSince;
+            b.sinkRelease = sb.sinkRelease; b.blockRelease = sb.blockRelease; b.blocked = sb.blocked;
+            for (int i = 0; i < 4; ++i) b.cpuMask[i] = sb.cpuMask[i];
+            for (const auto& o : sb.lost) b.lost.push_back({ o.cell, o.units, o.kind }); // vector order, as captured
+            b.carry = sb.carry; b.press = sb.press; b.soil = sb.soil;
+            for (const auto& f : sb.faces) b.faces.push_back({ f.x, f.y, f.z, f.w });
+            b.upload = true; // the next CPU tick packs cells, faces, carry, press and cpuMask from the brick (:3066)
+            s->bricks[Key(b.bi, b.bj, b.bk)] = std::move(up);
+        }
+        // Rebuild the nbr wiring as Site::ensure does (:328-330): offsets -x +x -y +y -z +z, both directions.
+        const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+        for (auto& kv : s->bricks) {
+            Brick& b = *kv.second;
+            for (int f = 0; f < 6; ++f)
+                if (Brick* o = s->find(b.bi + d[f][0], b.bj + d[f][1], b.bk + d[f][2])) { b.nbr[f] = o; o->nbr[f ^ 1] = &b; }
+        }
+        cpuNbrDirty = true; // as Site::ensure (:331)
+        sites.push_back(std::move(s));
+    }
+    // River flow (#656): empty vectors must not build the network (#737), as Load (:5090).
+    if (!snap->riverCur.empty() || !snap->riverSet.empty())
+        if (const RiverNetwork* net = RiversOf(snap->body)) net->setFlowState(snap->riverCur, snap->riverSet);
+}
+
 void Fluid::Load(FILE* f, uint64_t bodyId) {
     int n = 0;
     if (fscanf(f, " water %d", &n) != 1) return;
