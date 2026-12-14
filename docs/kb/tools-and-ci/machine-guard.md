@@ -30,7 +30,7 @@ with `machine-guard-classify.ps1:Get-MachineGuardKind` and refuses (exit 2, with
 2. A run while another run of this session is still going: one at a time, subagents included. A command that
    contains `SLOT_PARALLEL=1` is let through (host plus client tests). `Select-MgBusyRuns` ignores processes that
    have exited and the user's own playtest `game.exe` in the main checkout.
-3. A build during someone else's quiet window (`tools/slot.sh quiet-other`).
+3. A build during someone else's quiet window (`tools/slot.sh quiet-other`). A quiet hold that is this session's (its subagent working in another worktree, #4154) does not count: `Test-HoldIsThisSession` decides, as for runs.
 
 **Let through:** a session with `CLAUDE_LOCAL=1` (local mode, #2929). The hook fails open: if it cannot parse its
 input or find `slot.sh`, the command runs.
