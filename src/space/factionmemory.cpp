@@ -82,4 +82,28 @@ TEST(FactionMemory, WitnessRadius) {
     EXPECT_EQ(FactionMemory_Witnesses(cands, 10.0f), one);
     EXPECT_TRUE(FactionMemory_Witnesses({}).empty());
 }
+
+TEST(FactionMemory, DecayHalvesAtHalfLife) {
+    FactionMemory m;
+    HabitCounts h; h.heavy = 4; h.dodge = 2;
+    FactionMemory_Record(m, 1, 10.0, 1.0f, h);
+    FactionMemory_Decay(m, 10.0 + kFactionMemHalfLifeDays);
+    PlayerMemory* p = FactionMemory_Find(m, 1);
+    ASSERT_NE(p, nullptr);
+    EXPECT_FLOAT_EQ(p->heavy, 2.0f);
+    EXPECT_FLOAT_EQ(p->dodge, 1.0f);
+    EXPECT_FLOAT_EQ(p->aggression, 0.75f); // halfway from 1.0 back to 0.5
+    EXPECT_EQ(p->fights, 1);
+}
+
+TEST(FactionMemory, DecayDropsBelowFloor) {
+    FactionMemory m;
+    HabitCounts h; h.light = 1;
+    FactionMemory_Record(m, 1, 0.0, 1.0f, h);
+    FactionMemory_Record(m, 2, 99.0, 1.0f, h);
+    FactionMemory_Decay(m, 100.0); // player 1: 0.5^20 < 0.01, dropped; player 2: 1 day old, kept
+    EXPECT_EQ(FactionMemory_Find(m, 1), nullptr);
+    EXPECT_NE(FactionMemory_Find(m, 2), nullptr);
+    EXPECT_EQ(m.entries.size(), 1u);
+}
 #endif

@@ -31,5 +31,6 @@ std::vector<int> FactionMemory_Witnesses(const std::vector<FightWitness>& cands,
 void FactionMemory_Record(FactionMemory& m, uint64_t playerId, double nowDays, float aggression, const HabitCounts& h);
 // Exponential decay: habits *= w, aggression moves w of the way to 0.5, w = 0.5^(max(0, nowDays-lastSeenDays)/halfLifeDays);
 // fights unchanged; records with w < kFactionMemDecayFloor are dropped.
+// Not idempotent (lastSeenDays is not advanced): call once per load/step, not every frame.
 void FactionMemory_Decay(FactionMemory& m, double nowDays, double halfLifeDays = kFactionMemHalfLifeDays);
 #endif
