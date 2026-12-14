@@ -160,11 +160,14 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
         if (ni < 0 || nj < 0 || ni >= cfg.nx || nj >= cfg.ny) return cfg.edge[side] != Edge::Wall;
         return std::max(b[k], b[idx(ni, nj)]) < surf;
     };
-    // the column's velocity is the mean of its two faces': raise both by M / h (one open face takes all of it)
+    // A face's momentum control volume holds half of each column beside it, so M is shared between the open faces:
+    // both get M / (2 h), one open face takes all of it, M / h. (Raising the column's mean velocity by M / h, i.e.
+    // 2 M / h on a single open face, double-counted against the faces' upwind advection: at E's pool outflow the seam
+    // column sat 11 mm under its downstream neighbours, the pressure that held back the extra momentum, #4176.)
     auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
         if (mom == 0 || (!oLo && !oHi)) return;
-        i128 n = (i128)mom * (oLo && oHi ? 1 : 2);       // rounded half away from zero (mirror symmetric)
-        int64_t du = (int64_t)(n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d));
+        const i128 n = mom, dd = (i128)d * (oLo && oHi ? 2 : 1); // rounded half away from zero (mirror symmetric)
+        int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
         if (oLo) lo = std::max(-vmax, std::min(vmax, lo + du));
         if (oHi) hi = std::max(-vmax, std::min(vmax, hi + du));
     };

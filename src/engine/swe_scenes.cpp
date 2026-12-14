@@ -6,8 +6,13 @@
 //   G  a two-storey flood: a 2D flood rises round a building (3D: door, stairwell, upper windows) and fills it
 //   H  a U-bend under a rock wall joins two 2D pools at different levels; they meet at the level the volume allows
 // Every scene checks exact mass and the seam ledger at every substep, the step at the seam (2D surface vs the 3D
-// surface or head in the boundary cell, where both are wet), and its own physics. SweScenes.HashesOneFourEight runs
-// E-H on 1, 4 and 8 threads.
+// volume level, or the head of a capped cell, in the boundary column, where both are wet), and its own physics.
+// The gate (S0: no visible step) is the time-averaged step under 1 cm over a documented window per scene: a seiche
+// or slosh running through the seam averages out, a standing offset does not; the instantaneous step is reported and
+// only bounded. The level on the 3D side is the column's water volume over its footprint, as the 2D depth is (cells
+// under a flowing surface slab run a few mm underfilled within the suction limit, and the slab's top then reads
+// 5-10 mm above the column's water); the top-cell surface step is printed beside it. SweScenes.HashesOneFourEight
+// runs E-H on 1, 4 and 8 threads.
 //
 // Images: set SWE_PROTO_DIR=<dir> (e.g. Z:/claude-media/notes/water/swe-proto) and every scene writes a PNG every
 // 0.5 s of sim time to <dir>/<scene>/ (top view: bed relief, water depth and speed, flow arrows every 2 m, the box
@@ -472,7 +477,7 @@ TEST(SweScenes, E_WaterfallIntoPool) {
 // the sinkhole, which then caught a fraction of it: the chamber took 500 s), a Manning outflow east (normal depth at
 // a 0.1% slope). The box (x 25..34, the channel's width) continues the bed as rock (layers 0-2) but for a 2 x 2
 // sinkhole at x 27-28 over a sealed chamber (layers 0-1 of x 26..33, rock between the chamber and the bed above it).
-// The river pours in, fills the chamber, then flows on over the full sinkhole.
+// The river pours in, fills the chamber, then flows on over the full sinkhole (outflow and step over 440-480 s).
 std::unique_ptr<Scene> SceneF() {
     Config c2 = Cfg2(70, 8);
     c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
@@ -500,7 +505,7 @@ TEST(SweScenes, F_RiverIntoCave) {
     double tFull = -1;
     int64_t out0 = 0, src0 = 0;
     const bool dbg = std::getenv("SWE_SCENE_DEBUG") != nullptr;
-    const int secs = 300;
+    const int secs = 480;                                         // full by ~210 s; the 35 m below fills by ~400 s
     int64_t outPrev = 0;
     RunScene(*sc, secs, secs - 40, [&](int t) {
         int64_t held = 0;
