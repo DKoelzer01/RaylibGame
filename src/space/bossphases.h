@@ -14,6 +14,7 @@ constexpr int kMaxPhases = 16;       // phase-list cap one fight may hold
 constexpr int kShuffleTries = 32;    // shuffles until no two equal phases sit side by side
 constexpr double kMinGap = 2.0;      // s: minimum gap between two consecutive phase starts
 constexpr double kJitterBound = 0.5; // s: +- jitter around each phase's nominal start
+constexpr double kDecayTau = 90.0;   // s: time constant the "how I was beaten" record decays with
 
 // Fisher-Yates with an LCG seeded from `seed` (the constants of Move_RngStep in creatures.h), up to
 // kShuffleTries tries, until no two equal phases are side by side (min-gap rule: the same telegraph
@@ -26,6 +27,18 @@ std::vector<int> ShuffleOrder(const std::vector<int>& phases, uint32_t seed);
 // u in [0,1) from an LCG seeded with `seed` (its own stream). 2*kJitterBound < kMinGap keeps
 // consecutive starts at least kMinGap - 2*kJitterBound apart.
 std::vector<double> PhaseTimes(const std::vector<int>& order, uint32_t seed);
+
+// Counters the player used against the boss (the "how I was beaten" record).
+enum class Counter : uint8_t { Light, Heavy, Parry, Dodge, Block, Count };
+// (#3095) How the player beat this boss: per-counter counts that fade with tau kDecayTau s; not saved yet.
+struct BeatMemory {
+    float n[(int)Counter::Count] = {0.0f}; // per-counter counts (+1 each use, decayed)
+    double last = -1e9;                    // sim time of the last note
+};
+// Decay every count by expf(-(now-last)/kDecayTau) when last is set and now > last, set last = now, then n[(int)c] += 1.
+void Beat_Note(BeatMemory& m, Counter c, double now);
+// The counter with the highest count (tie: the smallest enum value); Counter::Count when every count is under 0.05.
+Counter Beat_Dominant(const BeatMemory& m);
 
 }  // namespace bossphases
 #endif

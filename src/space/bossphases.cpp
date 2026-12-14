@@ -45,6 +45,24 @@ std::vector<double> PhaseTimes(const std::vector<int>& order, uint32_t seed) {
     return times;
 }
 
+void Beat_Note(BeatMemory& m, Counter c, double now) {
+    if (m.last > -1e8 && now > m.last) {
+        const float k = expf((float)(-(now - m.last) / kDecayTau));
+        for (int i = 0; i < (int)Counter::Count; ++i) m.n[i] *= k;
+    }
+    m.last = now;
+    m.n[(int)c] += 1.0f;
+}
+
+Counter Beat_Dominant(const BeatMemory& m) {
+    int best = 0;
+    for (int i = 1; i < (int)Counter::Count; ++i) {
+        if (m.n[i] > m.n[best]) best = i;
+    }
+    if (m.n[best] < 0.05f) return Counter::Count;
+    return (Counter)best;
+}
+
 }  // namespace bossphases
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -105,6 +123,33 @@ TEST(BossPhases, PhaseTimesWithinGapBounds) {
         EXPECT_GE(gap, lo);
         EXPECT_LE(gap, hi);
     }
+}
+
+TEST(BossPhases, BeatDecayFadesOldCounts) {
+    BeatMemory m;
+    Beat_Note(m, Counter::Parry, 0.0);
+    Beat_Note(m, Counter::Light, kDecayTau);
+    EXPECT_FLOAT_EQ(m.n[(int)Counter::Parry], expf(-1.0f));
+    EXPECT_FLOAT_EQ(m.n[(int)Counter::Light], 1.0f);
+}
+
+TEST(BossPhases, BeatDominantIsTheMostUsedCounter) {
+    BeatMemory m;
+    EXPECT_EQ(Beat_Dominant(m), Counter::Count);
+    Beat_Note(m, Counter::Parry, 0.0);
+    Beat_Note(m, Counter::Parry, 0.5);
+    Beat_Note(m, Counter::Parry, 1.0);
+    Beat_Note(m, Counter::Dodge, 1.5);
+    Beat_Note(m, Counter::Block, 2.0);
+    EXPECT_EQ(Beat_Dominant(m), Counter::Parry);
+}
+
+TEST(BossPhases, BeatNoteInPastDoesNotDecay) {
+    BeatMemory m;
+    Beat_Note(m, Counter::Heavy, 10.0);
+    Beat_Note(m, Counter::Heavy, 5.0);
+    EXPECT_FLOAT_EQ(m.n[(int)Counter::Heavy], 2.0f);
+    EXPECT_DOUBLE_EQ(m.last, 5.0);
 }
 
 #endif
