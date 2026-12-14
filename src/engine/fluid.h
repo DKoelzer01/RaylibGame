@@ -166,6 +166,14 @@ namespace Fluid {
     std::shared_ptr<const FluidSnapshot> Capture(uint64_t bodyId);
     void Restore(std::shared_ptr<const FluidSnapshot> snap);
 
+    // (#333 lockstep step 2) The client-side stamp clock.
+    enum class StampResult { Equal, Mismatch, ResyncWant };
+    long long LockstepTick();            // the last lockstep tick the client simulated (-1 before the first)
+    void StepToTick(long long target);   // back-to-back catch-up: one CpuTick(1) per tick, no dropped ticks;
+                                         // at most 200 ticks per call; sets a lagging flag when not reached
+    StampResult NoteStamp(long long tick, uint64_t hostHash); // exactly ONE comparison at exactly `tick`
+    int MismatchCount();                 // NoteStamp calls that returned Mismatch so far
+
     struct Stats {
         int sites = 0, bricks = 0, activeBricks = 0, basinBricks = 0, settled = 0; // basinBricks: holding a pond's (finite) water
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)

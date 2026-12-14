@@ -4527,6 +4527,49 @@ static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep gri
 static long long gLockstepLast = -1;   // the last lockstep tick run
 void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
 
+// (#333 step 2) Stamp ring: the client's hashes at ticks divisible by 40 (~1/s), last K=8, oldest first.
+constexpr int kStampRingK = 8;
+constexpr long long kStampTickEvery = 40;
+constexpr long long kStampMaxCatchUp = 200; // StepToTick's per-call cap
+struct StampEntry { long long tick = -1; uint64_t hash = 0; };
+std::array<StampEntry, kStampRingK> gStampRing;
+int gStampRingFill = 0;     // valid entries gStampRing[0..gStampRingFill-1], oldest first
+bool gStampLagging = false; // StepToTick hit its cap before reaching the target
+int gStampMismatch = 0;     // Mismatch results so far
+static void StampRecordTick(long long tick) { // once tick `tick` has fully run; StateHash does its own WaitIdle+simMx
+    if (tick % kStampTickEvery != 0) return;
+    const uint64_t h = Fluid::StateHash();
+    if (gStampRingFill < kStampRingK) gStampRing[gStampRingFill++] = { tick, h };
+    else { for (int i = 1; i < kStampRingK; ++i) gStampRing[i - 1] = gStampRing[i]; gStampRing[kStampRingK - 1] = { tick, h }; }
+}
+long long Fluid::LockstepTick() { return gLockstepLast; }
+void Fluid::StepToTick(long long target) {
+    gStampLagging = false;
+    long long done = 0;
+    while (gLockstepLast < target) {
+        if (done >= kStampMaxCatchUp) { gStampLagging = true; return; }
+        for (auto& s : sites) for (auto& kv : s->bricks) kv.second->changed = false;
+        CpuTick(1); // CpuTick multiplies n by SubstepScale(): exactly SubstepScale() substeps this tick
+        ++gLockstepLast;
+        StampRecordTick(gLockstepLast);
+        ++done;
+    }
+}
+Fluid::StampResult Fluid::NoteStamp(long long tick, uint64_t hostHash) {
+    for (int i = 0; i < gStampRingFill; ++i) if (gStampRing[i].tick == tick) { // client is ahead
+        if (gStampRing[i].hash == hostHash) return Fluid::StampResult::Equal;
+        ++gStampMismatch; return Fluid::StampResult::Mismatch;
+    }
+    if (tick > gLockstepLast) { // client is behind: catch up to `tick`, hash there
+        StepToTick(tick);
+        if (gStampLagging) return Fluid::StampResult::ResyncWant;
+        if (StateHash() == hostHash) return Fluid::StampResult::Equal;
+        ++gStampMismatch; return Fluid::StampResult::Mismatch;
+    }
+    return Fluid::StampResult::ResyncWant; // older than the ring
+}
+int Fluid::MismatchCount() { return gStampMismatch; }
+
 // (#747) the one line naming the fluid path, printed once at the first tick's decision: the bench report could not
 // prove which path a run took (FLUID_CPU is read once, in Update's decided block).
 static bool gFluidPathPrinted = false;
@@ -4634,7 +4677,8 @@ void Fluid::Update(Scene& world, float dt) {
     JobSystem::tagNext(JobTag::Fluid); WorldJobs().submit(-0.5f, [guard] { RunJob(); guard->ran = true; running = false; });
     // Lockstep (tests): the tick finishes before the frame goes on, so what the frame reads (the published water, Asleep)
     // is a given tick's, not whichever the job reached by then (#814: identical simulations, different measurements).
-    if (lockstep) WaitIdle();
+    // (#333 step 2) the completed tick goes on the stamp ring every 40th, as StepToTick's catch-up does.
+    if (lockstep) { WaitIdle(); if (gLockstepLast % kStampTickEvery == 0) StampRecordTick(gLockstepLast); }
 }
 
 void Fluid::SetFocusSource(std::function<std::vector<Focus>()> source) { gCpuFocusSource = std::move(source); }
