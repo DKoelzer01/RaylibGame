@@ -71,6 +71,7 @@ SCENARIO("water/river-on-ground") {
         };
         int falls = 0, hanging = 0, ledges = 0;
         float worstLip = 0.0f;
+        int nearSteep = 0, nearCut = 0; float worstHang = 0.0f; RiverNetwork::Fall worstFall{};
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
             if (Vector3DotProduct(f.lip, home) < cosReach) continue;
             ++falls;
@@ -92,6 +93,9 @@ SCENARIO("water/river-on-ground") {
                 net->forEachPieceNear(up4, 175.0f, [&](const RiverNetwork::Near& nr) {
                     if (nr.level < f.top - 3.0f) near += TextFormat(" [%.0f m off, water %.1f, half %.1f]", nr.dist, nr.level, nr.halfWidth);
                 });
+                nearSteep += f.drop > std::max(2.0f, 0.4f * f.linkLen) ? 1 : 0;
+                nearCut += near.empty() ? 0 : 1;
+                if (hang > worstHang) { worstHang = hang; worstFall = f; }
                 c.note(TextFormat("  4 m upstream: before water %.1f, river ground %.1f; links within 175 m with water under the top - 3:%s", base,
                                   c.field->riverBankHeight(up4), near.c_str()));
                 c.note(TextFormat("%s fall: top %.1f m, water %.1f m deep, drop %.1f m, at %.2f of a %.0f m link; ground at -20/-12/-4/0/+4 m along it %.1f %.1f %.1f %.1f %.1f; lat %.4f lon %.4f",
@@ -141,6 +145,7 @@ SCENARIO("water/river-on-ground") {
         // #2524: 1.6% on seed 42 while a link's valley went on round its start under the steeper links feeding it; 0 after.
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 0.5);
         c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);
+        printf("scenario: DIAG2847 near-start: falls %d, hanging %d, ledges %d, share %.3f; of hanging+ledges: steep %d, ground cut by a lower link within 175 m %d; worst hang %.2f m at lat %.4f lon %.4f (top %.1f, depth %.1f, drop %.1f, at %.2f of %.0f m)\n", falls, hanging, ledges, falls ? (double)(hanging + ledges) / falls : 0.0, nearSteep, nearCut, worstHang, asinf(worstFall.lip.y) * RAD2DEG, atan2f(worstFall.lip.z, worstFall.lip.x) * RAD2DEG, worstFall.top, worstFall.depth, worstFall.drop, worstFall.t, worstFall.linkLen);
         return true;
     });
 }
