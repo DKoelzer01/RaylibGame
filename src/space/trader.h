@@ -81,3 +81,10 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
 TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems,
                                   const std::string& playerLine, TraderReply* reply);
+
+// Conversation overload (#3104): the request carries conv's history, round and deal; after a
+// non-fallback reply the exchange (sent sanitized turn d, model reply) is recorded in conv.
+// A fallback or refusal records nothing.
+TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
+                                  Trader_Conversation& conv, int64_t* playerCopper,
+                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply);
