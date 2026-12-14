@@ -12,7 +12,7 @@
 
 // The caller has already taken `count` of `item` out of the inventory (or off the cursor), as before. Joined: it is
 // given back here and the server takes it out of the inventory it keeps (the delta then removes it here too).
-void MachineAct_Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, bool fuel = false, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more (a local chest keeps it)
+void MachineAct_Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, bool fuel = false, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more (a local chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
 void MachineAct_Extract(uint64_t bodyId, uint32_t plotId, int part);
 void MachineAct_SetFire(uint64_t bodyId, uint32_t plotId, int part, bool lit); // (#1103) light or put out a campfire. Joined: action 10.
 void MachineAct_SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode); // (#1271 L6c) an assembler: 0 assembles, 1 disassembles. Joined: action 11.

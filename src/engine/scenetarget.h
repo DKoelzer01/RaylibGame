@@ -74,6 +74,7 @@ int SceneTarget_TaaJitter(float& jx, float& jy);    // the last applied offset i
 int SceneTarget_TaaFrameIndex();                    // frames ended since the last reset (the Halton index)
 void SceneTarget_ResetHistory();                    // the next frame has no history: teleport, respawn, load, warp, recorder start
 bool SceneTarget_TaaHistoryValid();                 // this frame's reprojection maps onto a previous frame
+bool SceneTarget_TaaResetPending();                   // (#4223 B3) a reset was asked for and no frame consumed it yet
 Matrix SceneTarget_TaaReprojection();               // this frame's un-jittered clip -> the previous frame's (valid with the flag)
 const Taa::Stored& SceneTarget_TaaPrevious();       // last frame's camera, body-local
 bool SceneTarget_TaaMode();                         // (#3430) the Anti-aliasing mode is TAA (whether or not the resolve could run)
