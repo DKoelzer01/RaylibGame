@@ -6587,6 +6587,50 @@ TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
     EXPECT_EQ(a[1], b[1]) << "film evap keeps lockstep deterministic";
 }
 
+// (#747 step 3) The lake-with-pour rig, 30 ticks, within one tick path: returns {StateHash, fused ticks run}.
+static std::array<uint64_t, 2> OneFanOutRigRun(bool persistent, bool fused) {
+    gCpuSlots = persistent; gCpuLod = false; gCpuFar = false; cpuEvapTick = kEvapEvery - 1; cpuFusedTicks = 0; gOneFanOut = fused;
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    // A few films below the evap depth, as the film-evap test: the fire substep has something to act on.
+    for (int x = 0; x < 4; ++x) bs[2]->fill[Idx(x, 4, 3)] = 10;
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    sites.push_back(std::move(site));
+    for (int t = 0; t < 30; ++t) {
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->changed = false; bs[bi]->active = true; bs[bi]->idle = 0; }
+        CpuTick(3);
+    }
+    const std::array<uint64_t, 2> out = { Fluid::StateHash(), (uint64_t)cpuFusedTicks };
+    gOneFanOut = false; gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    return out;
+}
+
+// (#747 step 3) The fused fan-out changes no cell: the switch off vs on hashes equal within each tick path. The two
+// paths are never compared to each other (they hash differently on this rig, a known open question).
+TEST(FluidOneFanOut, OldPathStateHashUnchangedByTheSwitch) {
+    const std::array<uint64_t, 2> off = OneFanOutRigRun(false, false), on = OneFanOutRigRun(false, true);
+    EXPECT_EQ(off[0], on[0]) << "the fused fan-out changes no cell on the old tick path";
+    EXPECT_EQ(off[1], 0u) << "the old path runs no fused tick";
+    EXPECT_GT(on[1], 0u) << "the switch ran fused ticks";
+}
+
+TEST(FluidOneFanOut, PersistentPathStateHashUnchangedByTheSwitch) {
+    const std::array<uint64_t, 2> off = OneFanOutRigRun(true, false), on = OneFanOutRigRun(true, true);
+    EXPECT_EQ(off[0], on[0]) << "the fused fan-out changes no cell on the persistent tick path";
+    EXPECT_EQ(off[1], 0u) << "the old path runs no fused tick";
+    EXPECT_GT(on[1], 0u) << "the switch ran fused ticks";
+}
+
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
     const std::vector<Fluid::Focus> pa = { { 7, DVec3(200.0, 0.0, 0.0) }, { 7, DVec3(150.0, 0.0, 0.0) } };
     const std::vector<Fluid::Focus> pb = { { 7, DVec3(150.0, 0.0, 0.0) }, { 7, DVec3(200.0, 0.0, 0.0) } };
