@@ -6814,7 +6814,7 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ps->machines[0].in[0] = Stack{};
     InsertInto(chest, meat, 2, false, b);
     TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000); // raw_meat 2 days, lazy fill
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000); // raw_meat 4 days, lazy fill
     // Save round trip
     const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_fresh_test.txt").string();
     FILE* f = fopen(path.c_str(), "w+");
@@ -6832,7 +6832,7 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ApplyLayout(layout);
     ps = FindPlot(9, 5);
     ASSERT_TRUE(ps);
-    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 144000);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000);
     plots.clear(); plotIndexDirty = true;
 }
 
@@ -6855,7 +6855,7 @@ TEST(Factory, ChestRoundTripKeepsFreshness) {
     { std::lock_guard<std::mutex> v(viewMutex); for (const ItemOut& r : results) if (tables.name(r.item & ~kHotItem) == "raw_meat") { f = r.fresh; ++found; } }
     EXPECT_EQ(found, 1);
     EXPECT_GE(f, 2800) << "the 3000 ticks rode the slot out; chest decay is 3 per tick at most";
-    EXPECT_LE(f, 3000) << "not lazy-filled to raw_meat's full 2 days (144000), not untracked (-1)";
+    EXPECT_LE(f, 3000) << "not lazy-filled to raw_meat's full 4 days (288000), not untracked (-1)";
     Factory::Stop();
     plots.clear(); plotIndexDirty = true;
     { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
