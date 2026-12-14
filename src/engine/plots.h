@@ -221,7 +221,8 @@ public:
     bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
     // (#3405 M12) The open share (0..1) of the sky above a micro cell: the same rays buildSection probes a part face with,
     // from the cell's centre, so bits under a roof read dim. Cached per cell; markDirty drops the entries a part edit shades.
-    mutable std::unordered_map<Int3, float> microSkyCache;
+    mutable std::unordered_map<uint64_t, std::unordered_map<int, float>> microSkyCache; // (#3564) sky probes per (x,z) column: SkyColKey(x,z) -> (y -> share)
+    mutable uint64_t microSkyVisitCount = 0; // (#3564) entries markDirty visited: the tests read it
     mutable int microProbeCount = 0; // probes made since the plot was made: the cache's hit rate, and what the tests read
     float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
