@@ -124,3 +124,127 @@ bool LlmTrainDataLoad(const std::string& path, const LlmTokenizer& t, const LlmT
 
     return true;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
+
+class LlmTrainDataTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        Tok_FixtureParts(&tokens, &merges, &types);
+        std::string err;
+        ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &t, &err));
+        path = (std::filesystem::temp_directory_path() / "raylibgame_traindata_3205.jsonl").string();
+    }
+    void TearDown() override { std::remove(path.c_str()); }
+    void Write(const std::string& text) const {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f << text;
+    }
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    LlmTokenizer t;
+    std::string path;
+};
+
+static std::vector<int32_t> Seg(const LlmTokenizer& t, const std::string& role, const std::string& content) {
+    std::vector<int32_t> ids;
+    std::string err;
+    EXPECT_TRUE(Tok_ChatML(t, {{role, content}}, false, &ids, &err)) << err;
+    return ids;
+}
+
+TEST_F(LlmTrainDataTest, MasksFinalAssistantTurnOnly) {
+    const std::string line1 = R"({"id":"e1t1","split":"train","episode":1,"turn":1,"system":"sys","history":[],"d":"round: 0/3\ndeal: none","target":"offer stern\nhi there\n- \n","parsed":{},"meta":{}})";
+    const std::string line2 = R"({"id":"e1t2","split":"train","episode":1,"turn":2,"system":"sys","history":[{"d":"round: 1/3\ndeal: none","reply":"offer calm\nhi\n- \n"}],"d":"round: 2/3\ndeal: none","target":"offer stern\nthanks\n- \n","parsed":{"act":"offer"},"meta":{"seed":7}})";
+    const std::string line3 = R"({"id":"bad",)";
+    Write(line1 + "\n" + line2 + "\n" + line3 + "\n");
+
+    LlmTrainDataOptions opt;
+    std::vector<LlmTrainExample> out;
+    size_t skipped = 0;
+    std::string err;
+    ASSERT_TRUE(LlmTrainDataLoad(path, t, opt, &out, &skipped, &err)) << err;
+    EXPECT_EQ(skipped, 1u);
+    ASSERT_EQ(out.size(), 2u);
+
+    std::vector<int32_t> want;
+    auto append = [&want](const std::vector<int32_t>& ids) { want.insert(want.end(), ids.begin(), ids.end()); };
+    append(Seg(t, "system", "sys"));
+    append(Seg(t, "user", "round: 0/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer stern\nhi there\n- \n"));
+    ASSERT_EQ(out[0].ids, want);
+    ASSERT_EQ(out[0].mask.size(), want.size());
+    const size_t start0 = want.size() - Seg(t, "assistant", "offer stern\nhi there\n- \n").size();
+    for (size_t i = 0; i < out[0].mask.size(); ++i) {
+        EXPECT_EQ(out[0].mask[i], i < start0 ? 0 : 1) << i;
+    }
+    EXPECT_EQ(out[0].id, "e1t1");
+    EXPECT_EQ(out[0].split, "train");
+
+    want.clear();
+    append(Seg(t, "system", "sys"));
+    append(Seg(t, "user", "round: 1/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer calm\nhi\n- \n"));
+    append(Seg(t, "user", "round: 2/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer stern\nthanks\n- \n"));
+    ASSERT_EQ(out[1].ids, want);
+    ASSERT_EQ(out[1].mask.size(), want.size());
+    const size_t start1 = want.size() - Seg(t, "assistant", "offer stern\nthanks\n- \n").size();
+    for (size_t i = 0; i < out[1].mask.size(); ++i) {
+        EXPECT_EQ(out[1].mask[i], i < start1 ? 0 : 1) << i;
+    }
+    EXPECT_EQ(out[1].id, "e1t2");
+    EXPECT_EQ(out[1].split, "train");
+}
+
+TEST_F(LlmTrainDataTest, TrainOnHistoryMasksReplies) {
+    const std::string line1 = R"({"id":"e1t1","split":"train","episode":1,"turn":1,"system":"sys","history":[],"d":"round: 0/3\ndeal: none","target":"offer stern\nhi there\n- \n","parsed":{},"meta":{}})";
+    const std::string line2 = R"({"id":"e1t2","split":"train","episode":1,"turn":2,"system":"sys","history":[{"d":"round: 1/3\ndeal: none","reply":"offer calm\nhi\n- \n"}],"d":"round: 2/3\ndeal: none","target":"offer stern\nthanks\n- \n","parsed":{"act":"offer"},"meta":{"seed":7}})";
+    const std::string line3 = R"({"id":"bad",)";
+    Write(line1 + "\n" + line2 + "\n" + line3 + "\n");
+
+    LlmTrainDataOptions opt;
+    opt.trainOnHistory = true;
+    std::vector<LlmTrainExample> out;
+    size_t skipped = 0;
+    std::string err;
+    ASSERT_TRUE(LlmTrainDataLoad(path, t, opt, &out, &skipped, &err)) << err;
+    EXPECT_EQ(skipped, 1u);
+    ASSERT_EQ(out.size(), 2u);
+
+    std::vector<int32_t> want;
+    auto append = [&want](const std::vector<int32_t>& ids) { want.insert(want.end(), ids.begin(), ids.end()); };
+    append(Seg(t, "system", "sys"));
+    append(Seg(t, "user", "round: 0/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer stern\nhi there\n- \n"));
+    ASSERT_EQ(out[0].ids, want);
+    ASSERT_EQ(out[0].mask.size(), want.size());
+    const size_t start0 = want.size() - Seg(t, "assistant", "offer stern\nhi there\n- \n").size();
+    for (size_t i = 0; i < out[0].mask.size(); ++i) {
+        EXPECT_EQ(out[0].mask[i], i < start0 ? 0 : 1) << i;
+    }
+
+    want.clear();
+    const size_t sysStart = 0;
+    const size_t userStart = sysStart + Seg(t, "system", "sys").size();
+    const size_t replyStart = userStart + Seg(t, "user", "round: 1/3\ndeal: none").size();
+    const size_t dStart = replyStart + Seg(t, "assistant", "offer calm\nhi\n- \n").size();
+    const size_t targetStart = dStart + Seg(t, "user", "round: 2/3\ndeal: none").size();
+    append(Seg(t, "system", "sys"));
+    append(Seg(t, "user", "round: 1/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer calm\nhi\n- \n"));
+    append(Seg(t, "user", "round: 2/3\ndeal: none"));
+    append(Seg(t, "assistant", "offer stern\nthanks\n- \n"));
+    ASSERT_EQ(out[1].ids, want);
+    ASSERT_EQ(out[1].mask.size(), want.size());
+    for (size_t i = 0; i < out[1].mask.size(); ++i) {
+        const bool trained = (i >= replyStart && i < dStart) || i >= targetStart;
+        EXPECT_EQ(out[1].mask[i], trained ? 1 : 0) << i;
+    }
+    EXPECT_EQ(out[1].id, "e1t2");
+    EXPECT_EQ(out[1].split, "train");
+}
+#endif  // RAYLIBGAME_UNIT_TESTS
