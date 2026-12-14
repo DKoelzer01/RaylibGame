@@ -55,6 +55,7 @@ struct DevState {
     bool done = false;
     bool ok = false;
     std::string text, error;
+    std::string partial; // guarded by m
     double ms = 0;
 };
 
@@ -62,6 +63,8 @@ struct PendingEntry {
     LlmRequestId id;
     LlmCallback cb;
     double deadlineSec;
+    std::function<void(const std::string&)> onPartial;
+    std::string lastPartial;
     std::string text;
     bool dev = false;          // false: scripted reply, ready at once; true: the detached thread fills dev
     bool engine = false;       // true: the thread runs the engine runtime; on failure the pump delivers the scripted reply
@@ -141,6 +144,8 @@ struct EngineModel {
     uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+// Serializes every access to the process-wide EngineModel: LlmEngineRun, the warm-up thread's LlmEngineLoad, LlmEngineResetForTests.
+static std::mutex g_engineMu;
 
 // The adapter class is the file basename without a trailing ".rba": "adapters/lore.rba" -> "lore".
 std::string EngineAdapterClass(const std::string& path) {
@@ -186,19 +191,26 @@ uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vec
     return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
 }
 
-// Tok_ChatML encodes each message independently, so the system message's ids are exactly a prefix of the
-// conversation ids `all`. The 16-token floor keeps a short persona ("trader Brann") on today's path.
-bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::vector<int32_t>& all,
-                       std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
-    if (persona.empty()) return false;
+// Tok_ChatML encodes each message independently, so the system message's ids are a prefix of the conversation
+// ids `all`. splitText is a prefix of persona; the split point is the end of splitText's tokens. splitText ==
+// persona keeps today's whole-system-message prefix; a strict prefix stops before the message's two end
+// tokens (<|im_end|>, "\n"). The 16-token floor keeps a short persona on today's path.
+bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::string& splitText,
+                       const std::vector<int32_t>& all, std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (splitText.empty()) return false;
     std::vector<LlmChatMessage> sys;
-    sys.push_back({"system", persona});
+    sys.push_back({"system", splitText});
     std::vector<int32_t> ids;
     if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
-    if (ids.size() < 16 || ids.size() > all.size()) return false;
-    if (!std::equal(ids.begin(), ids.end(), all.begin())) return false;
-    *prefixTokens = ids;
-    rest->assign(all.begin() + static_cast<ptrdiff_t>(prefixTokens->size()), all.end());
+    size_t len = ids.size();
+    if (splitText.size() < persona.size()) {
+        if (ids.size() < 3) return false;
+        len = ids.size() - 2;   // the end tokens are not part of a mid-persona prefix
+    }
+    if (len < 16 || len > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len), all.begin())) return false;
+    prefixTokens->assign(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len));
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(len), all.end());
     return true;
 }
 
@@ -293,9 +305,8 @@ bool LlmEngineLoad(std::string* err) {
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
-    static std::mutex mu;
-    std::lock_guard<std::mutex> lock(mu);
+bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr) {
+    std::lock_guard<std::mutex> lock(g_engineMu);
     if (req.messages.empty()) { *err = "no messages"; return false; }
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
@@ -307,11 +318,19 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
     // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
-    // later requests; the map lives under the function's existing mutex, no new locking.
+    // later requests; the map lives under g_engineMu, no new locking.
     std::vector<int32_t> ids = all;
     std::shared_ptr<const LlmKvPrefix> prefix;
     std::vector<int32_t> prefixTokens;
-    if (EnginePrefixEnabled() && EngineSplitPrefix(em.tok, req.persona, all, &prefixTokens, &ids)) {
+    bool split = false;
+    if (EnginePrefixEnabled()) {
+        // Shared text first when the persona starts with it; any miss falls back to the persona split (#3104).
+        if (!req.sharedPrefix.empty() && req.persona.size() >= req.sharedPrefix.size() &&
+            req.persona.compare(0, req.sharedPrefix.size(), req.sharedPrefix) == 0)
+            split = EngineSplitPrefix(em.tok, req.persona, req.sharedPrefix, all, &prefixTokens, &ids);
+        if (!split) split = EngineSplitPrefix(em.tok, req.persona, req.persona, all, &prefixTokens, &ids);
+    }
+    if (split) {
         const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
         const auto hit = em.prefixes.find(key);
         if (hit != em.prefixes.end()) {
@@ -344,8 +363,10 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
     if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
+    std::function<void(uint32_t)> onTok;
+    if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -363,6 +384,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
     e.id = id;
     e.cb = std::move(onDone);
     e.deadlineSec = req.deadlineSec;
+    e.onPartial = req.onPartial;
     const std::string url = DevBackendUrl();
     if (!url.empty()) {
         // Dev backend: the blocking call runs on a detached thread; the entry only carries its state.
@@ -401,11 +423,13 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         e.engine = true;
         e.devState = std::make_shared<DevState>();
         std::shared_ptr<DevState> st = e.devState;
-        const LlmRequest reqCopy = req;
+        LlmRequest reqCopy = req;
+        reqCopy.onPartial = nullptr; // the pump delivers partials from the pending entry; the engine thread never calls back
         std::thread([st, reqCopy] {
             std::string text, err;
             const double t0 = SteadyNowSec();
-            const bool ok = LlmEngineRun(reqCopy, &text, &err);
+            std::function<void(const std::string&)> sink = [st](const std::string& s) { std::lock_guard<std::mutex> lock(st->m); st->partial = s; };
+            const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink);
             std::lock_guard<std::mutex> lock(st->m);
             st->ok = ok;
             if (ok) st->text = std::move(text); else st->error = std::move(err);
@@ -442,6 +466,7 @@ void Llm_Pump() {
     // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
     // Llm_Cancel, so it must never run while g_pending is being iterated.
     std::vector<std::pair<LlmCallback, LlmResult>> ready;
+    std::vector<std::pair<std::function<void(const std::string&)>, std::string>> partials;
 
     auto it = g_pending.begin();
     while (it != g_pending.end()) {
@@ -466,6 +491,7 @@ void Llm_Pump() {
         bool done = false, ok = false;
         std::string text;
         std::string error;
+        std::string partial;
         double ms = 0.0;
         {
             std::lock_guard<std::mutex> lock(it->devState->m);
@@ -473,6 +499,7 @@ void Llm_Pump() {
             ok = it->devState->ok;
             text = it->devState->text;
             error = it->devState->error;
+            partial = it->devState->partial;
             ms = it->devState->ms;
         }
 
@@ -502,6 +529,7 @@ void Llm_Pump() {
 
         if (!done) {
             // Not done, not expired: keep it.
+            if (!partial.empty() && partial != it->lastPartial && it->onPartial) { const std::string f = TextSafe_FilterModelOutput(partial); it->lastPartial = f; partials.emplace_back(it->onPartial, f); }
             ++it;
             continue;
         }
@@ -519,11 +547,12 @@ void Llm_Pump() {
         }
         res.ms = ms;
         ready.emplace_back(it->cb, std::move(res));
-        std::remove(it->devPath.c_str());
-        it = g_pending.erase(it);
+    std::remove(it->devPath.c_str());
+    it = g_pending.erase(it);
     }
 
     // Invoke callbacks after the loop.
+    for (auto& [cb, s] : partials) { if (cb) cb(s); }
     for (auto& [cb, res] : ready) {
         // Model output is untrusted: filter before delivery (#3105).
         if (res.status == LlmStatus::Ok) res.text = TextSafe_FilterModelOutput(res.text);
@@ -555,6 +584,18 @@ bool Llm_WeightsPresent() {
     closedir(d);
     return found;
 #endif
+}
+
+// #3104: start loading the engine model on a detached thread so the first request does not pay it. Gated like
+// Llm_Submit's engine path; the load runs under g_engineMu, so a concurrent request waits for it and a second
+// warm-up is a cheap no-op. A failed load is logged; the first request then loads inline.
+void Llm_WarmUp() {
+    if (!EngineBackendEnabled() || !Llm_WeightsPresent()) return;
+    std::thread([] {
+        std::lock_guard<std::mutex> lock(g_engineMu);
+        std::string err;
+        if (!LlmEngineLoad(&err)) fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
+    }).detach();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -635,7 +676,17 @@ void UnsetEnv(const std::string& name) {
 #endif
 }
 // Clear the process-wide engine-model cache between tests.
-void LlmEngineResetForTests() { LlmEngineModel() = EngineModel(); }
+void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); }
+// Poll up to 5 s for the warm-up thread to load the model; the flag is read under g_engineMu.
+bool WarmUpModelLoaded() {
+    for (int i = 0; i < 500; ++i) {
+        bool done = false;
+        { std::lock_guard<std::mutex> lock(g_engineMu); done = LlmEngineModel().loaded; }
+        if (done) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
 } // namespace
 
 TEST(Llm, DevBackendRoundTrip) {
@@ -935,6 +986,185 @@ TEST(Llm, EngineBackendRunsWhenFlagAndWeights) {
     out.s = text;
     std::string reason;
     EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
+}
+
+// The engine backend streams the whole filtered reply text so far via onPartial; every partial is a prefix
+// of the final text delivered on onDone.
+TEST(Llm, PartialStreamsFromEngineBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    std::vector<std::string> partials;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string& s) { partials.push_back(s); };
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) { // the detached thread runs the engine; the pump delivers it
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_TRUE(fired);
+    ASSERT_EQ(status, LlmStatus::Ok);
+    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+}
+
+// onPartial fires only where the backend streams: a scripted reply has no partial, so the request is done
+// in the first pump and the callback must never run.
+TEST(Llm, PartialNeverFiresOnScriptedBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    bool fired = false;
+    bool partialFired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_FALSE(partialFired);
+}
+
+// A cancelled entry is dropped by the pump without any callback: onPartial must not run either.
+TEST(Llm, PartialNeverFiresAfterCancel) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool partialFired = false;
+    bool fired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    const LlmRequestId id = Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Cancel(id);
+    for (int i = 0; i < 500; ++i) { // the detached thread may already be running: wait for the pump to drop the entry
+        Llm_Pump();
+        bool stillPending = false;
+        for (const PendingEntry& e : g_pending) {
+            if (e.id == id) { stillPending = true; break; }
+        }
+        if (!stillPending) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_FALSE(partialFired);
+    EXPECT_FALSE(fired);
+}
+
+// #3104: the warm-up thread loads the engine model in the background, so the gate plus the weights is enough.
+TEST(Llm, WarmUpLoadsEngineModel) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    LlmEngineResetForTests();
+
+    Llm_WarmUp();
+    bool loaded = WarmUpModelLoaded();
+
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+
+    EXPECT_TRUE(loaded);
+}
+
+// A request submitted during the warm-up load waits for it and still completes with streamed partials.
+TEST(Llm, WarmUpThenRequestStillCompletes) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    LlmEngineResetForTests();
+
+    Llm_WarmUp();
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    std::vector<std::string> partials;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string& s) { partials.push_back(s); };
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+
+    EXPECT_TRUE(fired);
+    ASSERT_EQ(status, LlmStatus::Ok);
+    EXPECT_FALSE(text.empty()) << text;
+    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+}
+
+// Two warm-ups must not race each other into a crash; the model still loads.
+TEST(Llm, WarmUpTwiceDoesNotCrash) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    LlmEngineResetForTests();
+
+    Llm_WarmUp();
+    Llm_WarmUp();
+    bool loaded = WarmUpModelLoaded();
+
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+
+    EXPECT_TRUE(loaded);
+}
+
+// With the engine backend off the warm-up is a no-op even if weights exist on the dev machine.
+TEST(Llm, WarmUpNoOpWhenEngineOff) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    // No weights file is written here and Llm_WeightsPresent is not asserted: a dev machine may hold real
+    // weights, and the gate alone makes the warm-up a no-op.
+    LlmEngineResetForTests();
+
+    Llm_WarmUp();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    bool loaded = false;
+    { std::lock_guard<std::mutex> lock(g_engineMu); loaded = LlmEngineModel().loaded; }
+    LlmEngineResetForTests();
+
+    EXPECT_FALSE(loaded);
 }
 
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
@@ -1374,6 +1604,52 @@ TEST(Llm, EngineRunPrefixPerAdapter) {
     ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
     std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// Personas differing only after their shared text share one cache entry; a shared text that is not the
+// persona's start falls back to the persona split with the same reply (#3104).
+TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    // Ends with '.' and the tails start with ' ': no merge spans the split point.
+    const std::string shared = "You are a trader of the skyport.";
+    LlmRequest rA;
+    rA.persona = shared + " Brann, western gate.";
+    rA.messages.push_back({"user", "sell?"});
+    rA.grammar = "root ::= \"ok\"";
+    rA.maxTokens = 16;
+    rA.sharedPrefix = shared;
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(rA, &replyA, &err)) << err;
+    EXPECT_EQ(replyA.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    LlmRequest rB = rA;
+    rB.persona = shared + " Orin, eastern gate.";
+    rB.messages[0].content = "buy?";
+    rB.sharedPrefix = shared;
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(rB, &replyB, &err)) << err;
+    EXPECT_EQ(replyB.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);   // same key: the entry is reused, not added
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    std::string textA, textB;
+    ASSERT_TRUE(LlmEngineRun(rA, &textA, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(rB, &textB, &err)) << err;
+    EXPECT_EQ(textA, replyA);
+    EXPECT_EQ(textB, replyB);
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    LlmRequest rC = rA;
+    rC.sharedPrefix = "Not the persona start.";
+    std::string textC;
+    ASSERT_TRUE(LlmEngineRun(rC, &textC, &err)) << err;
+    EXPECT_EQ(textC, replyA);   // persona-split fallback
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }

@@ -1931,7 +1931,9 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
 }
 
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
+// (#4285) Hermetic: save the cap, set it, restore the previous value after (not remove it).
 TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
+    const std::string cpuWas = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
 #ifdef _WIN32
     _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
 #else
@@ -1940,9 +1942,10 @@ TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
     EXPECT_GE(RiverThreads(), 1);
     EXPECT_LE(RiverThreads(), 2);
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+    _putenv_s("RAYLIBGAME_CPU_THREADS", cpuWas.c_str()); // an empty value removes it again
 #else
-    unsetenv("RAYLIBGAME_CPU_THREADS");
+    if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
+    EXPECT_EQ(std::string(getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : ""), cpuWas.c_str());
 }
 #endif

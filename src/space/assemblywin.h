@@ -1,0 +1,52 @@
+#ifndef ASSEMBLYWIN_H
+#define ASSEMBLYWIN_H
+
+// (#1723 s2) The tool/weapon assembly window: a model (no ImGui, unit-tested in assemblywin.cpp) and a minimal
+// draw on top. Slots fill from inventory cells or from material picks that sub-craft the part through
+// Crafting_Request (#854); assembling goes through Composed_Assemble (#1449). The window never forges, never
+// toasts and has no mods slot. s3 opens it beside the crafting screen. Layout data:
+// resources/data/assembly_slots.txt (class | head part | head | handle | binding).
+
+#include <string>
+#include <vector>
+#include "composed.h" // AssemblySlots, AssemblyWhy, Composed_Assemble
+
+class Inventory;
+struct InvSlot;
+
+enum class AssemblyPartSlot { Head, Handle, Binding }; // the mods slot stays hidden until mods exist (#1723)
+
+struct AssemblyWin {
+    std::string cls;      // the composed class being assembled ("tool_pickaxe"); "" = none chosen
+    AssemblySlots slots;  // the chosen part item ids ("" = empty slot)
+    AssemblySlots last;   // the last successfully assembled slots ("same again")
+    bool hasLast = false;
+};
+
+// The slot layout for cls from assembly_slots.txt; false when the class has no row.
+bool AssemblyWin_SlotDef(const std::string& cls, std::string& headPart, int& headCount, int& handleCount, int& bindingCount);
+struct AssemblyPartOption {
+    std::string id;                   // the part item "<material>_<part>"
+    int held = 0;                     // Inventory::held: plain stacks plus copies with data
+    bool craftable = false;           // a recipe makes it and inv covers its inputs
+    std::vector<std::string> missing; // "<n> more <want>" per unmet input; {"no recipe"}; empty when held > 0
+};
+// Every part item the slot can take for cls, in material order, with what the inventory holds and what is missing.
+std::vector<AssemblyPartOption> AssemblyWin_Options(const std::string& cls, AssemblyPartSlot slot, Inventory& inv);
+// Fill a slot from a held part id: it must be this class's part for the slot. False leaves the slot unchanged.
+bool AssemblyWin_FillFromPart(AssemblyWin& w, AssemblyPartSlot slot, const std::string& partId, Inventory& inv);
+// The recipe in itemDB.recipes() whose output is partId, -1 when none.
+int AssemblyWin_PartRecipe(const std::string& partId);
+// Sub-craft one partId through Crafting_Request on its recipe.
+bool AssemblyWin_SubCraft(const std::string& partId);
+// Assemble through Composed_Assemble; on success remembers the slots for "same again".
+bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why);
+// Restore the last assembled slots; false when nothing was assembled yet.
+bool AssemblyWin_SameAgain(AssemblyWin& w);
+// The reason words for an assemble result (the caller toasts; this module never does).
+std::string AssemblyWin_WhyText(AssemblyWhy why);
+// The window (minimal ImGui over the model): slot rows, option buttons (disabled with their missing text when
+// not held and not craftable), "Same again", "Assemble" with the last reason inline. Uses the global inventory.
+void AssemblyWin_Draw(AssemblyWin& w);
+
+#endif

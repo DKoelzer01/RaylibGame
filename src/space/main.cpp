@@ -80,6 +80,7 @@
 #include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
+#include "llm.h"
 #include "hotbar.h"
 #include "itemicons.h"
 #include "spellicons.h"
@@ -611,6 +612,7 @@ int main(int argc, char** argv)
             else printf("--log-level: unknown level '%s' (trace, debug, info, warn, error, fatal, off)\n", argv[i + 1]);
         }
     Log_StartupChecks();
+    Llm_WarmUp(); // (#3104) start loading the engine model at startup so the first request does not pay it
     // --to-slide <in.png> <out.jpg> [width]: a screenshot made into a menu slide (#386): scaled to the width (1600 px), JPEG.
     if (argc >= 4 && std::string(argv[1]) == "--to-slide") {
         Image img = LoadImage(argv[2]);

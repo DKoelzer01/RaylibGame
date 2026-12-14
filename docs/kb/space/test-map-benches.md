@@ -17,7 +17,7 @@ headless on the runner, an `L` line on this PC (machine slot). The `space` set i
 
 - `--seed 42 --bench 3 --time-scale 8 --test-rocket`, also `--seed 9` (L; `RocketTest_Update`; "needs the planet").
   Ascent to 45 km; orbit =
-  periapsis and apoapsis above 35 km within 240 s; save and load in orbit (within 500 m); 8 s at warp level 6 keeps
+  periapsis and apoapsis above the orbit threshold (`kRocketOrbitAltitude`, rocket.h, #3693) within 240 s; save and load in orbit (within 500 m); 8 s at warp level 6 keeps
   both within 1,500 m; deorbit and land within 300 s. Prints `bench: rocket gate (build, launch, orbit, land):
   PASS/FAIL`: orbited, 0 damage, 0 deaths, air used.
 - `--seed 42 --bench 3 --time-scale 8 --test-station` (L; `StationTest_Update`): the rocket plus a `StationCore`, 75

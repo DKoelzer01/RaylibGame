@@ -56,7 +56,8 @@
 //   3 m/s flow CFL 0.45 allows 45 ms at 1 m, so one substep per tick; at 0.25 m columns it is three.
 //
 // Not in S0 (later stages): weir law at free overfalls (the reconstruction above already lets water fall off a step,
-// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow, a 3D cell model and its seam.
+// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
+// it are in swe3d.h.
 
 #include <cstdint>
 #include <vector>
@@ -88,12 +89,13 @@ struct Config {
 };
 
 // Integer volume book-keeping, in "column micrometres": 1 unit = 1 um of depth over one column (dx^2 * 1e-6 m^3).
-// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges.
+// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges + seam.
 struct Ledger {
     int64_t edits = 0;      // net depth set by setDepth / fillToLevel / clear
     int64_t sourced = 0;    // added by positive sources
     int64_t sunk = 0;       // taken by negative sources (never more than a column holds)
     int64_t leftEdges = 0;  // carried out through Free/Manning outflow edges
+    int64_t seam = 0;       // net in from 3D cells through the seam (swe3d.h Coupled; equal and opposite there)
 };
 
 class Grid {
@@ -111,6 +113,15 @@ public:
     // A source (rate > 0) or sink (rate < 0) in one column, in mm^3 per second (1 m^3/s = 1e9). 0 removes it.
     // Fractions of a micrometre carry over between substeps, so the long-run volume matches the rate exactly.
     void setSourceMm3s(int i, int j, int64_t rateMm3s);
+    // (#4176 c) The seam to 3D cells: add (or with a negative delta take) depth in one column, counted in Ledger::seam.
+    // The coupler (swe3d.h) never takes more than the column holds; it applies the same integer to the 3D side.
+    void exchangeSeamUm(int i, int j, int64_t deltaUm);
+    // (#4176 c) Momentum that 3D water brought into column (i, j) through the seam, depth um * 1e-9 m/s along x and y
+    // (T * v of what arrived), shared between the momentum control volumes of the column's open faces along each axis
+    // (each face's volume holds half of each column beside it): two open faces each speed up by mom / (2 h), one open
+    // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
+    // for a column under wetEps.
+    void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -135,7 +146,7 @@ public:
     int32_t speedMmS(int i, int j) const;           // |(u, v)|, integer square root
     int64_t totalUm() const;                        // sum of depths, column micrometres (see Ledger)
     const Ledger& ledger() const { return led; }
-    int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges); }
+    int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam); }
     uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
