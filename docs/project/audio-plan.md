@@ -28,23 +28,27 @@ One API, `src/engine/audio.h`, two engines. The old one is the default: procedur
 
 - #1020 (Steam Audio occlusion, reverb, HRTF + adaptive music) - Tracking, P2; integration on staging; what closes it is not stated.
 - #3206 (generated-PCM source in the mixer, positional, for TTS and voice chat) - Ready, P1; no call plays generated PCM today; the pieces voice builds on.
-- #4024 (remove creature and combat event toasts; caption only through Subtitles) - Ready, P2, bug; toasts still remain in `src/space/animals.cpp`.
+- #4024 (remove creature and combat event toasts; caption only through Subtitles) - open, bug; slices merged (PRs #4073, #4081, #4098); the creature-event toasts in `src/space/animals.cpp` now read by caption; what is left (scenarios per event family, the issue's other files) is not checked here.
 - #3134 (proximity voice chat: positional, Opus codec, mute and block tools) - Backlog, L; in scope since 2026-12-08; engine fit (bus, positional voices, network messages) not designed.
 - #3085 (NPC voices by local TTS, spoken commands by STT, optional) - Backlog; Piper ruled out (no GPL engines); runs on the model runtime (#3104 model runtime).
 - #1987 (biome variants 11: variant names in the UI and ambience overrides) - Backlog, P2; audio part: per-variant `ambience.txt` / `music.txt` overrides.
 - #1355 (replicate machine stall cues to multiplayer clients) - Backlog, P3; joined clients hear no stalls today.
-- #1357 (running water along cave stream passages) - Backlog, P3; no stream water in caves yet.
 - #1319 (a smaller Steam Audio build without Embree and IPP) - Backlog, P3, optional; the official DLL works as is.
+
+## Done since the first draft
+
+- #1356 (machine hum pitch and loudness by work rate): PR #4211 (machine hum work rate) merged; the issue is still open, labelled fixed in open PR.
+- #1357 (running water along cave stream passages): PR #4230 (cave stream water emitters) merged; `watercaves.cpp` has stream emitters; the issue is still open.
 
 ## Proposed order
 
-1. #4024 (remove event toasts): captions replace narration; part of the E1-E3 set gating the v2 default.
+1. #4024 (remove event toasts): finish the remainder; captions replace narration; part of the E1-E3 set gating the v2 default.
 2. The E1-E3 audit (machine cues, captions; #1003 audio plan) and a playtest capture; then the v2 default ruling.
 3. #3206 (generated-PCM source): prerequisite for everything voice.
 4. #3134 (voice chat): design bus, positional voices and network messages; then build with mute and block tools.
 5. #3085 (NPC voices, spoken commands) after #3206 (generated-PCM source) and the model-runtime work.
 6. #1020 (Steam Audio evaluation): state what closes it; #1319 (smaller phonon build) only if DLL size matters.
-7. #1355 (stall cue replication), #1357 (cave stream water): multiplayer and cave audio parity.
+7. #1355 (stall cue replication): multiplayer audio parity.
 8. #1987 (biome variant ambience overrides) when the biome variants land.
 
 ## Open questions
