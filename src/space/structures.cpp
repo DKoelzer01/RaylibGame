@@ -1923,6 +1923,24 @@ TEST(Structures, RiftPairComesFromTheSeed) {
     Ensure();
     PlanetField pf(7u, 60000.0f, false);
     pf.foliageSeed = 4242u; // bare defaults to 0
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
     const Vector3 start = pf.findSpawnDir(7u);
     const Site a = RiftEnd(pf, start, 0), b = RiftEnd(pf, start, 1);
     ASSERT_TRUE(a.any);
