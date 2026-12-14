@@ -1481,8 +1481,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   mass stays exact, it saves at least 15% and the drain curve stays within 5% of the unfrozen sim. The column-interior
   skip stays bit-identical.
 - **No layered pools/columns/cells model:** "We had this previously and it did not work well. We could revisit it if
-  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. Also not
-  pursued: 4x4x4 cube tiles inside bricks (a column is the independent unit) and a 3D velocity solver.
+  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. (The
+  review also advises against 4x4x4 cube tiles inside bricks, since a column is the independent unit, and against a 3D
+  velocity solver. These are recommendations, not user rulings.)
 - **No reserved worker threads for fluid:** the shared job pool stays. Fix fluid jobs queueing behind chunk jobs another
   way (counters first).
 - **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
