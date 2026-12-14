@@ -132,6 +132,9 @@ void SetPassTiming(bool on);
 void PassTimingMs(double out[4]);
 // The summed per-slot busy ms per pass (#747 census), accumulated only while SetPassTiming is on. Reads only.
 void PassBusyMs(double out[4]);
+// Cell-visit hook (#747 census): called before every ps.cell(slot, local) of the next substeps, off (nullptr, the default):
+// the off path keeps its one pointer read per slot. Census-only: the hook counts, it never changes what a cell does.
+void SetVisitRoleHook(void (*hook)(int slot, int local, int pass));
 // The drawn current of slot `slot` after a substep (#3418): per column (x + 16 y) its flow along +x, +y in cm/s (out: 512
 // int16, x then y), from the run-bottom records of the column pairs - the CPU twin of fluid_flowpack.comp. Reads only.
 void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out);

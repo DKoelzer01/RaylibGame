@@ -909,6 +909,7 @@ struct Pass {
 bool gPassTiming = false;
 double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
 double gPassBusyMs[4] = { 0.0, 0.0, 0.0, 0.0 }; // #747 census: summed per-slot busy ms per pass, only while gPassTiming
+static void (*gVisitRoleHook)(int slot, int local, int pass) = nullptr; // #747 census: cell visits by column role; null off
 
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
@@ -919,14 +920,21 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
     if (n == 0) return;
     const int parts = std::max(1, std::min(n, CpuThreads()));
     std::vector<double> busy; // #747 census: per-slot busy ms while gPassTiming, empty otherwise
-    auto run = [&ps, &list, &g, &busy, n, parts](int part) {
+    auto run = [&ps, &list, &g, &busy, n, parts, pass](int part) {
         const bool t = !busy.empty(); // each list position i is owned by exactly one part (the i += parts split), so busy[i] writes never race
+        const bool hc = gVisitRoleHook != nullptr; // #747 census: hoisted, so the off path carries one read per slot, not per cell
         for (int i = part; i < n; i += parts) {
             const int slot = list[i];
             const uint64_t on = g.gon[slot];
             const long long b0 = t ? std::chrono::steady_clock::now().time_since_epoch().count() : 0; // ns, for the busy time (ms)
-            if (on == ~0ull) { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); }
-            else {
+            if (on == ~0ull) {
+                if (hc) { for (int local = 0; local < 4096; ++local) { gVisitRoleHook(slot, local, pass); ps.cell(slot, local); } } // #747 census
+                else { for (int local = 0; local < 4096; ++local) ps.cell(slot, local); }
+            } else if (hc) { // the census's copy of the 64-group skip below, the hook ahead of every cell
+                for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
+                    if ((on >> grp) & 1ull)
+                        for (int local = grp * 64; local < grp * 64 + 64; ++local) { gVisitRoleHook(slot, local, pass); ps.cell(slot, local); }
+            } else {
                 for (int grp = 0; grp < 64; ++grp) // the dry-cell skip (#747): only the groups near water
                     if ((on >> grp) & 1ull)
                         for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
@@ -969,6 +977,7 @@ struct PhaseBarrier {
 void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
+void SetVisitRoleHook(void (*h)(int slot, int local, int pass)) { gVisitRoleHook = h; }
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
