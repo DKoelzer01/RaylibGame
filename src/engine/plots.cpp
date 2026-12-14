@@ -2744,4 +2744,35 @@ TEST(PlotTint, TintRidesSaveAndOldTagsLoadUntinted) {
     ASSERT_EQ(oldBack.plots[0]->parts.size(), 1u);
     EXPECT_EQ(oldBack.plots[0]->parts[0].tint, 0);
 }
+
+TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
+    auto pl = std::make_unique<Plot>();
+    pl->id = 4242; // unique: the contraption registry is global
+    ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    pl->parts[0].tint = 5;
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    PlotSet set;
+    set.plots.push_back(std::move(pl));
+    const int before = Contraption_CountFor(set, 77);
+    ASSERT_EQ(before, 1) << "the assembled body is the only registry entry";
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f, 77);
+    fputs("sentinel\n", f); // the file's own section after the plot set
+    fflush(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    char line[256] = {};
+    ASSERT_NE(fgets(line, sizeof line, f), nullptr);
+    EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_FALSE(back.plots[0]->parts.empty());
+    EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
+    Contraption_Disassemble(*back.plots[0], c);
+    fclose(f);
+}
 #endif
