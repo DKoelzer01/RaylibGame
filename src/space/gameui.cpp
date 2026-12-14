@@ -3194,6 +3194,37 @@ TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
     Combat_Reset();
 }
 
+TEST_F(InventoryMoves, ReturnToAFullInventoryDropsTheRestAtTheFeet) { // (#3500)
+    Combat_Reset();
+    Planetoid body("unit-cursor-return", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    const int piles0 = Combat_DroppedPiles();
+    ++inventory.muted; inventory.addAmount("stone", 1e9); --inventory.muted; // every cell full (the off hand is never filled)
+    inventory.overflowed = false;
+    cursorStack = InvSlot{}; cursorStack.id = "dirt"; cursorStack.centi = 500; // a plain stack that cannot fit
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.count("dirt"), 0);
+    EXPECT_FALSE(inventory.overflowed) << "it was dropped, not lost: no toast (#3500)";
+    InvSlot rec; rec.id = "tool_pickaxe"; rec.centi = 100; rec.data = kRec; // one of a kind, its record and all
+    cursorStack = rec;
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 0);
+    std::vector<InvSlot> pile; // the feet's pile holds both (drops within 1 m merge; the take covers 10 m either way)
+    ASSERT_TRUE(Combat_TakePileNear("unit-cursor-return", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    bool dirt = false, pick = false;
+    for (const InvSlot& s : pile) {
+        if (s.id == "dirt") dirt = s.centi == 500;
+        if (s.id == "tool_pickaxe") pick = s.data == kRec && s.centi == 100;
+    }
+    EXPECT_TRUE(dirt); EXPECT_TRUE(pick);
+    EXPECT_EQ(Combat_DroppedPiles(), piles0);
+    player.nearest = nullptr;
+    Combat_Reset();
+}
+
 // ---- Unit tests (#3912): joined Craft/x5/All pulls what the chests hold, else asks the server to plan it ----
 TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     UnitTest::EnsureItemDB();
