@@ -140,6 +140,17 @@ void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
     wake(i, j);
 }
 
+void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
+    if (deltaUm == 0) return;
+    size_t k = idx(i, j);
+    int64_t d = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)h[k] + deltaUm));
+    led.seam += d - h[k];
+    h[k] = (int32_t)d;
+    wake(i, j);
+    int t = tileOf(i, j);                          // as setDepthUm: keep the CFL cache at or above the truth
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
 // ---- Reads ----
 
 int32_t Grid::velXMmS(int i, int j) const {

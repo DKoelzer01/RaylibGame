@@ -1,0 +1,230 @@
+#ifndef SWE3D_H
+#define SWE3D_H
+
+// (#4176 b, c) S0 hybrid prototype: 3D voxel water cells with momentum (falls, caves, rooms, pipes, overhangs) and the
+// exact seam to the 2D shallow-water grid of swe.h. Standalone and headless: nothing in the game calls it yet.
+//
+// Model (Cells)
+// - Cubic cells of edge dx in a box nx x ny x nz; each is solid or open. An open cell holds a fill f (int32 um of depth
+//   over the cell's footprint, so a full cell holds cap = dx in um) and a momentum vector p = f * v (int64, um * 1e-9 m/s).
+//   Momentum lives in the cells, not on faces, and moves with the water: a transfer of T um out of a cell carries
+//   T * p / f of momentum with it, computed once and subtracted from one cell and added to the other. So water that
+//   falls keeps its speed wherever it goes: a free-falling blob gains exactly g dt of speed per substep, and a steady
+//   stream reaches v = sqrt(2 g h) after falling h (unit tests).
+// - Support. A cell is *supported* when its water rests on something: a solid cell or the box floor below it, a full
+//   supported cell below it (under water: down to its suction limit cap - tension), or (at a Down port) 2D water whose
+//   surface reaches its floor. Supported water feels pressure; unsupported water falls freely (gravity only, no
+//   pressure: a falling sheet does not spread by itself).
+// - Head H (um, absolute) = static head + K * the cell's own overfill (f - cap), K = slotK the stiffness of a
+//   "pressure slot": enclosed water (a capped tunnel, a pipe, a sealed room) is very slightly compressible, and the
+//   overfill is its pressure. The static head is the surface z + f of an open slab, z + cap of a full cell with nothing
+//   on it, and propagates unchanged down a connected column (the overfill does not), so a lake at rest has H equal to
+//   its level everywhere with no overfill, and a capped tunnel below the level holds (level - ceiling) / K in every
+//   cell. Under water a cell may also be underfilled by up to `tension` (suction, negative pressure); its head and
+//   support blend from the full column's (no gap) to a bare slab with the water above in free fall (gap = tension),
+//   continuous at both ends. Unsupported cells count as H = z (no pressure).
+// - Forces per face (velocity change per substep): sideways -g (H_behind - H_ahead) / dx between two cells of a layer;
+//   vertically, where the upper cell rests on the lower, g (H_below - H_above) / dx (= g K (over_below - over_above):
+//   only pressure differences push), else -g (free fall). A cell's velocity change is the mean of its two faces' per
+//   axis (a floor or roof counts 0), gravity for an unsupported cell; a rising open slab slows at g down to rest.
+//   Momentum into a wall or a floor is dropped (inelastic). With every head equal and every velocity zero all of these
+//   are exactly zero: a lake at rest, with caves, overhangs and capped tunnels, is an exact fixed point (unit test).
+// - Transfer per face: the donor is the side the flow comes from (the sign of the mass-weighted mean velocity plus the
+//   face force); its speed is the donor's own velocity plus the face force; T = speed * dt * min(f, cap) / cap (the
+//   donor's water fraction), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
+//   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
+//   and fills never go negative. Cells may overfill (that is the slot).
+// - Damping: full supported neighbours exchange 1/16 of their velocity difference per substep (conservative; damps
+//   the odd-even velocity mode cell-centred momentum cannot see through face-mean forces, and stands in for pipe
+//   friction). Optional linear drag on supported water (dragPermilleS, default 0). Free fall is never damped.
+//
+// Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
+// products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
+//
+// Determinism and threads: a substep is five parallel passes over rows of cells (j), each writing only what its row
+// owns and reading only what earlier passes wrote, plus three short serial passes over the ports and sources in index
+// order. The state hash is the same for any thread count and any split (unit test). No sleep yet: every row is
+// processed every substep (the box is meant to be small: falls, caves, pipes).
+//
+// The seam (Coupled)
+// - A Port joins one boundary face of the box (a side face, or the bottom face over a 2D column) to an External: the
+//   2D column on the other side, seen as a virtual cell with head = its surface, bed, and the depth it can give.
+// - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
+//   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
+//   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
+//   inflow from the 2D side accelerates over substeps like a 2D face does.
+// - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
+//   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
+//   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
+//   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
+//
+// Not in this milestone: sleep for idle cells, a real friction law, momentum handed to the 2D side at the seam (water
+// leaving the box into the 2D grid takes its mass, not its momentum), air (an enclosed pocket below the water fills).
+// Open: two shafts joined by a capped tunnel settle 0.34 m apart instead of level (test DISABLED_UTubeLevelsEqual).
+
+#include "swe.h"
+
+#include <cstdint>
+#include <vector>
+
+class JobSystem;
+
+namespace swe {
+
+// Which face of its cell a port is on: the four sides or the bottom.
+enum class PortDir : uint8_t { West, East, South, North, Down };
+
+struct Config3 {
+    int nx = 0, ny = 0, nz = 0;  // cells along x, y and z (z up)
+    int cellMm = 1000;           // cell edge, millimetres (cubic cells)
+    int64_t originZUm = 0;       // floor of layer 0 on the 2D grid's height datum, micrometres
+    int slotK = 50;              // head per um of overfill. Levels that are a multiple of K um above originZ rest exactly
+                                 // under capped tunnels; the slot wave speed sqrt(g K dx) is 22 m/s at 1 m cells.
+    int tensionPermille = 50;    // suction limit: under water a cell stays "full" down to (1 - this) of its capacity,
+                                 // its underfill a negative pressure (K * 5 cm = 2.5 m of suction head at 1 m cells)
+    int dragPermilleS = 0;       // linear drag on supported water, per mille of its velocity per second (0: none; free
+                                 // fall is never damped). A stand-in for wall friction until there is a real law.
+    int cflPermille = 450;       // CFL number * 1000
+    int maxSubstepUs = 25000;    // longest substep, microseconds
+    int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
+};
+
+// Volume book-keeping in cell micrometres (1 unit = 1 um over one cell's footprint).
+// Invariant, exact at every substep: totalUm() == edits + sourced - sunk + ports.
+struct Ledger3 {
+    int64_t edits = 0;
+    int64_t sourced = 0;
+    int64_t sunk = 0;
+    int64_t ports = 0;      // net in through the ports from their externals
+};
+
+class Cells {
+public:
+    explicit Cells(const Config3& cfg);
+    void setJobs(JobSystem* js) { jobs = js; }
+
+    // ---- Set-up and edits ----
+    void setSolid(int i, int j, int k, bool s);      // a solid cell loses its water (counted in edits)
+    void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
+    // holding the level partial, the rest empty. Momentum zero. A lake at rest.
+    void fillToLevelUm(int64_t levelUm);
+    void setSourceMm3s(int i, int j, int k, int64_t rateMm3s); // as Grid::setSourceMm3s
+
+    // ---- Ports (the seam; normally set up by Coupled) ----
+    int addExternal();
+    void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm);
+    // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
+    int addPort(int i, int j, int k, PortDir dir, int ext);
+    int portCount() const { return (int)ports.size(); }
+    int externalCount() const { return (int)exts.size(); }
+    int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box
+    int64_t portSpeedE9(int port) const { return ports[port].u; }         // + into the box, 1e-9 m/s
+    int64_t externalNetUm(int ext) const { return exts[ext].net; }        // last substep, + into the box
+    int64_t externalTotalUm(int ext) const { return exts[ext].total; }    // since set-up, + into the box
+
+    // ---- Stepping ----
+    int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
+    void substep(int64_t dtUs);
+    int64_t cflLimitUs() const;       // the longest substep the CFL and maxSubstepUs allow now
+
+    // ---- Reads ----
+    const Config3& config() const { return cfg; }
+    int nx() const { return cfg.nx; }
+    int ny() const { return cfg.ny; }
+    int nz() const { return cfg.nz; }
+    int32_t capUm() const { return cap; }
+    int64_t floorUm(int k) const { return cfg.originZUm + (int64_t)k * cap; }
+    bool solid(int i, int j, int k) const { return sol[idx(i, j, k)] != 0; }
+    int32_t fillUm(int i, int j, int k) const { return f[idx(i, j, k)]; }
+    int64_t headUm(int i, int j, int k) const { return H[idx(i, j, k)]; } // as of the last substep
+    bool supported(int i, int j, int k) const { return sup[idx(i, j, k)] != 0; }
+    // Cell velocity p / f, 1e-9 m/s (0 when empty); axis 0 = x, 1 = y, 2 = z (up).
+    int64_t velE9(int i, int j, int k, int axis) const;
+    int64_t momentum(int i, int j, int k, int axis) const { return p[axis][idx(i, j, k)]; }
+    // Last substep's transfer through a face, um, + toward +axis: x face i (0..nx) is the west face of cell i, y face
+    // j the south face of row j, z face k the bottom face of layer k.
+    int32_t transferXUm(int i, int j, int k) const { return tx[fxi(i, j, k)]; }
+    int32_t transferYUm(int i, int j, int k) const { return ty[fyi(i, j, k)]; }
+    int32_t transferZUm(int i, int j, int k) const { return tz[fzi(i, j, k)]; }
+    int64_t totalUm() const;
+    int64_t totalMomentum(int axis) const;
+    const Ledger3& ledger() const { return led; }
+    int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk + led.ports); }
+    uint64_t stateHash() const;       // fills, momenta and port velocities in index order
+    int64_t substeps() const { return nSub; }
+    int64_t timeUs() const { return simUs; }
+    int64_t maxWaveSpeedUmS() const;
+
+private:
+    size_t idx(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
+    size_t fxi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * (cfg.nx + 1) + i; }
+    size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
+    size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
+    bool open(int i, int j, int k) const; // inside the box and not solid
+    template <class F> void forRows(F&& perRow);
+    void passHeads(int j);
+    void passFaces(int j);
+    void passImpulse(int j);
+    void passLimit(int j);
+    void passCells(int j);
+    void serialExternalLimits();
+    void serialPortTotals();
+    void applySources();
+    int portAt(int axis, int i, int j, int k) const; // port on a boundary face, or -1
+
+    struct Port {
+        int i, j, k; PortDir dir; int ext;
+        int64_t u = 0;       // own velocity, + into the box, 1e-9 m/s
+        int64_t lastIn = 0;  // last substep's transfer, + into the box
+    };
+    struct External { int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0; };
+
+    Config3 cfg;
+    JobSystem* jobs = nullptr;
+    int32_t cap = 0, tension = 0;
+    std::vector<uint8_t> sol, sup;
+    std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
+    std::vector<int64_t> H, Hs;              // head and its static part (scratch, H kept for reads)
+    std::vector<int64_t> p[3];               // momentum
+    std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
+    std::vector<int32_t> tx, ty, tz;         // face transfers, um
+    std::vector<int64_t> ax, ay, az;         // face forces, velocity change this substep (scratch)
+    std::vector<int64_t> mx[3], my[3], mz[3]; // face momentum fluxes (scratch)
+    std::vector<int32_t> portW, portE, portS, portN, portD; // port index per boundary face, -1 = wall
+    std::vector<Port> ports;
+    std::vector<External> exts;
+    std::vector<int64_t> rowSpeed;           // per row: max |v| + c, um/s
+    struct Source { int64_t cell; int64_t rateMm3s; int64_t accMm3Us; };
+    std::vector<Source> sources;
+    Ledger3 led;
+    int64_t nSub = 0, simUs = 0, curDtUs = 0;
+};
+
+// The seam: a 2D grid and a 3D box sharing one cell size. Box cell (i, j, *) sits over 2D column (ox + i, oy + j).
+class Coupled {
+public:
+    Coupled(Grid& g2, Cells& c3, int ox, int oy);
+    // Lateral ports: every open box cell on a side face of the box, joined to the 2D column outside it (when that
+    // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
+    void autoPorts(bool lateral, bool down);
+    void setJobs(JobSystem* js) { g.setJobs(js); c.setJobs(js); }
+    void substep(int64_t dtUs);
+    int step(int64_t dtUs);           // substeps of equal length within both CFL limits
+    int64_t totalUm() const { return g.totalUm() + c.totalUm(); }
+    int64_t massErrorUm() const { return g.massErrorUm() + c.massErrorUm(); }
+    int64_t seamErrorUm() const { return g.ledger().seam + c.ledger().ports; } // 0: what one side lost the other got
+    uint64_t stateHash() const;
+
+private:
+    Grid& g;
+    Cells& c;
+    int ox, oy;
+    std::vector<int> extCol;          // per external: the 2D column index (j * nx + i)
+    int externalFor(int i2, int j2);
+};
+
+} // namespace swe
+
+#endif
