@@ -46,7 +46,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     size_t cells = (size_t)nx * ny * nz;
     sol.assign(cells, 0); sup.assign(cells, 0);
-    f.assign(cells, 0); fOut.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0);
+    f.assign(cells, 0); fOut.assign(cells, 0); limRem.assign(cells, 0); limFace.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0);
     size_t fx = (size_t)(nx + 1) * ny * nz, fy = (size_t)nx * (ny + 1) * nz, fz = (size_t)nx * ny * (nz + 1);
     for (int a = 0; a < 3; ++a) {
         p[a].assign(cells, 0); pN[a].assign(cells, 0);
@@ -101,6 +101,14 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
     int64_t d = fillUm >= cap ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
+    size_t c = idx(i, j, k);
+    if (sol[c] || axis < 0 || axis > 2) return;
+    p[axis][c] = (int64_t)f[c] * vE9;
+    wakeRow(j);
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
@@ -477,6 +485,7 @@ void Cells::serialExternalLimits() {
 void Cells::passImpulse(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    const int64_t kFric = 981ll * cfg.manningE4 * cfg.manningE4;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
     // Is the face of cell (i, jj, k) on side dir (-1 behind, +1 ahead) along axis a a wall: a solid neighbour, or the
     // box boundary without a port?
     auto wall = [&](int a, int i, int jj, int k, int dir) {
@@ -491,6 +500,7 @@ void Cells::passImpulse(int j) {
             if (sol[c] || f[c] == 0) {
                 for (auto& v : pN) v[c] = 0;
                 fOut[c] = 0;
+                limRem[c] = 0;
                 continue;
             }
             const int64_t fc = f[c];
@@ -512,19 +522,54 @@ void Cells::passImpulse(int j) {
                 int64_t hi = (k == nz - 1 || sol[idx(i, j, k + 1)] || !sup[idx(i, j, k + 1)]) ? 0 : az[zu];
                 dv[2] = RoundDiv((i128)lo + hi, 2);
             }
+            // Wall friction (Manning, semi-implicit as the 2D faces): supported water touching walls slows by
+            // 1 / (1 + g dt n^2 |v| / R^(4/3)), R = the cell's hydraulic radius = wet volume / wetted wall area (a
+            // floor or a full cell's roof: the footprint; a side wall: the wet part of it). A slab on a floor gets the
+            // 2D law (R = depth); a full 1 m pipe cell walled on four sides R = 0.25 m. Water away from walls and free
+            // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
+            int64_t ds = 0;
+            if (kFric > 0 && sup[c]) {
+                const int64_t wet = std::min<int64_t>(fc, cap);
+                int64_t aw = 0;                                          // wetted wall area, um over the footprint
+                aw += wall(2, i, j, k, -1) ? cap : 0;
+                aw += fc >= cap && wall(2, i, j, k, +1) ? cap : 0;
+                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : 0) + (wall(a, i, j, k, +1) ? wet : 0);
+                int64_t sp = 0;
+                for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
+                if (aw > 0 && sp > 0) {
+                    const int64_t r = std::max<int64_t>(1, (int64_t)(((i128)wet * cap) / aw)); // hydraulic radius, um
+                    ds = (int64_t)(((i128)kFric * dt * sp) / ((i128)r * CbrtE4(r) * 1000));
+                }
+            }
             for (int a = 0; a < 3; ++a) {
                 int64_t v = Clamp64(p[a][c] + fc * dv[a], -fc * vmax, fc * vmax);
+                if (ds > 0) v = (int64_t)(((i128)v * 1000000000) / (1000000000 + ds));
                 if (cfg.dragPermilleS > 0 && sup[c]) v -= RoundDiv((i128)v * cfg.dragPermilleS * dt, (i128)1000000000);
                 // momentum into a wall or floor is dropped (inelastic)
                 if (v < 0 && wall(a, i, j, k, -1)) v = 0;
                 if (v > 0 && wall(a, i, j, k, +1)) v = 0;
                 pN[a][c] = v;
             }
+            // outgoing raw transfers by face: 0 west, 1 east, 2 south, 3 north, 4 down, 5 up (= 2 axis + ahead)
+            const int64_t o[6] = { tx[xw] < 0 ? -(int64_t)tx[xw] : 0, tx[xe] > 0 ? tx[xe] : 0,
+                                   ty[ys] < 0 ? -(int64_t)ty[ys] : 0, ty[yn] > 0 ? ty[yn] : 0,
+                                   tz[zd] < 0 ? -(int64_t)tz[zd] : 0, tz[zu] > 0 ? tz[zu] : 0 };
             int64_t out = 0;
-            out += tx[xw] < 0 ? -(int64_t)tx[xw] : 0; out += tx[xe] > 0 ? tx[xe] : 0;
-            out += ty[ys] < 0 ? -(int64_t)ty[ys] : 0; out += ty[yn] > 0 ? ty[yn] : 0;
-            out += tz[zd] < 0 ? -(int64_t)tz[zd] : 0; out += tz[zu] > 0 ? tz[zu] : 0;
-            fOut[c] = (int32_t)std::min<int64_t>(out, INT32_MAX);
+            int big = 0;
+            for (int q = 0; q < 6; ++q) { out += o[q]; if (o[q] > o[big]) big = q; }
+            out = std::min<int64_t>(out, INT32_MAX);
+            fOut[c] = (int32_t)out;
+            // A limited cell gives all it holds: each outgoing face gets floor(T * have / want) (passLimit) and the
+            // largest face also the rounding remainder. Without it a 1 um droplet moving down and sideways had both
+            // faces truncated to 0 and hung in the air at the speed cap for ever (#4176: the settled U-bend).
+            int32_t rem = 0;
+            if (out > fc) {
+                int64_t given = 0;
+                for (int q = 0; q < 6; ++q) given += (int64_t)(((i128)o[q] * fc) / out);
+                rem = (int32_t)(fc - given);
+            }
+            limRem[c] = rem;
+            limFace[c] = (uint8_t)big;
         }
 }
 
@@ -545,7 +590,12 @@ void Cells::passLimit(int j) {
             return;
         }
         int64_t want = fOut[g], have = f[g];
-        if (want > have) T = (int32_t)(((i128)T * have) / want);
+        if (want > have) {
+            const bool pos = T > 0;
+            int32_t r = limRem[g] != 0 && limFace[g] == 2 * a + (pos ? 1 : 0) ? limRem[g] : 0;
+            T = (int32_t)(((i128)T * have) / want);
+            T += pos ? r : -r;
+        }
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)(((i128)T * pN[q][g]) / have);
     };
@@ -928,12 +978,13 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
 // meet at the level the volume (with the tunnel's slot overfill) allows. A frictionless U-bend oscillates for ever
-// (period ~5.6 s here), so the test damps it with the linear drag (0.5 / s) to read the equilibrium.
+// (period ~5.6 s here); the Manning wall friction (n = 0.03, the default) damps it to the equilibrium.
 // (Before the fix the shafts settled at 4.16 / 4.50 m: a rising surface slab sprayed water into the empty cell above,
 // which fell back and, through the face force, pulled the slab down with -g: a circulation that drag could not stop.)
+// In the end state no water hangs above the surfaces: 1 um droplets used to stay at the 40 m/s cap for ever, their
+// down and sideways transfers both truncated to 0 by the limiter (it now gives a limited cell's remainder too).
 TEST(Swe3Pressure, UTubeLevelsEqual) {
     Config3 cfg = C3(12, 1, 12);
-    cfg.dragPermilleS = 500;
     Cells c(cfg);
     for (int i = 2; i < 10; ++i)
         for (int k = 1; k < 12; ++k) c.setSolid(i, 0, k, true);           // rock over the tunnel (layer 0)
@@ -964,6 +1015,55 @@ TEST(Swe3Pressure, UTubeLevelsEqual) {
     EXPECT_NEAR(meanB, L, 0.01);
     EXPECT_NEAR(a, b, 0.01);
     EXPECT_EQ(c.massErrorUm(), 0);
+    int airborne = 0;                                  // unsupported (falling) water anywhere
+    for (int i = 0; i < 12; ++i)
+        for (int k = 0; k < 12; ++k) airborne += !c.solid(i, 0, k) && c.fillUm(i, 0, k) > 0 && !c.supported(i, 0, k);
+    std::printf("[ swe3 ] U-tube end state: %d cells of falling water\n", airborne);
+    EXPECT_EQ(airborne, 0) << "droplets hanging above the settled surfaces";
+}
+
+// The friction law: uniform flow decays as Manning says, dv/dt = -g n^2 v^2 / R^(4/3), v(t) = v0 / (1 + a v0 t). Two
+// cases: a full 1 m pipe (rock on four sides: R = 0.25 m) and a 0.5 m deep slab in the middle of a wide flat box (only
+// the floor: R = the depth, the 2D grid's law). Read mid-length before the end walls' pressure waves arrive.
+TEST(Swe3Friction, ManningDecay) {
+    const double n = 0.03, v0 = 2.0, t = 2.0;
+    auto expect = [&](double R) { double a = kGd * n * n / std::pow(R, 4.0 / 3.0); return v0 / (1 + a * v0 * t); };
+    {   // the pipe: a capped tunnel 300 cells long, one cell wide and tall
+        Config3 cfg = C3(300, 3, 3);
+        Cells c(cfg);
+        for (int i = 0; i < 300; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k) {
+                    if (j != 1 || k != 1) { c.setSolid(i, j, k, true); continue; }
+                    c.setFillUm(i, j, k, c.capUm());
+                    c.setVelE9(i, j, k, 0, (int64_t)(v0 * 1e9));
+                }
+        for (int s = 0; s < 80; ++s) c.step(25000);
+        double v = 0;
+        for (int i = 100; i < 200; ++i) v += c.velE9(i, 1, 1, 0) * 1e-9 / 100;
+        double want = expect(0.25);
+        std::printf("[ swe3 ] Manning pipe (R 0.25 m): v %.4f m/s after %.1f s, analytic %.4f (err %.2f%%)\n", v, t, want,
+                    100 * std::fabs(v - want) / want);
+        EXPECT_NEAR(v, want, want * 0.02);
+        EXPECT_EQ(c.massErrorUm(), 0);
+    }
+    {   // the slab: 0.5 m of water on a flat floor, 120 x 40 cells, walls far away
+        Config3 cfg = C3(120, 40, 2);
+        Cells c(cfg);
+        for (int j = 0; j < 40; ++j)
+            for (int i = 0; i < 120; ++i) {
+                c.setFillUm(i, j, 0, c.capUm() / 2);
+                c.setVelE9(i, j, 0, 0, (int64_t)(v0 * 1e9));
+            }
+        for (int s = 0; s < 80; ++s) c.step(25000);
+        double v = 0;
+        for (int i = 50; i < 70; ++i) v += c.velE9(i, 20, 0, 0) * 1e-9 / 20;
+        double want = expect(0.5);
+        std::printf("[ swe3 ] Manning slab (R = depth 0.5 m): v %.4f m/s after %.1f s, analytic %.4f (err %.2f%%)\n", v, t,
+                    want, 100 * std::fabs(v - want) / want);
+        EXPECT_NEAR(v, want, want * 0.02);
+        EXPECT_EQ(c.massErrorUm(), 0);
+    }
 }
 
 // Gate: the same state hash on 1, 3 and 8 threads (falls, caves, a dam break, sources).

@@ -33,13 +33,18 @@
 //   face force); its speed is the donor's own velocity plus the face force; T = speed * dt * min(f, cap) / cap (the
 //   donor's water fraction), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
 //   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
-//   and fills never go negative. Cells may overfill (that is the slot).
+//   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
+//   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
+//   sideways truncated both to 0 and hung in the air at the speed cap for ever).
 // - Supported water in a partial cell lies on its floor: it never leaves through the cell's roof (it rises by filling),
 //   and falling water above a cell presses on nothing (its face's -g is not a force on the cell below). Without these a
 //   rising slab sprayed water up that fell back and dragged it down: a U-bend settled 0.34 m unlevel (UTubeLevelsEqual).
+// - Friction (Manning, Config3::manningE4, default n = 0.03 as the 2D grid): supported water touching walls slows
+//   semi-implicitly, v / (1 + g dt n^2 |v| / R^(4/3)), R = wet volume / wetted wall area of the cell (a slab on a floor:
+//   R = depth, the 2D law; a full 1 m pipe cell walled on four sides: 0.25 m). Unit test against the analytic decay.
 // - Damping: full supported neighbours exchange 1/16 of their velocity difference per substep (conservative; damps
-//   the odd-even velocity mode cell-centred momentum cannot see through face-mean forces, and stands in for pipe
-//   friction). Optional linear drag on supported water (dragPermilleS, default 0). Free fall is never damped.
+//   the odd-even velocity mode cell-centred momentum cannot see through face-mean forces). Optional linear drag on
+//   supported water (dragPermilleS, default 0, A/Bs only). Free fall is never damped.
 //
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
@@ -68,7 +73,7 @@
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
 //
-// Not in this milestone: a real friction law, air (an enclosed pocket below the water fills).
+// Not in this milestone: air (an enclosed pocket below the water fills).
 
 #include "swe.h"
 
@@ -90,8 +95,11 @@ struct Config3 {
                                  // under capped tunnels; the slot wave speed sqrt(g K dx) is 22 m/s at 1 m cells.
     int tensionPermille = 50;    // suction limit: under water a cell stays "full" down to (1 - this) of its capacity,
                                  // its underfill a negative pressure (K * 5 cm = 2.5 m of suction head at 1 m cells)
-    int dragPermilleS = 0;       // linear drag on supported water, per mille of its velocity per second (0: none; free
-                                 // fall is never damped). A stand-in for wall friction until there is a real law.
+    int manningE4 = 300;         // wall friction: Manning n * 1e4 (0.03, as the 2D grid's default; 0 = none). Supported
+                                 // water touching a wall (floor, roof, side) slows semi-implicitly with its hydraulic
+                                 // radius; free fall and water away from walls feel none.
+    int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
+                                 // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
@@ -116,6 +124,7 @@ public:
     // ---- Set-up and edits ----
     void setSolid(int i, int j, int k, bool s);      // a solid cell loses its water (counted in edits)
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
     void fillToLevelUm(int64_t levelUm);
@@ -203,6 +212,8 @@ private:
     int32_t cap = 0, tension = 0;
     std::vector<uint8_t> sol, sup;
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
+    std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
+    std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
     std::vector<int64_t> H, Hs;              // head and its static part (scratch, H kept for reads)
     std::vector<int64_t> p[3];               // momentum
     std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
