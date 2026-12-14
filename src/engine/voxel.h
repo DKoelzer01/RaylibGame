@@ -432,6 +432,9 @@ public:
     struct CaveEntrance { Vector3 at, out; int kind; };
     void caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& out) const;
     void caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntrance>& out) const;
+    // (#1357) The passages near a body-local point that carry water, nearest first: for the cave stream emitters.
+    struct WetPassage { Vector3 at; float radius; float wetness; float dist; };
+    void wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const;
     Vector3 uphillAt(Vector3 dir) const; // the eroded height's gradient (body frame, m per m; zero without the bake): benches face cliffs
     float terrain3D(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const;
 

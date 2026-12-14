@@ -3190,6 +3190,37 @@ void PlanetField::caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntr
     });
 }
 
+void PlanetField::wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const {
+    out.clear();
+    if (moon || !CavesGraph()) return;
+    std::vector<CaveSpan> spans;
+    caveSpansNear(Vector3SubtractValue(local, range), Vector3AddValue(local, range), spans);
+    std::vector<CaveEntrance> ents; // a karst sink's at is on the surface above its passage: expand the box by the reach
+    const float r2 = range + 60.0f;
+    caveEntrancesNear(Vector3SubtractValue(local, r2), Vector3AddValue(local, r2), ents);
+    for (const CaveSpan& sp : spans) {
+        if (sp.kind != 0 && sp.kind != 3) continue; // passages and chambers (as cavegas.cpp:141)
+        const Vector3 ab = Vector3Subtract(sp.b, sp.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(local, sp.a), ab) / std::max(1.0f, Vector3LengthSqr(ab)), 0.0f, 1.0f);
+        const Vector3 at = Vector3Lerp(sp.a, sp.b, t);
+        const float d = Vector3Distance(local, at);
+        if (d > range) continue;
+        float wet = 0.0f;
+        for (const CaveEntrance& e : ents) // (#1052) a karst sink or resurgence near the axis marks the river passage
+            if ((e.kind == 1 || e.kind == 2) && Vector3Distance(e.at, at) <= 60.0f) { wet = 1.0f; break; }
+        if (wet <= 0.0f) {
+            const float ml = Vector3Length(at);
+            if (ml <= 1.0f) continue;
+            const Vector3 dir = Vector3Scale(at, 1.0f / ml);
+            wet = caveWetColumn(dir, elevation(dir)); // (#1226) the game's wet rule, as animals.cpp:1576
+            if (wet <= 0.3f) wet = 0.0f;
+        }
+        if (wet > 0.0f) out.push_back({ at, sp.ra + (sp.rb - sp.ra) * t, wet, d });
+    }
+    std::sort(out.begin(), out.end(), [](const WetPassage& x, const WetPassage& y) { return x.dist < y.dist; });
+    if ((int)out.size() > most) out.resize(std::max(0, most));
+}
+
 int PlanetField::caveMouthsNear(Vector3 dir, float range) const {
     if (!CavesGraph() || moon) return 0;
     const Vector3 s = Vector3Scale(Vector3Normalize(dir), radius);
@@ -5977,6 +6008,33 @@ TEST(Voxel, CaveQueriesAtTheCentreReturnNothing) {
     std::vector<PlanetField::CaveEntrance> entrances{ PlanetField::CaveEntrance{} };
     f.caveEntrancesNear({ -50.0f, -10.0f, -50.0f }, { 50.0f, 90.0f, 50.0f }, entrances);
     EXPECT_TRUE(entrances.empty());
+    PlanetField::tIgnoreBake = false;
+}
+
+TEST(Voxel, WetPassagesNearIsBoundedSortedAndDeterministic) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 60000.0f, false);
+    const Vector3 at = Vector3Scale(f.findSpawnDir(42u), f.radius - 90.0f); // 90 m under sea level, as CaveGas's test
+    std::vector<PlanetField::WetPassage> a, b;
+    f.wetPassagesNear(at, 60.0f, 2, a);
+    f.wetPassagesNear(at, 60.0f, 2, b);
+    EXPECT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_LE(a[i].dist, 60.0f);
+        EXPECT_GT(a[i].wetness, 0.0f);
+        EXPECT_LE(a[i].wetness, 1.0f);
+        EXPECT_GE(a[i].radius, 0.0f);
+        if (i + 1 < a.size()) EXPECT_LE(a[i].dist, a[i + 1].dist);
+        EXPECT_FLOAT_EQ(a[i].dist, b[i].dist);
+        EXPECT_FLOAT_EQ(a[i].wetness, b[i].wetness);
+    }
+    std::vector<PlanetField::WetPassage> one;
+    f.wetPassagesNear(at, 60.0f, 1, one);
+    EXPECT_LE(one.size(), 1u);
+    PlanetField m(42u, 60000.0f, true);
+    std::vector<PlanetField::WetPassage> none;
+    m.wetPassagesNear(Vector3Scale(f.findSpawnDir(42u), m.radius - 90.0f), 60.0f, 2, none);
+    EXPECT_TRUE(none.empty());
     PlanetField::tIgnoreBake = false;
 }
 
