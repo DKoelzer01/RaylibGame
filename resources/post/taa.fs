@@ -55,7 +55,7 @@ void main() {
         for (int x = -1; x <= 1; ++x) {
             ivec2 q = clamp(p + ivec2(x, y), ivec2(0), sz - 1);
             vec3 c = texelFetch(cur, q, 0).rgb;
-            vec2 d = vec2(x, y) - jitter;                 // Taa::SampleWeight
+            vec2 d = vec2(x, y) + (vec2(p) + 0.5 - rc) - jitter; // Taa::SampleWeight; (#4268 B4) + the output pixel's offset from the render texel's centre (0 at 100 %)
             float w = exp(-2.29 * dot(d, d));
             sum += c * w; wsum += w;
             vec3 yc = toYCoCg(c);
