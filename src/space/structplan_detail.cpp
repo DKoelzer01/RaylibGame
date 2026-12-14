@@ -728,7 +728,9 @@ TEST(StructPlanDetail, ChestPlaced) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(std::string(kBase) + "loot b ruin_common\n", p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 }, SpRect{ 4, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
+    L.rooms.push_back(SpRect{ 4, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -758,7 +760,9 @@ TEST(StructPlanDetail, CachePlaced) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(std::string(kBase) + "cache a vault\n", p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 }, SpRect{ 4, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
+    L.rooms.push_back(SpRect{ 4, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -788,7 +792,9 @@ TEST(StructPlanDetail, CachePlaced) {
 TEST(StructPlanDetail, PropsAndStory) {
     StructPlan p = ParseBase();
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 }, SpRect{ 4, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
+    L.rooms.push_back(SpRect{ 4, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -833,7 +839,8 @@ TEST(StructPlanDetail, CollapsedRemovesTop) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "damage a collapsed 0.9\n", p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -853,7 +860,8 @@ TEST(StructPlanDetail, BurntTurnsBasalt) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "damage a burnt 1.0\n", p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -875,7 +883,8 @@ TEST(StructPlanDetail, DecayKeepsNothingAtOne) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(std::string(kWall) + "decay 0.9\n", p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     SiteBrief brief;
@@ -893,7 +902,8 @@ TEST(StructPlanDetail, RepairDropsFloaters) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(kWall2, p, err)) << err;
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SiteBrief brief;
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));

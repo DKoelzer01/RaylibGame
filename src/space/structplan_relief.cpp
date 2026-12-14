@@ -723,7 +723,8 @@ TEST(StructRelief, TryAdd) {
     Plot::Footprint(out.parts[0], fp);
     for (const auto& c : fp) occ.cells.insert({ c.first.x, c.first.y, c.first.z });
     SpMass m;
-    m.volumes = { { 0, 0, 1, 1 } }; // the whole 2 x 2 bu footprint, so anything under it is inside a volume
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    m.volumes.push_back({ 0, 0, 1, 1 }); // the whole 2 x 2 bu footprint, so anything under it is inside a volume
 
     EXPECT_FALSE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, SpRole::Wall, false, 2));
     EXPECT_TRUE(SpTryAdd(out, occ, m, Part{ PartType::Cube, { 4, 0, 0 }, 0, 0 }, SpRole::Wall, true, 2));
@@ -1575,13 +1576,15 @@ TEST(StructRelief, LogTrimToPlanks) {
     ASSERT_GE(plankM, 0);
 
     SpBuilt out;
-    out.parts = {
-        Part{ PartType::Slab, { 0, 0, 0 }, 0, (uint8_t)logM },
-        Part{ PartType::Arch, { 2, 0, 0 }, 0, (uint8_t)logM },
-        Part{ PartType::Board, { 4, 0, 0 }, 0, (uint8_t)logM },
-        Part{ PartType::Block, { 6, 0, 0 }, 0, (uint8_t)logM },
-    };
-    out.roles = { SpRole::Trim, SpRole::Trim, SpRole::Trim, SpRole::Trim };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    out.parts.push_back(Part{ PartType::Slab, { 0, 0, 0 }, 0, (uint8_t)logM });
+    out.parts.push_back(Part{ PartType::Arch, { 2, 0, 0 }, 0, (uint8_t)logM });
+    out.parts.push_back(Part{ PartType::Board, { 4, 0, 0 }, 0, (uint8_t)logM });
+    out.parts.push_back(Part{ PartType::Block, { 6, 0, 0 }, 0, (uint8_t)logM });
+    out.roles.push_back(SpRole::Trim);
+    out.roles.push_back(SpRole::Trim);
+    out.roles.push_back(SpRole::Trim);
+    out.roles.push_back(SpRole::Trim);
 
     StructPlan_LogTrimToPlanks(out);
 

@@ -246,7 +246,8 @@ int CountBlocks(const SpBuilt& b) {
 TEST(StructPlanBuild, WallCount1Room) {
     StructPlan p = ParseWall(kWall);
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     EXPECT_EQ(CountBlocks(out), 34); // 12 wall bu per room, 3 blocks each, less the 2 bu of the door gap
@@ -258,7 +259,8 @@ TEST(StructPlanBuild, WallCount1Room) {
 TEST(StructPlanBuild, DoorGap) {
     StructPlan p = ParseWall(kWall);
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     ASSERT_EQ(out.doors.size(), 1u);
@@ -276,7 +278,9 @@ TEST(StructPlanBuild, DoorGap) {
 TEST(StructPlanBuild, LadderColumn) {
     StructPlan p = ParseWall("plan 1\nname Wall count\nkind ruin\nbiomes Meadow\nstyle stone_brick oak_planks\nfootprint 8 8\nfloors 2\nroof none\nstory test \"wall count test plan for the shell\"\nroom a 0 8 8 entry\nroom b 1 8 8 hall\nlink outside a door\nlink a b ladder\n");
     SpLayout L;
-    L.rooms = { SpRect{ 0, 0, 4, 4 }, SpRect{ 0, 0, 4, 4 } };
+    // Pushed one by one: GCC 13's vector::operator=(initializer_list) trips -Werror=nonnull on a false path.
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
+    L.rooms.push_back(SpRect{ 0, 0, 4, 4 });
     SpBuilt out;
     ASSERT_TRUE(StructPlan_BuildShell(p, L, out));
     ASSERT_EQ(out.ladders.size(), 1u);
