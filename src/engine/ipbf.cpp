@@ -20,10 +20,100 @@ Vec3 KernelGradW(Vec3 d, float r2) {
     return d * coeff;
 }
 
+void Grid::Build(const std::vector<Vec3>& pos) {
+    pos_ = pos;
+    const int n = (int)pos.size();
+    offs_.clear(); sorted_.clear();
+    if (n == 0) { ox_ = oy_ = oz_ = nx_ = ny_ = nz_ = 0; return; }
+    float minx = pos[0].x, maxx = minx, miny = pos[0].y, maxy = miny, minz = pos[0].z, maxz = minz;
+    for (const Vec3& p : pos) {
+        if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x;
+        if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y;
+        if (p.z < minz) minz = p.z; if (p.z > maxz) maxz = p.z;
+    }
+    ox_ = (int)std::floor(minx / kRadius); oy_ = (int)std::floor(miny / kRadius); oz_ = (int)std::floor(minz / kRadius);
+    nx_ = (int)std::floor(maxx / kRadius) - ox_ + 1;
+    ny_ = (int)std::floor(maxy / kRadius) - oy_ + 1;
+    nz_ = (int)std::floor(maxz / kRadius) - oz_ + 1;
+    const int cells = nx_ * ny_ * nz_;
+    std::vector<int> cellOf(n);
+    offs_.assign(cells + 1, 0);
+    for (int i = 0; i < n; ++i) {
+        const int c = ((int)std::floor(pos[i].z / kRadius) - oz_) * ny_ * nx_
+                    + ((int)std::floor(pos[i].y / kRadius) - oy_) * nx_
+                    + ((int)std::floor(pos[i].x / kRadius) - ox_);
+        cellOf[i] = c;
+        ++offs_[c + 1];
+    }
+    for (int c = 1; c <= cells; ++c) offs_[c] += offs_[c - 1];
+    sorted_.resize(n);
+    std::vector<int> cursor(offs_.begin(), offs_.begin() + cells);
+    for (int i = 0; i < n; ++i) sorted_[cursor[cellOf[i]]++] = i; // stable: indices ascend within a cell
+}
+
 } // namespace Ipbf
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include <algorithm>
+#include <cmath>
+
+namespace {
+// 200 pseudo-random particles in [0, 2)^3 m from a fixed LCG (Numerical Recipes constants).
+std::vector<Ipbf::Vec3> LcgParticles() {
+    std::vector<Ipbf::Vec3> pos(200);
+    uint32_t s = 12345u;
+    for (int i = 0; i < 200; ++i) {
+        auto rnd = [&]() { s = s * 1664525u + 1013904223u; return (float)((s >> 8) & 0xFFFFFFu) / 16777215.f; };
+        pos[i] = Ipbf::Vec3{rnd() * 2.f, rnd() * 2.f, rnd() * 2.f};
+    }
+    return pos;
+}
+} // namespace
+
+TEST(IpbfGrid, BuildIsDeterministic) {
+    const std::vector<Ipbf::Vec3> pos = LcgParticles();
+    Ipbf::Grid a, b;
+    a.Build(pos);
+    b.Build(pos);
+    std::vector<int> seqA, seqB;
+    for (int i = 0; i < 200; ++i) a.ForEachNeighbour(i, [&](int j, Ipbf::Vec3) { seqA.push_back(j); });
+    for (int i = 0; i < 200; ++i) b.ForEachNeighbour(i, [&](int j, Ipbf::Vec3) { seqB.push_back(j); });
+    EXPECT_EQ(seqA, seqB);
+    EXPECT_FALSE(seqA.empty()) << "0.25 m spacing in a 2 m cube must give neighbours within 0.5 m";
+}
+
+TEST(IpbfGrid, NeighboursMatchBruteForce) {
+    // The visit order (cell-major in the fixed stencil order, ascending index within a cell) is what
+    // makes density/impulse sums identical on any thread count (#4210).
+    using namespace Ipbf;
+    const std::vector<Vec3> pos = LcgParticles(); // in [0,2)^3: Build's origin cell is (0,0,0)
+    Grid g;
+    g.Build(pos);
+    auto cell = [](const Vec3& p, int& x, int& y, int& z) {
+        x = (int)std::floor(p.x / kRadius); y = (int)std::floor(p.y / kRadius); z = (int)std::floor(p.z / kRadius);
+    };
+    int ix, iy, iz;
+    for (int i = 0; i < 200; ++i) {
+        std::vector<int> got;
+        g.ForEachNeighbour(i, [&](int j, Vec3) { got.push_back(j); });
+        std::vector<int> bf; // brute force: every j != i within kRadius, ascending j
+        for (int j = 0; j < 200; ++j)
+            if (j != i && dot(pos[j] - pos[i], pos[j] - pos[i]) <= kRadius * kRadius) bf.push_back(j);
+        std::vector<int> sortedGot(got);
+        std::sort(sortedGot.begin(), sortedGot.end());
+        EXPECT_EQ(sortedGot, bf) << "neighbour set of particle " << i;
+        cell(pos[i], ix, iy, iz);
+        long long prev = -1;
+        for (const int j : got) {
+            int jx, jy, jz;
+            cell(pos[j], jx, jy, jz);
+            const long long key = ((long long)(jz - iz + 1) * 9 + (jy - iy + 1) * 3 + (jx - ix + 1)) * 1000 + j;
+            EXPECT_GT(key, prev) << "visit order of particle " << i << " at neighbour " << j;
+            prev = key;
+        }
+    }
+}
 
 TEST(IpbfKernel, Poly6Values) {
     using namespace Ipbf;
