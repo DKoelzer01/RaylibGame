@@ -35,6 +35,8 @@ status: reviewed
 
 **Other limits:** `kUploadBacklogCap` 4096 (no new GPU batches while that many results wait for upload); `kBackgroundPriority` 1e7.
 
+**Upload queue and order (world.cpp `worldUpdate`).** Worker results enter `pendingUploads`; each frame at most `kPick` of them are picked, ranked: edit-driven (negative priority, from `AfterTerrainEdits` / `RequestRemesh`) first by level (finest first), then distance from the camera to the chunk box / (1 + level), preload ring (`kBackgroundPriority`) last. The loop stops once the frame's millisecond budget is passed (it always runs at least one upload), and ring results get a smaller sub-budget (`backgroundBudgetMs`) outside the spawn preload. The GL upload itself is main-thread, in `IntegrateResult` -> `Chunk::setMesh` (object.cpp): `TerrainArena_Upload` when the arena is available, else `UploadMesh`. (#1389) Edit-driven uploads are further capped per frame (`kEditUploadsPerFrame`, world.cpp) so a placement's re-mesh burst spreads over frames; a result waiting longer than `kEditUploadStarveFrames` frames uploads regardless (`ChunkMeshData::queuedFrame` counted against `gWorldFrame`); the cap is off during world generation (`generationStart >= 0`).
+
 **Reading state:** `GetWorldStats()` (`WorldStats`, e.g. `lodUncovered`), `WorldIdle()` (no queued or running jobs and nothing left to upload: what scenarios wait for), `BeginSpawnPreload` / `SpawnPreloadPending`, `World_TraceNode` (one node's trip through the pipeline), `RequestRemesh`.
 
 **Game flags (main.cpp):** `--lod F` (sets `detailFactor`), `--lod-fast F`, `--preload R` (m), `--cache-verts M` (millions), `--preload-spawn`, `--bench-fly SPEED`, `--bench-walk`.
