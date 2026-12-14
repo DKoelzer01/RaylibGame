@@ -1,5 +1,7 @@
 # A sparse tree of flow vectors, and the road to a velocity solver (#747, #674)
 
+**NOT ADOPTED (user, 2026-12-13).** The user ruled out a layered pools/columns/cells model: "We had this previously and it did not work well. We could revisit it if needed, but I imagine it will have many of the same issues as before." (decisions.md, "Water: CPU fluid speed direction after the system review"). This note is a layered tree of levels, so it is not a plan. Its coarse levels, the 4x4x4 cube tile level (section 1), the shallow-water height layer (stage B) and the 3D velocity solver (stage C) are all NOT ADOPTED. The review's advice against the cube tiles and the 3D solver is a recommendation, not a ruling. Speed work stays on the voxel sim (`water-steady-field.md` section 0 is the ruled direction). Kept as a record of the rejected option only.
+
 Design note, 2026-12-13. A proposal: nothing here is built. It follows `water-steady-field.md` (the brick state ladder)
 and the CPU census (`RAYLIBGAME_FLUID_CENSUS`, #747), which gates every stage below.
 
