@@ -1488,6 +1488,37 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   way (counters first).
 - **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
   together. Speed work is judged by that scene set.
+- **Direction reopened (~19:55-20:20 CST; design study `Z:\claude-media\notes\water\2026-12-13-water-model-design-study.md`):**
+  - **The S0 prototype decides the model:** a 2D shallow-water prototype (#4176): fixed point, depth plus velocity per
+    column, the river graph as its boundary. If it meets its gates (the three-scene set under 8 ms CPU per tick at -O3,
+    start pop under 1 cm, exact mass, identical hashes across thread counts, currents that follow bends), shallow water
+    becomes the target model, with one physics for the graph, the columns and the drawn surface, so nothing pops. If it
+    misses a gate by more than 2x, work stays on the voxel kernel.
+  - **The prototype's numerical core and tests are written by an Opus subagent**, an exception to the code_worker rule
+    for this task only. Local models do the harness and the scenes.
+  - **Meanwhile:** the flowing/changed split and the open-water pressure shortcut go ahead; the flux-holding freeze
+    above is paused until S0 reports.
+  - **Design defaults accepted (20:22 CST):** a dam's effect travels downstream at the routed wave speed; the river
+    below a lake follows the lake's inflow while the lake keeps its level; a detailed region gets a hidden settle of a
+    few seconds when it starts.
+  - **Rejected:** waterfalls and splashes drawn instead of simulated, and caves and tunnels as layered columns with slot
+    pressure. The user's goal is water that behaves as 3D voxels (Terraria-style, extended to 3D with realistic physics
+    that interacts convincingly with other systems), so falls and caves must be real simulated water.
+  - **S0 is a hybrid (20:25 CST):** 2D shallow water for open rivers, lakes and reservoirs, plus real 3D voxel cells
+    with velocity (momentum) wherever water is truly 3D (falls, caves, rooms, pipes, overhangs). An exact integer
+    flux seam joins them. Extra scenes: a waterfall into a pool, a river breaking into a cave, a two-storey flood
+    through a ceiling hole, a U-bend. Extra gates: no visible step at the seam, exact mass across it, identical
+    hashes. Water simulated entirely as 3D cells with velocity everywhere is out of reach at planet scale on the CPU
+    in lockstep.
+- **Shallow water holes and sawtooth shores (~21:30 CST, #4186; root cause `Z:\claude-media\notes\water\2026-12-13-water-surface-holes-root-cause.md`):**
+  - The whole-triangle 2 cm skin cull for simulated water is dropped. This replaces "one 2 cm skin for all simulated
+    water" (2026-12-09).
+  - PR #3456 (drape thin films on the terrain) is unparked in today's mesher; it no longer waits for the GPU surface
+    phase #3454.
+  - Draped films are drawn at their true thickness, with no floor; the shader's edge fade is fixed instead.
+  - Any water model draws shallow water as drawn terrain plus depth, never as its own bed plus depth.
+  - Every water-look PR needs a counted check on a named scene (wet cells the mesh fails to cover, shore sliver
+    metrics) besides same-scene, same-camera before/after captures. An eye verdict alone does not pass.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
