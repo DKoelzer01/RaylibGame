@@ -136,6 +136,8 @@ struct EngineModel {
     LlmTokenizer tok;
     LlmModel model;
     std::map<std::string, EngineAdapter> adapters;
+    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const LlmKvPrefix>>> prefixes;  // cache key -> (insertion seq, prefix); at most 8 entries, oldest seq evicted
+    uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
 
@@ -145,6 +147,58 @@ std::string EngineAdapterClass(const std::string& path) {
     std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
     if (base.size() > 4 && base.compare(base.size() - 4, 4, ".rba") == 0) base.erase(base.size() - 4);
     return base;
+}
+
+// Prefix-cache switch (#3104): on unless RAYLIBGAME_LLM_PREFIX is set to exactly "0".
+bool EnginePrefixEnabled() {
+    const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
+    return !(v && std::strcmp(v, "0") == 0);
+}
+
+// Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
+// model or adapter: same fields, same native-order byte images, same order, same seed.
+uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vector<int32_t>& tokens) {
+    std::vector<uint8_t> buf;
+    const uint64_t modelId = m.id;
+    const uint64_t baseHash = ad ? ad->baseHash : 0ull;
+    const uint32_t rank = ad ? ad->rank : 0u;
+    const uint64_t adId = ad ? ad->id : 0ull;
+    // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
+    const float adScale = ad ? ad->scale : 0.0f;
+    uint32_t scaleBits = 0u;
+    std::memcpy(&scaleBits, &adScale, sizeof(scaleBits));
+    const uint8_t quant = 0u;  // f32 prefixes only: a q8 one must never be reused as an f32 one
+    auto append = [&buf](const void* p, size_t nBytes) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        buf.insert(buf.end(), b, b + nBytes);
+    };
+    append(&modelId, sizeof(modelId));
+    append(&baseHash, sizeof(baseHash));
+    append(&rank, sizeof(rank));
+    append(&adId, sizeof(adId));
+    append(&scaleBits, sizeof(scaleBits));
+    append(&quant, sizeof(quant));
+    for (int32_t tok : tokens) {
+        const uint32_t t = static_cast<uint32_t>(tok);
+        append(&t, sizeof(t));
+    }
+    return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
+}
+
+// Tok_ChatML encodes each message independently, so the system message's ids are exactly a prefix of the
+// conversation ids `all`. The 16-token floor keeps a short persona ("trader Brann") on today's path.
+bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::vector<int32_t>& all,
+                       std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (persona.empty()) return false;
+    std::vector<LlmChatMessage> sys;
+    sys.push_back({"system", persona});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
+    if (ids.size() < 16 || ids.size() > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.end(), all.begin())) return false;
+    *prefixTokens = ids;
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(prefixTokens->size()), all.end());
+    return true;
 }
 
 // Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
@@ -248,9 +302,33 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
     const auto ait = em.adapters.find(req.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
-    std::vector<int32_t> ids;
-    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &ids, err)) return false;
-    if (ids.empty()) { *err = "empty prompt"; return false; }
+    std::vector<int32_t> all;
+    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
+    if (all.empty()) { *err = "empty prompt"; return false; }
+    // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
+    // later requests; the map lives under the function's existing mutex, no new locking.
+    std::vector<int32_t> ids = all;
+    std::shared_ptr<const LlmKvPrefix> prefix;
+    std::vector<int32_t> prefixTokens;
+    if (EnginePrefixEnabled() && EngineSplitPrefix(em.tok, req.persona, all, &prefixTokens, &ids)) {
+        const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
+        const auto hit = em.prefixes.find(key);
+        if (hit != em.prefixes.end()) {
+            prefix = hit->second.second;
+        } else {
+            auto pre = std::make_shared<LlmKvPrefix>();
+            if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            prefix = pre;
+            if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
+        }
+        while (em.prefixes.size() > 8) {  // at most 8: drop the smallest insertion seq
+            auto oldest = em.prefixes.begin();
+            for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it) {
+                if (it->second.first < oldest->second.first) oldest = it;
+            }
+            em.prefixes.erase(oldest);
+        }
+    }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
     GTrie trie;
@@ -258,9 +336,15 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
+    // Llm_GenerateMasked caps at min(ctx, 4096) and only fails deep inside generation; reject the request
+    // here instead, with a cause the caller can show. The prompt is never truncated and the cap is never raised.
+    const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
+    const size_t total = static_cast<size_t>(prefix ? prefix->len : 0u) + ids.size();
+    if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
+    if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -880,6 +964,59 @@ TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     EXPECT_EQ(std::string(Llm_LastEngineError()), "no grammar");
 }
 
+// Llm_Submit fences the user text and caps the prompt slot, so a 600-byte body still reaches the engine far
+// over the synthetic base's ctx 128: the up-front guard fails the run and the pump falls back to the scripted
+// reply, still delivered as Ok. The short request in the same setup is untouched (#3104).
+TEST(Llm, EngineRunPromptTooLongFallsBackToScripted) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", std::string(600, 'x')});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text.find("scripted reply"), 0u) << text;
+    EXPECT_EQ(std::string(Llm_LastEngineError()).find("prompt too long"), 0u) << Llm_LastEngineError();
+
+    // The same request with a short body: the guard does not fire and the engine answers.
+    fired = false;
+    status = LlmStatus::Failed;
+    text.clear();
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    r.messages = {{"user", "sell?"}};
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_NE(text.find("scripted reply"), 0u) << text;
+
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
 TEST(Llm, EngineBackendFallsBackToScriptedWithoutWeights) {
     UnsetScriptedFile();
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
@@ -1149,6 +1286,80 @@ TEST(Llm, EngineAdapterShaMismatchSkipped) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     EXPECT_TRUE(LlmEngineModel().adapters.empty());
     ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+namespace {
+// The request both prefix-cache tests send: the 44-byte persona is ~54 system tokens, so it clears
+// EngineSplitPrefix's 16-token floor and the conversation plus maxNew 16 fits the ctx 128 base.
+LlmRequest PrefixCacheRequest() {
+    LlmRequest r;
+    r.persona = "You are Brann, a trader of the western gate.";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    return r;
+}
+} // namespace
+
+// The cached system prefix reproduces the fresh build: the same reply, the same single cache entry (#3104).
+TEST(Llm, EngineRunPrefixCacheSameReply) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    EXPECT_EQ(replyA.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Identical request: the hit path returns the same text as the fresh build did.
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_EQ(replyB, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Switch off: today's path, no extra cache entry.
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    std::string replyC;
+    ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
+    EXPECT_EQ(replyC, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
+TEST(Llm, EngineRunPrefixPerAdapter) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    std::vector<uint8_t> lore;
+    ASSERT_TRUE(Synth_Rba(1, 4, &lore, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/lore.rba", std::string((const char*)lore.data(), lore.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt",
+        "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size()) + "\nadapter lore.rba " + Llm_Sha256Hex(lore.data(), lore.size()) + "\n"));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmRequest r = PrefixCacheRequest();
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    r.adapterClass = "lore";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    r.adapterClass = "trader";
+    std::string text3;
+    ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
