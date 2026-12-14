@@ -58,6 +58,7 @@ std::string Join(const std::vector<std::string>& v) {
 }
 
 } // namespace
+
 SCENARIO("recipes/research-unlocks-resolve") {
     s.tags = { "craft" }; // runner part 2; a data check, no world (#2249)
     s.needsWorld = false;
