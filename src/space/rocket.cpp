@@ -242,6 +242,15 @@ namespace {
     // The ground body nearest a world point (not the rocket).
     Planetoid* GroundBody(Scene& world, const DVec3& p) { return NearestPlanetoid(world, (p - world.renderOrigin).toFloat()); }
 
+    // #3503: Land's scan: solid ground or the sea surface; 0.0f = nothing in range (float).
+    float ScanGroundAt(const Planetoid& body, Vector3 o, Vector3 up, float seaR) {
+        for (float s = 30.0f; s > -60.0f; s -= 0.1f) {
+            const Vector3 q = Vector3Add(o, Vector3Scale(up, s));
+            if (body.densityAt(q) >= ISO_LEVEL || (seaR > 0.0f && Vector3Length(q) < seaR)) return s;
+        }
+        return 0.0f;
+    }
+
     // Turn the vehicle plot back into a plot on `body`, upright on its grid, standing on the ground.
     void Land(Scene& world, Planetoid& body) {
         Planetoid* veh = Vehicle();
@@ -254,9 +263,9 @@ namespace {
         const DVec3 originL = body.toLocalD(originW);
         const Vector3 up = Vector3Normalize(originL.toFloat());
         const Vector3 o = originL.toFloat();
-        float groundAt = 0.0f;
-        for (float s = 30.0f; s > -60.0f; s -= 0.1f)
-            if (body.densityAt(Vector3Add(o, Vector3Scale(up, s))) >= ISO_LEVEL) { groundAt = s; break; }
+        // #3503: the sea surface counts as ground too.
+        const float seaR = body.field ? body.field->seaLevelRadius() : 0.0f;
+        float groundAt = ScanGroundAt(body, o, up, seaR);
         const Vector3 base = Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize));
         std::unique_ptr<Plot> plot = veh->plots->release(plotPtr);
         plot->origin = DVec3(base);
@@ -1483,6 +1492,34 @@ TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
     terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
     const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
     EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+namespace {
+    struct SeaTestField : DensityField { // rock below floorR, sea level at seaR
+        float seaR = 1000.0f, floorR = 985.0f;
+        float baseDensity(Vector3 p) const override { return Vector3Length(p) < floorR ? 1.0f : 0.0f; }
+        VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+        Vector3 fallbackUp(Vector3 p) const override { return Vector3Normalize(p); }
+        float maxRadius() const override { return seaR; }
+        float seaLevelRadius() const override { return seaR; }
+    };
+}
+
+TEST(RocketLandScan, StopsAtSeaSurfaceOverShallowWater) {
+    Planetoid b("seatest", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 1000.0f);
+    auto f = std::make_shared<SeaTestField>();
+    b.field = f;
+    const Vector3 o{ 0.0f, 1010.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }; // 10 m above sea level
+    // 15 m of water: sea surface s = -10, not the seabed s ~ -25.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), -10.0f, 0.3f);
+    // No sea: the seabed, as before.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 0.0f), -25.0f, 0.3f);
+    // Ground above sea level wins.
+    f->floorR = 1012.0f;
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), 2.0f, 0.3f);
+    // Deep water: 900 out of range: 0 = float.
+    f->floorR = 800.0f;
+    EXPECT_EQ(ScanGroundAt(b, o, up, 900.0f), 0.0f);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
