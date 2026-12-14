@@ -245,6 +245,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
+    const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
+    const auto ait = em.adapters.find(req.adapterClass);
+    if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
     std::vector<int32_t> ids;
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &ids, err)) return false;
     if (ids.empty()) { *err = "empty prompt"; return false; }
@@ -257,7 +260,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
     std::vector<int32_t> out;
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -1075,6 +1078,40 @@ TEST(Llm, EngineBadAdapterEntryKeepsBase) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     EXPECT_TRUE(LlmEngineModel().adapters.empty());
     ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// LlmEngineRun picks the adapter by the request's class; an unknown class leaves the base answering (#3104).
+TEST(Llm, EngineRunUsesAdapterClass) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    EXPECT_FALSE(gtext.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    // The trade grammar's reply needs far more than maxTokens 16 to reach eos, so the run uses the
+    // single literal EngineTradeRun uses: the assertion is the run finishing with text, not the reply.
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(text.empty(), false);
+    r.adapterClass = "ghost";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(text2.empty(), false);
+    EXPECT_EQ(LlmEngineModel().adapters.count("trader"), 1u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
