@@ -34,6 +34,7 @@ void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
     std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
+    // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
     // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
     std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
@@ -235,6 +236,11 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
         std::fprintf(stderr, "llmrun: no cases in %s\n", casesPath.c_str());
         return 1;
     }
+
+    // Schema per case file: the first case that names one wins; trader-v1.jsonl names none (trade_reply).
+    std::string schemaId = "trade_reply";
+    for (const AiEvalCase& c : cases) if (!c.schema.empty()) { schemaId = c.schema; break; }
+    if (schemaId != "trade_reply" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
 
     const std::string outPath = outDir + "/eval_results.jsonl";
     AiEvalRunOut run;
