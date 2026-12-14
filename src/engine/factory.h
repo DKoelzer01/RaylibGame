@@ -156,7 +156,7 @@ namespace Factory {
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
-    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it)
+    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
     // The same, into the fuel slot (Shift+click: an item that is both fuel and a recipe input goes to the inputs by default).
     void InsertFuel(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0);
     // (#1193) Research labs, between ticks: a machine's one output (as a miner's ore; "" any), and its output stacks whose

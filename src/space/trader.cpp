@@ -251,7 +251,7 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
         request.messages.push_back({"assistant", t.reply});
     }
     request.messages.push_back({"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(playerLine))});
-    request.maxTokens = 128;
+    request.maxTokens = 44;  // user ruling 2026-12-13, #3104: short replies (~40-48 new tokens)
     request.adapterClass = "trader";
     request.prefenced = true;
     // ctxJson: the stock-band JSON for the trade grammar; the prompt ctx above keeps the name ctx.
@@ -260,9 +260,9 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     std::string grammar;
     if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctxJson, &err)
         && AiGrammar_TradeText(ctxJson, &grammar, &err)) request.grammar = grammar;
-    // deadlineSec: absolute steady_clock-seconds mark, now + 2.0 s.
+    // deadlineSec: absolute steady_clock-seconds mark, now + 4.0 s.
     const auto t0 = std::chrono::steady_clock::now();
-    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
+    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 4.0;
     return request;
 }
 }  // namespace
@@ -287,7 +287,7 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
     });
     // The scripted backend delivers on the pump; 1 ms keeps the main loop responsive while waiting.
     const auto t0 = std::chrono::steady_clock::now();
-    const auto deadline = t0 + std::chrono::duration<double>(2.0);
+    const auto deadline = t0 + std::chrono::duration<double>(4.0);
     while (!done && std::chrono::steady_clock::now() < deadline) {
         Llm_Pump();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -637,9 +637,11 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     ASSERT_EQ(r.messages.size(), 1u);
     EXPECT_EQ(r.messages[0].role, "user");
     EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
-    EXPECT_EQ(r.maxTokens, 128);
+    EXPECT_EQ(r.maxTokens, 44);
     EXPECT_EQ(r.adapterClass, "trader");
     EXPECT_GT(r.deadlineSec, 0.0);
+    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    EXPECT_LE(r.deadlineSec - nowSec, 4.5);
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <60-180> )"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <90-270> )"), std::string::npos) << r.grammar;
@@ -760,7 +762,7 @@ TEST(TraderConverse, FailedStatusFallsBack) {
 
 TEST(TraderConverse, TimeoutFallsBack) {
 #ifdef _WIN32
-    RunRefusalCase("ping -n 6 127.0.0.1 >nul");  // ~5 s: outlives the trader's 2 s window
+    RunRefusalCase("ping -n 6 127.0.0.1 >nul");  // ~5 s: outlives the trader's 4 s window
 #else
     RunRefusalCase("sleep 5");
 #endif

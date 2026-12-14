@@ -15,6 +15,7 @@
 #include "worldtypes.h"
 #include "world.h"
 #include "scenetarget.h"
+#include "splatrender.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -1325,6 +1326,19 @@ void Scene::drawScene(int gamestate) {
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
+        if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation
+            static bool splatInit = false;
+            static DVec3 splatOrigin{}; // the render origin the test cloud's positions are relative to
+            if (!splatInit) {
+                splatInit = true;
+                if (SplatRender_Init()) {
+                    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+                    splatOrigin = renderOrigin;
+                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                }
+            }
+            SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
+        }
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
@@ -1376,6 +1390,7 @@ Scene::~Scene() {
     MemFree(terrainMaterial.maps);
     MemFree(depthMaterial.maps);
     lighting.unload();
+    SplatRender_Shutdown();
     depth.unload();
     water.unload();
     waterSurface.unload();
