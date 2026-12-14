@@ -1429,6 +1429,57 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
     }
 }
 
+// (#747 cheap win 3) flag fix-up split identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_FLAG_FIXUP=0 vs =1, column and face modes, DamBreak rig.
+TEST(FluidKernel, FlagFixupSplitIsBitIdentical) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setApplyFast = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_FLAG_FIXUP";
+    const std::string saved = getenv(name) ? getenv(name) : "0"; // the default is off: the old path is the reference
+    auto runRig = [name, &setApplyFast](bool fast, bool columns) -> Grid {
+        setApplyFast(name, fast ? "1" : "0");
+        Params p = WaterParams();
+        p.evaporate = true;
+        p.filmEvap = true; // films of 10..19 units (past minSpread, under filmEvapUnits) must still evaporate
+        p.columns = columns;
+        Grid g = DamBreak(3, true);
+        for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        for (int y = 0; y < 16; ++y) for (int x = 4; x < 16; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, 1)] = Cell(12); // a uniform film at rest (a lone film would spread first)
+        g.b = g.a;
+        RunSubsteps(g, p, 60);
+        return g;
+    };
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool columns = mode == 0;
+        const Grid off = runRig(false, columns);
+        const Grid on = runRig(true, columns);
+        setApplyFast(name, saved.c_str()); // off is the default
+        const char* m = columns ? "col." : "face.";
+        ASSERT_EQ(off.a[(size_t)2 * 4096 + Idx(10, 8, 1)] & 255u, 0u) << m << "the seeded film evaporated (else the rig is vacuous)";
+        bool anyWet = false; for (uint32_t w : off.gmask) anyWet |= w != 0u; // brick 0 is a full lake: every substep marks its groups
+        EXPECT_TRUE(anyWet) << m << "the wet mask was written (else the rig is vacuous)";
+        ASSERT_EQ(on.a, off.a) << m << "a";
+        ASSERT_EQ(on.b, off.b) << m << "b";
+        ASSERT_EQ(on.pr, off.pr) << m << "pr";
+        ASSERT_EQ(on.carry, off.carry) << m << "carry";
+        ASSERT_EQ(on.flags, off.flags) << m << "flags";
+        ASSERT_EQ(on.gmask, off.gmask) << m << "gmask";
+        for (size_t i = 0; i < off.faceP.size(); ++i) {
+            ASSERT_EQ(on.faceP[i].x, off.faceP[i].x) << m << "faceP[" << i << "].x";
+            ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
+            ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
+            ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
+}
+
 TEST(FluidKernel, FlagFixupDeferralMatchesDirectWrites) {
     // (#747 cheap win 3) deferred writes flush to exactly the bits the old direct writes set: every local
     // 0..4095, every tag (0 changed, 1 wet, 2..7 = faces 0..5), every gcur.
