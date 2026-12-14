@@ -146,6 +146,10 @@ inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gB
 void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
 void Survival_DrawHUD();
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
+// (#1987) The caption's biome line in parts: the variant's display name where the player stands ("Birch grove";
+// "" off-planet, or when the variant has no name of its own), and the type's name ("Forest"; "" off-planet).
+const char* Survival_VariantLabel();
+const char* Survival_BiomeTypeLabel();
 // (#1099) The felt temperature eases toward `air` (C, NaN: none) over a few seconds; the readout's cold/hot band changes only
 // 1 C past each edge (5 C, 35 C).
 void Survival_FeelTemperature(SurvivalState& s, float air, float dt);
