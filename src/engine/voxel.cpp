@@ -4305,10 +4305,7 @@ static ChunkWaterGen GeneratedWaterOf(const DensityField& field, Vector3 origin,
 // the terrain (the chunk's own density) are dropped, so the water meets the shore at the chunk's resolution; the
 // generated water also stays out of caves under it (only over the original bed), the simulated water does not
 // (cave water, dug channels). The vertex's second texcoord carries the fluid kind (water.fs colours it).
-// m: water within this of the ground is not drawn (MeshChunkWater). One value for awake and sleeping water (#3420, user 2026-12-09: resting
-// water under 15 cm shows; the old 15 cm skin for sleeping bricks hid it and cut the film's edge in straight lines at brick borders).
 // Which cells are films at all is decided per cell in waterfield.cpp (kFilmMin); films are lifted ~5 cm there.
-static constexpr float kSkin = 0.02f;
 static std::atomic<long long> gWaterPhaseNs[4];
 static std::atomic<long long> gWaterSamples[2]; // exact water density samples, all samples (#381)
 void ChunkWaterPhases(long long out[6]) { for (int i = 0; i < 4; ++i) out[i] = gWaterPhaseNs[i].load(); out[4] = gWaterSamples[0].load(); out[5] = gWaterSamples[1].load(); }
@@ -4657,17 +4654,10 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
             if (trilinear(dens, c) >= ISO_LEVEL) continue; // under land
             const Vector3 wc = Vector3Add(origin, Vector3Scale(c, stride));
             const bool covered = simKind && sim.covered(wc);
-            if (covered) {
-                // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
-                // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
-                // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
-                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
-                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
-                if (!WaterField::FilmDrapeOn()) {
-                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
-                }
-            } else {
+            // (#4186, user 2026-12-13) the 2 cm skin cull for simulated water is gone: a thin sheet within 2 cm of the
+            // ground is drawn (the culled triangles were the square holes of #4186). The shore cut and the generated
+            // water's checks stay.
+            if (!covered) {
                 if (!genKind) continue;
                 if (pf) {
                     // Underground: where the original ground stands over the water (a cave or tunnel under a river, or
