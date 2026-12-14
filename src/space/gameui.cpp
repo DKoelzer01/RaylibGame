@@ -391,9 +391,10 @@ struct PlayerGrid : SlotGrid {
             const bool fractions = container.type == PartType::Chest && !MachineAct_Remote();
             const int n = (int)(amount / 100), frac = fractions ? (int)(amount % 100) : 0;
             if (n <= 0 && frac <= 0) return;
+            const int64_t fr = c.freshLeft; // (#3802) capture before the slot mutates
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
-            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac);
+            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac, {}, fr);
             Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
             return;
         }
@@ -1427,7 +1428,9 @@ static void DrawContainer() {
             bool bound = false;
             for (int s = 0; s < 10; ++s) bound = bound || Hotbar_Slot(s) == kv.first;
             if (chest && bound) continue; // keep what's on the hotbar
-            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second); ++kinds; }
+            int64_t fr = -1, wsum = 0; // (#3802) the cells' freshness, averaged by amount (never the younger cell's)
+            for (const InvSlot& s : inventory.grid()) if (s.id == kv.first && s.freshLeft >= 0) { const int64_t amt = std::max<int64_t>(1, s.centi); fr = fr < 0 ? s.freshLeft : (fr * wsum + s.freshLeft * amt) / (wsum + amt); wsum += amt; }
+            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second, false, 0, {}, fr); ++kinds; }
         }
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
     }
