@@ -8,7 +8,7 @@ sources: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/sce
 paths: [tools/ci/static_checks.sh, tools/ci/reservation_clash.sh, tools/ci/scenario_owners.sh, tools/ci/wall_clock_check.sh, tools/ci/asset_budgets.sh, tools/ci/engine_boundary.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-14 04fe22b4 slot-tests-docs-redo-1200
 status: reviewed
 ---
 `bash tools/ci/static_checks.sh [BASE]` runs in seconds on hosted CI (bash, awk, git; no build) and inside
@@ -37,9 +37,11 @@ footer are stale: every row marked error below fails the run.
 | 13 | the self-tests of `mark_failures.sh` (`mark_failures.tests.sh`) | error |
 | 14 | nothing under `src/engine` includes `src/space`, `src/editor` or `src/fantasy` (`engine_boundary.sh` and its self-test) | error |
 | 16 | the run-summary script's own tests (`tools/ci/save_summary.tests.sh`, #4058); each FAIL line becomes an error annotation | error |
+| 17 | the slot tool's own tests (`tools/slot.tests.sh`, #4012) | error |
 
 Switches: `RESERVATION_CLASH=0` skips the clash check (offline); `STATIC_SKIP_SELFTESTS=1` skips the slow self-tests
-(prereview sets it when the diff leaves `tools/ci` alone; hosted CI always runs them); `KNOWN_TODAY=<date>` overrides
+(prereview sets it when the diff leaves `tools/ci` alone; hosted CI always runs them; check 17's slot tests
+are the exception, always run: ~12 s, a `sleep 3` and polling loops); `KNOWN_TODAY=<date>` overrides
 today for checks 8 and 10 (tests); `--render-origin-baseline` rewrites the check 4 baseline.
 
 Related cards: `tools-and-ci.contract-version-reservations` (6, 7), `tools-and-ci.invariant-scenario-one-runner-step`
