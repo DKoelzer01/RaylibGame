@@ -1043,6 +1043,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         Params grp[4];
         for (int j = 0; j < m; ++j) { grp[j] = p0; beforeSubstep(k0 + j, grp[j]); }
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+        gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) read per group like gApplyFast
         PhaseBarrier bar(W);
 
         // Phase layout: begin at 0 (if !fullFirst && k0 == 0), substeps start at ph=1, 5 phases each.
@@ -1188,6 +1189,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
                                 if ((on >> grp2) & 1ull)
                                     for (int local = grp2 * 64; local < grp2 * 64 + 64; ++local) ps.cell(slot, local);
                         }
+                        if (gFlagFixup) FlushFlagFixup(g, slot); // (#747 cheap win 3) the fused runner's apply pass owns its slot on this thread too
                         if (t) busy[(size_t)(ph + 4) * listN + i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0;
                     }
                 });

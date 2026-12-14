@@ -6521,6 +6521,52 @@ TEST(FluidStateHash, FilmEvapTwoIdenticalRigsHashEqual) {
     EXPECT_EQ(a[1], b[1]) << "film evap keeps lockstep deterministic";
 }
 
+// (#747 cheap win 3) RAYLIBGAME_FLUID_FLAG_FIXUP defers the apply pass's flag and wet-mask writes to a per-slot flush.
+// Within EACH tick path (the old per-tick one and the persistent slot table) the state hash after 30 ticks must not
+// depend on the switch; the two paths are never compared to each other (they differ by design).
+TEST(FluidStateHash, FlagFixupLeavesTheStateHashUnchangedOnBothPaths) {
+    auto setSwitch = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_FLAG_FIXUP", v);
+#else
+        setenv("RAYLIBGAME_FLUID_FLAG_FIXUP", v, 1);
+#endif
+    };
+    const char* prev = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP");
+    const std::string saved = prev ? prev : "0"; // the default is off
+    auto run = [&](bool persistent, const char* sw) {
+        setSwitch(sw);
+        gCpuSlots = persistent; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255; // the lake
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        // The pour: a block of water above the floor of brick 1, so it falls and spreads into the neighbours.
+        for (int z = 8; z < 12; ++z) for (int y = 8; y < 12; ++y) for (int x = 4; x < 8; ++x)
+            if (!(bs[1]->flags[Idx(x, y, z)] & kSolid)) bs[1]->fill[Idx(x, y, z)] = 255;
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return h;
+    };
+    const uint64_t h0 = run(false, "0"), h0Start = run(false, "0");
+    EXPECT_EQ(h0, h0Start) << "the rig is deterministic (else the off/on comparison means nothing)";
+    EXPECT_EQ(run(false, "1"), h0) << "old tick path: the switch changed the state";
+    const uint64_t p0 = run(true, "0");
+    EXPECT_EQ(run(true, "1"), p0) << "persistent tick path: the switch changed the state";
+    setSwitch(saved.c_str());
+}
+
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
     const std::vector<Fluid::Focus> pa = { { 7, DVec3(200.0, 0.0, 0.0) }, { 7, DVec3(150.0, 0.0, 0.0) } };
     const std::vector<Fluid::Focus> pb = { { 7, DVec3(150.0, 0.0, 0.0) }, { 7, DVec3(200.0, 0.0, 0.0) } };
@@ -6651,7 +6697,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     static const char* kNonSim[] = {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
-        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG", "RAYLIBGAME_FLUID_FLAG_FIXUP",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
