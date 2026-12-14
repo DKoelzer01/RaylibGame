@@ -211,19 +211,28 @@ TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const
     }
     return ctx;
 }
-// One trade ask's LlmRequest (#3104). A failed ctx or grammar build leaves the grammar
-// empty: the engine rejects grammar-less requests and the scripted fallback answers.
-LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine) {
+// One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
+// player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
+// the engine rejects grammar-less requests and the scripted fallback answers.
+LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine,
+                               const std::vector<TraderTurn>& history = {},
+                               int round = 0, const std::string& deal = "none") {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal);
     LlmRequest request;
-    request.persona = "trader " + trader.name;
-    request.messages.push_back({"user", playerLine});
+    request.persona = Trader_BuildSystem(ctx);
+    for (const TraderTurn& t : history) {
+        request.messages.push_back({"user", t.d});
+        request.messages.push_back({"assistant", t.reply});
+    }
+    request.messages.push_back({"user", Trader_BuildTurn(ctx, playerLine)});
     request.maxTokens = 128;
     request.adapterClass = "trader";
-    AiJson ctx;
+    // ctxJson: the stock-band JSON for the trade grammar; the prompt ctx above keeps the name ctx.
+    AiJson ctxJson;
     std::string err;
     std::string grammar;
-    if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &err)
-        && AiGrammar_TradeText(ctx, &grammar, &err)) request.grammar = grammar;
+    if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctxJson, &err)
+        && AiGrammar_TradeText(ctxJson, &grammar, &err)) request.grammar = grammar;
     // deadlineSec: absolute steady_clock-seconds mark, now + 2.0 s.
     const auto t0 = std::chrono::steady_clock::now();
     request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
@@ -595,11 +604,12 @@ TEST(TraderRequest, InvalidReplyFallsBack) {
 }
 
 TEST(TraderRequest, CarriesTradeGrammar) {
-    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "Hello");
-    EXPECT_EQ(r.persona, "trader Otto");
+    const TraderRecord rec = MakeRec2();
+    const LlmRequest r = Trader_BuildRequest(rec, "Hello");
+    EXPECT_EQ(r.persona, Trader_BuildSystem(Trader_PromptCtxFor(rec, 0, "none")));
     ASSERT_EQ(r.messages.size(), 1u);
     EXPECT_EQ(r.messages[0].role, "user");
-    EXPECT_EQ(r.messages[0].content, "Hello");
+    EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
     EXPECT_EQ(r.maxTokens, 128);
     EXPECT_EQ(r.adapterClass, "trader");
     EXPECT_GT(r.deadlineSec, 0.0);
