@@ -15,6 +15,8 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "raymath.h"
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -28,7 +30,7 @@ void RealTime() {
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }
-constexpr uint16_t kPort = 27972;
+constexpr uint16_t kPort = 27977;
 struct State {
     NetClient bob;
     uint64_t body = 0, bodyId = 0;
@@ -37,6 +39,7 @@ struct State {
     Vector3 far{};            // bob's spot on the host, ~600 m from its player (body-local)
     double t0 = 0.0;
     bool skip = false;
+    bool timed = false;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -58,15 +61,16 @@ SCENARIO("net/chest-loot") {
         if (S.bob.state == NetClient::State::Idle) {
             const std::string addr = TextFormat("127.0.0.1:%d", kPort);
             NetClient_Connect(S.bob, addr.c_str(), "bob");
+            S.t0 = c.clock; // (#1972: the join needs wall time; c.t counts the headless sim's fast seconds)
         }
         UpdateAll();
         c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
         DVec3 feet;
         if (!(Joined(S.bob) && Host_PlayerLocal(c.world, S.bob.welcome.session, S.body, feet))) {
-            if (c.t - S.t0 > 30.0) c.fail("bob not joined 30 s after connecting");
+            if (c.clock - S.t0 > 30.0) c.fail("bob not joined 30 s after connecting");
             return false;
         }
-        S.t0 = c.t; // (the waits below run from the join)
+        S.t0 = c.clock; // (the waits below run from the join)
         Planetoid* b = Planetoid::findNet(S.body);
         if (!c.check("bob's body on the host", b != nullptr)) return true;
         if (!b->plots) b->plots = std::make_unique<PlotSet>();
@@ -84,7 +88,7 @@ SCENARIO("net/chest-loot") {
         for (const InterestCentre& ic : gInterestCentres)
             if (ic.body == b->id && Vector3Distance(ic.local, S.far) < 20.0f) icHere = true;
         if (!icHere) {
-            if (c.t - S.t0 > 20.0) c.fail("no interest centre at bob's spot 20 s after the teleport");
+            if (c.clock - S.t0 > 20.0) c.fail("no interest centre at bob's spot 20 s after the teleport");
             return false;
         }
         // (the chest placed, and the mine_cache loot queued for it as a save line is: the host fills it when bob stands near)
@@ -104,23 +108,23 @@ SCENARIO("net/chest-loot") {
         fclose(f);
         c.check("the mine_cache loot line queued", queued);
         const Vector3 hostFeet = c.body->toLocalD(player.position).toFloat();
-        c.check("the host's player is over 60 m from the chest", Vector3Distance(hostFeet, S.far) > 100.0f);
+        c.check("the host's player is over 100 m from the chest", Vector3Distance(hostFeet, S.far) > 100.0f);
         return true;
     });
     s.step("the chest fills for bob while the host stays away", 40.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        S.t0 = c.t;
+        if (!S.timed) { S.timed = true; S.t0 = c.clock; } // (the 25 s timer starts once: reset every frame it never fires)
         c.waitingFor("coal in the chest at bob's feet");
         int coal = 0;
         for (const auto& kv : Factory::ChestContents(S.bodyId, S.plot, S.part)) if (kv.first == "coal") coal += kv.second;
         if (coal <= 0) {
-            if (c.t - S.t0 > 25.0) c.fail("the chest at bob's spot is still empty 25 s after he stood there");
+            if (c.clock - S.t0 > 25.0) c.fail("the chest at bob's spot is still empty 25 s after he stood there");
             return false;
         }
         c.check("coal in the chest at bob's feet (mine_cache rolls coal 3-8 at chance 1)", coal >= 3);
         const Vector3 hostFeet = c.body->toLocalD(player.position).toFloat();
-        c.check("the host's player is still over 60 m from the chest", Vector3Distance(hostFeet, S.far) > 100.0f);
+        c.check("the host's player is still over 100 m from the chest", Vector3Distance(hostFeet, S.far) > 100.0f);
         NetClient_Disconnect(S.bob);
         return true;
     });
