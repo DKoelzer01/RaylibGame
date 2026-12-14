@@ -501,6 +501,8 @@ std::unique_ptr<Scene> SceneF() {
             for (int k = 0; k < 3; ++k) {
                 bool chamber = i >= 1 && i <= 8 && j >= 1 && j <= 6 && k <= 1;
                 bool hole = (i == 2 || i == 3) && (j == 3 || j == 4) && k == 2;
+                const char* ab = std::getenv("SWE_F_AB");
+                if (ab && std::strchr(ab, 'c')) chamber = hole = false;
                 if (!chamber && !hole) c.setSolid(i, j, k, true);
             }
     sc->s.autoPorts(true, false);
