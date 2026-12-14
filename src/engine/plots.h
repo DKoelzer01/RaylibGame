@@ -151,7 +151,15 @@ struct Part {
     Int3 origin;        // plot cell of the part's origin cell
     uint8_t orient;     // 0..23
     uint8_t material = 0; // shapes: BuildMaterial index
+    uint8_t tint = 0; // (#3726) shade index: 0 = none; 1..15 darken
 };
+
+// (#3726) tint rgb multiplier: 1.0 at 0, -0.05 per index, floor 0.25.
+inline float PartTintFactor(uint8_t t) {
+    if (t == 0) return 1.0f;
+    const float f = 1.0f - 0.05f * (float)t;
+    return f < 0.25f ? 0.25f : f;
+}
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
