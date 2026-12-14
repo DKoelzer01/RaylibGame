@@ -735,10 +735,10 @@ TEST(BeltTool, WheelLiftMovesThePlannedEnd) {
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
-// clears it: a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and Conduit_CheckPlace's
-// floor exemption is belt-only, so on the floor a tube is blocked (the first batch's tests failed that way). The belt
-// row at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is
-// below ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
+// clears the cubes; on a floored cell a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and
+// its y=-1 slot grazes the solid cell's top layer, which Conduit_CheckPlace exempts for tubes (#1695). The belt row
+// at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is below
+// ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
 TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
     TwoChests t;
