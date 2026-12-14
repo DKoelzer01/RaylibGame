@@ -639,6 +639,7 @@ namespace {
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStalledSent, machineUnpoweredSent; // (#3914) (session, (body, plot)) -> the stalled / unpowered lists last sent
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<uint8_t>> machineRatesSent; // (#4211) (session, (body, plot)) -> rates last sent
     // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
     // message to that player. When it says yes, `sent` and `last` become what the message carries.
     bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
@@ -647,6 +648,7 @@ namespace {
         return true;
     }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
+    bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -751,16 +753,19 @@ namespace {
                     if (Vector3Distance(o, me) > kMachineRange) continue;
                     std::vector<int> parts = Factory::WorkingParts(b->id, pl->id);
                     std::sort(parts.begin(), parts.end());
+                    std::vector<uint8_t> rates; rates.reserve(parts.size()); // (#4211) each working part's percent, parallel to parts
+                    for (int p : parts) rates.push_back((uint8_t)std::lround(Factory::WorkRate(b->id, pl->id, p) * 100.0f));
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
                     std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
                     auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
                     std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
                     std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
-                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }];
-                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); if (!workOut && !stalledOut && !unpoweredOut) continue;
+                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }]; auto& sentRates = machineRatesSent[{ p.session, { b->id, pl->id } }];
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates); if (!workOut && !stalledOut && !unpoweredOut && !ratesOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
+                    s.rates = rates; // (#4211) the whole list every time: a client replaces its plot's with it
                     SendMsg(conn, s);
                 }
             }
