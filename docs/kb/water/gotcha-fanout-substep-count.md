@@ -17,4 +17,4 @@ water-one-fanout-per-tick.md and PhaseBarrier's kMaxPhases comment in fluidkerne
 fused tick would overflow the phase-indexed counters. The fused runner - FluidKernel::TickFused in fluidkernel.cpp, #747 step 2 -
 therefore runs one fan-out per group of at most 4 substeps: a fresh PhaseBarrier per group, a begin phase only for the first group,
 five phases per substep (gon plus the four passes), so the phase index stays under kMaxPhases. Raising kMaxPhases or changing
-PhaseBarrier was ruled out. TickFused exists but is not yet called from CpuTick; step 3 wires it behind RAYLIBGAME_FLUID_ONEFANOUT.
+PhaseBarrier was ruled out. TickFused is called from both CPU tick paths (CpuTick and CpuTickPersistent) behind RAYLIBGAME_FLUID_ONEFANOUT, default off (#747 step 3).
