@@ -6124,6 +6124,11 @@ TEST(FluidSteadyBench, SteadyFlowConservesVolumeAndKeepsInteriorQuieterThanSurfa
     EXPECT_GT(v200, 0) << "the channel is wet at tick 200";
     EXPECT_GT(v300, 0) << "the channel is wet at tick 300";
     EXPECT_LE(std::llabs(v300 - v200) * 20, v200) << "the source creates and the sink deletes in balance over the last 100 ticks";
+    // Measured (headless -O1, 300 ticks): interior ~17 cells/tick, surface ~2440/tick (~99% of changes), volume -3.6% over
+    // the last 100 ticks. "Surface" here includes the row under the lid: a cell with no wet cell above, solid or not.
+    // The ratio is a margin of ~140x; assert only a 10x gap and that the surface (lid row) keeps moving.
+    EXPECT_GT(tail[kRoleSurface], 0) << "the surface keeps changing in the tail";
+    EXPECT_LE(tail[kRoleInterior] * 10, tail[kRoleSurface]) << "interior changes are an order of magnitude below the surface's";
     EXPECT_EQ(gCensus.ringN, kCensusRing);
     EXPECT_EQ(gCensus.ticks, 300) << "every tick ran the census (a dead tick loop would show here)";
     gFluidCensus = false; gCensus.Reset(); gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
