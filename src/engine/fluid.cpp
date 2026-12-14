@@ -3383,14 +3383,14 @@ static void CensusBuildRoleTab(const std::vector<Brick*>& owners, const std::vec
                 if (wet) { if (z0 < 0) z0 = z; continue; }
                 if (z0 < 0) continue;
                 const int z1 = z - 1; // the run's top cell
-                tab[col + 256 * z0] = (uint8_t)kVisitBed;
                 tab[col + 256 * z1] = (uint8_t)kVisitTop2;
                 if (z1 - 1 > z0) tab[col + 256 * (z1 - 1)] = (uint8_t)kVisitTop2; // two cells at a run of three or more
+                tab[col + 256 * z0] = (uint8_t)kVisitBed; // last, so the bed wins a one-cell run
                 for (int zz = z0; zz <= z1; ++zz) { // the run's inner cells: full ones are confined or open interior
                     if (zz == z0 || zz == z1 || (zz == z1 - 1 && z1 - 1 > z0)) continue;
                     const int i = Idx(x, y, zz);
                     if (b->fill[i] < 255 - b->shut[i]) continue; // not holding all its room: no role of its own
-                    const bool lidded = zz + 1 < B && (b->flags[i + B * B] & kSolid) != 0;
+                    const bool lidded = z1 + 1 < B && (b->flags[Idx(x, y, z1 + 1)] & kSolid) != 0; // the cell above the RUN, not above this cell
                     tab[col + 256 * zz] = (uint8_t)(lidded ? kVisitConfined : kVisitOpenFull);
                 }
                 z0 = -1;
@@ -6918,6 +6918,107 @@ TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
     gFluidCensus = false;
     gCensus.Reset();
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747 census) The kernel's cell visits by the role of the cell visited: one brick, one wet column of five cells (z = 8..12)
+// over the ground at z = 0..1, open air above. The column's bottom is the bed, its two upper cells the surface, and the two
+// full cells between them the open interior (the cell above the run is open); the column's dry, open neighbours are the dry
+// border. Every visit counts once, so the roles plus "other" sum to the total and the four passes sum to it too.
+TEST(FluidCensus, CellVisitRolesCountAColumnUnderOpenAir) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    auto up = std::make_unique<Brick>(); up->bi = 0;
+    ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+    Brick* b0 = up.get();
+    s.bricks[Key(0, 0, 0)] = std::move(up);
+    for (int i = 0; i < B3; ++i) if (!(b0->flags[i] & kSolid)) b0->fill[i] = 0; // the ground stays solid, the rest of the brick is air
+    for (int z = 8; z <= 12; ++z) b0->fill[Idx(8, 8, z)] = 255; // one column wet from z = 8 up (z = 0 is the bottom, above any ground)
+    b0->ready = true; b0->active = true;
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    b0->changed = false; b0->active = true; b0->idle = 0;
+    CpuTick(1);
+    const long long r0 = gCensusVisits.role[0].load(), r1 = gCensusVisits.role[1].load(), r2 = gCensusVisits.role[2].load();
+    const long long r3 = gCensusVisits.role[3].load(), r4 = gCensusVisits.role[4].load();
+    const long long total = gCensusVisits.total.load(), other = gCensusVisits.other.load();
+    EXPECT_GT(r0, 0) << "the run's bottom cell is the bed";
+    EXPECT_EQ(r1, 2 * r0) << "the surface: the bed and the cell below it, visited as often";
+    EXPECT_EQ(r2, 2 * r0) << "the two full cells under those two, open above";
+    EXPECT_EQ(r3, 0) << "no lid: nothing here is confined";
+    EXPECT_GT(r4, 0) << "the dry cells beside the column";
+    EXPECT_EQ(total, other + r0 + r1 + r2 + r3 + r4);
+    EXPECT_EQ(total, gCensusVisits.pass[0].load() + gCensusVisits.pass[1].load() + gCensusVisits.pass[2].load() + gCensusVisits.pass[3].load());
+    gCensus.Reset(); // the counters are zeroed per bench run
+    EXPECT_EQ(gCensusVisits.total.load(), 0);
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747 census) The same column with a lid over it: the cell above the run is solid rock, so its full inner cells are
+// confined and not open interior, and the open-interior counter stays at zero.
+TEST(FluidCensus, CellVisitRolesCountAColumnUnderALid) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    auto up = std::make_unique<Brick>(); up->bi = 0;
+    ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+    Brick* b0 = up.get();
+    s.bricks[Key(0, 0, 0)] = std::move(up);
+    for (int i = 0; i < B3; ++i) if (!(b0->flags[i] & kSolid)) b0->fill[i] = 0; // the ground stays solid, the rest of the brick is air
+    for (int z = 8; z <= 12; ++z) b0->fill[Idx(8, 8, z)] = 255; // one column wet from z = 8 up (z = 0 is the bottom, above any ground)
+    b0->flags[Idx(8, 8, 13)] |= kSolid; // the lid above the run z = 8..12 (z = 13 is open again after Classify)
+    b0->ready = true; b0->active = true;
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    b0->changed = false; b0->active = true; b0->idle = 0;
+    CpuTick(1);
+    const long long r0 = gCensusVisits.role[0].load(), r1 = gCensusVisits.role[1].load(), r2 = gCensusVisits.role[2].load();
+    const long long r3 = gCensusVisits.role[3].load();
+    EXPECT_EQ(r2, 0) << "the lid took every full inner cell out of the open interior";
+    EXPECT_EQ(r3, 2 * r0) << "confined: the two full cells under the lid, visited as often as the bed";
+    EXPECT_GT(r0, 0) << "the run's bottom cell is the bed";
+    EXPECT_EQ(r1, 2 * r0) << "the surface: the bed and the cell below it, visited as often";
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747 census) The visit counters are read-only: the 30-tick brim-full rig above counts its visits, and the same run with
+// the census off hashes the same as with it on.
+TEST(FluidCensus, VisitRolesLeaveStateHashUnchanged) {
+    auto run = [](bool census) -> uint64_t {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        gFluidCensus = census; gCensus.Reset();
+        sites.push_back(std::move(site));
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const long long v = gCensusVisits.total.load(); // the census run's visits, read before the cleanup resets them
+        if (census) EXPECT_GT(v, 0) << "the census run visited cells";
+        else EXPECT_EQ(v, 0) << "the census-off run installs no hook, so counts nothing";
+        gFluidCensus = false;
+        gCensus.Reset();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return Fluid::StateHash();
+    };
+    EXPECT_EQ(run(false), run(true)) << "the visit counters leave the StateHash unchanged";
 }
 
 // (#3681) The film-evap switch drives only the fire substeps of the evap schedule, so two identical rigs still hash equal:
