@@ -381,19 +381,20 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
             LOG_INFO("Erosion", "canyons graded (#544): %d canyons (%d drain both ways from a divide), %.0f km, %d corridor cells of 100 m; floors cut %.1f m on average (up to %.0f m), filled %.1f m (up to %.0f m); %.2f s\n",
                      g.canyons, g.divided, g.lengthKm, g.corridorCells, g.meanCut, g.maxCut, g.meanFill, g.maxFill, g.seconds);
         }
-        b.build([this](Vector3 d, float fp) { tBakeInput = true; const float h = land(d, fp).h; tBakeInput = false; return h; }, radius, fieldSeed, p, threads, [this](Vector3 d, float h0) { return bakeStrataColumn(d, h0); }); // + the rock strata (#587) and the biome (#1990)
-        erosionState->gradeOn = false;
+        std::function<bool(const PlanetErosion::Pond&)> pondKeep; // #2526: the biome pond share, applied inside the bake before the hash
         if (BakeBiomeOn()) { // #1990: each variant keeps its `ponds` share of the bake's ponds (dry land few); a hash of the pond's place picks which
-            const BiomeVariantTable& t = BiomeVariants();
-            b.keepPonds([&](const PlanetErosion::Pond& q) {
+            const BiomeVariantTable* t = &BiomeVariants(); // the static table lives for the whole bake
+            pondKeep = [t, this](const PlanetErosion::Pond& q) {
                 const int v = variantAt(q.dir, q.level, q.dir, climateAt(q.dir, q.level));
-                const float share = v >= 0 && v < (int)t.bake.size() ? t.bake[v].ponds : 1.0f;
+                const float share = v >= 0 && v < (int)t->bake.size() ? t->bake[v].ponds : 1.0f;
                 if (share >= 1.0f) return true;
                 uint32_t hh = (uint32_t)(int)lroundf(q.dir.x * 1e5f) * 73856093u ^ (uint32_t)(int)lroundf(q.dir.y * 1e5f) * 19349663u ^ (uint32_t)(int)lroundf(q.dir.z * 1e5f) * 83492791u;
                 hh ^= hh >> 13; hh *= 0x5bd1e995u; hh ^= hh >> 15;
                 return (hh & 0xFFFFFF) / 16777215.0f < share;
-            });
+            };
         }
+        b.build([this](Vector3 d, float fp) { tBakeInput = true; const float h = land(d, fp).h; tBakeInput = false; return h; }, radius, fieldSeed, p, threads, [this](Vector3 d, float h0) { return bakeStrataColumn(d, h0); }, pondKeep); // + the rock strata (#587), the biome (#1990) and the pond share inside the bake (#2526)
+        erosionState->gradeOn = false;
         { // #1990: the bake's ponds per biome type (the bake-free estimate at the water level)
             int n[(int)Biome::Count] = {};
             for (const auto& q : b.ponds()) ++n[(int)biomeOf(climateAt(q.dir, q.level), q.level)];
