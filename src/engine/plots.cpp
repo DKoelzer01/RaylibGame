@@ -877,6 +877,7 @@ void Plot::growBox(Int3 c) {
     boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
 }
 void Plot::rebuildBox() {
+    PROFILE_SCOPE("plot rebuildBox");
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
 }
@@ -912,6 +913,7 @@ void Plot::touchSection(Int3 key) {
 static uint64_t SkyColKey(int x, int z) { return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z; } // (#3564) column key: bijective x, z packing
 
 void Plot::markDirty(Int3 cell) {
+    PROFILE_SCOPE("plot markDirty");
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
@@ -1135,6 +1137,7 @@ struct Plot::MicroJobState {
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
+    PROFILE_SCOPE("plot micro");
     if (!microJobs) microJobs = std::make_shared<MicroJobState>();
     if (microAllDirty) { // a fresh or loaded plot: every section holding bits is dirty (microAllDirty is cleared once)
         microAllDirty = false;
@@ -1165,10 +1168,13 @@ void Plot::updateMicro(const PlanetField* field) {
         UploadMesh(&g, false);
         into[key] = g;
     };
-    for (const auto& d : done) {
-        microJobs->inflight.erase(d.key);
-        upload(microMeshes, d.key, *d.near);
-        upload(microFarMeshes, d.key, *d.far);
+    {
+        PROFILE_SCOPE("plot micro upload");
+        for (const auto& d : done) {
+            microJobs->inflight.erase(d.key);
+            upload(microMeshes, d.key, *d.near);
+            upload(microFarMeshes, d.key, *d.far);
+        }
     }
     // A section in flight stays in microDirty (skipped) until its job is done.
     int started = 0;
@@ -1575,62 +1581,68 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
-    for (auto& kv : sections) {
-        if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        // Cull sections outside the view (a big factory has hundreds of them).
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
-        if (kv.second.mesh.vaoId) {
-            DrawMesh(kv.second.mesh, material, model);
+    {
+        PROFILE_SCOPE("plot draw sections");
+        for (auto& kv : sections) {
+            if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
+            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+            // Cull sections outside the view (a big factory has hundreds of them).
+            const Vector3 centre = Vector3Transform({ half, half, half }, model);
+            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+            if (kv.second.mesh.vaoId) {
+                DrawMesh(kv.second.mesh, material, model);
+                ++Plot_Stats().litDraws;
+                if (ctx.drawCalls) ++*ctx.drawCalls;
+            }
+            if (kv.second.glass.vaoId) {
+                // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
+                // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
+                const Mesh glass = kv.second.glass;
+                const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+                int* calls = ctx.drawCalls;
+                ++Plot_Stats().litDraws; // (#3564) one glass section submitted, drawn later in the flush
+                Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
+                    Shader sh = shader;
+                    material.shader = sh;
+                    rlEnableShader(sh.id);
+                    if (bind) bind(sh);
+                    const int on = 1, off = 0;
+                    const int loc = GetShaderLocation(sh, "translucent");
+                    SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
+                    DrawMesh(glass, material, model);
+                    SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+                    if (calls) ++*calls;
+                });
+            }
+        }
+    }
+    {
+        PROFILE_SCOPE("plot draw micro");
+        // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
+        for (const auto& kv : microMeshes) {
+            if (!kv.second.vaoId) continue;
+            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+            const Vector3 centre = Vector3Transform({ half, half, half }, model);
+            const float d = Vector3Distance(centre, eye);
+            microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
+            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+            if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
+            DrawMesh(kv.second, material, model);
             ++Plot_Stats().litDraws;
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
-        if (kv.second.glass.vaoId) {
-            // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
-            // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
-            const Mesh glass = kv.second.glass;
-            const std::function<void(Shader&)> bind = ctx.bindSunLighting;
-            int* calls = ctx.drawCalls;
-            ++Plot_Stats().litDraws; // (#3564) one glass section submitted, drawn later in the flush
-            Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
-                Shader sh = shader;
-                material.shader = sh;
-                rlEnableShader(sh.id);
-                if (bind) bind(sh);
-                const int on = 1, off = 0;
-                const int loc = GetShaderLocation(sh, "translucent");
-                SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
-                DrawMesh(glass, material, model);
-                SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
-                if (calls) ++*calls;
-            });
+        for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
+            if (!kv.second.vaoId) continue;
+            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+            const Vector3 centre = Vector3Transform({ half, half, half }, model);
+            const float d = Vector3Distance(centre, eye);
+            microLod[kv.first] = MicroLodFor(d);
+            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+            if (MicroLodFor(d) != 1) continue;
+            DrawMesh(kv.second, material, model);
+            ++Plot_Stats().litDraws;
+            if (ctx.drawCalls) ++*ctx.drawCalls;
         }
-    }
-    // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
-    for (const auto& kv : microMeshes) {
-        if (!kv.second.vaoId) continue;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
-        const float d = Vector3Distance(centre, eye);
-        microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
-        if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
-        DrawMesh(kv.second, material, model);
-        ++Plot_Stats().litDraws;
-        if (ctx.drawCalls) ++*ctx.drawCalls;
-    }
-    for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
-        if (!kv.second.vaoId) continue;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        const Vector3 centre = Vector3Transform({ half, half, half }, model);
-        const float d = Vector3Distance(centre, eye);
-        microLod[kv.first] = MicroLodFor(d);
-        if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
-        if (MicroLodFor(d) != 1) continue;
-        DrawMesh(kv.second, material, model);
-        ++Plot_Stats().litDraws;
-        if (ctx.drawCalls) ++*ctx.drawCalls;
     }
 }
 
@@ -2116,6 +2128,24 @@ TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
     EXPECT_EQ(Plot::MicroLodFor(127.9f), 1);
     EXPECT_EQ(Plot::MicroLodFor(128.0f), 2);
     EXPECT_EQ(Plot::MicroLodFor(500.0f), 2);
+}
+
+// (#3564) The edit path's zones record: place reaches markDirty, remove reaches rebuildBox; a zone reaches the stats only
+// once the main thread drains the ring (PROFILE_FRAME).
+TEST(PlotProfileZones, EditPathZonesRecord) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Plot pl;
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    ASSERT_GE(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const int second = pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 });
+    ASSERT_GE(second, 0);
+    ASSERT_TRUE(pl.remove(second));
+    PROFILE_FRAME();
+    EXPECT_GE(Profiler_ZoneMeanMs("plot markDirty"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("plot rebuildBox"), 0.0);
+    Profiler_Reset();
+    Profiler_Enable(false);
 }
 
 // (#3405) A plot set whose plots hold only microblock bits (no parts) has content, survives a save and a load.
