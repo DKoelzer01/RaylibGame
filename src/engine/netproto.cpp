@@ -763,10 +763,10 @@ bool NetProto_Test() {
     }
     {
         MsgTerrainEdit a; a.body = 1; a.center = { 100.25, 59950.5, -3.75 }; a.radius = 1.5f; a.flags = 1 | 4; a.hx = 0.25f; a.hy = 0.5f; a.hz = 0.25f;
-        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.strength = 0.6f; a.session = 4; a.seq = 77;
+        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.strength = 0.6f; a.session = 4; a.seq = 77; a.fluidTick = 4242;
         MsgTerrainEdit b; std::vector<uint8_t> s;
         check(RoundTrip(a, b, &s) && b.body == 1 && std::fabs(b.center.y - a.center.y) < 0.001 && b.radius == a.radius && b.flags == a.flags &&
-              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.strength == 0.6f && b.session == 4 && b.seq == 77, "terrain edit (box)");
+              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.strength == 0.6f && b.session == 4 && b.seq == 77 && b.fluidTick == 4242, "terrain edit (box)");
         samples.push_back(s);
     }
     { MsgShower a{ 3600.5, 3900.25, 17 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.start == a.start && b.end == a.end && b.id == 17, "shower"); samples.push_back(s); }
@@ -1094,6 +1094,13 @@ bool NetProto_Test() {
       MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
       MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
+    { // (#333) the fluid lockstep wire
+        MsgFluidStamp a{ 4242, 0x1234567890abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.tick == 4242 && b.hash == 0x1234567890abcdefull, "fluid stamp"); samples.push_back(s);
+        MsgFluidMismatch ma{ 4242, 0xfedcba9876543210ull }, mb; std::vector<uint8_t> ms; check(RoundTrip(ma, mb, &ms) && mb.tick == 4242 && mb.localHash == 0xfedcba9876543210ull, "fluid mismatch"); samples.push_back(ms);
+        MsgFluidResyncWant wa{ 99 }, wb; std::vector<uint8_t> ws; check(RoundTrip(wa, wb, &ws) && wb.tick == 99, "fluid resync want"); samples.push_back(ws);
+        MsgFluidState st{ 1234567890123ull, 4242, 64, 200, { 1, 2, 3, 4 } }, stb; std::vector<uint8_t> ss; check(RoundTrip(st, stb, &ss) && stb.body == 1234567890123ull && stb.tick == 4242 && stb.offset == 64 && stb.total == 200 && stb.bytes.size() == 4, "fluid state"); samples.push_back(ss);
+        MsgFluidAction ac{ 4242, 7, 2, { 9, 8, 7 } }, acb; std::vector<uint8_t> as; check(RoundTrip(ac, acb, &as) && acb.tick == 4242 && acb.seq == 7 && acb.kind == 2 && acb.payload.size() == 3, "fluid action"); samples.push_back(as);
+    }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
     for (const auto& s : samples)
