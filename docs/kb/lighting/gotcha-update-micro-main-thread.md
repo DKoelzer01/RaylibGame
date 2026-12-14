@@ -8,7 +8,7 @@ sources: [src/engine/plots.cpp:Plot::updateMicro, src/engine/plots.cpp:Plot::dra
 paths: [src/engine/plots.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 090fc8da kb-lighting-profiler-cards-3893k
+verified: 2026-12-13 e029f3f8 kb-lighting-profiler-cards-3893k
 status: draft
 ---
 **Symptom:** an edit frame's cpu:parts or cpu:shadow tail grows with the number of dirty micro sections and no zone name explains it.
