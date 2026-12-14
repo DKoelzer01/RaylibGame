@@ -1473,7 +1473,7 @@ bool NetRead(NetReader& r, MsgBeltSnapshot& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) {
         ConduitRun run;
         run.id = (int)r.vari(); const uint8_t kind = r.u8(); run.material = r.str(64); run.size = (int)r.varu();
-        if (kind > (uint8_t)ConduitKind::Belt || run.size < 1 || run.size > 4) { r.ok = false; break; }
+        if (kind > (uint8_t)ConduitKind::Tube || run.size < 1 || run.size > 4) { r.ok = false; break; }
         run.kind = (ConduitKind)kind;
         const uint64_t np = r.varu();
         if (np > kMaxBeltPoints) { r.ok = false; break; }
@@ -2006,6 +2006,27 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+TEST(NetProto, ATubeSnapshotRoundTrips) { // (#1695) a tube run crosses the belt snapshot wire
+    MsgBeltSnapshot a, b; a.body = 9; a.plot = 2; a.snap.epoch = 7; a.snap.step = 12345;
+    ConduitRun run; run.id = 4; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 8, 2 }, { 40, 8, 2 } };
+    BeltLine l = Belt_MakeLine(run, 8);
+    Belt_TryInsert(l, 3, 0);
+    a.snap.runs = { run }; a.snap.lines = { l }; a.names = { { 3, "stone" } };
+    EXPECT_TRUE(RoundTrip(a, b)) << "the decoder's bound covers the Tube kind";
+    ASSERT_EQ(b.snap.runs.size(), 1u);
+    EXPECT_TRUE(b.snap.runs[0].kind == ConduitKind::Tube);
+    EXPECT_EQ(b.snap.runs[0].material, "tube");
+    EXPECT_EQ(b.snap.runs[0].size, 2);
+    ASSERT_EQ(b.snap.lines.size(), 1u);
+    EXPECT_EQ(Belt_Checksum(b.snap.lines[0]), Belt_Checksum(l));
+    NetWriter w; Id(w, NetMsg::BeltSnapshot); w.varu(9); w.u32(2); w.u32(7); w.vari(12345); w.varu(1);
+    w.vari(4); w.u8((uint8_t)ConduitKind::Tube + 1); w.str("tube"); w.varu(2);
+    NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+    MsgBeltSnapshot bad;
+    EXPECT_FALSE(NetRead(r, bad)) << "a kind byte above Tube is still refused";
 }
 
 // (#3405) Micro: bits of 1/16 cell, a request into a plot there is, a Stamp only as a request (the host expands it).
