@@ -522,6 +522,10 @@ namespace {
                 while (c.castResults.size() > 64) c.castResults.pop_front();
                 return;
             }
+            case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
+                MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
@@ -1267,6 +1271,11 @@ void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
+    SendMsg(c, q);
+}
+void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price) { // (#4032)
+    if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0 || price <= 0) return;
+    MsgTradeRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty; q.price = price;
     SendMsg(c, q);
 }
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
