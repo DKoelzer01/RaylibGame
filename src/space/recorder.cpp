@@ -1,6 +1,7 @@
 #include "recorder.h"
 #if !(defined(RAYLIBGAME_NO_RECORDER) && RAYLIBGAME_NO_RECORDER) // (#1626) -DRAYLIBGAME_RECORDER=OFF: all of it out (recorder.h has the no-ops)
 #include "world.h"
+#include "scenetarget.h" // (#4223 B3) a recording starts: the TAA history resets
 #include "gameui.h" // (#1119) the start and stop toasts
 #include "menus.h"        // (#2263) settings.captureDir
 #include "utils/logger.h"
@@ -317,6 +318,7 @@ namespace {
     }
     void Begin(const std::string& d) {
         if (finisher.joinable()) finisher.join(); // the last F10 recording is still being written (shares the writer queue)
+        SceneTarget_ResetHistory(); // (#4223 B3) recording starts (--record or F10): the frames before it are not history
         dir = d;
         clockStart = GetTime();
         std::error_code ec;
