@@ -1558,7 +1558,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - Correction (user via Infrastructure, same day): this retires the Claude sessions on the PC, not PC work. The PC job
   queue stays as planned: checks that genuinely need the PC (-O3 timing on the PC, PC GPU visuals, Windows on the PC's
   own hardware) go to pc_job_add, soft or hard, and a hard job still blocks its task. Everything the server can do
-  uses the server path first: hosted CI for the Windows build, tools/sandbox.sh for builds and tests, the self-hosted
+  uses the server path first: hosted CI for the Windows build, ~/rg-sandbox/rb.sh <pushed branch> for builds and tests on the server
+  (tools/sandbox.sh is the PC's script and does not run on the server), the self-hosted
   gpu runner for real-GL captures. How the PC queue is drained without a hands session is Infrastructure's to settle
   with the user.
 - Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
