@@ -460,7 +460,7 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
         h.piece = i;
         // Less flow than its natural (#656): a lower, narrower river; none, the water at its bed (drawn as nothing: a dry bed).
         if (flowAny.load(std::memory_order_relaxed) && flowCur && !tNatural) {
-            const float f = flowCur[i].load(std::memory_order_relaxed);
+            const float f = flowCur[i].load(std::memory_order_relaxed) / 1024.0f;
             if (f < 0.999f) { h.level -= h.depth * (1.0f - det::Powf(std::max(f, 0.0f), 0.4f)) + 0.3f * (1.0f - std::min(1.0f, f * 10.0f)); h.halfWidth *= sqrtf(std::max(f, 0.0f)); h.depth *= det::Powf(std::max(f, 0.0f), 0.4f); }
         }
     };
@@ -1535,48 +1535,51 @@ float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
 
 float RiverNetwork::flowOf(int piece) const {
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return 1.0f;
-    return flowCur[piece].load(std::memory_order_relaxed);
+    return flowCur[piece].load(std::memory_order_relaxed) / 1024.0f;
 }
 
 void RiverNetwork::setReachFlow(int piece, float share) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return;
-    flowSet[piece] = std::clamp(share, 0.0f, 1.5f);
+    flowSet[piece] = (int32_t)std::lroundf(std::clamp(share, 0.0f, 1.5f) * 1024.0f);
     flowAny.store(true, std::memory_order_relaxed);
 }
 
 void RiverNetwork::clearReachFlow(int piece) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || piece < 0 || piece >= (int)pieces.size()) return;
-    flowSet[piece] = -1.0f;
+    flowSet[piece] = -1;
 }
 
 bool RiverNetwork::stepFlow(float dt, std::vector<int>& changed) const {
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur || !flowAny.load(std::memory_order_relaxed)) return false;
     // Sources first: each node's target is the share of its discharge arriving - its own drainage at its natural rate plus
-    // what its tributaries carry now - unless a released reach sets it; it eases there, ~95% of the way in the time a wave takes along its link at kSpeed (so a
-    // change runs down the river at that speed). Lakes keep their level (their whole basin feeds them).
-    constexpr float kSpeed = 5.0f; // m/s: a flow wave runs ahead of the water itself
-    std::vector<float> inflow(nodeQ.size(), 0.0f);
+    // what its tributaries carry now - unless a released reach sets it; it eases there, ~95% of the way in the time a wave takes along its link at
+    // 5 m/s, a flow wave running ahead of the water itself (so a change runs down the river at that speed). Lakes keep their level (their whole
+    // basin feeds them). (#4178: Q10 integer math - a fixed sim tick, so the same dt always eases by the same amount.)
+    const int ticks = std::max(1, (int)std::lroundf(dt * 40.0f)); // sim tick 0.025 s
+    std::vector<int64_t> inflowQ(nodeQ.size(), 0);
     bool off = false;
     for (int k : nodeTopo) {
         const Piece& pc = pieces[k];
         const float q = std::max(nodeQ[k], 1.0f);
         // Against the node's own natural total (its tributaries' plus its own drainage), so an untouched node is exactly 1: a
         // node whose drainage is a little under its tributaries' sum read > 1 and drifted, and 250k links remeshed (#656).
-        const float own = std::max(0.0f, q - nodeChildQ[k]);
-        const float natural = nodeChildQ[k] + own;
-        float target = flowSet[k] >= 0.0f ? flowSet[k] : std::clamp((inflow[k] + own) / std::max(natural, 1.0f), 0.0f, 1.5f);
-        if (pc.inLake) target = 1.0f;
-        float f = flowCur[k].load(std::memory_order_relaxed);
-        f += (target - f) * std::min(1.0f, 3.0f * dt * kSpeed / std::max(1.0f, 2.0f * pc.halfLen));
-        if (fabsf(f - 1.0f) < 0.002f && flowSet[k] < 0.0f) f = 1.0f;
+        const int64_t ownQ = (int64_t)std::lroundf(std::max(0.0f, q - nodeChildQ[k]) * 1024.0f);
+        const int64_t naturalQ = (int64_t)std::lroundf((nodeChildQ[k] + std::max(0.0f, q - nodeChildQ[k])) * 1024.0f);
+        int64_t targetQ = flowSet[k] >= 0 ? flowSet[k] : (inflowQ[k] + ownQ) * 1024 / std::max<int64_t>(naturalQ, 1024);
+        if (pc.inLake) targetQ = 1024; else targetQ = std::clamp<int64_t>(targetQ, 0, 1536);
+        const int64_t eQ = std::min<int64_t>(1024, (int64_t)ticks * 384 * 1024 / std::max<int64_t>(1024, flowDen[k])); // 384 = Q10(3*0.025*5.0)
+        int32_t f = flowCur[k].load(std::memory_order_relaxed);
+        f = (int32_t)((int64_t)f + (targetQ - (int64_t)f) * eQ / 1024);
+        // Snap to natural within 2 Q10 shares of it, unless a released reach holds it elsewhere (#656; 0.002 share before).
+        if (std::abs((int)f - 1024) < 2 && flowSet[k] < 0) f = 1024;
         flowCur[k].store(f, std::memory_order_relaxed);
-        off = off || f != 1.0f || flowSet[k] >= 0.0f;
-        if (fabsf(f - flowSent[k]) > 0.05f || (f == 1.0f && flowSent[k] != 1.0f)) { changed.push_back(k); flowSent[k] = f; }
+        off = off || f != 1024 || flowSet[k] >= 0;
+        if (std::abs(f - flowSent[k]) > 51 || (f == 1024 && flowSent[k] != 1024)) { changed.push_back(k); flowSent[k] = f; }
         const int p = nodeParent[k];
-        if (p >= 0) inflow[p] += q * f;
+        if (p >= 0) inflowQ[p] += (int64_t)std::lroundf((double)q * f);
     }
     flowAny.store(off, std::memory_order_relaxed);
     return !changed.empty();
@@ -1592,9 +1595,9 @@ void RiverNetwork::flowState(std::vector<std::pair<int, float>>& cur, std::vecto
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur) return;
     for (size_t i = 0; i < pieces.size(); ++i) {
-        const float f = flowCur[i].load(std::memory_order_relaxed);
-        if (f != 1.0f) cur.push_back({ (int)i, f });
-        if (flowSet[i] >= 0.0f) set.push_back({ (int)i, flowSet[i] });
+        const int32_t f = flowCur[i].load(std::memory_order_relaxed);
+        if (f != 1024) cur.push_back({ (int)i, f / 1024.0f });
+        if (flowSet[i] >= 0) set.push_back({ (int)i, flowSet[i] / 1024.0f });
     }
 }
 
@@ -1602,8 +1605,8 @@ void RiverNetwork::setFlowState(const std::vector<std::pair<int, float>>& cur, c
     std::lock_guard<std::mutex> lock(flowMx);
     if (!flowCur) return;
     bool any = false;
-    for (const auto& [i, f] : cur) if (i >= 0 && i < (int)pieces.size()) { flowCur[i].store(f, std::memory_order_relaxed); flowSent[i] = f; any = true; }
-    for (const auto& [i, f] : set) if (i >= 0 && i < (int)pieces.size()) { flowSet[i] = f; any = true; }
+    for (const auto& [i, f] : cur) if (i >= 0 && i < (int)pieces.size()) { flowCur[i].store((int32_t)std::lroundf(f * 1024.0f), std::memory_order_relaxed); flowSent[i] = (int32_t)std::lroundf(f * 1024.0f); any = true; }
+    for (const auto& [i, f] : set) if (i >= 0 && i < (int)pieces.size()) { flowSet[i] = (int32_t)std::lroundf(f * 1024.0f); any = true; }
     flowAny.store(any || flowAny.load(), std::memory_order_relaxed);
 }
 
@@ -1616,10 +1619,12 @@ int RiverNetwork::pieceBeyond(int piece, Vector3 centre, float dist) const {
 }
 
 void RiverNetwork::initFlow() {
-    flowCur.reset(new std::atomic<float>[pieces.size()]);
-    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1.0f, std::memory_order_relaxed);
-    flowSet.assign(pieces.size(), -1.0f);
-    flowSent.assign(pieces.size(), 1.0f);
+    flowCur.reset(new std::atomic<int32_t>[pieces.size()]);
+    for (size_t i = 0; i < pieces.size(); ++i) flowCur[i].store(1024, std::memory_order_relaxed);
+    flowSet.assign(pieces.size(), -1);
+    flowSent.assign(pieces.size(), 1024);
+    flowDen.resize(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) flowDen[i] = std::max<int32_t>(1024, (int32_t)std::lroundf(2.0f * pieces[i].halfLen * 1024.0f));
     flowAny.store(false, std::memory_order_relaxed);
 }
 
@@ -1928,6 +1933,65 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
     EXPECT_EQ(on.lakeInfo(idOn).cells, (int)cells.size()); // one flat surface over every basin cell
     EXPECT_LT(levelOn, levelOff) << "the on lake stands at the rim, the off lake above it";
     EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
+}
+
+// #4178: the flow state is int32 Q10 (1024 = 1 share); a released reach quantises to the nearest share and the
+// network eases back to it, repeatably. The network is built as in LakeLevelIsTheSpillHeight, on the plain-slope
+// height (no crater).
+TEST(Rivers, FlowFixedPointQ10) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    std::unordered_map<int, float> fillOf;
+    for (const auto& fc : b.filledCells()) fillOf[fc.first] = fc.second;
+    const int g0 = b.flowCellOf(c);
+    ASSERT_TRUE(fillOf.count(g0)) << "no filled cell";
+    std::unordered_map<int, int> inComp; std::vector<int> cells(1, g0); inComp[g0] = g0;
+    int nb[8];
+    for (size_t i = 0; i < cells.size(); ++i) {
+        b.flowNeighbours(cells[i], nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && fillOf.count(nb[k]) && !inComp.count(nb[k])) { inComp[nb[k]] = g0; cells.push_back(nb[k]); }
+    }
+    float spill = 1e30f, maxFill = -1e30f;
+    for (int q : cells) {
+        maxFill = std::max(maxFill, fillOf[q]);
+        b.flowNeighbours(q, nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && !fillOf.count(nb[k])) spill = std::min(spill, b.flowHeight(nb[k]));
+    }
+    ASSERT_LT(spill, 1e29f) << "no rim";
+    ASSERT_LT(spill, maxFill) << "no jitter climb";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    net.setReachFlow(0, 0.5004f);
+    std::vector<std::pair<int, float>> cur, set;
+    net.flowState(cur, set);
+    ASSERT_EQ(set.size(), 1u); EXPECT_EQ(set[0].first, 0);
+    // flowOf(0) reads natural until a step carries the share down: at a source the target is its own drainage at its
+    // natural rate (a released reach holds only what leaves it), so the first step moves it onto the Q10 share.
+    std::vector<int> changed;
+    net.stepFlow(100.0f, changed);
+    EXPECT_FLOAT_EQ(net.flowOf(0), 0.5f); // the Q10 share 512 reads back as exactly 0.5
+    for (int t = 0; t < 100; ++t) net.stepFlow(100.0f, changed);
+    const float f1 = net.flowOf(0);
+    EXPECT_NEAR(f1, 0.5f, 0.02f);
+    for (int t = 0; t < 5; ++t) net.stepFlow(100.0f, changed);
+    EXPECT_FLOAT_EQ(net.flowOf(0), f1); // repeat identical
 }
 
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
