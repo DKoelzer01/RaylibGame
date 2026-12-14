@@ -1,4 +1,5 @@
 #include "assemblywin.h"
+#include "imgui.h"
 #include "inventory.h"
 #include "recipebook.h"
 #include <cctype>
@@ -186,8 +187,100 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
     int i = AssemblyWin_PartRecipe(partId);
     return i >= 0 && Crafting_Request(i, 1);
 }
+
+bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
+    w.last = w.slots;
+    w.hasLast = true;
+    return true;
+}
+
+bool AssemblyWin_SameAgain(AssemblyWin& w) {
+    if (!w.hasLast) return false;
+    w.slots = w.last;
+    return true;
+}
+
+std::string AssemblyWin_WhyText(AssemblyWhy why) {
+    switch (why) {
+        case AssemblyWhy::Ok:        return "Assembled";
+        case AssemblyWhy::NoHead:    return "No head part in the slot";
+        case AssemblyWhy::WrongPart: return "Wrong part for this class";
+        case AssemblyWhy::NotEnough: return "Not enough parts held";
+        case AssemblyWhy::NoRoom:    return "No room for the finished tool";
+    }
+    return "";
+}
+
+static std::string note;
+
+void AssemblyWin_Draw(AssemblyWin& w) {
+    if (!ImGui::Begin("Assemble", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        return;
+    }
+
+    std::string headPart;
+    int headCount = 0, handleCount = 0, bindingCount = 0;
+    if (w.cls.empty() || !AssemblyWin_SlotDef(w.cls, headPart, headCount, handleCount, bindingCount)) {
+        ImGui::TextUnformatted(w.cls.empty() ? "No class chosen" : "Unknown class");
+        ImGui::End();
+        return;
+    }
+
+    AssemblyPartSlot kind[3] = { AssemblyPartSlot::Head, AssemblyPartSlot::Handle, AssemblyPartSlot::Binding };
+    const char* name[3] = { "Head", "Handle", "Binding" };
+    int counts[3] = { headCount, handleCount, bindingCount };
+
+    for (int s = 0; s < 3; ++s) {
+        if (kind[s] == AssemblyPartSlot::Binding && bindingCount <= 0) continue;
+
+        std::string cur = (s == 0) ? w.slots.head : (s == 1) ? w.slots.handle : w.slots.binding;
+        ImGui::Text("%s x%d: %s", name[s], counts[s], cur.empty() ? "(empty)" : cur.c_str());
+
+        auto options = AssemblyWin_Options(w.cls, kind[s], inventory);
+        for (const auto& o : options) {
+            std::string label = o.held > 0 ? o.id + " (" + std::to_string(o.held) + ")" : o.id;
+            bool usable = o.held > 0 || o.craftable;
+            if (!usable) ImGui::BeginDisabled();
+            if (ImGui::Button(label.c_str())) {
+                if (o.held == 0) {
+                    if (!AssemblyWin_SubCraft(o.id)) note = "Crafting failed";
+                    else AssemblyWin_FillFromPart(w, kind[s], o.id, inventory);
+                } else {
+                    AssemblyWin_FillFromPart(w, kind[s], o.id, inventory);
+                }
+            }
+            if (!usable) ImGui::EndDisabled();
+            if (!usable && !o.missing.empty() && ImGui::IsItemHovered()) {
+                std::string tip;
+                for (size_t i = 0; i < o.missing.size(); ++i) {
+                    if (i > 0) tip += "\n";
+                    tip += o.missing[i];
+                }
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+        }
+    }
+
+    if (!w.hasLast) ImGui::BeginDisabled();
+    if (ImGui::Button("Same again")) AssemblyWin_SameAgain(w);
+    if (!w.hasLast) ImGui::EndDisabled();
+
+    if (ImGui::Button("Assemble")) {
+        InvSlot out;
+        AssemblyWhy why = AssemblyWhy::Ok;
+        if (AssemblyWin_Assemble(w, inventory, out, &why)) note.clear();
+        else note = AssemblyWin_WhyText(why);
+    }
+
+    if (!note.empty()) ImGui::TextUnformatted(note.c_str());
+    ImGui::End();
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include "itemdata.h"
 
 TEST(AssemblyWin, OptionsGreyWithWhatIsMissing) { // greyed options list what is missing; held beats craftable
     UnitTest::EnsureItemDB(); Composed_Load();
@@ -227,6 +320,45 @@ TEST(AssemblyWin, FillFromPartValidatesTheSlot) { // only the class's held part 
     EXPECT_FALSE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Head, "steel_blade", inv)); // not held
     w.cls = "weapon_sword";
     EXPECT_FALSE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Binding, "leather_binding", inv)); // no binding slot
+}
+
+TEST(AssemblyWin, AssembleThroughTheWindow) { // the window assembles through Composed_Assemble and remembers the slots
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("bronze_pick_head", 1); inv.add("wood_handle", 2); inv.add("leather_binding", 2);
+    AssemblyWin w; w.cls = "tool_pickaxe";
+    ASSERT_TRUE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Head, "bronze_pick_head", inv));
+    ASSERT_TRUE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Handle, "wood_handle", inv));
+    ASSERT_TRUE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Binding, "leather_binding", inv));
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(out.id, "tool_pickaxe");
+    EXPECT_TRUE(w.hasLast);
+    EXPECT_EQ(w.last.head, "bronze_pick_head"); // same again restores all three slots (next test)
+    EXPECT_FALSE(AssemblyWin_Assemble(w, inv, out, &why)); // the parts were consumed
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
+}
+
+TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries through; same again restores the slots
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.addInstance("steel_blade", ItemData::SetInt(std::string(), "q", 120)); // forged head, taken first
+    inv.add("steel_blade", 1); // a plain head counts 100
+    inv.add("wood_handle", 1);
+    AssemblyWin w; w.cls = "weapon_sword";
+    ASSERT_TRUE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Head, "steel_blade", inv));
+    ASSERT_TRUE(AssemblyWin_FillFromPart(w, AssemblyPartSlot::Handle, "wood_handle", inv));
+    InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    ASSERT_TRUE(AssemblyWin_Assemble(w, inv, out, &why)); // 2 blades, 1 handle, no binding slot
+    EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 110); // (120 + 100) / 2
+    w.slots = AssemblySlots{}; // cleared: "same again" restores the last assembly
+    EXPECT_TRUE(AssemblyWin_SameAgain(w));
+    EXPECT_EQ(w.slots.head, "steel_blade");
+    EXPECT_EQ(w.slots.handle, "wood_handle");
+    EXPECT_EQ(w.slots.binding, "");
+    AssemblyWin fresh;
+    EXPECT_FALSE(AssemblyWin_SameAgain(fresh));
 }
 
 #endif
