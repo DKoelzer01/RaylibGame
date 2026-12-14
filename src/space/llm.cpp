@@ -336,6 +336,12 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
+    // Llm_GenerateMasked caps at min(ctx, 4096) and only fails deep inside generation; reject the request
+    // here instead, with a cause the caller can show. The prompt is never truncated and the cap is never raised.
+    const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
+    const size_t total = static_cast<size_t>(prefix ? prefix->len : 0u) + ids.size();
+    if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
+    if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
     bool finished = false;
     if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix)) { *err = "generation failed"; return false; }
@@ -956,6 +962,59 @@ TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     EXPECT_EQ(status, LlmStatus::Ok);
     EXPECT_EQ(text.find("scripted reply"), 0u) << text;
     EXPECT_EQ(std::string(Llm_LastEngineError()), "no grammar");
+}
+
+// Llm_Submit fences the user text and caps the prompt slot, so a 600-byte body still reaches the engine far
+// over the synthetic base's ctx 128: the up-front guard fails the run and the pump falls back to the scripted
+// reply, still delivered as Ok. The short request in the same setup is untouched (#3104).
+TEST(Llm, EngineRunPromptTooLongFallsBackToScripted) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", std::string(600, 'x')});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text.find("scripted reply"), 0u) << text;
+    EXPECT_EQ(std::string(Llm_LastEngineError()).find("prompt too long"), 0u) << Llm_LastEngineError();
+
+    // The same request with a short body: the guard does not fire and the engine answers.
+    fired = false;
+    status = LlmStatus::Failed;
+    text.clear();
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    r.messages = {{"user", "sell?"}};
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_NE(text.find("scripted reply"), 0u) << text;
+
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
 }
 
 TEST(Llm, EngineBackendFallsBackToScriptedWithoutWeights) {
