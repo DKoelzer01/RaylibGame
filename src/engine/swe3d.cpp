@@ -400,7 +400,16 @@ void Cells::passFaces(int j) {
         }
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
-        int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
+        // the port's own (inflow) velocity feels the wall friction a 2D face of that depth does (Manning, semi-implicit):
+        // a frictionless port was an undamped inertial link between the column and the box, and F's channel rang at
+        // +-10 cm through it
+        int64_t uIn = pt.u;
+        const int64_t kFric = 981ll * cfg.manningE4 * cfg.manningE4;
+        if (kFric > 0 && uIn > 0 && wetOut > 0) {
+            const int64_t ds = (int64_t)(((i128)kFric * dt * (uIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
+            uIn = (int64_t)(((i128)uIn * 1000000000) / (1000000000 + ds));
+        }
+        int64_t cOut = vOut - accIn, cIn = uIn + accIn;
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
             T = -s * TransferUm(sp, dt, wetIn, tDen);
