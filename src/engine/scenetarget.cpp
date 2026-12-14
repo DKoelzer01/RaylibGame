@@ -85,7 +85,7 @@ namespace {
         bool taaHistoryValid = false;             // this frame's reprojection matches a previous frame
         Taa::Stored taaPrev;                      // last frame's camera, body-local
         Matrix taaReproj{};                       // this frame's clip -> previous frame's clip (valid when taaHistoryValid)
-        // (#3430, #1924 B2) The resolve: Anti-aliasing mode TAA. Two history textures at the scene's size (the last resolve and the
+        // (#3430, #1924 B2) The resolve: Anti-aliasing mode TAA. Two history textures at the output size (#4268 B4) (the last resolve and the
         // one being written); the resolve pass (resources/post/taa.fs) runs after the composite and its result is what the window
         // (or the upscale pass) shows. Nothing here is created or touched with the mode off.
         bool taaMode = false;                     // --aa taa / Settings: jitter, resolve, no MSAA
@@ -93,6 +93,7 @@ namespace {
         int taaRead = 0;                          // which one holds the last resolve
         bool taaHistTexValid = false;             // taaTex[taaRead] has been written since the target was created
         bool taaResolved = false;                 // the last frame ran the resolve
+        int taaHistW = 0, taaHistH = 0; // (#4268 B4)
     } S;
     HotShader taaShader{ "resources/post/taa.vs", "resources/post/taa.fs" }; // hot-reloaded like the world shaders
     constexpr GLuint kExposureBinding = 5;
@@ -497,15 +498,22 @@ void main() {
         return true;
     }
 
-    // (#3430) The two TAA history textures at the scene's size (made with the target, released with it: no allocation in a still
+    // (#3430) The two TAA history textures at the output size (#4268 B4) (made with the target, released with it: no allocation in a still
     // frame). R11F_G11F_B10F: float, no alpha, 4 bytes a pixel; an RGBA8 history would band as it accumulates.
     bool EnsureTaaHistory() {
-        if (S.taaFbo[0] && S.taaFbo[1]) return true;
+        int hw = 0, hh = 0;
+        TaaHistorySize(S.w, S.h, S.outW, S.outH, hw, hh); // (#4268 B4)
+        if (S.taaFbo[0] && S.taaFbo[1] && S.taaHistW == hw && S.taaHistH == hh) return true;
+        for (int i = 0; i < 2; ++i) { // (#4268 B4) a size change re-creates
+            if (S.taaFbo[i]) glDeleteFramebuffers(1, &S.taaFbo[i]);
+            if (S.taaTex[i]) glDeleteTextures(1, &S.taaTex[i]);
+            S.taaFbo[i] = S.taaTex[i] = 0;
+        }
         for (int i = 0; i < 2; ++i) {
             glGenTextures(1, &S.taaTex[i]);
             glBindTexture(GL_TEXTURE_2D, S.taaTex[i]);
             GpuMemTag gm_("scene target"); // VRAM accounting (#302)
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, S.w, S.h, 0, GL_RGB, GL_FLOAT, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, hw, hh, 0, GL_RGB, GL_FLOAT, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -517,7 +525,7 @@ void main() {
         }
         const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE; // (the second one; the formats are the same)
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        S.taaHistTexValid = false; S.taaRead = 0;
+        S.taaHistTexValid = false; S.taaRead = 0; S.taaHistW = hw; S.taaHistH = hh;
         if (!ok) {
             for (int i = 0; i < 2; ++i) { glDeleteFramebuffers(1, &S.taaFbo[i]); glDeleteTextures(1, &S.taaTex[i]); S.taaFbo[i] = S.taaTex[i] = 0; }
             LOG_WARN("SceneTarget", "TAA history target incomplete: no TAA\n");
@@ -869,8 +877,8 @@ const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
 bool SceneTarget_TaaMode() { return S.taaMode; }
 bool SceneTarget_TaaResolved() { return S.taaResolved; }
 bool SceneTarget_ReadTaaOutput(std::vector<float>& rgb, int& w, int& h) {
-    if (!S.taaTex[S.taaRead] || !S.taaHistTexValid || S.w <= 0 || S.h <= 0) return false;
-    w = S.w; h = S.h;
+    if (!S.taaTex[S.taaRead] || !S.taaHistTexValid || S.taaHistW <= 0 || S.taaHistH <= 0) return false;
+    w = S.taaHistW; h = S.taaHistH;
     rgb.resize((size_t)w * (size_t)h * 3);
     GLint prev = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
@@ -1077,7 +1085,7 @@ void SceneTarget_End() {
         const unsigned prog = taaShader.shader.id;
         const bool useHistory = S.taaHistoryValid && S.taaHistTexValid;
         glBindFramebuffer(GL_FRAMEBUFFER, S.taaFbo[dst]);
-        glViewport(0, 0, S.w, S.h);
+        glViewport(0, 0, S.taaHistW, S.taaHistH); // (#4268 B4)
         glUseProgram(prog);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, S.ldrTex);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.taaTex[S.taaRead]);
@@ -1089,6 +1097,7 @@ void SceneTarget_End() {
         const float16 rp = MatrixToFloatV(S.taaReproj); // column-major: m[c * 4 + r]
         glUniformMatrix4fv(glGetUniformLocation(prog, "reproj"), 1, GL_FALSE, rp.v);
         glUniform2f(glGetUniformLocation(prog, "jitter"), S.taaJitter[0], S.taaJitter[1]);
+        glUniform2f(glGetUniformLocation(prog, "outSize"), (float)S.taaHistW, (float)S.taaHistH); // (#4268 B4)
         glUniform1f(glGetUniformLocation(prog, "curWeight"), Taa::kCurrentWeight);
         glUniform1f(glGetUniformLocation(prog, "clipK"), clipK);
         glUniform1i(glGetUniformLocation(prog, "histValid"), useHistory ? 1 : 0);
@@ -1100,6 +1109,7 @@ void SceneTarget_End() {
         S.taaRead = dst; S.taaHistTexValid = true;
         finalTex = S.taaTex[dst];
     }
+    const bool taaAligned = taaRun && S.taaHistW == S.outW && S.taaHistH == S.outH; // (#4268 B4)
     if (fxaaOn) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, S.outW, S.outH); // the window (the same as the scene's size at 100 %)
@@ -1113,7 +1123,7 @@ void SceneTarget_End() {
             static const bool bilinear = getenv("RAYLIBGAME_UPSCALE") && !strcmp(getenv("RAYLIBGAME_UPSCALE"), "bilinear");
             glUseProgram(S.upProgRs);
             glUniform1i(glGetUniformLocation(S.upProgRs, "src"), 0);
-            glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
+            glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled || taaAligned ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
