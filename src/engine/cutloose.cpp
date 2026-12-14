@@ -61,7 +61,7 @@ CutLooseResult CutLoose_AfterCarve(const DensityField& field, const TerrainDelta
                 if (sqrtf(dx * dx + dy * dy + dz * dz) > brushRadius + kStep) continue;
                 if (!solidAt(i, j, k)) continue;
                 const size_t seedIdx = index(i, j, k);
-                if (!visited[seedIdx]) { visited[seedIdx] = 1; pending.push((int)seedIdx); }
+                if (!visited[seedIdx]) pending.push((int)seedIdx);
             }
 
     // The six neighbours, +x first: a corner-only touch is not one piece of ground, so the reach is 6-connected.
@@ -72,10 +72,11 @@ CutLooseResult CutLoose_AfterCarve(const DensityField& field, const TerrainDelta
     while (!pending.empty()) {
         const int seed = pending.front();
         pending.pop();
-        if (!visited[seed]) continue; // the seed was already flood-filled from another one
+        if (visited[seed]) continue; // the seed was already flood-filled from another one
         std::vector<int> cells;
         std::queue<int> q;
         q.push(seed);
+        visited[seed] = 1;
         std::map<int, int> counts;
         bool touchedBoundary = false;
         while (!q.empty()) {
@@ -125,3 +126,117 @@ CutLooseResult CutLoose_AfterCarve(const DensityField& field, const TerrainDelta
     if (bestCount > 0) result.material = (VoxelMaterial)bestKey;
     return result;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <raymath.h>
+
+namespace {
+struct CutLooseTestField : DensityField {
+    float slabTop = -2.0f; // solid where p.y <= slabTop
+    bool blob = false; Vector3 blobC{0,0,0}; float blobR = 0.0f; // solid where Vector3Length(Vector3Subtract(p, blobC)) <= blobR
+    bool bridge = false; bool bridgeCarved = false; // bridge: solid where fabsf(p.x) < 0.25f && fabsf(p.z) < 0.25f && p.y >= slabTop && p.y <= blobC.y; with bridgeCarved, bridge cells of Vector3Length(p) < 1.0f are air
+    VoxelMaterial mat = VoxelMaterial::Rock;
+
+    float baseDensity(Vector3 p) const override {
+        if (blob && Vector3Length(Vector3Subtract(p, blobC)) <= blobR) return 1.0f;
+        if (bridge && fabsf(p.x) < 0.25f && fabsf(p.z) < 0.25f && p.y >= slabTop && p.y <= blobC.y) {
+            if (bridgeCarved && Vector3Length(p) < 1.0f) return 0.0f;
+            return 1.0f;
+        }
+        if (p.y <= slabTop) return 1.0f;
+        return 0.0f;
+    }
+    VoxelMaterial material(Vector3, float) const override { return mat; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 100.0f; }
+};
+}
+
+TEST(CutLoose, FloatingBlobVolume) {
+    CutLooseTestField field;
+    field.slabTop = -6.0f;
+    field.blob = true;
+    field.blobC = { 3.5f, 0, 0 };
+    field.blobR = 1.5f;
+    field.mat = VoxelMaterial::Ice;
+
+    CutLooseResult res = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.5f);
+
+    EXPECT_FALSE(res.aborted);
+    ASSERT_FALSE(res.edits.empty());
+    for (const auto& e : res.edits) {
+        EXPECT_TRUE(e.carve);
+        EXPECT_NEAR(e.radius, 1.3f, 1e-6f);
+    }
+    EXPECT_NEAR(res.volume, 14.137f, 2.13f); // 15% of 4/3*pi*1.5^3
+    EXPECT_EQ(res.material, VoxelMaterial::Ice);
+}
+
+TEST(CutLoose, BridgeCarvedLoosesBlob) {
+    CutLooseTestField field;
+    field.slabTop = -2.0f;
+    field.blob = true;
+    field.blobC = { 0, 2.5f, 0 };
+    field.blobR = 1.0f;
+    field.bridge = true;
+
+    // bridgeCarved = false: attached through the uncarved bridge, component reaches box boundary
+    field.bridgeCarved = false;
+    CutLooseResult res = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.0f);
+    EXPECT_TRUE(res.edits.empty());
+
+    // bridgeCarved = true: bridge is broken, blob is loose
+    field.bridgeCarved = true;
+    res = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.0f);
+    EXPECT_FALSE(res.aborted);
+    EXPECT_FALSE(res.edits.empty());
+    EXPECT_GT(res.volume, 0.0f);
+    EXPECT_LT(res.volume, 64.0f);
+}
+
+TEST(CutLoose, BoundaryComponentAlone) {
+    CutLooseTestField field;
+    field.slabTop = -0.5f; // ground reaches every box face
+
+    CutLooseResult res = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.0f);
+    EXPECT_TRUE(res.edits.empty());
+    EXPECT_EQ(res.volume, 0.0f);
+    EXPECT_FALSE(res.aborted);
+}
+
+TEST(CutLoose, CapAborts) {
+    CutLooseTestField field;
+    field.slabTop = -6.0f;
+    field.blob = true;
+    field.blobC = { 9.5f, 0, 0 };
+    field.blobR = 5.5f; // box half-width R = 16 m, blob spans x 4..15, inside the box; ~5575 cells, over the 4096 cap
+
+    CutLooseResult res = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 4.0f);
+    EXPECT_TRUE(res.aborted);
+    EXPECT_TRUE(res.edits.empty());
+    EXPECT_EQ(res.volume, 0.0f);
+}
+
+TEST(CutLoose, DeterministicOrder) {
+    CutLooseTestField field;
+    field.slabTop = -6.0f;
+    field.blob = true;
+    field.blobC = { 3.5f, 0, 0 };
+    field.blobR = 1.5f;
+    field.mat = VoxelMaterial::Ice;
+
+    CutLooseResult a = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.5f);
+    CutLooseResult b = CutLoose_AfterCarve(field, nullptr, {0,0,0}, 1.5f);
+
+    EXPECT_EQ(a.edits.size(), b.edits.size());
+    for (size_t i = 0; i < a.edits.size(); ++i) {
+        EXPECT_EQ(a.edits[i].center, b.edits[i].center);
+        EXPECT_EQ(a.edits[i].radius, b.edits[i].radius);
+        EXPECT_EQ(a.edits[i].carve, b.edits[i].carve);
+    }
+    EXPECT_EQ(a.volume, b.volume);
+    EXPECT_EQ(a.material, b.material);
+    EXPECT_EQ(a.aborted, b.aborted);
+}
+#endif // RAYLIBGAME_UNIT_TESTS
