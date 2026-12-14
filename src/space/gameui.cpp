@@ -1748,13 +1748,13 @@ static void DrawSkills() {
                 ImGui::TextDisabled("%s", p.text.c_str());
                 ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
                 ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
-                if (canLearn) ImGui::TextColored(ImVec4(0.9f, 0.7f, 0.25f, 1.0f), "Click to learn a rank");
+                if (canLearn) ImGui::TextColored(UiWarn(), "Click to learn a rank");
                 if (!p.needs.empty()) {
                     std::string n;
                     for (const std::string& q : p.needs) { const PerkDef* qd = Skills_FindPerk(q); n += (n.empty() ? "" : ", ") + (qd ? qd->name : q); }
                     ImGui::TextDisabled("Needs %s", n.c_str());
                 }
-                if (!canLearn && !full) ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.4f, 1.0f), "%s", why.c_str());
+                if (!canLearn && !full) ImGui::TextColored(UiWarn(), "%s", why.c_str());
                 ImGui::EndTooltip();
             }
             if (clicked && canLearn) { if (gSkillSpendRequest) gSkillSpendRequest(p.id); else Skills_Buy(st, p.id); } // (#920: joined, the server decides)
@@ -1924,7 +1924,7 @@ static void DrawTeam() {
     bool youOwn = false;
     for (const auto& m : t.members) youOwn = youOwn || (m.you && m.owner);
     if (!t.invite.empty()) { // an invite waiting
-        ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
+        ImGui::TextColored(UiGood(), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
                            ? "Joining adds your quest progress to the team's."
                            : "Joining shares that team's quest progress; your current team keeps its own.");
         if (ImGui::Button("Accept")) say("/team accept");
@@ -1984,7 +1984,7 @@ static void DrawTeam() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%.0f m across", 2.0f * cv.radius);
                 ImGui::TableNextColumn();
-                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "lets you in"); else ImGui::TextDisabled("closed to you"); }
+                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(UiGood(), "lets you in"); else ImGui::TextDisabled("closed to you"); }
             }
         ImGui::EndTable();
     }
@@ -2795,6 +2795,24 @@ TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
     EXPECT_FLOAT_EQ(UiGood().y, 228.0f / 255.0f);
     EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
     UiPalette_Set(ColorVision::Normal);
+}
+
+TEST(GameUiPalette, StatusHelpersFollowTheMode) {
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().y, 180.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().z, 233.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 240.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().y, 228.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().z, 66.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 213.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().y, 94.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().z, 0.0f);
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_FLOAT_EQ(UiGood().x, 0.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 255.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal); // restore the default mode
 }
 
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
