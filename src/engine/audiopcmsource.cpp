@@ -42,6 +42,7 @@ void AudioPcmRing::Reset() {
 // ---- Unit tests (#3206): the PCM ring ----
 #include "unit_helpers.h"
 #include <cmath>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -73,6 +74,58 @@ TEST(AudioPcm, PushDropsWhatDoesNotFit) {
     std::vector<float> big(AudioPcmRing::kCapacity + 5, 0.25f);
     EXPECT_EQ((int)AudioPcmRing::kCapacity, r.Push(big.data(), (int)big.size()));
     EXPECT_EQ((int)AudioPcmRing::kCapacity, r.Available());
+}
+
+TEST(AudioPcm, WrapsAroundBufferEnd) {
+    AudioPcmRing r;
+    const int chunk = (int)AudioPcmRing::kCapacity - 3;   // not a divisor: indices straddle the buffer end
+    std::vector<float> in(chunk), out(chunk);
+    int next = 0;
+    for (int round = 0; round < 5; ++round) {
+        for (int i = 0; i < chunk; ++i) in[i] = (float)(next + i);
+        EXPECT_EQ(chunk, r.Push(in.data(), chunk));
+        EXPECT_EQ(chunk, r.Pop(out.data(), chunk));
+        for (int i = 0; i < chunk; ++i) ASSERT_FLOAT_EQ((float)(next + i), out[i]);
+        next += chunk;
+    }
+    EXPECT_EQ(0u, r.Underruns());
+}
+
+TEST(AudioPcm, FullRingAcceptsMoreAfterPop) {
+    AudioPcmRing r;
+    std::vector<float> in(AudioPcmRing::kCapacity, 0.5f), out(100);
+    EXPECT_EQ((int)AudioPcmRing::kCapacity, r.Push(in.data(), (int)in.size()));
+    EXPECT_EQ(0, r.Push(in.data(), 10));
+    r.Pop(out.data(), 100);
+    EXPECT_EQ(100, r.Push(in.data(), 500));
+}
+
+TEST(AudioPcm, ThreadedProducerConsumerKeepsOrder) {
+    AudioPcmRing r;
+    const int total = 200000;
+    std::thread prod([&] {
+        int sent = 0;
+        float v[64];
+        while (sent < total) {
+            const int n = std::min(64, total - sent);
+            for (int i = 0; i < n; ++i) v[i] = (float)(sent + i + 1);
+            const int w = r.Push(v, n);   // a partial push keeps its prefix; resume after it
+            sent += w;
+            if (w < n) std::this_thread::yield();
+        }
+    });
+    int got = 0, bad = 0;
+    float buf[50];
+    while (got < total) {
+        const int avail = std::min(r.Available(), 50);
+        if (avail == 0) { std::this_thread::yield(); continue; }
+        r.Pop(buf, avail);   // only pop what is queued so every sample is real
+        for (int i = 0; i < avail; ++i) if (buf[i] != (float)(got + i + 1)) ++bad;
+        got += avail;
+    }
+    prod.join();
+    EXPECT_EQ(0, bad);
+    EXPECT_EQ(0u, r.Underruns());
 }
 
 TEST(AudioPcm, ResetClearsRingAndCounter) {
