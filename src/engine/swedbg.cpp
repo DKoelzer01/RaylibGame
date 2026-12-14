@@ -1,6 +1,7 @@
 #include "swedbg.h"
 #include "swe.h"
 #include "envflag.h"
+#include "scene.h" // Scene, Material waterMaterial (the debug quads reuse the water shader)
 #include <raymath.h>
 #include <cmath>
 #include <algorithm>
@@ -99,7 +100,34 @@ int WetCount() { return g_quads.wet; }
 
 void SetSeamOverlay(bool on) { g_seam = on; } // stub: nothing drawn (#4339 slice 2)
 
-void Draw3D(Scene& world) { (void)world; } // stub: the upload and draw land in a later chunk of this batch
+void Draw3D(Scene& world) {
+    if (!Active() || !g_grid || !g_hasPlace || g_quads.pos.empty()) return; // no-op when the debug view is off
+    Shader& ws = world.waterMaterial.shader; // scene.h:74 Material waterMaterial{}
+    if (!ws.id) return; // shader not loaded (headless)
+    Mesh m{};
+    m.vertexCount = (int)(g_quads.pos.size() / 3);
+    m.triangleCount = (int)(g_quads.idx.size() / 3);
+    m.vertices = g_quads.pos.data(); m.normals = g_quads.nrm.data();
+    m.texcoords = g_quads.uv.data(); m.colors = g_quads.col.data();
+    m.indices = (unsigned short*)g_quads.idx.data();
+    UploadMesh(&m, false); // copies; the vectors live until UnloadMesh
+    BeginShaderMode(ws);
+    static int clipLoc = 0, texLoc = 0, occlLoc = 0, hfLoc = 0; // 0 = not fetched (a location 0 just refetches; harmless)
+    if (!clipLoc) { clipLoc = GetShaderLocation(ws, "chunkClipMax"); texLoc = GetShaderLocation(ws, "chunkTexOrigin"); occlLoc = GetShaderLocation(ws, "sunOccluder"); hfLoc = GetShaderLocation(ws, "hfMode"); }
+    const float noClip[3] = { 1e9f, 1e9f, 1e9f }; // water.fs:139 discards fragChunkPos (= vertexPosition, water.vs:28) above chunkClipMax; the debug quads are grid-local metres, never clipped (precedent waterhf.cpp:426-427)
+    const float zero3[3] = { 0, 0, 0 };
+    const float occl4[4] = { 0, 0, 0, 0 }; // w = 0: no sun occluder
+    const int hf0 = 0; // 0 = normal water mesh (1 holds back the heightfield top surface, worldtypes.h:78)
+    SetShaderValue(ws, clipLoc, noClip, SHADER_UNIFORM_VEC3);
+    SetShaderValue(ws, texLoc, zero3, SHADER_UNIFORM_VEC3);
+    SetShaderValue(ws, occlLoc, occl4, SHADER_UNIFORM_VEC4);
+    SetShaderValue(ws, hfLoc, &hf0, SHADER_UNIFORM_INT);
+    rlDisableBackfaceCulling(); // the quads are single-sided from above
+    DrawMesh(m, world.waterMaterial, g_place);
+    rlEnableBackfaceCulling();
+    EndShaderMode();
+    UnloadMesh(m);
+}
 
 } // namespace swedbg
 
