@@ -113,6 +113,15 @@ bool EngineBackendEnabled() {
     return v && *v && std::strcmp(v, "0") != 0;
 }
 
+// #3104: persona as system message when non-empty, then the turns.
+std::vector<LlmChatMessage> EngineChatMessages(const std::string& persona,
+                                               const std::vector<LlmMessage>& messages) {
+    std::vector<LlmChatMessage> msgs;
+    if (!persona.empty()) msgs.push_back({"system", persona});
+    for (const LlmMessage& m : messages) msgs.push_back({m.role, m.content});
+    return msgs;
+}
+
 struct EngineModel {
     bool loaded = false;
     std::vector<uint8_t> bytes;
@@ -177,7 +186,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
     std::vector<int32_t> ids;
-    Tok_Encode(em.tok, req.messages.back().content, false, &ids);
+    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &ids, err)) return false;
     if (ids.empty()) { *err = "empty prompt"; return false; }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
@@ -891,5 +900,40 @@ TEST(Llm, TextSafePromptSlotFencesAndCapsPlayerText) {
     const std::string capped = FencedRequest(r2).messages[0].content;
     const std::string body = capped.substr(open.size(), capped.size() - open.size() - close.size());
     EXPECT_EQ(body.size(), TextSafe_MaxBytes(TextKind::Prompt));
+}
+
+TEST(Llm, EngineChatMessagesMapsPersonaAndTurns) {
+    const std::vector<LlmMessage> turns = { {"user", "sell?"} };
+    std::vector<LlmChatMessage> msgs = EngineChatMessages("trader Otto", turns);
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_EQ(msgs[0].role, "system");
+    EXPECT_EQ(msgs[0].content, "trader Otto");
+    EXPECT_EQ(msgs[1].role, "user");
+    EXPECT_EQ(msgs[1].content, "sell?");
+    msgs = EngineChatMessages("", turns);
+    ASSERT_EQ(msgs.size(), 1u);
+    EXPECT_EQ(msgs[0].role, "user");
+}
+
+TEST(Llm, ScriptedFileAnswersWithGrammarSet) {
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    const std::string path = UnitTest::ScratchDir() + "/scripted.txt";
+    ASSERT_TRUE(PtLlm_WriteFile(path, "the weather is fine today\n"));
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"hi\"";
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    UnsetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    std::remove(path.c_str());
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text, "the weather is fine today");
 }
 #endif
