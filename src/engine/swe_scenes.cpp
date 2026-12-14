@@ -203,6 +203,36 @@ int64_t MeanStepUm(const Scene& sc) {
             worst = std::max<int64_t>(worst, std::llabs(sc.stepSum[q] / sc.stepN[q]));
     return worst;
 }
+double Sec(const Scene& sc);
+// SWE_SCENE_DEBUG: a profile along box row j3 (x direction): 2D columns, then the box columns (level, vx of the
+// top supported cell, fills), then 2D again
+void Profile(const Scene& sc, int j3) {
+    if (!std::getenv("SWE_SCENE_DEBUG")) return;
+    const Grid& g = sc.g;
+    const Cells& c = sc.c;
+    const int j2 = sc.oy + j3;
+    std::printf("  %s %.1f s row %d:\n", sc.name.c_str(), Sec(sc), j3);
+    auto col2 = [&](int i2) {
+        if (i2 < 0 || i2 >= g.nx()) return;
+        std::printf("    2D %2d: eta %.4f h %.4f u %.3f qxW %.4f\n", i2, g.surfaceUm(i2, j2) * 1e-6, g.depthUm(i2, j2) * 1e-6,
+                    g.velXMmS(i2, j2) * 1e-3, g.qxE9(i2, j2) * 1e-9);
+    };
+    for (int i2 = sc.ox - 4; i2 < sc.ox; ++i2) col2(i2);
+    for (int i = 0; i < c.nx(); ++i) {
+        std::printf("    3D %2d: level %.4f |", i, BoxLevel(c, i, j3) * 1e-6);
+        for (int k = 0; k < c.nz(); ++k)
+            if (!c.solid(i, j3, k) && c.fillUm(i, j3, k) > 0)
+                std::printf(" k%d f %.4f H %.4f vx %.3f vz %.3f s%d", k, c.fillUm(i, j3, k) * 1e-6, c.headUm(i, j3, k) * 1e-6,
+                            c.velE9(i, j3, k, 0) * 1e-9, c.velE9(i, j3, k, 2) * 1e-9, (int)c.supported(i, j3, k));
+        std::printf(" | Tx west face:");
+        for (int k = 0; k < c.nz(); ++k) if (c.transferXUm(i, j3, k)) std::printf(" k%d %d", k, c.transferXUm(i, j3, k));
+        std::printf("\n");
+    }
+    std::printf("    3D east face:");
+    for (int k = 0; k < c.nz(); ++k) if (c.transferXUm(c.nx(), j3, k)) std::printf(" k%d %d", k, c.transferXUm(c.nx(), j3, k));
+    std::printf("\n");
+    for (int i2 = sc.ox + c.nx(); i2 < sc.ox + c.nx() + 5; ++i2) col2(i2);
+}
 // SWE_SCENE_DEBUG: every measured pair's mean (pairs walk west/east per row j, then south/north per column i)
 void DumpPairs(const Scene& sc) {
     if (!std::getenv("SWE_SCENE_DEBUG")) return;
@@ -391,6 +421,7 @@ TEST(SweScenes, E_WaterfallIntoPool) {
                 "max %.1f), ledger %lld um\n", Sec(*sc), fallMax, std::sqrt(2 * 9.81 * 9.0), qOut, qSrc,
                 (sc->c.totalUm() - tot0) * 1e-6, Mm(MeanStepUm(*sc)), Mm(sc->worstStepUm), (long long)sc->worstLedger);
     DumpPairs(*sc);
+    Profile(*sc, 6);
     (void)vImpact;
     if (std::getenv("SWE_SCENE_DEBUG"))
         for (int j = 0; j < 12; j += 3)
@@ -461,6 +492,7 @@ TEST(SweScenes, DISABLED_F_RiverIntoCave) {
     }, &fr);
     double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / 40, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / 40;
     DumpPairs(*sc);
+    Profile(*sc, 4);
     std::printf("[ swe scene F ] chamber (%.0f m^3) 98%% full at %.1f s (%.1f s at 1 m^3/s after the ~%.0f s the river "
                 "takes to arrive); then outflow %.3f of %.3f m^3/s; seam step %.1f mm; ledger %lld um\n", chamber, tFull,
                 chamber, 25.0, qOut, qSrc, Mm(sc->worstStepUm), (long long)sc->worstLedger);
