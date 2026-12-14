@@ -326,6 +326,7 @@ public:
     // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
     Int3 cellMin() const { return boxMin; }
     Int3 cellMax() const { return boxMax; }
+    uint64_t rebuildBoxCalls = 0; // (#3564) test counter: full box rescans; the tests read it
 
 private:
     Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
