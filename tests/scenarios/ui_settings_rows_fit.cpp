@@ -14,7 +14,7 @@ void CheckFit(const char* menu, ScenarioCtx& c) {
     float bottom = 0.0f; Rectangle back{};
     Menu_SettingsLayout(bottom, back);
     c.check(TextFormat("%s %s: rows end at or above Back", menu, kTabs[st.tab]),
-            bottom <= back.y && back.y >= 0.0f && back.y + back.height <= (float)GetScreenHeight(),
+            bottom > 0.0f && back.height > 0.0f && bottom <= back.y && back.y >= 0.0f && back.y + back.height <= (float)GetScreenHeight(),
             TextFormat("rows end at %.0f, Back at %.0f-%.0f (screen %d)", bottom, back.y, back.y + back.height, GetScreenHeight()));
 }
 }
