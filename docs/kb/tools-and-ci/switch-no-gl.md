@@ -23,4 +23,7 @@ Who sets it: `tools/ci/nogl_scenarios.sh` (hosted shards) and the hosted Linux j
 The runner must **not** end up on the null GL: its GPU check step fails when the log says "null GL".
 
 For a spec: code that needs the GPU must have a CPU path or be skipped cleanly under the null GL, or the scenario
-goes into `tools/ci/nogl_exclude.txt`. Related: `water.switch-fluid-cpu`, `infrastructure.gpu-modes`.
+goes into `tools/ci/nogl_exclude.txt`. The null-GL stubs return `GL_FRAMEBUFFER_COMPLETE` from
+`glCheckFramebufferStatus` and `glCheckNamedFramebufferStatus` (`src/platform/rcore_headless.c`), so a defensive
+framebuffer-completeness check never fires headless: it cannot be verified in unit tests or nogl scenarios (#3043).
+Related: `water.switch-fluid-cpu`, `infrastructure.gpu-modes`.

@@ -1,0 +1,7 @@
+emberbrand | weapon | dmg_pct:400,atk_speed:150,add_heat:16000 | - | +40% damage, +15% attack speed, +16 heat damage
+frostbite | weapon | dmg_pct:350,crit_chance:120,add_cold:14000 | cinder | +35% damage, +12% crit chance, +14 cold damage
+stormedge | weapon | dmg_pct:380,crit_dmg:750,atk_speed:120 | stormcaller | +38% damage, +75% crit damage, +12% attack speed
+hawkeye | ranged | crit_chance:120,crit_dmg:700,add_energy:14000 | stormcaller | +12% crit chance, +70% crit damage, +14 energy damage
+aegis | armour | flat_armour:8000,res_heat:200,res_cold:200,res_energy:200 | warden | +8 armour, +20% heat, cold and energy resistance
+feathermail | armour | lighter:200,durability:800 | warden | -20% weight, +80% durability
+digger | tool | durability:800 | warden | +80% durability
