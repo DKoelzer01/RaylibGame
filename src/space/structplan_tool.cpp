@@ -349,9 +349,11 @@ TEST(StructPlanTool, CannedReplyAccepted) {
     ASSERT_TRUE(PtLlm_WriteFile(dir + "/reply.json", std::string("{\"choices\":[{\"message\":{\"content\":\"") + PtJson_Escape(plan) + "\"}}]}"));
     ASSERT_TRUE(PtLlm_WriteFile(dir + "/key", "sk-test\n"));
 
-    // type/cat prints the reply file in place of the curl call; Windows paths may carry backslashes.
+    // type/cat prints the reply file in place of the curl call. cmd.exe's type needs native separators: ScratchDir() is generic (forward slashes on Windows).
 #ifdef _WIN32
-    SpTool_SetLlmCmd("type \"" + dir + "/reply.json\"");
+    std::filesystem::path replyPath = std::filesystem::path(dir) / "reply.json";
+    replyPath.make_preferred();
+    SpTool_SetLlmCmd("type \"" + replyPath.string() + "\"");
 #else
     SpTool_SetLlmCmd("cat \"" + dir + "/reply.json\"");
 #endif
@@ -406,9 +408,11 @@ TEST(StructPlanTool, ServerErrorShown) {
     ASSERT_TRUE(PtLlm_WriteFile(dir + "/reply.json", "{\"error\": {\"type\": \"invalid_request_error\", \"message\": \"start the server with --gbnf-grammar on\"}}"));
     ASSERT_TRUE(PtLlm_WriteFile(dir + "/key", "sk-test\n"));
 
-    // type/cat prints the reply file in place of the curl call; Windows paths may carry backslashes.
+    // type/cat prints the reply file in place of the curl call. cmd.exe's type needs native separators: ScratchDir() is generic (forward slashes on Windows).
 #ifdef _WIN32
-    SpTool_SetLlmCmd("type \"" + dir + "/reply.json\"");
+    std::filesystem::path replyPath = std::filesystem::path(dir) / "reply.json";
+    replyPath.make_preferred();
+    SpTool_SetLlmCmd("type \"" + replyPath.string() + "\"");
 #else
     SpTool_SetLlmCmd("cat \"" + dir + "/reply.json\"");
 #endif
