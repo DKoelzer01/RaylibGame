@@ -796,6 +796,15 @@ void main() {
     }
 }
 
+void TaaJitterToOutputPixels(float jx, float jy, int renderW, int renderH, int outW, int outH, float& ox, float& oy) {
+    ox = outW > 0 && renderW > 0 ? jx * (float)outW / (float)renderW : jx;
+    oy = outH > 0 && renderH > 0 ? jy * (float)outH / (float)renderH : jy;
+}
+void TaaHistorySize(int renderW, int renderH, int outW, int outH, int& w, int& h) {
+    w = outW > 0 ? outW : renderW;
+    h = outH > 0 ? outH : renderH;
+}
+
 bool SceneTarget_Available() { return Init(); }
 
 bool SceneTarget_Begin(Color clear) {
@@ -1203,5 +1212,29 @@ TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
     SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
     EXPECT_FALSE(SceneTarget_TaaResetPending());
     EXPECT_FALSE(SceneTarget_TaaHistoryValid());
+}
+TEST(SceneTargetTaaB4, JitterToOutputScalesEachAxisByTheSizeRatio) {
+    float ox = 0.0f, oy = 0.0f;
+    TaaJitterToOutputPixels(0.25f, -0.5f, 640, 480, 1280, 960, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.5f);
+    EXPECT_FLOAT_EQ(oy, -1.0f);
+}
+TEST(SceneTargetTaaB4, JitterToOutputPassesThroughWhenASizeIsUnknown) {
+    float ox = 0.0f, oy = 0.0f;
+    TaaJitterToOutputPixels(0.25f, -0.5f, 0, 0, 1280, 960, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.25f);
+    EXPECT_FLOAT_EQ(oy, -0.5f);
+    TaaJitterToOutputPixels(0.25f, -0.5f, 640, 480, 1280, 0, ox, oy);
+    EXPECT_FLOAT_EQ(ox, 0.5f);
+    EXPECT_FLOAT_EQ(oy, -0.5f);
+}
+TEST(SceneTargetTaaB4, HistorySizeIsTheOutputSizeOrTheRenderSize) {
+    int w = 0, h = 0;
+    TaaHistorySize(640, 480, 1280, 960, w, h);
+    EXPECT_EQ(w, 1280);
+    EXPECT_EQ(h, 960);
+    TaaHistorySize(640, 480, 800, 0, w, h);
+    EXPECT_EQ(w, 800);
+    EXPECT_EQ(h, 480);
 }
 #endif
