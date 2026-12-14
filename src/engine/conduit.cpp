@@ -306,6 +306,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
     if (!Conduit_ValidRun(run, &res.why)) return res;
 
     const bool belt = run.kind == ConduitKind::Belt;
+    const bool tube = run.kind == ConduitKind::Tube;
     auto compatible = [&](int id) {
         auto it = runs.find(id);
         if (it == runs.end() || it->second.kind != run.kind) return false;
@@ -364,6 +365,9 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         if (solidCell && solidCell(cell)) {
             bool exempt = false;
             for (const End& e : ends) if (e.portOk && e.cap.count(s)) exempt = true;
+            // (#1695) a tube centred on a cell floor reaches one slot into the solid cell under
+            // it (slots y -1,0 at y=0): its bottom slot grazes that cell's top layer.
+            if (!exempt && tube && s.y == cell.y * 8 + 7) exempt = true;
             if (!exempt) blocked.insert(s);
         }
         // A belt lies on something: only the cell under its lowest cell's floor layer is solid (the ground or a part's top).
@@ -1293,5 +1297,17 @@ TEST(Conduit, TubePortFitsLikeBelt) {
     EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::PowerIn));
     EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::FluidIn));
     EXPECT_TRUE(PortKindFits(ConduitKind::Belt, ConduitPortKind::ItemIn));
+}
+
+TEST(Conduit, TubeFloorPlaceOnSolidGround) {
+    // (#1695) a tube centred at y=0 reaches slots y -1,0; the y=-1 slot lies in the solid ground cell
+    Plot plot;
+    const ConduitRun tube = MakeRun(1, ConduitKind::Tube, "tube", 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rTube = Conduit_CheckPlace(tube, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(rTube.ok) << rTube.why;
+    const ConduitRun pipe = Pipe(1, 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rPipe = Conduit_CheckPlace(pipe, plot.occ, plot.runs, kGround, {});
+    EXPECT_FALSE(rPipe.ok) << "the floor exemption is tube-only";
+    EXPECT_TRUE(Has(rPipe.blocked, { 5, -1, 3 }));
 }
 #endif
