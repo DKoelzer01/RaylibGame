@@ -11,6 +11,8 @@
 #include <vector>
 
 class Plot;
+class PlotSet;
+class Scene;
 
 // (#3839) The part indices connected to `anchor`, sorted ascending; `anchor` is in the result when it
 // is live (in range, not removed) and is always expanded. Two parts connect when a cell of one is
@@ -48,9 +50,14 @@ const std::vector<Contraption>& Contraption_All();
 // (#3839 C1d) Advance assembled bodies from pl: powered extends toward kPistonMaxM, unpowered
 // retracts at twice kPistonSpeedM (1.0 m/s with kPistonSpeedM 0.5); a dead anchor releases.
 void Contraption_Update(Plot& pl, float dt);
+// (#3839 C1) Step every registered body on every plot of every loaded body; main thread only.
+void Contraption_UpdateWorld(Scene& world, float dt);
 // (#3839 C1d) Save writes one "contraption ..." line per registered body; LoadLine parses one such
 // line and registers the body. The save-file wiring comes with C1e.
 void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
+// (#3839 C1e) The registered bodies on any plot of `set`, and their lines in Contraption_Save's format.
+int Contraption_CountFor(const PlotSet& set);
+void Contraption_SaveFor(const PlotSet& set, FILE* f);
 
 #endif

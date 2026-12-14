@@ -200,7 +200,9 @@ Every line a session reads stays in its context and is re-read on each later tur
 - **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
   labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
 - Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
-- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing.
+- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing. Request it whenever a
+  bench or timing run needs one, without asking the user (user, 2026-12-13); the only guards are the user's slot freeze
+  and the PC showing as gaming or playtest (decisions.md, "Quiet slots need no ask").
 
 ### The machine slot: disk, notes on the share, sandbox
 

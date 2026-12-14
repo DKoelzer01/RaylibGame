@@ -22,6 +22,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "survival.h"
+#include "armour.h"
 #include "world.h"
 #include "worldgenparams.h"
 #include "player.h"
@@ -266,6 +267,14 @@ namespace {
         p.flyMode = false; // a rider is not a flyer: StateOf's fly flag stays off
         return true;
     }
+    uint8_t Host_DamageStatusByte(const DamageEvent& e) { // (#4021) Status_FromHit as the wire byte; 0 when combat 1 is off
+        if (!Combat1_On()) return 0;
+        return (uint8_t)Status_FromHit(e.type, e.status, e.heavy, e.fromBehind, e.kind == DamageKind::Bite);
+    }
+    void Host_StepRemoteStatus(Remote& r, float dt) { // (#4021) a remote's status timers decay here; the DOT damage stays with #3907.
+        if (!Combat1_On() || r.survival.dead) return;
+        Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
@@ -320,6 +329,7 @@ namespace {
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 Survival_StepFor(world, SimDt(), in, r.survival, r.player, r.inventory, r.suitStats, false); // (#337)
             }
+            Host_StepRemoteStatus(r, (float)SimDt());
         }
     }
     MsgPlayerState StateOf(Scene& world, uint32_t session, const Remote& r) {
@@ -1205,6 +1215,7 @@ namespace {
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
+    int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
         for (const auto& [conn, p] : peers) {
@@ -1280,6 +1291,16 @@ namespace {
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
     bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    // (#3907) The full MsgDamage for a bite on a remote player: what the server rolled, plus the shove the hit added.
+    MsgDamage Host_DamageMsgFeedback(const DamageEvent& e, const DamageResult& dr, const Planetoid& body, const Vector3& pushDelta) {
+        MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+        m.dealt = dr.dealt; m.type = (uint8_t)e.type; m.extraType = (uint8_t)e.extraType; m.extraAmount = e.extraAmount;
+        m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
+        m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
+        const float len = Vector3Length(pushDelta);
+        if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
+        return m;
+    }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -1340,15 +1361,18 @@ namespace {
             auto rit = remotes.find(session);
             if (rit == remotes.end()) return RemoteHit{};
             Player& pl = rit->second.player;
+            const Vector3 pushBefore = pl.pendingPush;
             const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
+            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
             RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
             if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
             for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
             const uint32_t conn = ConnOf(session);
             if (!conn || !pl.nearest) return rh;
-            MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
+            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
             m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            SendMsg(conn, m);
+            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
         };
@@ -1583,6 +1607,11 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
+    static void SendArmourWorn(uint32_t conn, const ArmourWorn& worn) { // (#3345)
+        MsgArmourWorn m;
+        for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = worn.id[i]; m.data[i] = worn.data[i]; }
+        SendMsg(conn, m);
+    }
     std::string BuildCommit() { return Build_CommitOf(kGameVersion); } // (#1906)
 
     template <class M> void SendToJoined(const M& m) { NetWriter w; NetWrite(w, m); for (const auto& [c, p] : peers) if (p.joined) Send(c, w); }
@@ -2040,6 +2069,7 @@ namespace {
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
         }
+        SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
@@ -3037,6 +3067,23 @@ namespace {
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
                 return;
             }
+            case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
+                MsgArmourOp q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                ArmourWorn& worn = rit->second.survival.worn;
+                Inventory& inv = rit->second.inventory;
+                const bool ok = q.op == 1 ? Armour_Wear(worn, inv, q.item, q.data) : Armour_TakeOff(worn, inv, (ArmourSlot)q.slot);
+                if (!ok) {
+                    ++armourRefused;
+                    SendMsg(m.conn, MsgChat{ 0, q.op == 1 ? "Armour: that piece cannot be worn" : "Armour: nothing worn in that slot" });
+                    return;
+                }
+                ++armourActs;
+                SendArmourWorn(m.conn, worn);
+                return;
+            }
             case NetMsg::SetGem: { // (#1219) a gem from the inventory the server keeps, set in that composed copy's free socket
                 MsgSetGem q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3455,6 +3502,18 @@ void Host_SpellFx(uint64_t caster, const MsgSpellFx& m) {
         ++spellFxSent;
     }
 }
+// (#3907) A methane pocket went off: the blast fx to the joined players on that body within 150 m (Host_SpellFx's pattern).
+void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius) {
+    constexpr float kRange = 150.0f;
+    MsgCaveGasBlast k; k.id = pocketId; k.body = body; k.local = DVec3(centre); k.radius = radius;
+    for (const auto& [conn, p] : peers) {
+        if (!p.joined) continue;
+        auto rit = remotes.find(p.session);
+        uint64_t b = 0; Vector3 feet{}; double scale = 1.0;
+        if (rit == remotes.end() || !RemoteLocal(rit->second, b, feet, scale) || b != body || Vector3Distance(feet, centre) * (float)scale > kRange) continue;
+        SendMsg(conn, k);
+    }
+}
 int Host_CastRequests() { return castRequests; }
 int Host_CastsRefused() { return castsRefused; }
 int Host_CastResultsSent() { return castResultsSent; }
@@ -3752,6 +3811,8 @@ int Host_SkillSlots() { return skillSlots; }
 int Host_SkillSlotsRefused() { return skillSlotsRefused; }
 int Host_GearBenchActs() { return gearBenchActs; }
 int Host_GearBenchRefused() { return gearBenchRefused; }
+int Host_ArmourOps() { return armourActs; }
+int Host_ArmourOpsRefused() { return armourRefused; }
 double Host_TestSkillStat(uint32_t session, const std::string& stat) { // the remote's multiplier for that stat; -1: no such player
     auto it = remotes.find(session);
     return it == remotes.end() ? -1.0 : Skills_Stat(it->second.skills, stat);
@@ -3862,16 +3923,18 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
 }
 
-// (#1695) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. "gunpowder" stands in for a
-// gated tube item: node gunpowder unlocks recipe:gunpowder, so an unresearched team is refused.
+// (#1695, #3770) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. Node filters (tier 4,
+// logistics) names recipe:tube, so a fresh team is refused tubes; "gunpowder" stands in for another gated item.
 TEST(HostBuild, TheTubeNetGateFollowsTheTubeItemNotTheConveyorPart) {
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
     const bool was = ResearchGate_On();
     ResearchGate_SetOn(true);
     ResearchState team; // nothing researched
-    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "no node unlocks recipe:tube: a fresh team may lay tubes";
+    EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "node filters gates recipe:tube; a fresh team may not lay tubes";
     EXPECT_FALSE(NetBeltGateAllowed(ConduitKind::Tube, "gunpowder", team)) << "node gunpowder gates recipe:gunpowder; the team has not done it";
     EXPECT_EQ(NetBeltGateAllowed(ConduitKind::Belt, "conveyor", team), ResearchGate_PartAllowed(team, PartType::Conveyor)) << "the belt path is unchanged";
+    team.done.insert("filters");
+    EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "filters done: the team may lay tubes";
     ResearchGate_SetOn(was);
 }
 
@@ -3998,6 +4061,28 @@ TEST(HostDefence, RemoteParryPaysXp) {
     remotes.erase(id);
 }
 
+TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
+    DamageEvent heat; heat.type = DamageType::Heat;
+    EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
+    DamageEvent bite; bite.kind = DamageKind::Bite;
+    EXPECT_EQ((int)Host_DamageStatusByte(bite), (int)StatusKind::Poison);
+    DamageEvent blunt;
+    EXPECT_EQ((int)Host_DamageStatusByte(blunt), (int)StatusKind::None);
+}
+
+TEST(HostStatus, RemoteStatusTimersDecayHere) {
+    const uint32_t id = 0xF4021;
+    Remote& r = remotes[id];
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.status.burn, 1.0f, 1e-4f);
+    r.survival.dead = true;
+    r.survival.status.poison = 5.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.status.poison, 5.0f) << "a dead player's timers stand still";
+    remotes.erase(id);
+}
+
 TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
     // (#3685) No session: no connection, no widening.
     EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
@@ -4115,6 +4200,26 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+// (#3907) The feedback message carries the server's roll and the shove the hit added.
+TEST(HostDamage, FeedbackCarriesDealtTypeOutcome) {
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Pierce; e.extraAmount = 4.0f; e.extraType = DamageType::Cold;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult dr; dr.dealt = 9.0f; dr.blocked = true;
+    MsgDamage m = Host_DamageMsgFeedback(e, dr, body, Vector3{ 0, 0, 0 });
+    EXPECT_FLOAT_EQ(m.dealt, 9.0f);
+    EXPECT_EQ(m.type, (uint8_t)DamageType::Pierce);
+    EXPECT_FLOAT_EQ(m.extraAmount, 4.0f);
+    EXPECT_EQ(m.extraType, (uint8_t)DamageType::Cold);
+    EXPECT_EQ(m.outcome, 4) << "blocked bit";
+    EXPECT_EQ(m.hitFx, 2) << "blocked";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 0.0f) << "no shove: no knock";
+    DamageResult dr2; dr2.dealt = 12.0f; dr2.parried = true; dr2.dodged = true;
+    m = Host_DamageMsgFeedback(e, dr2, body, Vector3{ 0, 0, 3 });
+    EXPECT_EQ(m.outcome, 3) << "parried 1 | dodged 2";
+    EXPECT_EQ(m.hitFx, 3) << "parried or dodged";
+    EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 3.0f) << "the shove's length kept";
 }
 
 // (#1868) Admission: the per-address cap and the cap on connections that haven't joined yet; loopback exempt.

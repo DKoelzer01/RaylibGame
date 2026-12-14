@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Test mini_agent chat_fit context overflow handling (#2926)."""
+import hashlib
 import io
 import json
 import os
@@ -87,6 +88,89 @@ class TestMiniAgent(unittest.TestCase):
         assert "_trimmed" in messages[2]["tool_calls"][0]["function"]["arguments"]
         assert sum(len(json.dumps(m)) for m in messages) < 2400
         assert messages[2]["tool_calls"][0]["function"]["name"] == "edit"
+
+    def _logged(self, ag):
+        """(#4061) parse the transcript log into a list of records."""
+        return [json.loads(l) for l in ag.log.getvalue().splitlines()]
+
+    def test_log_call_first_full(self):
+        """(#4061) the first log_call writes the full messages list as the delta."""
+        ag = mini_agent.Agent.__new__(mini_agent.Agent)
+        ag.log = io.StringIO()
+        ag._prev_msgs = None
+        ag.stats = {"steps": 3}
+        ag.log_call(self.messages)
+        rec = self._logged(ag)[0]
+        self.assertEqual(rec["delta"], self.messages)
+        self.assertEqual(rec["messages_sha256"], hashlib.sha256(json.dumps(self.messages).encode()).hexdigest())
+        self.assertEqual(rec["step"], 3)
+
+    def test_log_call_delta(self):
+        """(#4061) subsequent log_calls write only the changed or new messages as a delta."""
+        ag = mini_agent.Agent.__new__(mini_agent.Agent)
+        ag.log = io.StringIO()
+        ag._prev_msgs = None
+        ag.stats = {"steps": 1}
+        msgs = [dict(m) for m in self.messages]
+        ag.log_call(msgs)
+        msgs[1]["content"] = "u2"
+        msgs.append({"role": "user", "content": "e"})
+        ag.log_call(msgs)
+        rec = self._logged(ag)[1]
+        self.assertEqual([d["i"] for d in rec["delta"]], [1, 7])
+        self.assertEqual(rec["delta"][0]["m"], msgs[1])
+        self.assertEqual(rec["delta"][1]["m"], msgs[7])
+
+    def test_log_call_cap_first_and_delta(self):
+        """(#4061) when the delta exceeds LOG_DELTA_CAP, it is truncated without mutating the live messages."""
+        old_cap = mini_agent.LOG_DELTA_CAP
+        try:
+            mini_agent.LOG_DELTA_CAP = 500
+            ag = mini_agent.Agent.__new__(mini_agent.Agent)
+            ag.log = io.StringIO()
+            ag._prev_msgs = None
+            ag.stats = {"steps": 1}
+            msgs = [{"role": "user", "content": "x" * 5000}]
+            ag.log_call(msgs)
+            rec0 = self._logged(ag)[0]
+            self.assertTrue(rec0["truncated"])
+            self.assertEqual(rec0["delta"][0]["content"][:4000], "x" * 4000)
+            self.assertIn("5000 chars", rec0["delta"][0]["content"])
+            self.assertIn(hashlib.sha256(("x" * 5000).encode("utf-8")).hexdigest(), rec0["delta"][0]["content"])
+            self.assertEqual(msgs[0]["content"], "x" * 5000)
+            msgs.append({"role": "user", "content": "y" * 5000})
+            ag.log_call(msgs)
+            rec1 = self._logged(ag)[1]
+            self.assertTrue(rec1["truncated"])
+            self.assertEqual(rec1["delta"][0]["m"]["content"][:4000], "y" * 4000)
+            self.assertEqual(msgs[1]["content"], "y" * 5000)
+        finally:
+            mini_agent.LOG_DELTA_CAP = old_cap
+
+    def test_tool_rec(self):
+        """(#4061) tool_rec builds a transcript record and truncates very large outputs."""
+        ag = mini_agent.Agent.__new__(mini_agent.Agent)
+        ag.stats = {"steps": 4}
+        rec = ag.tool_rec("read", {"path": "src/a.cpp"}, "o" * 5000)
+        self.assertEqual(rec["out"], "o" * 5000)
+        self.assertEqual(rec["out_len"], 5000)
+        self.assertEqual(rec["out_sha256"], hashlib.sha256(("o" * 5000).encode("utf-8")).hexdigest())
+        self.assertNotIn("truncated", rec)
+        rec = ag.tool_rec("grep", "x", "b" * 70000)
+        self.assertTrue(rec["truncated"])
+        self.assertEqual(rec["out_len"], 70000)
+
+    def test_prompt_version_and_quant(self):
+        """(#4061) prompt_version extracts the rules block and quant_of parses model names."""
+        ag = mini_agent.Agent.__new__(mini_agent.Agent)
+        ag.spec = "pre <!-- model-rules:start -->RULES<!-- model-rules:end --> post"
+        ag.task = {"base": "abc123"}
+        pv = ag.prompt_version()
+        self.assertEqual(pv["invariants"], hashlib.sha256("RULES".encode("utf-8")).hexdigest()[:16])
+        self.assertEqual(pv["base"], "abc123")
+        self.assertEqual(pv["mini_agent"], mini_agent.file_sha(mini_agent.__file__))
+        self.assertEqual(mini_agent.quant_of("Qwen3.5-9B-Q4_K_M"), "q4_k_m")
+        self.assertIsNone(mini_agent.quant_of("local"))
 
 
 if __name__ == "__main__":

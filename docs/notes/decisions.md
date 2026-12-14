@@ -1473,6 +1473,22 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
   flow meter keep working (#3650).
 
+## Water: CPU fluid speed direction after the system review (user, 2026-12-13 ~19:20-19:45 CST, #747, #674; review `Z:\claude-media\notes\water\2026-12-13-fluid-system-review.md`)
+
+- **Steady skipping is a flux-holding freeze:** whole brick column stacks freeze with their stored boundary fluxes and
+  an integer debt ledger (exact mass, lockstep-safe, default-off switch), after "flowing" is split from "changed".
+  This replaces a freeze on unchanged fill, which never fires on flowing water. An approximate freeze is acceptable if
+  mass stays exact, it saves at least 15% and the drain curve stays within 5% of the unfrozen sim. The column-interior
+  skip stays bit-identical.
+- **No layered pools/columns/cells model:** "We had this previously and it did not work well. We could revisit it if
+  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. (The
+  review also advises against 4x4x4 cube tiles inside bricks, since a column is the independent unit, and against a 3D
+  velocity solver. These are recommendations, not user rulings.)
+- **No reserved worker threads for fluid:** the shared job pool stays. Fix fluid jobs queueing behind chunk jobs another
+  way (counters first).
+- **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
+  together. Speed work is judged by that scene set.
+
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
 - **T7-T9 are milestone tiers** in the phase I-II shape: 5 milestones per route per tier, any 4 open the next tier.
@@ -1491,3 +1507,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   gravity auto, 9.81 * 60 km / 100 km) and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp
   ("Multiplayer rules" above) shortens the trip. The 20-60 game minutes transfer range in space.md was the research's
   guess, not a ruling.
+
+## Quiet slots need no ask (user, 2026-12-13, relayed by coordinator-3, board #1178)
+
+- "Queue a quiet slot when needed, you do not have to wait for me. If I have a time I don't want quiet slots, I will
+  put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
+  <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
+  playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.

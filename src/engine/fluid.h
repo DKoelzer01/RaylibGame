@@ -241,6 +241,27 @@ namespace Fluid {
     };
     CpuBenchResult RunCpuBench(bool lake, int ticks, int repeats, int bricks = 36);
 
+    // (#747) The dam bench flag's arguments as the env values --bench-fluid-cpu-dam sets and RunCpuBench
+    // reads. Pure, tested in fluid.cpp: each argument an argv string or nullptr; a non-digit string
+    // falls back to the default; outletsEnv is the outlet count clamped to 1..6 as a string.
+    struct DamBenchArgs {
+        int ticks = 1200;
+        int repeats = 3;
+        std::string sceneEnv;
+        std::string outletsEnv;
+    };
+    DamBenchArgs ParseDamBenchArgs(const char* ticksS, const char* repeatsS, const char* outletsS);
+
+    // Steady-flow CPU bench (#747; game.exe --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]).
+    // steady = true: source/sink scene allows up to 5% mass drift (massOk).
+    struct SteadyBenchResult {
+        std::vector<double> ms;                    // ms per tick, repeats concatenated
+        double awakeMean = 0.0;                    // awake bricks per tick, mean
+        double volumeStart = 0.0, volumeEnd = 0.0; // m^3: first repeat's start, last repeat's end
+        bool massOk = false;                       // every repeat ended with its own start's water
+    };
+    SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures = 0, bool steady = false);
+
     // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
     // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed
     // brick per tick. `big` is one site of bricksPerSide x bricksPerSide; `many` is 64 sites of 4 x 4.
@@ -260,5 +281,10 @@ namespace Fluid {
 // value: the raw getenv text, or "" when unset (the read site's default applies).
 struct FluidSimSwitch { std::string name; std::string value; };
 std::vector<FluidSimSwitch> Fluid_SimSwitches();
+
+// (#3564) Counters for the 1M-part edit-frame part-snap suspects: they only grow; the reader zeroes
+// them (main thread).
+struct FluidSnapStats { long snapCopies = 0, snapCopiedCells = 0, snapFullRebuilds = 0; };
+FluidSnapStats& Fluid_SnapStats();
 
 #endif

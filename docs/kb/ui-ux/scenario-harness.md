@@ -4,11 +4,11 @@ title: The scenario harness - SCENARIO, steps, checks, verdict
 kind: subsystem
 area: ui-ux
 topics: [scenarios, testing, harness]
-sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "docs/notes/testing.md", "#870", "#2137", "#2436", "#2130"]
+sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "docs/notes/testing.md", "#870", "#2137", "#2436", "#2130", src/space/scenario.cpp:WallFactor, "#1054"]
 paths: [src/space/scenario.h, src/space/scenario.cpp, tests/scenarios]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe ui-ux-session
+verified: 2026-12-13 2b63374d kb-uiux-open-cards-3893c
 status: reviewed
 ---
 A scenario is a named test that runs inside the real game. Files live in `tests/scenarios/<area>_<name>.cpp`; each has one or more `SCENARIO("area/name") { ... }` blocks (macro in `src/space/scenario.h`) that fill a `ScenarioDef s`.
@@ -25,7 +25,9 @@ A scenario is a named test that runs inside the real game. Files live in `tests/
 
 **Loading timeouts (#2436, #2586; `main.cpp`, wall clock):** a loading screen in a scenario may take 120 s (GUESS); outside scenarios 20 s, or 90 s while preparing a spawn. `RAYLIBGAME_LOAD_TIMEOUT_S` overrides all three. A timeout fails the run through `Scenario_LoadTimedOut`.
 
-**Watchdog (#1422):** a thread in `scenario.cpp` ends the run with TIMEOUT (`_Exit(3)`) when no frame arrives for max(120 s, `timeout` x `RAYLIBGAME_SCENARIO_WALL_X`, default 4). It is the only harness thread; `c.note` takes its mutex.
+**Watchdog and wall backstops (#1422, #1054):** a thread in `scenario.cpp` ends the run with TIMEOUT (`_Exit(3)`) when no frame arrives for max(120 s, `timeout` x `WallFactor()`, default 4). It is the only harness thread; `c.note` takes its mutex. `WallFactor()` is the fixed `RAYLIBGAME_SCENARIO_WALL_X` env (min 1) or the built-in default - never measured. The same factor is the in-run wall backstop: a run whose wall time since the first step passes `timeout` x `WallFactor()` ends TIMEOUT ("the run stopped advancing" when the sim clock barely moved), and `RunMany`'s parent kill limit is `timeout` x `WallFactor()` plus a fixed allowance. Under CPU starvation the sim clock stalls: a loaded box turns long scenarios into TIMEOUT/ERROR wreckage, not slow passes, so a TIMEOUT alone is not a regression - read the sim-vs-wall seconds in the reason.
+
+**A mid-run death leaves results.json at RUNNING:** the child writes verdict RUNNING at start (a crash leaves the file behind). `RunMany` synthesizes TIMEOUT or ERROR only when the file is missing or empty - a RUNNING file left by a killed child is never overwritten, so "N still RUNNING" counts every mid-run death (killed, OOM, crashed) and the real verdict is lost.
 
 **No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` and no recording the game draws nothing; `c.shot` fails there, so set `s.needsRender = true` for a scenario that needs pictures (`visual/`, `light/`, `perf/` count as set). The runner uses no-render for its headless parts.
 

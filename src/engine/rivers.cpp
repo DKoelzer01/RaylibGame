@@ -2,6 +2,7 @@
 #include "envflag.h"
 #include "erosion.h"
 #include "detmath.h"
+#include "utils/cputhreads.h"
 #include "utils/logger.h"
 #include <atomic>
 #include <unordered_map>
@@ -17,6 +18,8 @@
 #include <cstring>
 
 namespace {
+    // (#4052) One thread count for every river pass, capped by RAYLIBGAME_CPU_THREADS via CpuThreads().
+    static int RiverThreads() { return std::max(1, std::min(16, CpuThreads())); }
     const Vector3 kN[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     const Vector3 kU[6] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 } };
     const Vector3 kV[6] = { { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } };
@@ -115,7 +118,7 @@ RiverNetwork::RiverNetwork(float radius, unsigned int seed, const std::function<
     st.cells = N; st.cellSize = cell;
     h.assign(N, 0.0f);
     {   // Heights on worker threads (the land function is pure).
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&, t] { for (int c = t; c < N; c += T) h[c] = height(centre(c)); });
@@ -125,7 +128,7 @@ RiverNetwork::RiverNetwork(float radius, unsigned int seed, const std::function<
     // the lake distances below called it ~20 M times (2.9 s of a 3.6 s build on the 200 m grid, #359).
     std::vector<int> nbTable((size_t)N * 8);
     {
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&, t] { for (int c = t; c < N; c += T) neighbours(c, &nbTable[(size_t)c * 8]); });
@@ -290,7 +293,7 @@ RiverNetwork::RiverNetwork(float radius, unsigned int seed, const std::function<
     if (params.fineHeight) {
         std::vector<int> links;
         for (int c = 0; c < N; ++c) if (curveOf[c] >= 0) links.push_back(c);
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&, t] {
@@ -775,7 +778,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     std::vector<float> wetArea = area; // the discharge, as an area drained at the default runoff (m^2)
     if (params.runoff) {
         std::vector<float> runoff(M, 1.0f);
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int k = t; k < M; k += T) runoff[k] = std::max(0.05f, params.runoff(pos[k])); });
         for (auto& th : pool) th.join();
@@ -793,7 +796,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // valleys, which read as dry beds (#1438's slides).
     std::vector<float> floorHalf(M, 0.0f);
     if (params.bankHeight && params.valleyFill > 0.0f) {
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&, t] {
@@ -832,7 +835,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     if (params.bankHeight) {
         constexpr float kMaxLower = 3.0f;
         const bool perchedOld = EnvFlag("RAYLIBGAME_RIVER_PERCHED_OLD"); // (#1520) A/B: =1 the 3 m limit everywhere
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&, t] {
@@ -885,7 +888,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     std::vector<char> softBed(M, 0);    // the bed is soft rock: its steep links are rapids the river graded, not falls
     if (profile) {
         std::vector<BedRock> rock(M);
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         auto parallel = [&](const std::function<void(int)>& fn) {
             std::vector<std::thread> pool;
             for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int k = t; k < M; k += T) fn(k); });
@@ -982,7 +985,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // The index (the old network's grid, ~200 m cells): each piece in its cell and the ring around it; lakes flagged.
     std::vector<int> nbTable((size_t)N * 8);
     {
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int c = t; c < N; c += T) neighbours(c, &nbTable[(size_t)c * 8]); });
         for (auto& th : pool) th.join();
@@ -1025,7 +1028,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     if (params.fineHeight && ero.bFace >= 0 && !(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0')) {
         constexpr float kValleyReach = 175.0f; // m: as elevation() gathers the valleys (valleyCut stays under 170 m)
         constexpr float kUnder = 1.0f;         // m under the level: the carved bed is ~1 m down, not a drop
-        const int T = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        const int T = RiverThreads();
         auto parallel = [&](int count, const std::function<void(int)>& fn) {
             std::vector<std::thread> pool;
             for (int t = 0; t < T; ++t) pool.emplace_back([&, t] { for (int i = t; i < count; i += T) fn(i); });
@@ -1858,6 +1861,88 @@ TEST(Rivers, LakeLevelIsTheSpillHeight) {
     _putenv("RAYLIBGAME_LAKE_SPILL=");
 #else
     unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+}
+
+// #2526 step 5c A/B: the rule is read per call, so one bake serves both; on, the lake stands at the rim (the spill
+// height), off, above it, with the deeper overfill.
+TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    std::unordered_map<int, float> fillOf;
+    for (const auto& fc : b.filledCells()) fillOf[fc.first] = fc.second;
+    const int g0 = b.flowCellOf(c);
+    ASSERT_TRUE(fillOf.count(g0)) << "no filled cell";
+    std::unordered_map<int, int> inComp; std::vector<int> cells(1, g0); inComp[g0] = g0;
+    int nb[8];
+    for (size_t i = 0; i < cells.size(); ++i) {
+        b.flowNeighbours(cells[i], nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && fillOf.count(nb[k]) && !inComp.count(nb[k])) { inComp[nb[k]] = g0; cells.push_back(nb[k]); }
+    }
+    float spill = 1e30f, maxFill = -1e30f, lowest = 1e30f;
+    for (int q : cells) {
+        maxFill = std::max(maxFill, fillOf[q]);
+        lowest = std::min(lowest, b.flowHeight(q)); // the basin's own floor, m
+        b.flowNeighbours(q, nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && !fillOf.count(nb[k])) spill = std::min(spill, b.flowHeight(nb[k]));
+    }
+    ASSERT_LT(spill, 1e29f) << "no rim";
+    ASSERT_LT(spill, maxFill) << "no jitter climb";
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    RiverNetwork off(b, R, RiverNetwork::Params{});
+    float levelOff, outside; int idOff = -1;
+    ASSERT_TRUE(off.lakeAt(c, levelOff, outside, idOff)) << "the crater is no lake with the rule off";
+    EXPECT_FLOAT_EQ(levelOff, maxFill);
+    EXPECT_EQ(off.lakeInfo(idOff).cells, (int)cells.size());
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork on(b, R, RiverNetwork::Params{});
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    float levelOn; int idOn = -1;
+    ASSERT_TRUE(on.lakeAt(c, levelOn, outside, idOn)) << "the crater is no lake with the rule on";
+    EXPECT_FLOAT_EQ(levelOn, spill);            // at the spill height, the lowest rim ground
+    EXPECT_EQ(on.lakeInfo(idOn).cells, (int)cells.size()); // one flat surface over every basin cell
+    EXPECT_LT(levelOn, levelOff) << "the on lake stands at the rim, the off lake above it";
+    EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
+}
+
+// #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
+TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
+    EXPECT_GE(RiverThreads(), 1);
+    EXPECT_LE(RiverThreads(), 2);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
+    unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
 }
 #endif

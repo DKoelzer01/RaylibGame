@@ -21,3 +21,4 @@ LlmRequestId Llm_Submit(const LlmRequest & req, LlmCallback onDone);
 void Llm_Cancel(LlmRequestId id);
 void Llm_Pump();           // main thread, once per frame: delivers results, expires deadlines
 bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
+const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)

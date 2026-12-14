@@ -31,9 +31,9 @@ wrong spec or diff comes back as a new envelope of the same kind whose Known sec
 is resubmitted from its saved spec); a second miss goes to the requester's coordinator.
 - **build** (the default flow): the delegate reads the pinned code, writes the spec chunks (section 1 size limits, chunk
   rules in tools/llm-bench/worker-rules.md section 3), runs `spec_lint` and queues them as ONE code_worker batch
-  (section 2). It does not stop for a check between spec and queue. A task too big for one envelope is split by the
-  requester into several `build` envelopes, each queueing its own batch (later ones may base on an earlier job's result
-  commit sha). **Split by file (user 2026-12-11, #3627):** give chunks disjoint file sets wherever the work allows;
+  (section 2). It does not stop for a check between spec and queue. A task too big for one envelope is split into
+  several `build` envelopes, each queueing its own batch (later ones may base on an earlier job's result commit sha):
+  by the requester up front, or by the delegate itself as a split plan (section 2, "Split plans"). **Split by file (user 2026-12-11, #3627):** give chunks disjoint file sets wherever the work allows;
   chunks of one batch that share a file run one after another, independent ones run side by side.
 - **investigate** (a `build` or `triage` envelope whose Goal is a question, user 2026-12-11, #3627): "why does X
   happen" work. The delegate reads the code with the lookups, may queue probe or scenario jobs (budget as given) and
@@ -88,20 +88,44 @@ is resubmitted from its saved spec); a second miss goes to the requester's coord
    sections the envelope names. (A reader with a checkout uses `git show <base>:path`.)
 3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
 4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
-5. Propose every fact it learned that the cards lacked or got wrong (`kb_propose`), before reporting. Only facts that
-   hold on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report,
-   marked `branch <name>: re-propose after merge`, and is not proposed. Tool complaints (spec_lint, caps) are not
-   facts either: report them in "Not done / blocked".
+5. Write every fact it learned that the cards lacked or got wrong as card edits in a docs chunk of the same batch
+   (`docs/kb/<area>/<card>.md`, plus the `docs/kb/INDEX.md` line for a new card), queued with the code chunks (user,
+   2026-12-13). The batch's review subagent checks them with the code and they merge in the same PR. A run with no
+   batch (investigation, triage) proposes them with `kb_propose` instead, at most about 10 a run. Only facts that hold
+   on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report, marked
+   `branch <name>: re-propose after merge`, and is neither written nor proposed. Tool complaints (spec_lint, caps) are
+   not facts either: report them in "Not done / blocked".
 6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
    held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
    batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
    delegate with a sharper envelope.
 
+### Split plans (user, 2026-12-13)
+After step 2, a **top-level** `build` delegate checks whether the task fits one batch. It splits when the work needs
+more than 3 chunks or more than 6 jobs, or holds several independent parts (separate behaviours, separate file sets
+that could merge on their own). It does **not** split when:
+- the envelope says `no-split` (in Constraints), or
+- it is itself a part (its prompt says "part of <parent>"; a part never splits again: if it still does not fit, it
+  reports `escalated`), or
+- the pieces must land together (one would break the build or a test without the other): that is one part, or an
+  escalation if it is still too big.
+
+To split, write 2-4 parts to `out/split/1.md`, `out/split/2.md`, ... Each part is a full envelope (section 1: Task,
+base, issue, kind, Goal, Known, Constraints, Escalate when, reading cap, budget) plus:
+```
+## Owns
+- <path>          (every file this part may change; no file in two parts)
+```
+Order the parts so a later part that needs an earlier one's code says so in Known ("bases on part 1's result").
+Then write REPORT.md with `status: split`, one line per part under "Done" (`<n>: <task line> - owns <files>`),
+"New facts learned" as usual (proposed with `kb_propose`, since there is no batch), and stop. It writes no specs
+and queues no jobs. A part does only its own Goal and changes only its Owns files.
+
 ## 3. The report (delegate -> coordinator)
 
 ```
 # Report: <task line>
-status: queued | partial | blocked | escalated
+status: queued | split | partial | blocked | escalated
 ## Done
 What changed, branch or job ids, the tests that now pass (names), evidence.
 ## Jobs
@@ -111,20 +135,22 @@ What and why; what would unblock it.
 ## Escalations
 Questions only the coordinator or user can answer, each with the delegate's recommendation.
 ## New facts learned            (required; "none" is an answer)
-- <fact> -> kb_propose #<proposal id> (or: corrects <card id>; or: branch <name>: re-propose after merge)
+- <fact> -> chunk <chunk> (card <card id>) (no batch: kb_propose #<proposal id>; or: branch <name>: re-propose after merge)
 ## Cards that misled me
-- <card id>: what was wrong (also proposed as a correction)
+- <card id>: what was wrong (also corrected in the docs chunk, or proposed when there is no batch)
 ```
 
-A report without "New facts learned" is incomplete. The coordinator reviews the proposals (`kb_proposals`) and closes
-each one (`kb_proposal_close`); accepted ones become cards in the next docs/kb PR.
+A report without "New facts learned" is incomplete. Card edits in a batch are checked by the batch's review subagent.
+For a run with no batch, the coordinator reviews its proposals (`kb_proposals`) with the report and closes each one
+(`kb_proposal_close`); accepted ones become cards in its next docs/kb PR.
 
 **No volatile values in cards (#3893):** a card names where a value lives (`kNetProtocol` in netproto.h, the save
 version, a tier bound, a known-failures line), never the value itself, and never "as of <date>" states of data
 files or issues. Such values go stale within one merge cycle; proposals that pin them are rejected or rewritten.
 
-**Review at 100 (user, 2026-12-12, #3893):** when 100 proposals are open (the cap is 200), the Planner reviews all of
-them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
+**Review at 100, now a backstop (user, 2026-12-12, #3893; 2026-12-13):** most facts now arrive as card edits in their
+batch (step 5), so the queue holds only proposals from runs with no batch that their coordinator has not closed yet.
+If 100 are ever open, the Planner reviews all of them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
 lane tasks (by area; one docs PR per lane), which verify session-claims, write the cards and close each proposal as
 merged or rejected. The server adds a `planner` lane task when the open count reaches 100.
 

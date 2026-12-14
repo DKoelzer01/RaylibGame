@@ -36,6 +36,7 @@ footer are stale: every row marked error below fails the run.
 | 12 | art assets: every `.glb` an LFS pointer within `asset_budgets.txt`, a `LICENSE.txt` per model pack, no `.blend` | error |
 | 13 | the self-tests of `mark_failures.sh` (`mark_failures.tests.sh`) | error |
 | 14 | nothing under `src/engine` includes `src/space`, `src/editor` or `src/fantasy` (`engine_boundary.sh` and its self-test) | error |
+| 16 | the run-summary script's own tests (`tools/ci/save_summary.tests.sh`, #4058); each FAIL line becomes an error annotation | error |
 
 Switches: `RESERVATION_CLASH=0` skips the clash check (offline); `STATIC_SKIP_SELFTESTS=1` skips the slow self-tests
 (prereview sets it when the diff leaves `tools/ci` alone; hosted CI always runs them); `KNOWN_TODAY=<date>` overrides

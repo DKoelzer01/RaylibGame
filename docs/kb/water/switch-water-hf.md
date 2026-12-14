@@ -22,4 +22,5 @@ supported; none = dry, surface in the brick above, or a film under `WaterField::
 publish pass (not in publishBrick: border rows read neighbours). GPU twin: `columnRecord()` in fluid_flowpack.comp.
 Tile store: 1024 tiles growing to 4096 (GUESS), 1032 uint32 each (4.26 MB at 1024); over capacity a brick stays on the marched
 mesh. Tests: `FluidColumnRecord.*`, `FluidTiles.*`, scenarios `fluid/column-records` and `-cpu`. Untested: tile growth
-past 1024, other kinds, quiet -O3 timing. Later phases may have moved this; check `waterhf.cpp`.
+past 1024, other kinds, quiet -O3 timing.
+`waterhf.cpp`/`.h` (#3449/#3451) is the height-surface RENDERING tile store the mesher and shader read - not a shallow-water solver, and `RAYLIBGAME_FLUID_HF` appears nowhere in src. The #3650 height-field hybrid is a decided design, not built (the #3650 entry in `docs/notes/decisions.md`); do not cite `waterhf.cpp` for HF-solver questions.

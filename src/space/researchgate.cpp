@@ -259,12 +259,11 @@ int ResearchGate_MilestoneNeed(int tier) { return tier <= 3 ? 2 : tier <= 6 ? 3 
 std::string ResearchGate_ValidateMilestones() {
     std::string out;
     for (const auto& [tier, m] : milestones)
-        if (tier > kLastMilestoneTier || (tier < kFirstMilestoneTier && !ResearchGate_TierGatesOnMilestones(tier))) out += "tier " + std::to_string(tier) + ": a milestone (only tiers 3-8 have them; tiers 0-2 end on tasks)\n";
-    for (int tier = kFirstMilestoneTier; tier <= kLastMilestoneTier; ++tier) {
-        const TierMilestone* m = ResearchGate_Milestone(tier);
-        if (!m) { if (tier <= kRequiredMilestoneTier) out += "tier " + std::to_string(tier) + ": no milestone\n"; continue; } // (tier 8 is optional)
+        if ((tier < kFirstMilestoneTier || tier > kLastMilestoneTier) && !ResearchGate_TierGatesOnMilestones(tier)) out += "tier " + std::to_string(tier) + ": a milestone (tiers 3-8 always; other tiers only with 'gate | milestones')\n";
+    for (int tier = kFirstMilestoneTier; tier <= kRequiredMilestoneTier; ++tier) if (!ResearchGate_Milestone(tier)) out += "tier " + std::to_string(tier) + ": no milestone\n"; // (tiers 3-7 are required; tier 8 and switched tiers are optional)
+    for (const auto& [tier, m] : milestones) {
         bool deliver = false, build = false, find = false;
-        for (const MilestoneLine& l : m->lines)
+        for (const MilestoneLine& l : m.lines)
             for (const MilestoneOption& o : l.options) {
                 const std::string where = "tier " + std::to_string(tier) + " milestone '" + o.kind + " " + o.what + "': ";
                 if (o.kind == "deliver") { deliver = true; if (o.count <= 0) out += where + "deliver how many?\n"; }
@@ -274,7 +273,7 @@ std::string ResearchGate_ValidateMilestones() {
                     else if (o.what != "lab_node" && o.what != "rocket_on_pad") out += where + "no such build (lab_node, throughput, rocket_on_pad)\n";
                 } else if (o.kind == "find") { find = true; if (!KnownFind(o.what)) out += where + "no such find\n"; }
             }
-        if (!ResearchGate_TierGatesOnMilestones(tier)) { // (#3770) a milestones tier takes any mix of lines
+        if (!ResearchGate_TierGatesOnMilestones(tier) && tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier) { // (#3770) a milestones tier takes any mix of lines
             if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
             if (!build) out += "tier " + std::to_string(tier) + ": the milestone has no working build\n";
             if (!find) out += "tier " + std::to_string(tier) + ": the milestone has no find\n";
@@ -432,6 +431,17 @@ TEST(ResearchGate, OnItGatesWhatANodeUnlocksUntilTheNodeIsDone) {
     EXPECT_TRUE(ResearchGate_PartAllowed(s, PartType::BlastFurnace));
 }
 
+TEST(ResearchGate, TubeRecipeIsGatedByTheFiltersNode) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    GateOn on;
+    ASSERT_NE(ResearchGate_NodeForRecipe("tube"), nullptr) << "filters must name recipe:tube";
+    EXPECT_EQ(ResearchGate_NodeForRecipe("tube")->id, "filters");
+    ResearchState s; // nothing researched
+    EXPECT_FALSE(ResearchGate_RecipeAllowed(s, "tube")) << "node filters gates recipe:tube; the team has not done it";
+    s.done.insert("filters");
+    EXPECT_TRUE(ResearchGate_RecipeAllowed(s, "tube"));
+}
+
 TEST(ResearchGate, TheShippedMilestonesLoadAndValidate) {
     ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
     EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
@@ -490,6 +500,29 @@ TEST(ResearchGate, ATier8MilestoneIsAllowedAndOptionalAndTier9IsNot) {
     EXPECT_EQ(ResearchGate_ValidateMilestones(), "") << "a complete tier 8 milestone validates";
     ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "\n9 | Beyond | - | text\n" + milestone, error)) << error;
     EXPECT_NE(ResearchGate_ValidateMilestones().find("tier 9: a milestone"), std::string::npos);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3770) A switched tier outside the old bounds takes milestone lines, and every tier's lines get the option checks.
+TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsTakesAndValidatesMilestoneLines) {
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("9 | Beyond | - | text\n"
+                                                "    gate | milestones\n"
+                                                "    milestone | deliver helium_3 10 | a deliver\n"
+                                                "    milestone | deliver helium_3 5 | a rite | MAG\n", error)) << error;
+    EXPECT_NE(ResearchGate_Milestone(9), nullptr);
+    EXPECT_EQ(ResearchGate_ValidateMilestones().find("tier 9: a milestone"), std::string::npos);
+    // (spec inputs "milestone | deliver | ..." / "milestone | build | ...": the parser (untouched) refuses a kind with
+    //  no what, so the empty-what option that reaches the build check rides a valid kind: "build" with an empty what)
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("9 | Beyond | - | text\n"
+                                                "    gate | milestones\n"
+                                                "    milestone | deliver helium_3 0 | a bad line\n"
+                                                "    milestone | deliver helium_3 10 | a deliver\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("deliver how many?"), std::string::npos);
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+                                                "    gate | milestones\n"
+                                                "    milestone | build banana | a bad line\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("no such build"), std::string::npos);
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
