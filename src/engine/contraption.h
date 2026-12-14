@@ -11,6 +11,8 @@
 #include <vector>
 
 class Plot;
+class PlotSet;
+class Scene;
 
 // (#3839) The part indices connected to `anchor`, sorted ascending; `anchor` is in the result when it
 // is live (in range, not removed) and is always expanded. Two parts connect when a cell of one is
@@ -28,6 +30,7 @@ constexpr double kPistonMaxM = 1.0;   // (#3839 C1d) piston extension limit, m
 // indices it carries. It does not move yet: C1 gathers and releases.
 struct Contraption {
     uint32_t plotId = 0;    // Plot::id the body was gathered from
+    uint64_t netId = 0;     // (#3839) the owning body's Planetoid::netId: plot ids repeat across bodies
     int anchor = -1;        // the driving part's index in that plot
     std::vector<int> parts; // the part indices it carries, sorted ascending (ConnectedParts' result)
     bool assembled = false; // false once Disassemble has run
@@ -39,7 +42,7 @@ struct Contraption {
 
 // (#3839) Gather around `anchor`: out gets plotId, anchor and ConnectedParts(pl, anchor, axes);
 // true and registered in Contraption_All() when parts is not empty, else false, nothing registered.
-bool Contraption_Assemble(Plot& pl, int anchor, std::initializer_list<int> axes, Contraption& out);
+bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, std::initializer_list<int> axes, Contraption& out);
 // (#3839) Release: drop the first Contraption_All() entry with the same plotId and anchor, clear
 // out.parts, assembled false. The parts never left the grid in C1. True when an entry was dropped.
 bool Contraption_Disassemble(Plot& pl, Contraption& c);
@@ -47,10 +50,15 @@ bool Contraption_Disassemble(Plot& pl, Contraption& c);
 const std::vector<Contraption>& Contraption_All();
 // (#3839 C1d) Advance assembled bodies from pl: powered extends toward kPistonMaxM, unpowered
 // retracts at twice kPistonSpeedM (1.0 m/s with kPistonSpeedM 0.5); a dead anchor releases.
-void Contraption_Update(Plot& pl, float dt);
+void Contraption_Update(Plot& pl, uint64_t netId, float dt);
+// (#3839 C1) Step every registered body on every plot of every loaded body; main thread only.
+void Contraption_UpdateWorld(Scene& world, float dt);
 // (#3839 C1d) Save writes one "contraption ..." line per registered body; LoadLine parses one such
 // line and registers the body. The save-file wiring comes with C1e.
 void Contraption_Save(FILE* f);
 bool Contraption_LoadLine(const std::string& line);
+// (#3839 C1e) The registered bodies on any plot of `set`, and their lines in Contraption_Save's format.
+int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId = 0);
+void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId = 0);
 
 #endif

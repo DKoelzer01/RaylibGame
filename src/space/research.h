@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -34,6 +35,8 @@ const ResearchNode* Research_Find(const std::string& id);
 // kind and earlier ones, no core node needs a tome page. The problems, one a line ("" none).
 std::string Research_Validate();
 const char* Research_PackOfTier(int tier); // "steam_pack" (3) .. "rocket_pack" (7); "" outside
+
+inline std::function<std::string(int tier, int line)> gMilestoneSaveFields; // (#3770) a milestone line's trailing save fields, installed by ResearchGate_LoadMilestonesText; "" the line is unknown
 
 // A team's research.
 struct ResearchState {

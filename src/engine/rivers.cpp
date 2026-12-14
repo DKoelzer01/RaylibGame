@@ -1864,6 +1864,72 @@ TEST(Rivers, LakeLevelIsTheSpillHeight) {
 #endif
 }
 
+// #2526 step 5c A/B: the rule is read per call, so one bake serves both; on, the lake stands at the rim (the spill
+// height), off, above it, with the deeper overfill.
+TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    std::unordered_map<int, float> fillOf;
+    for (const auto& fc : b.filledCells()) fillOf[fc.first] = fc.second;
+    const int g0 = b.flowCellOf(c);
+    ASSERT_TRUE(fillOf.count(g0)) << "no filled cell";
+    std::unordered_map<int, int> inComp; std::vector<int> cells(1, g0); inComp[g0] = g0;
+    int nb[8];
+    for (size_t i = 0; i < cells.size(); ++i) {
+        b.flowNeighbours(cells[i], nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && fillOf.count(nb[k]) && !inComp.count(nb[k])) { inComp[nb[k]] = g0; cells.push_back(nb[k]); }
+    }
+    float spill = 1e30f, maxFill = -1e30f, lowest = 1e30f;
+    for (int q : cells) {
+        maxFill = std::max(maxFill, fillOf[q]);
+        lowest = std::min(lowest, b.flowHeight(q)); // the basin's own floor, m
+        b.flowNeighbours(q, nb);
+        for (int k = 0; k < 8; ++k) if (nb[k] >= 0 && !fillOf.count(nb[k])) spill = std::min(spill, b.flowHeight(nb[k]));
+    }
+    ASSERT_LT(spill, 1e29f) << "no rim";
+    ASSERT_LT(spill, maxFill) << "no jitter climb";
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    RiverNetwork off(b, R, RiverNetwork::Params{});
+    float levelOff, outside; int idOff = -1;
+    ASSERT_TRUE(off.lakeAt(c, levelOff, outside, idOff)) << "the crater is no lake with the rule off";
+    EXPECT_FLOAT_EQ(levelOff, maxFill);
+    EXPECT_EQ(off.lakeInfo(idOff).cells, (int)cells.size());
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork on(b, R, RiverNetwork::Params{});
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    float levelOn; int idOn = -1;
+    ASSERT_TRUE(on.lakeAt(c, levelOn, outside, idOn)) << "the crater is no lake with the rule on";
+    EXPECT_FLOAT_EQ(levelOn, spill);            // at the spill height, the lowest rim ground
+    EXPECT_EQ(on.lakeInfo(idOn).cells, (int)cells.size()); // one flat surface over every basin cell
+    EXPECT_LT(levelOn, levelOff) << "the on lake stands at the rim, the off lake above it";
+    EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
+}
+
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
 TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
 #ifdef _WIN32

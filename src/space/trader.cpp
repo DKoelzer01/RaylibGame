@@ -5,6 +5,7 @@
 #include <thread>
 #include "llm.h"
 #include "llm/aischema.h"
+#include "llm/aigrammar.h"
 #include "envflag.h"
 
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err) {
@@ -185,6 +186,23 @@ std::string Trader_FallbackText() {
     if (AiJson_Parse(schema.fallback, &parsed, &jsonErr) && parsed.kind == AiJson::Str) return parsed.s;
     return kTraderReplyFallback;
 }
+// One trade ask's LlmRequest (#3104). A failed ctx or grammar build leaves the grammar
+// empty: the engine rejects grammar-less requests and the scripted fallback answers.
+LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine) {
+    LlmRequest request;
+    request.persona = "trader " + trader.name;
+    request.messages.push_back({"user", playerLine});
+    request.maxTokens = 128;
+    AiJson ctx;
+    std::string err;
+    std::string grammar;
+    if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &err)
+        && AiGrammar_TradeText(ctx, &grammar, &err)) request.grammar = grammar;
+    // deadlineSec: absolute steady_clock-seconds mark, now + 2.0 s.
+    const auto t0 = std::chrono::steady_clock::now();
+    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
+    return request;
+}
 }  // namespace
 
 TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine) {
@@ -195,13 +213,7 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
         return reply;
     }
 
-    LlmRequest request;
-    request.persona = "trader " + trader.name;
-    request.messages.push_back({"user", playerLine});
-    request.maxTokens = 128;
-    // Llm reads deadlineSec as an absolute steady_clock-seconds mark, so the 2 s budget is added to now.
-    const auto t0 = std::chrono::steady_clock::now();
-    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
+    const LlmRequest request = Trader_BuildRequest(trader, playerLine);
 
     bool done = false;
     LlmStatus status = LlmStatus::Failed;
@@ -212,6 +224,7 @@ TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& p
         text = result.text;
     });
     // The scripted backend delivers on the pump; 1 ms keeps the main loop responsive while waiting.
+    const auto t0 = std::chrono::steady_clock::now();
     const auto deadline = t0 + std::chrono::duration<double>(2.0);
     while (!done && std::chrono::steady_clock::now() < deadline) {
         Llm_Pump();
@@ -553,6 +566,19 @@ TEST(TraderRequest, InvalidReplyFallsBack) {
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(reply.reason.empty());
     EXPECT_EQ(reply.text, F);
+}
+
+TEST(TraderRequest, CarriesTradeGrammar) {
+    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "Hello");
+    EXPECT_EQ(r.persona, "trader Otto");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
+    EXPECT_EQ(r.messages[0].content, "Hello");
+    EXPECT_EQ(r.maxTokens, 128);
+    EXPECT_GT(r.deadlineSec, 0.0);
+    EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
+    EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <60-180> )"), std::string::npos) << r.grammar;
+    EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <90-270> )"), std::string::npos) << r.grammar;
 }
 
 TEST(TraderRequest, ConverseRefusalNoStateChange) {

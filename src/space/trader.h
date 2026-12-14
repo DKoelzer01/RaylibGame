@@ -54,6 +54,7 @@ struct TraderReply {
     std::string reason;        // validator reason when the model reply was rejected
 };
 // One request. LlmRequest: persona "trader <name>", one {role "user", content playerLine}, maxTokens 128,
+// grammar = AiGrammar_TradeText over Trader_BuildCtxJson (empty when either fails to build),
 // deadlineSec 2.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 2.0 s elapsed
 // (Llm_Cancel). Fallback = AiSchema_Load("trade_reply", ...).fallback, the literal
 // "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:

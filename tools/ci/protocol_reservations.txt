@@ -83,3 +83,4 @@ erosion 38 | staging         | #3850 | the B faces' filled levels flood the stor
 112 | wire-parity-3907 | #3907 | ArmourOp and ArmourWorn (NetMsg 68, 69), CaveGasBlast (NetMsg 70); MsgDamage gains dealt, type, extraType, extraAmount, outcome and knockX, knockY, knockZ, hitFx: one PR, one bump
 113 | wire-status-fx-4021 | #4021 | MsgDamage gains a trailing status byte (the StatusKind a creature hit brings to a joined player; #3907)
 114 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart
+116 | p3770-handin-host-authority | #3770 | MachineAction 19: a milestone hand-in at a lab, the host runs it on the requester's inventory and team (#3907)

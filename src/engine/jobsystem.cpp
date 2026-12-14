@@ -204,4 +204,16 @@ TEST(JobSystem, CpuThreadsCapsWorkerCount) {
     unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
 }
+
+// (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
+// the 20 s / 90 s budgets.
+TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(1), 8.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(2), 4.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(4), 2.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(8), 1.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(16), 1.0);
+    EXPECT_GE(LoadBudgetScale(0), 1.0);
+    EXPECT_GE(LoadBudgetScale(-4), 1.0);
+}
 #endif
