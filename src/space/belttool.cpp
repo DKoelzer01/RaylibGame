@@ -77,7 +77,9 @@ std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis,
         const int haxis = a.x == b.x ? 2 : a.z == b.z ? 0 : (xFirst ? 0 : 2);
         if (firstAxis) *firstAxis = haxis;
         if (lastAxis) *lastAxis = 1;
-        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : a.z == b.z ? CInt3{ b.x, a.y, a.z } : (xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z });
+        if (a.x != b.x && a.z != b.z) // both horizontal axes differ: two horizontal segments on the start's layer, then the climb at b's x and z
+            return { a, xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z }, CInt3{ b.x, a.y, b.z }, b };
+        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : CInt3{ b.x, a.y, a.z };
         return { a, corner, b };
     }
     b.y = a.y; // one floor layer
@@ -120,7 +122,14 @@ std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst
     int fa = 0, la = 0;
     std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la, lift);
     if (pts.size() < 2) return pts;
-    if (lift && a.y != b.y) return pts; // (#3997) a lift route: no machine snapping (SnapEnd is x/z only); a lifted end on a machine is a later step
+    if (lift && a.y != b.y) { // (#3997) a lift route: only the start snaps (SnapEnd is x/z only); the lifted
+        // end stays where the drag left it (BeltEnd::None)
+        if (fa == 1) return pts;
+        const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
+        const CInt3 a2 = BeltTool_SnapEnd(plot, pts[0], fa, s0, true);
+        if (a2 == pts[0]) return pts;
+        return BeltTool_Route(a2, b, xFirst, nullptr, nullptr, true);
+    }
     const size_t n = pts.size();
     const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
     const int s1 = Get(pts[n - 1], la) > Get(pts[n - 2], la) ? 1 : -1;
@@ -651,6 +660,24 @@ TEST(BeltTool, LiftRoutesKeepTheRaisedEnd) {
     EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 } })); // without the flag: the old flattening
 }
 
+// (#3997) A lift whose end differs in both x and z: two horizontal segments, then the climb. The old 3-point
+// route ended diagonal and Conduit_ValidRun refused it.
+TEST(BeltTool, LiftRouteTurnsInBothAxesThenClimbs) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, &fa, &la, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(fa, 0);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, false, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 0, 0, 40 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, -8, 40 }, true, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, -8, 40 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, nullptr, nullptr, true);
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(run, &why)) << why;
+}
+
 TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
     TwoChests t;
     ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
@@ -663,6 +690,20 @@ TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
     ASSERT_EQ(run.points.size(), 3u);
     const ConduitPlaceResult down = BeltTool_Check(t.plot, run, nullptr);
     EXPECT_FALSE(down.ok) << "lowered below the cube floor: nothing supports it";
+}
+
+// (#3997) A lift drag started inside chest A: the start snaps to A's east face and the run places; off a
+// machine, unchanged.
+TEST(BeltTool, LiftStartOnAChestSnapsToItsFace) {
+    TwoChests t;
+    const std::vector<CInt3> pts = BeltTool_Plan(t.plot, { 4, 0, 4 }, { 24, 8, 4 }, true, true);
+    EXPECT_EQ(pts, (std::vector<CInt3>{ { 14, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = pts;
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    EXPECT_EQ(res.portIdx.size(), 1u) << "the snapped start docks on chest A's east face; the lifted end docks nowhere";
+    EXPECT_EQ(BeltTool_Plan(t.plot, { 20, 0, 4 }, { 24, 8, 4 }, true, true),
+              (std::vector<CInt3>{ { 20, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
 }
 
 // (#3997 step 2b) The bare wheel during a drag: one cell per click, clamped to +-8; the plan keeps the raised end.
