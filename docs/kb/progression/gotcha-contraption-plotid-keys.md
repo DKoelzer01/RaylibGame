@@ -8,7 +8,7 @@ sources: ["src/engine/contraption.cpp:Contraption_Disassemble", "src/engine/cont
 paths: [src/engine/contraption.cpp, src/engine/contraption.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 kb-progression-contract-cards-3893j
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: draft
 ---
 **Symptom.** A new contraption lookup or gesture matches only plotId and anchor and steps or disassembles another body's contraption. The `Contraption_Disassemble` comment in src/engine/contraption.h still says "the same plotId and anchor"; the code matches netId too.

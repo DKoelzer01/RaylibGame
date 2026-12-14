@@ -9,7 +9,7 @@ sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::
 paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp, src/space/researchgate.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 kb-progression-contract-cards-3893j
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: reviewed
 ---
 `kSaveVersion` is 14 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in

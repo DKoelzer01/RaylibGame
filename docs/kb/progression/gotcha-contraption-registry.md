@@ -5,10 +5,10 @@ kind: gotcha
 area: progression
 topics: [contraption, assembly, registry]
 sources: [src/engine/contraption.cpp:Contraption_Assemble, src/engine/contraption.cpp:Contraption_Disassemble, src/engine/contraption.cpp:Contraption_All, "#3839", "src/engine/contraption.cpp:Contraption_Update", "#3564", "src/space/main.cpp:Contraption_UpdateWorld", "#4128"]
-paths: [src/engine/contraption.cpp, src/space/main.cpp]
+paths: [src/engine/contraption.cpp, src/space/main.cpp, src/space/buildtool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 kb-progression-contract-cards-3893j
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: draft
 ---
 **Symptom.** A lookup or spec points for the contraption registry (gContraptions) into src/space and finds nothing.

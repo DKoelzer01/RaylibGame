@@ -8,7 +8,7 @@ sources: ["src/engine/contraption.cpp:ConnectedParts", "src/engine/contraption.c
 paths: [src/engine/contraption.cpp, src/engine/contraption.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 kb-progression-contract-cards-3893j
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: draft
 ---
 **Symptom.** A contraption misses parts that look attached: a shaft, slab or ladder beyond the anchor never joins, and the saved `contraption` line ends with fewer part indices than the geometry suggests.
