@@ -6699,6 +6699,49 @@ TEST(FluidStateHash, TwoIdenticalRigsHashEqualAChangedCellDiffersAndASecondCallI
     EXPECT_EQ(a[1], a[2]) << "a second call is stable";
 }
 
+// (#333): Capture -> 30 ticks -> Restore into an identically rebuilt rig -> 30 ticks reproduces the hash.
+TEST(FluidSnapshot, RoundTripRestoresStateHash) {
+    auto rig = [](Brick* out[3]) { // rig pattern as FluidStateHash
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            out[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        Brick* bs[3] = { out[0], out[1], out[2] };
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+    };
+    auto tick30 = [](Brick* bs[3]) { // the rig clears changed on every brick before each tick
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+    };
+    Brick* a[3];
+    rig(a);
+    tick30(a);
+    auto snap = Fluid::Capture(0); // the rig's Site body is 0
+    tick30(a);
+    const uint64_t hA = Fluid::StateHash();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    Brick* b[3];
+    rig(b);
+    tick30(b);
+    Fluid::Restore(snap); // clears the slot table itself; b[] and the old site are gone with it
+    Site& s = *sites.back(); // the restored site: the only one left
+    for (int t = 0; t < 30; ++t) {
+        for (auto& kv : s.bricks) kv.second->changed = false; // the restored bricks arrive changed = true (the default)
+        CpuTick(3);
+    }
+    const uint64_t hB = Fluid::StateHash();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    EXPECT_EQ(hB, hA) << "Capture/Restore round trip reproduces the state hash";
+}
+
 // (#747): the trim must leave the state hash equal.
 TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
