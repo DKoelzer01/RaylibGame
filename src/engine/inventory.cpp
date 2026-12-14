@@ -16,6 +16,7 @@
 
 ItemDB itemDB;
 int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
+double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 // (inventory: the local PlayerSession's, src/space/playersession.cpp, #313)
 
 namespace {
@@ -314,6 +315,9 @@ void Inventory::cool(float dt) {
 }
 
 void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
+    if (rate <= 0.0) return;
+    if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 

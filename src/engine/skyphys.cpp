@@ -173,11 +173,26 @@ void main()
         const std::string fs = "#version 430\n" + common + body;
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking
         if (!p) LOG_WARN("SkyPhys", "%s shader failed\n", name);
         return p;
     }
 
-    void MakeLut(Lut& l, int w, int h)
+    void UnloadPrograms() { // (#3043) release the programs that did link when initialization fails
+        if (S.progT) glDeleteProgram(S.progT);
+        if (S.progM) glDeleteProgram(S.progM);
+        if (S.progS) glDeleteProgram(S.progS);
+        if (S.progH) glDeleteProgram(S.progH);
+        S.progT = S.progM = S.progS = S.progH = 0;
+    }
+
+    void FreeLut(Lut& l) { // (#3043) safe on a LUT that was never made
+        if (l.fbo) glDeleteFramebuffers(1, &l.fbo);
+        if (l.tex) glDeleteTextures(1, &l.tex);
+        l.fbo = l.tex = 0;
+    }
+
+    bool MakeLut(Lut& l, int w, int h)
     {
         l.w = w; l.h = h;
         glGenTextures(1, &l.tex);
@@ -191,6 +206,13 @@ void main()
         glGenFramebuffers(1, &l.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, l.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.tex, 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) { // (#3043) defensive: the RGBA16F attachment is not renderable
+            LOG_WARN("SkyPhys", "LUT framebuffer incomplete (%d x %d, status 0x%x): physical sky off\n", w, h, status);
+            FreeLut(l); // inside the GpuMemTag scope, so the skyphys tag uncounts it
+            return false;
+        }
+        return true;
     }
 
     bool Init()
@@ -207,15 +229,13 @@ void main()
         S.progM = Program(common, kFsMultiScatter, "multi-scattering");
         S.progS = Program(common, kFsSkyView, "sky-view");
         S.progH = Program(common, kFsHaze, "haze");
-        if (!S.progT || !S.progM || !S.progS || !S.progH) return false;
+        if (!S.progT || !S.progM || !S.progS || !S.progH) { UnloadPrograms(); return false; }
         GLint prevFbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-        MakeLut(S.trans, 256, 64);
-        MakeLut(S.multi, 32, 32);
-        MakeLut(S.sky, 192, 108);
-        MakeLut(S.haze, 64, 128); // (#819)
+        const bool luts = MakeLut(S.trans, 256, 64) && MakeLut(S.multi, 32, 32) && MakeLut(S.sky, 192, 108) && MakeLut(S.haze, 64, 128); // (#819)
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        if (!luts) { FreeLut(S.trans); FreeLut(S.multi); FreeLut(S.sky); FreeLut(S.haze); UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
