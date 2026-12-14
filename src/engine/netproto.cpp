@@ -28,6 +28,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::ArmourOp: return "armour op"; // (#3345)
         case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
         case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
+        case NetMsg::TradeRequest: return "trade request";
+        case NetMsg::TradeResult: return "trade result"; // (#4032)
         default: return "?";
     }
 }
@@ -675,6 +677,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
+    case NetMsg::TradeRequest: { MsgTradeRequest m; return NetRead(r, m); } // (#4032)
+    case NetMsg::TradeResult: { MsgTradeResult m; return NetRead(r, m); } // (#4032)
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
     case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
     case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
@@ -816,6 +820,8 @@ bool NetProto_Test() {
         samples.push_back(s);
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
+    { MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.reqId == 7 && b.side == 1 && b.item == "egg" && b.qty == 2 && b.price == 120, "trade request"); samples.push_back(s); }
+    { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
     {
         MsgSyncIndex a, b; a.snapshot = 7; a.page = 1; a.pages = 3; a.total = 600;
         a.entries = { { NetSyncKind::Region, 2, 0x123456789ABCull, 0xDEADBEEFCAFEull, 40000 }, { NetSyncKind::Plots, 2, 0, 42, 900 } };
@@ -1723,6 +1729,13 @@ bool NetRead(NetReader& r, MsgCaveGasBlast& m) {
     if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a pocket radius in m; bigger is garbage)
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgTradeRequest& m) { Id(w, NetMsg::TradeRequest); w.u32(m.reqId); w.u8(m.side); w.str(m.item.substr(0, 64)); w.vari(m.qty); w.vari(m.price); }
+bool NetRead(NetReader& r, MsgTradeRequest& m) {
+    m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari(); m.price = r.vari();
+    return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000 && m.price >= 1 && m.price <= 1000000000;
+}
+void NetWrite(NetWriter& w, const MsgTradeResult& m) { Id(w, NetMsg::TradeResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); }
+bool NetRead(NetReader& r, MsgTradeResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); return Done(r) && on <= 1; }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
@@ -1851,6 +1864,32 @@ TEST(NetProto, CaveGasBlastRoundTrips) {
     EXPECT_FLOAT_EQ(b.radius, 5.0f);
     MsgCaveGasBlast bad = a; bad.radius = 1000.0f; MsgCaveGasBlast badOut;
     EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
+}
+
+TEST(NetProto, TradeRequestAndResultRoundTrip) {
+    MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; // (#4032) a client's buy command, field by field
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.reqId, 7u); EXPECT_EQ(b.side, 1); EXPECT_EQ(b.item, "egg"); EXPECT_EQ(b.qty, 2); EXPECT_EQ(b.price, 120);
+    MsgTradeResult ra{ 7, false, "price outside band" }, rb;
+    EXPECT_TRUE(RoundTrip(ra, rb));
+    EXPECT_EQ(rb.reqId, 7u); EXPECT_FALSE(rb.applied); EXPECT_EQ(rb.reason, "price outside band");
+    MsgTradeResult ok{ 7, true, "" }, ob;
+    EXPECT_TRUE(RoundTrip(ok, ob));
+    EXPECT_TRUE(ob.applied); EXPECT_TRUE(ob.reason.empty());
+    const MsgTradeRequest good = a; // one bad field at a time on an otherwise valid request
+    MsgTradeRequest out;
+    MsgTradeRequest side2 = good; side2.side = 2;
+    EXPECT_FALSE(RoundTrip(side2, out));
+    MsgTradeRequest qty0 = good; qty0.qty = 0;
+    EXPECT_FALSE(RoundTrip(qty0, out));
+    MsgTradeRequest qtyBig = good; qtyBig.qty = 1000001;
+    EXPECT_FALSE(RoundTrip(qtyBig, out));
+    MsgTradeRequest price0 = good; price0.price = 0;
+    EXPECT_FALSE(RoundTrip(price0, out));
+    MsgTradeRequest priceBig = good; priceBig.price = 1000000001;
+    EXPECT_FALSE(RoundTrip(priceBig, out));
+    MsgTradeRequest emptyItem = good; emptyItem.item.clear();
+    EXPECT_FALSE(RoundTrip(emptyItem, out));
 }
 
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {
@@ -2103,6 +2142,10 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     mvBig.view.inFresh = { std::numeric_limits<int64_t>::max() };
     EXPECT_TRUE(RoundTrip(mvBig, mvBigBack)) << "machine view with max inFresh round-trips";
     EXPECT_EQ(mvBigBack.view.inFresh[0], std::numeric_limits<int64_t>::max());
+    MsgTradeRequest tradeBig{ 0xFFFFFFFFu, 1, std::string(64, 'x'), 1000000, 1000000000 }, tradeBigBack; // (#4032) the largest a sender may write
+    EXPECT_TRUE(RoundTrip(tradeBig, tradeBigBack)) << "the largest trade request reaches the host";
+    EXPECT_EQ(tradeBigBack.reqId, 0xFFFFFFFFu); EXPECT_EQ(tradeBigBack.side, 1); EXPECT_EQ(tradeBigBack.item.size(), 64u);
+    EXPECT_EQ(tradeBigBack.qty, 1000000); EXPECT_EQ(tradeBigBack.price, 1000000000);
 }
 
 TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its seat pose in the fly pose fields
