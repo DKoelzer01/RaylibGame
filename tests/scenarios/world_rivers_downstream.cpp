@@ -45,12 +45,14 @@ SCENARIO("world/rivers-downstream") {
         net->longestPath(5.0f, dirs, levels);
         float worstUp = 0.0f, prev = 1e30f, dryRun = 0.0f, worstDry = 0.0f;
         size_t worstAt = 0;
+        size_t minAt = 0;
         int wet = 0;
         for (size_t i = 0; i < dirs.size(); ++i) {
             const float w = f.waterElevation(dirs[i]);
             const float e = f.elevation(dirs[i]);
             if (w != PlanetField::kNoWater && e < w - 0.2f) {
                 if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; worstAt = i; }
+                if (w < prev) minAt = i;
                 prev = std::min(prev, w);
                 ++wet; dryRun = 0.0f;
             } else { dryRun += 5.0f; worstDry = std::max(worstDry, dryRun); }
@@ -61,6 +63,11 @@ SCENARIO("world/rivers-downstream") {
             const bool lk = net->lakeAt(d, lv, lo);
             printf("scenario: worst rise %.3f m at point %zu of %zu, dir %.6f,%.6f,%.6f: path level %.2f, water %.2f, ground %.2f, lake %d (level %.2f, %.0f m outside)\n",
                    worstUp, worstAt, dirs.size(), d.x, d.y, d.z, levels[worstAt], f.waterElevation(d), f.elevation(d), lk ? 1 : 0, lv, lo);
+            printf("scenario: DIAG2875 lowest water: point %zu of %zu, dir %.6f,%.6f,%.6f: water %.2f, ground %.2f, %s\n", minAt, dirs.size(), dirs[minAt].x, dirs[minAt].y, dirs[minAt].z, f.waterElevation(dirs[minAt]), f.elevation(dirs[minAt]), f.debugColumn(dirs[minAt]).c_str());
+            for (const size_t i : { worstAt > 0 ? worstAt - 1 : 0, worstAt + 1 < dirs.size() ? worstAt + 1 : worstAt })
+                printf("scenario: DIAG2875 neighbour of worst: point %zu: water %.2f, ground %.2f\n", i, f.waterElevation(dirs[i]), f.elevation(dirs[i]));
+            const RiverNetwork::Hit rh = net->nearest(d, 60.0f);
+            printf("scenario: DIAG2875 nearest river at worst: found %d, dist %.1f m, level %.2f, half %.1f, depth %.1f, piece %d\n", rh.found ? 1 : 0, rh.dist, rh.level, rh.halfWidth, rh.depth, rh.piece);
         }
         const float wetShare = dirs.empty() ? 0.0f : (float)wet / (float)dirs.size();
         c.metric("longest river (km)", st.longestKm, "km");
@@ -71,6 +78,8 @@ SCENARIO("world/rivers-downstream") {
         c.check("the surface never rises walking downstream", worstUp < 0.05f);
         c.check("water in the channel along the river", wetShare > 0.9f);
         c.check("it ends at the sea (or the polar ice shelf)", !dirs.empty() && f.elevation(dirs.back()) < 3.0f);
+        float lv2 = 0.0f, lo2 = 0.0f;
+        printf("scenario: DIAG2875 summary: worst rise %.3f m at point %zu of %zu: water %.2f, ground %.2f, lake %d\n", worstUp, worstAt, dirs.size(), f.waterElevation(dirs[worstAt]), f.elevation(dirs[worstAt]), net->lakeAt(dirs[worstAt], lv2, lo2) ? 1 : 0);
         return true;
     });
 }
