@@ -1,0 +1,64 @@
+RAYLIBGAME_SAVE 11
+seed 42
+bodies 6
+planet terra radius=60000 position=0,0,0 day=3600
+moon luna radius=10000 orbit=terra,500000,30 day=86400
+ring rock radius=25 count=60000 size=0.1,1 extent=3000 flatten=0.2 maxspin=3 orbit=terra,50000,0 thickness=60
+asteroid goliath radius=330 orbit=terra,48240,20 day=5400 gravity=1.6
+asteroid bastion radius=420 orbit=terra,51820,150 day=7200 gravity=1.9
+asteroid pebble radius=220 orbit=terra,50000,260 day=3600 gravity=1.3
+time 0.221163
+camera -70.000000 35.000000 70.000000 0.000000 0.000000 0.000000
+extras
+player -70.000000 33.400002 70.000000 0.666667 -0.333333 -0.666667 1 1.000000
+player_up 0.000000 1.000000 0.000000
+player_vel -82.824799 0.000000 29.188786
+slot 0 telescope 100
+slot 1 map 100
+quest 0
+obtained map 1.00
+obtained telescope 1.00
+quest_flags 0 0 0
+creative 0
+hotbar 0 -
+hotbar 1 -
+hotbar 2 -
+hotbar 3 -
+hotbar 4 -
+hotbar 5 -
+hotbar 6 -
+hotbar 7 -
+hotbar 8 -
+hotbar 9 -
+nav_start terra -0.278683 0.544982 -0.790778
+suit basic_suit 2 - -
+rocket none
+survival 100.000000 99.988945 100.000000 0
+food 99.991837
+difficulty 1
+end_extras
+planetoid 0 rot 0.000000 0.022116 0.000000 strokes 0
+plants 0
+plots 0
+machines 0
+water 0
+planetoid 1 rot 0.000000 0.000922 0.000000 strokes 0
+plants 0
+plots 0
+machines 0
+water 0
+planetoid 2 rot 0.000000 0.014744 0.000000 strokes 0
+plants 0
+plots 0
+machines 0
+water 0
+planetoid 3 rot 0.000000 0.011058 0.000000 strokes 0
+plants 0
+plots 0
+machines 0
+water 0
+planetoid 4 rot 0.000000 0.022116 0.000000 strokes 0
+plants 0
+plots 0
+machines 0
+water 0

@@ -1,0 +1,14 @@
+# Blueprint: part type, cell x y z (from its lowest corner), orientation, material
+name bench copy
+parts 11
+22 1 0 1 0 0
+26 0 0 0 0 0
+26 3 0 0 0 0
+26 0 0 3 0 0
+23 1 2 1 0 0
+23 1 4 1 0 0
+23 1 6 1 0 0
+23 1 8 1 0 0
+25 1 10 1 0 0
+24 1 11 1 0 0
+26 3 0 3 0 0

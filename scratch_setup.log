@@ -1,0 +1,435 @@
+setup: presets copied
+setup: configure failed once (often the a.exe antivirus scan); retrying
+setup: compiler ABI detection failed (antivirus scan, #1804); redoing it (1/3)
+setup: compiler ABI detection failed (antivirus scan, #1804); redoing it (2/3)
+setup: compiler ABI detection failed (antivirus scan, #1804); redoing it (3/3)
+setup: CXX compiler detection taken from C:/Users/dewey/RaylibGame/build/check/CMakeFiles/3.29.3 (#1804)
+setup: configured build/check -> C:/Users/dewey/RaylibGame/.claude/worktrees/combat-feel-3684/build/check/bin
+In file included from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\rmodels.c:43:
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\external/par_shapes.h: In function 'par_shapes_create_disk':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\raylib.h:133:33: warning: argument 1 range [18446744069414584320, 18446744073709551610] exceeds maximum object size 9223372036854775807 [-Walloc-size-larger-than=]
+  133 |     #define RL_MALLOC(sz)       malloc(sz)
+      |                                 ^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\rmodels.c:99:35: note: in expansion of macro 'RL_MALLOC'
+   99 |     #define PAR_MALLOC(T, N) ((T*)RL_MALLOC(N*sizeof(T)))
+      |                                   ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\external/par_shapes.h:741:23: note: in expansion of macro 'PAR_MALLOC'
+  741 |     mesh->triangles = PAR_MALLOC(PAR_SHAPES_T, 3 * mesh->ntriangles);
+      |                       ^~~~~~~~~~
+In file included from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\build\check\_deps\raylib-src\src\rmodels.c:57:
+C:/raylib/w64devkit/x86_64-w64-mingw32/include/stdlib.h:538:17: note: in a call to allocation function 'malloc' declared here
+  538 |   void *__cdecl malloc(size_t _Size);
+      |                 ^~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\factory.cpp: In function 'void {anonymous}::AdvanceSummary(PlotSim&, long long int, long long int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\factory.cpp:2317:45: warning: unused variable 'nets' [-Wunused-variable]
+ 2317 |     const int nm = (int)ps.machines.size(), nets = (int)ps.itemNets.size() + nm; // a machine on no conveyor is a net of its own
+      |                                             ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\frames.cpp:24:8: warning: 'double {anonymous}::Dot(const DVec3&, const DVec3&)' defined but not used [-Wunused-function]
+   24 | double Dot(const DVec3& a, const DVec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+      |        ^~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In member function 'int {anonymous}::P::hex4()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:30:13: warning: this 'else' clause does not guard... [-Wmisleading-indentation]
+   30 |             else if (c>='A'&&c<='F') d=c-'A'+10; else return -1; v=(v<<4)|d; } return v;
+      |             ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:30:66: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'else'
+   30 |             else if (c>='A'&&c<='F') d=c-'A'+10; else return -1; v=(v<<4)|d; } return v;
+      |                                                                  ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In member function 'bool {anonymous}::P::num(AiJson&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:71:13: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+   71 |             if(eof()||pk()<'0'||pk()>'9') return fail("bad number"); while(!eof()&&pk()>='0'&&pk()<='9') ++i; }
+      |             ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:71:70: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+   71 |             if(eof()||pk()<'0'||pk()>'9') return fail("bad number"); while(!eof()&&pk()>='0'&&pk()<='9') ++i; }
+      |                                                                      ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In function 'bool AiJson_Parse(const std::string&, AiJson*, std::string*)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:107:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+  107 |     if (out) *out=AiJson{}; if (err) err->clear();
+      |     ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:107:29: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+  107 |     if (out) *out=AiJson{}; if (err) err->clear();
+      |                             ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\player.cpp: In member function 'void Player::stepPhysics(Scene&, float, Vector3, bool, bool)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\player.cpp:479:19: warning: variable 'gdir' set but not used [-Wunused-but-set-variable]
+  479 |     const Vector3 gdir = gravity > 1e-6f ? Vector3Scale(gFelt, 1.0f / gravity) : Vector3{ 0, 0, 0 };
+      |                   ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:19:9: warning: "NOMINMAX" redefined
+   19 | #define NOMINMAX
+      |         ^~~~~~~~
+In file included from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/c++config.h:680,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/cstdint:38,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.h:15,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:2:
+C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/os_defines.h:45:9: note: this is the location of the previous definition
+   45 | #define NOMINMAX 1
+      |         ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:100:36: warning: '{anonymous}::gLastVram' defined but not used [-Wunused-variable]
+  100 | double gPeakVramMB = 0.0; uint64_t gLastVram = 0;
+      |                                    ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\scenetarget.cpp: In function 'bool {anonymous}::Create(int, int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\scenetarget.cpp:607:20: warning: suggest parentheses around '&&' within '||' [-Wparentheses]
+  607 |         if ((S.hdr && (S.contact || S.ssao) || S.hiz) && status == GL_FRAMEBUFFER_COMPLETE) { // (#134: Hi-Z reads it too) // #137: the resolved depth (same format: a valid blit)
+      |              ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp: In member function 'PlanetField::Pond PlanetField::bakePond(int, int&) const':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:693:9: warning: this 'for' clause does not guard... [-Wmisleading-indentation]
+  693 |         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |         ^~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:693:43: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'for'
+  693 |         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                                           ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp: In member function 'PlanetField::Pond PlanetField::pondOfCell(int, int, int) const':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:844:25: warning: this 'for' clause does not guard... [-Wmisleading-indentation]
+  844 |                         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                         ^~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:844:59: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'for'
+  844 |                         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                                                           ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp: In function 'int Alchemy_PourJars(const Factory::MachineKey&, PartType, const std::string&, int, std::string&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp:602:15: warning: unused variable 'which' [-Wunused-variable]
+  602 |     const int which = 0;
+      |               ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\buildtool.cpp:112:13: warning: 'Vector3 {anonymous}::PlotDir(const Plot&, Int3)' defined but not used [-Wunused-function]
+  112 |     Vector3 PlotDir(const Plot& p, Int3 v) {
+      |             ^~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\cmaes.cpp:11:6: warning: 'void {anonymous}::MatVec(const std::vector<std::vector<double> >&, const std::vector<double>&, std::vector<double>&)' defined but not used [-Wunused-function]
+   11 | void MatVec(const std::vector<std::vector<double>>& m, const std::vector<double>& v, std::vector<double>& out) {
+      |      ^~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\elites.cpp:36:6: warning: 'bool {anonymous}::ToFloat(const std::string&, float&)' defined but not used [-Wunused-function]
+   36 | bool ToFloat(const std::string& v, float& out) {
+      |      ^~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gameui.cpp:210:15: warning: 'ImVec4 ToImColor(Color)' defined but not used [-Wunused-function]
+  210 | static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
+      |               ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gymsearch.cpp: In function 'GymSearchResult GymSearch_Run(const GymSearchConfig&, FILE*)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gymsearch.cpp:362:13: warning: variable 'genBestIdx' set but not used [-Wunused-but-set-variable]
+  362 |         int genBestIdx = 0;
+      |             ^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\hostprocess.cpp:6:9: warning: "NOMINMAX" redefined
+    6 | #define NOMINMAX
+      |         ^~~~~~~~
+In file included from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/c++config.h:680,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/bits/requires_hosted.h:31,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/string:38,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\hostprocess.h:9,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\hostprocess.cpp:1:
+C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/os_defines.h:45:9: note: this is the location of the previous definition
+   45 | #define NOMINMAX 1
+      |         ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\itemicons.cpp:28:4: warning: '{anonymous}::C3 {anonymous}::operator+(C3, C3)' defined but not used [-Wunused-function]
+   28 | C3 operator+(C3 a, C3 b) { return { a.r + b.r, a.g + b.g, a.b + b.b }; }
+      |    ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\hostserver.cpp:2251:13: warning: 'NetPart {anonymous}::ToNet(const Part&)' defined but not used [-Wunused-function]
+ 2251 |     NetPart ToNet(const Part& p) { return NetPart{ (uint8_t)p.type, p.origin.x, p.origin.y, p.origin.z, p.orient, p.material }; }
+      |             ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\netclient.cpp: In function 'uint32_t NetClient_Cast(NetClient&, uint32_t, int, uint64_t, int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\netclient.cpp:953:76: warning: comparison of integer expressions of different signedness: 'int' and 'const size_t' {aka 'const long long unsigned int'} [-Wsign-compare]
+  953 |     if (c.state != NetClient::State::Joined || !c.conn || slot < 0 || slot >= kFocusSlots) return 0;
+      |                                                                       ~~~~~^~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\scenarioproc.cpp:8:9: warning: "NOMINMAX" redefined
+    8 | #define NOMINMAX
+      |         ^~~~~~~~
+In file included from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/c++config.h:680,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/bits/requires_hosted.h:31,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/string:38,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\scenarioproc.cpp:3:
+C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/os_defines.h:45:9: note: this is the location of the previous definition
+   45 | #define NOMINMAX 1
+      |         ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\serverconsole.cpp:39:22: warning: '{anonymous}::teePipeWrite' defined but not used [-Wunused-variable]
+   39 | int teeConsole = -1, teePipeWrite = -1;
+      |                      ^~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\serverconsole.cpp:39:5: warning: '{anonymous}::teeConsole' defined but not used [-Wunused-variable]
+   39 | int teeConsole = -1, teePipeWrite = -1;
+      |     ^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp: In function 'void Suit_Apply(Scene&, float)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp:225:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+  225 |     if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+      |     ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp:225:69: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+  225 |     if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+      |                                                                     ^~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:258:48: warning: 'NvOptimusEnablement' initialized and declared 'extern'
+  258 | extern "C" __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+      |                                                ^~~~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:259:38: warning: 'AmdPowerXpressRequestHighPerformance' initialized and declared 'extern'
+  259 | extern "C" __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+      |                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp: In function 'int main(int, char**)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:4339:35: warning: variable 'feet' set but not used [-Wunused-but-set-variable]
+ 4339 |                     const Vector3 feet = (player.position - world.renderOrigin).toFloat();
+      |                                   ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:6044:41: warning: variable 'plotId' set but not used [-Wunused-but-set-variable]
+ 6044 |                         static uint32_t plotId = 0; static int chestPart = -1, furnacePart = -1; static int stoneBefore = 0;
+      |                                         ^~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:6524:73: warning: suggest parentheses around '&&' within '||' [-Wparentheses]
+ 6524 |                         if (claimShotPhase == 2 && (Nav_MapImageReady() && t > 4.0 || t > 25.0)) { TakeScreenshot("bench_claims_map.png"); printf("bench: claims: bench_claims_map.png\n"); Nav_CloseMap(); benchShotClaims = false; }
+      |                                                     ~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:9754:69: warning: suggest parentheses around '&&' within '||' [-Wparentheses]
+ 9754 |                     } else if (mapPhase == 5 && (Nav_MinimapReady() && t > 1.0 || t > 15.0)) {
+      |                                                  ~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:12070:25: warning: unused variable 'previewOk' [-Wunused-variable]
+12070 |             static bool previewOk = false, moduleOk = false; // (#822) the inventory screen: the preview drawn, a module fitted, the off-hand torch
+      |                         ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:12070:44: warning: unused variable 'moduleOk' [-Wunused-variable]
+12070 |             static bool previewOk = false, moduleOk = false; // (#822) the inventory screen: the preview drawn, a module fitted, the off-hand torch
+      |                                            ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:12344:25: warning: unused variable 'previewOk' [-Wunused-variable]
+12344 |             static bool previewOk = false, moduleOk = false; // (#822) the inventory screen: the preview drawn, a module fitted, the off-hand torch
+      |                         ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:12344:44: warning: unused variable 'moduleOk' [-Wunused-variable]
+12344 |             static bool previewOk = false, moduleOk = false; // (#822) the inventory screen: the preview drawn, a module fitted, the off-hand torch
+      |                                            ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:15020:21: warning: this 'else' clause does not guard... [-Wmisleading-indentation]
+15020 |                     else perfSpeed +=Vector3Length(player.groundVelocity(world)); /* against the ground: airborne velocity is world-frame and includes the planet's spin (grounded it is surface-relative already) */ perfLook += Vector2Length(PlayerInput_Frame().look); ++perfN;
+      |                     ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:15020:215: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'else'
+15020 |                     else perfSpeed +=Vector3Length(player.groundVelocity(world)); /* against the ground: airborne velocity is world-frame and includes the planet's spin (grounded it is surface-relative already) */ perfLook += Vector2Length(PlayerInput_Frame().look); ++perfN;
+      |                                                                                                                                                                                                                       ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:794:99: warning: variable 'riverLongest' set but not used [-Wunused-but-set-variable]
+  794 |     bool benchRivers = false, riverOk = false; int riverPhase = 0; double riverStart = 0.0; float riverLongest = 0.0f, riverBuild = 0.0f, riverWet = 0.0f, riverLevel = 0.0f; Vector3 riverDir{ 0, 0, 0 }; // --test-rivers
+      |                                                                                                   ^~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:794:120: warning: variable 'riverBuild' set but not used [-Wunused-but-set-variable]
+  794 |     bool benchRivers = false, riverOk = false; int riverPhase = 0; double riverStart = 0.0; float riverLongest = 0.0f, riverBuild = 0.0f, riverWet = 0.0f, riverLevel = 0.0f; Vector3 riverDir{ 0, 0, 0 }; // --test-rivers
+      |                                                                                                                        ^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:794:139: warning: variable 'riverWet' set but not used [-Wunused-but-set-variable]
+  794 |     bool benchRivers = false, riverOk = false; int riverPhase = 0; double riverStart = 0.0; float riverLongest = 0.0f, riverBuild = 0.0f, riverWet = 0.0f, riverLevel = 0.0f; Vector3 riverDir{ 0, 0, 0 }; // --test-rivers
+      |                                                                                                                                           ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:819:78: warning: variable 'roomPlot' set but not used [-Wunused-but-set-variable]
+  819 |     bool benchRoom = false; int roomPhase = 0; double roomT0 = 0.0; uint32_t roomPlot = 0; Vector3 roomEye{}, roomLook{}; // --shot-room (#369)
+      |                                                                              ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:841:140: warning: variable 'pwWestWet' set but not used [-Wunused-but-set-variable]
+  841 |     bool benchPartWall = false; int pwPhase = 0; double pwT0 = 0.0; Plot* pwPlot = nullptr; std::vector<int> pwParts; bool pwHeld = false, pwWestWet = false; // --test-part-wall (#391)
+      |                                                                                                                                            ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:914:44: warning: variable 'factMax' set but not used [-Wunused-but-set-variable]
+  914 |     double factStart = 0.0, factSum = 0.0, factMax = 0.0;
+      |                                            ^~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\main.cpp:965:12: warning: variable 'suffocateSettle' set but not used [-Wunused-but-set-variable]
+  965 |     double suffocateSettle = 0.0;   // ...and how far the eye smoothing moved it in the first 0.2 s
+      |            ^~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\tests\scenarios\creatures_squad.cpp:23:7: warning: 'float {anonymous}::Dist(ScenarioCtx&, int)' defined but not used [-Wunused-function]
+   23 | float Dist(ScenarioCtx& c, int k) { const int i = Idx(k); return i < 0 ? -1.0f : Vector3Distance(Animals_Position(i), FeetLocal(c)); }
+      |       ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\tests\scenarios\input_rmb_consume.cpp: In function 'bool {anonymous}::Drive(ScenarioCtx&, const Spec&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\tests\scenarios\input_rmb_consume.cpp:103:9: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+  103 |         if (GameUI_InventoryOpen()) GameUI_ToggleInventory(); GameUI_CloseContainer();
+      |         ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\tests\scenarios\input_rmb_consume.cpp:103:63: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+  103 |         if (GameUI_InventoryOpen()) GameUI_ToggleInventory(); GameUI_CloseContainer();
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\factory.cpp: In function 'void {anonymous}::AdvanceSummary(PlotSim&, long long int, long long int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\factory.cpp:2317:45: warning: unused variable 'nets' [-Wunused-variable]
+ 2317 |     const int nm = (int)ps.machines.size(), nets = (int)ps.itemNets.size() + nm; // a machine on no conveyor is a net of its own
+      |                                             ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\gearloot.cpp: In member function 'virtual void GearLoot_RollsRespectCountAndEligibility_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\gearloot.cpp:513:24: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  513 |                     if (std::string(source) != "cache_deep_vault") EXPECT_LE(d.rarity, 4);
+      |                        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\inventory.cpp: In member function 'virtual void ItemDBExtra_ExtraTextKeepsWorldPartItemsResources_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\inventory.cpp:862:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  862 |     if (const char* meteor = PartCostItem(PartType::Meteorite)) EXPECT_EQ(db.find(meteor)->kind, ItemKind::Resource) << meteor;
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aigrammar.cpp: In member function 'virtual void AiGrammarDispatch_CompilesKnownIds_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aigrammar.cpp:577:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  577 |         if (s.id == "goal_lines") EXPECT_TRUE(Gram_Matches(g, "")) << id;
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aigrammar.cpp:579:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  579 |         if (s.id == "trade_reply")
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In member function 'int {anonymous}::P::hex4()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:30:13: warning: this 'else' clause does not guard... [-Wmisleading-indentation]
+   30 |             else if (c>='A'&&c<='F') d=c-'A'+10; else return -1; v=(v<<4)|d; } return v;
+      |             ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:30:66: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'else'
+   30 |             else if (c>='A'&&c<='F') d=c-'A'+10; else return -1; v=(v<<4)|d; } return v;
+      |                                                                  ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In member function 'bool {anonymous}::P::num(AiJson&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:71:13: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+   71 |             if(eof()||pk()<'0'||pk()>'9') return fail("bad number"); while(!eof()&&pk()>='0'&&pk()<='9') ++i; }
+      |             ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:71:70: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+   71 |             if(eof()||pk()<'0'||pk()>'9') return fail("bad number"); while(!eof()&&pk()>='0'&&pk()<='9') ++i; }
+      |                                                                      ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp: In function 'bool AiJson_Parse(const std::string&, AiJson*, std::string*)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:107:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+  107 |     if (out) *out=AiJson{}; if (err) err->clear();
+      |     ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\aijson.cpp:107:29: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+  107 |     if (out) *out=AiJson{}; if (err) err->clear();
+      |                             ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_dispatch.cpp: In member function 'virtual void LlmDispatch_FastMatchesTwinWhateverTheIsa_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_dispatch.cpp:130:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  130 |     if (Llm_IsaSupported() < kLlmIsaAvx512) EXPECT_FALSE(Llm_IsaSet(kLlmIsaAvx512));
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_forward.cpp: In member function 'virtual void LlmForward_KvQ8CloseToF32_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_forward.cpp:1153:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 1153 |         if (i < 8u) EXPECT_LE(stepDiff, 2e-2f * stepAbs) << "step " << i << " max |logit| " << stepAbs;
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp: In member function 'virtual void LlmGFlat_PreorderAndSorted_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp:337:16: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  337 |             if (e > g.flat.kidStart[n]) EXPECT_GT(g.flat.kidByte[e], prev) << "node " << n << " edge " << e;
+      |                ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp: In lambda function:
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp:534:24: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  534 |                     if (id != g.t.eos) EXPECT_EQ(o, -1) << "id " << id << " depth " << depth;  // eos leaves *out = s, like GMask_Advance
+      |                        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp: In lambda function:
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp:596:24: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  596 |                     if (id != g.t.eos) EXPECT_EQ(o, -1) << "id " << id << " depth " << depth;  // eos leaves *out = s, like GMask_Advance
+      |                        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp: In function 'void RunTraderOracle(size_t, int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\llm\llm_gdfa.cpp:745:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  745 |     if (cases == 200) EXPECT_GT(total, 2000u);
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\microcell.cpp: In member function 'virtual void MicroBoxes_RandomCellsRoundTrip_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\microcell.cpp:320:20: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  320 |                 if (expected >= 0) ASSERT_TRUE(c.get(x, y, z));
+      |                    ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\multiblock.cpp: In member function 'virtual void Multiblock_PlanCountsTheParts_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\multiblock.cpp:823:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  823 |         if (r.cells[i].want == "air") EXPECT_TRUE(p.part[i].empty());
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\multiblock.cpp: In member function 'virtual void Multiblock_GrowWithControllerAboveStretch_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\multiblock.cpp:949:45: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  949 |     for (const MbCellResult& c : r.grow) if (c.status == MbCell::Missing) EXPECT_EQ(c.world.y, at.y - 3);
+      |                                             ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\player.cpp: In member function 'void Player::stepPhysics(Scene&, float, Vector3, bool, bool)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\player.cpp:479:19: warning: variable 'gdir' set but not used [-Wunused-but-set-variable]
+  479 |     const Vector3 gdir = gravity > 1e-6f ? Vector3Scale(gFelt, 1.0f / gravity) : Vector3{ 0, 0, 0 };
+      |                   ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:19:9: warning: "NOMINMAX" redefined
+   19 | #define NOMINMAX
+      |         ^~~~~~~~
+In file included from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/c++config.h:680,
+                 from C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/cstdint:38,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.h:15,
+                 from C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:2:
+C:/raylib/w64devkit/lib/gcc/x86_64-w64-mingw32/14.2.0/include/c++/x86_64-w64-mingw32/bits/os_defines.h:45:9: note: this is the location of the previous definition
+   45 | #define NOMINMAX 1
+      |         ^~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\profiler.cpp:100:36: warning: '{anonymous}::gLastVram' defined but not used [-Wunused-variable]
+  100 | double gPeakVramMB = 0.0; uint64_t gLastVram = 0;
+      |                                    ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\terraindeltas.cpp: In member function 'virtual void TerrainDeltas_SphereCarveAndFillAreExact_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\terraindeltas.cpp:430:16: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  430 |             if (Vector3Distance(p, carve.center) < carve.radius) ASSERT_LT(dens, ISO_LEVEL) << "carved point solid at " << x << " " << y << " " << z;
+      |                ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\terraindeltas.cpp:431:16: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  431 |             if (Vector3Distance(p, fill.center) < fill.radius) ASSERT_GE(dens, ISO_LEVEL) << "filled point empty at " << x << " " << y << " " << z;
+      |                ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\terraindeltas.cpp: In member function 'virtual void TerrainDeltas_EditsMakeNewSnapshotsAndShareUntouchedChunks_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\terraindeltas.cpp:637:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  637 |         if (it->second != kv.second) EXPECT_TRUE(touched.count(kv.first)) << "a changed chunk is reported";
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\trees.cpp: In member function 'virtual void Trees_SmallFloraSizeClasses_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\trees.cpp:2062:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 2062 |         if (kind == kBushKinds) EXPECT_GT(prevTop, 1.9f) << "a boulder is taller than a man";
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp: In member function 'PlanetField::Pond PlanetField::bakePond(int, int&) const':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:693:9: warning: this 'for' clause does not guard... [-Wmisleading-indentation]
+  693 |         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |         ^~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:693:43: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'for'
+  693 |         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                                           ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp: In member function 'PlanetField::Pond PlanetField::pondOfCell(int, int, int) const':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:844:25: warning: this 'for' clause does not guard... [-Wmisleading-indentation]
+  844 |                         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                         ^~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:844:59: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'for'
+  844 |                         for (float& v : p.shore) v = p.r; p.reach = p.r;
+      |                                                           ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp: In member function 'virtual void Voxel_BiomeVariantsCoverTheirShares_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\engine\voxel.cpp:6017:16: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 6017 |             if (kElev < t.defs[id].elevMin || kElev > t.defs[id].elevMax) EXPECT_EQ(count[id], 0) << t.defs[id].key << " outside its elevation gate";
+      |                ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp: In function 'int Alchemy_PourJars(const Factory::MachineKey&, PartType, const std::string&, int, std::string&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp:602:15: warning: unused variable 'which' [-Wunused-variable]
+  602 |     const int which = 0;
+      |               ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp: In member function 'virtual void Alchemy_TransmutationCircleRecipesFollowTheTable_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\alchemy.cpp:748:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  748 |         if (Transmute_IsGem(to)) EXPECT_TRUE(Transmute_IsGem(from)) << "a gem comes only from a gem";
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\buildtool.cpp:112:13: warning: 'Vector3 {anonymous}::PlotDir(const Plot&, Int3)' defined but not used [-Wunused-function]
+  112 |     Vector3 PlotDir(const Plot& p, Int3 v) {
+      |             ^~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\cmaes.cpp:11:6: warning: 'void {anonymous}::MatVec(const std::vector<std::vector<double> >&, const std::vector<double>&, std::vector<double>&)' defined but not used [-Wunused-function]
+   11 | void MatVec(const std::vector<std::vector<double>>& m, const std::vector<double>& v, std::vector<double>& out) {
+      |      ^~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\creatures.cpp: In member function 'virtual void Creatures_MoveWeightsMask_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\creatures.cpp:2079:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 2079 |         if (i != (int)MoveKind::Approach) EXPECT_FLOAT_EQ(w[i], 0.0f);
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\elites.cpp:36:6: warning: 'bool {anonymous}::ToFloat(const std::string&, float&)' defined but not used [-Wunused-function]
+   36 | bool ToFloat(const std::string& v, float& out) {
+      |      ^~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gameui.cpp:210:15: warning: 'ImVec4 ToImColor(Color)' defined but not used [-Wunused-function]
+  210 | static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
+      |               ^~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gymsearch.cpp: In function 'GymSearchResult GymSearch_Run(const GymSearchConfig&, FILE*)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\gymsearch.cpp:362:13: warning: variable 'genBestIdx' set but not used [-Wunused-but-set-variable]
+  362 |         int genBestIdx = 0;
+      |             ^~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\helpmanual.cpp: In member function 'virtual void HelpManual_TextApi_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\helpmanual.cpp:351:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  351 |     if (itemDB.find("campfire") == nullptr) ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\laddermigrate.cpp: In member function 'virtual void LadderMigrate_EverythingBelowIsGrantedAndOwnedMachinesInsideTheTier_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\laddermigrate.cpp:143:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  143 |         if (n.tier < 5) EXPECT_TRUE(p.nodes.count(n.id)) << n.id << " (tier " << n.tier << ", " << (n.core ? "core" : "branch") << ")";
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\hostserver.cpp:2251:13: warning: 'NetPart {anonymous}::ToNet(const Part&)' defined but not used [-Wunused-function]
+ 2251 |     NetPart ToNet(const Part& p) { return NetPart{ (uint8_t)p.type, p.origin.x, p.origin.y, p.origin.z, p.orient, p.material }; }
+      |             ^~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\netclient.cpp: In function 'uint32_t NetClient_Cast(NetClient&, uint32_t, int, uint64_t, int)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\netclient.cpp:953:76: warning: comparison of integer expressions of different signedness: 'int' and 'const size_t' {aka 'const long long unsigned int'} [-Wsign-compare]
+  953 |     if (c.state != NetClient::State::Joined || !c.conn || slot < 0 || slot >= kFocusSlots) return 0;
+      |                                                                       ~~~~~^~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\researchgate.cpp: In member function 'virtual void ResearchGate_ATier8MilestoneIsAllowedAndOptionalAndTier9IsNot_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\researchgate.cpp:443:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  443 |     if (!ResearchGate_Milestone(8)) EXPECT_EQ(ResearchGate_ValidateMilestones(), "") << "without a tier 8 milestone the table stays valid";
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\skills.cpp: In member function 'virtual void SkillsData_EverySkillHasATreeAndEveryStatIsReadByTheGame_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\skills.cpp:665:90: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  665 |         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
+      |                                                                                          ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\skills.cpp: In member function 'virtual void SkillsCombatData_SaveRoundTrip_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\skills.cpp:743:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  743 |         if (!line.empty()) EXPECT_TRUE(Skills_LoadLine(b, line.c_str()));
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spar.cpp: In member function 'virtual void Gym_StyleSwitchSwapsTheBotMidFight_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spar.cpp:1493:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 1493 |         if (run1[i].seconds > 4.5) EXPECT_TRUE(run1[i].switched) << "fight " << i;
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spar.cpp:1494:12: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+ 1494 |         if (run1[i].seconds < 3.5) EXPECT_FALSE(run1[i].switched) << "fight " << i;
+      |            ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellcompile.cpp: In member function 'virtual void SpellCompile_VoidAndRotEffectsCountAsBurden_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellcompile.cpp:816:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  816 |     if (r.ok) EXPECT_EQ(r.plan.steps[0].burdenNodes, 2);
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellhost.cpp: In function 'void {anonymous}::Hold(HostRig&, const char*, const std::string&, const std::string&)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellhost.cpp:537:8: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  537 |     if (!p1.empty()) EXPECT_TRUE(FocusBooks_Set(b, 1, p1));
+      |        ^
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellplans.cpp: In member function 'virtual void SpellPlans_SharesOnePlanPerKey_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\spellplans.cpp:120:17: warning: unused variable 'foci' [-Wunused-variable]
+  120 |     const auto& foci = Foci_Types();
+      |                 ^~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp: In function 'void Suit_Apply(Scene&, float)':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp:225:5: warning: this 'if' clause does not guard... [-Wmisleading-indentation]
+  225 |     if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+      |     ^~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\suit.cpp:225:69: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the 'if'
+  225 |     if (S().fitted.empty() && !FindSuit(S().worn)) Suit_Reset();    Suit_ApplyStatsTo(player, S().stats, (float)Skills_Stat(LocalSession().skills, "walk_speed")); // (#919: Athletics stacks with the suit)
+      |                                                                     ^~~~~~~~~~~~~~~~~
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\tome.cpp: In member function 'virtual void Tome_EveryUnlockedRecipeIsAnItem_Test::TestBody()':
+C:\Users\dewey\RaylibGame\.claude\worktrees\combat-feel-3684\src\space\tome.cpp:491:16: warning: suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+  491 |             if (u == "recipe:wand" || u == "recipe:staff" || u == "recipe:scepter")
+      |                ^
+C:\raylib\w64devkit\bin/ld.exe: CMakeFiles\game_tests.dir/objects.a: member CMakeFiles\game_tests.dir/objects.a(fluid.cpp.obj) in archive is not an object
+collect2.exe: error: ld returned 1 exit status
+make[3]: *** [CMakeFiles\game_tests.dir\build.make:3981: bin/game_tests.exe] Error 1
+make[2]: *** [CMakeFiles\Makefile2:430: CMakeFiles/game_tests.dir/all] Error 2
+make[1]: *** [CMakeFiles\Makefile2:437: CMakeFiles/game_tests.dir/rule] Error 2
+make: *** [Makefile:303: game_tests] Error 2
+setup: built C:/Users/dewey/RaylibGame/.claude/worktrees/combat-feel-3684/build/check/bin/game.exe

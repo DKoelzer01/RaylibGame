@@ -1,0 +1,7 @@
+# Blueprint: part type, cell x y z (from its lowest corner), orientation, material
+name plot 20261120_171536
+parts 4
+1 3 0 3 20 1
+1 3 0 2 2 1
+1 0 0 3 20 1
+1 0 0 0 20 1

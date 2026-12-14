@@ -1,0 +1,201 @@
+WARNING: budget: fluids 4909.4 ms over 1.0 ms (2 overruns, 1 since the last line; worst 4909.4 ms)
+bench: slow frame 4920.3 ms (cpu), 4920.4 ms wall (0.0 unmarked) at 14.8 s, frame 313: fluid-read 1.2 fluid 4908.0 game-update 7.6
+scenario: water/soak-dry heartbeat: step 2/3 'pour, measure at 5 s' t=1.0 s (sim 5.2 s, 0.0 s of it held by world work, wall 10 s), waiting for 5 s of fluid time after the pour
+bench: slow frame 29.8 ms (cpu), 29.9 ms wall (0.0 unmarked) at 14.8 s, frame 315: fluid-list 22.8 fluid 1.1 w-lod 3.0
+WARNING: budget: factory 5.5 ms over 1.0 ms (6 overruns, 5 since the last line; worst 5.5 ms)
+bench: slow frame 24.1 ms (cpu), 26.1 ms wall (2.0 unmarked) at 15.0 s, frame 330: step: weather, factory 5.5 fluid 7.7 shadow 2.1 far 1.2 tonemap 1.2 hud 4.8
+bench: slow frame 26.5 ms (cpu), 26.6 ms wall (0.0 unmarked) at 15.1 s, frame 334: fluid 7.0 w-lod 5.7 terrain 2.5 hud 9.0
+bench: slow frame 22.1 ms (cpu), 22.1 ms wall (0.0 unmarked) at 15.2 s, frame 342: fluid 9.3 w-water 1.8 hud 8.2
+bench: slow frame 23.1 ms (cpu), 23.2 ms wall (0.0 unmarked) at 15.2 s, frame 345: fluid 14.6 shadow 2.1 far 2.2 water 2.2
+bench: slow frame 21.0 ms (cpu), 21.0 ms wall (0.0 unmarked) at 15.2 s, frame 346: bench-logic 1.2 fluid 6.8 shadow 1.0 far 2.2 water 1.1 hud 6.4
+bench: slow frame 25.7 ms (cpu), 25.7 ms wall (0.0 unmarked) at 15.3 s, frame 354: fluid 11.7 shadow 2.0 far 2.2 hud 6.9 imgui 1.1
+bench: slow frame 27.2 ms (cpu), 27.2 ms wall (0.0 unmarked) at 15.4 s, frame 355: fluid 8.1 shadow 1.9 terrain 2.4 hud 13.3
+bench: slow frame 22.1 ms (cpu), 22.2 ms wall (0.0 unmarked) at 15.4 s, frame 358: fluid 7.9 shadow 1.8 terrain 1.4 hud 9.6
+bench: slow frame 20.3 ms (cpu), 20.3 ms wall (0.0 unmarked) at 15.4 s, frame 361: fluid 9.8 w-lod 5.8 shadow 1.7 grass 1.1
+bench: slow frame 24.1 ms (cpu), 24.1 ms wall (0.0 unmarked) at 15.5 s, frame 366: fluid 10.6 w-water 1.1 shadow 1.8 water 2.1 hud 7.0
+bench: slow frame 22.0 ms (cpu), 22.0 ms wall (0.0 unmarked) at 15.6 s, frame 370: fluid 7.6 w-lod 4.8 hud 7.5
+bench: slow frame 28.8 ms (cpu), 28.8 ms wall (0.0 unmarked) at 15.7 s, frame 378: fluid-read 2.5 fluid 9.5 w-water 5.1 shadow 1.9 hud 8.1
+bench: slow frame 25.9 ms (cpu), 25.9 ms wall (0.0 unmarked) at 15.7 s, frame 382: fluid 11.6 w-lod 2.9 hud 8.8
+WARNING: budget: fluids 9.9 ms over 1.0 ms (49 overruns, 47 since the last line; worst 4909.4 ms)
+bench: slow frame 29.1 ms (cpu), 29.1 ms wall (0.0 unmarked) at 15.8 s, frame 384: fluid 9.8 game-update 5.8 shadow 4.0 terrain 3.5 hud 4.3
+bench: slow frame 21.2 ms (cpu), 21.2 ms wall (0.0 unmarked) at 15.8 s, frame 385: fluid 9.6 shadow 9.6
+bench: slow frame 23.7 ms (cpu), 23.7 ms wall (0.0 unmarked) at 15.8 s, frame 386: step: weather, factory 2.4 shadow 3.8 grass 3.3 hud 12.3
+bench: slow frame 32.7 ms (cpu), 32.7 ms wall (0.0 unmarked) at 15.9 s, frame 387: fluid-read 10.6 fluid 10.1 shadow 3.0 terrain 3.5 tonemap 3.6
+bench: slow frame 33.1 ms (cpu), 33.1 ms wall (0.0 unmarked) at 15.9 s, frame 390: step: weather, factory 7.4 fluid 6.8 trees 4.5 hud 11.5
+bench: slow frame 21.0 ms (cpu), 21.0 ms wall (0.0 unmarked) at 15.9 s, frame 391: bench-logic 2.2 fluid 7.4 game-update 1.7 shadow 1.8 terrain 3.2 hud 1.3
+bench: slow frame 32.5 ms (cpu), 32.5 ms wall (0.0 unmarked) at 16.0 s, frame 393: fluid 10.1 w-water 2.7 w-lod 11.9 pre-draw (uploads, updates) 1.4 shadow 1.9 far 1.3
+bench: slow frame 48.5 ms (cpu), 49.2 ms wall (0.7 unmarked) at 16.0 s, frame 394: bench-logic 6.5 fluid 6.1 shadow 18.6 hud 14.9
+bench: slow frame 47.1 ms (cpu), 47.2 ms wall (0.0 unmarked) at 16.1 s, frame 396: fluid-read 24.7 fluid 8.7 shadow 4.3 terrain 6.7
+bench: slow frame 23.9 ms (cpu), 24.0 ms wall (0.0 unmarked) at 16.1 s, frame 397: bench-logic 3.3 fluid 3.9 w-water 4.7 sky:luts 6.9 grass 1.6
+bench: slow frame 26.7 ms (cpu), 26.7 ms wall (0.0 unmarked) at 16.2 s, frame 398: bench-logic 6.6 shadow 1.8 hud 16.5
+bench: slow frame 52.4 ms (cpu), 52.4 ms wall (0.0 unmarked) at 16.2 s, frame 399: fluid 10.0 game-update 3.9 w-lod 20.6 pre-draw (uploads, updates) 4.9 shadow 1.0 sky:target 4.9 water 2.6
+WARNING: budget: factory 1.5 ms over 1.0 ms (15 overruns, 9 since the last line; worst 7.4 ms)
+bench: slow frame 39.8 ms (cpu), 39.8 ms wall (0.0 unmarked) at 16.4 s, frame 414: bench-logic 1.6 fluid-read 14.7 fluid 7.8 w-water 3.8 hud 9.3
+bench: slow frame 25.3 ms (cpu), 25.3 ms wall (0.0 unmarked) at 16.5 s, frame 418: fluid 6.5 terrain 3.5 hud 12.8
+bench: slow frame 25.1 ms (cpu), 25.1 ms wall (0.0 unmarked) at 16.6 s, frame 426: fluid 9.6 w-water 2.2 shadow 1.8 grass 1.9 hud 7.8
+bench: slow frame 22.0 ms (cpu), 22.0 ms wall (0.0 unmarked) at 16.6 s, frame 427: fluid 8.6 w-water 4.1 shadow 4.0 near 1.1 imgui 2.1
+bench: slow frame 24.1 ms (cpu), 24.1 ms wall (0.0 unmarked) at 16.7 s, frame 430: fluid 9.7 shadow 2.1 far 1.2 tonemap 1.2 hud 8.3
+WARNING: budget: fluids 1.9 ms over 1.0 ms (84 overruns, 35 since the last line; worst 4909.4 ms)
+bench: slow frame 27.7 ms (cpu), 27.7 ms wall (0.0 unmarked) at 16.8 s, frame 438: fluid 9.6 shadow 3.0 terrain 1.4 hud 11.6
+bench: slow frame 27.5 ms (cpu), 27.5 ms wall (0.0 unmarked) at 17.0 s, frame 450: step: weather, factory 5.4 fluid 6.0 w-water 3.6 shadow 1.9 water 2.2 hud 6.9
+bench: slow frame 23.5 ms (cpu), 23.6 ms wall (0.0 unmarked) at 17.0 s, frame 454: bench-logic 1.1 fluid-read 4.7 fluid 1.8 w-water 2.3 shadow 1.9 grass 2.2 hud 7.9
+bench: slow frame 31.4 ms (cpu), 31.4 ms wall (0.0 unmarked) at 17.2 s, frame 462: fluid 6.3 world+lights 1.1 sky:luts 1.1 tonemap 1.2 hud 19.7
+bench: slow frame 24.0 ms (cpu), 24.1 ms wall (0.0 unmarked) at 17.2 s, frame 463: fluid 13.0 shadow 5.0 hud 4.1
+bench: slow frame 26.0 ms (cpu), 26.0 ms wall (0.0 unmarked) at 17.2 s, frame 466: fluid 11.8 terrain 2.4 hud 9.5
+bench: slow frame 24.1 ms (cpu), 24.1 ms wall (0.0 unmarked) at 17.3 s, frame 474: fluid 12.9 hud 8.7
+WARNING: budget: factory 4.9 ms over 1.0 ms (24 overruns, 9 since the last line; worst 7.4 ms)
+bench: slow frame 22.0 ms (cpu), 22.0 ms wall (0.0 unmarked) at 17.5 s, frame 490: fluid 11.0 hud 8.6
+bench: slow frame 23.3 ms (cpu), 23.3 ms wall (0.0 unmarked) at 17.6 s, frame 498: fluid 13.1 hud 7.7
+bench: slow frame 21.4 ms (cpu), 21.5 ms wall (0.0 unmarked) at 17.7 s, frame 510: step: weather, factory 2.7 fluid 8.7 hud 7.5
+WARNING: budget: fluids 9.3 ms over 1.0 ms (140 overruns, 56 since the last line; worst 4909.4 ms)
+bench: slow frame 25.2 ms (cpu), 25.2 ms wall (0.0 unmarked) at 18.1 s, frame 546: fluid 15.4 hud 7.6
+scenario: check a water snapshot = 1 (want is true) ok
+scenario: metric water over the soil patch at 5 s (L of the 25 L pour) = 0 L
+scenario: metric water over the rock patch at 5 s (L of the 25 L pour) = 0 L
+scenario: check soil holds water at 5 s (GUESS) = 0 (want > 6.25) FAIL
+scenario: check rock holds water at 5 s (GUESS) = 0 (want > 6.25) FAIL
+scenario: water/soak-dry: step 'pour, measure at 5 s' done after 5.0 s sim
+WARNING: budget: factory 1.6 ms over 1.0 ms (33 overruns, 9 since the last line; worst 7.4 ms)
+bench: slow frame 27.5 ms (cpu), 27.5 ms wall (0.0 unmarked) at 18.5 s, frame 586: fluid 17.8 hud 7.0
+bench: slow frame 25.1 ms (cpu), 25.1 ms wall (0.0 unmarked) at 18.6 s, frame 598: fluid 13.2 near 1.1 hud 8.2
+bench: slow frame 20.7 ms (cpu), 20.7 ms wall (0.0 unmarked) at 18.8 s, frame 614: fluid 11.1 hud 6.7
+WARNING: budget: fluids 1.1 ms over 1.0 ms (204 overruns, 64 since the last line; worst 4909.4 ms)
+bench: slow frame 26.2 ms (cpu), 26.3 ms wall (0.0 unmarked) at 18.9 s, frame 622: fluid 17.0 hud 6.5
+bench: slow frame 21.1 ms (cpu), 21.2 ms wall (0.0 unmarked) at 18.9 s, frame 626: fluid 10.7 tonemap 1.1 hud 6.8
+bench: slow frame 20.2 ms (cpu), 20.3 ms wall (0.0 unmarked) at 19.0 s, frame 628: fluid 7.8 shadow 7.1 hud 3.7
+bench: slow frame 21.2 ms (cpu), 21.3 ms wall (0.1 unmarked) at 19.0 s, frame 630: step: weather, factory 2.7 hud 16.3
+WARNING: budget: factory 6.2 ms over 1.0 ms (40 overruns, 7 since the last line; worst 7.4 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=2.4 s (sim 11.7 s, 0.4 s of it held by world work, wall 15 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: fluids 6.4 ms over 1.0 ms (262 overruns, 58 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.8 ms over 1.0 ms (46 overruns, 6 since the last line; worst 7.4 ms)
+WARNING: budget: fluids 14.8 ms over 1.0 ms (321 overruns, 59 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.0 ms over 1.0 ms (53 overruns, 7 since the last line; worst 7.4 ms)
+WARNING: budget: fluids 9.8 ms over 1.0 ms (379 overruns, 58 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.0 ms over 1.0 ms (61 overruns, 8 since the last line; worst 7.4 ms)
+WARNING: budget: fluids 11.5 ms over 1.0 ms (436 overruns, 57 since the last line; worst 4909.4 ms)
+WARNING: budget: fluids 1.2 ms over 1.0 ms (501 overruns, 65 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.1 ms over 1.0 ms (68 overruns, 7 since the last line; worst 7.4 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=9.7 s (sim 18.9 s, 1.3 s of it held by world work, wall 20 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 12.3 ms over 1.0 ms (72 overruns, 4 since the last line; worst 12.3 ms)
+WARNING: budget: factory 7.0 ms over 1.0 ms (74 overruns, 2 since the last line; worst 12.3 ms)
+WARNING: budget: fluids 2.0 ms over 1.0 ms (556 overruns, 55 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.1 ms over 1.0 ms (85 overruns, 11 since the last line; worst 12.3 ms)
+WARNING: budget: fluids 7.3 ms over 1.0 ms (613 overruns, 57 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.0 ms over 1.0 ms (91 overruns, 6 since the last line; worst 12.3 ms)
+WARNING: budget: fluids 11.1 ms over 1.0 ms (663 overruns, 50 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.8 ms over 1.0 ms (95 overruns, 4 since the last line; worst 12.3 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=16.6 s (sim 25.9 s, 2.4 s of it held by world work, wall 25 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: fluids 6.0 ms over 1.0 ms (714 overruns, 51 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.0 ms over 1.0 ms (100 overruns, 5 since the last line; worst 12.6 ms)
+WARNING: budget: fluids 10.9 ms over 1.0 ms (766 overruns, 52 since the last line; worst 4909.4 ms)
+WARNING: budget: fluids 12.0 ms over 1.0 ms (815 overruns, 49 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.2 ms over 1.0 ms (107 overruns, 7 since the last line; worst 12.6 ms)
+WARNING: budget: factory 5.0 ms over 1.0 ms (115 overruns, 8 since the last line; worst 12.6 ms)
+WARNING: budget: fluids 3.0 ms over 1.0 ms (838 overruns, 23 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.5 ms over 1.0 ms (125 overruns, 10 since the last line; worst 12.6 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=22.7 s (sim 31.9 s, 3.0 s of it held by world work, wall 30 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: fluids 24.5 ms over 1.0 ms (839 overruns, 1 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 4.8 ms over 1.0 ms (133 overruns, 8 since the last line; worst 12.6 ms)
+WARNING: budget: fluids 8.1 ms over 1.0 ms (877 overruns, 38 since the last line; worst 4909.4 ms)
+WARNING: budget: fluids 16.7 ms over 1.0 ms (919 overruns, 42 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 6.2 ms over 1.0 ms (144 overruns, 11 since the last line; worst 12.6 ms)
+WARNING: budget: fluids 3.7 ms over 1.0 ms (961 overruns, 42 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.9 ms over 1.0 ms (150 overruns, 6 since the last line; worst 12.6 ms)
+WARNING: budget: factory 11.5 ms over 1.0 ms (158 overruns, 8 since the last line; worst 12.6 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=27.8 s (sim 37.0 s, 3.5 s of it held by world work, wall 35 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 3.2 ms over 1.0 ms (167 overruns, 9 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 12.8 ms over 1.0 ms (962 overruns, 1 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 2.3 ms over 1.0 ms (174 overruns, 7 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 11.2 ms over 1.0 ms (1001 overruns, 39 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 7.5 ms over 1.0 ms (180 overruns, 6 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 9.9 ms over 1.0 ms (1044 overruns, 43 since the last line; worst 4909.4 ms)
+WARNING: budget: fluids 9.2 ms over 1.0 ms (1080 overruns, 36 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 5.1 ms over 1.0 ms (188 overruns, 8 since the last line; worst 32.0 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=32.6 s (sim 41.9 s, 3.8 s of it held by world work, wall 40 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: fluids 4.9 ms over 1.0 ms (1083 overruns, 3 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.8 ms over 1.0 ms (195 overruns, 7 since the last line; worst 32.0 ms)
+WARNING: budget: factory 2.8 ms over 1.0 ms (206 overruns, 11 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 5.5 ms over 1.0 ms (1084 overruns, 1 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 5.5 ms over 1.0 ms (215 overruns, 9 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 38.0 ms over 1.0 ms (1113 overruns, 29 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 5.3 ms over 1.0 ms (228 overruns, 13 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 12.5 ms over 1.0 ms (1149 overruns, 36 since the last line; worst 4909.4 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=37.0 s (sim 46.2 s, 4.2 s of it held by world work, wall 45 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 2.7 ms over 1.0 ms (239 overruns, 11 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 9.0 ms over 1.0 ms (1190 overruns, 41 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.1 ms over 1.0 ms (245 overruns, 6 since the last line; worst 32.0 ms)
+WARNING: budget: fluids 13.4 ms over 1.0 ms (1230 overruns, 40 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.3 ms over 1.0 ms (252 overruns, 7 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 6.0 ms over 1.0 ms (1267 overruns, 37 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 2.4 ms over 1.0 ms (262 overruns, 10 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 9.5 ms over 1.0 ms (1303 overruns, 36 since the last line; worst 4909.4 ms)
+WARNING: budget: fluids 13.6 ms over 1.0 ms (1342 overruns, 39 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 5.0 ms over 1.0 ms (270 overruns, 8 since the last line; worst 39.0 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=41.8 s (sim 51.0 s, 4.7 s of it held by world work, wall 50 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 9.1 ms over 1.0 ms (278 overruns, 8 since the last line; worst 39.0 ms)
+WARNING: budget: factory 1.7 ms over 1.0 ms (286 overruns, 8 since the last line; worst 39.0 ms)
+WARNING: budget: factory 1.9 ms over 1.0 ms (291 overruns, 5 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 14.1 ms over 1.0 ms (1367 overruns, 25 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 6.0 ms over 1.0 ms (296 overruns, 5 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 6.8 ms over 1.0 ms (1400 overruns, 33 since the last line; worst 4909.4 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=45.8 s (sim 55.0 s, 4.9 s of it held by world work, wall 55 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 8.8 ms over 1.0 ms (301 overruns, 5 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 8.9 ms over 1.0 ms (1429 overruns, 29 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.9 ms over 1.0 ms (308 overruns, 7 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 6.8 ms over 1.0 ms (1468 overruns, 39 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 15.7 ms over 1.0 ms (317 overruns, 9 since the last line; worst 39.0 ms)
+WARNING: budget: factory 8.4 ms over 1.0 ms (323 overruns, 6 since the last line; worst 39.0 ms)
+scenario: water/soak-dry heartbeat: step 3/3 'final measure at 60 s' t=50.1 s (sim 59.3 s, 5.2 s of it held by world work, wall 60 s), waiting for 60 s of fluid time after the pour
+WARNING: budget: factory 6.2 ms over 1.0 ms (329 overruns, 6 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 1.7 ms over 1.0 ms (1489 overruns, 21 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 3.1 ms over 1.0 ms (335 overruns, 6 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 1.2 ms over 1.0 ms (1535 overruns, 46 since the last line; worst 4909.4 ms)
+WARNING: budget: factory 1.6 ms over 1.0 ms (340 overruns, 5 since the last line; worst 39.0 ms)
+WARNING: budget: factory 3.1 ms over 1.0 ms (345 overruns, 5 since the last line; worst 39.0 ms)
+WARNING: budget: fluids 2.1 ms over 1.0 ms (1564 overruns, 29 since the last line; worst 4909.4 ms)
+scenario: check a water snapshot = 1 (want is true) ok
+scenario: after 60 s of fluid time: soil 0.000 L of the 25 L pour, rock 0.000 L
+scenario: metric water over the soil patch at 60 s (L of the 25 L pour) = 0 L
+scenario: metric water over the rock patch at 60 s (L of the 25 L pour) = 0 L
+scenario: check soil holds at most 15% of its pour (GUESS) = 0 (want < 3.75) ok
+scenario: check rock holds at least 30% of its pour (GUESS) = 0 (want > 7.5) FAIL
+scenario: check soil holds less than half of rock = 0 (want is true) FAIL
+scenario: water/soak-dry: step 'final measure at 60 s' done after 55.0 s sim
+scenario: water/soak-dry -> FAIL: 4 of 7 checks failed: soil holds water at 5 s (GUESS); rock holds water at 5 s (GUESS); rock holds at least 30% of its pour (GUESS) and 1 more (7 checks, 4 failed; 64.2 s sim, 64.4 s wall)
+scenario: budget weather: 1 of 3612 runs over 12.0 ms, worst 24.3 ms
+scenario: budget factory: 350 of 3612 runs over 1.0 ms, worst 39.0 ms
+scenario: budget fluids: 1574 of 3612 runs over 1.0 ms, worst 4909.4 ms
+profile: 3853 frames, mean 16.41 ms, p50 10.42, p95 45.44, p99 99.11, max 4920.35 ms; 707 over 20 ms; peak commit 2248 MB, VRAM 7060 MB
+profile: Build chunk                    9.099 ms/frame  n 4073    p50 2.388 p95 38.211 p99 76.423 max 218.609 ms
+profile: cpu:hud                        5.616 ms/frame  n 3853    p50 0.274 p95 29.465 p99 90.883 max 261.917 ms
+profile: gpu:hud                        4.864 ms/frame  n 3850    p50 0.017 p95 27.020 p99 90.883 max 262.553 ms
+profile: drawScene                      4.535 ms/frame  n 3854    p50 2.840 p95 11.360 p99 19.106 max 503.321 ms
+profile: budget: fluids                 4.499 ms/frame  n 3854    p50 0.007 p95 12.389 p99 16.066 max 4909.454 ms
+profile: gpu:fluid                      4.419 ms/frame  n 3850    p50 0.001 p95 11.360 p99 17.520 max 4905.173 ms
+profile: cpu:fluid                      4.379 ms/frame  n 3853    p50 0.009 p95 12.389 p99 16.066 max 4907.979 ms
+profile: Main pass                      2.783 ms/frame  n 3854    p50 1.420 p95 7.366 p99 13.510 max 502.773 ms
+profile: gpu:terrain                    2.238 ms/frame  n 3850    p50 3.097 p95 3.377 p99 3.377 max 12.634 ms
+profile: Shadow pass                    1.724 ms/frame  n 3854    p50 0.921 p95 5.209 p99 11.360 max 107.482 ms
+profile: cpu:shadow                     1.704 ms/frame  n 3853    p50 0.921 p95 5.209 p99 11.360 max 107.558 ms
+profile: gpu:tonemap                    1.693 ms/frame  n 3850    p50 0.274 p95 6.755 p99 14.733 max 110.870 ms
+bench: world ready after 4.25 s (1522 chunks, avg build 8.59 ms of which sampling 3.56 ms, 11 worker threads)
+WARNING: budget: farm 3.4 ms over 1.0 ms (1 overruns, 1 since the last line; worst 3.4 ms)
+bench: 6 frames in 0.1s | avg 60.0 FPS | avg 16.67 ms | worst 39.85 ms | world update 0.30 ms, draw 6.36 ms (CPU)
+bench: camera drift against the planet over the timed window: 0.00 m (#127)
+bench: gpu per frame (avg of 3855): w-sim-pre 0.00 fluid 4.43 pre-draw (uploads, updates) 0.49 clear 0.00 shadow 0.96 kick-idle 0.75 sky:luts 0.00 sky:target 0.01 sky:stars 0.01 sky 0.10 far 0.23 trees 0.00 terrain 2.24 objects 0.00 near 0.00 grass 0.10 water 0.30 3d:farm 0.00 3d:animals 0.00 3d:machines 0.00 3d:avatars 0.00 3d:instances 0.00 3d:weather 0.00 3d:waterfalls 0.00 translucent 0.00 3d:particles 0.00 draw3d 0.00 tonemap 1.70 hud 4.87 imgui 0.00 2d-flush 0.00 recorder 0.00 swap+poll 0.00 frame cap 0.00 (between frames) 0.00 fluid-read 0.00 fluid-upload 0.01 fluid-list 0.15 | total 16.37 ms
+bench: cpu per frame (avg of 3859): bench-logic 0.09 step: player, survival 0.04 step: farm 0.00 step: animals 0.01 step: weather, factory 0.41 w-sim-pre 0.00 fluid 4.38 step: fluids, waterworks 0.02 game-update 0.15 w-before 0.01 w-gpu-pump 0.01 w-rings 0.01 w-integrate 0.06 w-water 0.11 w-lod 0.48 w-preload 0.01 w-trees 0.00 world+lights 0.14 pre-draw (uploads, updates) 0.11 clear 0.05 begin-draw 0.01 shadow 1.71 kick-idle 0.04 sky:luts 0.09 sky:target 0.10 sky:stars 0.03 sky 0.05 far 0.29 trees 0.04 terrain 0.66 objects 0.01 near 0.15 grass 0.28 water 0.29 3d:farm 0.01 3d:animals 0.01 3d:machines 0.01 3d:avatars 0.00 3d:instances 0.00 3d:weather 0.00 3d:waterfalls 0.00 translucent 0.02 3d:particles 0.01 draw3d 0.01 tonemap 0.59 hud 5.62 imgui 0.09 2d-flush 0.01 recorder 0.00 swap+poll 0.04 frame cap 0.01 fluid-read 0.02 fluid-upload 0.02 fluid-list 0.03 | total 16.34 ms
+bench: terrain arena: 2779653 / 4194304 vertices, 11206626 / 25165824 indices, 444.1 chunk draws per multi-draw; uploads 1531 staged, 0 direct
+bench: material palette (#480): chunks by distinct materials: 1:642 2:589 3:274 4:22 5:2 6:4
+bench: terrain gpu: 0 blocks in 0 batches, avg batch latency 0.00 ms, GPU 0.000 ms a block (frame budget 2.0 ms); chunk build avg 8.59 ms (sampling part 3.56 ms)
+bench: streaming: 4074 requests, 4073 built, 1 skipped stale, 2 results dropped; 4047 nodes alive; frame ms p50 22.90 p95 39.85 p99 39.85, 4 frames over 20 ms
+bench: preload: 0 ring nodes, 0 built; cache: 0 nodes, 0 evicted; arena 2.7 M vertices; LOD cross-fades 0
+bench: residency (#1603): 4047 nodes alive (ring 0, cached 0); arena 2.8 / 4.2 M vertices, 11.2 / 25.2 M indices = 160 MB; commit 0 MB, VRAM 7050 MB
+bench: animals (#1633): 0 (0 simulated)
+bench: water redraws: 140 chunk water rebuilds, avg 31.55 ms on a worker, total 4417 ms; 22 full builds for water; caches 3.3 MB (#360)
+bench: water mesh phases: sampling 4213 ms, marching 237 ms, shore clip 1 ms, vertices 47 ms; 46.1% of 6367248 density samples exact (#381)
+record: /tmp/raylibgame_scenarios/20261212-100628/water/soak-dry/capture frames=905 gif=- sheet=/tmp/raylibgame_scenarios/20261212-100628/water/soak-dry/capture/sheet.png hash=454faf3927b8006b..fafbe3a8c3f47d79
+   72.487 10:07:41.345 WARN  main    [Recorder] can't write captures to //DEWEYSERVER/files/claude-media/raylib-captures: trying the next place
+scenario: results /tmp/raylibgame_scenarios/20261212-100628/water/soak-dry/results.json, capture kept: /tmp/raylibgame_scenarios/20261212-100628/water/soak-dry/capture
+bench: cave blocks: 0 on the GPU, 0 over the 64-segment limit (CPU path)
+exit 1
+(full log: /home/claude/rg-sandbox/logs/20261212-100622-s1-refs_sandbox_water-soak-dry-3681-6c36ef64.log)

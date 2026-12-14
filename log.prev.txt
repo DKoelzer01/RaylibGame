@@ -1,0 +1,125 @@
+    0.003 22:41:19.759 INFO  main    [Log] build staging 7275a5a7, pid 43052
+    0.003 22:41:19.760 INFO  main    [Log] log level INFO (compiled in from TRACE)
+    0.565 22:41:20.321 INFO  main    [GL] 4.3, NVIDIA Corporation / NVIDIA GeForce RTX 5070/PCIe/SSE2: clip control yes, buffer storage yes, DSA yes, indirect count yes, draw parameters yes, anisotropy yes (x16)
+    0.565 22:41:20.321 WARN  main    [GL] GPU: NVIDIA Corporation / NVIDIA GeForce RTX 5070/PCIe/SSE2, OpenGL 4.3.0 NVIDIA 621.14
+    0.565 22:41:20.322 INFO  main    [Shaders] parallel shader compile (KHR): compute compiles run in the background, 4 driver threads at most
+    0.634 22:41:20.390 INFO  main    [Compute] 8 compute shaders compiling in the background
+    0.716 22:41:20.472 INFO  main    [Items] 295 items, 179 recipes
+    1.403 22:41:21.159 INFO  main    [Startup] main menu scene
+    1.403 22:41:21.159 INFO  main    [Startup] world scene: terrain textures, then the world's shaders and meshes
+    2.606 22:41:22.363 INFO  main    [Terrain] 16 terrain layers (512x512) in texture array 16, detail maps 17 (313 ms)
+    2.606 22:41:22.363 INFO  main    [Scene] Loading world scene...
+    2.606 22:41:22.363 INFO  main    [Startup] rockets and stations
+    2.608 22:41:22.364 INFO  main    [Startup] scenes ready
+  229.406 22:45:09.162 INFO  main    [Worlds] terra: resources/data/worlds/terra.txt (earthlike terrain, foliage, air, sky)
+  229.407 22:45:09.163 INFO  main    [Worlds] luna: resources/data/worlds/luna.txt (airless terrain)
+  460.364 22:49:00.120 INFO  main    [World] Generating world (seed 2554, 6 definitions from resources/data/bodies.txt)...
+  460.370 22:49:00.126 INFO  t1      [Erosion] no usable bake cache at 'saves/world_34.sav.erosion' (no file): baking (seed 2907985189, key de6ccc4d38b9f1be)
+  460.453 22:49:00.209 INFO  t1      [Erosion] canyons graded (#544): 151 canyons (25 drain both ways from a divide), 371 km, 5767 corridor cells of 100 m; floors cut 63.1 m on average (up to 888 m), filled 2.0 m (up to 40 m); 0.08 s
+  487.028 22:49:26.784 INFO  t1      [Erosion] option B ponds (#2039): 897 from the routing's closed basins
+  491.766 22:49:31.522 INFO  t1      [Erosion] bake ponds by biome (#1990): Jungle 34 Savanna 46 Desert 9 Badlands 22 Forest 53 Meadow 26 Swamp 13 Taiga 76 Tundra 106 Alpine 261 Polar 43
+  498.646 22:49:38.403 INFO  t1      [Erosion] cache saved in 6.9 s
+  498.646 22:49:38.403 INFO  t1      [Erosion] baked the planet, 5324184 cells at 100 m + 24288864 at 50 m, in 31.3 s (coarse 22.6 s, faces 1.6 s): cut up to 790 m, raised up to 560 m, hash c016068cd02721da
+  498.646 22:49:38.403 INFO  t1      [Erosion] bake profile (#605): coarse 22.6 s (grid 0.00, input sampling 0.27 on 16 threads, rock 0.43, simulate 21.61 [setup 0.31, flood 9.00, glacial 0.77, stream 3.96, talus 6.02, wind 1.12]); faces 1.6 s wall, 6 at a time; summed over faces: sampling 8.14, rock 0.00, simulate 0.00 [setup 0.00, flood 0.00, glacial 0.00, stream 0.00, talus 0.00, wind 0.00], drift+ponds 0.59; final drainage 7.0 s; total 31.3 s; machine (#1914): bake thread CPU 20.0 s of 21.6 s in the coarse simulate, free RAM 19166 -> 19035 MB, 1186818 page faults
+  498.646 22:49:38.403 INFO  t1      [Erosion] 689 ponds from the bake (#360)
+  498.667 22:49:38.424 INFO  main    [World] goliath clears 6 rocks from ring rock
+  498.667 22:49:38.424 INFO  main    [World] bastion clears 11 rocks from ring rock
+  498.668 22:49:38.424 INFO  main    [World] pebble clears 7001 rocks from ring rock
+  500.541 22:49:40.297 INFO  job6    [Rivers] network built in 1.88 s (21296736 cells of 50 m)
+  500.699 22:49:40.455 INFO  main    [SceneTarget] 2560x1440, 4 samples, float depth, reverse-Z, HDR, knee tonemap
+  500.734 22:49:40.490 INFO  main    [Factory] 123 machine recipes
+  500.746 22:49:40.502 INFO  main    [TerrainGpu] readback: persistent mapped ring
+  500.746 22:49:40.502 INFO  main    [TerrainGpu] density blocks on the GPU
+  500.779 22:49:40.535 INFO  main    [Arena] draws: all listed commands (culled ones empty)
+  500.779 22:49:40.535 INFO  main    [Arena] terrain mesh arena: 4194304 vertices, 25165824 indices, GPU chunk culling
+  500.786 22:49:40.542 INFO  main    [SkyPhys] physical sky on (tint 0.35, exposure 10.0)
+  500.857 22:49:40.613 INFO  main    [Arena] uploads: persistent mapped staging ring (16 MB)
+  500.899 22:49:40.656 INFO  main    [Arena] vertices grown to 51723443
+  500.902 22:49:40.658 INFO  main    [Arena] indices grown to 310340658
+  507.592 22:49:47.348 INFO  main    [World] ready in 8.92 s (2901 meshes drawn, 50244 nodes, avg build 5.72 ms on 15 threads)
+  800.760 22:54:40.516 INFO  main    [World] saved 52 strokes to saves/world_34.sav (2 region files written)
+ 1100.763 22:59:40.519 INFO  main    [World] saved 78 strokes to saves/world_34.sav (1 region files written)
+ 1297.331 23:02:57.087 INFO  main    [Recorder] captures go to //DEWEYSERVER/files/claude-media/raylib-captures
+ 1297.339 23:02:57.095 INFO  main    [Recorder] F10 recording to //DEWEYSERVER/files/claude-media/raylib-captures/2026-11-28/230257
+ 1305.640 23:03:05.396 INFO  t2      [Recorder] recording saved: //DEWEYSERVER/files/claude-media/raylib-captures/2026-11-28/230257 (140 frames)
+ 1400.772 23:04:40.529 INFO  main    [World] saved 84 strokes to saves/world_34.sav (2 region files written)
+ 1471.051 23:05:50.807 INFO  main    [World] saved 84 strokes to saves/world_34.sav (0 region files written)
+ 1472.182 23:05:51.938 INFO  main    [World] saved 84 strokes to saves/world_34.sav (0 region files written)
+ 1500.387 23:06:20.144 INFO  main    [World] Generating world (seed 2554, 6 definitions from resources/data/bodies.txt)...
+ 1500.541 23:06:20.297 INFO  t3      [Erosion] loaded saves/Playtest 11-28 1.sav.erosion (5324184 cells, hash c016068cd02721da) in 153 ms
+ 1500.541 23:06:20.297 INFO  t3      [Erosion] 689 ponds from the bake (#360)
+ 1500.551 23:06:20.308 INFO  main    [World] goliath clears 6 rocks from ring rock
+ 1500.551 23:06:20.308 INFO  main    [World] bastion clears 11 rocks from ring rock
+ 1500.552 23:06:20.308 INFO  main    [World] pebble clears 7001 rocks from ring rock
+ 1500.678 23:06:20.434 INFO  main    [World] loaded saves/Playtest 11-28 1.sav (seed 2554)
+ 1502.438 23:06:22.194 INFO  job13   [Rivers] network built in 1.89 s (21296736 cells of 50 m)
+ 1502.472 23:06:22.228 INFO  main    [TerrainGpu] readback: persistent mapped ring
+ 1502.472 23:06:22.228 INFO  main    [TerrainGpu] density blocks on the GPU
+ 1502.546 23:06:22.303 INFO  main    [Arena] draws: all listed commands (culled ones empty)
+ 1502.546 23:06:22.303 INFO  main    [Arena] terrain mesh arena: 4194304 vertices, 25165824 indices, GPU chunk culling
+ 1502.678 23:06:22.435 INFO  main    [Arena] vertices grown to 51735763
+ 1502.681 23:06:22.437 INFO  main    [Arena] indices grown to 310414578
+ 1504.042 23:06:23.798 INFO  main    [Arena] uploads: persistent mapped staging ring (16 MB)
+ 1510.937 23:06:30.694 INFO  main    [World] ready in 10.39 s (1521 meshes drawn, 52981 nodes, avg build 6.54 ms on 15 threads)
+ 1559.885 23:07:19.641 INFO  main    [World] saved 110 strokes to saves/Playtest 11-28 1.sav (2 region files written)
+ 1561.909 23:07:21.665 INFO  main    [World] Generating world (seed 2554, 6 definitions from resources/data/bodies.txt)...
+ 1562.074 23:07:21.831 INFO  t4      [Erosion] loaded saves/Playtest 11-28 1.sav.erosion (5324184 cells, hash c016068cd02721da) in 165 ms
+ 1562.074 23:07:21.831 INFO  t4      [Erosion] 689 ponds from the bake (#360)
+ 1562.085 23:07:21.841 INFO  main    [World] goliath clears 6 rocks from ring rock
+ 1562.085 23:07:21.841 INFO  main    [World] bastion clears 11 rocks from ring rock
+ 1562.085 23:07:21.841 INFO  main    [World] pebble clears 7001 rocks from ring rock
+ 1562.219 23:07:21.976 INFO  main    [World] loaded saves/Playtest 11-28 1.sav (seed 2554)
+ 1564.057 23:07:23.813 INFO  job9    [Rivers] network built in 1.98 s (21296736 cells of 50 m)
+ 1564.169 23:07:23.925 INFO  main    [TerrainGpu] readback: persistent mapped ring
+ 1564.169 23:07:23.925 INFO  main    [TerrainGpu] density blocks on the GPU
+ 1564.197 23:07:23.953 INFO  main    [Arena] draws: all listed commands (culled ones empty)
+ 1564.197 23:07:23.953 INFO  main    [Arena] terrain mesh arena: 4194304 vertices, 25165824 indices, GPU chunk culling
+ 1564.248 23:07:24.004 INFO  main    [Arena] uploads: persistent mapped staging ring (16 MB)
+ 1564.408 23:07:24.164 INFO  main    [Arena] vertices grown to 51776243
+ 1564.410 23:07:24.166 INFO  main    [Arena] indices grown to 310657458
+ 1590.644 23:07:50.400 INFO  main    [World] ready in 28.56 s (3009 meshes drawn, 51030 nodes, avg build 8.32 ms on 15 threads)
+ 1605.771 23:08:05.528 INFO  main    [World] saved 110 strokes to saves/Playtest 11-28 1.sav (0 region files written)
+ 1641.836 23:08:41.592 INFO  main    [World] Generating world (seed 2554, 6 definitions from resources/data/bodies.txt)...
+ 1641.839 23:08:41.596 INFO  t5      [Erosion] no usable bake cache at 'saves/world.sav.erosion' (no file): baking (seed 2907985189, key de6ccc4d38b9f1be)
+ 1641.929 23:08:41.686 INFO  t5      [Erosion] canyons graded (#544): 151 canyons (25 drain both ways from a divide), 371 km, 5767 corridor cells of 100 m; floors cut 63.1 m on average (up to 888 m), filled 2.0 m (up to 40 m); 0.09 s
+ 1670.730 23:09:10.487 INFO  t5      [Erosion] option B ponds (#2039): 897 from the routing's closed basins
+ 1675.687 23:09:15.444 INFO  t5      [Erosion] bake ponds by biome (#1990): Jungle 34 Savanna 46 Desert 9 Badlands 22 Forest 53 Meadow 26 Swamp 13 Taiga 76 Tundra 106 Alpine 261 Polar 43
+ 1682.744 23:09:22.501 INFO  t5      [Erosion] cache saved in 7.1 s
+ 1682.744 23:09:22.501 INFO  t5      [Erosion] baked the planet, 5324184 cells at 100 m + 24288864 at 50 m, in 33.7 s (coarse 24.7 s, faces 1.7 s): cut up to 790 m, raised up to 560 m, hash c016068cd02721da
+ 1682.744 23:09:22.501 INFO  t5      [Erosion] bake profile (#605): coarse 24.7 s (grid 0.00, input sampling 0.29 on 16 threads, rock 0.44, simulate 23.67 [setup 0.35, flood 10.05, glacial 0.79, stream 4.58, talus 6.28, wind 1.19]); faces 1.7 s wall, 6 at a time; summed over faces: sampling 8.35, rock 0.00, simulate 0.00 [setup 0.00, flood 0.00, glacial 0.00, stream 0.00, talus 0.00, wind 0.00], drift+ponds 0.61; final drainage 7.3 s; total 33.7 s; machine (#1914): bake thread CPU 22.0 s of 23.7 s in the coarse simulate, free RAM 18541 -> 18450 MB, 1172219 page faults
+ 1682.744 23:09:22.501 INFO  t5      [Erosion] 689 ponds from the bake (#360)
+ 1682.754 23:09:22.511 INFO  main    [World] goliath clears 6 rocks from ring rock
+ 1682.754 23:09:22.511 INFO  main    [World] bastion clears 11 rocks from ring rock
+ 1682.754 23:09:22.511 INFO  main    [World] pebble clears 7001 rocks from ring rock
+ 1684.696 23:09:24.452 INFO  job14   [Rivers] network built in 1.95 s (21296736 cells of 50 m)
+ 1684.870 23:09:24.626 INFO  main    [TerrainGpu] readback: persistent mapped ring
+ 1684.870 23:09:24.626 INFO  main    [TerrainGpu] density blocks on the GPU
+ 1684.894 23:09:24.651 INFO  main    [Arena] draws: all listed commands (culled ones empty)
+ 1684.894 23:09:24.651 INFO  main    [Arena] terrain mesh arena: 4194304 vertices, 25165824 indices, GPU chunk culling
+ 1684.970 23:09:24.727 INFO  main    [Arena] uploads: persistent mapped staging ring (16 MB)
+ 1685.043 23:09:24.799 INFO  main    [Arena] vertices grown to 51723443
+ 1685.045 23:09:24.802 INFO  main    [Arena] indices grown to 310340658
+ 1692.523 23:09:32.279 INFO  main    [World] ready in 9.77 s (2901 meshes drawn, 51249 nodes, avg build 6.36 ms on 15 threads)
+ 1692.880 23:09:32.636 INFO  main    [Menu] cancel: the "Stop loading?" dialog opened
+ 1699.779 23:09:39.536 INFO  main    [Menu] cancel: confirmed (Stop loading?)
+ 2240.720 23:18:40.477 INFO  main    [World] Generating world (seed 2554, 6 definitions from resources/data/bodies.txt)...
+ 2240.881 23:18:40.638 INFO  t6      [Erosion] loaded saves/Playtest 11-28 1.sav.erosion (5324184 cells, hash c016068cd02721da) in 160 ms
+ 2240.881 23:18:40.638 INFO  t6      [Erosion] 689 ponds from the bake (#360)
+ 2240.891 23:18:40.647 INFO  main    [World] goliath clears 6 rocks from ring rock
+ 2240.891 23:18:40.648 INFO  main    [World] bastion clears 11 rocks from ring rock
+ 2240.891 23:18:40.648 INFO  main    [World] pebble clears 7001 rocks from ring rock
+ 2240.900 23:18:40.656 INFO  main    [World] loaded saves/Playtest 11-28 1.sav (seed 2554)
+ 2242.791 23:18:42.547 INFO  job12   [Rivers] network built in 1.91 s (21296736 cells of 50 m)
+ 2242.948 23:18:42.704 INFO  main    [World] saved 110 strokes to saves/Playtest 11-28 1.sav (0 region files written)
+ 2242.963 23:18:42.720 INFO  main    [TerrainGpu] readback: persistent mapped ring
+ 2242.963 23:18:42.720 INFO  main    [TerrainGpu] density blocks on the GPU
+ 2242.978 23:18:42.734 INFO  main    [Arena] draws: all listed commands (culled ones empty)
+ 2242.978 23:18:42.734 INFO  main    [Arena] terrain mesh arena: 4194304 vertices, 25165824 indices, GPU chunk culling
+ 2243.049 23:18:42.806 INFO  main    [Arena] uploads: persistent mapped staging ring (16 MB)
+ 2243.156 23:18:42.913 INFO  main    [Arena] vertices grown to 51737523
+ 2243.158 23:18:42.915 INFO  main    [Arena] indices grown to 310425138
+ 2252.693 23:18:52.449 INFO  main    [World] ready in 11.80 s (2988 meshes drawn, 51125 nodes, avg build 8.42 ms on 15 threads)
+ 2542.899 23:23:42.655 INFO  main    [World] saved 165 strokes to saves/Playtest 11-28 1.sav (3 region files written)
+ 2835.780 23:28:35.537 INFO  main    [World] saved 174 strokes to saves/Playtest 11-28 1.sav (2 region files written)
+ 2836.899 23:28:36.655 INFO  main    [Main] main loop ended: Exit chosen (or a test or server stop)
+ 2837.192 23:28:36.949 INFO  main    [Log] process exit (exit() or the end of main)
