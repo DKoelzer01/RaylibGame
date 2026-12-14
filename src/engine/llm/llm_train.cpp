@@ -355,6 +355,50 @@ static void TrainMatVecGradT(const LlmMat& w, const float* dy, float* dx) {
     }
 }
 
+static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uint32_t l, const LlmTrainLayerCache& lc, size_t t, const float* dhOut, float* dx, LlmTrainGrads* grads) {
+    const uint32_t H = m.hidden;
+    const uint32_t F = m.ffn;
+    const LlmLayer& layer = m.layers[l];
+    const float* ph = lc.hAttn.data() + t * H;
+    const float* pxf = lc.xf.data() + t * H;
+    const float* pg = lc.g.data() + t * F;
+    const float* pu = lc.u.data() + t * F;
+    const float* pa = lc.a.data() + t * F;
+    std::vector<float> ddn(H);
+    for (uint32_t i = 0; i < H; ++i) ddn[i] = m.residScale * dhOut[i];
+    std::vector<float> dA(F, 0.0f);
+    {
+        const LlmTrainMat& m6 = st.layers[l][6];
+        std::vector<float> ga6(m6.a.size(), 0.0f), gb6(m6.b.size(), 0.0f);
+        TrainLoraGrad(m6, st.scale, pa, ddn.data(), dA.data(), ga6.data(), gb6.data());
+        TrainMatVecGradT(layer.down, ddn.data(), dA.data());
+        if (grads != nullptr) { for (size_t i = 0; i < ga6.size(); ++i) grads->layers[l][6].ga[i] += ga6[i]; for (size_t i = 0; i < gb6.size(); ++i) grads->layers[l][6].gb[i] += gb6[i]; }
+    }
+    std::vector<float> dg(F), du(F);
+    for (uint32_t i = 0; i < F; ++i) {
+        float sg = 1.0f / (1.0f + expf(-pg[i]));
+        dg[i] = dA[i] * pu[i] * sg * (1.0f + pg[i] * (1.0f - sg));
+        du[i] = dA[i] * pg[i] * sg;
+    }
+    std::vector<float> dxf(H, 0.0f);
+    {
+        const LlmTrainMat& m4 = st.layers[l][4];
+        std::vector<float> ga4(m4.a.size(), 0.0f), gb4(m4.b.size(), 0.0f);
+        TrainLoraGrad(m4, st.scale, pxf, dg.data(), dxf.data(), ga4.data(), gb4.data());
+        TrainMatVecGradT(layer.gate, dg.data(), dxf.data());
+        if (grads != nullptr) { for (size_t i = 0; i < ga4.size(); ++i) grads->layers[l][4].ga[i] += ga4[i]; for (size_t i = 0; i < gb4.size(); ++i) grads->layers[l][4].gb[i] += gb4[i]; }
+    }
+    {
+        const LlmTrainMat& m5 = st.layers[l][5];
+        std::vector<float> ga5(m5.a.size(), 0.0f), gb5(m5.b.size(), 0.0f);
+        TrainLoraGrad(m5, st.scale, pxf, du.data(), dxf.data(), ga5.data(), gb5.data());
+        TrainMatVecGradT(layer.up, du.data(), dxf.data());
+        if (grads != nullptr) { for (size_t i = 0; i < ga5.size(); ++i) grads->layers[l][5].ga[i] += ga5[i]; for (size_t i = 0; i < gb5.size(); ++i) grads->layers[l][5].gb[i] += gb5[i]; }
+    }
+    for (uint32_t i = 0; i < H; ++i) dx[i] += dhOut[i];
+    TrainRmsNormGrad(ph, layer.ffnNorm.data(), H, m.eps, dxf.data(), dx, nullptr);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
@@ -563,5 +607,176 @@ TEST(LlmTrain, MatVecGradTHand) {
     TrainMatVecGradT(w, dy, dx);
     const float dxExp2[3] = {3.6f, 9.2f, 10.3f};
     for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp2[i]) << "dx[" << i << "]";
+}
+
+TEST(LlmTrain, FfnHalfFiniteDiff) {
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // LCG over one stream: x = x*6364136223846793005 + 1442695040888963407, then AMP * int32(x>>33) / 2^31.
+    uint64_t x = 12345;
+    auto draw = [&x](float amp) -> float {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        return amp * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+    };
+    // Every B starts at zero, which would hide the adapter entirely: fill all of them, AMP 0.005.
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            for (size_t i = 0; i < mat.b.size(); ++i) mat.b[i] = draw(0.005f);
+        }
+    }
+    const uint32_t H = model.hidden, F = model.ffn;
+    const LlmLayer& layer = model.layers[0];
+    std::vector<float> h(H), dhOut(H);
+    for (uint32_t i = 0; i < H; ++i) h[i] = draw(0.2f);
+    for (uint32_t i = 0; i < H; ++i) dhOut[i] = draw(0.2f);
+
+    // Float cache, built once unperturbed exactly as the forward FFN block does: norm, gate, up, SiLU*a.
+    LlmTrainLayerCache lc;
+    lc.hAttn.assign(H, 0.0f);
+    lc.xf.assign(H, 0.0f);
+    lc.g.assign(F, 0.0f);
+    lc.u.assign(F, 0.0f);
+    lc.a.assign(F, 0.0f);
+    for (uint32_t i = 0; i < H; ++i) lc.hAttn[i] = h[i];
+    std::vector<float> xn(H);
+    Llm_RmsNorm(lc.hAttn.data(), layer.ffnNorm.data(), H, model.eps, xn.data());
+    for (uint32_t i = 0; i < H; ++i) lc.xf[i] = xn[i];
+    Llm_MatVec(layer.gate, kLlmPathRef, xn.data(), lc.g.data());
+    TrainLoraFwd(st.layers[0][4], st.scale, xn.data(), lc.g.data());
+    Llm_MatVec(layer.up, kLlmPathRef, xn.data(), lc.u.data());
+    TrainLoraFwd(st.layers[0][5], st.scale, xn.data(), lc.u.data());
+    for (uint32_t i = 0; i < F; ++i) lc.a[i] = Llm_Silu(lc.g[i]) * lc.u[i];
+
+    std::vector<float> dx(H, 0.0f);
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    TrainFfnHalfBackward(model, st, 0, lc, 0, dhOut.data(), dx.data(), &grads);
+
+    // Double replica of Llm_TrainForward's FFN block (same file order and slots): float dies to roundoff at these
+    // sizes, so every accumulator is double and only the reads of the float weights/inputs are cast.
+    auto lossD = [&](const float* hh, const LlmTrainState& su) -> double {
+        std::vector<double> hd(H), xnd(H), gate(F), up(F), ad(F), dn(H), hOutD(H);
+        for (uint32_t i = 0; i < H; ++i) hd[i] = static_cast<double>(hh[i]);
+        double ss = 0.0;
+        for (uint32_t i = 0; i < H; ++i) ss += hd[i] * hd[i];
+        const double r0 = 1.0 / sqrt(ss / static_cast<double>(H) + static_cast<double>(model.eps));
+        for (uint32_t i = 0; i < H; ++i) xnd[i] = hd[i] * r0 * static_cast<double>(layer.ffnNorm[i]);
+        auto matVec = [](const LlmMat& w, const std::vector<double>& x, std::vector<double>& y) {
+            std::vector<float> row(w.rowLen);
+            for (uint64_t r = 0; r < w.rows; ++r) {
+                Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+                double acc = 0.0;
+                for (uint64_t i = 0; i < w.rowLen; ++i) acc += static_cast<double>(row[i]) * x[static_cast<size_t>(i)];
+                y[static_cast<size_t>(r)] = acc;
+            }
+        };
+        auto lora = [](const LlmTrainMat& mm, float scale, const std::vector<double>& x, std::vector<double>& y) {
+            std::vector<double> t(mm.rank);
+            for (uint32_t i = 0; i < mm.rank; ++i) {
+                double acc = 0.0;
+                for (uint32_t c = 0; c < mm.inDim; ++c) acc += static_cast<double>(mm.a[static_cast<size_t>(i) * mm.inDim + c]) * x[c];
+                t[i] = acc;
+            }
+            for (uint32_t o = 0; o < mm.outDim; ++o) {
+                double acc = 0.0;
+                for (uint32_t i = 0; i < mm.rank; ++i) acc += static_cast<double>(mm.b[static_cast<size_t>(o) * mm.rank + i]) * t[i];
+                y[o] += static_cast<double>(scale) * acc;
+            }
+        };
+        matVec(layer.gate, xnd, gate);
+        lora(su.layers[0][4], su.scale, xnd, gate);
+        matVec(layer.up, xnd, up);
+        lora(su.layers[0][5], su.scale, xnd, up);
+        for (uint32_t i = 0; i < F; ++i) ad[i] = gate[i] / (1.0 + exp(-gate[i])) * up[i];
+        matVec(layer.down, ad, dn);
+        lora(su.layers[0][6], su.scale, ad, dn);
+        for (uint32_t i = 0; i < H; ++i) hOutD[i] = hd[i] + static_cast<double>(model.residScale) * dn[i];
+        double sum = 0.0;
+        for (uint32_t i = 0; i < H; ++i) sum += static_cast<double>(dhOut[i]) * hOutD[i];
+        return sum;
+    };
+
+    // Richardson over two central differences: fdR = (4*fd(1e-3) - fd(2e-3)) / 3 cancels the O(h^2) term.
+    // 1. dx against lossD over perturbed copies of h.
+    for (uint32_t j = 0; j < H; ++j) {
+        std::vector<float> hp = h, hm = h;
+        hp[j] += 2e-3f;
+        hm[j] -= 2e-3f;
+        const double fd1 = (lossD(hp.data(), st) - lossD(hm.data(), st)) / (2.0 * 2e-3);
+        hp[j] = h[j] + 1e-3f;
+        hm[j] = h[j] - 1e-3f;
+        const double fd2 = (lossD(hp.data(), st) - lossD(hm.data(), st)) / (2.0 * 1e-3);
+        const double fdR = (4.0 * fd2 - fd1) / 3.0;
+        EXPECT_NEAR(dx[j], fdR, 5e-3 * (1.0 + fabs(fdR)))
+            << "dx[" << j << "] analytic " << dx[j] << " fd1 " << fd1 << " fd2 " << fd2;
+    }
+    // 2. Slot 4/5/6 ga/gb: perturb one weight at a time, lossD over the unperturbed h, restore.
+    for (uint32_t slot = 4; slot <= 6; ++slot) {
+        LlmTrainMat& mm = st.layers[0][slot];
+        for (size_t k : {size_t(0), mm.a.size() / 2, mm.a.size() - 1}) {
+            const float sv = mm.a[k];
+            mm.a[k] = sv + 2e-3f;
+            const double lp = lossD(h.data(), st);
+            mm.a[k] = sv - 2e-3f;
+            const double lm = lossD(h.data(), st);
+            mm.a[k] = sv;
+            const double fd1 = (lp - lm) / (2.0 * 2e-3);
+            mm.a[k] = sv + 1e-3f;
+            const double hp2 = lossD(h.data(), st);
+            mm.a[k] = sv - 1e-3f;
+            const double hm2 = lossD(h.data(), st);
+            mm.a[k] = sv;
+            const double fd2 = (hp2 - hm2) / (2.0 * 1e-3);
+            const double fdR = (4.0 * fd2 - fd1) / 3.0;
+            EXPECT_NEAR(grads.layers[0][slot].ga[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " ga[" << k << "] analytic " << grads.layers[0][slot].ga[k]
+                << " fd1 " << fd1 << " fd2 " << fd2;
+        }
+        for (size_t k : {size_t(0), mm.b.size() / 2, mm.b.size() - 1}) {
+            const float sv = mm.b[k];
+            mm.b[k] = sv + 2e-3f;
+            const double lp = lossD(h.data(), st);
+            mm.b[k] = sv - 2e-3f;
+            const double lm = lossD(h.data(), st);
+            mm.b[k] = sv;
+            const double fd1 = (lp - lm) / (2.0 * 2e-3);
+            mm.b[k] = sv + 1e-3f;
+            const double hp2 = lossD(h.data(), st);
+            mm.b[k] = sv - 1e-3f;
+            const double hm2 = lossD(h.data(), st);
+            mm.b[k] = sv;
+            const double fd2 = (hp2 - hm2) / (2.0 * 1e-3);
+            const double fdR = (4.0 * fd2 - fd1) / 3.0;
+            EXPECT_NEAR(grads.layers[0][slot].gb[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k]
+                << " fd1 " << fd1 << " fd2 " << fd2;
+        }
+    }
+
+    // 3. Closed-form gb6 (weights restored): gb[o*rank+i] = residScale * scale * dhOut[o] * dot(A row i, a).
+    for (uint32_t o = 0; o < H; ++o) {
+        for (uint32_t i = 0; i < st.rank; ++i) {
+            double t6 = 0.0;
+            for (uint32_t c = 0; c < F; ++c) t6 += static_cast<double>(st.layers[0][6].a[static_cast<size_t>(i) * F + c]) * static_cast<double>(lc.a[c]);
+            const double closed = static_cast<double>(model.residScale) * static_cast<double>(st.scale) * static_cast<double>(dhOut[o]) * t6;
+            EXPECT_NEAR(grads.layers[0][6].gb[static_cast<size_t>(o) * st.rank + i], closed, 1e-3 * (1.0 + fabs(closed)))
+                << "gb6[" << o << "," << i << "]";
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
