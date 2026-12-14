@@ -114,6 +114,19 @@ namespace {
     double generationStart = -1.0; // GetTime() when a (re)generation started; <0 once reported
     double buildMsTotal = 0.0, sampleMsTotal = 0.0;
     long buildCount = 0;
+    long long gWorldFrame = 0; // (#1389) incremented once per worldUpdate
+    constexpr int kEditUploadsPerFrame = 4; // GUESS (#1389): keeps the edit share ~1 ms
+    constexpr long long kEditUploadStarveFrames = 8; // (#1389) waited longer: cap no longer applies
+    struct EditUploadBudget {
+        int used = 0;
+        bool Take(const ChunkMeshData& d) {
+            if (d.priority >= 0.0f || generationStart >= 0.0) return true; // streaming, ring, generation
+            if (gWorldFrame - d.queuedFrame > kEditUploadStarveFrames) return true;
+            if (used >= kEditUploadsPerFrame) return false;
+            ++used;
+            return true;
+        }
+    };
 
     JobSystem& Jobs() {
         if (!jobs) { jobs = std::make_unique<JobSystem>(); jobs->setBackgroundFrom(kBackgroundPriority); } // ring builds are background (#296)
@@ -1933,6 +1946,7 @@ static void UpdateWater(Scene& world) {
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
+    ++gWorldFrame;
     GpuTimer_CpuMark("w-before");
     TerrainGpu_SetBackground(kBackgroundPriority, !gPreloadUrgent); // preload-ring blocks: gently, except during the spawn preload
     {   // (#1122) New GPU density batches by the frame time: both slots while frames are quick, one past 7 ms, one every other
@@ -1986,7 +2000,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
-        for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
+        for (ChunkMeshData& r : results) { r.queuedFrame = gWorldFrame; pendingUploads.push_back(std::move(r)); }
         results.clear();
     }
 
@@ -2022,12 +2036,14 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // GPU uploads are the only main-thread cost; cap them per frame so streaming never hitches.
     const auto t0 = std::chrono::steady_clock::now();
     int uploads = 0;
+    EditUploadBudget editBudget;
     // Preload-ring results (ranked last) get at most 1 ms of it outside the spawn preload: spare time only (#296).
     const float backgroundBudgetMs = gPreloadUrgent ? uploadBudgetMs : std::min(uploadBudgetMs, 1.0f);
     std::vector<size_t> done;
     for (size_t idx : pick) {
         const float elapsed = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (uploads > 0 && pendingUploads[idx].priority >= kBackgroundPriority && elapsed > backgroundBudgetMs) break;
+        if (!editBudget.Take(pendingUploads[idx])) continue;
         const auto u0 = std::chrono::steady_clock::now();
         IntegrateResult(pendingUploads[idx]);
         gUploadMaxMs = std::max(gUploadMaxMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count());
@@ -3971,5 +3987,42 @@ TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
     EXPECT_EQ(0L, s.grassBlockerRebuilds);
     EXPECT_EQ(0L, s.grassBlockerCells);
     EXPECT_EQ(0L, s.grassBlockerRemeshes);
+}
+
+// (#1389) The per-frame edit cap: streaming and generation pass, starved edits pass, fresh edits stop at the cap.
+TEST(EditUploadBudget, CapsEditUploadsPerFrameExemptsStarvedAndStreaming) {
+    const double savedGen = generationStart;
+    const long long savedFrame = gWorldFrame;
+    gWorldFrame = 1000;
+    generationStart = -1.0;
+    ChunkMeshData edit;
+    edit.priority = -1.0f;
+    edit.queuedFrame = 1000;
+    ChunkMeshData stream;
+    stream.priority = 0.5f;
+    {
+        EditUploadBudget b;
+        int passed = 0;
+        for (int i = 0; i < 2 * kEditUploadsPerFrame + 4; ++i) passed += b.Take(edit) ? 1 : 0;
+        EXPECT_EQ(kEditUploadsPerFrame, passed);
+        EXPECT_TRUE(b.Take(stream));
+    }
+    {
+        edit.queuedFrame = gWorldFrame - (kEditUploadStarveFrames + 1);
+        EditUploadBudget b;
+        int passed = 0;
+        for (int i = 0; i < kEditUploadsPerFrame + 4; ++i) passed += b.Take(edit) ? 1 : 0;
+        EXPECT_EQ(kEditUploadsPerFrame + 4, passed);
+    }
+    {
+        generationStart = 1.0;
+        edit.queuedFrame = gWorldFrame;
+        EditUploadBudget b;
+        int passed = 0;
+        for (int i = 0; i < kEditUploadsPerFrame + 2; ++i) passed += b.Take(edit) ? 1 : 0;
+        EXPECT_EQ(kEditUploadsPerFrame + 2, passed);
+    }
+    generationStart = savedGen;
+    gWorldFrame = savedFrame;
 }
 #endif
