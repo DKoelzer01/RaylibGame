@@ -4,6 +4,7 @@
 // resources/data/townquests.txt. Pure logic: no raylib, no GL, no world queries.
 
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <vector>
@@ -26,3 +27,12 @@ enum class TownQuestState { None = 0, Accepted = 1, Completed = 2 };
 int TownQuests_TemplateCount(); // how many templates loaded (tests run from the repo root)
 std::vector<TownQuestOffer> TownQuests_Offers(const std::string& town, int tier,
     const std::string& region, uint64_t seed, bool escortAvailable);
+
+// Per-player in-memory quest state (host-authoritative; nothing is saved yet).
+TownQuestState TownQuests_State(const std::string& uuid, const std::string& questId);
+int TownQuests_Progress(const std::string& uuid, const std::string& questId);
+bool TownQuests_Accept(const std::string& uuid, const TownQuest& q);
+void TownQuests_ProgressAdd(const std::string& uuid, const TownQuest& q, int n);
+bool TownQuests_Complete(const std::string& uuid, const TownQuest& q,
+    const std::function<void(const TownQuest&)>& pay);
+void TownQuests_Reset();

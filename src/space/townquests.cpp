@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm> // std::min, std::find
+#include <map>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,13 @@ namespace {
     };
     std::vector<Template> templates;
     bool loaded = false;
+
+    struct QuestState {
+        TownQuestState state = TownQuestState::None;
+        int progress = 0;
+    };
+    // Player uuid -> quest id -> state (host-authoritative, in-memory only)
+    std::map<std::string, std::map<std::string, QuestState>> state_;
 
     // Split on sep and trim every field (spaces, tabs and line ends): the data files are hand-edited.
     std::vector<std::string> Split(const std::string& s, char sep) {
@@ -100,6 +108,57 @@ std::vector<TownQuestOffer> TownQuests_Offers(const std::string& town, int tier,
         out.push_back(o);
     }
     return out;
+}
+
+TownQuestState TownQuests_State(const std::string& uuid, const std::string& questId) {
+    auto pU = state_.find(uuid);
+    if (pU == state_.end()) return TownQuestState::None;
+    auto pQ = pU->second.find(questId);
+    if (pQ == pU->second.end()) return TownQuestState::None;
+    return pQ->second.state;
+}
+
+int TownQuests_Progress(const std::string& uuid, const std::string& questId) {
+    auto pU = state_.find(uuid);
+    if (pU == state_.end()) return 0;
+    auto pQ = pU->second.find(questId);
+    if (pQ == pU->second.end()) return 0;
+    return pQ->second.progress;
+}
+
+bool TownQuests_Accept(const std::string& uuid, const TownQuest& q) {
+    if (uuid.empty() || q.id.empty()) return false;
+    auto& quests = state_[uuid];
+    if (quests.count(q.id)) return false; // already Accepted or Completed
+    quests[q.id] = { TownQuestState::Accepted, 0 };
+    return true;
+}
+
+void TownQuests_ProgressAdd(const std::string& uuid, const TownQuest& q, int n) {
+    auto pU = state_.find(uuid);
+    if (pU == state_.end()) return;
+    auto pQ = pU->second.find(q.id);
+    if (pQ == pU->second.end() || pQ->second.state != TownQuestState::Accepted) return;
+    if (n <= 0) return;
+    if (q.count >= 1) {
+        pQ->second.progress = std::min(pQ->second.progress + n, q.count);
+    }
+}
+
+bool TownQuests_Complete(const std::string& uuid, const TownQuest& q,
+    const std::function<void(const TownQuest&)>& pay) {
+    auto pU = state_.find(uuid);
+    if (pU == state_.end()) return false;
+    auto pQ = pU->second.find(q.id);
+    if (pQ == pU->second.end() || pQ->second.state != TownQuestState::Accepted) return false;
+    if (q.count < 1 || pQ->second.progress < q.count) return false;
+    pQ->second.state = TownQuestState::Completed;
+    pay(q); // exactly once, on success only
+    return true;
+}
+
+void TownQuests_Reset() {
+    state_.clear();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -198,5 +257,78 @@ TEST(TownQuests, OfferCapScalesWithTier) {
     };
     EXPECT_EQ(countLive(TownQuests_Offers("t", 1, "forest", 1, true)), 3);
     EXPECT_EQ(countLive(TownQuests_Offers("t", 6, "forest", 1, true)), 6);
+}
+
+TEST(TownQuests, AcceptProgressComplete) {
+    TownQuests_Reset();
+    const auto offers = TownQuests_Offers("t", 1, "forest", 1, true);
+    ASSERT_FALSE(offers.empty());
+    const TownQuest q = offers[0].quest;
+    ASSERT_GE(q.count, 8);
+
+    EXPECT_EQ(TownQuests_State("u1", q.id), TownQuestState::None);
+    EXPECT_TRUE(TownQuests_Accept("u1", q));
+    EXPECT_FALSE(TownQuests_Accept("u1", q));
+    EXPECT_EQ(TownQuests_State("u1", q.id), TownQuestState::Accepted);
+    EXPECT_EQ(TownQuests_Progress("u1", q.id), 0);
+
+    TownQuests_ProgressAdd("u1", q, 3);
+    EXPECT_EQ(TownQuests_Progress("u1", q.id), 3);
+    TownQuests_ProgressAdd("u1", q, q.count * 100); // far past the requirement: clamp to q.count
+    EXPECT_EQ(TownQuests_Progress("u1", q.id), q.count);
+
+    int payCount = 0;
+    TownQuest paidQuest;
+    bool payCalled = false;
+    EXPECT_TRUE(TownQuests_Complete("u1", q, [&](const TownQuest& paid) {
+        ++payCount;
+        paidQuest = paid;
+        payCalled = true;
+    }));
+    EXPECT_EQ(payCount, 1);
+    EXPECT_TRUE(payCalled);
+    EXPECT_EQ(paidQuest.id, q.id);
+    EXPECT_EQ(TownQuests_State("u1", q.id), TownQuestState::Completed);
+
+    EXPECT_FALSE(TownQuests_Complete("u1", q, [&](const TownQuest&) { ++payCount; }));
+    EXPECT_EQ(payCount, 1);
+    TownQuests_ProgressAdd("u1", q, 1);
+    EXPECT_EQ(TownQuests_Progress("u1", q.id), q.count);
+
+    EXPECT_TRUE(TownQuests_Accept("u2", q));
+    TownQuests_ProgressAdd("u2", q, 1);
+    EXPECT_FALSE(TownQuests_Complete("u2", q, [](const TownQuest&) {}));
+    EXPECT_EQ(TownQuests_State("u2", q.id), TownQuestState::Accepted);
+}
+
+TEST(TownQuests, StateIsPerPlayer) {
+    TownQuests_Reset();
+    const auto offers = TownQuests_Offers("t", 1, "forest", 1, true);
+    ASSERT_FALSE(offers.empty());
+    const TownQuest q = offers[0].quest;
+    ASSERT_GE(q.count, 3);
+
+    EXPECT_TRUE(TownQuests_Accept("u1", q));
+    EXPECT_TRUE(TownQuests_Accept("u2", q));
+    TownQuests_ProgressAdd("u1", q, q.count); // u1 alone reaches the requirement
+
+    EXPECT_TRUE(TownQuests_Complete("u1", q, [](const TownQuest&) {}));
+    EXPECT_EQ(TownQuests_State("u2", q.id), TownQuestState::Accepted);
+    EXPECT_EQ(TownQuests_Progress("u2", q.id), 0);
+}
+
+TEST(TownQuests, ResetClearsState) {
+    TownQuests_Reset();
+    const auto offers = TownQuests_Offers("t", 1, "forest", 1, true);
+    ASSERT_FALSE(offers.empty());
+    const TownQuest q = offers[0].quest;
+
+    TownQuests_Accept("u1", q);
+    TownQuests_ProgressAdd("u1", q, 2);
+    TownQuests_Reset();
+
+    EXPECT_EQ(TownQuests_State("u1", q.id), TownQuestState::None);
+    EXPECT_EQ(TownQuests_Progress("u1", q.id), 0);
+    EXPECT_TRUE(TownQuests_Accept("u1", q));
 }
 #endif
