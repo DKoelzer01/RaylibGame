@@ -485,7 +485,13 @@ TEST(SweScenes, E_WaterfallIntoPool) {
 std::unique_ptr<Scene> SceneF() {
     Config c2 = Cfg2(70, 8);
     c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
-    auto sc = std::make_unique<Scene>("F-river-into-cave", c2, Cfg3(10, 8, 6), 25, 0);
+    Config3 c3 = Cfg3(10, 8, 6);
+    if (const char* v = std::getenv("SWE_F_AB")) {                // TEMP A/B (pass 3)
+        if (std::strchr(v, 'm')) c3.seamMomentum = false;
+        if (std::strchr(v, 'f')) c3.manningE4 = 0;
+        if (std::strchr(v, 'n')) c2.manningE4 = 0;
+    }
+    auto sc = std::make_unique<Scene>("F-river-into-cave", c2, c3, 25, 0);
     for (int j = 0; j < 8; ++j)
         for (int i = 0; i < 70; ++i) sc->g.setBedUm(i, j, 3000000);
     BlockOut(sc->g, 25, 0, 10, 8);
