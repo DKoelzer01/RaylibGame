@@ -1122,7 +1122,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear();
     ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot
     std::vector<const ConduitRun*> runs;
-    for (const ConduitRun& r : L.belts) if (r.kind == ConduitKind::Belt && r.points.size() >= 2) runs.push_back(&r);
+    for (const ConduitRun& r : L.belts) if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && r.points.size() >= 2) runs.push_back(&r);
     std::stable_sort(runs.begin(), runs.end(), [](const ConduitRun* a, const ConduitRun* b) { return a->id < b->id; });
     for (const ConduitRun* r : runs) {
         const ConduitMaterial* mat = Conduit_Materials().find(r->material);
@@ -1158,7 +1158,9 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
     }
     auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) {
-        for (const auto& [p, mi] : ports) if (Conduit_EndAtPort(run, end, next, p)) return mi;
+        for (const auto& [p, mi] : ports) {
+            if (run.kind == ConduitKind::Tube ? Conduit_BeltEndAtPort(end, next, p) : Conduit_EndAtPort(run, end, next, p)) return mi;
+        }
         return -1;
     };
     ps.beltsInto.assign(ps.machines.size(), {});
@@ -6547,6 +6549,35 @@ TEST(Factory, AChestLoadsABeltThatFeedsAnotherChest) {
     run(h1);
     run(h2);
     EXPECT_EQ(h1, h2);
+    MbReset();
+}
+
+TEST(Factory, ATubeRunCarriesItemsLikeABelt) { // (#1695) a tube run carries items like a belt run
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    const ConduitMaterial* mat = Conduit_Materials().find("tube");
+    ASSERT_NE(mat, nullptr) << "conduits.txt declares the tube material";
+    ASSERT_GE(mat->speed, 1);
+    ConduitRun tube = kBelt1; // the two-chest run (6, 0, 4) to (32, 0, 4)
+    tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { tube }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 1u) << "a tube run is a belt line (#1695)";
+    EXPECT_EQ(ps.belts[0].end, BeltEnd::Sink);
+    EXPECT_EQ(ps.belts[0].sink, ps.byPart.at(1));
+    EXPECT_EQ(ps.belts[0].speed, mat->speed) << "the line runs at the tube material's speed";
+    Machine& a = ps.machines[ps.byPart.at(0)];
+    Machine& b = ps.machines[ps.byPart.at(1)];
+    AddItems(a.in.data(), kChestSlots, stone, 10);
+    long long made = 0; int active = 0;
+    TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(a.in.data(), kChestSlots, stone), 9);
+    EXPECT_EQ(OnBelts(ps), 1);
+    for (int t = 0; t < 300; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(a.in.data(), kChestSlots, stone), 0);
+    EXPECT_EQ(OnBelts(ps), 0);
+    EXPECT_EQ(CountItems(b.in.data(), kChestSlots, stone), 10) << "every stone arrived";
     MbReset();
 }
 
