@@ -1069,4 +1069,77 @@ TEST(Gear, UniquesTextRejects) {
     EXPECT_EQ(Gear_Uniques().size(), 2u);
     EXPECT_EQ(Gear_Sets().size(), 2u);
 }
+
+TEST(Gear, UniquesDefaultFilesLoad) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(Gear_LoadUniques());
+
+    EXPECT_EQ(Gear_Uniques().size(), 7u);
+    EXPECT_EQ(Gear_Sets().size(), 3u);
+
+    // Every unique: mods non-empty; caps, set, and kinds coverage
+    for (const GearUnique& u : Gear_Uniques()) {
+        EXPECT_FALSE(u.mods.empty());
+        for (const GearAffix& m : u.mods) {
+            const GearRow* r = Gear_Row(m.id);
+            ASSERT_TRUE(r != nullptr);
+            EXPECT_TRUE(r->live);
+            EXPECT_TRUE(m.milli <= (int)(std::max(r->hi0, r->hi7) * 1000.0 * GearTune::kMaxOver));
+        }
+        if (u.setId != "-") {
+            EXPECT_TRUE(Gear_Set(u.setId) != nullptr);
+        }
+        // Every kind k of u appears in the kinds of at least one of u's mods' affix rows
+        for (const std::string& k : u.kinds) {
+            bool found = false;
+            for (const GearAffix& m : u.mods) {
+                const GearRow* r = Gear_Row(m.id);
+                if (r) {
+                    for (const std::string& rk : r->kinds) {
+                        if (rk == k) { found = true; break; }
+                    }
+                }
+                if (found) break;
+            }
+            EXPECT_TRUE(found);
+        }
+    }
+
+    // Every set: pieces 2..4; bonus checks
+    for (const GearSetDef& s : Gear_Sets()) {
+        EXPECT_TRUE(s.pieces >= 2 && s.pieces <= 4);
+        for (int t = 2; t <= 4; ++t) {
+            bool nonEmpty = !s.bonus[t - 2].empty();
+            if (t <= s.pieces) {
+                EXPECT_TRUE(nonEmpty);
+                for (const GearAffix& m : s.bonus[t - 2]) {
+                    const GearRow* r = Gear_Row(m.id);
+                    ASSERT_TRUE(r != nullptr);
+                    EXPECT_TRUE(r->live);
+                    EXPECT_TRUE(m.milli <= (int)(std::max(r->hi0, r->hi7) * 1000.0 * GearTune::kMaxOver));
+                }
+            } else {
+                EXPECT_FALSE(nonEmpty);
+            }
+        }
+    }
+
+    // Gear_ModsOf reuse: a unique is an ordinary gear row with fixed mods
+    {
+        const GearUnique* u = Gear_Unique("emberbrand");
+        ASSERT_TRUE(u != nullptr);
+        std::string list;
+        for (size_t i = 0; i < u->mods.size(); ++i) {
+            if (i > 0) list += ",";
+            list += u->mods[i].id + ":" + std::to_string(u->mods[i].milli);
+        }
+        // list should be "dmg_pct:400,atk_speed:150,add_heat:16000"
+        EXPECT_EQ(list, "dmg_pct:400,atk_speed:150,add_heat:16000");
+        const GearMods m = Gear_ModsOf("weapon_sword", "r=5;a=" + list);
+        EXPECT_NEAR(m.get("dmg_pct"), 0.40f, 1e-5f);
+        EXPECT_NEAR(m.get("atk_speed"), 0.15f, 1e-5f);
+        EXPECT_NEAR(m.get("add_heat"), 16.0f, 1e-5f);
+    }
+}
 #endif
