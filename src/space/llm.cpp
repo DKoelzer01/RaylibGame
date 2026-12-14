@@ -982,6 +982,58 @@ TEST(Llm, PartialStreamsFromEngineBackend) {
     for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
 }
 
+// onPartial fires only where the backend streams: a scripted reply has no partial, so the request is done
+// in the first pump and the callback must never run.
+TEST(Llm, PartialNeverFiresOnScriptedBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    bool fired = false;
+    bool partialFired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_FALSE(partialFired);
+}
+
+// A cancelled entry is dropped by the pump without any callback: onPartial must not run either.
+TEST(Llm, PartialNeverFiresAfterCancel) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool partialFired = false;
+    bool fired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    const LlmRequestId id = Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Cancel(id);
+    for (int i = 0; i < 500; ++i) { // the detached thread may already be running: wait for the pump to drop the entry
+        Llm_Pump();
+        bool stillPending = false;
+        for (const PendingEntry& e : g_pending) {
+            if (e.id == id) { stillPending = true; break; }
+        }
+        if (!stillPending) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_FALSE(partialFired);
+    EXPECT_FALSE(fired);
+}
+
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
 TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     UnsetScriptedFile();
