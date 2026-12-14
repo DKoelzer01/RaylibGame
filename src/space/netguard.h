@@ -13,7 +13,7 @@
 #include <string>
 #include "netproto.h"
 
-constexpr int kGuardKinds = 80; // message kinds the table holds (#2592: grown from 64 to 72; #2597: to 80, the cast messages end at 64)
+constexpr int kGuardKinds = 88; // message kinds the table holds (#2592: grown from 64 to 72; #2597: to 80, the cast messages end at 64; #333: to 88, the fluid messages end at 75)
 static_assert((int)NetMsg::Count <= kGuardKinds - 8, "NetGuard's table needs head-room: grow kGuardKinds");
 
 struct NetGuard {
