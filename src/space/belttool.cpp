@@ -281,7 +281,7 @@ const ConduitPlaceResult& BeltTool_PlannedCheck() { return plannedCheck; }
 // The tool
 // ---------------------------------------------------------------------------------------------
 
-bool BeltTool_On() { return buildTool.active && beltMode && buildTool.part == (int)PartType::Conveyor; }
+bool BeltTool_On() { return buildTool.active && (beltMode || TubeMode()) && buildTool.part == (int)PartType::Conveyor; } // (#1695) tube mode arms the tool even when the wheel turned belt mode off: the tube item is a tool of its own, not a belt
 
 bool BeltTool_Dragging() { return drag.on; } // (#3997)
 
@@ -796,6 +796,27 @@ TEST(BeltTool, WallCellsPassThroughForBeltRuns) {
     EXPECT_TRUE(res.ok) << res.why;
     run.points = { { -8, 0, 4 }, { 40, 0, 4 } }; // straight through chest A: a machine still blocks
     EXPECT_FALSE(BeltTool_Check(t.plot, run, nullptr).ok);
+}
+
+// (#1695) The tube item arms the tool even when the wheel turned belt mode off.
+TEST(BeltTool, TubeItemArmsTheToolEvenWithBeltModeOff) {
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    beltMode = false;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    EXPECT_TRUE(BeltTool_On()) << "the tube item arms the tool even with belt mode off";
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    EXPECT_EQ(t.plot.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(t.plot.belts[0].size, kTubeWidth);
+    EXPECT_EQ(t.plot.belts[0].material, kTubeMaterial);
+    buildTool.variant = 0;
+    EXPECT_FALSE(BeltTool_On()) << "with belt mode off the conveyor item still places one cell conveyor";
+    beltMode = true;
+    EXPECT_TRUE(BeltTool_On());
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0; beltMode = true;
+    BeltTool_ForgetWorld();
 }
 
 #endif

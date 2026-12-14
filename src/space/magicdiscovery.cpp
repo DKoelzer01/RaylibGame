@@ -103,6 +103,10 @@ bool MagicDiscovery_ReadPage() {
     return true;
 }
 
+void MagicDiscovery_TookCircle(int n) {
+    if (n > 0) QuestBook_Count("arcane_transmute", n); // (#3771) the Arcane line's hand-circle step (quests.txt a15)
+}
+
 bool MagicDiscovery_LootAllowed(const Planetoid& body, Vector3 local, const std::string& item) {
     if (item != kPage) return true;
     const ManaField* f = Magic_FieldFor(body);
@@ -235,6 +239,21 @@ TEST(MagicDiscovery, NodeKindsStudiedCountsDistinctNodeKinds) {
     MagicPlayerState s;
     s.studied["node:storm"] = 3; s.studied["node:shard"] = 1; s.studied["creature:deer"] = 2; s.studied["rock:granite"] = 1;
     EXPECT_EQ(MagicDiscovery_NodeKindsStudied(s), 2);
+}
+
+TEST(MagicDiscovery, TookCircleCountsArcaneTransmute) {
+    QuestBookState book;
+    QuestBook_Select(&book);
+    MagicDiscovery_TookCircle(3);
+    MagicDiscovery_TookCircle(2);
+    MagicDiscovery_TookCircle(0);
+    QuestBook_Select(nullptr);
+    EXPECT_DOUBLE_EQ(book.counts["arcane_transmute"], 5.0) << "0 counts nothing";
+    QuestBookState none;
+    QuestBook_Select(&none);
+    MagicDiscovery_TookCircle(-4);
+    QuestBook_Select(nullptr);
+    EXPECT_TRUE(none.counts.empty()) << "a negative count adds nothing";
 }
 
 TEST(MagicDiscovery, NearLineFindsLinesAndNotEmptyGround) {

@@ -14,6 +14,7 @@ struct LlmRequest {
     std::string grammar;              // GBNF grammar; the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND) compiles it, the scripted backend ignores it
     double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
     std::string adapterClass;         // class key of a models/ LoRA adapter ("trader"); empty = base model only.
+    bool prefenced = false; // user messages are already in the trained wire2 format; the caller sanitized the player text (#3105)
 };
 struct LlmResult { LlmStatus status = LlmStatus::Ok; std::string text; double ms = 0.0; };
 using LlmCallback = std::function<void(const LlmResult&)>;
