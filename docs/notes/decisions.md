@@ -1547,3 +1547,15 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
   <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
   playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
+
+## All sessions run on deweyserver; the PC hands session is retired (user, 2026-12-14, #4204)
+
+- "Coordinator-3 on the pc isn't coming back, all sessions are going to be run on deweyserver from now on." The
+  Planner and the 18 topic lanes (coordinator-5..22) run headless on deweyserver. Coordinators 1-4 and every PC
+  session are retired.
+- Lanes push their own branches and open their own PRs from the server. Nothing goes to coordinator-3, and the
+  "for coordinator-N" hands tasks and the PC job queue (pc_job_add) are no longer a route for any work.
+- PC-hardware checks (-O3 timing, real-GL captures, Windows build) move to the server: hosted CI covers the Windows
+  build; the server path for -O3 timing and captures is set by Infrastructure and recorded in each lane plan.
+- Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
+- Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
