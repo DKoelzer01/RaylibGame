@@ -122,7 +122,14 @@ std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst
     int fa = 0, la = 0;
     std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la, lift);
     if (pts.size() < 2) return pts;
-    if (lift && a.y != b.y) return pts; // (#3997) a lift route: no machine snapping (SnapEnd is x/z only); a lifted end on a machine is a later step
+    if (lift && a.y != b.y) { // (#3997) a lift route: only the start snaps (SnapEnd is x/z only); the lifted
+        // end stays where the drag left it (BeltEnd::None)
+        if (fa == 1) return pts;
+        const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
+        const CInt3 a2 = BeltTool_SnapEnd(plot, pts[0], fa, s0, true);
+        if (a2 == pts[0]) return pts;
+        return BeltTool_Route(a2, b, xFirst, nullptr, nullptr, true);
+    }
     const size_t n = pts.size();
     const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
     const int s1 = Get(pts[n - 1], la) > Get(pts[n - 2], la) ? 1 : -1;
@@ -683,6 +690,20 @@ TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
     ASSERT_EQ(run.points.size(), 3u);
     const ConduitPlaceResult down = BeltTool_Check(t.plot, run, nullptr);
     EXPECT_FALSE(down.ok) << "lowered below the cube floor: nothing supports it";
+}
+
+// (#3997) A lift drag started inside chest A: the start snaps to A's east face and the run places; off a
+// machine, unchanged.
+TEST(BeltTool, LiftStartOnAChestSnapsToItsFace) {
+    TwoChests t;
+    const std::vector<CInt3> pts = BeltTool_Plan(t.plot, { 4, 0, 4 }, { 24, 8, 4 }, true, true);
+    EXPECT_EQ(pts, (std::vector<CInt3>{ { 14, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = pts;
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    EXPECT_EQ(res.portIdx.size(), 1u) << "the snapped start docks on chest A's east face; the lifted end docks nowhere";
+    EXPECT_EQ(BeltTool_Plan(t.plot, { 20, 0, 4 }, { 24, 8, 4 }, true, true),
+              (std::vector<CInt3>{ { 20, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
 }
 
 // (#3997 step 2b) The bare wheel during a drag: one cell per click, clamped to +-8; the plan keeps the raised end.
