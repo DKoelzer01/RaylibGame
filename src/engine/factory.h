@@ -287,6 +287,8 @@ namespace Factory {
     // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look); as StalledParts, a joined
     // client gets it from the host (#3914).
     std::vector<int> UnpoweredParts(uint64_t bodyId, uint32_t plotId);
+    // (#1356) A working machine's share (0..1) of its recipe's speed this tick; 1.0 when unknown.
+    float WorkRate(uint64_t bodyId, uint32_t plotId, int part);
     // Client: the server's views stand in for the simulation (which then runs no ticks): View / Working read these.
     void SetRemote(bool remote);
     bool Remote();
