@@ -36,6 +36,7 @@ namespace {
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
+bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -88,6 +89,17 @@ struct Pass {
         if ((FL(u) & SOURCE) && !(FL(l) & DUG)) return 0u;
         if (F(l) > 0u && F(u) > 0u && KIND(l) != KIND(u)) return 0u;
         return std::min(F(u), CAP(l) > F(l) ? CAP(l) - F(l) : 0u);
+    }
+    // (#747) Branch-free twin of downFlux: same integer arithmetic, masks instead of early returns.
+    static uint32_t downFluxVec(uint32_t u, uint32_t l, bool lProc, bool lExists) {
+        const uint32_t fu = F(u), fl = F(l), capl = CAP(l);
+        const uint32_t cand = std::min(fu, capl > fl ? capl - fl : 0u);
+        const int blocked = (!lExists) | (!lProc)
+            | (((FL(u) | FL(l)) & SOLID) != 0)
+            | (((FL(l) & (SOURCE | SINK)) == SOURCE) ? 1 : 0)
+            | ((((FL(u) & SOURCE) != 0) & ((FL(l) & DUG) == 0)) ? 1 : 0)
+            | ((fl > 0u) & (fu > 0u) & (KIND(l) != KIND(u)) ? 1 : 0);
+        return blocked ? 0u : cand;
     }
     // ---- The pressure pass (#1168), run in the vertical pass (0) from A and the last substep's heads (g.pr). ----
     // A neighbour's head: its last substep's if its slot runs this tick; a read-only ring slot (a sleeping brick) holds the
@@ -192,7 +204,7 @@ struct Pass {
     // whose head stands at or above its own surface (measured from that cell's bottom). The push and the fall cancelled
     // otherwise: what a full cell lifted fell back into it the next substep, and the column never rose.
     uint32_t fall(uint32_t u, int gl, uint32_t l, bool lProc, bool lExists) const {
-        const uint32_t f = downFlux(u, l, lProc, lExists);
+        const uint32_t f = gFallVec ? downFluxVec(u, l, lProc, lExists) : downFlux(u, l, lProc, lExists);
         if (f == 0u || !p.pressure || gl < 0) return f;
         return (g.pr[gl] & kConfined) && headValue(g.pr[gl]) >= 255 + (int32_t)(SH(u) + F(u)) ? 0u : f;
     }
@@ -1005,6 +1017,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+    gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1025,6 +1038,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         Params grp[4];
         for (int j = 0; j < m; ++j) { grp[j] = p0; beforeSubstep(k0 + j, grp[j]); }
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+        gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per group like gApplyFast: Pass::fall reads it
         PhaseBarrier bar(W);
 
         // Phase layout: begin at 0 (if !fullFirst && k0 == 0), substeps start at ph=1, 5 phases each.
@@ -1460,6 +1474,73 @@ static Grid SlopedSheet(int waterUnits) {
     // The wall at x=0 is the domain edge (nbr = -1); add no wall cells.
     g.b = g.a;
     return g;
+}
+
+// (#747) The branch-free twin downFluxVec must match downFlux on the early-out and boundary combinations.
+TEST(FluidKernel, FallVecDownFluxSpotMatchesOld) {
+    const std::vector<std::tuple<uint32_t, uint32_t, bool, bool>> cases = {
+        { 255u, 255u, true, true },
+        { 200u, 100u | (255u << 24), true, true },
+        { 30u, 10u | (200u << 24), true, true },
+        { 0u, 255u, true, true },
+        { 255u | (1u << 8), 255u, true, true },
+        { 255u, 255u | (1u << 8), true, true },
+        { 255u, 255u | (2u << 8), true, true },
+        { 200u, 100u | ((2u | 16u) << 8), true, true },
+        { 200u | (2u << 8), 100u, true, true },
+        { 200u | (2u << 8), 100u | (8u << 8), true, true },
+        { 60u | (3u << 13), 60u | (5u << 13), true, true },
+        { 60u | (3u << 13), 60u | (3u << 13), true, true },
+        { 255u, 255u, false, true },
+        { 255u, 255u, true, false },
+    };
+    for (const auto& [u, l, lProc, lExists] : cases) {
+        EXPECT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+            << "u=" << u << " l=" << l << " lProc=" << lProc << " lExists=" << lExists;
+    }
+}
+
+TEST(FluidKernel, FallVecDownFluxExhaustive) {
+    // Loop A: fu, fl, shut each 0..255
+    for (int fu = 0; fu <= 255; ++fu) {
+        for (int fl = 0; fl <= 255; ++fl) {
+            for (int shut = 0; shut <= 255; ++shut) {
+                uint32_t u = (uint32_t)fu;
+                uint32_t l = (uint32_t)fl | ((uint32_t)shut << 24);
+                bool lProc = true, lExists = true;
+                ASSERT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+                    << "fu=" << fu << " fl=" << fl << " shut=" << shut;
+            }
+        }
+    }
+    // Loop B: fu, fl in {0,1,254,255}; uf 0..3 (SOLID=1, SOURCE=2); lf 0..15 (SOLID=1, SOURCE=2, DUG=8, SINK=16);
+    //         pe 0..3 (bit0 = lProc, bit1 = lExists); shut in {0,255}; same in {0,1} (ku = 0, kl = same ? 0 : 7)
+    const int fu_vals[] = {0, 1, 254, 255};
+    const int fl_vals[] = {0, 1, 254, 255};
+    for (int fi = 0; fi < 4; ++fi) {
+        int fu = fu_vals[fi];
+        for (int fj = 0; fj < 4; ++fj) {
+            int fl = fl_vals[fj];
+            for (int uf = 0; uf < 4; ++uf) {
+                for (int lf = 0; lf < 16; ++lf) {
+                    for (int pe = 0; pe < 4; ++pe) {
+                        for (int shut = 0; shut <= 255; shut += 255) {
+                            for (int same = 0; same <= 1; ++same) {
+                                int ku = 0;
+                                int kl = same ? 0 : 7;
+                                uint32_t u = (uint32_t)fu | (((uint32_t)uf | ((uint32_t)ku << 5)) << 8);
+                                uint32_t l = (uint32_t)fl | (((uint32_t)lf | ((uint32_t)kl << 5)) << 8) | ((uint32_t)shut << 24);
+                                bool lProc = (pe & 1) != 0;
+                                bool lExists = (pe & 2) != 0;
+                                ASSERT_EQ(FluidKernel::Pass::downFluxVec(u, l, lProc, lExists), FluidKernel::Pass::downFlux(u, l, lProc, lExists))
+                                    << "fu=" << fu << " fl=" << fl << " uf=" << uf << " lf=" << lf << " pe=" << pe << " shut=" << shut << " same=" << same;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Characterises #2762 without the carry (FLUID_CARRY=0, the old behaviour): a pair planning under 1 unit a substep moves nothing.
