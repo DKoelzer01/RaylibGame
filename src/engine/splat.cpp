@@ -72,20 +72,21 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
             continue;
         }
         if (line.rfind("property ", 0) == 0) {
+            // "property <type> <name>" — type is a named scalar (float, uchar, …).
             const char* text = line.c_str() + 9;
-            char* end = nullptr;
-            long typeSize = std::strtol(text, &end, 10);
-            if (end == text) {
+            size_t space = 0;
+            while (text[space] != '\0' && text[space] != ' ' && text[space] != '\t') ++space;
+            if (text[space] == '\0') {
                 if (err != nullptr) *err = "unknown PLY property type";
                 return false;
             }
-            std::string rest(end);
-            size_t space = rest.find(' ');
-            if (space == std::string::npos) {
-                if (err != nullptr) *err = "unknown PLY property type";
-                return false;
+            std::string type(text, space);
+            size_t nameStart = space;
+            while (text[nameStart] == ' ' || text[nameStart] == '\t') ++nameStart;
+            std::string propName(text + nameStart);
+            while (!propName.empty() && (propName.back() == ' ' || propName.back() == '\t')) {
+                propName.pop_back();
             }
-            std::string type = rest.substr(0, space);
             int size = 0;
             bool isFloat = false;
             if (type == "float") { size = 4; isFloat = true; }
@@ -97,15 +98,11 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
                 if (err != nullptr) *err = "unknown PLY property type";
                 return false;
             }
-            std::string propName = rest.substr(space + 1);
-            while (!propName.empty() && (propName.back() == ' ' || propName.back() == '\t')) {
-                propName.pop_back();
-            }
             properties.push_back({propName, size, isFloat});
             recordSize += size;
             continue;
         }
-        if (line == "format binary_little_endian") {
+        if (line.rfind("format binary_little_endian", 0) == 0) {
             formatSeen = true;
             continue;
         }
@@ -232,5 +229,139 @@ TEST(SplatPLY, LayoutIs32BytesPacked) {
     EXPECT_EQ(offsetof(Splat, qw), 24u);
     EXPECT_EQ(offsetof(Splat, r), 28u);
     EXPECT_EQ(offsetof(Splat, opacity), 31u);
+}
+
+static const std::vector<std::string> kSplatProps = {
+    "x", "y", "z", "scale_0", "scale_1", "scale_2",
+    "rot_0", "rot_1", "rot_2", "rot_3",
+    "f_dc_0", "f_dc_1", "f_dc_2", "opacity"};
+
+// Builds a binary little-endian PLY blob from header properties and vertex rows.
+// Each float in each row is written as 4 little-endian bytes (native float memcpy).
+static std::string MakeSplatPly(const std::vector<std::string>& props,
+                                const std::vector<std::vector<float>>& rows) {
+    std::string blob;
+    blob += "ply\n";
+    blob += "format binary_little_endian 1.0\n";
+    blob += "element vertex " + std::to_string(rows.size()) + "\n";
+    for (const auto& name : props) {
+        blob += "property float " + name + "\n";
+    }
+    blob += "end_header\n";
+    for (const auto& row : rows) {
+        for (float v : row) {
+            const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&v);
+            blob.append(reinterpret_cast<const char*>(bytes), sizeof(float));
+        }
+    }
+    return blob;
+}
+
+TEST(SplatPLY, LoadsValidBlob) {
+    std::vector<float> row0 = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    std::vector<float> row1 = {-4.5f, 0.25f, 100, log(2), log(2), log(2), 0, 1, 0, 0, 1, -1, 2, 100};
+    std::string blob = MakeSplatPly(kSplatProps, {row0, row1});
+
+    std::vector<Splat> out;
+    std::string err;
+    ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+    ASSERT_EQ(out.size(), 2u);
+
+    // row0: position (1,2,3), scale=exp(0)=1, quaternion (1,0,0,0), colour white, opacity 0.5*255=128.
+    EXPECT_FLOAT_EQ(out[0].px, 1.0f);
+    EXPECT_FLOAT_EQ(out[0].py, 2.0f);
+    EXPECT_FLOAT_EQ(out[0].pz, 3.0f);
+    EXPECT_NEAR(out[0].sx, 1.0f, 1e-6f);
+    EXPECT_NEAR(out[0].sy, 1.0f, 1e-6f);
+    EXPECT_NEAR(out[0].sz, 1.0f, 1e-6f);
+    EXPECT_EQ(out[0].qw, 127);
+    EXPECT_EQ(out[0].qx, 0);
+    EXPECT_EQ(out[0].qy, 0);
+    EXPECT_EQ(out[0].qz, 0);
+    EXPECT_EQ(out[0].r, 128);
+    EXPECT_EQ(out[0].g, 128);
+    EXPECT_EQ(out[0].b, 128);
+    EXPECT_EQ(out[0].opacity, 128);
+
+    // row1: position (-4.5,0.25,100), scale=exp(log(2))=2, quaternion (0,1,0,0),
+    // colour from DC terms, opacity sigmoid(100)*255=255.
+    EXPECT_FLOAT_EQ(out[1].px, -4.5f);
+    EXPECT_FLOAT_EQ(out[1].py, 0.25f);
+    EXPECT_FLOAT_EQ(out[1].pz, 100.0f);
+    EXPECT_NEAR(out[1].sx, 2.0f, 1e-6f);
+    EXPECT_EQ(out[1].qw, 0);
+    EXPECT_EQ(out[1].qx, 127);
+    EXPECT_EQ(out[1].qy, 0);
+    EXPECT_EQ(out[1].qz, 0);
+    EXPECT_EQ(out[1].r, 199);
+    EXPECT_EQ(out[1].g, 56);
+    EXPECT_EQ(out[1].b, 255);
+    EXPECT_EQ(out[1].opacity, 255);
+}
+
+TEST(SplatPLY, TruncatedBlobFails) {
+    std::vector<float> row0 = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    std::vector<float> row1 = {-4.5f, 0.25f, 100, log(2), log(2), log(2), 0, 1, 0, 0, 1, -1, 2, 100};
+    std::string blob = MakeSplatPly(kSplatProps, {row0, row1});
+
+    // Case a: truncate mid second record (10 bytes short of the full blob).
+    {
+        std::vector<Splat> out;
+        std::string err;
+        size_t byteCount = blob.size() - 10;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), byteCount, out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
+    // Case b: stop at end_header, so no vertex data bytes are present.
+    {
+        std::vector<Splat> out;
+        std::string err;
+        size_t h = blob.find("end_header\n") + 11;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), h, out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
+}
+
+TEST(SplatPLY, WrongPropertySetFails) {
+    std::vector<float> row0 = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    std::string base = MakeSplatPly(kSplatProps, {row0});
+
+    // Case a: rename the required "opacity" property to "alpha" (unknown name).
+    {
+        std::string blob = base;
+        size_t pos = blob.find("property float opacity");
+        blob.replace(pos, std::string("property float opacity").size(),
+                     "property float alpha");
+        std::vector<Splat> out;
+        std::string err;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
+    // Case b: change format to ascii, which the loader does not support.
+    {
+        std::string blob = base;
+        size_t pos = blob.find("format binary_little_endian 1.0");
+        blob.replace(pos, std::string("format binary_little_endian 1.0").size(),
+                     "format ascii 1.0");
+        std::vector<Splat> out;
+        std::string err;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
+    // Case c: wrong magic bytes ("PLY\n" instead of "ply\n").
+    {
+        std::string blob = base;
+        size_t pos = blob.find("ply\n");
+        blob.replace(pos, 4, "PLY\n");
+        std::vector<Splat> out;
+        std::string err;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
 }
 #endif
