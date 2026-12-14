@@ -179,6 +179,21 @@ std::string MaterialOf(const std::string& id, const std::string& part) { // "<ma
     const std::string m = id.substr(0, id.size() - part.size() - 1);
     return Composed_Material(m) ? m : std::string();
 }
+struct AssemblySlotDef { std::string headPart; int headCount = 0, handleCount = 0, bindingCount = 0; };
+std::unordered_map<std::string, AssemblySlotDef> gSlots;
+bool gSlotsLoaded = false;
+void EnsureSlotsLoaded() { // (#1723) assembly_slots.txt: class | head part | head | handle | binding counts
+    if (gSlotsLoaded) return;
+    gSlotsLoaded = true;
+    std::ifstream f("resources/data/assembly_slots.txt");
+    if (!f) { LOG_ERROR("Composed", "assembly_slots.txt: not found\n"); return; }
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line); if (line.empty() || line[0] == '#') continue;
+        const auto p = Split(line, '|'); if (p.size() < 5) continue;
+        gSlots[p[0]] = AssemblySlotDef{ p[1], atoi(p[2].c_str()), atoi(p[3].c_str()), atoi(p[4].c_str()) };
+    }
+}
 } // namespace
 
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId) {
@@ -217,6 +232,42 @@ std::string Composed_FromParts(const std::string& cls, const std::vector<std::st
     }
     if (head.empty()) return {};
     return Composed_MakeData(head, handle, binding, qualityPct);
+}
+
+bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    auto fail = [&](AssemblyWhy w) { if (why) *why = w; return false; };
+    const ComposedClass* c = Composed_Class(cls); // EnsureLoaded runs inside
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (!c || it == gSlots.end() || c->role == "armour") return fail(AssemblyWhy::WrongPart);
+    const AssemblySlotDef& d = it->second;
+    if (!slots.mods.empty()) return fail(AssemblyWhy::WrongPart); // mods stay hidden until mods exist
+    if (slots.head.empty()) return fail(AssemblyWhy::NoHead);
+    const std::string head = MaterialOf(slots.head, HeadPartName(*c));
+    if (head.empty()) return fail(AssemblyWhy::WrongPart);
+    if (slots.handle.empty()) return fail(AssemblyWhy::NotEnough); // every class needs a handle
+    const std::string handle = MaterialOf(slots.handle, "handle");
+    if (handle.empty()) return fail(AssemblyWhy::WrongPart);
+    std::string binding;
+    if (!slots.binding.empty()) {
+        if (d.bindingCount <= 0) return fail(AssemblyWhy::WrongPart); // no binding slot for this class
+        binding = MaterialOf(slots.binding, "binding");
+        if (binding.empty()) return fail(AssemblyWhy::WrongPart);
+    }
+    Inventory after = inv; after.journal = false; // availability and room first, on a copy (#1449)
+    const int q = after.takeHeadParts(slots.head, d.headCount); // (#1613) forged heads first, plain count 100
+    if (q < 0 || !after.removeAmount(slots.handle, d.handleCount) ||
+        (!binding.empty() && !after.removeAmount(slots.binding, d.bindingCount))) return fail(AssemblyWhy::NotEnough);
+    int empty = 0; for (int k = 0; k < Inventory::kGrid; ++k) empty += after.grid()[k].empty() ? 1 : 0;
+    if (empty < 1) return fail(AssemblyWhy::NoRoom); // the copy needs a cell, as canCraft requires
+    const int quality = inv.takeHeadParts(slots.head, d.headCount);
+    inv.removeAmount(slots.handle, d.handleCount);
+    if (!binding.empty()) inv.removeAmount(slots.binding, d.bindingCount);
+    const int cell = inv.addInstance(cls, Composed_MakeData(head, handle, binding, std::max(quality, kComposedQualityMin)));
+    if (cell < 0) return fail(AssemblyWhy::NoRoom); // unreachable after the room check
+    out = inv.grid()[cell];
+    if (why) *why = AssemblyWhy::Ok;
+    return true;
 }
 
 ComposedStats Composed_Stats(const std::string& id, const std::string& data) {
