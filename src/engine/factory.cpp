@@ -966,6 +966,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     std::unordered_map<Int3, int> machineAt;
     for (size_t i = 0; i < ps.machines.size(); ++i) {
         ps.machines[i].itemNet = ps.machines[i].powerNet = -1;
+        ps.machines[i].received = 0; // (#3483) off every net a machine draws nothing: a stale received would keep powering its multiblock
         for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
     }
     auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
@@ -6156,6 +6157,41 @@ TEST(Factory, AnEnergyHatchSharedByTwoStructuresSlowsBothEvenly) {
     const long long eu = used.total + used.acc;
     EXPECT_LE(eu, 32LL * ticks) << "the hatch passed no more than the generator's 32 EU/t";
     EXPECT_GE(eu, 32LL * ticks * 9 / 10) << "and nearly all of it (the demand is twice that)";
+    MbReset();
+}
+
+// (#3483) A formed structure whose energy hatch's cable was cut: the hatch is off every net, and its stale
+// received must not keep powering the controller.
+TEST(Factory, AnEnergyHatchCutFromItsCablesStopsTheStructureItFed) {
+    LoadRecipes();
+    MbReset();
+    const auto* iron = RecipeFor(PartType::Macerator, "iron_ore");
+    ASSERT_TRUE(iron);
+    const int parallel = std::max(1, 32 / std::max(1, iron->eu));
+    const std::vector<std::pair<PartType, uint8_t>> parts = { { PartType::Generator, kHatchNone }, { PartType::MbHatch, kHatchEnergy }, { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } };
+    const std::vector<LayoutMsg::Structure> structures = { MbOf(2, PartType::Macerator, parallel, { 1, 3, 4 }, 0) };
+    ApplyLayout(MbLayout(4, parts, structures, Row(0, 2, -1))); // part i sits at (2i,0,0): the cable row touches generator and hatch
+    PlotSim& ps = *FindPlot(9, 4);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(0), tables.item("coal"), 64, true, b);
+    InsertInto(M(3), tables.item("iron_ore"), 256, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < iron->ticks + 5; ++t) TickPlot(ps, 1, made, active);
+    auto crafts = [](const Machine& m) { int n = 0; for (const auto& kv : m.crafts) n += kv.second; return n; };
+    ASSERT_GT(M(1).received, 0) << "the hatch draws while its cable feeds it";
+    const int before = crafts(M(2));
+    ASSERT_GT(before, 0);
+    const int outBefore = CountItems(M(4).out, kSlots, iron->out[0].item);
+    ApplyLayout(MbLayout(4, parts, structures, Row(0, 1, -1))); // cut: the cable touching the hatch is gone
+    EXPECT_EQ(M(1).powerNet, -1);
+    EXPECT_EQ(M(1).received, 0) << "received resets with the nets for a machine on no net";
+    for (int t = 0; t < 4 * iron->ticks; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(M(1).received, 0);
+    EXPECT_EQ(M(1).status, MachineStatus::Idle) << "a hatch that draws nothing is not Working";
+    EXPECT_EQ(M(2).mbEu, 0) << "the controller gets no EU from it";
+    EXPECT_EQ(crafts(M(2)), before) << "the jobs stand still where the cut left them";
+    EXPECT_EQ(CountItems(M(4).out, kSlots, iron->out[0].item), outBefore);
     MbReset();
 }
 
