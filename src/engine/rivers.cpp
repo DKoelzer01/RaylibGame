@@ -1997,6 +1997,39 @@ TEST(Rivers, FlowFixedPointQ10) {
     EXPECT_FLOAT_EQ(net.flowOf(0), f1); // repeat identical
 }
 
+// #4178: the same network, but a released share and one fixed sim tick (dt 0.025 s): the easing factor there is
+// eQ <= 384 < 1024, so a whole-share target truncates the last part of the gap to zero unless a step is floored at 1 Q10.
+TEST(Rivers, FlowShareConvergesQ10) {
+    const float R = 3000.0f;
+    const Vector3 c = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    auto height = [c](Vector3 d, float) {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        const float t = Vector3Distance(d, c);
+        if (t < 0.16f) h = 10.0f;                              // floor, 80 m under the rim
+        else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+        else if (t < 0.34f) h = 90.0f;
+        else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        return h;
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+    net.setReachFlow(0, 0.5f); // flowSet[0] = 512 in Q10
+    std::vector<int> changed;
+    for (int t = 0; t < 2000; ++t) {
+        net.stepFlow(0.025f, changed); // one sim tick: eQ = min(1024, 384 * 1024 / flowDen[0]) <= 384 < 1024
+        if ((int)std::lroundf(net.flowOf(0) * 1024.0f) == 512) break;
+    }
+    EXPECT_EQ((int)std::lroundf(net.flowOf(0) * 1024.0f), 512) << "the share froze short of its Q10 target";
+}
+
 // #4052: RiverThreads honours the RAYLIBGAME_CPU_THREADS cap.
 TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
 #ifdef _WIN32
