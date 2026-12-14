@@ -882,8 +882,8 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     o.target = best->id;
     if (c.memory) { // (#3268) remember where the target is
         if (!s.tmem.has || s.tmem.id != best->id) s.tmem = TargetMemory{};
-        s.tmem.id = best->id; s.tmem.has = true;
-        if (best->seen) { s.tmem.lastSeen = best->pos; s.tmem.lastSeenAt = in.now; }
+        s.tmem.id = best->id;
+        if (best->seen) { s.tmem.lastSeen = best->pos; s.tmem.lastSeenAt = in.now; s.tmem.has = true; } // heard only: no place to walk to
         if (best->heard) s.tmem.lastHeardAt = in.now;
     }
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
@@ -3801,19 +3801,17 @@ TEST(Creatures, MemoryKeyParse) {
     ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 memory=1", c, &err)) << err;
     EXPECT_TRUE(c.memory);
 }
-#define CHECK EXPECT_TRUE
-#define REQUIRE ASSERT_TRUE
 TEST(Creatures, TargetMemorySearchThenGiveUp) {
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 memory=1", c, &err)) << err;
     c.factionIdx = Factions().find(c.faction);
     BrainState s;
     BrainOut o = Step(s, c, 1.0, { Player(5.0) });
-    CHECK(s.tmem.has); CHECK(s.tmem.id == 7);
+    EXPECT_TRUE(s.tmem.has); EXPECT_EQ(s.tmem.id, 7u);
     o = Step(s, c, 2.0, {}); // target gone: it searches the last seen place, not idle
-    CHECK(o.mood == Mood::Alert); CHECK(o.move);
+    EXPECT_EQ(o.mood, Mood::Alert); EXPECT_TRUE(o.move);
     for (double t = 2.0 + 1.0 / 60.0; t < 24.0; t += 1.0 / 60.0) o = Step(s, c, t, {});
-    CHECK(o.mood == Mood::Idle); // search timeout: gives up
-    CHECK(!s.tmem.has);
+    EXPECT_EQ(o.mood, Mood::Idle); // search timeout: gives up
+    EXPECT_FALSE(s.tmem.has);
 }
 #endif
