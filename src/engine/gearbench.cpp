@@ -600,6 +600,14 @@ TEST(GearBench, ReforgeCosts) {
     EXPECT_EQ(GearBench_RerollCost(3), 0);
 }
 
+TEST(GearBench, AncientEssenceItem) {
+    UnitTest::EnsureItemDB();
+    const ItemDef* def = itemDB.find("ancient_essence");
+    ASSERT_NE(def, nullptr);
+    EXPECT_EQ(def->name, "Ancient essence");
+    EXPECT_EQ(def->kind, ItemKind::Resource);
+}
+
 TEST(GearBench, TransferCosts) {
     ASSERT_TRUE(Composed_Load());
     ASSERT_TRUE(Gear_Load());
