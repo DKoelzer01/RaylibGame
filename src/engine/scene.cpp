@@ -309,7 +309,7 @@ Scene::Scene(std::string name, bool isActive)
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    if (const char* e = getenv("RAYLIBGAME_WIDE_SHADOWS")) wideShadows = e[0] != '0';
+    wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
     terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
@@ -1248,7 +1248,7 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = !(getenv("RAYLIBGAME_WATER_SSR") && getenv("RAYLIBGAME_WATER_SSR")[0] == '0');
+            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
@@ -1483,5 +1483,30 @@ TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
     fog = base; d = dens;
     ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
     EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
+}
+
+TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_UNITTEST_ENVFLAGOR";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+#ifndef _WIN32
+    unsetenv(name);
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "unset: the default";
+#endif
+    setV(""); // empty = unset
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "empty: the default";
+    EXPECT_FALSE(EnvFlagOr(name, false));
+    for (const char* v : { "0", "false", "off" }) { setV(v); EXPECT_FALSE(EnvFlagOr(name, true)) << v; }
+    for (const char* v : { "1", "ON", "01" }) { setV(v); EXPECT_TRUE(EnvFlagOr(name, true)) << v; }
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
 }
 #endif

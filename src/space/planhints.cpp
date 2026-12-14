@@ -76,9 +76,7 @@ PlanHintsReply Plan_RequestHints(const PlanCtx& ctx) {
 #include "unit_helpers.h"
 #include <fstream>
 #include <stdlib.h>
-#ifdef _WIN32
-#include <stdlib.h>
-#else
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
@@ -125,6 +123,7 @@ void ClearDevBackend() {
 }  // namespace
 
 TEST(PlanRequest, DisabledByDefault) {
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     ASSERT_FALSE(Plan_LlmEnabled());
     const PlanHintsReply reply = Plan_RequestHints(MakeCtx());
