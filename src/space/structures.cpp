@@ -1514,6 +1514,31 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
     return found;
 }
 
+// (#3859 slice 2) Repair one end of this body's rift pair (call site confirms the player is at it first).
+// Cost: gate_relics pieces + 1 of each shape part's build material; consumed only on success.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired };
+RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv) {
+    Ensure();
+    if (k < 0 || k > 1) return RiftRepairResult::NotNear;
+    const Site end = RiftEnd(pf, start, k, body.name);
+    if (!end.any) return RiftRepairResult::NotNear;
+    auto it = repairedEnds.find(body.name);
+    if (it != repairedEnds.end() && it->second.count(k)) return RiftRepairResult::AlreadyRepaired;
+    int riftSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+    if (riftSet < 0) return RiftRepairResult::NotNear;
+    std::unordered_map<std::string, int> need;
+    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+    for (const auto& rp : relicPieces) if (inv.count(rp.first) < rp.second) return RiftRepairResult::MissingPieces;
+    for (const auto& nv : need) if (inv.count(nv.first) < nv.second) return RiftRepairResult::MissingPieces;
+    const int placed = BuildSite(&world, body, pf, kRiftTile + (uint64_t)k, end, true);
+    if (placed < 0) return RiftRepairResult::MissingPieces;
+    for (const auto& rp : relicPieces) inv.remove(rp.first, rp.second);
+    for (const auto& nv : need) inv.remove(nv.first, nv.second);
+    repairedEnds[body.name].insert(k);
+    return RiftRepairResult::Repaired;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
