@@ -262,6 +262,17 @@ std::string PtAct_RecipeText(const Recipe& r) {
     return result;
 }
 
+std::string PtAct_RecipeNameFor(const std::string& name) {
+    // (#3219) The recipe output "read recipe <name>" looks for: the name itself when a recipe makes it; an old
+    // per-material tool id ("stone_pickaxe", no recipe outputs it) as the composed class it becomes
+    // ("tool_pickaxe"); anything else unchanged.
+    const auto& recipes = itemDB.recipes();
+    for (const auto& r : recipes) if (r.output == name) return name;
+    std::string cls, head;
+    if (PtAct_ComposedLookup(name, cls, head)) return cls;
+    return name;
+}
+
 std::string PtAct_HeadMaterial(const std::string& headPart) {
     const size_t u = headPart.find('_');
     return u == std::string::npos ? headPart : headPart.substr(0, u);
@@ -512,10 +523,11 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             out.ok = true;
             out.text = lines;
         } else if (a == "recipe") {
+            const std::string want = PtAct_RecipeNameFor(gAct.b);
             const auto& recipes = itemDB.recipes();
             int idx = -1;
             for (int i = 0; i < (int)recipes.size(); ++i) {
-                if (recipes[i].output == gAct.b) {
+                if (recipes[i].output == want) {
                     idx = i;
                     break;
                 }
@@ -530,7 +542,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     out.code = "not_known";
                 } else {
                     out.ok = true;
-                    out.text = PtAct_RecipeText(r);
+                    out.text = want == gAct.b ? PtAct_RecipeText(r) : gAct.b + " is the old name of " + want + ": " + PtAct_RecipeText(r);
                 }
             }
         } else if (a == "recipes") {
@@ -1135,6 +1147,11 @@ TEST(PtAct, ComposedTable) {
     EXPECT_EQ(head, "bronze_pick_head");
     
     EXPECT_FALSE(PtAct_ComposedLookup("dirt", cls, head));
+}
+
+TEST(PtAct, ReadRecipeAliasNamesComposedTool) {
+    EXPECT_EQ(PtAct_RecipeNameFor("stone_pickaxe"), "tool_pickaxe");
+    EXPECT_EQ(PtAct_RecipeNameFor("dirt"), "dirt");
 }
 
 TEST(PtAct, HandbookCap) {

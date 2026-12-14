@@ -71,6 +71,15 @@ float Llm_DotRowQFast(uint32_t quant, const uint8_t* wrow, uint64_t n, const voi
 void Llm_DotRowsQ8_0_Isa(LlmIsa isa, const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
                          uint64_t yStride) {
     if (isa > Llm_IsaSupported()) isa = Llm_IsaSupported();
+#ifdef LLM_X86_KERNELS
+    if (isa == kLlmIsaAvx512) {
+        Llm_DotRowsQ8_0_Avx512(wrow, n, ntok, acts, y, yStride);
+        return;
+    } else if (isa == kLlmIsaAvx2) {
+        Llm_DotRowsQ8_0_Avx2(wrow, n, ntok, acts, y, yStride);
+        return;
+    }
+#endif
     Llm_DotRowsQ8_0_Scalar(wrow, n, ntok, acts, y, yStride);
 }
 

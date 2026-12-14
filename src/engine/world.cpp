@@ -3131,7 +3131,7 @@ bool SaveWorld(Scene& world) {
         fprintf(f, "plants %zu\n", rm.size());
         for (const auto& kv : rm) fprintf(f, "%llu %.3f\n", (unsigned long long)kv.first, kv.second);
         // v8: build plots and their parts.
-        if (p->plots) p->plots->save(f); else fprintf(f, "plots 0\n");
+        if (p->plots) p->plots->save(f, p->netId); else fprintf(f, "plots 0\n");
         Factory::Save(f, p->id); // v9: machine contents
         Fluid::Save(f, p->id);   // v11: flowing water
         regionsWritten += SaveBodyRegions(*p, bodyIndex, dir);

@@ -43,6 +43,7 @@
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
+#include "contraption.h" // (#3839 C1) Contraption_Assemble / Contraption_Disassemble / Contraption_All
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
     return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
@@ -1069,7 +1070,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (pl->raycast(lo, ld, best, c, f, d)) {
             const int part = pl->partAt(c);
             const PartType pt = part >= 0 ? pl->parts[part].type : PartType::Count;
-            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || IsHatchType(pt) || pt == PartType::MbController || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
+            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || IsHatchType(pt) || pt == PartType::MbController || pt == PartType::RuinCache || IsContraptionDrive(pt))) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
                 best = d;
                 machineAim = { body->id, pl->id, part, pt, c };
             }
@@ -1160,6 +1161,23 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        return;
+    }
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+        if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
+        Planetoid* pb = Planetoid::find(machineAim.body);
+        Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
+        if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
+        Contraption c;
+        bool registered = false;
+        for (const Contraption& reg : Contraption_All())
+            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
+        if (registered) {
+            Contraption_Disassemble(*pp, c);
+            GameUI_Toast("Released");
+        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
+            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+        }
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1280,7 +1298,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.3f, 1.0f);
         return;
     }
-    if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab)) && ResearchGate_HandIn() > 0) return; // (#1271 L6b-2) milestone deliveries and finds, at a lab
+    if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab))) {
+        if (MachineAct_Remote()) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActHandIn, std::string(), 0, 0, 0); return; } // (#3907) joined: the host runs it
+        if (ResearchGate_HandIn() > 0) return; // (#1271 L6b-2)
+    }
     if (in.hit(Act::Insert)) {
         // Everything in the inventory the machine might take: fuel for generators, recipe inputs,
         // anything for a chest (the simulation hands back what does not fit).

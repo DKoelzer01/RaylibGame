@@ -502,6 +502,12 @@ static Color PartColor(PartType t) {
     }
 }
 
+// (#3726) The colour factor of a part's tint: 0 leaves the colour as it is, each step darkens by 5 percent, down to 25 percent.
+float PartTintFactor(uint8_t t) {
+    if (t == 0) return 1.0f;
+    return std::max(0.25f, 1.0f - 0.05f * (float)t);
+}
+
 // Surface pattern of a part (parts.fs draws it procedurally; the id rides in the vertex colour's alpha).
 enum PartPattern : unsigned char {
     PatConcrete = 0, PatStone, PatMetal, PatGlass, PatDirt, PatTiles, PatPlanks, PatPolished, PatBrick, PatPlaster,
@@ -569,6 +575,12 @@ static Color PlotCellColor(const Part& pp) {
     if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
     if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
     color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
+    if (pp.tint != 0) { // (#3726) the per-part tint darkens rgb only: the pattern id rides in alpha
+        const float tf = PartTintFactor(pp.tint);
+        color.r = (unsigned char)(color.r * tf);
+        color.g = (unsigned char)(color.g * tf);
+        color.b = (unsigned char)(color.b * tf);
+    }
     return color;
 }
 
@@ -832,7 +844,7 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(beam, fp);
     out.clear();
-    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material });
+    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
 bool Plot::canPlace(const Part& p) const {
@@ -923,6 +935,7 @@ void Plot::shrinkBox(Int3 c) {
     }
 }
 void Plot::rebuildBox() {
+    PROFILE_SCOPE("plot rebuildBox");
     axisX.clear(); axisY.clear(); axisZ.clear(); // (#3564) rebuild the per-axis counts along with the box
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
@@ -956,7 +969,10 @@ void Plot::touchSection(Int3 key) {
     }
 }
 
+static uint64_t SkyColKey(int x, int z) { return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z; } // (#3564) column key: bijective x, z packing
+
 void Plot::markDirty(Int3 cell) {
+    PROFILE_SCOPE("plot markDirty");
     ++farVersion; // (#3564 B) the far tile cache re-reads this plot when it moves
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
@@ -965,14 +981,18 @@ void Plot::markDirty(Int3 cell) {
         touchSection(SectionOf(c));
     }
     markMicroDirty(cell); // (#3405) a part edit changes the micro mesh's culling too
-    // (#3405 M12) The part shades the micro cells below it: drop their sky probes, and those within 20 cells (10 m) in x and
-    // z of its column, whose 50-degree rays reach out past the cell itself. microApply never touches the cache: a bit does
-    // not shade.
-    for (auto it = microSkyCache.begin(); it != microSkyCache.end(); ) {
-        const Int3& k = it->first;
-        const bool nearColumn = abs(k.x - cell.x) <= 20 && abs(k.z - cell.z) <= 20; // the same column is within it
-        if (nearColumn && k.y <= cell.y + 1) it = microSkyCache.erase(it); else ++it;
-    }
+    // (#3564) Bucketed: only the 41x41 columns within 20 cells of the cell; same rule as #3405 M12: drop y <= cell.y + 1.
+    for (int dx = -20; dx <= 20; ++dx)
+        for (int dz = -20; dz <= 20; ++dz) {
+            auto col = microSkyCache.find(SkyColKey(cell.x + dx, cell.z + dz));
+            if (col == microSkyCache.end()) continue;
+            auto& ys = col->second;
+            for (auto it = ys.begin(); it != ys.end();) {
+                ++microSkyVisitCount;
+                if (it->first <= cell.y + 1) it = ys.erase(it); else ++it;
+            }
+            if (ys.empty()) microSkyCache.erase(col); // empty columns do not accumulate
+        }
 }
 
 // (#3405) The micro mesh's own dirty sections: the same rule as markDirty, over the sections holding bits.
@@ -1027,8 +1047,8 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
 // solid cells (glass lets light by) within 16 cells (8 m), weighted by the cosine to up and the ring's brightness. The open
 // share is the weight that reaches the sky over the total. Main thread only: the cache is not locked.
 float Plot::microCellSky(Int3 cell) const {
-    auto cached = microSkyCache.find(cell);
-    if (cached != microSkyCache.end()) return cached->second;
+    const uint64_t colKey = SkyColKey(cell.x, cell.z); auto col = microSkyCache.find(colKey);
+    if (col != microSkyCache.end()) { auto hit = col->second.find(cell.y); if (hit != col->second.end()) return hit->second; }
     if (!gSkyProbes) return 1.0f; // (#369) the probes are off: every cell keeps the terrain's sky
     struct SkyRay { Vector3 d; float w; };
     static const std::vector<SkyRay> kSkyRays = [] {
@@ -1063,7 +1083,7 @@ float Plot::microCellSky(Int3 cell) const {
         if (!blocked) open += w;
     }
     const float share = total > 0.0f ? open / total : 1.0f;
-    microSkyCache[cell] = share;
+    microSkyCache[colKey][cell.y] = share;
     return share;
 }
 
@@ -1181,6 +1201,7 @@ struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshD
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
+    PROFILE_SCOPE("plot micro");
     if (!microJobs) microJobs = std::make_shared<MicroJobState>();
     if (microAllDirty) { // a fresh or loaded plot: every section holding bits is dirty (microAllDirty is cleared once)
         microAllDirty = false;
@@ -1211,10 +1232,13 @@ void Plot::updateMicro(const PlanetField* field) {
         UploadMesh(&g, false);
         into[key] = g;
     };
-    for (const auto& d : done) {
-        microJobs->inflight.erase(d.key);
-        upload(microMeshes, d.key, *d.near);
-        upload(microFarMeshes, d.key, *d.far);
+    {
+        PROFILE_SCOPE("plot micro upload");
+        for (const auto& d : done) {
+            microJobs->inflight.erase(d.key);
+            upload(microMeshes, d.key, *d.near);
+            upload(microFarMeshes, d.key, *d.far);
+        }
     }
     // A section in flight stays in microDirty (skipped) until its job is done.
     int started = 0;
@@ -1679,77 +1703,83 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
     const double probeSubmit0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
-    for (auto& kv : sections) {
-        if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
-        // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
-        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
-        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
-        // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
-        // frame. The glass submission below stays: glass keeps its translucent path at any distance.
-        const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
-        const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-        if (!tileFar && kv.second.mesh.vaoId) {
-            // (#3564) Past kSectionFarM: farSolid on, the shader draws the solid vertex colour, no pattern.
-            // Set 1, draw, set 0 back (uniforms go to the bound program; cf. the glass lambda).
-            if (SectionLodFor(Vector3Distance(centre, eye)) != 0) {
-                rlEnableShader(material.shader.id);
-                const int on = 1, off = 0;
-                const int farLoc = GetShaderLocation(material.shader, "farSolid");
-                SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
-                DrawMesh(kv.second.mesh, material, model);
-                SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
-                ++Plot_Stats().farDraws;
-            } else {
-                DrawMesh(kv.second.mesh, material, model);
+    {
+        PROFILE_SCOPE("plot draw sections");
+        for (auto& kv : sections) {
+            if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
+            // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
+            // frame. The glass submission below stays: glass keeps its translucent path at any distance.
+            const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
+            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
+            if (!tileFar && kv.second.mesh.vaoId) {
+                // (#3564) Past kSectionFarM: farSolid on, the shader draws the solid vertex colour, no pattern.
+                // Set 1, draw, set 0 back (uniforms go to the bound program; cf. the glass lambda).
+                if (SectionLodFor(Vector3Distance(centre, eye)) != 0) {
+                    rlEnableShader(material.shader.id);
+                    const int on = 1, off = 0;
+                    const int farLoc = GetShaderLocation(material.shader, "farSolid");
+                    SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
+                    DrawMesh(kv.second.mesh, material, model);
+                    SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
+                    ++Plot_Stats().farDraws;
+                } else {
+                    DrawMesh(kv.second.mesh, material, model);
+                }
+                ++Plot_Stats().litDraws; // a far section is still one lit draw: the existing metric stays comparable
+                if (ctx.drawCalls) ++*ctx.drawCalls;
             }
-            ++Plot_Stats().litDraws; // a far section is still one lit draw: the existing metric stays comparable
-            if (ctx.drawCalls) ++*ctx.drawCalls;
-        }
-        if (kv.second.glass.vaoId) {
-            // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
-            // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
-            const Mesh glass = kv.second.glass;
-            const std::function<void(Shader&)> bind = ctx.bindSunLighting;
-            int* calls = ctx.drawCalls;
-            ++Plot_Stats().litDraws; // (#3564) one glass section submitted, drawn later in the flush
-            Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
-                Shader sh = shader;
-                material.shader = sh;
-                rlEnableShader(sh.id);
-                if (bind) bind(sh);
-                const int on = 1, off = 0;
-                const int loc = GetShaderLocation(sh, "translucent");
-                SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
-                DrawMesh(glass, material, model);
-                SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
-                if (calls) ++*calls;
-            });
+            if (kv.second.glass.vaoId) {
+                // (#2581) Drawn later, sorted with the other translucent items. The flush runs after other passes changed the
+                // shader's texture units, so it binds the lighting again; parts.fs blends while `translucent` is 1.
+                const Mesh glass = kv.second.glass;
+                const std::function<void(Shader&)> bind = ctx.bindSunLighting;
+                int* calls = ctx.drawCalls;
+                ++Plot_Stats().litDraws; // (#3564) one glass section submitted, drawn later in the flush
+                Translucent_Submit(Vector3DistanceSqr(centre, eye), [glass, shader, bind, model, calls] {
+                    Shader sh = shader;
+                    material.shader = sh;
+                    rlEnableShader(sh.id);
+                    if (bind) bind(sh);
+                    const int on = 1, off = 0;
+                    const int loc = GetShaderLocation(sh, "translucent");
+                    SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
+                    DrawMesh(glass, material, model);
+                    SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
+                    if (calls) ++*calls;
+                });
+            }
         }
     }
     if (probeSubmit0 > 0.0) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
     const double probeMicroDraw0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
-    for (const auto& kv : microMeshes) {
-        if (!kv.second.vaoId) continue;
-        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
-        const float d = Vector3Distance(centre, eye);
-        microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
-        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
-        if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
-        DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
-        ++Plot_Stats().litDraws;
-        if (ctx.drawCalls) ++*ctx.drawCalls;
-    }
-    for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
-        if (!kv.second.vaoId) continue;
-        const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
-        const float d = Vector3Distance(centre, eye);
-        microLod[kv.first] = MicroLodFor(d);
-        if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
-        if (MicroLodFor(d) != 1) continue;
-        DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
-        ++Plot_Stats().litDraws;
-        if (ctx.drawCalls) ++*ctx.drawCalls;
+    {
+        PROFILE_SCOPE("plot draw micro");
+        for (const auto& kv : microMeshes) {
+            if (!kv.second.vaoId) continue;
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
+            const float d = Vector3Distance(centre, eye);
+            microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
+            DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
+            ++Plot_Stats().litDraws;
+            if (ctx.drawCalls) ++*ctx.drawCalls;
+        }
+        for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
+            if (!kv.second.vaoId) continue;
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
+            const float d = Vector3Distance(centre, eye);
+            microLod[kv.first] = MicroLodFor(d);
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            if (MicroLodFor(d) != 1) continue;
+            DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
+            ++Plot_Stats().litDraws;
+            if (ctx.drawCalls) ++*ctx.drawCalls;
+        }
     }
     if (probeMicroDraw0 > 0.0) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
 }
@@ -2068,13 +2098,15 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
-void PlotSet::save(FILE* f) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
+    bool anyTint = false; // (#3726)
+    for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
-    const int nc = Contraption_CountFor(*this); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
+    if (nc > 0 || anyTint) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -2084,12 +2116,13 @@ void PlotSet::save(FILE* f) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    fprintf(f, "%s %d\n", nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    fprintf(f, "%s %d\n", anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
+            else if (anyTint) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -2110,9 +2143,9 @@ void PlotSet::save(FILE* f) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
-        Contraption_SaveFor(*this, f);
+        Contraption_SaveFor(*this, f, bodyNetId);
     }
 }
 
@@ -2120,8 +2153,9 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0; // (#3839 C1e)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0)) return false;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0; // (#3726)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -2153,13 +2187,15 @@ bool PlotSet::load(FILE* f) {
             if (slots && t < 0) { p->parts.push_back(dead); continue; } // a removed part's slot
             if (fscanf(f, " %d %d %d %d", &x, &y, &z, &o) != 4) return false;
             if (materials && fscanf(f, " %d", &m) != 1) return false;
+            int tint = 0; // (#3726) plots11 carries one more number per part: its tint
+            if (hasTint && fscanf(f, " %d", &tint) != 1) return false;
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
             if (type == PartType::Count) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
-            Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1) };
+            Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
             if (IsBeam(part.type)) { // beams are single cubes now (#200): the first takes the slot, the rest go on the end
                 std::vector<Part> cubes;
                 Plot::SplitBeam(part, cubes);
@@ -2430,6 +2466,24 @@ TEST(PlotFarLod, SectionLodForSwitchesAtTheBandEdge) {
     EXPECT_EQ(Plot::SectionLodFor(199.9f), 0);
     EXPECT_EQ(Plot::SectionLodFor(200.0f), 1);
     EXPECT_EQ(Plot::SectionLodFor(1000.0f), 1);
+}
+
+// (#3564) The edit path's zones record: place reaches markDirty, remove reaches rebuildBox; a zone reaches the stats only
+// once the main thread drains the ring (PROFILE_FRAME).
+TEST(PlotProfileZones, EditPathZonesRecord) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Plot pl;
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    ASSERT_GE(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const int second = pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 });
+    ASSERT_GE(second, 0);
+    ASSERT_TRUE(pl.remove(second));
+    PROFILE_FRAME();
+    EXPECT_GE(Profiler_ZoneMeanMs("plot markDirty"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("plot rebuildBox"), 0.0);
+    Profiler_Reset();
+    Profiler_Enable(false);
 }
 
 // (#3405) A plot set whose plots hold only microblock bits (no parts) has content, survives a save and a load.
@@ -3165,5 +3219,104 @@ TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
     ASSERT_TRUE(p.remove(a));
     EXPECT_NE(p.sectionCells({ 0, 0, 0 }), nullptr); // the section entry stays
     EXPECT_EQ(p.sectionCells({ 0, 0, 0 })->size(), 0u);
+}
+
+// (#3564) markDirty walks only the 41x41 columns within 20 cells of the edited cell, and the entries it drops are the same
+// set the whole-cache sweep of #3405 M12 dropped: two columns hold probes, only the one under the part loses them.
+TEST(MicroSky, EditVisitsOnlyNearColumns) {
+    gSkyProbes = true;
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    for (int cx = 0; cx <= 8; ++cx)
+        for (int cz = 0; cz <= 8; ++cz)
+            for (int cy = 0; cy <= 2; ++cy) p.microCellSky({ 40 * cx, cy, 40 * cz }); // one column per (cx, cz): 9 x 3 probes
+    p.microCellSky({ 0, 5, 0 }); p.microCellSky({ -16, 0, 16 });
+    ASSERT_EQ(p.microProbeCount, 245);
+    p.microSkyVisitCount = 0;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 3, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(p.microSkyVisitCount, 5u) << "columns (0,0) and (-16,16) are the only ones within 20 cells";
+    size_t left = 0;
+    for (const auto& col : p.microSkyCache) left += col.second.size();
+    EXPECT_EQ(left, 241u);
+    EXPECT_EQ(p.microSkyCache.size(), 81u);
+    auto col0 = p.microSkyCache.find(SkyColKey(0, 0));
+    ASSERT_NE(col0, p.microSkyCache.end());
+    EXPECT_EQ(col0->second.count(5), 1u) << "y = 5 is above cell.y + 1 = 4, so it stays";
+}
+
+TEST(PlotTint, TintRidesSaveAndOldTagsLoadUntinted) {
+    EXPECT_FLOAT_EQ(PartTintFactor(0), 1.0f);
+    EXPECT_FLOAT_EQ(PartTintFactor(1), 0.95f);
+    EXPECT_FLOAT_EQ(PartTintFactor(8), 0.6f);
+    EXPECT_FLOAT_EQ(PartTintFactor(15), 0.25f);
+    EXPECT_FLOAT_EQ(PartTintFactor(200), 0.25f); // past the floor: the darkest step
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 1);
+    p->parts[1].tint = 5;
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    char tag[16] = {};
+    EXPECT_EQ(fscanf(f, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots11");
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots[0]->parts.size(), 2u);
+    EXPECT_EQ(back.plots[0]->parts[0].tint, 0);
+    EXPECT_EQ(back.plots[0]->parts[1].tint, 5);
+    PlotSet plain; // an untinted set keeps the old tag
+    Plot* q = plain.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(q, nullptr);
+    ASSERT_GE(q->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    FILE* g = UnitTest::ScratchFile();
+    ASSERT_NE(g, nullptr);
+    plain.save(g);
+    rewind(g);
+    EXPECT_EQ(fscanf(g, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots7");
+    rewind(g);
+    PlotSet oldBack;
+    ASSERT_TRUE(oldBack.load(g));
+    fclose(g);
+    ASSERT_EQ(oldBack.plots.size(), 1u);
+    ASSERT_EQ(oldBack.plots[0]->parts.size(), 1u);
+    EXPECT_EQ(oldBack.plots[0]->parts[0].tint, 0);
+}
+
+TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
+    auto pl = std::make_unique<Plot>();
+    pl->id = 4242; // unique: the contraption registry is global
+    ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    pl->parts[0].tint = 5;
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    PlotSet set;
+    set.plots.push_back(std::move(pl));
+    const int before = Contraption_CountFor(set, 77);
+    ASSERT_EQ(before, 1) << "the assembled body is the only registry entry";
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f, 77);
+    fputs("sentinel\n", f); // the file's own section after the plot set
+    fflush(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    char line[256] = {};
+    ASSERT_NE(fgets(line, sizeof line, f), nullptr);
+    EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_FALSE(back.plots[0]->parts.empty());
+    EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
+    Contraption_Disassemble(*back.plots[0], c);
+    fclose(f);
 }
 #endif

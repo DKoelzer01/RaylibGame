@@ -654,7 +654,8 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
-                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool) {
+                        std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
+                        const LlmAdapter* ad) {
     out->clear();
     if (finished != nullptr) *finished = false;
     if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
@@ -665,7 +666,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, nullptr, nullptr, pool)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, ad, nullptr, pool)) return false;
     }
 
     std::vector<int> set;
@@ -690,7 +691,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         set.swap(nxt);
         out->push_back(next);
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, nullptr, nullptr, pool)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, nullptr, pool)) return false;
     }
     return true;
 }
@@ -1732,6 +1733,62 @@ TEST_F(LlmForward, RowsWithFileLoadedAdapter) {
     float maxDiff = 0.0f;
     for (size_t i = 0; i < lastAdapted.size(); ++i) maxDiff = std::max(maxDiff, std::fabs(lastAdapted[i] - lastBase[i]));
     EXPECT_GT(maxDiff, 1e-6f) << "the file-loaded adapter had no effect on the rows output";
+}
+
+// ---- Masked generation with an adapter (#3104) ----
+
+// The fixture-base .rba adapter (Synth_Rba seed 1, rank 2), loaded via Llm_AdapterLoad.
+// adapterFile must outlive the returned adapter: its LlmMat views point into adapterFile's bytes.
+LlmAdapter LoadFixtureRba(const LlmModel& model, const RbmFile& file, std::vector<uint8_t>* rba, RbmFile* adapterFile, std::string* err) {
+    LlmAdapter adapter;
+    if (!Synth_Rba(1, 2, rba, err)) return adapter;
+    if (!Rbm_Parse(rba->data(), rba->size(), true, adapterFile, err)) return adapter;
+    if (!Llm_AdapterLoad(*adapterFile, model, Llm_ModelHash(file), &adapter, err)) return adapter;
+    return adapter;
+}
+
+// A copy of adapter with every B matrix replaced by an f32 zero buffer (stored in *zbufs, which
+// must outlive the copy): the LoRA delta y += scale * B (A x) is then exactly 0 everywhere.
+LlmAdapter ZeroBCopy(const LlmAdapter& adapter, std::vector<std::vector<float>>* zbufs) {
+    LlmAdapter zero = adapter;
+    zbufs->assign(adapter.layers.size() * 7, std::vector<float>());
+    size_t k = 0;
+    for (size_t l = 0; l < adapter.layers.size(); ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmLoraMat& m = zero.layers[l][s];
+            if (!m.present) continue;
+            (*zbufs)[k].assign(static_cast<size_t>(m.b.rowLen) * m.b.rows, 0.0f);
+            m.b.data = reinterpret_cast<const uint8_t*>((*zbufs)[k].data());
+            ++k;
+        }
+    }
+    return zero;
+}
+
+TEST_F(LlmForward, MaskedZeroBAdapterMatchesBaseOutput) {
+    std::string err;
+    std::vector<uint8_t> rba;
+    RbmFile adapterFile;
+    LlmAdapter adapter = LoadFixtureRba(model, file, &rba, &adapterFile, &err);
+    ASSERT_NE(adapter.id, 0u) << err;
+    std::vector<std::vector<float>> zbufs;
+    LlmAdapter zeroAd = ZeroBCopy(adapter, &zbufs);
+
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{12} \"!\"", "root", &g, &err)) << err;
+    const std::vector<int32_t> prompt{259, 264};
+
+    LlmSampler sampler;  // greedy by default
+    std::vector<int32_t> baseOut, zeroOut;
+    bool baseFin = false, zeroFin = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &baseOut, &baseFin, nullptr)) << err;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &zeroOut, &zeroFin, nullptr, nullptr, &zeroAd)) << err;
+    EXPECT_EQ(zeroOut, baseOut);
+    EXPECT_EQ(zeroFin, baseFin);
 }
 
 TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
