@@ -61,7 +61,9 @@
 //
 // Not in this milestone: sleep for idle cells, a real friction law, momentum handed to the 2D side at the seam (water
 // leaving the box into the 2D grid takes its mass, not its momentum), air (an enclosed pocket below the water fills).
-// Open: two shafts joined by a capped tunnel settle 0.34 m apart instead of level (test DISABLED_UTubeLevelsEqual).
+// - Supported water in a partial cell lies on its floor: it never leaves through the cell's roof (it rises by filling),
+//   and falling water above a cell presses on nothing (its face's -g is not a force on the cell below). Without these a
+//   rising slab sprayed water up that fell back and dragged it down: a U-bend settled 0.34 m unlevel (UTubeLevelsEqual).
 
 #include "swe.h"
 

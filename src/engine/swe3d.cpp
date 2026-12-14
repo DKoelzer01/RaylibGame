@@ -422,6 +422,10 @@ void Cells::passFaces(int j) {
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
             if (sol[b] || sol[t]) { T = 0; A = 0; continue; }
             interior(b, t, 2, verticalAcc(b, t), T, A);
+            // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
+            // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
+            // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).
+            if (T > 0 && sup[b] && f[b] < cap && !(f[t] > 0 && sup[t])) T = 0;
             // a partial slab lies on its cell's floor: with nothing above it, this face's neighbourhood holds no water
             // and pushes on nothing (the surface of a lake at rest)
             if (f[t] == 0 && f[b] < cap) A = 0;
@@ -477,7 +481,8 @@ void Cells::passImpulse(int j) {
                 dv[2] = -std::min<int64_t>(kG * dt, p[2][c] / fc);
             } else {                                                // the mean of its two faces; a floor or roof gives 0
                 int64_t lo = k == 0 ? (portD[(size_t)j * nx + i] >= 0 ? az[zd] : 0) : sol[idx(i, j, k - 1)] ? 0 : az[zd];
-                int64_t hi = (k == nz - 1 || sol[idx(i, j, k + 1)]) ? 0 : az[zu];
+                // falling water above presses on nothing: its face's -g is its own free fall, not a force on this cell
+                int64_t hi = (k == nz - 1 || sol[idx(i, j, k + 1)] || !sup[idx(i, j, k + 1)]) ? 0 : az[zu];
                 dv[2] = RoundDiv((i128)lo + hi, 2);
             }
             for (int a = 0; a < 3; ++a) {
@@ -870,10 +875,9 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
 // meet at the level the volume (with the tunnel's slot overfill) allows. A frictionless U-bend oscillates for ever
 // (period ~5.6 s here), so the test damps it with the linear drag (0.5 / s) to read the equilibrium.
-// DISABLED (#4176, open): the pressure does carry the water across and both shafts settle, but not level: last run
-// A 4.16 m, B 4.50 m (expected 4.37 m), with a sustained circulation between shaft A's two columns (one slab 7 cm
-// above its neighbour, its surface cell at -1 m/s). Something feeds that circulation; see the handoff note.
-TEST(Swe3Pressure, DISABLED_UTubeLevelsEqual) {
+// (Before the fix the shafts settled at 4.16 / 4.50 m: a rising surface slab sprayed water into the empty cell above,
+// which fell back and, through the face force, pulled the slab down with -g: a circulation that drag could not stop.)
+TEST(Swe3Pressure, UTubeLevelsEqual) {
     Config3 cfg = C3(12, 1, 12);
     cfg.dragPermilleS = 500;
     Cells c(cfg);
@@ -902,9 +906,9 @@ TEST(Swe3Pressure, DISABLED_UTubeLevelsEqual) {
     meanA /= samples; meanB /= samples;
     double a = level(0), b = level(11);
     std::printf("[ swe3 ] U-tube: level A %.4f m, B %.4f m (means %.4f / %.4f), expected %.4f m\n", a, b, meanA, meanB, L);
-    EXPECT_NEAR(meanA, L, 0.05);
-    EXPECT_NEAR(meanB, L, 0.05);
-    EXPECT_NEAR(a, b, 0.10);
+    EXPECT_NEAR(meanA, L, 0.01);
+    EXPECT_NEAR(meanB, L, 0.01);
+    EXPECT_NEAR(a, b, 0.01);
     EXPECT_EQ(c.massErrorUm(), 0);
 }
 
