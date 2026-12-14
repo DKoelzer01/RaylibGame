@@ -477,7 +477,8 @@ TEST(SweScenes, E_WaterfallIntoPool) {
 // the sinkhole, which then caught a fraction of it: the chamber took 500 s), a Manning outflow east (normal depth at
 // a 0.1% slope). The box (x 25..34, the channel's width) continues the bed as rock (layers 0-2) but for a 2 x 2
 // sinkhole at x 27-28 over a sealed chamber (layers 0-1 of x 26..33, rock between the chamber and the bed above it).
-// The river pours in, fills the chamber, then flows on over the full sinkhole (outflow and step over 440-480 s).
+// The river pours in, fills the chamber, then flows on over the full sinkhole (outflow and step
+// averaged over 560-960 s: the 70 m flat channel keeps a seiche of ~80 s period that a 40 s window does not average out).
 std::unique_ptr<Scene> SceneF() {
     Config c2 = Cfg2(70, 8);
     c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
@@ -505,15 +506,15 @@ TEST(SweScenes, F_RiverIntoCave) {
     double tFull = -1;
     int64_t out0 = 0, src0 = 0;
     const bool dbg = std::getenv("SWE_SCENE_DEBUG") != nullptr;
-    const int secs = 480;                                         // full by ~210 s; the 35 m below fills by ~400 s
+    const int secs = 960, win = 400;                              // full by ~210 s; the 35 m below fills by ~400 s
     int64_t outPrev = 0;
-    RunScene(*sc, secs, secs - 40, [&](int t) {
+    RunScene(*sc, secs, secs - win, [&](int t) {
         int64_t held = 0;
         for (int k = 0; k < 3; ++k)
             for (int j = 0; j < 8; ++j)
                 for (int i = 1; i < 9; ++i) held += k < 2 || ((i == 2 || i == 3) && (j == 3 || j == 4)) ? std::min(sc->c.fillUm(i, j, k), sc->c.capUm()) : 0;
         if (tFull < 0 && held * 1e-6 > 0.98 * chamber) tFull = Sec(*sc);
-        if (t == (secs - 40) * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; }
+        if (t == (secs - win) * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; }
         if (dbg && t % 800 == 0) {
             int64_t wIn = 0, eOut = 0;
             for (int p = 0; p < sc->c.externalCount(); ++p) {
@@ -526,11 +527,11 @@ TEST(SweScenes, F_RiverIntoCave) {
             outPrev = sc->g.ledger().leftEdges;
         }
     }, &fr);
-    double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / 40, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / 40;
+    double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / win, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / win;
     DumpPairs(*sc);
     Profile(*sc, 4);
     std::printf("[ swe scene F ] chamber (%.0f m^3) 98%% full at %.1f s (%.1f s at 1 m^3/s after the ~%.0f s the river "
-                "takes to arrive); then outflow %.3f of %.3f m^3/s; seam step %.1f mm time-averaged over the last 40 s "
+                "takes to arrive); then outflow %.3f of %.3f m^3/s; seam step %.1f mm time-averaged over the last 400 s "
                 "(top-cell surface %.1f; instantaneous max %.1f); ledger %lld um\n", chamber, tFull, chamber, 25.0, qOut,
                 qSrc, Mm(MeanStepUm(*sc)), Mm(MeanStepUm(*sc, true)), Mm(sc->worstStepUm), (long long)sc->worstLedger);
     EXPECT_EQ(sc->worstLedger, 0);
