@@ -77,7 +77,7 @@ struct Grid {
     std::vector<Vec4> faceN;      // two vec4 a cell
     std::vector<int> nbr;         // slot * 6 + face (-x +x -y +y -z +z), -1 none
     std::vector<uint8_t> processed; // per slot
-    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests
+    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests, bit 7 flowing (#747, RAYLIBGAME_FLUID_FLOW_SPLIT; never set with the switch off)
     std::vector<int> delta;       // per cell: column-pair flow units this substep (#680; zeroed in the vertical pass)
     // The column pairs' limiter (#680): pass 1 plans each pair's units and adds them to its giver's and taker's demand;
     // the move pass scales every pair by min(1, avail / out, room / in), so no cell gives or takes more than it has.
