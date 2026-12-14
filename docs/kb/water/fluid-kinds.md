@@ -12,7 +12,8 @@ verified: 2026-12-04 fa7f157d water-session
 status: reviewed
 ---
 **One model, a table of kinds.** `resources/data/fluids.txt`, one line a kind, `|`-separated:
-`id | name | r,g,b | opacity | glow | viscosity | min spread | bucket item and count`. The kind number is the line's
+`id | name | r,g,b | opacity | glow | viscosity | min spread | bucket item and count`, optionally followed by
+` | absorb r,g,b | foam r,g,b` (the water.fs tint, #4179). The kind number is the line's
 order; up to 8 kinds (3 flag bits). The `water` line replaces kind 0, others are appended. On staging:
 
 | kind | id | viscosity | min spread (/255 m) | bucket |
@@ -45,7 +46,7 @@ material"; `obsidian` exists only as an item and an ore (`resources/data/items.t
 `VoxelMaterial`. Basalt is the placeholder until that material exists (`water.decision-bucket-only`). The wall-clock
 scan is a trap for tests: `water.gotcha-crust-lava-wall-clock`.
 
-**Drawing.** Water keeps its own look (`fluidColors[0].a = 0`); other kinds use their colour, opacity and glow.
+**Drawing.** Water keeps its own look (`fluidColors[0].a = 0`); other kinds use their colour, opacity and glow. The tint is per-kind data too (#4179): `Kind::absorb`/`Kind::foam` from the optional columns, bound as `fluidAbsorb[8]`/`fluidFoam[8]`; a line without them keeps the `LoadKinds` defaults (the constants water.fs used to hard-code).
 
 Not built: heat damage from fluid lava, generated lava bodies (#1469). The heat in `src/space/survival.cpp` is the
 volcano's `VoxelMaterial::Lava` crust underfoot (#1591), a terrain material, not this fluid kind.

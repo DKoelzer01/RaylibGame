@@ -14,7 +14,7 @@ status: reviewed
 Lava (#1469) is the worked example. Read `water.fluid-kinds` and `water.kinds-never-mix` first.
 
 1. **Append one line** at the end of `resources/data/fluids.txt`:
-   `id | Name | r,g,b | opacity | glow | viscosity | min spread | bucket item and count`. Never insert or reorder:
+   `id | Name | r,g,b | opacity | glow | viscosity | min spread | bucket item and count`, optionally ` | absorb r,g,b | foam r,g,b` (the tint, #4179; a line without them keeps the defaults). Never insert or reorder:
    saves and the GPU kind table index by position (`water.contract-saves`). At most 8 kinds; 4 are taken.
 2. **Pick the numbers from the existing rows:** viscosity 4 or more (lower is raised to 4; water 5, lava 50); min
    spread in 1/255 m (water 10, lava 40). Mark guessed values GUESS in the comment above the line.
@@ -24,7 +24,7 @@ Lava (#1469) is the worked example. Read `water.fluid-kinds` and `water.kinds-ne
    `src/space/itemicons.cpp` (the `lava_bucket` line: a bucket filled with the kind's colour). `- 0` = nothing scoops
    it (as `essence`).
 4. **No kernel and no shader change.** The kernels move every kind by the same rules; `resources/water.fs` takes
-   colour, opacity and glow from the kind table. If the kind seems to need its own rule, stop: that is a design
+   colour, opacity and glow from the kind table (and, since #4179, the tint: the optional absorb/foam columns). If the kind seems to need its own rule, stop: that is a design
    question (one model, ruling 2026-11-12). An interaction between kinds goes on the host like `CrustLava`, not in the
    kernels.
 5. **Tests:** a spread scenario with a `-cpu` twin and a water reference (copy `fluid/lava-spread`), a volume control
