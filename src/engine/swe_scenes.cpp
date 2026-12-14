@@ -141,8 +141,11 @@ struct Scene {
         : name(n), g(c2), c(c3), s(g, c, ox_, oy_), ox(ox_), oy(oy_) {}
     // metrics over the run
     int64_t worstLedger = 0;
-    int64_t worstStepUm = 0;     // the seam step over the measured window
-    bool measureStep = false;
+    int64_t worstStepUm = 0;     // the instantaneous seam step, worst over the measured window (slosh included)
+    // the time-averaged step: per seam pair, the sum of (eta2D - level3D) over the ticks of the window it was valid in
+    std::vector<int64_t> stepSum;
+    std::vector<int> stepN;
+    int stepTicks = 0;
 };
 
 // The box's own surface in column (i, j): the top of its highest supported water, or the head of a full cell under
@@ -157,14 +160,18 @@ int64_t BoxLevel(const Cells& c, int i, int j) {
     return -1;
 }
 
-// The step at the lateral seam: for each boundary column of the box next to a 2D column, |eta2D - level3D| where
+// The step at the lateral seam: for each boundary column of the box next to a 2D column, eta2D - level3D where
 // both are wet and the 2D surface is above the box cell's floor at that level (the water can see across).
-int64_t SeamStepUm(const Scene& sc) {
+// perPair(index, diff) is called for every valid pair (index: the pair's fixed position in the walk); returns the
+// largest |diff| (the instantaneous step).
+template <class F> int64_t SeamPairs(const Scene& sc, F&& perPair) {
     const Grid& g = sc.g;
     const Cells& c = sc.c;
     const int64_t wet = g.config().wetEpsUm * 10;              // 1 cm: thinner 2D water is a film, not a surface
     int64_t worst = 0;
+    int idx = 0;
     auto pair = [&](int i3, int j3, int i2, int j2) {
+        const int q = idx++;
         if (i2 < 0 || j2 < 0 || i2 >= g.nx() || j2 >= g.ny() || g.depthUm(i2, j2) < wet) return;
         int64_t l3 = BoxLevel(c, i3, j3);
         if (l3 < 0) return;
@@ -173,10 +180,36 @@ int64_t SeamStepUm(const Scene& sc) {
         int k = (int)((e2 - c.config().originZUm) / c.capUm());
         if (k < 0 || k >= c.nz() || c.solid(i3, j3, k)) return;
         worst = std::max<int64_t>(worst, std::llabs(e2 - l3));
+        perPair(q, e2 - l3);
     };
     for (int j = 0; j < c.ny(); ++j) { pair(0, j, sc.ox - 1, sc.oy + j); pair(c.nx() - 1, j, sc.ox + c.nx(), sc.oy + j); }
     for (int i = 0; i < c.nx(); ++i) { pair(i, 0, sc.ox + i, sc.oy - 1); pair(i, c.ny() - 1, sc.ox + i, sc.oy + c.ny()); }
     return worst;
+}
+
+// One tick of the step measurement: the instantaneous worst and the per-pair sums for the time average.
+void MeasureStep(Scene& sc) {
+    const size_t pairs = 2 * (size_t)(sc.c.nx() + sc.c.ny());
+    if (sc.stepSum.size() != pairs) { sc.stepSum.assign(pairs, 0); sc.stepN.assign(pairs, 0); }
+    ++sc.stepTicks;
+    sc.worstStepUm = std::max(sc.worstStepUm, SeamPairs(sc, [&](int q, int64_t d) { sc.stepSum[q] += d; ++sc.stepN[q]; }));
+}
+// The time-averaged seam step: the largest |mean(eta2D - level3D)| of any pair valid in at least half the window's
+// ticks. A slosh or a seiche running through the seam averages out; a standing offset does not.
+int64_t MeanStepUm(const Scene& sc) {
+    int64_t worst = 0;
+    for (size_t q = 0; q < sc.stepSum.size(); ++q)
+        if (sc.stepN[q] > 0 && 2 * sc.stepN[q] >= sc.stepTicks)
+            worst = std::max<int64_t>(worst, std::llabs(sc.stepSum[q] / sc.stepN[q]));
+    return worst;
+}
+// SWE_SCENE_DEBUG: every measured pair's mean (pairs walk west/east per row j, then south/north per column i)
+void DumpPairs(const Scene& sc) {
+    if (!std::getenv("SWE_SCENE_DEBUG")) return;
+    for (size_t q = 0; q < sc.stepSum.size(); ++q)
+        if (sc.stepN[q] > 0)
+            std::printf("  %s pair %zu: mean %.1f mm over %d of %d ticks\n", sc.name.c_str(), q,
+                        sc.stepSum[q] * 1e-3 / sc.stepN[q], sc.stepN[q], sc.stepTicks);
 }
 
 Image Render(const Scene& sc) {
@@ -294,7 +327,7 @@ template <class F> void RunScene(Scene& sc, double seconds, double stepFromS, F&
             sc.worstLedger = std::max<int64_t>(sc.worstLedger, std::llabs(sc.g.massErrorUm()) +
                                                std::llabs(sc.c.massErrorUm()) + std::llabs(sc.s.seamErrorUm()));
         }
-        if (t >= stepFromS * 40) sc.worstStepUm = std::max(sc.worstStepUm, SeamStepUm(sc));
+        if (t >= stepFromS * 40) MeasureStep(sc);
         if (fr && t % 20 == 19) fr->add(sc);
     }
     if (fr) fr->contact();
@@ -354,9 +387,10 @@ TEST(SweScenes, E_WaterfallIntoPool) {
             for (int k = 0; k < 14; ++k) fallMax = std::max(fallMax, -sc->c.velE9(i, j, k, 2) * 1e-9);
     double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / 30, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / 30;
     std::printf("[ swe scene E ] %.0f s: fall speed max %.2f m/s (sqrt(2 g 9 m) %.2f), pool outflow %.3f of %.3f m^3/s "
-                "(last 30 s), box volume change %.3f m^3, seam step %.1f mm, ledger %lld um\n", Sec(*sc), fallMax,
-                std::sqrt(2 * 9.81 * 9.0), qOut, qSrc, (sc->c.totalUm() - tot0) * 1e-6, Mm(sc->worstStepUm),
-                (long long)sc->worstLedger);
+                "(last 30 s), box volume change %.3f m^3, seam step %.1f mm time-averaged over 210-240 s (instantaneous "
+                "max %.1f), ledger %lld um\n", Sec(*sc), fallMax, std::sqrt(2 * 9.81 * 9.0), qOut, qSrc,
+                (sc->c.totalUm() - tot0) * 1e-6, Mm(MeanStepUm(*sc)), Mm(sc->worstStepUm), (long long)sc->worstLedger);
+    DumpPairs(*sc);
     (void)vImpact;
     if (std::getenv("SWE_SCENE_DEBUG"))
         for (int j = 0; j < 12; j += 3)
@@ -403,17 +437,30 @@ TEST(SweScenes, DISABLED_F_RiverIntoCave) {
     const double chamber = 8 * 6 * 2 + 4;                         // m^3: the chamber and the sinkhole
     double tFull = -1;
     int64_t out0 = 0, src0 = 0;
-    RunScene(*sc, 240, 200, [&](int t) {
-        if (tFull < 0) {
-            int64_t held = 0;
-            for (int k = 0; k < 3; ++k)
-                for (int j = 0; j < 8; ++j)
-                    for (int i = 1; i < 9; ++i) held += k < 2 || ((i == 2 || i == 3) && (j == 3 || j == 4)) ? std::min(sc->c.fillUm(i, j, k), sc->c.capUm()) : 0;
-            if (held * 1e-6 > 0.98 * chamber) tFull = Sec(*sc);
+    const bool dbg = std::getenv("SWE_SCENE_DEBUG") != nullptr;
+    const int secs = dbg ? 600 : 240;
+    int64_t outPrev = 0;
+    RunScene(*sc, secs, secs - 40, [&](int t) {
+        int64_t held = 0;
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 8; ++j)
+                for (int i = 1; i < 9; ++i) held += k < 2 || ((i == 2 || i == 3) && (j == 3 || j == 4)) ? std::min(sc->c.fillUm(i, j, k), sc->c.capUm()) : 0;
+        if (tFull < 0 && held * 1e-6 > 0.98 * chamber) tFull = Sec(*sc);
+        if (t == (secs - 40) * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; }
+        if (dbg && t % 800 == 0) {
+            int64_t wIn = 0, eOut = 0;
+            for (int p = 0; p < sc->c.externalCount(); ++p) {
+                int64_t tot = sc->c.externalTotalUm(p);
+                (tot > 0 ? wIn : eOut) += tot;
+            }
+            std::printf("  F %5.1f s: chamber held %.2f m^3, in from the west %.1f m^3, out east %.1f m^3, off the edge "
+                        "%.3f m^3/s\n", Sec(*sc), held * 1e-6, wIn * 1e-6, -eOut * 1e-6,
+                        (sc->g.ledger().leftEdges - outPrev) * 1e-6 / 20);
+            outPrev = sc->g.ledger().leftEdges;
         }
-        if (t == 200 * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; }
     }, &fr);
     double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / 40, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / 40;
+    DumpPairs(*sc);
     std::printf("[ swe scene F ] chamber (%.0f m^3) 98%% full at %.1f s (%.1f s at 1 m^3/s after the ~%.0f s the river "
                 "takes to arrive); then outflow %.3f of %.3f m^3/s; seam step %.1f mm; ledger %lld um\n", chamber, tFull,
                 chamber, 25.0, qOut, qSrc, Mm(sc->worstStepUm), (long long)sc->worstLedger);
@@ -448,16 +495,29 @@ std::unique_ptr<Scene> SceneG() {
 TEST(SweScenes, G_TwoStoreyFlood) {
     auto sc = SceneG();
     Frames fr(sc->name);
-    RunScene(*sc, 240, 9999, [&](int t) {
+    const bool dbg = std::getenv("SWE_SCENE_DEBUG") != nullptr;
+    auto outsideMean = [&]() {                                  // area mean of the 2D surface (the box footprint excluded)
+        int64_t s = 0; int n = 0;
+        for (int j = 0; j < 30; ++j)
+            for (int i = 0; i < 40; ++i)
+                if (!(i >= 15 && i < 25 && j >= 10 && j < 20)) { s += sc->g.surfaceUm(i, j); ++n; }
+        return s * 1e-6 / n;
+    };
+    RunScene(*sc, 280, 240, [&](int t) {
         if (t == 200 * 40) for (int j = 13; j < 18; ++j) sc->g.setSourceMm3s(1, j, 0);        // stop at ~5.5 m and let it settle
+        if (dbg && t >= 200 * 40 && t % 80 == 0)
+            std::printf("  G %5.1f s: out(5,5) %.4f mean %.4f door2D %.4f win2D %.4f | ground %.4f up %.4f win3D %.4f "
+                        "door u %.3f win u %.3f\n", Sec(*sc), sc->g.surfaceUm(5, 5) * 1e-6, outsideMean(),
+                        sc->g.surfaceUm(14, 14) * 1e-6, sc->g.surfaceUm(25, 13) * 1e-6, BoxLevel(sc->c, 3, 3) * 1e-6,
+                        BoxLevel(sc->c, 3, 6) * 1e-6, BoxLevel(sc->c, 9, 3) * 1e-6, sc->c.velE9(0, 4, 0, 0) * 1e-9,
+                        sc->c.velE9(9, 3, 4, 0) * 1e-9);
     }, &fr);
-    for (int t = 0; t < 40 * 40; ++t) {                         // 40 s more to settle, step measured
-        sc->s.step(25000);
-        sc->worstStepUm = std::max(sc->worstStepUm, SeamStepUm(*sc));
-    }
-    double out = sc->g.surfaceUm(5, 5) * 1e-6, ground = BoxLevel(sc->c, 3, 3) * 1e-6, upper = BoxLevel(sc->c, 3, 6) * 1e-6;
-    std::printf("[ swe scene G ] outside %.4f m, ground floor %.4f m (under the slab: head), upstairs %.4f m; seam step "
-                "%.1f mm (last 40 s); ledger %lld um\n", out, ground, upper, Mm(sc->worstStepUm), (long long)sc->worstLedger);
+    double out = outsideMean(), ground = BoxLevel(sc->c, 3, 3) * 1e-6, upper = BoxLevel(sc->c, 3, 6) * 1e-6;
+    std::printf("[ swe scene G ] outside (mean) %.4f m, at (5,5) %.4f m, ground floor %.4f m (under the slab: head), "
+                "upstairs %.4f m; seam step %.1f mm time-averaged over 240-280 s (instantaneous max %.1f); ledger %lld um\n",
+                out, sc->g.surfaceUm(5, 5) * 1e-6, ground, upper, Mm(MeanStepUm(*sc)), Mm(sc->worstStepUm),
+                (long long)sc->worstLedger);
+    DumpPairs(*sc);
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(out, 4.2) << "the flood reaches the upper storey";
     EXPECT_NEAR(upper, out, 0.08) << "OPEN gate (1 cm): inside settles ~5 cm above outside";
@@ -505,8 +565,10 @@ TEST(SweScenes, H_UBendBetweenPools) {
         for (int k = 0; k < 4; ++k) std::printf(" k%d f %d sup %d H %lld vx %lld\n", k, sc->c.fillUm(0, 4, k),
             (int)sc->c.supported(0, 4, k), (long long)sc->c.headUm(0, 4, k), (long long)sc->c.velE9(0, 4, k, 0));
     }
-    std::printf("[ swe scene H ] west pool %.4f m, east pool %.4f m, expected %.4f m (volume); seam step %.1f mm (last "
-                "60 s); ledger %lld um\n", w, e, L, Mm(sc->worstStepUm), (long long)sc->worstLedger);
+    std::printf("[ swe scene H ] west pool %.4f m, east pool %.4f m, expected %.4f m (volume); seam step %.1f mm "
+                "time-averaged over 240-300 s (instantaneous max %.1f); ledger %lld um\n", w, e, L, Mm(MeanStepUm(*sc)),
+                Mm(sc->worstStepUm), (long long)sc->worstLedger);
+    DumpPairs(*sc);
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_NEAR(w, e, 0.01);
     EXPECT_NEAR(w, L, 0.02);
