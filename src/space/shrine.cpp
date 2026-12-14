@@ -5,6 +5,7 @@
 #include "magic.h"
 #include "magicsight.h"
 #include "playersession.h"
+#include "survival.h"
 #include "voxel.h"
 #include "wardfx.h"
 #include "world.h"
@@ -56,6 +57,10 @@ namespace {
 
 bool Shrine_LocalInWard() { return gInWard; }
 
+// (#3771) Quest a9 "Sleep by a shrine": one night completed in the ward, on the acting player's side only
+// (Shrine_Update is local-player-only), the pattern of MagicDiscovery_TookCircle.
+static void Shrine_CountNight() { QuestBook_Count("arcane_shrine"); }
+
 void Shrine_Update(Scene& world, float dt) {
     if (!Magic_Enabled()) return;
     gInWard = false;
@@ -67,9 +72,12 @@ void Shrine_Update(Scene& world, float dt) {
         dark = Vector3DotProduct(Vector3Normalize(world.sunDirection), player.nearest->dirToWorld(up)) < -0.1f; // as the night hunters see it
     }
     MagicPlayerState& s = LocalSession().magic;
-    if (const float cure = ShrineNight_Step(gNight, dt, dark, gInWard); cure > 0.0f && s.burden > 0.0f) {
-        Burden_Cure(s, cure);
-        GameUI_Toast("A night in the shrine's ward eases your burden");
+    if (const float cure = ShrineNight_Step(gNight, dt, dark, gInWard); cure > 0.0f) {
+        Shrine_CountNight(); // (#3771) the night counts whether or not the burden needed easing
+        if (s.burden > 0.0f) {
+            Burden_Cure(s, cure);
+            GameUI_Toast("A night in the shrine's ward eases your burden");
+        }
     }
 }
 
@@ -139,6 +147,16 @@ TEST(Shrine, DaylightAloneNeverCures) {
 TEST(Shrine, EachNightCuresOnce) {
     ShrineNight n;
     EXPECT_FLOAT_EQ(Night(n, 600.0f, 1.0f) + Night(n, 600.0f, 1.0f), 20.0f);
+}
+
+TEST(Shrine, ACompletedNightInTheWardCountsArcaneShrine) {
+    QuestBookState book;
+    QuestBook_Select(&book);
+    ShrineNight n;
+    const float cure = Night(n, 600.0f, 1.0f); // a full night in the ward
+    if (cure > 0.0f) Shrine_CountNight();
+    QuestBook_Select(nullptr);
+    EXPECT_DOUBLE_EQ(book.counts["arcane_shrine"], 1.0);
 }
 
 TEST(Shrine, TheShrineIsAShippedPartWithAnItemAndARecipe) {
