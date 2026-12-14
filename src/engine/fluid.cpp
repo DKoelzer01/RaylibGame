@@ -30,6 +30,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#ifdef _WIN32
+extern "C" { extern char** _environ; } // Win32: the environment's NAME=VALUE strings (the runner's audit prints them)
+#else
+extern "C" { extern char** environ; }  // POSIX: the same (unistd.h declares it with C linkage)
+#endif
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -3685,6 +3690,64 @@ std::unique_ptr<Site> BenchCanalScene(bool river, bool structures, bool steady =
         }
     return site;
 }
+// (#747) Reservoir bench scene: a 13 x 13 x 2 pool of 4 m bricks (52 x 52 m, 16^3 cells of 0.25 m) - a solid rim,
+// a solid floor (z 0 of the lower level), open and full above it (fill 255) with an open top as free surface, one
+// spring per row at the west end and one sink column at the east end. Built like BenchSceneDam: no Classify, the
+// flags set directly. q is the springs' total m^3/s, split over the 11 springs.
+std::unique_ptr<Site> BenchReservoirScene(float q) {
+    auto site = std::make_unique<Site>();
+    site->index = (int)sites.size();
+    site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
+    Site& s = *site;
+    static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+    std::vector<std::vector<std::vector<Brick*>>> bs(13, std::vector<std::vector<Brick*>>(13, std::vector<Brick*>(2)));
+    for (int bk = 0; bk < 2; ++bk)
+        for (int bj = 0; bj < 13; ++bj)
+            for (int bi = 0; bi < 13; ++bi) {
+                auto up = std::make_unique<Brick>();
+                up->bi = bi; up->bj = bj; up->bk = bk;
+                up->keepFill = false; up->displace = false;
+                const bool rim = (bi == 0 || bi == 12 || bj == 0 || bj == 12);
+                if (rim) // the walls, both levels
+                    for (int i = 0; i < B3; ++i) { up->flags[i] = kSolid; up->fill[i] = 0; }
+                else if (bk == 0) {
+                    for (int z = 0; z < B; ++z)
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) { const int c = Idx(x, y, z); up->flags[c] = z == 0 ? kSolid : kDug; up->target[c] = 0; }
+                    for (int z = 1; z < B; ++z) // open and full above the floor
+                        for (int y = 0; y < B; ++y)
+                            for (int x = 0; x < B; ++x) { const int c = Idx(x, y, z); up->fill[c] = 255; }
+                    if (bi == 11) { // the sink strip: one column of sink cells at the east end, no water held
+                        up->sinkRelease = 0; // CpuTick credits its take to the scene's one release (3523)
+                        for (int z = 1; z < B; ++z) { const int c = Idx(14, 8, z); up->flags[c] = kSource | kStatic | kSink; up->target[c] = 0; up->fill[c] = 0; }
+                    }
+                }
+                bs[bi][bj][bk] = up.get();
+                s.bricks[Key(bi, bj, bk)] = std::move(up);
+            }
+    for (int bk = 0; bk < 2; ++bk)
+        for (int bj = 0; bj < 13; ++bj)
+            for (int bi = 0; bi < 13; ++bi) {
+                Brick* b = bs[bi][bj][bk];
+                b->ready = true;
+                b->active = true;
+                for (int f = 0; f < 6; ++f) {
+                    const int ni = bi + d[f][0], nj = bj + d[f][1], nk = bk + d[f][2];
+                    if (ni < 0 || ni >= 13 || nj < 0 || nj >= 13 || nk < 0 || nk >= 2) continue;
+                    Brick* nb = bs[ni][nj][nk];
+                    b->nbr[f] = nb;
+                    nb->nbr[f ^ 1] = b; // both ways, as Site::ensure does
+                }
+            }
+    // The springs: 11 of them share q, one per row at the west end, held to a head of 24 cells (6 m) (ApplyCommand 1269).
+    const float perStep = q / 11.0f * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps); // fill units per step
+    for (int bj = 1; bj <= 11; ++bj) s.springs.push_back({ 17, bj * 16 + 8, 1, 0, perStep, 24.0f });
+    // One release: the sink's take is credited to it (CpuTick 3523), natQ is what the springs would deliver.
+    Site::Release rel{ 190, 104, 0.0f, { 0, 0, 0 }, { 0, 0, 0 } };
+    rel.natQ = q;
+    s.releases.push_back(rel);
+    return site;
+}
 // Dam-break scene: 14 x 5 x 9 bricks of 4 m; reservoir (bi 0..5), wall (bi == 6) with `outlets` 2 m holes, clamped 1..6.
 std::unique_ptr<Site> BenchSceneDam(int outlets) {
     const int o = std::clamp(outlets, 1, 6);
@@ -4002,6 +4065,101 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
     }
     res.awakeMean = (double)awakeSum / ticksRun;
     res.massOk = massOk;
+    return res;
+}
+
+// (#747) The reservoir bench: the pool of BenchReservoirScene, CpuTick(3) timed with a steady clock around the call,
+// honouring RAYLIBGAME_CPU_SLOTS / RAYLIBGAME_CPU_LOD (reported back). Q m^3/s comes from
+// RAYLIBGAME_BENCH_RESERVOIR_Q (default 2; 0 legal: the springs add nothing). Headless: no world, no window, no GPU.
+Fluid::ReservoirBenchResult Fluid::RunReservoirBench(int ticks, int repeats) {
+    Fluid::ReservoirBenchResult res;
+    if (ticks < 1) ticks = 1;
+    if (repeats < 1) repeats = 1;
+    const char* eq = getenv("RAYLIBGAME_BENCH_RESERVOIR_Q");
+    float q = eq && eq[0] ? (float)atof(eq) : 2.0f; // m^3/s, the springs' total
+    if (q < 0.0f) q = 0.0f;
+    printf("bench: cpu-fluid reservoir: Q %.3f m^3/s (RAYLIBGAME_BENCH_RESERVOIR_Q %s, default 2), %d ticks x %d repeats\n",
+           q, eq && eq[0] ? eq : "(unset)", ticks, repeats);
+    printf("bench: cpu-fluid reservoir: path CpuTick, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
+           (int)gCpuSlots, (int)gCpuLod);
+    {
+#ifdef _WIN32
+        char** env = _environ;
+#else
+        char** env = environ;
+#endif
+        bool any = false;
+        for (char** e = env; e && *e; ++e) // one NAME=VALUE line per RAYLIBGAME_* switch the run reads
+            if (!strncmp(*e, "RAYLIBGAME_", 11)) { printf("bench: cpu-fluid reservoir: %s\n", *e); any = true; }
+        if (!any) printf("bench: cpu-fluid reservoir: RAYLIBGAME_* (none set)\n");
+    }
+    long long awakeSum = 0, runSpring0 = 0, spring0 = 0, start = 0;
+    int ticksRun = 0, runWake0 = 0, awakeEnd = 0, asleepEnd = 0;
+    double sinkRun = 0.0;
+    for (int r = 0; r < repeats; ++r) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchReservoirScene(q);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        start = BenchVolume(*sp);
+        spring0 = ledgerUnits[kLedgerSpring].load();
+        if (r == 0) { res.volumeStart = (double)start; res.bricks = (int)sp->bricks.size(); runSpring0 = spring0; runWake0 = (int)wakeTouch; }
+        double stepAcc = 0.0;                 // substeps owed, as RunJob's (1690): speed 1, no tick multiplier
+        double sinkPrev = 0.0, wakePrev = 0.0; // the tick's intake and wakes are differences of these
+        int awake = 0;
+        for (int t = 0; t < ticks; ++t) {
+            for (auto& kv : sp->bricks) { kv.second->changed = false; if (kv.second->ready && kv.second->active) ++awake; }
+            cpuEvapTick = 0;
+            // The spring cadence, as RunJob's (1690-1696) at speed 1: kSubsteps per 50 ms, so 3 a 25 ms tick.
+            stepAcc += kSubsteps * (kTickSeconds / 0.05);
+            const int ns = (int)stepAcc; stepAcc -= ns;
+            for (int k = 0; k < ns; ++k) for (Site::Spring& spr : sp->springs) StepSpring(*sp, spr);
+            const auto t0 = std::chrono::steady_clock::now();
+            CpuTick(3); // the tick a step job runs (RunJob, 1701)
+            const auto t1 = std::chrono::steady_clock::now();
+            res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            // Conservation: what the scene holds is its start plus the springs' additions minus the sink's take.
+            const long long spring = ledgerUnits[kLedgerSpring].load() - spring0;
+            const long long sink = (long long)llround(sp->releases[0].sinkUnits);
+            const long long expected = start + spring - sink;
+            const long long vol = BenchVolume(*sp);
+            if (res.firstImbalanceTick < 0 && vol != expected) res.firstImbalanceTick = ++ticksRun;
+            // One flushed line per tick: the global tick, the tick's ms, the awake bricks, the water, the two ledgers'
+            // cumulative units, the tick's intake and wakes.
+            const double sinkNow = sp->releases[0].sinkUnits;
+            const double intake = (sinkNow - sinkPrev) * WaterField::CellVolume() / 255.0 / kTickSeconds;
+            const long long wakes = wakeTouch - wakePrev;
+            printf("bench: cpu-fluid reservoir: tick %d: %.3f ms, awake %d, volume %.3f m^3, spring +%lld, sink %lld fill units, intake %.4f m^3/s, wakes %lld\n",
+                   ticksRun, res.ms.back(), awake, (double)vol * WaterField::CellVolume() / 255.0, spring, sink, intake, wakes);
+            fflush(stdout);
+            sinkPrev = sinkNow; wakePrev = wakeTouch;
+            awakeSum += awake; awake = 0; ++ticksRun;
+        }
+        sinkRun += sp->releases[0].sinkUnits;
+        if (r + 1 == repeats) {
+            res.volumeEnd = (double)BenchVolume(*sp);
+            for (auto& kv : sp->bricks) { if (kv.second->ready && kv.second->active) ++awakeEnd; else if (kv.second->ready) ++asleepEnd; }
+        }
+        CpuSlotTableClear();
+        sites.pop_back();
+    }
+    res.springUnits = ledgerUnits[kLedgerSpring].load() - runSpring0;
+    res.sinkUnits = (long long)llround(sinkRun);
+    res.awakeMean = (double)awakeSum / ticksRun;
+    res.wakesPerSecond = (double)(wakeTouch - runWake0) / (ticks * repeats * kTickSeconds);
+    res.intakeMean = sinkRun * WaterField::CellVolume() / 255.0 / (ticks * repeats * kTickSeconds);
+    std::vector<double> v = res.ms;
+    std::sort(v.begin(), v.end());
+    double sum = 0.0; for (double x : v) sum += x;
+    auto p = [&](double qq) { return v[(size_t)(qq * (double)(v.size() - 1) + 0.5)]; };
+    printf("bench: cpu-fluid reservoir: mean %.3f p50 %.3f p95 %.3f ms\n", sum / (double)v.size(), p(0.50), p(0.95));
+    printf("bench: cpu-fluid reservoir: awake %.1f bricks per tick, end awake %d / asleep %d\n", res.awakeMean, awakeEnd, asleepEnd);
+    printf("bench: cpu-fluid reservoir: water %.3f m^3 (%.0f fill units) -> %.3f m^3 (%.0f fill units)\n",
+           res.volumeStart * WaterField::CellVolume() / 255.0, res.volumeStart,
+           res.volumeEnd * WaterField::CellVolume() / 255.0, res.volumeEnd);
+    printf("bench: cpu-fluid reservoir: spring +%lld, sink %lld fill units, intake %.4f m^3/s (Q %.3f), %.3f wakes/s\n",
+           res.springUnits, res.sinkUnits, res.intakeMean, q, res.wakesPerSecond);
+    printf("bench: cpu-fluid reservoir: first imbalance tick: %d (-1: conserved)\n", res.firstImbalanceTick);
     return res;
 }
 
@@ -5964,6 +6122,29 @@ TEST(FluidCpuBench, BrickCountKnobScalesAwakeBricks) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
+// (#747) The reservoir scene builds and conserves mass under through-flow: at Q=2 every tick's total
+// equals start plus the springs' fill units minus the sinks', exact in fill units.
+TEST(FluidCpuBench, ReservoirSceneBuildsAndConservesMassAtQ2) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BENCH_RESERVOIR_Q", "2");
+#else
+    setenv("RAYLIBGAME_BENCH_RESERVOIR_Q", "2", 1);
+#endif
+    const Fluid::ReservoirBenchResult r = Fluid::RunReservoirBench(100, 1);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_BENCH_RESERVOIR_Q=");
+#else
+    unsetenv("RAYLIBGAME_BENCH_RESERVOIR_Q");
+#endif
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+    EXPECT_EQ(r.ms.size(), (size_t)100);
+    EXPECT_EQ(r.bricks, 338); // 13 x 13 x 2 bricks of 4 m
+    EXPECT_GT(r.volumeStart, 0.0); // prefilled to 4 m
+    EXPECT_GT(r.springUnits, 0); // the springs added water at Q=2
+    EXPECT_GE(r.sinkUnits, 0); // the sinks only take
+    EXPECT_EQ(r.firstImbalanceTick, -1); // every tick conserved: total == start + spring - sink
+}
+
 TEST(FluidCpuBench, TickTimingSectionsRecorded) {
     for (int k = 0; k < kSecCount; ++k) gTickSecMs[k] = -1.0;
     const Fluid::CpuBenchResult r = Fluid::RunCpuBench(false, 3, 1);
@@ -7030,7 +7211,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     // until it is classified here and in docs/notes/fluid-sim-switches.md.
     static const char* kNonSim[] = {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
-        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
+        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_BENCH_RESERVOIR_Q", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",

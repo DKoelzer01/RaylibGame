@@ -648,6 +648,8 @@ int main(int argc, char** argv)
     bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
     int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
     int benchFluidCpuBricks = 36; // target awake bricks (#747)
+    bool benchFluidReservoir = false; // (#747) reservoir bench, headless
+    int benchFluidReservoirTicks = 600, benchFluidReservoirRepeats = 3;
     bool benchFluidCpuAsleep = false; // --bench-fluid-cpu-asleep [TICKS=600] [REPEATS=3] [STILL=0|1] (#747): the asleep-scene CPU bench, headless
     int benchFluidCpuAsleepStill = 0; // the STILL argument: 1 runs the asleep-still scene (no ripple), 0 the rippled one
     int benchFluidSteady = 0; // 0: off, 1: canal, 2: river, 3: canal steady (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
@@ -1037,6 +1039,12 @@ int main(int argc, char** argv)
             benchFluidCpuLake = false;
             benchFluidCpuTicks = damArgs.ticks;
             benchFluidCpuRepeats = damArgs.repeats;
+        }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-reservoir") {
+            // (#747) Reservoir bench: the pool's throughflow at a Q from RAYLIBGAME_BENCH_RESERVOIR_Q.
+            benchFluidReservoir = true;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidReservoirTicks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidReservoirRepeats = atoi(argv[i + 2]);
         }
         if (std::string(argv[i]) == "--bench-fluid-cpu-asleep") {
             benchFluidCpuAsleep = true;
@@ -1452,6 +1460,15 @@ int main(int argc, char** argv)
         printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
         return r.massOk ? 0 : 1;
+    }
+    // (#747) --bench-fluid-cpu-reservoir [TICKS] [REPEATS]: the reservoir bench - the pool's throughflow at a Q from
+    // RAYLIBGAME_BENCH_RESERVOIR_Q, springs west and sink strip east. Headless; exits before the game starts;
+    // 0 when every tick conserved, 1 when any did not.
+    if (benchFluidReservoir) {
+        if (benchFluidReservoirTicks < 1) benchFluidReservoirTicks = 1;
+        if (benchFluidReservoirRepeats < 1) benchFluidReservoirRepeats = 1;
+        const Fluid::ReservoirBenchResult r = Fluid::RunReservoirBench(benchFluidReservoirTicks, benchFluidReservoirRepeats);
+        return r.firstImbalanceTick < 0 ? 0 : 1;
     }
     // (#747) --bench-fluid-cpu-asleep: the asleep-scene CPU bench - a 324-brick lake born asleep, one poured ripple (STILL=0) or none (STILL=1), the per-tick scan cost when almost every brick sleeps. Headless; exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
     if (benchFluidCpuAsleep) {
