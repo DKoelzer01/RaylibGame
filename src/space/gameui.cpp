@@ -2692,10 +2692,10 @@ void GameUI_DrawHUD(Scene& world) {
             DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
             DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
             ly += lfs + 4;
-        } else if (btype[0]) {
-            line(btype, Fade(RAYWHITE, 0.8f));
+            if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f)); // (own line only beside a variant)
+        } else if (btype[0]) { // no variant: the type and the weather share the line, as before
+            line(weather ? TextFormat("%s   %s", btype, Weather_Name(Weather_Here().kind)) : btype, Fade(RAYWHITE, 0.8f));
         }
-        if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f));
         if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
             const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
             const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
