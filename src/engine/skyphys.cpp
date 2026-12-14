@@ -186,7 +186,7 @@ void main()
         S.progT = S.progM = S.progS = S.progH = 0;
     }
 
-    void MakeLut(Lut& l, int w, int h)
+    bool MakeLut(Lut& l, int w, int h)
     {
         l.w = w; l.h = h;
         glGenTextures(1, &l.tex);
@@ -200,6 +200,15 @@ void main()
         glGenFramebuffers(1, &l.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, l.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.tex, 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) { // (#3043) defensive: the RGBA16F attachment is not renderable
+            LOG_WARN("SkyPhys", "LUT framebuffer incomplete (%d x %d, status 0x%x): physical sky off\n", w, h, status);
+            glDeleteFramebuffers(1, &l.fbo);
+            glDeleteTextures(1, &l.tex); // inside the GpuMemTag scope, so the skyphys tag uncounts it
+            l.fbo = 0; l.tex = 0;
+            return false;
+        }
+        return true;
     }
 
     bool Init()
@@ -219,12 +228,10 @@ void main()
         if (!S.progT || !S.progM || !S.progS || !S.progH) { UnloadPrograms(); return false; }
         GLint prevFbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-        MakeLut(S.trans, 256, 64);
-        MakeLut(S.multi, 32, 32);
-        MakeLut(S.sky, 192, 108);
-        MakeLut(S.haze, 64, 128); // (#819)
+        const bool luts = MakeLut(S.trans, 256, 64) && MakeLut(S.multi, 32, 32) && MakeLut(S.sky, 192, 108) && MakeLut(S.haze, 64, 128); // (#819)
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        if (!luts) { UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
