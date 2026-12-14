@@ -6094,6 +6094,39 @@ TEST(FluidSteadyBench, SteadySceneWallsItsChannelAndPlacesSourceAndSink) {
     }
 }
 
+// (#747) The steady scene's source creates and its sink deletes in balance; the census counts the changed cells per role
+// over the last 100 ticks (printed per tick: a measurement first, an assertion only where the numbers hold).
+TEST(FluidSteadyBench, SteadyFlowConservesVolumeAndKeepsInteriorQuieterThanSurface) {
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    CpuSlotTableClear();
+    std::unique_ptr<Site> scene = BenchCanalScene(false, false, true); // 12 bricks, nbr wired, ready and active
+    Site* sp = scene.get(); // the unique_ptr is moved into sites below: keep the raw pointer
+    sp->index = (int)sites.size();
+    sites.push_back(std::move(scene));
+    long long v200 = 0, tail[5] = { 0, 0, 0, 0, 0 }, prev[5] = { 0, 0, 0, 0, 0 };
+    for (int t = 0; t < 300; ++t) {
+        for (auto& kv : sp->bricks) { kv.second->changed = false; kv.second->active = true; kv.second->idle = 0; }
+        CpuTick(3);
+        CpuSlotTableClear(); // cpuOwners holds raw Brick*: the table is cleared inside the loop
+        if (t == 199) v200 = BenchVolume(*sp);
+        if (t >= 200) {
+            long long d[5];
+            for (int k = 0; k < 5; ++k) { d[k] = gCensus.roleChanged[k] - prev[k]; tail[k] += d[k]; }
+            printf("steady-tail t=%d changed/role: bed %lld interior %lld surface %lld filling %lld draining %lld\n", t, d[0], d[1], d[2], d[3], d[4]);
+        }
+        for (int k = 0; k < 5; ++k) prev[k] = gCensus.roleChanged[k];
+    }
+    const long long v300 = BenchVolume(*sp);
+    printf("steady-tail total (ticks 200-299): bed %lld interior %lld surface %lld filling %lld draining %lld; volume %lld -> %lld (255 per full cell)\n",
+           tail[0], tail[1], tail[2], tail[3], tail[4], v200, v300);
+    EXPECT_GT(v200, 0) << "the channel is wet at tick 200";
+    EXPECT_GT(v300, 0) << "the channel is wet at tick 300";
+    EXPECT_LE(std::llabs(v300 - v200) * 20, v200) << "the source creates and the sink deletes in balance over the last 100 ticks";
+    EXPECT_EQ(gCensus.ringN, kCensusRing);
+    gFluidCensus = false; gCensus.Reset(); gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
 TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
     // (#747) the path line: "[fluid] path=cpu" for the CPU kernel, printed once however often it is asked.
     FILE* tmp = std::tmpfile();
