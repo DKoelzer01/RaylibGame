@@ -3185,6 +3185,7 @@ void Factory::Sync(Scene& world) {
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
             if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+                const double probeLayout0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
                 sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
@@ -3274,6 +3275,7 @@ void Factory::Sync(Scene& world) {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentVersions[key] = pl->version;
+                if (probeLayout0 > 0.0) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
                 const Vector3 o = body->toWorld({ (float)pl->origin.x, (float)pl->origin.y, (float)pl->origin.z });
