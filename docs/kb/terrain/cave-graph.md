@@ -4,7 +4,7 @@ title: The cave graph
 kind: subsystem
 area: terrain
 topics: [caves, underground, density, gpu]
-sources: [src/engine/voxel.cpp:CaveCell, src/engine/voxel.cpp:CaveGraphDistance, src/engine/voxel.h:PlanetField, src/engine/cavekinds.h, src/engine/underground.cpp, "docs/notes/architecture.md#Caves", "#615", "#1022", "#1465", "#2070", "#1076"]
+sources: [src/engine/voxel.cpp:CaveCell, src/engine/voxel.cpp:CaveGraphDistance, src/engine/voxel.h:PlanetField, src/engine/cavekinds.h, src/engine/underground.cpp, "docs/notes/architecture.md#Caves", "#615", "#1022", "#1465", "#2070", "#1076", "#1357"]
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/cavekinds.h, resources/compute/terrain.glsl, resources/compute/terrain_density.comp]
 confidence: code-verified
 supersedes: [terrain.gotcha-cave-segment-cap]
@@ -39,8 +39,7 @@ reach (chambers are listed by blocks hundreds of metres away), raises the per-bl
 the cap; nothing fails, streaming just gets slower (#1060, #2199). Measure with `caves/block-cost` and
 `caves/chunk-build` before and after. Do not raise the cap without checking the shader's loop cost.
 
-**Queries for gameplay**: `nearestCaveMouth` (kind -1 any, 0 hillside, 1 karst sink, 2 resurgence, 3 chamber
-centre), `caveMouthsList`, `faultFissuresNear`, `caveLinksNear`, `shaftsNear`, `caveSpansNear`, `caveEntrancesNear`.
+**Queries for gameplay**: `nearestCaveMouth` (kind -1 any, 0 hillside, 1 karst sink, 2 resurgence, 3 chamber centre), `caveMouthsList`, `faultFissuresNear`, `caveLinksNear`, `shaftsNear`, `caveSpansNear`, `caveEntrancesNear`, `wetPassagesNear` (#1357: the water-carrying passages near a point, nearest first, for the cave stream emitters). Cave segments carry NO per-segment wet or river flag — nothing in generation marks a karst river passage (#1052) or a wet column — so `wetPassagesNear` derives wetness read-only: a kind 1 (karst sink) or kind 2 (resurgence) entrance within 60 m of the passage's axis point, else `caveWetColumn(dir, elevation(dir))` over 0.3 (#1226's rule, `src/space/animals.cpp`). It never changes generation.
 
 **Tools**: `--cave-stats`, `--cave-islands` (need `--bench 1` to create the world). Tests:
 `terrain.test-map-caves`. Switches: `terrain.switch-caves`.

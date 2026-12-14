@@ -336,4 +336,37 @@ TEST(AudioScene, MaterialsByClass) {
     EXPECT_EQ(AudioMatOfVoxel(VoxelMaterial::Mud), AudioMat::Soil);
     EXPECT_EQ(AudioMatOfVoxel(VoxelMaterial::Snow), AudioMat::Snow);
 }
+
+// (#3564) GrassCellSet semantics: delta over a shared base, insert, copy independence, compact.
+TEST(GrassCellSet, MembershipDeltaCopyAndCompact) {
+    GrassCellSet s;
+    EXPECT_TRUE(s.empty());
+    s.insert(Int3{ 0, 0, 0 });
+    EXPECT_TRUE(s.count(Int3{ 0, 0, 0 }));
+    EXPECT_FALSE(s.empty());
+    s.set(Int3{ 1, 2, 3 }, true);
+    EXPECT_TRUE(s.count(Int3{ 1, 2, 3 }));
+    s.set(Int3{ 1, 2, 3 }, false);
+    EXPECT_FALSE(s.count(Int3{ 1, 2, 3 }));
+    auto base = std::make_shared<std::unordered_set<Int3>>(std::unordered_set<Int3>{ Int3{ 5, 5, 5 } });
+    GrassCellSet t; t.base = base;
+    t.set(Int3{ 5, 5, 5 }, false);
+    EXPECT_FALSE(t.count(Int3{ 5, 5, 5 }));
+    EXPECT_EQ(base->count(Int3{ 5, 5, 5 }), 1u); // the shared base is untouched
+    GrassCellSet u = t; // the copy takes the delta; later edits of the original do not reach it
+    t.set(Int3{ 6, 6, 6 }, true);
+    EXPECT_FALSE(u.count(Int3{ 6, 6, 6 }));
+    EXPECT_TRUE(t.count(Int3{ 6, 6, 6 }));
+    GrassCellSet v;
+    v.set(Int3{ 7, 7, 7 }, true);
+    v.compact();
+    EXPECT_TRUE(v.count(Int3{ 7, 7, 7 }));
+    EXPECT_TRUE(v.delta.empty());
+    GrassCellSet w = v;
+    v.set(Int3{ 8, 8, 8 }, true);
+    v.compact(); // compact folds into a fresh base object
+    EXPECT_FALSE(w.count(Int3{ 8, 8, 8 }));
+    EXPECT_TRUE(v.count(Int3{ 8, 8, 8 }));
+    EXPECT_TRUE(w.count(Int3{ 7, 7, 7 }));
+}
 #endif

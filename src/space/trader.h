@@ -18,6 +18,8 @@ struct TraderRecord {
         return nullptr;
     }
 };
+// One earlier exchange of a wire2 history (#3104): d = user turn, reply = assistant reply.
+struct TraderTurn { std::string d; std::string reply; };
 // Parses the stock file: skip blank lines and lines starting with '#'. "trader <name>" exactly once,
 // name non-empty. "item <id> <price> <qty>" exactly 4 tokens, price 1..99999, qty 1..999,
 // no duplicate item id. false + *err (short reason) on any violation or unreadable file.
@@ -53,8 +55,11 @@ struct TraderReply {
     bool usedFallback = false;
     std::string reason;        // validator reason when the model reply was rejected
 };
-// One request. LlmRequest: persona "trader <name>", one {role "user", content playerLine}, maxTokens 128,
-// deadlineSec 2.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 2.0 s elapsed
+// One request. LlmRequest: persona = Trader_BuildSystem(Trader_PromptCtxFor(trader, round, deal))
+// (placeholder defaults); messages = history entries {user d, assistant reply} then
+// {user Trader_BuildTurn(ctx, playerLine)}. maxTokens 44,
+// grammar = AiGrammar_TradeText over Trader_BuildCtxJson (empty when either fails to build),
+// deadlineSec 4.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 4.0 s elapsed
 // (Llm_Cancel). Fallback = AiSchema_Load("trade_reply", ...).fallback, the literal
 // "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
 // flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,

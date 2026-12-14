@@ -7,6 +7,7 @@
 struct AiEvalCase {
     std::string id;
     std::string cat;
+    std::string schema;
     std::string player;
     AiJson ctx;
     AiJson expect;
@@ -30,3 +31,4 @@ struct AiEvalResult {
     size_t genTokens = 0;
 };
 void AiEval_ScoreCase(const AiEvalCase& c, const std::string& reply, AiEvalResult* out);
+void AiEval_ScorePlanCase(const AiEvalCase& c, const std::string& reply, AiEvalResult* out);

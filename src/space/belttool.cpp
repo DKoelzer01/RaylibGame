@@ -176,11 +176,17 @@ ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const
     ConduitOccupancy occ;
     std::map<int, ConduitRun> runs;
     for (const ConduitRun& r : plot.belts) { occ.add(r); runs[r.id] = r; }
+    int lowY = INT32_MAX; // (#3997) the run's lowest cell layer
+    for (const CInt3& p : run.points) lowY = std::min(lowY, FloorDiv8(p.y));
+
     std::map<CInt3, bool> solid; // per cell: Conduit_CheckPlace asks per slot
     auto solidCell = [&](CInt3 c) {
         const auto it = solid.find(c);
         if (it != solid.end()) return it->second;
-        const bool s = plot.partAt({ c.x, c.y, c.z }) >= 0 || (ground && ground(c));
+        const int pi = plot.partAt({ c.x, c.y, c.z });
+        // (#3997 through-wall) part cells block only above the run's lowest layer, and only machines do;
+        // parts below it are support. Machines stay solid: run ends dock on their ports.
+        const bool s = pi >= 0 ? (c.y < lowY || MachineType(plot.parts[pi].type)) : (ground && ground(c));
         solid[c] = s;
         return s;
     };
@@ -275,7 +281,7 @@ const ConduitPlaceResult& BeltTool_PlannedCheck() { return plannedCheck; }
 // The tool
 // ---------------------------------------------------------------------------------------------
 
-bool BeltTool_On() { return buildTool.active && beltMode && buildTool.part == (int)PartType::Conveyor; }
+bool BeltTool_On() { return buildTool.active && (beltMode || TubeMode()) && buildTool.part == (int)PartType::Conveyor; } // (#1695) tube mode arms the tool even when the wheel turned belt mode off: the tube item is a tool of its own, not a belt
 
 bool BeltTool_Dragging() { return drag.on; } // (#3997)
 
@@ -735,10 +741,10 @@ TEST(BeltTool, WheelLiftMovesThePlannedEnd) {
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
-// clears it: a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and Conduit_CheckPlace's
-// floor exemption is belt-only, so on the floor a tube is blocked (the first batch's tests failed that way). The belt
-// row at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is
-// below ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
+// clears the cubes; on a floored cell a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and
+// its y=-1 slot grazes the solid cell's top layer, which Conduit_CheckPlace exempts for tubes (#1695). The belt row
+// at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is below
+// ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
 TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
     TwoChests t;
@@ -777,6 +783,39 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     EXPECT_EQ(BeltTool_Planned().material, kBeltMaterial);
     EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
     buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
+
+// (#3997) a belt run crosses a Cube wall (blocked on base); a machine still blocks.
+TEST(BeltTool, WallCellsPassThroughForBeltRuns) {
+    TwoChests t;
+    for (int y = 0; y <= 1; ++y) ASSERT_GE(t.plot.place({ PartType::Cube, { 4, y, 3 }, 0, 0 }), 0); // a two-cell wall at cell (4, 3)
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = { { 0, 0, 24 }, { 40, 0, 24 } }; // x 0..5 at z slot 24, through the wall
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    run.points = { { -8, 0, 4 }, { 40, 0, 4 } }; // straight through chest A: a machine still blocks
+    EXPECT_FALSE(BeltTool_Check(t.plot, run, nullptr).ok);
+}
+
+// (#1695) The tube item arms the tool even when the wheel turned belt mode off.
+TEST(BeltTool, TubeItemArmsTheToolEvenWithBeltModeOff) {
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    beltMode = false;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    EXPECT_TRUE(BeltTool_On()) << "the tube item arms the tool even with belt mode off";
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    EXPECT_EQ(t.plot.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(t.plot.belts[0].size, kTubeWidth);
+    EXPECT_EQ(t.plot.belts[0].material, kTubeMaterial);
+    buildTool.variant = 0;
+    EXPECT_FALSE(BeltTool_On()) << "with belt mode off the conveyor item still places one cell conveyor";
+    beltMode = true;
+    EXPECT_TRUE(BeltTool_On());
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0; beltMode = true;
     BeltTool_ForgetWorld();
 }
 

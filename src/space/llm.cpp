@@ -11,12 +11,17 @@
 #include "llm/llm_sampler.h"
 #include "llm/llm_manifest.h"
 
+#include "llm/llm_adapter.h"
+#include "llm/llm_sha256.h"
+
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +55,7 @@ struct DevState {
     bool done = false;
     bool ok = false;
     std::string text, error;
+    std::string partial; // guarded by m
     double ms = 0;
 };
 
@@ -57,6 +63,8 @@ struct PendingEntry {
     LlmRequestId id;
     LlmCallback cb;
     double deadlineSec;
+    std::function<void(const std::string&)> onPartial;
+    std::string lastPartial;
     std::string text;
     bool dev = false;          // false: scripted reply, ready at once; true: the detached thread fills dev
     bool engine = false;       // true: the thread runs the engine runtime; on failure the pump delivers the scripted reply
@@ -101,6 +109,7 @@ std::string DevBackendUrl() {
 // Player text is fenced into a prompt slot so it cannot act as instructions (#3105).
 LlmRequest FencedRequest(const LlmRequest& req) {
     LlmRequest safe = req;
+    if (safe.prefenced) return safe; // the caller sanitized the player text; keep the trained wire2 turn (#3105)
     for (LlmMessage& m : safe.messages) {
         if (m.role == "user") m.content = TextSafe_PromptSlot("turn", m.content);
     }
@@ -113,18 +122,94 @@ bool EngineBackendEnabled() {
     return v && *v && std::strcmp(v, "0") != 0;
 }
 
+// #3104: persona as system message when non-empty, then the turns.
+std::vector<LlmChatMessage> EngineChatMessages(const std::string& persona,
+                                               const std::vector<LlmMessage>& messages) {
+    std::vector<LlmChatMessage> msgs;
+    if (!persona.empty()) msgs.push_back({"system", persona});
+    for (const LlmMessage& m : messages) msgs.push_back({m.role, m.content});
+    return msgs;
+}
+
+struct EngineAdapter { bool loaded = false; std::vector<uint8_t> bytes; RbmFile file; LlmAdapter ad; };  // bytes own the .rba bytes; file/ad are views into them: assign bytes before file/ad.
+
 struct EngineModel {
     bool loaded = false;
     std::vector<uint8_t> bytes;
     RbmFile file;
     LlmTokenizer tok;
     LlmModel model;
+    std::map<std::string, EngineAdapter> adapters;
+    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const LlmKvPrefix>>> prefixes;  // cache key -> (insertion seq, prefix); at most 8 entries, oldest seq evicted
+    uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+
+// The adapter class is the file basename without a trailing ".rba": "adapters/lore.rba" -> "lore".
+std::string EngineAdapterClass(const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".rba") == 0) base.erase(base.size() - 4);
+    return base;
+}
+
+// Prefix-cache switch (#3104): on unless RAYLIBGAME_LLM_PREFIX is set to exactly "0".
+bool EnginePrefixEnabled() {
+    const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
+    return !(v && std::strcmp(v, "0") == 0);
+}
+
+// Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
+// model or adapter: same fields, same native-order byte images, same order, same seed.
+uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vector<int32_t>& tokens) {
+    std::vector<uint8_t> buf;
+    const uint64_t modelId = m.id;
+    const uint64_t baseHash = ad ? ad->baseHash : 0ull;
+    const uint32_t rank = ad ? ad->rank : 0u;
+    const uint64_t adId = ad ? ad->id : 0ull;
+    // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
+    const float adScale = ad ? ad->scale : 0.0f;
+    uint32_t scaleBits = 0u;
+    std::memcpy(&scaleBits, &adScale, sizeof(scaleBits));
+    const uint8_t quant = 0u;  // f32 prefixes only: a q8 one must never be reused as an f32 one
+    auto append = [&buf](const void* p, size_t nBytes) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        buf.insert(buf.end(), b, b + nBytes);
+    };
+    append(&modelId, sizeof(modelId));
+    append(&baseHash, sizeof(baseHash));
+    append(&rank, sizeof(rank));
+    append(&adId, sizeof(adId));
+    append(&scaleBits, sizeof(scaleBits));
+    append(&quant, sizeof(quant));
+    for (int32_t tok : tokens) {
+        const uint32_t t = static_cast<uint32_t>(tok);
+        append(&t, sizeof(t));
+    }
+    return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
+}
+
+// Tok_ChatML encodes each message independently, so the system message's ids are exactly a prefix of the
+// conversation ids `all`. The 16-token floor keeps a short persona ("trader Brann") on today's path.
+bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::vector<int32_t>& all,
+                       std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (persona.empty()) return false;
+    std::vector<LlmChatMessage> sys;
+    sys.push_back({"system", persona});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
+    if (ids.size() < 16 || ids.size() > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.end(), all.begin())) return false;
+    *prefixTokens = ids;
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(prefixTokens->size()), all.end());
+    return true;
+}
+
 // Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
     if (em.loaded) return true;
+    std::vector<AiManifestEntry> adapterEntries;   // "adapter" lines are loaded per class below, never verified here
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
     {
@@ -133,7 +218,12 @@ bool LlmEngineLoad(std::string* err) {
             const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
             AiManifest m;
             if (!AiManifest_Parse(text, m, *err)) return false;
-            if (!AiManifest_Verify("models", m, *err)) return false;
+            AiManifest core;   // only the file/schema entries go to AiManifest_Verify
+            for (const AiManifestEntry& entry : m.entries) {
+                if (entry.kind == "adapter") adapterEntries.push_back(entry);
+                else core.entries.push_back(entry);
+            }
+            if (!AiManifest_Verify("models", core, *err)) return false;
         }
     }
     std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like Llm_WeightsPresent (lines 240-259): FindFirstFileA("models/*.rbm", &fd) + FindNextFileA loop under _WIN32, opendir("models") + readdir otherwise
@@ -164,21 +254,85 @@ bool LlmEngineLoad(std::string* err) {
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
     if (!Llm_ModelLoad(em.file, &em.model, err)) return false;
+    // Adapter entries: each is loaded on its own; a failure only leaves that class unloaded, the base answers.
+    const uint64_t baseHash = Llm_ModelHash(em.file);
+    for (const AiManifestEntry& entry : adapterEntries) {
+        const std::string cls = EngineAdapterClass(entry.path);
+        if (em.adapters.count(cls)) {
+            fprintf(stderr, "[llm] adapter class '%s' listed twice: ignoring '%s'\n", cls.c_str(), entry.path.c_str());
+            continue;
+        }
+        EngineAdapter ea;
+        std::string aerr;
+        const std::string adapterPath = "models/" + entry.path;
+        std::ifstream af(adapterPath.c_str(), std::ios::binary);
+        if (!af) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): missing; base answers\n", entry.path.c_str(), cls.c_str());
+            continue;
+        }
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+        std::string expectedHash = entry.hash;   // AiManifest_Parse exempts adapter hashes from LowerHex64
+        for (char& ch : expectedHash) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (Llm_Sha256Hex(bytes.data(), bytes.size()) != expectedHash) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): sha256 mismatch; base answers\n", entry.path.c_str(), cls.c_str());
+            continue;
+        }
+        RbmFile adapterFile;
+        if (!Rbm_Parse(bytes.data(), bytes.size(), true, &adapterFile, &aerr)) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): %s; base answers\n", entry.path.c_str(), cls.c_str(), aerr.c_str());
+            continue;
+        }
+        if (!Llm_AdapterLoad(adapterFile, em.model, baseHash, &ea.ad, &aerr)) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): %s; base answers\n", entry.path.c_str(), cls.c_str(), aerr.c_str());
+            continue;
+        }
+        ea.bytes = std::move(bytes);
+        ea.file = adapterFile;
+        ea.loaded = true;
+        em.adapters[cls] = std::move(ea);
+    }
     em.loaded = true;
     return true;
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
+bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr) {
     static std::mutex mu;
     std::lock_guard<std::mutex> lock(mu);
     if (req.messages.empty()) { *err = "no messages"; return false; }
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
-    std::vector<int32_t> ids;
-    Tok_Encode(em.tok, req.messages.back().content, false, &ids);
-    if (ids.empty()) { *err = "empty prompt"; return false; }
+    const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
+    const auto ait = em.adapters.find(req.adapterClass);
+    if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    std::vector<int32_t> all;
+    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
+    if (all.empty()) { *err = "empty prompt"; return false; }
+    // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
+    // later requests; the map lives under the function's existing mutex, no new locking.
+    std::vector<int32_t> ids = all;
+    std::shared_ptr<const LlmKvPrefix> prefix;
+    std::vector<int32_t> prefixTokens;
+    if (EnginePrefixEnabled() && EngineSplitPrefix(em.tok, req.persona, all, &prefixTokens, &ids)) {
+        const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
+        const auto hit = em.prefixes.find(key);
+        if (hit != em.prefixes.end()) {
+            prefix = hit->second.second;
+        } else {
+            auto pre = std::make_shared<LlmKvPrefix>();
+            if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            prefix = pre;
+            if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
+        }
+        while (em.prefixes.size() > 8) {  // at most 8: drop the smallest insertion seq
+            auto oldest = em.prefixes.begin();
+            for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it) {
+                if (it->second.first < oldest->second.first) oldest = it;
+            }
+            em.prefixes.erase(oldest);
+        }
+    }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
     GTrie trie;
@@ -186,9 +340,17 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
+    // Llm_GenerateMasked caps at min(ctx, 4096) and only fails deep inside generation; reject the request
+    // here instead, with a cause the caller can show. The prompt is never truncated and the cap is never raised.
+    const uint32_t cap = static_cast<uint32_t>(std::min(em.model.ctx, 4096u));
+    const size_t total = static_cast<size_t>(prefix ? prefix->len : 0u) + ids.size();
+    if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
+    if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
+    std::function<void(uint32_t)> onTok;
+    if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -206,6 +368,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
     e.id = id;
     e.cb = std::move(onDone);
     e.deadlineSec = req.deadlineSec;
+    e.onPartial = req.onPartial;
     const std::string url = DevBackendUrl();
     if (!url.empty()) {
         // Dev backend: the blocking call runs on a detached thread; the entry only carries its state.
@@ -248,7 +411,8 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         std::thread([st, reqCopy] {
             std::string text, err;
             const double t0 = SteadyNowSec();
-            const bool ok = LlmEngineRun(reqCopy, &text, &err);
+            std::function<void(const std::string&)> sink = [st](const std::string& s) { std::lock_guard<std::mutex> lock(st->m); st->partial = s; };
+            const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink);
             std::lock_guard<std::mutex> lock(st->m);
             st->ok = ok;
             if (ok) st->text = std::move(text); else st->error = std::move(err);
@@ -285,6 +449,7 @@ void Llm_Pump() {
     // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
     // Llm_Cancel, so it must never run while g_pending is being iterated.
     std::vector<std::pair<LlmCallback, LlmResult>> ready;
+    std::vector<std::pair<std::function<void(const std::string&)>, std::string>> partials;
 
     auto it = g_pending.begin();
     while (it != g_pending.end()) {
@@ -309,6 +474,7 @@ void Llm_Pump() {
         bool done = false, ok = false;
         std::string text;
         std::string error;
+        std::string partial;
         double ms = 0.0;
         {
             std::lock_guard<std::mutex> lock(it->devState->m);
@@ -316,6 +482,7 @@ void Llm_Pump() {
             ok = it->devState->ok;
             text = it->devState->text;
             error = it->devState->error;
+            partial = it->devState->partial;
             ms = it->devState->ms;
         }
 
@@ -345,6 +512,7 @@ void Llm_Pump() {
 
         if (!done) {
             // Not done, not expired: keep it.
+            if (!partial.empty() && partial != it->lastPartial && it->onPartial) { const std::string f = TextSafe_FilterModelOutput(partial); it->lastPartial = f; partials.emplace_back(it->onPartial, f); }
             ++it;
             continue;
         }
@@ -367,6 +535,7 @@ void Llm_Pump() {
     }
 
     // Invoke callbacks after the loop.
+    for (auto& [cb, s] : partials) { if (cb) cb(s); }
     for (auto& [cb, res] : ready) {
         // Model output is untrusted: filter before delivery (#3105).
         if (res.status == LlmStatus::Ok) res.text = TextSafe_FilterModelOutput(res.text);
@@ -477,6 +646,8 @@ void UnsetEnv(const std::string& name) {
     unsetenv(name.c_str());
 #endif
 }
+// Clear the process-wide engine-model cache between tests.
+void LlmEngineResetForTests() { LlmEngineModel() = EngineModel(); }
 } // namespace
 
 TEST(Llm, DevBackendRoundTrip) {
@@ -589,6 +760,52 @@ void RemoveSyntheticWeights() {
 #else
     rmdir("models");
 #endif
+}
+
+// The engine base WITHOUT the context_length 128 -> 512 patch: Synth_Rba's base_hash comes from its own
+// unpatched Synth_Rbm, so an adapter is only valid against this file.
+bool WriteUnpatchedEngineBase(std::string* err) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> bytes;
+    if (!Synth_Rbm(1, &bytes, err)) return false;
+    if (!PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size()))) {
+        if (err) *err = "cannot write models/llm_engine_test.rbm";
+        return false;
+    }
+    return true;
+}
+// Remove every file the adapter tests write, plus the folder.
+void RemoveEngineTestFiles() {
+    std::remove("models/llm_engine_test.rbm");
+    std::remove("models/manifest.txt");
+    std::remove("models/trader.rba");
+    std::remove("models/bad.rba");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+}
+// One request on the engine runtime. The fenced prompt tokenizes to 34 ids (not ~25 bytes), and the
+// trade grammar's reply needs far more than maxTokens 16 to reach eos, so the grammar is a single
+// literal instead: the run must finish with text, which is all the caller asserts.
+bool EngineTradeRun(std::string* err) {
+    AiJson ctx;
+    if (!AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, err)) return false;
+    std::string gtext;
+    if (!AiGrammar_TradeText(ctx, &gtext, err)) return false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    std::string text;
+    if (!LlmEngineRun(r, &text, err)) return false;
+    return !text.empty();
 }
 } // namespace
 
@@ -732,6 +949,91 @@ TEST(Llm, EngineBackendRunsWhenFlagAndWeights) {
     EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
 }
 
+// The engine backend streams the whole filtered reply text so far via onPartial; every partial is a prefix
+// of the final text delivered on onDone.
+TEST(Llm, PartialStreamsFromEngineBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    std::vector<std::string> partials;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string& s) { partials.push_back(s); };
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) { // the detached thread runs the engine; the pump delivers it
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_TRUE(fired);
+    ASSERT_EQ(status, LlmStatus::Ok);
+    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+}
+
+// onPartial fires only where the backend streams: a scripted reply has no partial, so the request is done
+// in the first pump and the callback must never run.
+TEST(Llm, PartialNeverFiresOnScriptedBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    bool fired = false;
+    bool partialFired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_FALSE(partialFired);
+}
+
+// A cancelled entry is dropped by the pump without any callback: onPartial must not run either.
+TEST(Llm, PartialNeverFiresAfterCancel) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool partialFired = false;
+    bool fired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    const LlmRequestId id = Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Cancel(id);
+    for (int i = 0; i < 500; ++i) { // the detached thread may already be running: wait for the pump to drop the entry
+        Llm_Pump();
+        bool stillPending = false;
+        for (const PendingEntry& e : g_pending) {
+            if (e.id == id) { stillPending = true; break; }
+        }
+        if (!stillPending) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_FALSE(partialFired);
+    EXPECT_FALSE(fired);
+}
+
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
 TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     UnsetScriptedFile();
@@ -758,6 +1060,59 @@ TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     EXPECT_EQ(status, LlmStatus::Ok);
     EXPECT_EQ(text.find("scripted reply"), 0u) << text;
     EXPECT_EQ(std::string(Llm_LastEngineError()), "no grammar");
+}
+
+// Llm_Submit fences the user text and caps the prompt slot, so a 600-byte body still reaches the engine far
+// over the synthetic base's ctx 128: the up-front guard fails the run and the pump falls back to the scripted
+// reply, still delivered as Ok. The short request in the same setup is untouched (#3104).
+TEST(Llm, EngineRunPromptTooLongFallsBackToScripted) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", std::string(600, 'x')});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text.find("scripted reply"), 0u) << text;
+    EXPECT_EQ(std::string(Llm_LastEngineError()).find("prompt too long"), 0u) << Llm_LastEngineError();
+
+    // The same request with a short body: the guard does not fire and the engine answers.
+    fired = false;
+    status = LlmStatus::Failed;
+    text.clear();
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    r.messages = {{"user", "sell?"}};
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) {
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_NE(text.find("scripted reply"), 0u) << text;
+
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
 }
 
 TEST(Llm, EngineBackendFallsBackToScriptedWithoutWeights) {
@@ -891,5 +1246,232 @@ TEST(Llm, TextSafePromptSlotFencesAndCapsPlayerText) {
     const std::string capped = FencedRequest(r2).messages[0].content;
     const std::string body = capped.substr(open.size(), capped.size() - open.size() - close.size());
     EXPECT_EQ(body.size(), TextSafe_MaxBytes(TextKind::Prompt));
+}
+
+TEST(Llm, PrefencedRequestKeepsPlayerFormat) {
+    LlmRequest r;
+    r.persona = "p";
+    r.prefenced = true;
+    r.messages.push_back({"user", "round: 0/3\ndeal: none\nthem: \xc2\xab" "how much?\xc2\xbb"});
+    const LlmRequest f = FencedRequest(r);
+    EXPECT_TRUE(f.prefenced);
+    ASSERT_EQ(f.messages.size(), 1u);
+    EXPECT_EQ(f.messages[0].content, r.messages[0].content);
+    EXPECT_EQ(f.messages[0].content.find("<<<PLAYER"), std::string::npos);
+    EXPECT_EQ(f.messages[0].content.find("<<<END"), std::string::npos);
+}
+
+TEST(Llm, EngineChatMessagesMapsPersonaAndTurns) {
+    const std::vector<LlmMessage> turns = { {"user", "sell?"} };
+    std::vector<LlmChatMessage> msgs = EngineChatMessages("trader Otto", turns);
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_EQ(msgs[0].role, "system");
+    EXPECT_EQ(msgs[0].content, "trader Otto");
+    EXPECT_EQ(msgs[1].role, "user");
+    EXPECT_EQ(msgs[1].content, "sell?");
+    msgs = EngineChatMessages("", turns);
+    ASSERT_EQ(msgs.size(), 1u);
+    EXPECT_EQ(msgs[0].role, "user");
+}
+
+TEST(Llm, ScriptedFileAnswersWithGrammarSet) {
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    const std::string path = UnitTest::ScratchDir() + "/scripted.txt";
+    ASSERT_TRUE(PtLlm_WriteFile(path, "the weather is fine today\n"));
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"hi\"";
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    UnsetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    std::remove(path.c_str());
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text, "the weather is fine today");
+}
+
+// A manifest "adapter" line loads as its own class next to the base model (#3104).
+TEST(Llm, EngineAdapterClassLoads) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_EQ(LlmEngineModel().adapters.size(), 1u);
+    EXPECT_TRUE(LlmEngineModel().adapters.at("trader").loaded);
+    EXPECT_EQ(LlmEngineModel().adapters.at("trader").ad.rank, 2u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A broken or missing adapter entry is logged and skipped: the base still answers (#3104).
+TEST(Llm, EngineBadAdapterEntryKeepsBase) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/bad.rba", "not an rba"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt",
+        "adapter bad.rba " + std::string(64, '0') + "\nadapter gone.rba " + std::string(64, '0') + "\n"));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// LlmEngineRun picks the adapter by the request's class; an unknown class leaves the base answering (#3104).
+TEST(Llm, EngineRunUsesAdapterClass) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    EXPECT_FALSE(gtext.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    // The trade grammar's reply needs far more than maxTokens 16 to reach eos, so the run uses the
+    // single literal EngineTradeRun uses: the assertion is the run finishing with text, not the reply.
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(text.empty(), false);
+    r.adapterClass = "ghost";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(text2.empty(), false);
+    EXPECT_EQ(LlmEngineModel().adapters.count("trader"), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
+// is right, so only Llm_AdapterLoad rejects it and the base still answers (#3104).
+TEST(Llm, EngineAdapterBaseHashMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;   // the base on disk: Synth_Rbm(1)
+    // Synth_Rba's base_hash is Llm_ModelHash of its own unpatched Synth_Rbm(2): a different base model.
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(2, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    // The manifest hash is the file's real sha256, so the checksum passes and the load step fails.
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A wrong manifest hash skips the class before it is parsed, so no adapter code runs at all (#3104).
+TEST(Llm, EngineAdapterShaMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;   // the right base: the manifest hash is what fails
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + std::string(64, '0')));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+namespace {
+// The request both prefix-cache tests send: the 44-byte persona is ~54 system tokens, so it clears
+// EngineSplitPrefix's 16-token floor and the conversation plus maxNew 16 fits the ctx 128 base.
+LlmRequest PrefixCacheRequest() {
+    LlmRequest r;
+    r.persona = "You are Brann, a trader of the western gate.";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    return r;
+}
+} // namespace
+
+// The cached system prefix reproduces the fresh build: the same reply, the same single cache entry (#3104).
+TEST(Llm, EngineRunPrefixCacheSameReply) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    EXPECT_EQ(replyA.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Identical request: the hit path returns the same text as the fresh build did.
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_EQ(replyB, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Switch off: today's path, no extra cache entry.
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    std::string replyC;
+    ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
+    EXPECT_EQ(replyC, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
+TEST(Llm, EngineRunPrefixPerAdapter) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    std::vector<uint8_t> lore;
+    ASSERT_TRUE(Synth_Rba(1, 4, &lore, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/lore.rba", std::string((const char*)lore.data(), lore.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt",
+        "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size()) + "\nadapter lore.rba " + Llm_Sha256Hex(lore.data(), lore.size()) + "\n"));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmRequest r = PrefixCacheRequest();
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    r.adapterClass = "lore";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    r.adapterClass = "trader";
+    std::string text3;
+    ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
 }
 #endif

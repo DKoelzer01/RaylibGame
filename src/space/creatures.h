@@ -147,6 +147,7 @@ struct CreatureSpec {
     float throwDamage = 6.0f, throwMin = 5.0f, throwRange = 14.0f, throwWindUp = 0.6f, throwCooldown = 2.8f;
     // (#3252) squad=1: roles (thrower / front / flanker) and attack tokens for a group. Off (0) for every species unless its row says so.
     bool squad = false;
+    bool memory = false; // (#3268) remembers its target's last known place and searches there
     int squadTokens = 2;                       // at most this many group members in an attack (wind-up or recovery) at once
     float squadFlankCircle = 3.0f, squadFlankAttack = 0.4f; // a flanker: circle weight x, attack weights (light, heavy, feint) x
     float squadBackMargin = 2.0f;              // the thrower backs off under throwMin + this
@@ -399,6 +400,15 @@ void Creatures_SetWeaponRules(bool on);
 bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
 void Creatures_SetHabits(bool on); // overrides it (the gym A/B flag)
 
+// (#3268) One slot: where the last target was last seen/heard. Pack sharing is a later slice.
+struct TargetMemory {
+    uint64_t id = 0;           // percept id the memory is about (0 = none)
+    Vector3 lastSeen{};        // where it last saw that target
+    double lastSeenAt = -1.0;  // sim time (BrainInput::now) of that sighting
+    double lastHeardAt = -1.0; // sim time of the last time it heard that target
+    bool has = false;
+};
+
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
     Mood mood = Mood::Idle;
@@ -407,7 +417,7 @@ struct BrainState {
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
     MotorState motor;          // (#3091) attack timers
-    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem;
+    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem; TargetMemory tmem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved

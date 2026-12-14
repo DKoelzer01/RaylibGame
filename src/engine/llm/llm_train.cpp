@@ -328,6 +328,33 @@ static void TrainLoraGrad(const LlmTrainMat& m, float scale, const float* x, con
     }
 }
 
+// Backward of Llm_RmsNorm (y = w * x * r, r = 1/sqrt(mean(x^2) + eps)): dx (length n) accumulates, dw (length n)
+// accumulates too and may be nullptr.
+static void TrainRmsNormGrad(const float* x, const float* w, uint32_t n, float eps, const float* dy, float* dx, float* dw) {
+    float sumsq = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) sumsq += x[i] * x[i];
+    const float r = 1.0f / sqrtf(sumsq / static_cast<float>(n) + eps);
+    std::vector<float> g(n);
+    for (uint32_t i = 0; i < n; ++i) g[i] = dy[i] * w[i];
+    float s = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) s += g[i] * x[i];
+    for (uint32_t i = 0; i < n; ++i) dx[i] += r * g[i] - x[i] * r * r * r * s / static_cast<float>(n);
+    if (dw != nullptr) {
+        for (uint32_t i = 0; i < n; ++i) dw[i] += dy[i] * x[i] * r;
+    }
+}
+
+// Backward of y = W x w.r.t. x: dx (length w.rowLen) accumulates W^T dy. Rows are read with Llm_DequantRow exactly
+// as the Llm_MatVec reference path (llm_model.cpp lines 48-56) reads them.
+static void TrainMatVecGradT(const LlmMat& w, const float* dy, float* dx) {
+    std::vector<float> row(w.rowLen);
+    for (uint64_t r = 0; r < w.rows; ++r) {
+        Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+        const float d = dy[r];
+        for (uint64_t i = 0; i < w.rowLen; ++i) dx[i] += d * row[i];
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
@@ -465,5 +492,76 @@ TEST(LlmTrain, LoraGradHelper) {
     for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(ga[i], gaExp[i] * 2.0f) << "ga2[" << i << "]";
     for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(gb[i], gbExp[i] * 2.0f) << "gb2[" << i << "]";
     for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i] * 2.0f) << "dx2[" << i << "]";
+}
+
+TEST(LlmTrain, RmsNormGradFiniteDiff) {
+    const uint32_t n = 3;
+    const float eps = 1e-6f;
+    const float x[3] = {0.5f, -1.0f, 0.25f};
+    const float w[3] = {1.0f, 0.8f, 1.2f};
+    const float dy[3] = {0.3f, -0.7f, 0.5f};
+
+    // Loss = dot(dy, Llm_RmsNorm(xx, ww)) summed in double, so the central difference is clean. The weights come in
+    // as a parameter: the dw loop passes a perturbed w, the dx loop the original.
+    auto loss = [&n, eps, &dy](const float* xx, const float* ww) -> double {
+        float y[3];
+        Llm_RmsNorm(xx, ww, n, eps, y);
+        double sum = 0.0;
+        for (uint32_t i = 0; i < n; ++i) sum += static_cast<double>(dy[i]) * static_cast<double>(y[i]);
+        return sum;
+    };
+
+    std::vector<float> dx(n, 0.0f), dw(n, 0.0f);
+    TrainRmsNormGrad(x, w, n, eps, dy, dx.data(), dw.data());
+
+    // Central difference with h = 1e-2; relative tolerance absorbs the O(h^2) truncation error.
+    float xp[3], xm[3];
+    for (uint32_t j = 0; j < n; ++j) {
+        for (uint32_t i = 0; i < n; ++i) { xp[i] = x[i]; xm[i] = x[i]; }
+        xp[j] += 1e-2f;
+        xm[j] -= 1e-2f;
+        const double fd = (loss(xp, w) - loss(xm, w)) / (2e-2);
+        EXPECT_NEAR(dx[j], fd, 1e-3 * (1.0 + fabs(fd)))
+            << "dx[" << j << "] analytic " << dx[j] << " finite diff " << fd;
+    }
+    float wp[3], wm[3];
+    for (uint32_t j = 0; j < n; ++j) {
+        for (uint32_t i = 0; i < n; ++i) { wp[i] = w[i]; wm[i] = w[i]; }
+        wp[j] += 1e-2f;
+        wm[j] -= 1e-2f;
+        const double fd = (loss(x, wp) - loss(x, wm)) / (2e-2);
+        EXPECT_NEAR(dw[j], fd, 1e-3 * (1.0 + fabs(fd)))
+            << "dw[" << j << "] analytic " << dw[j] << " finite diff " << fd;
+    }
+
+    // Second call accumulates: every value should be exactly double.
+    std::vector<float> dx1(n), dw1(n);
+    for (uint32_t i = 0; i < n; ++i) { dx1[i] = dx[i]; dw1[i] = dw[i]; }
+    TrainRmsNormGrad(x, w, n, eps, dy, dx.data(), dw.data());
+    for (uint32_t i = 0; i < n; ++i) EXPECT_FLOAT_EQ(dx[i], 2.0f * dx1[i]) << "dx2[" << i << "]";
+    for (uint32_t i = 0; i < n; ++i) EXPECT_FLOAT_EQ(dw[i], 2.0f * dw1[i]) << "dw2[" << i << "]";
+}
+
+TEST(LlmTrain, MatVecGradTHand) {
+    // quant 0 = raw f32 rows: 2 rows of 3 floats, 12 bytes each.
+    std::vector<float> wf = {1, 2, 3, 0.5f, -1, 2};
+    LlmMat w;
+    w.quant = 0;
+    w.rowLen = 3;
+    w.rows = 2;
+    w.rowBytes = 12;
+    w.data = reinterpret_cast<const uint8_t*>(wf.data());
+
+    float dx[3] = {0.1f, 0.2f, 0.3f};
+    const float dy[2] = {2, -0.5f};
+    // dx += 2*row0 - 0.5*row1 on top of the starting value.
+    TrainMatVecGradT(w, dy, dx);
+    const float dxExp[3] = {1.85f, 4.7f, 5.3f};
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i]) << "dx[" << i << "]";
+
+    // Second call accumulates: the start plus twice the increment.
+    TrainMatVecGradT(w, dy, dx);
+    const float dxExp2[3] = {3.6f, 9.2f, 10.3f};
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp2[i]) << "dx[" << i << "]";
 }
 #endif // RAYLIBGAME_UNIT_TESTS

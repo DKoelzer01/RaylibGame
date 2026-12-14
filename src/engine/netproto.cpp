@@ -1467,7 +1467,7 @@ bool NetRead(NetReader& r, MsgBeltSnapshot& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) {
         ConduitRun run;
         run.id = (int)r.vari(); const uint8_t kind = r.u8(); run.material = r.str(64); run.size = (int)r.varu();
-        if (kind > (uint8_t)ConduitKind::Belt || run.size < 1 || run.size > 4) { r.ok = false; break; }
+        if (kind > (uint8_t)ConduitKind::Tube || run.size < 1 || run.size > 4) { r.ok = false; break; }
         run.kind = (ConduitKind)kind;
         const uint64_t np = r.varu();
         if (np > kMaxBeltPoints) { r.ok = false; break; }
@@ -1969,6 +1969,27 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
 }
 
+TEST(NetProto, ATubeSnapshotRoundTrips) { // (#1695) a tube run crosses the belt snapshot wire
+    MsgBeltSnapshot a, b; a.body = 9; a.plot = 2; a.snap.epoch = 7; a.snap.step = 12345;
+    ConduitRun run; run.id = 4; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 8, 2 }, { 40, 8, 2 } };
+    BeltLine l = Belt_MakeLine(run, 8);
+    Belt_TryInsert(l, 3, 0);
+    a.snap.runs = { run }; a.snap.lines = { l }; a.names = { { 3, "stone" } };
+    EXPECT_TRUE(RoundTrip(a, b)) << "the decoder's bound covers the Tube kind";
+    ASSERT_EQ(b.snap.runs.size(), 1u);
+    EXPECT_TRUE(b.snap.runs[0].kind == ConduitKind::Tube);
+    EXPECT_EQ(b.snap.runs[0].material, "tube");
+    EXPECT_EQ(b.snap.runs[0].size, 2);
+    ASSERT_EQ(b.snap.lines.size(), 1u);
+    EXPECT_EQ(Belt_Checksum(b.snap.lines[0]), Belt_Checksum(l));
+    NetWriter w; Id(w, NetMsg::BeltSnapshot); w.varu(9); w.u32(2); w.u32(7); w.vari(12345); w.varu(1);
+    w.vari(4); w.u8((uint8_t)ConduitKind::Tube + 1); w.str("tube"); w.varu(2);
+    NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+    MsgBeltSnapshot bad;
+    EXPECT_FALSE(NetRead(r, bad)) << "a kind byte above Tube is still refused";
+}
+
 // (#3405) Micro: bits of 1/16 cell, a request into a plot there is, a Stamp only as a request (the host expands it).
 TEST(NetProto, MicroRoundTrip) {
     MsgPartRequest q, back; q.seq = 8; q.op = NetPartOp::Micro; q.body = 2; q.plot = 3;
@@ -2032,6 +2053,17 @@ TEST(NetProto, MicroOpsLeaveOthersAlone) {
     EXPECT_EQ(eb.partIndex, 17);
 }
 
+TEST(NetProto, MachineActionHandInRoundTrips) { // (#3770) action 19 is kMachineActHandIn in machineact.h; this file does not include it
+    MsgMachineAction handIn; handIn.body = 1; handIn.plot = 3; handIn.part = 2; handIn.action = 19; handIn.count = 0;
+    MsgMachineAction back;
+    EXPECT_TRUE(RoundTrip(handIn, back)) << "a milestone hand-in (action 19) reaches the server";
+    EXPECT_EQ(back.action, 19);
+    EXPECT_EQ(back.body, 1u);
+    EXPECT_EQ(back.plot, 3u);
+    EXPECT_EQ(back.part, 2);
+    EXPECT_TRUE(back.item.empty());
+}
+
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit till; till.body = 1; till.center = { 10.0, 60000.0, -2.0 }; till.radius = 0.6f; till.flags = 16; till.session = 2; till.seq = 1;
     MsgTerrainEdit tillBack;
@@ -2052,7 +2084,7 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_TRUE(RoundTrip(phial, fireBack)) << "a phial use (action 17) reaches the server";
     EXPECT_EQ(fireBack.action, 17);
     EXPECT_EQ(fireBack.item, "phial_fire");
-    MsgMachineAction hatch = fire; hatch.action = kNetMachineActionMax; hatch.item.clear(); hatch.count = 0; // the largest: a station hatch swung (18, #1275)
+    MsgMachineAction hatch = fire; hatch.action = 18; hatch.item.clear(); hatch.count = 0; // a station hatch swung (18, #1275)
     EXPECT_TRUE(RoundTrip(hatch, fireBack)) << "a hatch toggle (action 18) reaches the server";
     EXPECT_EQ(fireBack.action, 18);
     MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;

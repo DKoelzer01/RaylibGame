@@ -1036,20 +1036,20 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
 
 // (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
 TEST(Survival, FoodShelfLifeAndRotItem) {
-    EXPECT_EQ(Survival_ShelfDays("berries"), 4);
-    EXPECT_EQ(Survival_ShelfDays("bread"), 20);
-    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 2);
-    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 60);
-    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 8);
-    EXPECT_EQ(Survival_ShelfDays("egg"), 28);
-    EXPECT_EQ(Survival_ShelfDays("milk"), 10);
-    EXPECT_EQ(Survival_ShelfDays("cactus"), 40);
-    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 40);
+    EXPECT_EQ(Survival_ShelfDays("berries"), 8);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 40);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 120);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 16);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 56);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 20);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 80);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 80);
     EXPECT_EQ(Survival_ShelfDays("stone"), 0);
     EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
     EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
     ASSERT_TRUE(gFoodShelfDays);
-    EXPECT_EQ(gFoodShelfDays("berries"), 4);
+    EXPECT_EQ(gFoodShelfDays("berries"), 8);
     EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
     UnitTest::EnsureItemDB();
     EXPECT_NE(itemDB.find("rot"), nullptr);
@@ -1076,5 +1076,19 @@ TEST(Survival, TierSevenOrbitTaskTextNamesFortyKm) {
         return;
     }
     FAIL() << "tier Rocketry has no orbit task";
+}
+
+// (#3219) The tier-0 guide text names the item ids the game actually ships (legacy targets stay).
+TEST(Survival, Tier0TaskTextNamesCraftableIds) {
+    LoadTiers();
+    ASSERT_FALSE(tiers.empty());
+    EXPECT_EQ(tiers[0].tasks.size(), 7);
+    EXPECT_NE(tiers[0].text.find("clay"), std::string::npos) << "the tier-0 hint: " << tiers[0].text;
+    EXPECT_EQ(tiers[0].tasks[3].target, "stone_pickaxe");
+    EXPECT_NE(tiers[0].tasks[3].text.find("stone_pick_head"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_NE(tiers[0].tasks[3].text.find("tool_pickaxe"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
+    EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+    EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
 }
 #endif

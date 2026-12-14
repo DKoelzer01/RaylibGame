@@ -133,6 +133,7 @@ SCENARIO("saves/golden-load") {
     s.tags = { "saves" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 180.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1883: pinned to the legacy start; the scored start moves the 150 m structure keep-out (StartOf = findSpawnDir) off the fixtures' recorded player spot, and v13 cannot be regenerated
     s.step("every tests/saves/v*/ loads through the chain with its facts", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
