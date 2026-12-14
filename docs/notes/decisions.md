@@ -1504,6 +1504,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   - **Rejected:** waterfalls and splashes drawn instead of simulated, and caves and tunnels as layered columns with slot
     pressure. The user's goal is water that behaves as 3D voxels (Terraria-style, extended to 3D with realistic physics
     that interacts convincingly with other systems), so falls and caves must be real simulated water.
+  - **S0 is a hybrid (20:25 CST):** 2D shallow water for open rivers, lakes and reservoirs, plus real 3D voxel cells
+    with velocity (momentum) wherever water is truly 3D (falls, caves, rooms, pipes, overhangs). An exact integer
+    flux seam joins them. Extra scenes: a waterfall into a pool, a river breaking into a cave, a two-storey flood
+    through a ceiling hole, a U-bend. Extra gates: no visible step at the seam, exact mass across it, identical
+    hashes. Water simulated entirely as 3D cells with velocity everywhere is out of reach at planet scale on the CPU
+    in lockstep.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
