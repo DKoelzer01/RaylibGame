@@ -27,6 +27,14 @@ status: reviewed
 **Multiplayer:** creature sound events reach joined clients in the `CreatureFx` message (#1364). **Tests:** `ui-ux.test-map-harness-audio`.
 
 **Threads:** each v2 voice is an `AudioStream` whose callback runs on miniaudio's audio thread (`audio.cpp`: `VoiceDsp` is shared with it through atomics; the reverb stream has `ReverbCallback`). Steam Audio adds a simulation thread (`steamaudio.cpp`: inputs under `inMutex`/`inCv`, results read by the audio thread through atomics). Never touch world or game state from a callback; pass values in through atomics as the existing code does.
+V2 voices pull samples in exactly two places in `audio.cpp`: `FillVoice` (no Steam Audio: mono, straight from
+`VoiceDsp::data`) and `RenderBlock` (Steam path: 256-frame blocks through `AudioBlockFifo`, likewise from
+`VoiceDsp::data`); `VoiceState::kind` (`VKind { None, Pcm, Stream }`) picks the path and `StartVoice` sets
+`VoiceDsp::data/len` from `SoundDef::pcm`. (#3206, planned) The generated-PCM source (TTS, voice chat) is a further
+kind that pulls from a lock-free SPSC ring (`AudioPcmRing`, `src/engine/audiopcmsource.h`) instead of a clip — the
+producer thread pushes, the audio thread pops and zero-fills underruns (counted); positional sound rides
+`ApplyVoice`/`Audio_Spatialize` unchanged and the caption hook is `Subtitles_Event` (subtitles.h), not
+`Subtitles_OnSound`, which looks a sound name up in subtitles.txt.
 
 Voice chat is out of scope (plans.md). `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
 
