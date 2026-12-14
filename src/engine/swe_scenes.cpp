@@ -30,10 +30,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
-#include <sys/stat.h>
 
 namespace {
 using namespace swe;
@@ -347,8 +347,8 @@ struct Frames {
         const char* root = std::getenv("SWE_PROTO_DIR");
         if (!root || !*root) return;
         dir = std::string(root) + "/" + scene;
-        ::mkdir(root, 0775);
-        ::mkdir(dir.c_str(), 0775);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);                  // portable (MinGW mkdir takes one argument)
     }
     bool on() const { return !dir.empty(); }
     void add(const Scene& sc) {
