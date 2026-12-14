@@ -193,6 +193,7 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     request.persona = "trader " + trader.name;
     request.messages.push_back({"user", playerLine});
     request.maxTokens = 128;
+    request.adapterClass = "trader";
     AiJson ctx;
     std::string err;
     std::string grammar;
@@ -575,6 +576,7 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     EXPECT_EQ(r.messages[0].role, "user");
     EXPECT_EQ(r.messages[0].content, "Hello");
     EXPECT_EQ(r.maxTokens, 128);
+    EXPECT_EQ(r.adapterClass, "trader");
     EXPECT_GT(r.deadlineSec, 0.0);
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <60-180> )"), std::string::npos) << r.grammar;

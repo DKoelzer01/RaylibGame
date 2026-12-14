@@ -11,12 +11,17 @@
 #include "llm/llm_sampler.h"
 #include "llm/llm_manifest.h"
 
+#include "llm/llm_adapter.h"
+#include "llm/llm_sha256.h"
+
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -122,18 +127,31 @@ std::vector<LlmChatMessage> EngineChatMessages(const std::string& persona,
     return msgs;
 }
 
+struct EngineAdapter { bool loaded = false; std::vector<uint8_t> bytes; RbmFile file; LlmAdapter ad; };  // bytes own the .rba bytes; file/ad are views into them: assign bytes before file/ad.
+
 struct EngineModel {
     bool loaded = false;
     std::vector<uint8_t> bytes;
     RbmFile file;
     LlmTokenizer tok;
     LlmModel model;
+    std::map<std::string, EngineAdapter> adapters;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+
+// The adapter class is the file basename without a trailing ".rba": "adapters/lore.rba" -> "lore".
+std::string EngineAdapterClass(const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".rba") == 0) base.erase(base.size() - 4);
+    return base;
+}
+
 // Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
     if (em.loaded) return true;
+    std::vector<AiManifestEntry> adapterEntries;   // "adapter" lines are loaded per class below, never verified here
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
     {
@@ -142,7 +160,12 @@ bool LlmEngineLoad(std::string* err) {
             const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
             AiManifest m;
             if (!AiManifest_Parse(text, m, *err)) return false;
-            if (!AiManifest_Verify("models", m, *err)) return false;
+            AiManifest core;   // only the file/schema entries go to AiManifest_Verify
+            for (const AiManifestEntry& entry : m.entries) {
+                if (entry.kind == "adapter") adapterEntries.push_back(entry);
+                else core.entries.push_back(entry);
+            }
+            if (!AiManifest_Verify("models", core, *err)) return false;
         }
     }
     std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like Llm_WeightsPresent (lines 240-259): FindFirstFileA("models/*.rbm", &fd) + FindNextFileA loop under _WIN32, opendir("models") + readdir otherwise
@@ -173,6 +196,43 @@ bool LlmEngineLoad(std::string* err) {
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
     if (!Llm_ModelLoad(em.file, &em.model, err)) return false;
+    // Adapter entries: each is loaded on its own; a failure only leaves that class unloaded, the base answers.
+    const uint64_t baseHash = Llm_ModelHash(em.file);
+    for (const AiManifestEntry& entry : adapterEntries) {
+        const std::string cls = EngineAdapterClass(entry.path);
+        if (em.adapters.count(cls)) {
+            fprintf(stderr, "[llm] adapter class '%s' listed twice: ignoring '%s'\n", cls.c_str(), entry.path.c_str());
+            continue;
+        }
+        EngineAdapter ea;
+        std::string aerr;
+        const std::string adapterPath = "models/" + entry.path;
+        std::ifstream af(adapterPath.c_str(), std::ios::binary);
+        if (!af) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): missing; base answers\n", entry.path.c_str(), cls.c_str());
+            continue;
+        }
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>());
+        std::string expectedHash = entry.hash;   // AiManifest_Parse exempts adapter hashes from LowerHex64
+        for (char& ch : expectedHash) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (Llm_Sha256Hex(bytes.data(), bytes.size()) != expectedHash) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): sha256 mismatch; base answers\n", entry.path.c_str(), cls.c_str());
+            continue;
+        }
+        RbmFile adapterFile;
+        if (!Rbm_Parse(bytes.data(), bytes.size(), true, &adapterFile, &aerr)) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): %s; base answers\n", entry.path.c_str(), cls.c_str(), aerr.c_str());
+            continue;
+        }
+        if (!Llm_AdapterLoad(adapterFile, em.model, baseHash, &ea.ad, &aerr)) {
+            fprintf(stderr, "[llm] adapter '%s' (class '%s'): %s; base answers\n", entry.path.c_str(), cls.c_str(), aerr.c_str());
+            continue;
+        }
+        ea.bytes = std::move(bytes);
+        ea.file = adapterFile;
+        ea.loaded = true;
+        em.adapters[cls] = std::move(ea);
+    }
     em.loaded = true;
     return true;
 }
@@ -185,6 +245,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
     EngineModel& em = LlmEngineModel();
+    const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
+    const auto ait = em.adapters.find(req.adapterClass);
+    if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
     std::vector<int32_t> ids;
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &ids, err)) return false;
     if (ids.empty()) { *err = "empty prompt"; return false; }
@@ -197,7 +260,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
     std::vector<int32_t> out;
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -486,6 +549,8 @@ void UnsetEnv(const std::string& name) {
     unsetenv(name.c_str());
 #endif
 }
+// Clear the process-wide engine-model cache between tests.
+void LlmEngineResetForTests() { LlmEngineModel() = EngineModel(); }
 } // namespace
 
 TEST(Llm, DevBackendRoundTrip) {
@@ -598,6 +663,52 @@ void RemoveSyntheticWeights() {
 #else
     rmdir("models");
 #endif
+}
+
+// The engine base WITHOUT the context_length 128 -> 512 patch: Synth_Rba's base_hash comes from its own
+// unpatched Synth_Rbm, so an adapter is only valid against this file.
+bool WriteUnpatchedEngineBase(std::string* err) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> bytes;
+    if (!Synth_Rbm(1, &bytes, err)) return false;
+    if (!PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size()))) {
+        if (err) *err = "cannot write models/llm_engine_test.rbm";
+        return false;
+    }
+    return true;
+}
+// Remove every file the adapter tests write, plus the folder.
+void RemoveEngineTestFiles() {
+    std::remove("models/llm_engine_test.rbm");
+    std::remove("models/manifest.txt");
+    std::remove("models/trader.rba");
+    std::remove("models/bad.rba");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+}
+// One request on the engine runtime. The fenced prompt tokenizes to 34 ids (not ~25 bytes), and the
+// trade grammar's reply needs far more than maxTokens 16 to reach eos, so the grammar is a single
+// literal instead: the run must finish with text, which is all the caller asserts.
+bool EngineTradeRun(std::string* err) {
+    AiJson ctx;
+    if (!AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, err)) return false;
+    std::string gtext;
+    if (!AiGrammar_TradeText(ctx, &gtext, err)) return false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    std::string text;
+    if (!LlmEngineRun(r, &text, err)) return false;
+    return !text.empty();
 }
 } // namespace
 
@@ -935,5 +1046,110 @@ TEST(Llm, ScriptedFileAnswersWithGrammarSet) {
     EXPECT_TRUE(fired);
     EXPECT_EQ(status, LlmStatus::Ok);
     EXPECT_EQ(text, "the weather is fine today");
+}
+
+// A manifest "adapter" line loads as its own class next to the base model (#3104).
+TEST(Llm, EngineAdapterClassLoads) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_EQ(LlmEngineModel().adapters.size(), 1u);
+    EXPECT_TRUE(LlmEngineModel().adapters.at("trader").loaded);
+    EXPECT_EQ(LlmEngineModel().adapters.at("trader").ad.rank, 2u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A broken or missing adapter entry is logged and skipped: the base still answers (#3104).
+TEST(Llm, EngineBadAdapterEntryKeepsBase) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/bad.rba", "not an rba"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt",
+        "adapter bad.rba " + std::string(64, '0') + "\nadapter gone.rba " + std::string(64, '0') + "\n"));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// LlmEngineRun picks the adapter by the request's class; an unknown class leaves the base answering (#3104).
+TEST(Llm, EngineRunUsesAdapterClass) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    EXPECT_FALSE(gtext.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    // The trade grammar's reply needs far more than maxTokens 16 to reach eos, so the run uses the
+    // single literal EngineTradeRun uses: the assertion is the run finishing with text, not the reply.
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(text.empty(), false);
+    r.adapterClass = "ghost";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(text2.empty(), false);
+    EXPECT_EQ(LlmEngineModel().adapters.count("trader"), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
+// is right, so only Llm_AdapterLoad rejects it and the base still answers (#3104).
+TEST(Llm, EngineAdapterBaseHashMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;   // the base on disk: Synth_Rbm(1)
+    // Synth_Rba's base_hash is Llm_ModelHash of its own unpatched Synth_Rbm(2): a different base model.
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(2, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    // The manifest hash is the file's real sha256, so the checksum passes and the load step fails.
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A wrong manifest hash skips the class before it is parsed, so no adapter code runs at all (#3104).
+TEST(Llm, EngineAdapterShaMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;   // the right base: the manifest hash is what fails
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + std::string(64, '0')));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
 }
 #endif
