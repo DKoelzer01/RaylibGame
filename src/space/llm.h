@@ -23,5 +23,6 @@ using LlmCallback = std::function<void(const LlmResult&)>;
 LlmRequestId Llm_Submit(const LlmRequest & req, LlmCallback onDone);
 void Llm_Cancel(LlmRequestId id);
 void Llm_Pump();           // main thread, once per frame: delivers results, expires deadlines
+void Llm_WarmUp();          // #3104: starts loading the engine model on a detached thread; no-op when the engine backend is off or weights are missing; never blocks; a failed load is logged and the first request loads inline
 bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
 const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)
