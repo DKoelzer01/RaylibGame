@@ -1230,4 +1230,78 @@ TEST(Llm, EngineAdapterShaMismatchSkipped) {
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
+
+namespace {
+// The request both prefix-cache tests send: the 44-byte persona is ~54 system tokens, so it clears
+// EngineSplitPrefix's 16-token floor and the conversation plus maxNew 16 fits the ctx 128 base.
+LlmRequest PrefixCacheRequest() {
+    LlmRequest r;
+    r.persona = "You are Brann, a trader of the western gate.";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    return r;
+}
+} // namespace
+
+// The cached system prefix reproduces the fresh build: the same reply, the same single cache entry (#3104).
+TEST(Llm, EngineRunPrefixCacheSameReply) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    EXPECT_EQ(replyA.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Identical request: the hit path returns the same text as the fresh build did.
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_EQ(replyB, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Switch off: today's path, no extra cache entry.
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    std::string replyC;
+    ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
+    EXPECT_EQ(replyC, replyA);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
+TEST(Llm, EngineRunPrefixPerAdapter) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    std::vector<uint8_t> lore;
+    ASSERT_TRUE(Synth_Rba(1, 4, &lore, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/lore.rba", std::string((const char*)lore.data(), lore.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt",
+        "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size()) + "\nadapter lore.rba " + Llm_Sha256Hex(lore.data(), lore.size()) + "\n"));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmRequest r = PrefixCacheRequest();
+    r.adapterClass = "trader";
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    r.adapterClass = "lore";
+    std::string text2;
+    ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    r.adapterClass = "trader";
+    std::string text3;
+    ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
 #endif
