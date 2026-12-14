@@ -33,7 +33,7 @@ Duty Schedule_Duty(double hour, float hunger, float fatigue) {
     // override the clock, hunger before fatigue.
     if (hunger >= 0.85f) return Duty::Eat;
     if (fatigue >= 0.85f) return Duty::Sleep;
-    if (hour >= 21.0 || hour < 6.0) return Duty::Sleep;
+    if (hour >= 22.0 || hour < 6.0) return Duty::Sleep;
     if ((hour >= 7.0 && hour < 8.0) || (hour >= 18.0 && hour < 19.0)) return Duty::Eat;
     if (hour >= 8.0 && hour < 18.0) return Duty::Work;
     return Duty::Idle;
@@ -205,7 +205,10 @@ TEST(SettlerSched, HourUsesDayLengthAndFallback) {
 }
 
 TEST(SettlerSched, DutyFollowsLocalDayHours) {
-    EXPECT_EQ(Schedule_Duty(21.9, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(21.9, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(21.5, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(22.1, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(23.9, 0.3f, 0.2f), Duty::Sleep);
     EXPECT_EQ(Schedule_Duty(22.0, 0.3f, 0.2f), Duty::Sleep);
     EXPECT_EQ(Schedule_Duty(0.0, 0.3f, 0.2f), Duty::Sleep);
     EXPECT_EQ(Schedule_Duty(5.9, 0.3f, 0.2f), Duty::Sleep);
