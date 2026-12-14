@@ -4,11 +4,11 @@ title: "The fluid census: class chain, wake reasons and the stable-fill streak"
 kind: subsystem
 area: water
 topics: [fluids, census, diagnostics]
-sources: [src/engine/fluid.cpp:CensusCollect, src/engine/fluid.cpp:FluidCensusPrint, src/engine/fluid.cpp:CpuTickPersistent, src/engine/fluidkernel.cpp:colPair, "#747"]
+sources: [src/engine/fluid.cpp:CensusCollect, src/engine/fluid.cpp:FluidCensusPrint, src/engine/fluid.cpp:CpuTickPersistent, src/engine/fluid.cpp:CensusBuildRoleTab, src/engine/fluidkernel.cpp:RunPass, src/engine/fluidkernel.cpp:colPair, "#747"]
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8e0fc7f1
+verified: 2026-12-14 20369d93
 status: draft
 ---
 `gFluidCensus` (`EnvFlag` `RAYLIBGAME_FLUID_CENSUS`) gates `CensusCollect`, a read-only pass at the end of both CPU tick paths: the old `CpuTick` path, and `CpuTickPersistent` since #747 (before that only the old path counted). `FluidCensusPrint` prints one block every `kCensusPrintEvery` ticks (not while `gTickTiming`).
@@ -22,3 +22,5 @@ status: draft
 **Wake bit 0 is not "fill changed":** column-pair flow plans and moving pressure heads in `fluidkernel.cpp` set it too.
 
 **Tests:** a still pool on the persistent path must reset `active = true` and `idle = 0` per tick: `CpuTick(3)` adds `SubstepScale()` to idle and `kSleepSteps` sleeps a quiet brick near tick 40. A rig pool with headroom (8 cells deep, empty above) kept changing fill every tick for 80+ ticks (volume held), so no streak builds; the tests use brim-full bricks.
+
+**Cell-visit roles (#747):** while the census is on, each tick sets `FluidKernel::SetVisitRoleHook(CensusVisitRole)` around its substeps (both CPU tick paths; cleared after, and the kernel reads the hook once per slot into a bool, so off it costs one pointer read per slot per pass). The hook is called before every `ps.cell` that `RunPass` makes (so the dry-cell group skip is respected: only visited cells count) and adds to `gCensusVisits`: `total`, `other`, `role[5]`, `pass[4]` (atomics: job workers call it). `FluidCensus::Reset()` zeroes them. `CensusBuildRoleTab` fills one byte a cell per listed slot once per tick, per column over each maximal wet run (not solid, fill > 0): its bottom is the **bed**, its top two cells **top2** (the bed wins a one-cell run), a remaining inner cell holding all its room (`fill >= 255 - shut`) is **confined** when the cell above the run is solid, else **open-interior-full**; a dry non-solid cell with a wet face neighbour (this brick or across the edge) is **dry-border**. Any other visited cell (solid, far dry, a partly filled inner cell) counts as **other**. The two print lines: `cell visits by role (% of visits): bed .. top2 .. open-interior-full .. confined .. dry-border .. other ..  visits N` and `cell visits by pass: fall .. plan .. apply .. move ..` (pass index 0 fall, 1 plan, 2 apply, 3 move; the roles sum to `visits`, so do the passes). `TickFused` is not instrumented, so a run through it reads zero visits. Review fixes in the same PR: confined tested the cell above each inner cell (always 0) and a one-cell run read as top2, not bed.
