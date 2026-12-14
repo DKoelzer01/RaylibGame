@@ -919,6 +919,7 @@ void Plot::growBox(Int3 c) {
 // axis loses its last cell, that bound becomes the map's next first / last key — or the empty sentinel
 // (1,1,1)/(0,0,0) when the map is empty (then the plot holds no cells at all and every axis resets together).
 void Plot::shrinkBox(Int3 c) {
+    PROFILE_SCOPE("plot shrinkBox"); // (#3564) the remove path's box upkeep: rebuildBox no longer runs on it
     const int coord[3] = { c.x, c.y, c.z };
     std::map<int, int>* const maps[3] = { &axisX, &axisY, &axisZ };
     int* const los[3] = { &boxMin.x, &boxMin.y, &boxMin.z };
@@ -2468,7 +2469,7 @@ TEST(PlotFarLod, SectionLodForSwitchesAtTheBandEdge) {
     EXPECT_EQ(Plot::SectionLodFor(1000.0f), 1);
 }
 
-// (#3564) The edit path's zones record: place reaches markDirty, remove reaches rebuildBox; a zone reaches the stats only
+// (#3564) The edit path's zones record: place reaches markDirty, remove reaches shrinkBox; a zone reaches the stats only
 // once the main thread drains the ring (PROFILE_FRAME).
 TEST(PlotProfileZones, EditPathZonesRecord) {
     Profiler_Enable(true);
@@ -2481,7 +2482,7 @@ TEST(PlotProfileZones, EditPathZonesRecord) {
     ASSERT_TRUE(pl.remove(second));
     PROFILE_FRAME();
     EXPECT_GE(Profiler_ZoneMeanMs("plot markDirty"), 0.0);
-    EXPECT_GE(Profiler_ZoneMeanMs("plot rebuildBox"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("plot shrinkBox"), 0.0); // remove shrinks the box per cell now (rebuildBox is the full-walk fallback)
     Profiler_Reset();
     Profiler_Enable(false);
 }
