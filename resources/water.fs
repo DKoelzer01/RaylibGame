@@ -24,6 +24,8 @@ uniform float fogDensity;
 uniform float time;
 uniform vec4 fluidColors[8];   // per kind (Fluid::BindKindUniforms): sRGB colour, opacity (a > 0: not water)
 uniform float fluidGlows[8];   // per kind: emissive strength (lava)
+uniform vec3 fluidAbsorb[8]; // (#4179) per kind (Fluid::BindKindUniforms, fluids.txt): per-channel absorption over the depth
+uniform vec3 fluidFoam[8];   // (#4179) per kind: the foam colour
 uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripes running along the current
 
 #include "shadow.glsl"
@@ -250,7 +252,7 @@ void main()
     vec3 shallow = vec3(0.02, 0.12, 0.11) * body;
     // (#1164 part 2) Absorbed per channel over the depth (red first, then green): shallows teal-green, a metre or two
     // blue-green, deeper water the dark body; the clarity (how much the bed shows, the alpha) follows the light left.
-    vec3 Tr = exp(-tintDepth * vec3(0.7, 0.28, 0.2));
+    vec3 Tr = exp(-tintDepth * fluidAbsorb[clamp(fragKind, 0, 7)]);
     float clarity = dot(Tr, vec3(0.2, 0.5, 0.3));
     // (#3448) Far, the ripples are finer than a pixel (more so at grazing angles, where a pixel spans metres of water), so a
     // reflection along each one's own normal only shimmers: the reflection (sky and SSR) takes the calmer normal from 15 m,
@@ -296,7 +298,7 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
+    color = mix(color, fluidFoam[clamp(fragKind, 0, 7)] * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam);
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];

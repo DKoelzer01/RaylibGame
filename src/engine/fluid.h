@@ -104,6 +104,8 @@ namespace Fluid {
         float opacity = 0.6f, glow = 0.0f;   // glow: emissive strength (lava)
         int viscosity = 5;                   // sideways flow per step = difference / viscosity (water 5)
         int minSpread = 10;                  // films thinner than this (/255 m) stay put
+        float absorb[3] = { 0.7f, 0.28f, 0.2f }; // water.fs tint: per-channel absorption over the depth (#4179)
+        float foam[3] = { 0.7f, 0.78f, 0.8f };   // water.fs foam colour (#4179)
         std::string bucketItem;              // what a bucket scooping 1 m^3 yields ("" = the water bucket)
         int bucketCount = 0;
     };

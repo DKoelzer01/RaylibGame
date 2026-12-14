@@ -22,7 +22,7 @@ in scene.h). The mesh comes from `water.mesh-chunk-water`.
 - `vertexColor`: the current; rgb * 2 - 1 = body-local direction, a * 4 = speed in m/s (so at most 4 m/s).
 
 **Uniforms and who sets them:**
-- `fluidColors[8]` (sRGB colour, a = opacity; kind 0 gets a = 0), `fluidGlows[8]`, `fluidDebug`:
+- `fluidColors[8]` (sRGB colour, a = opacity; kind 0 gets a = 0), `fluidGlows[8]`, `fluidAbsorb[8]`, `fluidFoam[8]` (the per-kind tint, #4179: per-channel absorption over the depth, the foam colour; from fluids.txt's optional columns), `fluidDebug`:
   `Fluid::BindKindUniforms`, called from `Planetoid::drawTransparent`.
 - `sunOccluder` (planet centre and radius; w = 0: none): `Planetoid::drawTransparent`. Shadow uniforms of
   `shadow.glsl`: `ctx.bindSunLighting` there.
@@ -36,7 +36,7 @@ in scene.h). The mesh comes from `water.mesh-chunk-water`.
 **What the fragment shader does, in order:** discards past `chunkClipMax`; ripples (sines whose wavelengths divide a
 20 m wrap); the current advects the ripples and adds streaks, crests and, from about 1 m/s, foam (at most 60%); speed
 is faded where the interpolated direction is shorter than 0.6-0.95 (vertices disagree, #2493); small waves (kind 0,
-out to 80 m); Fresnel, sun glint, planet shadow and shadow map; depth absorption per channel sets colour and alpha;
+out to 80 m); Fresnel, sun glint, planet shadow and shadow map; depth absorption per channel (`fluidAbsorb[fragKind]`, #4179) sets colour and alpha (the deep/shallow body colours and the clarity weights are still in-shader constants);
 sky reflection, plus screen-space reflection for kind 0 from above within 400 m; shore foam where `fragGen` is set,
 kind 0, depth under about 0.4 m, out to 90 m; fog; output is gamma-encoded (power 1/2.2).
 
