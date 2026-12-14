@@ -73,7 +73,7 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
 ## GitHub issues (required before starting work)
 
 - Every task needs an issue BEFORE work starts. Search first (`gh issue list --state all --search "<keywords>"`); reuse or
-  reopen a match, else file one (the `file-issue` skill): problem, request, cause, planned fix, labels (bug/enhancement + area).
+  reopen a match, else file one (the `file-issue` skill, script `.claude/skills/file-issue/scripts/file_issue.sh`): problem, request, cause, planned fix, labels (bug/enhancement + area).
   Bugs found along the way get their own issue. Exempt: answering a question, read-only investigation, triage.
 - Reference issues in commits (`(#N)`) and PR bodies. A PR that completes an issue says `Completes #N` in its body: never
   "Fixes/Closes/Resolves #N" (staging is the default branch; the PR body guard fails them). Close by hand once the fix reaches **develop**.
