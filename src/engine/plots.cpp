@@ -903,6 +903,8 @@ void Plot::touchSection(Int3 key) {
     }
 }
 
+static uint64_t SkyColKey(int x, int z) { return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z; } // (#3564) column key: bijective x, z packing
+
 void Plot::markDirty(Int3 cell) {
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
@@ -911,14 +913,18 @@ void Plot::markDirty(Int3 cell) {
         touchSection(SectionOf(c));
     }
     markMicroDirty(cell); // (#3405) a part edit changes the micro mesh's culling too
-    // (#3405 M12) The part shades the micro cells below it: drop their sky probes, and those within 20 cells (10 m) in x and
-    // z of its column, whose 50-degree rays reach out past the cell itself. microApply never touches the cache: a bit does
-    // not shade.
-    for (auto it = microSkyCache.begin(); it != microSkyCache.end(); ) {
-        const Int3& k = it->first;
-        const bool nearColumn = abs(k.x - cell.x) <= 20 && abs(k.z - cell.z) <= 20; // the same column is within it
-        if (nearColumn && k.y <= cell.y + 1) it = microSkyCache.erase(it); else ++it;
-    }
+    // (#3564) Bucketed: only the 41x41 columns within 20 cells of the cell; same rule as #3405 M12: drop y <= cell.y + 1.
+    for (int dx = -20; dx <= 20; ++dx)
+        for (int dz = -20; dz <= 20; ++dz) {
+            auto col = microSkyCache.find(SkyColKey(cell.x + dx, cell.z + dz));
+            if (col == microSkyCache.end()) continue;
+            auto& ys = col->second;
+            for (auto it = ys.begin(); it != ys.end();) {
+                ++microSkyVisitCount;
+                if (it->first <= cell.y + 1) it = ys.erase(it); else ++it;
+            }
+            if (ys.empty()) microSkyCache.erase(col); // empty columns do not accumulate
+        }
 }
 
 // (#3405) The micro mesh's own dirty sections: the same rule as markDirty, over the sections holding bits.
@@ -973,8 +979,8 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
 // solid cells (glass lets light by) within 16 cells (8 m), weighted by the cosine to up and the ring's brightness. The open
 // share is the weight that reaches the sky over the total. Main thread only: the cache is not locked.
 float Plot::microCellSky(Int3 cell) const {
-    auto cached = microSkyCache.find(cell);
-    if (cached != microSkyCache.end()) return cached->second;
+    const uint64_t colKey = SkyColKey(cell.x, cell.z); auto col = microSkyCache.find(colKey);
+    if (col != microSkyCache.end()) { auto hit = col->second.find(cell.y); if (hit != col->second.end()) return hit->second; }
     if (!gSkyProbes) return 1.0f; // (#369) the probes are off: every cell keeps the terrain's sky
     struct SkyRay { Vector3 d; float w; };
     static const std::vector<SkyRay> kSkyRays = [] {
@@ -1009,7 +1015,7 @@ float Plot::microCellSky(Int3 cell) const {
         if (!blocked) open += w;
     }
     const float share = total > 0.0f ? open / total : 1.0f;
-    microSkyCache[cell] = share;
+    microSkyCache[colKey][cell.y] = share;
     return share;
 }
 
@@ -2651,5 +2657,27 @@ TEST(PlotSectionCells, AccessorFollowsPlaceAndRemove) {
     ASSERT_TRUE(p.remove(a));
     EXPECT_NE(p.sectionCells({ 0, 0, 0 }), nullptr); // the section entry stays
     EXPECT_EQ(p.sectionCells({ 0, 0, 0 })->size(), 0u);
+}
+
+// (#3564) markDirty walks only the 41x41 columns within 20 cells of the edited cell, and the entries it drops are the same
+// set the whole-cache sweep of #3405 M12 dropped: two columns hold probes, only the one under the part loses them.
+TEST(MicroSky, EditVisitsOnlyNearColumns) {
+    gSkyProbes = true;
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    for (int cx = 0; cx <= 8; ++cx)
+        for (int cz = 0; cz <= 8; ++cz)
+            for (int cy = 0; cy <= 2; ++cy) p.microCellSky({ 40 * cx, cy, 40 * cz }); // one column per (cx, cz): 9 x 3 probes
+    p.microCellSky({ 0, 5, 0 }); p.microCellSky({ -16, 0, 16 });
+    ASSERT_EQ(p.microProbeCount, 245);
+    p.microSkyVisitCount = 0;
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 0, 3, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(p.microSkyVisitCount, 5u) << "columns (0,0) and (-16,16) are the only ones within 20 cells";
+    size_t left = 0;
+    for (const auto& col : p.microSkyCache) left += col.second.size();
+    EXPECT_EQ(left, 241u);
+    EXPECT_EQ(p.microSkyCache.size(), 81u);
+    auto col0 = p.microSkyCache.find(SkyColKey(0, 0));
+    ASSERT_NE(col0, p.microSkyCache.end());
+    EXPECT_EQ(col0->second.count(5), 1u) << "y = 5 is above cell.y + 1 = 4, so it stays";
 }
 #endif
