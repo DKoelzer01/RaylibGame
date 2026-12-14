@@ -58,6 +58,8 @@ Cells::Cells(const Config3& c) : cfg(c) {
     portS.assign((size_t)nx * nz, -1); portN.assign((size_t)nx * nz, -1);
     portD.assign((size_t)nx * ny, -1);
     rowSpeed.assign(ny, 0);
+    rowAwake.assign(ny, 1);
+    rowIdleDtUs.assign(ny, 0);
 }
 
 bool Cells::open(int i, int j, int k) const {
@@ -85,6 +87,7 @@ void Cells::setSolid(int i, int j, int k, bool s) {
         for (auto& v : p) v[c] = 0;
     }
     sol[c] = s ? 1 : 0;
+    wakeRow(j);
 }
 
 void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
@@ -92,6 +95,7 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     if (sol[c]) return;
     fillUm = std::max(0, fillUm);
     led.edits += (int64_t)fillUm - f[c];
+    wakeRow(j);
     f[c] = fillUm;
     for (auto& v : p) v[c] = 0;
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
@@ -133,6 +137,7 @@ void Cells::setSourceMm3s(int i, int j, int k, int64_t rateMm3s) {
     } else if (rateMm3s != 0) {
         sources.insert(it, Source{ cell, rateMm3s, 0 });
     }
+    wakeRow(j);
 }
 
 int Cells::addExternal() {
@@ -142,7 +147,10 @@ int Cells::addExternal() {
 
 void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm) {
     External& e = exts[ext];
-    e.head = headUm; e.bed = bedUm; e.avail = std::max<int64_t>(0, availUm);
+    availUm = std::max<int64_t>(0, availUm);
+    if (e.head == headUm && e.bed == bedUm && e.avail == availUm) return;
+    e.head = headUm; e.bed = bedUm; e.avail = availUm;
+    for (int j : e.rows) wakeRow(j);                 // its ports' rows see a new neighbour
 }
 
 int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
@@ -159,6 +167,9 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     pt.i = i; pt.j = j; pt.k = k; pt.dir = dir; pt.ext = ext;
     ports.push_back(pt);
     *slot = (int32_t)ports.size() - 1;
+    std::vector<int>& rows = exts[ext].rows;
+    if (std::find(rows.begin(), rows.end(), j) == rows.end()) rows.push_back(j);
+    wakeRow(j);
     return *slot;
 }
 
@@ -220,22 +231,38 @@ int Cells::step(int64_t dtUs) {
 }
 
 template <class F> void Cells::forRows(F&& perRow) {
-    const int n = cfg.ny;
+    const int n = (int)proc.size();
+    if (n == 0) return;
     int parts = 1;
     if (jobs) parts = std::min(n, (int)jobs->threadCount() * 4 + 4);
     if (parts <= 1) {
-        for (int j = 0; j < n; ++j) perRow(j);
+        for (int j : proc) perRow(j);
         return;
     }
     ParallelParts(*jobs, parts, [&](int q) {
         int a = (int)((int64_t)n * q / parts), e = (int)((int64_t)n * (q + 1) / parts);
-        for (int j = a; j < e; ++j) perRow(j);
+        for (int r = a; r < e; ++r) perRow(proc[r]);
     }, 0.0f, JobTag::Fluid);
+}
+
+int Cells::awakeRows() const {
+    int n = 0;
+    for (uint8_t a : rowAwake) n += a ? 1 : 0;
+    return n;
 }
 
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
+    // the rows to compute: every awake row and two on each side (see the header)
+    const int ny = cfg.ny;
+    proc.clear();
+    for (int j = 0; j < ny; ++j) {
+        bool on = !cfg.sleep;
+        for (int q = std::max(0, j - 2); q <= std::min(ny - 1, j + 2) && !on; ++q)
+            on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
+        if (on) proc.push_back(j);
+    }
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
@@ -566,18 +593,26 @@ void Cells::passCells(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0;
+    bool moved = false;                              // anything in this row changed or crossed a face (sleep)
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t c = idx(i, j, k);
             if (sol[c]) continue;
             const size_t xw = fxi(i, j, k), xe = fxi(i + 1, j, k), ys = fyi(i, j, k), yn = fyi(i, j + 1, k);
             const size_t zd = fzi(i, j, k), zu = fzi(i, j, k + 1);
+            moved = moved || (tx[xw] | tx[xe] | ty[ys] | ty[yn] | tz[zd] | tz[zu]) != 0;
+            // a force on a face this row owns (even one that rounded to no transfer) keeps it awake: forces scale with
+            // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
+            moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
             int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
             f[c] = (int32_t)fc;
             int64_t vabs = 0;
             for (int q = 0; q < 3; ++q) {
+                moved = moved || pN[q][c] != p[q][c] ||
+                        (mx[q][xw] | mx[q][xe] | my[q][ys] | my[q][yn] | mz[q][zd] | mz[q][zu]) != 0;
                 int64_t v = pN[q][c] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
                 v = fc > 0 ? Clamp64(v, -fc * vmax, fc * vmax) : 0;
+                moved = moved || v != p[q][c];
                 p[q][c] = v;
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
             }
@@ -588,21 +623,33 @@ void Cells::passCells(int j) {
             }
         }
     rowSpeed[j] = smax;
+    rowAwake[j] = moved ? 1 : 0;
+    if (!moved) rowIdleDtUs[j] = curDtUs;
 }
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
-    for (External& e : exts) e.net = 0;
+    for (External& e : exts) { e.net = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
-        int32_t T = pt.dir == PortDir::West ? tx[fxi(0, pt.j, pt.k)]
-                  : pt.dir == PortDir::East ? tx[fxi(cfg.nx, pt.j, pt.k)]
-                  : pt.dir == PortDir::South ? ty[fyi(pt.i, 0, pt.k)]
-                  : pt.dir == PortDir::North ? ty[fyi(pt.i, cfg.ny, pt.k)]
-                  : tz[fzi(pt.i, pt.j, 0)];
-        pt.lastIn = (int64_t)InSign(pt.dir) * T;
-        exts[pt.ext].net += pt.lastIn;
-        exts[pt.ext].total += pt.lastIn;
+        size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
+                  : pt.dir == PortDir::East ? fxi(cfg.nx, pt.j, pt.k)
+                  : pt.dir == PortDir::South ? fyi(pt.i, 0, pt.k)
+                  : pt.dir == PortDir::North ? fyi(pt.i, cfg.ny, pt.k)
+                  : fzi(pt.i, pt.j, 0);
+        const int a = AxisOf(pt.dir), s = InSign(pt.dir);
+        const int32_t T = a == 0 ? tx[fi] : a == 1 ? ty[fi] : tz[fi];
+        pt.lastIn = (int64_t)s * T;
+        External& e = exts[pt.ext];
+        e.net += pt.lastIn;
+        e.total += pt.lastIn;
         led.ports += pt.lastIn;
+        if (pt.lastIn != 0 || pt.u != 0) wakeRow(pt.j);
+        if (pt.lastIn < 0) {
+            // the face's momentum flux (+axis) is T * v of the donor cell; what left the box is minus its inward part
+            const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
+            e.mOut[0] -= s * m[0][fi];
+            e.mOut[1] -= s * m[1][fi];
+        }
     }
 }
 
@@ -617,6 +664,7 @@ void Cells::applySources() {
         s.accMm3Us += s.rateMm3s * curDtUs;
         int64_t dh = s.accMm3Us / unit;
         s.accMm3Us -= dh * unit;
+        if (dh == 0) continue;                       // nothing this substep (an asleep row stays asleep)
         int32_t& d = f[c];
         if (dh >= 0) {
             d = (int32_t)std::min<int64_t>(INT32_MAX, d + dh);
@@ -629,6 +677,7 @@ void Cells::applySources() {
             if (take < -dh) s.accMm3Us = 0;
         }
         int j = (int)((c / cfg.nx) % cfg.ny);
+        wakeRow(j);
         int64_t dd = d >= cap ? (int64_t)cfg.slotK * cap + d : d;
         rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * dd)));
     }
@@ -680,6 +729,9 @@ void Coupled::substep(int64_t dtUs) {
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
+        // after the mass: the column's depth now includes what arrived
+        int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1);
+        if (c.config().seamMomentum && (mX != 0 || mY != 0)) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY);
     }
 }
 
@@ -777,6 +829,8 @@ TEST(Swe3LakeAtRest, CavesBitExact) {
         EXPECT_EQ(c.stateHash(), h0) << "level " << level;
         EXPECT_EQ(c.totalUm(), v0);
         EXPECT_TRUE(NoTransfers(c));
+        EXPECT_EQ(c.awakeRows(), 0) << "a lake at rest sleeps";
+        EXPECT_EQ(c.processedRows(), 0);
         EXPECT_GT(capped, 20) << "the scene should hold capped (pressurised) cells";
         std::printf("[ swe3 ] lake at rest, level %.2f m: %d capped cells held, hash %016llx\n", level * 1e-6, capped,
                     (unsigned long long)h0);
@@ -913,8 +967,10 @@ TEST(Swe3Pressure, UTubeLevelsEqual) {
 }
 
 // Gate: the same state hash on 1, 3 and 8 threads (falls, caves, a dam break, sources).
-uint64_t Scene3(JobSystem* js) {
-    Cells c(C3(20, 24, 12, 500));
+uint64_t Scene3(JobSystem* js, bool sleep = true) {
+    Config3 cfg = C3(20, 24, 12, 500);
+    cfg.sleep = sleep;
+    Cells c(cfg);
     c.setJobs(js);
     CaveTerrain(c, 9, 0, 2, 10, 6);
     for (int k = 4; k < 11; ++k)
@@ -935,6 +991,41 @@ TEST(Swe3Threads, HashIndependentOfThreads) {
     JobSystem js3(3);
     EXPECT_EQ(Scene3(&js3), ref) << "3 threads";
     std::printf("[ swe3 ] thread scene hash %016llx\n", (unsigned long long)ref);
+}
+
+// Gate: sleep is exact. A long cave lake at rest, disturbed late at one end by a spring and a dropped block: the same
+// hash with sleep on and off at every check, while sleep really skips the quiet rows (and all of them before the
+// disturbance). Also the busy thread scene, on and off.
+TEST(Swe3Sleep, ExactAndSkipsQuietRows) {
+    EXPECT_EQ(Scene3(nullptr, true), Scene3(nullptr, false)) << "busy scene";
+    Config3 on = C3(12, 48, 10), off = on;
+    off.sleep = false;
+    Cells a(on), b(off);
+    for (Cells* c : { &a, &b }) {
+        CaveTerrain(*c, 21, 1, 3, 9, 6);
+        c->fillToLevelUm(6000000);
+    }
+    int minProc = 1 << 30, procBefore = -1;
+    for (int n = 0; n < 400; ++n) {                  // 10 s of 25 ms ticks
+        if (n == 80) {                               // after 2 s at rest: a spring and a dropped block at the far end
+            for (Cells* c : { &a, &b }) {
+                c->setSourceMm3s(5, 45, 9, 200000000);
+                for (int i = 2; i < 6; ++i)
+                    if (!c->solid(i, 42, 8)) c->setFillUm(i, 42, 8, c->capUm());
+            }
+            procBefore = a.processedRows();
+        }
+        a.step(25000);
+        b.step(25000);
+        if (n > 80) minProc = std::min(minProc, a.processedRows());
+        if (n % 40 == 0) ASSERT_EQ(a.stateHash(), b.stateHash()) << "tick " << n;
+    }
+    EXPECT_EQ(a.stateHash(), b.stateHash());
+    EXPECT_EQ(a.massErrorUm(), 0);
+    std::printf("[ swe3 ] sleep: rows computed at rest %d of 48; after the disturbance at least %d, at the end %d (awake "
+                "%d)\n", procBefore, minProc, a.processedRows(), a.awakeRows());
+    EXPECT_EQ(procBefore, 0);
+    EXPECT_LT(minProc, 48);
 }
 
 // ---- The seam ----
@@ -978,6 +1069,7 @@ TEST(SweSeam, LakeAtRestBitExact) {
         EXPECT_EQ(sc.g.ledger().seam, 0);
         EXPECT_EQ(sc.c.ledger().ports, 0);
         EXPECT_GT(sc.c.portCount(), 50);
+        EXPECT_EQ(sc.c.awakeRows(), 0) << "the box sleeps beside a 2D lake at rest";
     }
 }
 
@@ -1070,11 +1162,55 @@ TEST(SweSeam, WaterfallIntoPool) {
     EXPECT_GT(sc.g.ledger().seam, 0);
 }
 
+// Momentum across the seam: a dam break inside the box (4 m of water in its west half) surges east out through the
+// East ports into a 1 m pool. With the momentum handed over the pool flows east faster than with mass alone (A/B by
+// Config3::seamMomentum), and the mass stays exact either way.
+struct SurgeResult { double qx; double handed; int64_t worst; };
+SurgeResult SurgeIntoPool(bool momentum) {
+    Config3 c3 = C3(6, 8, 4);
+    c3.seamMomentum = momentum;
+    SeamScene sc(0, 0, Cfg2(40, 8, 1000), c3);
+    BlockOut(sc.g, 0, 0, 6, 8);
+    sc.s.autoPorts(true, false);
+    sc.g.fillToLevelUm(1000000);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 4; ++k) sc.c.setFillUm(i, j, k, sc.c.capUm());
+    SurgeResult r{ 0, 0, 0 };
+    for (int n = 0; n < 3 * 40; ++n) {               // 3 s
+        int64_t dt = 25000;
+        while (dt > 0) {                             // as Coupled::step, but reading the momentum handed every substep
+            int64_t d = std::min<int64_t>(dt, std::min<int64_t>(sc.c.cflLimitUs(), 25000));
+            int64_t s2 = sc.g.maxWaveSpeedUmS();
+            if (s2 > 0) d = std::min<int64_t>(d, 450ll * 1000 * 1000000 / s2);
+            sc.s.substep(d);
+            dt -= d;
+            for (int e = 0; e < sc.c.externalCount(); ++e) r.handed += sc.c.externalOutMomentum(e, 0) * 1e-15; // m^3 m/s
+            r.worst = std::max<int64_t>(r.worst, std::llabs(sc.s.massErrorUm()) + std::llabs(sc.s.seamErrorUm()));
+        }
+    }
+    for (int j = 0; j < 8; ++j)
+        for (int i = 6; i <= 40; ++i) r.qx += sc.g.qxE9(i, j) * 1e-9; // m^2/s summed over the pool's x faces
+    return r;
+}
+
+TEST(SweSeam, SurgePushesPool) {
+    SurgeResult on = SurgeIntoPool(true), off = SurgeIntoPool(false);
+    std::printf("[ swe3 ] surge into pool after 3 s: pool sum qx %.3f m^2/s with momentum (%.3f m^3 m/s handed over), "
+                "%.3f without\n", on.qx, on.handed, off.qx);
+    EXPECT_GT(on.handed, 0.0);
+    EXPECT_GT(on.qx, off.qx * 1.1);
+    EXPECT_EQ(on.worst, 0);
+    EXPECT_EQ(off.worst, 0);
+}
+
 // Gate: identical coupled hashes on 1 and 8 threads.
-uint64_t SeamThreadScene(JobSystem* js) {
+uint64_t SeamThreadScene(JobSystem* js, bool sleep = true) {
     Config c2 = Cfg2(40, 24, 1000);
     c2.edge[East] = Edge::FreeOutflow;
-    SeamScene sc(14, 6, c2, C3(10, 12, 6));
+    Config3 c3 = C3(10, 12, 6);
+    c3.sleep = sleep;
+    SeamScene sc(14, 6, c2, c3);
     sc.s.setJobs(js);
     BlockOut(sc.g, 14, 6, 10, 12);
     CaveTerrain(sc.c, 8, 0, 1, 5, 6);
@@ -1091,6 +1227,7 @@ TEST(SweSeam, HashIndependentOfThreads) {
     uint64_t ref = SeamThreadScene(nullptr);
     JobSystem js(8);
     EXPECT_EQ(SeamThreadScene(&js), ref);
+    EXPECT_EQ(SeamThreadScene(nullptr, false), ref) << "3D sleep off";
 }
 
 } // namespace

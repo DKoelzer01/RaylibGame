@@ -151,6 +151,29 @@ void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
 }
 
+void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
+    const size_t k = idx(i, j);
+    const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    if (d <= cfg.wetEpsUm) return;
+    // is the face toward neighbour (ni, nj) open: inside the grid (or an open edge) and below this column's surface
+    auto open = [&](int ni, int nj, Side side) {
+        if (ni < 0 || nj < 0 || ni >= cfg.nx || nj >= cfg.ny) return cfg.edge[side] != Edge::Wall;
+        return std::max(b[k], b[idx(ni, nj)]) < surf;
+    };
+    // the column's velocity is the mean of its two faces': raise both by M / h (one open face takes all of it)
+    auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
+        if (mom == 0 || (!oLo && !oHi)) return;
+        i128 n = (i128)mom * (oLo && oHi ? 1 : 2);       // rounded half away from zero (mirror symmetric)
+        int64_t du = (int64_t)(n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d));
+        if (oLo) lo = std::max(-vmax, std::min(vmax, lo + du));
+        if (oHi) hi = std::max(-vmax, std::min(vmax, hi + du));
+    };
+    const size_t sx = (size_t)cfg.nx + 1;
+    push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
+    push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
+    wake(i, j);
+}
+
 // ---- Reads ----
 
 int32_t Grid::velXMmS(int i, int j) const {

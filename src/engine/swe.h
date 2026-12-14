@@ -116,6 +116,10 @@ public:
     // (#4176 c) The seam to 3D cells: add (or with a negative delta take) depth in one column, counted in Ledger::seam.
     // The coupler (swe3d.h) never takes more than the column holds; it applies the same integer to the 3D side.
     void exchangeSeamUm(int i, int j, int64_t deltaUm);
+    // (#4176 c) Momentum that 3D water brought into column (i, j) through the seam, depth um * 1e-9 m/s along x and y
+    // (T * v of what arrived): the column's open faces along each axis speed up so its mean velocity rises by mom / h.
+    // Faces toward a wall, a bank above the surface or a closed edge take none; nothing for a column under wetEps.
+    void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.

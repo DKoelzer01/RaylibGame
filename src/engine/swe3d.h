@@ -34,6 +34,9 @@
 //   donor's water fraction), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
 //   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
 //   and fills never go negative. Cells may overfill (that is the slot).
+// - Supported water in a partial cell lies on its floor: it never leaves through the cell's roof (it rises by filling),
+//   and falling water above a cell presses on nothing (its face's -g is not a force on the cell below). Without these a
+//   rising slab sprayed water up that fell back and dragged it down: a U-bend settled 0.34 m unlevel (UTubeLevelsEqual).
 // - Damping: full supported neighbours exchange 1/16 of their velocity difference per substep (conservative; damps
 //   the odd-even velocity mode cell-centred momentum cannot see through face-mean forces, and stands in for pipe
 //   friction). Optional linear drag on supported water (dragPermilleS, default 0). Free fall is never damped.
@@ -43,8 +46,10 @@
 //
 // Determinism and threads: a substep is five parallel passes over rows of cells (j), each writing only what its row
 // owns and reading only what earlier passes wrote, plus three short serial passes over the ports and sources in index
-// order. The state hash is the same for any thread count and any split (unit test). No sleep yet: every row is
-// processed every substep (the box is meant to be small: falls, caves, pipes).
+// order. The state hash is the same for any thread count and any split (unit test).
+//
+// Sleep (exact): rows where nothing changed, crossed a face or felt a face force sleep; a substep computes the awake
+// rows and two on each side. A lake at rest computes no row, and the hash is the same with sleep on or off (unit test).
 //
 // The seam (Coupled)
 // - A Port joins one boundary face of the box (a side face, or the bottom face over a 2D column) to an External: the
@@ -57,13 +62,13 @@
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
 //   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
+// - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
+//   column's open faces (Grid::addSeamMomentum), so a surge or a fall with sideways speed pushes the pool. Water that
+//   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
+//   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
 //
-// Not in this milestone: sleep for idle cells, a real friction law, momentum handed to the 2D side at the seam (water
-// leaving the box into the 2D grid takes its mass, not its momentum), air (an enclosed pocket below the water fills).
-// - Supported water in a partial cell lies on its floor: it never leaves through the cell's roof (it rises by filling),
-//   and falling water above a cell presses on nothing (its face's -g is not a force on the cell below). Without these a
-//   rising slab sprayed water up that fell back and dragged it down: a U-bend settled 0.34 m unlevel (UTubeLevelsEqual).
+// Not in this milestone: a real friction law, air (an enclosed pocket below the water fills).
 
 #include "swe.h"
 
@@ -90,6 +95,8 @@ struct Config3 {
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
+    bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled)
+    bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 
 // Volume book-keeping in cell micrometres (1 unit = 1 um over one cell's footprint).
@@ -125,6 +132,9 @@ public:
     int64_t portSpeedE9(int port) const { return ports[port].u; }         // + into the box, 1e-9 m/s
     int64_t externalNetUm(int ext) const { return exts[ext].net; }        // last substep, + into the box
     int64_t externalTotalUm(int ext) const { return exts[ext].total; }    // since set-up, + into the box
+    // Last substep: horizontal momentum (axis 0 = x, 1 = y) the water that left the box carried out to this external,
+    // um * 1e-9 m/s (T * v of each outgoing port transfer; inflow is not counted)
+    int64_t externalOutMomentum(int ext, int axis) const { return exts[ext].mOut[axis]; }
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
@@ -158,6 +168,8 @@ public:
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
+    int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
+    int processedRows() const { return (int)proc.size(); } // rows the last substep computed
 
 private:
     size_t idx(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
@@ -181,7 +193,10 @@ private:
         int64_t u = 0;       // own velocity, + into the box, 1e-9 m/s
         int64_t lastIn = 0;  // last substep's transfer, + into the box
     };
-    struct External { int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0; };
+    struct External {
+        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 };
+        std::vector<int> rows; // rows of its ports (woken when it changes)
+    };
 
     Config3 cfg;
     JobSystem* jobs = nullptr;
@@ -198,6 +213,15 @@ private:
     std::vector<Port> ports;
     std::vector<External> exts;
     std::vector<int64_t> rowSpeed;           // per row: max |v| + c, um/s
+    // Sleep (exact): a row is awake when anything in it changed, crossed a face or felt a face force in the last
+    // substep it was computed, or an edit, a source or an external touched it. A substep computes the awake rows and
+    // the two rows on each side (the reach of one substep's stencil); a skipped row's state and scratch are what
+    // recomputing them would give. Every term is a rounded multiple of dt, so a row found idle at substep length d
+    // is idle at any length up to d; a longer substep computes it again (rowIdleDtUs).
+    std::vector<uint8_t> rowAwake;
+    std::vector<int64_t> rowIdleDtUs;
+    std::vector<int> proc;                   // rows to compute this substep, ascending
+    void wakeRow(int j) { rowAwake[j] = 1; }
     struct Source { int64_t cell; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;
     Ledger3 led;
