@@ -53,6 +53,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
 #include "gamesave.h"
@@ -488,6 +489,7 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (s.empty()) return;
         const int have = (int)(s.centi / 100);
+        MagicDiscovery_TookCircle(n > 0 ? std::min(n, have) : have); // (#3771) hand-taken circle output
         const float strain = Transmute_HandStrain(s.id, n > 0 ? std::min(n, have) : have);
         if (strain <= 0.0f) return;
         MagicPlayerState& me = LocalSession().magic;
