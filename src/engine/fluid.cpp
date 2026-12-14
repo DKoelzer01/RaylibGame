@@ -501,6 +501,9 @@ static float SiteGRoot(const Site* s) {
     return it != refs.end() ? std::sqrt(it->second.gScale) : 1.0f;
 }
 long long stepCount = 0;
+long long riverCadenceFires = 0; // #4177 tests: times UpdateRiverFlow's cadence gate passed
+static bool riverAnchored = false; // #4177: cadence anchor state, file-scope so the test resets it
+static long long riverLastStep = 0; // #4177: the stepCount last anchored to
 Fluid::Stats stats;
 long long settledTotal = 0;     // bricks put to sleep resting (#366), since the start
 long long dbgDown = 0, dbgSide = 0, dbgSrc = 0, dbgLevel = 0; // tests: changes by kind (since the last publish)
@@ -4383,18 +4386,20 @@ void UpdateRiverFlow() {
             }
         }
     }
+    // Cadence from sim steps, not the wall clock (#4177): once per 20*kSubsteps sim steps = 1 s of
+    // sim (kSubsteps steps per 50 ms, :79): lockstep peers that stepped the same count fire alike.
     static double last = -1.0;
-    static long long lastStep = 0;
-    const double now = GetTime();
-    if (last < 0.0) { last = now; lastStep = stepCount; return; }
+    const long long steps = stepCount - riverLastStep;
+    if (!riverAnchored || steps < 0) { riverAnchored = true; riverLastStep = stepCount; last = GetTime(); return; } // first call; or a load reset stepCount (:4045)
+    if (steps < 20 * kSubsteps) return; // not yet due
+    const double now = GetTime(); // wall time from here: diagnostics only (flowLog, the A/B denominator)
     const float dt = (float)(now - last);
-    if (dt < 1.0f) return;
     last = now;
+    riverLastStep = stepCount; // re-anchor, not += N: a long gap must not queue a burst of refreshes
+    ++riverCadenceFires;
+    static const bool wallTime = EnvFlag("RAYLIBGAME_RIVERFLOW_WALL"); // A/B: the old per-wall-second measure
     // The outflow per second of SIMULATED time (#656 follow-up): the springs give natQ per simulated second (kSubsteps steps a
     // 50 ms), but a busy sim drops ticks (a refilling river kept ~1800 bricks awake), so per wall second the same flow read low.
-    const long long steps = stepCount - lastStep;
-    lastStep = stepCount;
-    static const bool wallTime = EnvFlag("RAYLIBGAME_RIVERFLOW_WALL"); // A/B: the old per-wall-second measure
     const float simDt = wallTime ? dt : (float)steps * 0.05f / (float)kSubsteps;
     static const bool flowLog = EnvFlag("RAYLIBGAME_RIVERFLOW_LOG"); // diagnostics: each reach's measure once a second
     static std::vector<int> changed;
@@ -4457,7 +4462,7 @@ void UpdateRiverFlow() {
     // Each network eases once a tick, however many sites sit on its body (#1676).
     for (const auto& [bodyId, net] : nets) {
         changed.clear();
-        if (!net->stepFlow(std::min(dt, 2.0f), changed)) continue; // a long gap (a load, a stall) must not jump the river: it eases at its speed
+        if (!net->stepFlow(std::min(simDt, 2.0f), changed)) continue; // a long gap (a load, a stall) must not jump the river: it eases at its speed
         for (int piece : changed)
             if (refreshQueued.insert({ bodyId, piece }).second) refreshQueue.push_back({ bodyId, piece });
     }
@@ -7208,5 +7213,31 @@ TEST(FluidFlatSleep, TouchRestartsTheStreak) {
     Touch(&b); // an edit wakes it and restarts the streak
     EXPECT_TRUE(b.active); EXPECT_FALSE(b.settled); EXPECT_EQ(b.flatSince, -1); // woken, streak reset
     EXPECT_FALSE(FlatSleepDue(b, 501)); EXPECT_EQ(b.flatSince, 501); // a fresh streak starts at 501
+}
+TEST(FluidLockstepRiverCadence, CadenceCountsSimStepsNotWallSeconds) {
+    // #4177: the cadence fires once per 20*kSubsteps sim steps, one jump or singles alike.
+    const long long fires0 = riverCadenceFires;
+    const long long steps0 = stepCount;
+    const bool anchored0 = riverAnchored; const long long lastStep0 = riverLastStep;
+    riverAnchored = false; riverLastStep = 0; // anchor state fresh, as at process start
+    UpdateRiverFlow(); // first call: anchors, fires nothing
+    ASSERT_EQ(riverCadenceFires, fires0);
+    for (int i = 0; i < 20 * kSubsteps - 1; ++i) { ++stepCount; UpdateRiverFlow(); } // 59 steps: not yet due
+    EXPECT_EQ(riverCadenceFires, fires0);
+    ++stepCount; UpdateRiverFlow(); // the 60th step: due
+    ASSERT_EQ(riverCadenceFires, fires0 + 1);
+    stepCount += 250; UpdateRiverFlow(); // long gap: fires once, re-anchors, no burst
+    EXPECT_EQ(riverCadenceFires, fires0 + 2);
+    UpdateRiverFlow(); // 0 steps since the re-anchor: nothing
+    EXPECT_EQ(riverCadenceFires, fires0 + 2);
+    stepCount = steps0 - 5; UpdateRiverFlow(); // a load reset stepCount backwards: nothing, re-anchor
+    EXPECT_EQ(riverCadenceFires, fires0 + 2);
+    stepCount += 60; UpdateRiverFlow(); // the one-jump 60: fires once
+    EXPECT_EQ(riverCadenceFires, fires0 + 3);
+    stepCount = steps0; UpdateRiverFlow(); // backwards: re-anchor, no fire
+    for (int i = 0; i < 60; ++i) { ++stepCount; UpdateRiverFlow(); } // the 60 singles: fire once
+    EXPECT_EQ(riverCadenceFires, fires0 + 4);
+    stepCount = steps0; riverCadenceFires = fires0; // restore the counters
+    riverAnchored = anchored0; riverLastStep = lastStep0; // restore the anchor state
 }
 #endif
