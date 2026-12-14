@@ -655,7 +655,8 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
-                        const LlmAdapter* ad, std::shared_ptr<const LlmKvPrefix> prefix) {
+                        const LlmAdapter* ad, std::shared_ptr<const LlmKvPrefix> prefix,
+                        const std::function<void(uint32_t)>* onToken) {
     out->clear();
     if (finished != nullptr) *finished = false;
     const uint32_t cap = static_cast<uint32_t>(std::min(m.ctx, 4096u));
@@ -702,6 +703,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
         set.swap(nxt);
         out->push_back(next);
+        if (onToken != nullptr) (*onToken)(static_cast<uint32_t>(next));
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
         if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, nullptr, pool)) return false;
     }
@@ -1832,6 +1834,32 @@ TEST_F(LlmForward, MaskedNonZeroAdapterChangesGreedyOutput) {
         if (adOut != baseOut) anyDiffers = true;
     }
     EXPECT_TRUE(anyDiffers) << "the scale-8 adapter left every greedy output unchanged";
+}
+
+TEST_F(LlmForward, MaskedOnTokenHookMatchesOutput) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", &g, &err)) << err;
+    const std::vector<int32_t> prompt{259, 264};
+    std::vector<uint32_t> seen;
+    const std::function<void(uint32_t)> hook = [&seen](uint32_t t) { seen.push_back(t); };
+    LlmSampler samplerA;
+    std::vector<int32_t> outA;
+    bool finA = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr, nullptr, nullptr, nullptr, &hook)) << err;
+    ASSERT_FALSE(seen.empty());
+    ASSERT_EQ(seen.size(), outA.size());
+    for (size_t i = 0; i < seen.size(); ++i) EXPECT_EQ(static_cast<uint32_t>(outA[i]), seen[i]);
+    std::vector<int32_t> outB;
+    bool finB = false;
+    LlmSampler samplerB;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr)) << err;
+    EXPECT_EQ(outB, outA);
+    EXPECT_EQ(finB, finA);
 }
 
 // ---- Masked generation resuming from a shared prefix (#3104) ----

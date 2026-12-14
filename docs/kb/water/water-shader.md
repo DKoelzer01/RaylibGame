@@ -17,8 +17,11 @@ in scene.h). The mesh comes from `water.mesh-chunk-water`.
 **Vertex attributes** (`Chunk::uploadWater` -> water.vs):
 - `vertexPosition`: chunk-local metres. `vertexNormal`.
 - `vertexTexCoord`: x = depth to the floor in m (generated water: signed, negative under the shore, #423); y = fluid
-  kind, + 0.25 on undisturbed generated water. The vertex shader takes `int(y + 0.5)` as `fragKind` (flat) and
-  `fract(y) > 0.1` as `fragGen`.
+  kind, + 0.25 on undisturbed generated water, + 0.125 on a top surface the height surface also draws (#3453; the
+  mesher adds both, voxel.cpp:4873-4874). The vertex shader takes `int(y + 0.5)` as `fragKind` (flat) and decodes the
+  fraction in eighths: `eighths = int(fract(y) * 8.0 + 0.5)` (water.vs:32), `fragGen` is `(eighths & 2) != 0` and
+  `fragHF` is `(eighths & 1) != 0` (water.vs:33-34); the source comment calls the two flags bit 1 and bit 0
+  (water.vs:31).
 - `vertexColor`: the current; rgb * 2 - 1 = body-local direction, a * 4 = speed in m/s (so at most 4 m/s).
 
 **Uniforms and who sets them:**
@@ -52,6 +55,16 @@ speed on a log scale (still deep blue, 0.5 m/s green, 2 m/s yellow, 5 m/s and mo
 **Drawing order** (`Planetoid::drawTransparent`, scene.cpp): after everything opaque, chunks nearest first, backface
 culling off (seen for the far-body pass; the near pass was not read), under a stencil that lets one water layer claim each pixel (`BeginWaterStencil`), so overlapping
 level-of-detail copies do not blend twice.
+
+**The height surface's hand-over (#3453).** With `RAYLIBGAME_WATER_HF_DRAW` the flagged top surfaces are also drawn as
+the height surface's grid (`water.switch-water-hf-draw`). The two vertex shaders hand the flags over separately:
+`resources/water_surface.vs` (the grid) outputs `fragNormal`, `fragDepth` and the rest, and `fragHF = 0.0`
+(water_surface.vs:310; its comment at :60: the grid gives way to the marched mesh's flagged triangles) - it builds no
+hand-over flag. `hfMode` is a `water.fs` uniform (water.fs:15; 0 all of it, 1 holds the flagged surface back - the grid
+draws it, first claim wins; 2 only that surface, the pass for pixels nothing claimed), set per pass by the draw code
+(`Chunk::drawWater`, object.cpp:322-331, via `ctx.waterHandLoc`; the far pass at world.cpp:804), and water.fs discards
+on it against `fragHF` (water.fs:140-141). The marched mesh (water.vs) carries its flags in `vertexTexCoord.y` (the
++ 0.125 above), which water.vs decodes as `fragHF`.
 
 **Do not change without a capture** (the `capture` skill; water.fs hot-reloads): any constant here. Keep in step with
 the mesher: the + 0.25 generated flag (a kind stays a whole number, the flag under 0.5), the speed / 4 encoding, the

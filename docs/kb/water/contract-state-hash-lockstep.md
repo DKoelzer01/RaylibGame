@@ -24,7 +24,9 @@ assignment (`cpuSlot`) is scratch the same way: identical water in different slo
 
 Tick numbering: the lockstep tick is `floor((SimTime() - gLockstepOrigin) / kTickSeconds)` (fluid.cpp) - dropped sim
 steps only delay ticks, never skip one; dropped time is never recovered. The play-mode catch-up (`TicksDue`) is
-frame-phase dependent: never use it for multiplayer.
+frame-phase dependent: never use it for multiplayer. The river release refresh cadence (`UpdateRiverFlow`, #4177)
+counts sim steps (20*kSubsteps = 1 s of sim), not wall seconds: the cadence depends only on stepCount, so lockstep
+peers that have stepped the same number of times fire the releases on the same tick.
 
 Not the scenario hash: `determinism_state_hash` hashes WaterField snapshots via `WaterHash` (scenario.cpp;
 `water.invariant-waterhash-sorted`). Do not touch golden_hashes.txt for a Fluid-side hash change.

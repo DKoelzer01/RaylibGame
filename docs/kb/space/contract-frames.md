@@ -29,8 +29,7 @@ Body frames (Plan 11, #667) are Water's: `water.body-frames`, `water.frames-doub
 - The frame state is saved as `rocket_frame` (`space.contract-saves`).
 - With frames off, everything still works on the global path (`GravityAt`).
 
-**Open at the boundary:** rocket drag and the "in orbit" altitude still use rocket.cpp's own 35 km instead of the
-world file's air (noted in `worldprofile.h`); telemetry uses the strongest pull, not the frame
+**Open at the boundary:** rocket drag still uses rocket.cpp's own air top instead of the world file's air (noted in `worldprofile.h`); the "in orbit" altitude is `kRocketOrbitAltitude` (rocket.h, #3693), not the air top; telemetry uses the strongest pull, not the frame
 (`space.gotcha-telemetry-dominant`). Terra's orbit round the star waits for frames (#1273).
 
 **Ruling (decisions.md 2026-11-22):** stations become fixed station frames with a free-fall term in step F5.

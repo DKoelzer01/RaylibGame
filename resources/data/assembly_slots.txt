@@ -1,0 +1,13 @@
+# (#1723) Assembly slots per composed tool/weapon class: class id | head part | head count | handle count |
+# binding count. Binding count 0 = no binding slot (the record keeps Composed_MakeData's default). Mods stay
+# hidden until mods exist: no column.
+tool_pickaxe | pick_head | 1 | 2 | 2
+tool_shovel | shovel_head | 1 | 2 | 2
+tool_axe | axe_head | 1 | 2 | 2
+tool_hoe | hoe_head | 1 | 2 | 1
+tool_hammer | hammer_head | 1 | 1 | 2
+weapon_knife | blade | 1 | 1 | 0
+weapon_sword | blade | 2 | 1 | 0
+weapon_greatsword | blade | 3 | 2 | 0
+weapon_spear | spearhead | 1 | 3 | 0
+weapon_mace | mace_head | 1 | 2 | 0
