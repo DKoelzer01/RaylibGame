@@ -36,11 +36,18 @@ float WaterCaves_DripInterval(float depth, float random01) {
     return mean * (0.4f + 1.2f * std::clamp(random01, 0.0f, 1.0f));
 }
 
+float WaterCaves_StreamLoudness(float radius, float wetness, float dist) {
+    const float size = std::clamp(radius / 5.0f, 0.0f, 1.0f);                              // a 5 m passage full, a 2 m crawl quiet
+    const float near = std::clamp(1.0f - std::max(0.0f, dist - 12.0f) / 48.0f, 0.0f, 1.0f); // full within 12 m, gone at 60 m
+    return std::clamp(wetness, 0.0f, 1.0f) * (0.3f + 0.7f * size) * near;
+}
+
 namespace {
     constexpr int kFlowSlots = 7;      // the listener's 8 m cell and its six neighbours
     int riverEm[3] = { -1, -1, -1 };   // along the river's course: upstream, nearest, downstream
     int flowEm[kFlowSlots] = { -1, -1, -1, -1, -1, -1, -1 };
     int mouthEm = -1, rumbleEm = -1;
+    int streamEm[2] = { -1, -1 };
     double nextScan = 0.0, nextCave = 0.0, nextDrip = 0.0;
     std::mt19937 rng(99);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
@@ -142,6 +149,22 @@ namespace {
                 Audio_EmitterSetVolume(rumbleEm, 0.8f * under * volcano);
                 Audio_EmitterSetPlaying(rumbleEm, under * volcano > 0.01f);
             }
+            // (#1357) A stream in the wet passages near the listener underground: the two nearest within
+            // 60 m (karst river caves #1052, wet lowlands #1226), louder for bigger passages.
+            std::vector<PlanetField::WetPassage> wet;
+            if (depth > 3.0f && air > 0.1f) pf.wetPassagesNear(lf, 60.0f, 2, wet);
+            AudioAttenuation satt;
+            satt.refDistance = 4.0f;
+            satt.maxDistance = 80.0f;
+            satt.lowpassDistance = 50.0f;
+            for (int k = 0; k < 2; ++k) {
+                if (Emitter(streamEm[k], "water", AudioBus::Ambience, satt) < 0) break;
+                const float loud = k < (int)wet.size() ? WaterCaves_StreamLoudness(wet[k].radius, wet[k].wetness, wet[k].dist) : 0.0f;
+                if (loud > 0.0f) Audio_EmitterSetPosition(streamEm[k], p.toWorldD(DVec3(wet[k].at)));
+                Audio_EmitterSetVolume(streamEm[k], loud);
+                Audio_EmitterSetPitch(streamEm[k], 1.0f + 0.03f * k);
+                Audio_EmitterSetPlaying(streamEm[k], loud > 0.01f);
+            }
         }
         // Drips from the ceiling, underground and in air.
         if (depth > 3.0f && air > 0.1f && now >= nextDrip) {
@@ -172,6 +195,7 @@ void WaterCaves_Reset() {
     for (int& e : flowEm) { Audio_EmitterDestroy(e); e = -1; }
     Audio_EmitterDestroy(mouthEm); mouthEm = -1;
     Audio_EmitterDestroy(rumbleEm); rumbleEm = -1;
+    for (int& e : streamEm) { Audio_EmitterDestroy(e); e = -1; }
 }
 
 void WaterCaves_Update(Scene& world, float dt) {
@@ -218,5 +242,15 @@ TEST(WaterCaves, FlowLoudnessAndDrips) {
         EXPECT_GT(WaterCaves_DripInterval(10.0f, r), 0.3f);
         EXPECT_LT(WaterCaves_DripInterval(10.0f, r), 7.0f);
     }
+}
+
+TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
+    EXPECT_FLOAT_EQ(WaterCaves_StreamLoudness(5.0f, 1.0f, 0.0f), 1.0f);
+    EXPECT_NEAR(WaterCaves_StreamLoudness(2.0f, 1.0f, 12.0f), 0.58f, 0.001f); // 0.3 + 0.7 * 2/5
+    EXPECT_FLOAT_EQ(WaterCaves_StreamLoudness(5.0f, 1.0f, 60.0f), 0.0f);
+    EXPECT_FLOAT_EQ(WaterCaves_StreamLoudness(5.0f, 0.0f, 5.0f), 0.0f);
+    EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 1.0f, 10.0f), WaterCaves_StreamLoudness(2.0f, 1.0f, 10.0f));
+    EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 0.5f, 20.0f), WaterCaves_StreamLoudness(5.0f, 0.25f, 20.0f));
+    EXPECT_LE(WaterCaves_StreamLoudness(20.0f, 1.0f, 0.0f), 1.0f);
 }
 #endif

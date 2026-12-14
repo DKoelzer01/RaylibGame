@@ -64,3 +64,4 @@ node | a11 | arcane | a10 | do arcane_ritual 1 | Complete a ritual | -
 node | a12 | arcane | a2  | get wand 1          | Craft a wand (the Spellcraft page teaches the recipe) | -
 node | a13 | arcane | a12 | do spell_cast 1    | Cast your wand's starter spell | -
 node | a14 | arcane | a13 | do spell_inscribe 1 | Write a spell of your own in the Spells tab and inscribe it | -
+node | a15 | arcane | a2 | do arcane_transmute 20 | Transmute 20 items by hand at a Transmutation Circle | -

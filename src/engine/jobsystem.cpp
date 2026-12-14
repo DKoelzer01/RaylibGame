@@ -216,4 +216,26 @@ TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
     EXPECT_GE(LoadBudgetScale(0), 1.0);
     EXPECT_GE(LoadBudgetScale(-4), 1.0);
 }
+
+// (#4089) cap-4 regression guard: the pool RAYLIBGAME_CPU_THREADS=4 makes is 3 workers and the
+// preload ring keeps more builds in flight than that, each fanning out from inside a pool job
+// and waiting at a barrier (the ParallelParts shape, #1671). A job that waits on a job needing
+// a free worker never finishes; this passes only if every barrier passes inside the bound,
+// because the caller pulls its parts itself.
+TEST(JobSystem, PreloadFanOutWithThreeWorkers) {
+    JobSystem js(3); // the worker count CpuThreads() 4 makes (the pool leaves one thread for main)
+    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.cpp: ring builds are background (#296)
+    constexpr int kRings = 6; // more ring builds in flight than workers
+    constexpr int kParts = 8;
+    std::atomic<int> partsDone{ 0 }, ringsDone{ 0 };
+    for (int r = 0; r < kRings; ++r)
+        js.submit(1e7f, [&] {
+            ParallelParts(js, kParts, [&](int) { partsDone.fetch_add(1); }, 1e7f, JobTag::RingCollect);
+            ringsDone.fetch_add(1);
+        }, true, JobTag::RingCollect);
+    const auto t0 = std::chrono::steady_clock::now(); // bound: trivial parts take ms; the #4089 stall ran 200-480 s
+    while (ringsDone.load() < kRings && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) std::this_thread::yield();
+    EXPECT_EQ(ringsDone.load(), kRings);
+    EXPECT_EQ(partsDone.load(), kRings * kParts); // every part ran exactly once
+}
 #endif

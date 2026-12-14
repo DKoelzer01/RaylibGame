@@ -126,7 +126,7 @@ std::vector<Template> BuildTemplates() {
         t.push_back(tp);
     };
     // Core signs
-    add("flame", { Polyline({ { 0, 1 }, { 0.87f, -0.6f }, { -0.87f, -0.6f }, { 0, 1 } }) });               // triangle, apex up
+    add("fire", { Polyline({ { 0, 1 }, { 0.87f, -0.6f }, { -0.87f, -0.6f }, { 0, 1 } }) });                 // triangle, apex up
     add("earth", { Polyline({ { -0.8f, 0.8f }, { 0.8f, 0.8f }, { 0.8f, -0.8f }, { -0.8f, -0.8f }, { -0.8f, 0.8f } }) }); // square
     {
         Stroke wave;
@@ -136,10 +136,52 @@ std::vector<Template> BuildTemplates() {
     {
         Stroke spiral;
         for (int i = 0; i <= 64; ++i) { const float u = (float)i / 64, a = u * 4.0f * PI, r = 0.1f + 0.9f * u; spiral.push_back({ r * cosf(a), r * sinf(a) }); }
-        add("wind", { spiral });                                                                           // spiral
+        add("air", { spiral });                                                                           // spiral
     }
     add("light", { Polyline({ { 0, 1 }, { 0, -1 } }), Polyline({ { -0.87f, 0.5f }, { 0.87f, -0.5f } }),
                    Polyline({ { -0.87f, -0.5f }, { 0.87f, 0.5f } }) });                                    // six-point star
+    // Placeholder sigil shapes (art direction pending, #3793): simple single/double strokes,
+    // coords within [-1,1]. PL=Polyline; Circle(r,start=0,sweep=2*PI,n=48):
+    {
+        Stroke trunk, branch;                                                                               // life: trunk with two branches
+        trunk = Polyline({ { -0.65f, 0.9f }, { 0, 0.15f }, { 0, -1 } });
+        branch = Polyline({ { 0, 0.15f }, { 0.65f, 0.9f } });
+        add("life", { trunk, branch });
+    }
+    {
+        Stroke s;                                                                                          // frost: one stroke, six spoke pairs
+        for (int k = 0; k <= 6; ++k) { const float a = k * PI / 3; s.push_back({ 0.2f * cosf(a), 0.2f * sinf(a) }); s.push_back({ cosf(a), sinf(a) }); }
+        add("frost", { s });
+    }
+    add("storm", { Polyline({ { 0.45f, 1 }, { -0.25f, 0.2f }, { 0.25f, -0.2f }, { -0.45f, -1 } }) });       // zigzag bolt
+    {
+        Stroke lo, hi;                                                                                      // rot: two decaying waves, 1.5 periods
+        for (int i = 0; i <= 32; ++i) {
+            const float u = (float)i / 32;
+            lo.push_back({ -0.8f + 1.6f * u, 0.55f - 0.3f * u + 0.15f * sinf(3 * u * PI) });
+            hi.push_back({ -0.8f + 1.6f * u, -0.05f - 0.3f * u + 0.15f * sinf(3 * u * PI) });
+        }
+        add("rot", { lo, hi });
+    }
+    add("void", { Circle(1.0f, 0.3f, 1.7f * PI) });                                                        // open ring
+    add("metal", { Polyline({ { -0.75f, -0.75f }, { 0.75f, 0.75f } }), Polyline({ { -0.75f, 0.75f }, { 0.75f, -0.75f } }) }); // cross
+    add("crystal", { Polyline({ { 0, 1 }, { 0.7f, 0 }, { 0, -1 }, { -0.7f, 0 }, { 0, 1 } }) });             // diamond
+    {
+        Stroke stem, leaf;                                                                                  // plant: stem with a leaf diamond
+        stem = Polyline({ { 0, -1 }, { 0, 0.15f } });
+        leaf = Polyline({ { 0, 0.15f }, { 0.4f, 0.5f }, { 0, 0.9f }, { -0.4f, 0.5f }, { 0, 0.15f } });
+        add("plant", { stem, leaf });
+    }
+    {
+        Stroke hairs[3];                                                                                   // beast: three curved strokes
+        for (int k = -1; k <= 1; ++k)
+            for (int i = 0; i <= 24; ++i) { const float u = (float)i / 24; hairs[k + 1].push_back({ k * 0.5f + 0.3f * sinf(u * PI), 0.9f - 1.8f * u }); }
+        add("beast", { hairs[0], hairs[1], hairs[2] });
+    }
+    add("order", { Polyline({ { 0, 1 }, { 0, -1 } }), Polyline({ { -1, 0 }, { 1, 0 } }) });                 // cross axes
+    add("aether", { Circle(1.0f), Circle(0.12f, 0, 2 * PI, 12) });                                         // ring with a dot
+    add("motion", { Polyline({ { -0.9f, 0.25f }, { 0.9f, 0.25f } }), Polyline({ { -0.9f, 0 }, { 0.9f, 0 } }),
+                    Polyline({ { -0.9f, -0.25f }, { 0.9f, -0.25f } }) });                                   // three bars
     // Modifier signs
     const Stroke chevron = Polyline({ { -0.5f, 0.8f }, { 0.5f, 0.0f }, { -0.5f, -0.8f } });
     for (int k = 0; k < 4; ++k) add("arrow", { Rotate(chevron, k * PI / 2) });                            // any direction
@@ -210,7 +252,7 @@ RingFit EvaluateRing(const Stroke& s, int index) {
 
 } // namespace
 
-const std::vector<std::string>& CoreSigns() { static const std::vector<std::string> v = { "flame", "water", "wind", "light", "earth" }; return v; }
+const std::vector<std::string>& SigilSigns() { static const std::vector<std::string> v = { "earth", "water", "fire", "air", "life", "frost", "storm", "rot", "void", "metal", "crystal", "plant", "beast", "light", "order", "aether", "motion" }; return v; }
 const std::vector<std::string>& ModifierSigns() { static const std::vector<std::string> v = { "arrow", "orb", "line" }; return v; }
 
 GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes, bool coreOnly) {
@@ -219,7 +261,7 @@ GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes, bool coreOnly) {
     float best = 1e30f;
     for (const Template& t : Templates()) {
         // A core-zone glyph is never a modifier (they sit at 0.66 R): skip modifier templates.
-        if (coreOnly && std::find(CoreSigns().begin(), CoreSigns().end(), t.name) == CoreSigns().end()) continue;
+        if (coreOnly && std::find(SigilSigns().begin(), SigilSigns().end(), t.name) == SigilSigns().end()) continue;
         const float d = GreedyCloudMatch(c, t.cloud);
         if (d < best) { best = d; g.sign = t.name; }
     }
@@ -296,8 +338,8 @@ SealAnalysis AnalyzeSeal(const std::vector<Stroke>& strokes) {
     float bestR = 1e9f;
     for (size_t i = 0; i < a.glyphs.size(); ++i) {
         const GlyphMatch& g = a.glyphs[i];
-        const bool isCore = std::find(CoreSigns().begin(), CoreSigns().end(), g.sign) != CoreSigns().end();
-        if (isCore && g.polarR < 0.45f && g.polarR < bestR) { bestR = g.polarR; a.core = (int)i; }
+        const bool isSigil = std::find(SigilSigns().begin(), SigilSigns().end(), g.sign) != SigilSigns().end();
+        if (isSigil && g.polarR < 0.45f && g.polarR < bestR) { bestR = g.polarR; a.core = (int)i; }
     }
     for (size_t i = 0; i < a.glyphs.size(); ++i) if ((int)i != a.core && a.glyphs[i].polarR >= 0.3f) a.modifiers.push_back((int)i);
     if (a.core < 0) { a.problem = "The seal has no core sign at its centre"; return a; }
@@ -367,12 +409,12 @@ SealAnalysis Run(const std::string& core, const std::vector<std::string>& mods, 
 } // namespace
 
 TEST(SealRecognizer, Vocabulary) {
-    EXPECT_EQ(CoreSigns(), (std::vector<std::string>{ "flame", "water", "wind", "light", "earth" }));
+    EXPECT_EQ(SigilSigns(), (std::vector<std::string>{ "earth", "water", "fire", "air", "life", "frost", "storm", "rot", "void", "metal", "crystal", "plant", "beast", "light", "order", "aether", "motion" }));
     EXPECT_EQ(ModifierSigns(), (std::vector<std::string>{ "arrow", "orb", "line" }));
 }
 
-TEST(SealRecognizer, RecognizesEachCoreSign) {
-    for (const std::string& s : CoreSigns())
+TEST(SealRecognizer, RecognizesEachSigil) {
+    for (const std::string& s : SigilSigns())
         for (int seed = 1; seed <= 4; ++seed) {
             const SealAnalysis a = ::Run(s, {}, 0, 0.15f, seed);
             EXPECT_EQ(a.problem, "");
@@ -384,7 +426,7 @@ TEST(SealRecognizer, RecognizesEachCoreSign) {
 TEST(SealRecognizer, RecognizesEachModifier) {
     for (const std::string& m : ModifierSigns())
         for (int seed = 1; seed <= 4; ++seed) {
-            const SealAnalysis a = ::Run("flame", { m }, 0, 0.15f, seed);
+            const SealAnalysis a = ::Run("fire", { m }, 0, 0.15f, seed);
             EXPECT_EQ(a.problem, "");
             ASSERT_EQ(a.modifiers.size(), 1u);
             EXPECT_EQ(a.glyphs[a.modifiers[0]].sign, m);
@@ -394,22 +436,22 @@ TEST(SealRecognizer, RecognizesEachModifier) {
 TEST(SealRecognizer, RoughDrawingStillPasses) {
     // Sloppiness 0.6 adds per-point Gaussian jitter of 0.06 template units (~7.5% of the
     // glyph half-size): a deliberately very rough hand. #3793 ruling: rough but valid
-    // drawings work; not every wobble is recognised. Probe (seeds 1..16, 5 signs): 79/80
-    // correct; the miss is earth seed 8, where the wobbly square is genuinely closer to the
-    // wind (spiral) template (GreedyCloudMatch 1.72 vs 1.88). So require a recognition
-    // RATE, not every cell exact; clean hands (sloppiness 0.15) are still required exact
-    // by RecognizesEachCoreSign, which stays untouched.
+    // drawings work; not every wobble is recognised. The vocabulary is now 17 sigils x 8
+    // hands = 136 cells, and the new placeholder sigils are thin strokes whose wobble can
+    // easily suit another template, so require a recognition RATE, not every cell exact;
+    // clean hands (sloppiness 0.15) are still required exact by RecognizesEachSigil, which
+    // stays untouched.
     std::string misses;
     int recognised = 0;
-    for (const std::string& s : CoreSigns())       // 5 core signs
-        for (int seed = 1; seed <= 8; ++seed) {    // 8 hands per sign = 40 cells
+    for (const std::string& s : SigilSigns())      // 17 sigils
+        for (int seed = 1; seed <= 8; ++seed) {    // 8 hands per sigil = 136 cells
             const SealAnalysis a = ::Run(s, {}, 0, 0.6f, seed);
             const std::string got = (a.problem.empty() && a.core >= 0) ? a.glyphs[a.core].sign : std::string("(" + a.problem + ")");
             if (got == s) ++recognised;
             else misses += s + "/seed" + std::to_string(seed) + " -> " + got + "; ";
         }
-    // 36 = 90% of the 40 cells (GUESS: the #3793 acceptance floor for rough hands).
-    EXPECT_GE(recognised, 36) << recognised << "/40 rough cells recognised: " << misses;
+    // 123 = ~90% of the 136 cells (GUESS: the #3793 acceptance floor for rough hands).
+    EXPECT_GE(recognised, 123) << recognised << "/136 rough cells recognised: " << misses;
 }
 
 TEST(SealRecognizer, DotsCountedAsPower) {
@@ -421,8 +463,8 @@ TEST(SealRecognizer, DotsCountedAsPower) {
 TEST(SealRecognizer, QualityRewardsCleanDrawing) {
     float sumClean = 0.0f, sumSloppy = 0.0f;
     for (int seed = 1; seed <= 8; ++seed) {
-        const float qc = ::Run("flame", {}, 0, 0.02f, seed).quality;
-        const float qs = ::Run("flame", {}, 0, 0.7f, seed).quality;
+        const float qc = ::Run("fire", {}, 0, 0.02f, seed).quality;
+        const float qs = ::Run("fire", {}, 0, 0.7f, seed).quality;
         EXPECT_GE(qc, 0.0f) << "seed " << seed;
         EXPECT_LE(qc, 1.0f) << "seed " << seed;
         EXPECT_GE(qs, 0.0f) << "seed " << seed;
