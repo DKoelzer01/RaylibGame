@@ -1564,3 +1564,23 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   with the user.
 - Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
 - Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
+
+## Planner cards, 2026-12-14 morning (user, #3671, #1695, #3406, #1020)
+
+- **#3671 (skill clock vs no grind):** a New World length preset (scales research and milestone costs and worldXpRate)
+  gets its own issue and is built later; the user confirms its factors. Until then the #883 per-world XP-rate selector
+  meets the 12-11 "skill clock scales with length" ruling. T0+T1 game data already stays under 300 hand-gathered items
+  (guard scenario `balance/t0-hand-gather-cap`); the `--test-progression` bench script's T0-T3 gathering is reworked too.
+- **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
+  UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
+  snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
+  load with no shape. Favourites follow the same additive pattern.
+- **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
+  fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
+  user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
+  playtest.
+- **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
+  become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
+- **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
+  and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
