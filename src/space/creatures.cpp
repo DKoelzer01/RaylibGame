@@ -214,6 +214,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "throwwindup") ok = num(c.throwWindUp);
         else if (k == "throwcooldown") ok = num(c.throwCooldown);
         else if (k == "squad") c.squad = v == "1" || v == "yes";
+        else if (k == "memory") c.memory = v == "1" || v == "yes";
         else if (k == "squadtokens") { float n = 2.0f; ok = num(n) && n >= 1.0f; c.squadTokens = (int)n; }
         else if (k == "squadflankcircle") ok = num(c.squadFlankCircle);
         else if (k == "squadflankattack") ok = num(c.squadFlankAttack);
@@ -802,6 +803,10 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
     o.mood = s.mood;
     return o;
 }
+
+// (#3268) GUESS values, untested tuning, named in one block on purpose:
+static constexpr double kTargetMemFresh = 25.0;  // s a last-seen place stays worth walking to
+static constexpr double kTargetMemSearch = 20.0; // s it searches there before giving up
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt) {
     BrainOut o;
@@ -3779,5 +3784,11 @@ TEST(Creatures, MindPlanFewMindsAllDecideEveryFrame) { // (#3689)
     ASSERT_EQ((int)out.order.size(), 12);
     for (int i = 0; i < 12; ++i) EXPECT_EQ(out.order[i], i) << "entry " << i;
     EXPECT_EQ(out.nextCursor, 0);
+}
+
+TEST(Creatures, MemoryKeyParse) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 memory=1", c, &err)) << err;
+    EXPECT_TRUE(c.memory);
 }
 #endif
