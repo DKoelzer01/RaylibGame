@@ -992,6 +992,27 @@ namespace {
                 if (!say.empty()) SendMsg(conn, MsgChat{ 0, say });
                 break;
             }
+            case kMachineActHandIn: { // (#3907) milestone hand-in at a lab, run on the requester's inventory and team
+                if (type != PartType::SteamLab && !(type >= PartType::LvLab && type <= PartType::HvLab)) { refuse("That isn't a lab"); return; }
+                std::vector<std::string> lines;
+                int done = 0;
+                if (const int team = TeamOfSession(session)) { // (#3907) as the craft check at :3130
+                    QuestBookState& book = TeamQuests_Book(team);
+                    QuestBook_Select(&book); ResearchGate_SelectTeam(team);
+                    done = ResearchGate_HandIn(inv, &lines);
+                    QuestBook_Select(nullptr); ResearchGate_SelectTeam(0);
+                }
+                if (done <= 0) { // (the ruling) no milestone met: everything the lab takes, as case 2 (:953-959) does
+                    const auto all = inv.all();
+                    for (const auto& [item, n] : all) {
+                        if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
+                        if (inv.remove(item, n)) Factory::Insert(b->id, plot->id, a.part, item, n, session);
+                    }
+                    break;
+                }
+                for (const std::string& line : lines) SendMsg(conn, MsgChat{ 0, line }); // (#3907) completed lines back to the requester
+                break;
+            }
             default: return;
         }
         SendChangedItems(conn, inv, before);
