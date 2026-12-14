@@ -665,4 +665,72 @@ TEST(Composed, GemRowsMoveTheCopyStats) {
     EXPECT_EQ(obs.durability, (int)std::lround(plain.durability * 0.85f));
     EXPECT_NEAR(obs.damage, plain.damage * 1.15f, 1e-3f);
 }
+
+TEST(Composed, AssembleFromSlots) { // (#1723) plain parts: the copy's record is what the slots say
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("bronze_pick_head", 1); inv.add("wood_handle", 2); inv.add("leather_binding", 2);
+    AssemblySlots s; s.head = "bronze_pick_head"; s.handle = "wood_handle"; s.binding = "leather_binding";
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("tool_pickaxe", s, inv, out, &why)); // 1 head, 2 handle, 2 binding
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(out.id, "tool_pickaxe");
+    EXPECT_EQ(ItemData::Get(out.data, "h"), std::string("bronze"));
+    EXPECT_EQ(ItemData::Get(out.data, "g"), std::string("wood"));
+    EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("leather"));
+    EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 0); // plain heads: quality 100 is not stored
+    EXPECT_EQ(inv.count("bronze_pick_head"), 0);
+    EXPECT_EQ(inv.count("wood_handle"), 0);
+    EXPECT_EQ(inv.count("leather_binding"), 0);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
+}
+
+TEST(Composed, AssembleCarriesForgedHeadQuality) { // (#1613) the forged head's q carries into the copy
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.addInstance("steel_blade", ItemData::SetInt(std::string(), "q", 120)); // forged, taken first
+    inv.add("steel_blade", 1); // a plain head counts 100
+    inv.add("wood_handle", 1);
+    AssemblySlots s; s.head = "steel_blade"; s.handle = "wood_handle";
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("weapon_sword", s, inv, out, &why)); // 2 blades, 1 handle, no binding slot
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(ItemData::Get(out.data, "h"), std::string("steel"));
+    EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 110); // (120 + 100) / 2
+    EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("iron")); // steel's default binding (tier >= 3)
+    EXPECT_EQ(inv.count("steel_blade"), 0);
+    EXPECT_EQ(inv.countInstances("steel_blade"), 0);
+    EXPECT_EQ(inv.countInstances("weapon_sword"), 1);
+}
+
+TEST(Composed, AssembleReasonsForMissingParts) { // (#1723) why says what is missing; inv unchanged on failure
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("stone_pick_head", 1);
+    AssemblySlots s; InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why)); // the head slot is empty
+    EXPECT_EQ(why, AssemblyWhy::NoHead);
+    s.head = "oak_planks"; // not a pick head
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::WrongPart);
+    s.head = "mystery_pick_head"; // unknown material
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::WrongPart);
+    s.head = "stone_pick_head"; // right head, but no handle parts held
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
+    EXPECT_EQ(inv.count("stone_pick_head"), 1); // nothing was consumed
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 0);
+    // NoRoom: the grid is full; the parts sit in the hotbar (cells kGrid..kSlots-1)
+    for (int k = 0; k < Inventory::kGrid; ++k) { inv.grid()[k].id = "stone"; inv.grid()[k].centi = 100; }
+    inv.grid()[Inventory::kGrid].id = "stone_pick_head"; inv.grid()[Inventory::kGrid].centi = 100;
+    inv.grid()[Inventory::kGrid + 1].id = "wood_handle"; inv.grid()[Inventory::kGrid + 1].centi = 200;
+    s.handle = "wood_handle";
+    EXPECT_FALSE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NoRoom);
+    EXPECT_EQ(inv.count("stone_pick_head"), 1); // still untouched
+}
 #endif
