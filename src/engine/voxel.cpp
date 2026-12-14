@@ -6010,19 +6010,30 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
 }
 
 // (#4052) The bake pool is capped by the machine cap, never above it.
+// (#4285) Hermetic: save both vars, remove RAYLIBGAME_BAKE_THREADS (it outranks the cap), restore both after.
 TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
+    const std::string cpuWas = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
+    const std::string bakeWas = getenv("RAYLIBGAME_BAKE_THREADS") ? getenv("RAYLIBGAME_BAKE_THREADS") : "";
 #ifdef _WIN32
+    _putenv_s("RAYLIBGAME_BAKE_THREADS", ""); // an empty value removes it
     _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
 #else
+    unsetenv("RAYLIBGAME_BAKE_THREADS");
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
 #endif
     EXPECT_GE(BakeThreads(), 1);
     EXPECT_LE(BakeThreads(), 2);
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+    _putenv_s("RAYLIBGAME_BAKE_THREADS", bakeWas.c_str());
+    _putenv_s("RAYLIBGAME_CPU_THREADS", cpuWas.c_str());
 #else
-    unsetenv("RAYLIBGAME_CPU_THREADS");
+    if (!bakeWas.empty()) setenv("RAYLIBGAME_BAKE_THREADS", bakeWas.c_str(), 1); else unsetenv("RAYLIBGAME_BAKE_THREADS");
+    if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
+    const std::string cpuNow = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
+    const std::string bakeNow = getenv("RAYLIBGAME_BAKE_THREADS") ? getenv("RAYLIBGAME_BAKE_THREADS") : "";
+    EXPECT_EQ(cpuNow, cpuWas);
+    EXPECT_EQ(bakeNow, bakeWas);
 }
 
 // (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's
