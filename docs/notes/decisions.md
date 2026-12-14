@@ -1553,9 +1553,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - "Coordinator-3 on the pc isn't coming back, all sessions are going to be run on deweyserver from now on." The
   Planner and the 18 topic lanes (coordinator-5..22) run headless on deweyserver. Coordinators 1-4 and every PC
   session are retired.
-- Lanes push their own branches and open their own PRs from the server. Nothing goes to coordinator-3, and the
-  "for coordinator-N" hands tasks and the PC job queue (pc_job_add) are no longer a route for any work.
-- PC-hardware checks (-O3 timing, real-GL captures, Windows build) move to the server: hosted CI covers the Windows
-  build; the server path for -O3 timing and captures is set by Infrastructure and recorded in each lane plan.
+- Lanes push their own branches and open their own PRs from the server. No "for coordinator-N" hands tasks go to
+  coordinator-3 any more.
+- Correction (user via Infrastructure, same day): this retires the Claude sessions on the PC, not PC work. The PC job
+  queue stays as planned: checks that genuinely need the PC (-O3 timing on the PC, PC GPU visuals, Windows on the PC's
+  own hardware) go to pc_job_add, soft or hard, and a hard job still blocks its task. Everything the server can do
+  uses the server path first: hosted CI for the Windows build, tools/sandbox.sh for builds and tests, the self-hosted
+  gpu runner for real-GL captures. How the PC queue is drained without a hands session is Infrastructure's to settle
+  with the user.
 - Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
 - Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
