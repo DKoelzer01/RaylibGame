@@ -1494,6 +1494,7 @@ TEST(StructRoof, GableVerges) {
     m.volumes.push_back(SpRect{ 0, 0, 8, 4 });
     m.volumes.push_back(SpRect{ 8, 0, 4, 4 });
     m.kinds = { "main", "wing" };
+    m.storeys.clear();
     m.storeys.push_back(1);
     m.storeys.push_back(1);
     m.w = 12;
@@ -1563,6 +1564,7 @@ TEST(StructRoof, GableVergesRidgeAlongZ) {
     m.volumes.push_back(SpRect{ 0, 0, 4, 8 });
     m.volumes.push_back(SpRect{ 0, 8, 4, 4 });
     m.kinds = { "main", "wing" };
+    m.storeys.clear();
     m.storeys.push_back(1);
     m.storeys.push_back(1);
     m.h = 12;
