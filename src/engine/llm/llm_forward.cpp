@@ -1803,6 +1803,97 @@ TEST_F(LlmForward, MaskedZeroBAdapterMatchesBaseOutput) {
     EXPECT_EQ(zeroFin, baseFin);
 }
 
+// ---- Masked generation resuming from a shared prefix (#3104) ----
+
+// A run that resumes from a shared prefix must produce exactly what an unprefixed run of the whole sequence produces:
+// the prefix rows are the rows the unprefixed run would have written, so nothing downstream may notice.
+TEST_F(LlmForward, MaskedPrefixEqualsUnprefixed) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    // the prefix owns P, so the prefixed run only feeds the rest S; full is the same sequence unprefixed
+    const std::vector<int32_t> P{259, 264}, S{10, 300}, full{259, 264, 10, 300};
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre)) << err;
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    // same seed on both samplers: identical draws, so any difference is the prefix's, not the sampling's
+    LlmSampler samplerA, samplerB;
+    Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    std::vector<int32_t> outA, outB;
+    bool finA = false, finB = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, full, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr)) << err;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, S, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr, nullptr, nullptr, shared)) << err;
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+    EXPECT_TRUE(Gram_Matches(g, Tok_Decode(tok, outB))) << Tok_Decode(tok, outB);
+}
+
+// The prefix cache carries the adapter's LoRA deltas, so a prefixed run with an adapter must equal the unprefixed run
+// with the same adapter (and with nothing else changed).
+TEST_F(LlmForward, MaskedPrefixWithAdapterEqualsUnprefixed) {
+    std::string err;
+    std::vector<uint8_t> rba;
+    RbmFile adapterFile;
+    LlmAdapter adapter = LoadFixtureRba(model, file, &rba, &adapterFile, &err);
+    ASSERT_NE(adapter.id, 0u) << err;
+
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> P{259, 264}, S{10, 300}, full{259, 264, 10, 300};
+    LlmKvPrefix pre;
+    // built with the same adapter: the shared rows already hold the LoRA deltas
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &adapter, P, &pre)) << err;
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    LlmSampler samplerA, samplerB;
+    Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    std::vector<int32_t> outA, outB;
+    bool finA = false, finB = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, full, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr, nullptr, &adapter)) << err;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, S, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr, nullptr, &adapter, shared)) << err;
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+}
+
+// A prefix costs positions the run's own context must fit: prefix->len + prompt + maxNew > ctx is rejected up front.
+TEST_F(LlmForward, MaskedPrefixOverCapReturnsFalse) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> P(100, 7);
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre)) << err;
+    ASSERT_EQ(pre.len, 100u);
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    const std::vector<int32_t> prompt{259};
+    LlmSampler sampler;
+    std::vector<int32_t> out;
+    bool finished = false;
+    // fixture ctx is 128: 100 + 1 + 30 exceeds it (must fail); 100 + 1 + 20 fits (must succeed)
+    EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 30, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, shared));
+    EXPECT_TRUE(out.empty());
+    EXPECT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 20, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, shared));
+}
+
 TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
     std::vector<std::vector<float>> bufsA, bufsB;
     LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
