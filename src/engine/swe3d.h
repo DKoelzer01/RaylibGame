@@ -70,8 +70,11 @@
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
 //   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
-// - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
-//   column's open faces (Grid::addSeamMomentum), so a surge or a fall with sideways speed pushes the pool. Water that
+// - Momentum: a lateral port's 2D face carries what crossed it (Grid::setSeamFace: discharge and velocity), so the 2D
+//   faces beside it advect the box's outflow at its speed, as between two 2D columns (with that face at rest the
+//   column was a stagnation point ~u^2 / 2g above the box, #4176 scene F). Momentum along the other axis, and all
+//   of a Down port's, is handed over as T * v, a speed-up of the column's open faces (Grid::addSeamMomentum), so a
+//   surge or a fall with sideways speed pushes the pool. Water that
 //   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
@@ -262,6 +265,10 @@ private:
     Cells& c;
     int ox, oy;
     std::vector<int> extCol;          // per external: the 2D column index (j * nx + i)
+    // per external: its 2D face toward the box (lateral ports), axis (0 x, 1 y, -1 none), face index, and the sign of
+    // "into the box" along the axis
+    struct SeamFace { int axis = -1, i = 0, j = 0, inSign = 0; };
+    std::vector<SeamFace> extFace;
     int externalFor(int i2, int j2);
 };
 

@@ -122,6 +122,12 @@ public:
     // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
     // for a column under wetEps.
     void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
+    // (#4176 c) A face toward 3D cells (axis 0: x face i, the west face of column i; 1: y face j) carries what crossed
+    // the seam there last substep: discharge q (E9, + toward +axis) and its velocity u (1e-9 m/s). It still moves no
+    // water (the seam does, by exchangeSeamUm), but the momentum advection of the faces beside it sees it as an
+    // ordinary upwind face: water that leaves the box arrives in its column at the box's speed, not at rest (a wall
+    // face at u = 0 made the column a stagnation point that stood ~u^2 / 2g above the box, #4176 scene F).
+    void setSeamFace(int axis, int i, int j, int64_t qE9, int64_t uE9);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -174,6 +180,8 @@ private:
     std::vector<int32_t> b, h;
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
     std::vector<int64_t> qx, qy;        // face discharge h_up * u, E9 (what moved last substep; pass 0 refreshes it)
+    std::vector<uint8_t> seamFx, seamFy; // faces toward 3D cells (setSeamFace; empty until the first)
+    std::vector<int64_t> seamQx, seamQy, seamUx, seamUy; // their discharge and velocity, as set
     std::vector<int64_t> unx, uny, qnx, qny; // momentum pass results before the limiter (scratch)
     std::vector<int32_t> tx, ty;        // face transfer this substep, um (positive: toward +x / +y)
     std::vector<int64_t> outSum;        // per column: sum of raw outgoing transfers (scratch)

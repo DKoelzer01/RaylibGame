@@ -758,17 +758,26 @@ int Coupled::externalFor(int i2, int j2) {
 void Coupled::autoPorts(bool lateral, bool down) {
     const int nx = c.nx(), ny = c.ny(), nz = c.nz();
     auto in2 = [&](int i2, int j2) { return i2 >= 0 && j2 >= 0 && i2 < g.nx() && j2 < g.ny(); };
+    // a lateral external and its 2D face toward the box (face index fi, fj on axis a; + into the box: s)
+    auto lat = [&](int i2, int j2, int a, int fi, int fj, int s) {
+        int e = externalFor(i2, j2);
+        if ((int)extFace.size() <= e) extFace.resize(e + 1);
+        extFace[e] = SeamFace{ a, fi, fj, s };
+        return e;
+    };
     if (lateral)
         for (int k = 0; k < nz; ++k) {
             for (int j = 0; j < ny; ++j) {
-                if (in2(ox - 1, oy + j) && !c.solid(0, j, k)) c.addPort(0, j, k, PortDir::West, externalFor(ox - 1, oy + j));
+                if (in2(ox - 1, oy + j) && !c.solid(0, j, k))
+                    c.addPort(0, j, k, PortDir::West, lat(ox - 1, oy + j, 0, ox, oy + j, +1));
                 if (in2(ox + nx, oy + j) && !c.solid(nx - 1, j, k))
-                    c.addPort(nx - 1, j, k, PortDir::East, externalFor(ox + nx, oy + j));
+                    c.addPort(nx - 1, j, k, PortDir::East, lat(ox + nx, oy + j, 0, ox + nx, oy + j, -1));
             }
             for (int i = 0; i < nx; ++i) {
-                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k)) c.addPort(i, 0, k, PortDir::South, externalFor(ox + i, oy - 1));
+                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k))
+                    c.addPort(i, 0, k, PortDir::South, lat(ox + i, oy - 1, 1, ox + i, oy, +1));
                 if (in2(ox + i, oy + ny) && !c.solid(i, ny - 1, k))
-                    c.addPort(i, ny - 1, k, PortDir::North, externalFor(ox + i, oy + ny));
+                    c.addPort(i, ny - 1, k, PortDir::North, lat(ox + i, oy + ny, 1, ox + i, oy + ny, -1));
             }
         }
     if (down)
@@ -788,10 +797,21 @@ void Coupled::substep(int64_t dtUs) {
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
-        if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
+        const int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
+        if (net != 0) g.exchangeSeamUm(i2, j2, -net);
         // after the mass: the column's depth now includes what arrived
         int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1);
-        if (c.config().seamMomentum && (mX != 0 || mY != 0)) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY);
+        const SeamFace sf = e < extFace.size() ? extFace[e] : SeamFace{};
+        if (c.config().seamMomentum && sf.axis >= 0) {
+            // the face toward the box carries what crossed it (Grid::setSeamFace): its momentum along the face's axis
+            // reaches the column through the faces' upwind advection, so addSeamMomentum takes only the other axis
+            const int64_t q = (int64_t)(((i128)net * sf.inSign * 1000000 * g.config().cellMm) / dtUs); // E9
+            const int64_t d = g.depthUm(i2, j2), vmax = (int64_t)g.config().maxSpeedMmS * 1000000;
+            const int64_t u = d > g.config().wetEpsUm ? Clamp64((int64_t)(((i128)q * 1000000) / d), -vmax, vmax) : 0;
+            g.setSeamFace(sf.axis, sf.i, sf.j, q, u);
+            (sf.axis == 0 ? mX : mY) = 0;
+        }
+        if (c.config().seamMomentum && (mX != 0 || mY != 0)) g.addSeamMomentum(i2, j2, mX, mY);
     }
 }
 

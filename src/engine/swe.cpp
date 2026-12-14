@@ -177,6 +177,21 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
     wake(i, j);
 }
 
+void Grid::setSeamFace(int axis, int i, int j, int64_t qE9, int64_t uE9) {
+    const size_t nfx = (size_t)(cfg.nx + 1) * cfg.ny, nfy = (size_t)cfg.nx * (cfg.ny + 1);
+    if (seamFx.empty()) {
+        seamFx.assign(nfx, 0); seamQx.assign(nfx, 0); seamUx.assign(nfx, 0);
+        seamFy.assign(nfy, 0); seamQy.assign(nfy, 0); seamUy.assign(nfy, 0);
+    }
+    if (axis == 0) {
+        size_t f = (size_t)j * (cfg.nx + 1) + i;
+        seamFx[f] = 1; seamQx[f] = qE9; seamUx[f] = uE9; qx[f] = qE9;
+    } else {
+        size_t f = (size_t)j * cfg.nx + i;
+        seamFy[f] = 1; seamQy[f] = qE9; seamUy[f] = uE9; qy[f] = qE9;
+    }
+}
+
 // ---- Reads ----
 
 int32_t Grid::velXMmS(int i, int j) const {
@@ -328,6 +343,7 @@ void Grid::passVelocity(int t) {
             else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
             else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
             qx[f] = open && hf > eps ? (int64_t)(((i128)ux[f] * hf) / 1000000) : 0;
+            if (!seamFx.empty() && seamFx[f]) qx[f] = seamQx[f];
         }
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
@@ -338,6 +354,7 @@ void Grid::passVelocity(int t) {
             else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
             else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
             qy[f] = open && hf > eps ? (int64_t)(((i128)uy[f] * hf) / 1000000) : 0;
+            if (!seamFy.empty() && seamFy[f]) qy[f] = seamQy[f];
         }
 }
 
@@ -348,9 +365,11 @@ void Grid::passMomentum(int t) {
     const int64_t eps = cfg.wetEpsUm, vmax = cfg.maxSpeedMmS, n = cfg.manningE4;
     const size_t sx = (size_t)nx + 1;
     auto QX = [&](int i, int j) { return qx[(size_t)j * sx + i]; };
-    auto UX = [&](int i, int j) { return ux[(size_t)j * sx + i]; };
+    // a face toward 3D cells reads as the velocity that crossed the seam there (setSeamFace)
+    const bool seam = !seamFx.empty();
+    auto UX = [&](int i, int j) { size_t f = (size_t)j * sx + i; return seam && seamFx[f] ? seamUx[f] : ux[f]; };
     auto QY = [&](int i, int j) { return qy[(size_t)j * nx + i]; };
-    auto UY = [&](int i, int j) { return uy[(size_t)j * nx + i]; };
+    auto UY = [&](int i, int j) { size_t f = (size_t)j * nx + i; return seam && seamFy[f] ? seamUy[f] : uy[f]; };
     const int64_t umax = vmax * 1000000;    // mm/s -> 1e-9 m/s
     int64_t uNew = 0;                       // the velocity of the face just updated (out-parameter of update/edgeQ)
 
@@ -400,6 +419,7 @@ void Grid::passMomentum(int t) {
             int64_t q;
             if (i == 0) q = edgeQ(West, h[idx(0, j)], nx > 1 ? UX(1, j) : 0, -1);
             else if (i == nx) q = edgeQ(East, h[idx(nx - 1, j)], nx > 1 ? UX(nx - 1, j) : 0, +1);
+            else if (seam && seamFx[f]) { uNew = 0; q = 0; }      // the seam moves the water across it
             else {
                 size_t w = idx(i - 1, j), e = idx(i, j);
                 int64_t bm = std::max(b[w], b[e]);
@@ -427,6 +447,7 @@ void Grid::passMomentum(int t) {
             int64_t q;
             if (j == 0) q = edgeQ(South, h[idx(i, 0)], ny > 1 ? UY(i, 1) : 0, -1);
             else if (j == ny) q = edgeQ(North, h[idx(i, ny - 1)], ny > 1 ? UY(i, ny - 1) : 0, +1);
+            else if (seam && seamFy[f]) { uNew = 0; q = 0; }
             else {
                 size_t s = idx(i, j - 1), c = idx(i, j);
                 int64_t bm = std::max(b[s], b[c]);
