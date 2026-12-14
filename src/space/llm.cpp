@@ -136,6 +136,8 @@ struct EngineModel {
     LlmTokenizer tok;
     LlmModel model;
     std::map<std::string, EngineAdapter> adapters;
+    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const LlmKvPrefix>>> prefixes;  // cache key -> (insertion seq, prefix); at most 8 entries, oldest seq evicted
+    uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
 
@@ -145,6 +147,58 @@ std::string EngineAdapterClass(const std::string& path) {
     std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
     if (base.size() > 4 && base.compare(base.size() - 4, 4, ".rba") == 0) base.erase(base.size() - 4);
     return base;
+}
+
+// Prefix-cache switch (#3104): on unless RAYLIBGAME_LLM_PREFIX is set to exactly "0".
+bool EnginePrefixEnabled() {
+    const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
+    return !(v && std::strcmp(v, "0") == 0);
+}
+
+// Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
+// model or adapter: same fields, same native-order byte images, same order, same seed.
+uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vector<int32_t>& tokens) {
+    std::vector<uint8_t> buf;
+    const uint64_t modelId = m.id;
+    const uint64_t baseHash = ad ? ad->baseHash : 0ull;
+    const uint32_t rank = ad ? ad->rank : 0u;
+    const uint64_t adId = ad ? ad->id : 0ull;
+    // The scale changes every row of the delta, so it is part of the identity too; its bit pattern keeps the mix exact.
+    const float adScale = ad ? ad->scale : 0.0f;
+    uint32_t scaleBits = 0u;
+    std::memcpy(&scaleBits, &adScale, sizeof(scaleBits));
+    const uint8_t quant = 0u;  // f32 prefixes only: a q8 one must never be reused as an f32 one
+    auto append = [&buf](const void* p, size_t nBytes) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        buf.insert(buf.end(), b, b + nBytes);
+    };
+    append(&modelId, sizeof(modelId));
+    append(&baseHash, sizeof(baseHash));
+    append(&rank, sizeof(rank));
+    append(&adId, sizeof(adId));
+    append(&scaleBits, sizeof(scaleBits));
+    append(&quant, sizeof(quant));
+    for (int32_t tok : tokens) {
+        const uint32_t t = static_cast<uint32_t>(tok);
+        append(&t, sizeof(t));
+    }
+    return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
+}
+
+// Tok_ChatML encodes each message independently, so the system message's ids are exactly a prefix of the
+// conversation ids `all`. The 16-token floor keeps a short persona ("trader Brann") on today's path.
+bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::vector<int32_t>& all,
+                       std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (persona.empty()) return false;
+    std::vector<LlmChatMessage> sys;
+    sys.push_back({"system", persona});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
+    if (ids.size() < 16 || ids.size() > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.end(), all.begin())) return false;
+    *prefixTokens = ids;
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(prefixTokens->size()), all.end());
+    return true;
 }
 
 // Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
@@ -248,9 +302,33 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
     const auto ait = em.adapters.find(req.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
-    std::vector<int32_t> ids;
-    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &ids, err)) return false;
-    if (ids.empty()) { *err = "empty prompt"; return false; }
+    std::vector<int32_t> all;
+    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
+    if (all.empty()) { *err = "empty prompt"; return false; }
+    // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
+    // later requests; the map lives under the function's existing mutex, no new locking.
+    std::vector<int32_t> ids = all;
+    std::shared_ptr<const LlmKvPrefix> prefix;
+    std::vector<int32_t> prefixTokens;
+    if (EnginePrefixEnabled() && EngineSplitPrefix(em.tok, req.persona, all, &prefixTokens, &ids)) {
+        const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
+        const auto hit = em.prefixes.find(key);
+        if (hit != em.prefixes.end()) {
+            prefix = hit->second.second;
+        } else {
+            auto pre = std::make_shared<LlmKvPrefix>();
+            if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            prefix = pre;
+            if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
+        }
+        while (em.prefixes.size() > 8) {  // at most 8: drop the smallest insertion seq
+            auto oldest = em.prefixes.begin();
+            for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it) {
+                if (it->second.first < oldest->second.first) oldest = it;
+            }
+            em.prefixes.erase(oldest);
+        }
+    }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
     GTrie trie;
@@ -260,7 +338,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
     std::vector<int32_t> out;
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
