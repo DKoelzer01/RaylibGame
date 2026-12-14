@@ -1077,4 +1077,18 @@ TEST(Survival, TierSevenOrbitTaskTextNamesFortyKm) {
     }
     FAIL() << "tier Rocketry has no orbit task";
 }
+
+// (#3219) The tier-0 guide text names the item ids the game actually ships (legacy targets stay).
+TEST(Survival, Tier0TaskTextNamesCraftableIds) {
+    LoadTiers();
+    ASSERT_FALSE(tiers.empty());
+    EXPECT_EQ(tiers[0].tasks.size(), 7);
+    EXPECT_NE(tiers[0].text.find("clay"), std::string::npos) << "the tier-0 hint: " << tiers[0].text;
+    EXPECT_EQ(tiers[0].tasks[3].target, "stone_pickaxe");
+    EXPECT_NE(tiers[0].tasks[3].text.find("stone_pick_head"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_NE(tiers[0].tasks[3].text.find("tool_pickaxe"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
+    EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+    EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+}
 #endif
