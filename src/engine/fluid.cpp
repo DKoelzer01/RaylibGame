@@ -2846,6 +2846,8 @@ bool gCpuSlots = EnvFlag("RAYLIBGAME_CPU_SLOTS"); // persistent CPU slots, #3651
 constexpr int kLodIdleMin = 40; // idle units before a brick may be skipped (#3650); kSleepSteps is 120
 bool gCpuLod = EnvFlag("RAYLIBGAME_CPU_LOD"); // skip quiet bricks from the tick's list: off by default (#3650)
 long long cpuLodSkipped = 0;    // bricks skipped since start (#3650): tests and a debug readout
+bool gOneFanOut = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747 step 3) one fan-out per group of at most 4 substeps (FluidKernel::TickFused); off until the A/B
+long long cpuFusedTicks = 0; // ticks run fused since start (#747 step 3): tests and a debug readout, like cpuLodSkipped
 // A brick nothing changed since the last publish and idle >= kLodIdleMin (#3650). Safe to skip: the kernel's column pair
 // does not plan flow into an unprocessed neighbour and raises a wake flag on it instead (fluidkernel.cpp colPair, sleepNb).
 bool LodQuiet(const Brick& b) {
@@ -3093,12 +3095,20 @@ static void CpuTickPersistent(int n) {
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, cpuHigh);
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    if (gOneFanOut) { // (#747 step 3) one fan-out per group of at most 4 substeps; TickFused does BeginTick's work itself
+        FluidKernel::TickFused(g, list, cpuHigh, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn; // (#3681) the same fire schedule, once per substep, same order and count
+        });
+        ++cpuFusedTicks;
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, cpuHigh);
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3412,13 +3422,22 @@ void CpuTick(int n) {
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, S);
-    TickMark();
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    if (gOneFanOut) { // (#747 step 3) one fan-out per group of at most 4 substeps: TickFused begins the phases itself, so
+        // the fused section gets ONE TickMark (the old path keeps its begin and substeps marks, in the old order).
+        FluidKernel::TickFused(g, list, S, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn; // (#3681) the same fire schedule, once per substep, same order and count
+        });
+        ++cpuFusedTicks;
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, S);
+        TickMark();
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     TickMark();
     CpuFlowRead(g);
