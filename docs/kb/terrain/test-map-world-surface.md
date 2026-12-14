@@ -39,7 +39,9 @@ Unit tests: `ErosionBake.CacheLoadsAfterThePondTrim`, `ErosionBake.AbortStopsThe
 `ErosionBake.ValleyDetailFollowsTheCorridor`, `Voxel.BiomeVariantsCoverTheirShares`, suite `Strata`. `rivers.cpp` has a
 unit-test block too: suite `Rivers` - `LongProfileGradesSoftReachesAndHoldsResistantBeds` and
 `LakeLevelIsTheSpillHeight` (#2526 step 5c: synthetic crater, spill switch set at runtime, lake level asserted = the
-spill height). `erosion.cpp` adds suite `ErosionLakes` - `FilledCellsMatchAnIndependentPriorityFlood` (#3677),
+spill height) and `LakeSpillRuleABSpillsOverTheLowRim` (#2526 step 5c A/B: the same crater's RiverNetwork built twice,
+RAYLIBGAME_LAKE_SPILL unset then set around each build; the lake level asserted at the highest fill off, at the spill
+height on). `erosion.cpp` adds suite `ErosionLakes` - `FilledCellsMatchAnIndependentPriorityFlood` (#3677),
 `DryBasinFixtureStaysDryInBakeAndReference`.
 
 Tool: `--test-rivers` (#2605, closed: it failed on staging at 0.715 m).
