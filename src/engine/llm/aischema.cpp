@@ -1,4 +1,5 @@
 #include "llm/aischema.h"
+#include "llm/aivalidate_plan.h"
 #include "llm/aigrammar.h"
 #include <cstdio>
 #include <string>
@@ -18,6 +19,15 @@ std::string Trim(const std::string& s) {
 bool IdOk(const std::string& s) {
     if (s.empty()) return false;
     for (char c : s) if (!((c>='a'&&c<='z') || (c>='0'&&c<='9') || c=='_')) return false;
+    return true;
+}
+// layout_hints_building_v1 (#4124): parse the plan-hints reply text; ctx unused (clamping is Ai_ClampPlanHints' job).
+bool Ai_ValidatePlanHints(const AiJson& out, const AiJson& ctx, std::string* reason) {
+    (void)ctx;
+    if (out.kind != AiJson::Str) { Fail(reason, "not a string"); return false; }
+    PlanHints h;
+    std::string why;
+    if (!Ai_ParsePlanText(out.s, &h, &why)) { Fail(reason, why.empty() ? "bad reply" : why); return false; }
     return true;
 }
 }  // namespace
@@ -83,6 +93,7 @@ bool AiSchema_Load(const std::string& id, AiSchema* out, std::string* err) {
 bool AiSchema_Validate(const std::string& validatorId, const AiJson& output, const AiJson& ctx, std::string* reason) {
     if (validatorId == "trade_reply_v1") return Ai_ValidateTradeReply(output, ctx, reason);
     if (validatorId == "goal_lines_v1") return Ai_ValidateGoalLines(output, ctx, reason);
+    if (validatorId == "layout_hints_building_v1") return Ai_ValidatePlanHints(output, ctx, reason);
     Fail(reason, "unknown validator " + validatorId);
     return false;
 }
@@ -258,5 +269,14 @@ TEST(AiSchema, TraderEvalFallbacksPass) {
         if (line.size() >= 4 && line.compare(line.size() - 4, 4, ": OK") == 0) ++oks;
     }
     EXPECT_EQ(oks, 200);
+}
+TEST(AiSchema, LoadPlanHintsId) {
+    AiSchema s;
+    std::string err;
+    ASSERT_TRUE(AiSchema_Load("layout_hints_building", &s, &err)) << err;
+    EXPECT_EQ(s.id, "layout_hints_building");
+    EXPECT_EQ(s.grammar, "layout_hints_building_v1");
+    std::string why;
+    EXPECT_TRUE(AiSchema_FallbackValid(s, &why)) << why;
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
