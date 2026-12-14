@@ -1803,6 +1803,37 @@ TEST_F(LlmForward, MaskedZeroBAdapterMatchesBaseOutput) {
     EXPECT_EQ(zeroFin, baseFin);
 }
 
+// A non-zero adapter must move the greedy output: at scale 8 the LoRA delta shifts the logits far enough that at
+// least one of three prompts picks a different token than the base run, and the same adapter twice is repeatable.
+TEST_F(LlmForward, MaskedNonZeroAdapterChangesGreedyOutput) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 3104, &bufs);
+    ad.scale = 8.0f;
+
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", &g, &err)) << err;
+
+    const std::vector<std::vector<int32_t>> prompts{{259, 264}, {10, 300}, {259, 10, 300}};
+    bool anyDiffers = false;
+    for (const std::vector<int32_t>& prompt : prompts) {
+        LlmSampler baseSampler, adSampler, adRepeat;
+        std::vector<int32_t> baseOut, adOut, repeatOut;
+        bool baseFin = false, adFin = false, repeatFin = false;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &baseSampler, &baseOut, &baseFin, nullptr)) << err;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &adSampler, &adOut, &adFin, nullptr, nullptr, &ad)) << "prompt " << prompt[0];
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &adRepeat, &repeatOut, &repeatFin, nullptr, nullptr, &ad)) << "prompt " << prompt[0];
+        EXPECT_EQ(adOut, repeatOut) << "prompt " << prompt[0];
+        EXPECT_EQ(adFin, repeatFin);
+        if (adOut != baseOut) anyDiffers = true;
+    }
+    EXPECT_TRUE(anyDiffers) << "the scale-8 adapter left every greedy output unchanged";
+}
+
 // ---- Masked generation resuming from a shared prefix (#3104) ----
 
 // A run that resumes from a shared prefix must produce exactly what an unprefixed run of the whole sequence produces:
