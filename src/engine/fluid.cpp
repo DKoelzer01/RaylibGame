@@ -6108,7 +6108,8 @@ TEST(FluidSteadyBench, SteadyFlowConservesVolumeAndKeepsInteriorQuieterThanSurfa
     for (int t = 0; t < 300; ++t) {
         for (auto& kv : sp->bricks) { kv.second->changed = false; kv.second->active = true; kv.second->idle = 0; }
         CpuTick(3);
-        CpuSlotTableClear(); // cpuOwners holds raw Brick*: the table is cleared inside the loop
+        // No CpuSlotTableClear() here: it zeroes cpuTickNo but not the bricks' cpuSlotNeeded, so from the second tick on
+        // every brick reads as "already added this tick" and the list stays empty (a frozen, uncounted scene).
         if (t == 199) v200 = BenchVolume(*sp);
         if (t >= 200) {
             long long d[5];
@@ -6124,6 +6125,7 @@ TEST(FluidSteadyBench, SteadyFlowConservesVolumeAndKeepsInteriorQuieterThanSurfa
     EXPECT_GT(v300, 0) << "the channel is wet at tick 300";
     EXPECT_LE(std::llabs(v300 - v200) * 20, v200) << "the source creates and the sink deletes in balance over the last 100 ticks";
     EXPECT_EQ(gCensus.ringN, kCensusRing);
+    EXPECT_EQ(gCensus.ticks, 300) << "every tick ran the census (a dead tick loop would show here)";
     gFluidCensus = false; gCensus.Reset(); gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 
