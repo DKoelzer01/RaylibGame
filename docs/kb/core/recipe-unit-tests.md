@@ -22,6 +22,7 @@ Unit tests live at the **end of the .cpp they test**, inside a block the game ne
   `add_executable(game_tests ...)` (CMakeLists.txt). A test-only `.cpp` under `src/engine` or `src/space` also compiles
   into the game binary with an empty `#ifdef` block. The CMake regex matches the start of any line, not only line 1
   (precedent: `src/space/spellrun_tests.cpp`, `#ifdef` on line 3).
+- The one file that cannot carry a block is `src/space/main.cpp`: the glob covers `src/space/*.cpp`, and main.cpp already defines `main`, while game_tests links `GTest::gtest_main`, which supplies its own `main` - two definitions of `main`, a link error. Host-side tests (session and remote state) go into a file that already has a file-scope block instead: `src/space/hostserver.cpp`, whose block runs to the end of the file and whose tests name the file-scope globals (`sessions`, `remotes`) unqualified.
 - `game_tests` compiles each such file again with the define and links everything else from the game's own objects.
   150 files carry tests (1,039 `TEST`/`TEST_F` lines at b5be3c6c). A file with a fixture uses `TEST_F`.
 - No window and no GL in a unit test. Helpers (`tests/unit/unit_helpers.h`, namespace `UnitTest`):

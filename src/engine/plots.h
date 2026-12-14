@@ -88,6 +88,7 @@ enum class PartType : uint8_t {
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
     Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
+    ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -97,6 +98,8 @@ constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
 inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
+// (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
+inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston; }
 // (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
 inline bool IsWaterPump(PartType t) { return t == PartType::WaterPump || t == PartType::HandPump || t == PartType::RotaryPump; }
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
@@ -148,7 +151,10 @@ struct Part {
     Int3 origin;        // plot cell of the part's origin cell
     uint8_t orient;     // 0..23
     uint8_t material = 0; // shapes: BuildMaterial index
+    uint8_t tint = 0; // (#3726) per-part tint; 0 = none
 };
+static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
+float PartTintFactor(uint8_t tint);
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -170,6 +176,7 @@ struct CellShape {
     int planes = 0;
     Vector3 n[2];
     float d[2];
+    bool unioned = false; // (#3727) true: the solid is the cube cut by the UNION of the half-spaces, not their intersection
 };
 
 // (#3405) The bits (1/16 cell) of a cell that a part's shape fills: bit (x,y,z)'s centre ((x+.5)/16 ...) is solid.
@@ -217,7 +224,8 @@ public:
     bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
     // (#3405 M12) The open share (0..1) of the sky above a micro cell: the same rays buildSection probes a part face with,
     // from the cell's centre, so bits under a roof read dim. Cached per cell; markDirty drops the entries a part edit shades.
-    mutable std::unordered_map<Int3, float> microSkyCache;
+    mutable std::unordered_map<uint64_t, std::unordered_map<int, float>> microSkyCache; // (#3564) sky probes per (x,z) column: SkyColKey(x,z) -> (y -> share)
+    mutable uint64_t microSkyVisitCount = 0; // (#3564) entries markDirty visited: the tests read it
     mutable int microProbeCount = 0; // probes made since the plot was made: the cache's hit rate, and what the tests read
     float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
@@ -367,7 +375,7 @@ public:
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f) const;
+    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
     bool load(FILE* f);
 private:
     uint32_t nextId = 1;

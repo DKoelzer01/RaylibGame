@@ -30,6 +30,16 @@
 // #1990: the biome shapes the bake (biomes.txt `bake`); RAYLIBGAME_BAKE_BIOME=0: the uncoupled bake (its own cache), A/B.
 static bool BakeBiomeOn() { static const bool on = EnvFlagOr("RAYLIBGAME_BAKE_BIOME", true); return on; }
 
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
+
+// (#4052) Erosion bake threads: RAYLIBGAME_CPU_THREADS caps the default (CpuThreads()),
+// RAYLIBGAME_BAKE_THREADS overrides (#605: the determinism check bakes with other counts).
+static int BakeThreads() {
+    int threads = std::max(1, CpuThreads());
+    if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e));
+    return threads;
+}
+
 #include <cstring>
 #include <raymath.h>
 #include <algorithm>
@@ -361,8 +371,7 @@ void PlanetField::bakeErosion(const std::string& cachePath) {
         // rejected looked the same in the logs.
         LOG_INFO("Erosion", "no usable bake cache at '%s' (%s): baking (seed %u, key %016llx)\n", cachePath.c_str(),
                  cachePath.empty() ? "no cache path" : ErosionCacheRejectReason(), fieldSeed, (unsigned long long)ErosionParamsKey(p));
-        int threads = std::max(1u, std::thread::hardware_concurrency());
-        if (const char* e = getenv("RAYLIBGAME_BAKE_THREADS")) threads = std::max(1, atoi(e)); // #605: the determinism check bakes with other counts
+        int threads = BakeThreads();
         // Canyon floors graded to drain end to end (#544, #547) before the bake reads its input; RAYLIBGAME_CANYON_GRADE=0: off (A/B).
         static const bool grade = !(getenv("RAYLIBGAME_CANYON_GRADE") && getenv("RAYLIBGAME_CANYON_GRADE")[0] == '0');
         if (grade) {
@@ -4721,8 +4730,12 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                 // Simulated water within kSkin of the ground: not drawn (its plane at the ground's own height broke up over every
                 // ripple of the bed into a grid of spikes, the films a drained pond leaves; the film's lift keeps real films clear of
                 // it). Generated shores keep their shallow band (#382 review). Awake or asleep alike (#3420).
-                const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
-                if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                // (#3420) RAYLIBGAME_WATER_FILM_DRAPE=1: films drape at their true thickness (<= 2 cm), inside kSkin - the cull
+                // would delete every draped film, so simulated water keeps its triangles and the shader fades the thin edge.
+                if (!WaterField::FilmDrapeOn()) {
+                    const Vector3 down = Vector3Scale(Vector3Normalize(wc), -kSkin / stride);
+                    if (trilinear(dens, Vector3Add(c, down)) >= ISO_LEVEL) continue;
+                }
             } else {
                 if (!genKind) continue;
                 if (pf) {
@@ -5962,6 +5975,22 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
     constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
+}
+
+// (#4052) The bake pool is capped by the machine cap, never above it.
+TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
+    EXPECT_GE(BakeThreads(), 1);
+    EXPECT_LE(BakeThreads(), 2);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
+    unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
 }
 
 // (#2278) Two neighbouring density blocks give the samples on their shared face bit for bit the same values: each block's

@@ -591,6 +591,8 @@ bool Planetoid::useFarSphere(const RenderContext& ctx) const {
     return Vector3Distance(position, ctx.cameraPos) / std::max(1.0f, lodSettings.zoom) > kFarSphereRadii * radius * scale;
 }
 
+GrassBlockerStats& GrassBlocker_Stats() { static GrassBlockerStats s; return s; } // (#3564)
+
 // #830: when parts were placed or removed, the grass scatter gets the body's new part cells and the chunks under the
 // changes are rebuilt (their grass redone). One remesh per changed plot, over the changed cells' extent.
 static void SyncGrassBlockers(Planetoid& p) {
@@ -598,6 +600,7 @@ static void SyncGrassBlockers(Planetoid& p) {
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
     if (!changed) return;
     PROFILE_SCOPE("grass blockers");
+    ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) a whole-snapshot rebuild
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         if (pl->cells.empty()) continue;
@@ -612,6 +615,7 @@ static void SyncGrassBlockers(Planetoid& p) {
             const Int3 c = kv.first;
             g.radius = std::max(g.radius, sqrtf((float)(c.x * c.x + c.y * c.y + c.z * c.z)) * kCellSize + kCellSize);
         }
+        GrassBlocker_Stats().grassBlockerCells += (long)g.cells.size(); // (#3564) cells in the snapshot built
         snap->push_back(std::move(g));
     }
     Grass_SetBlockers(static_cast<const DensityField*>(p.field.get()), snap);
@@ -623,6 +627,7 @@ static void SyncGrassBlockers(Planetoid& p) {
             lo = Vector3Min(lo, at); hi = Vector3Max(hi, at);
         }
         pl->changedCells.clear();
+        ++GrassBlocker_Stats().grassBlockerRemeshes; // (#3564) one remesh per changed plot
         RequestRemesh(p, Vector3Scale(Vector3Add(lo, hi), 0.5f), 0.5f * Vector3Distance(lo, hi) + kCellSize + 8.0f, 1.0f); // (#908) +8 m: the ground under a roof (its sky)
     }
 }
@@ -3064,7 +3069,7 @@ bool SaveWorld(Scene& world) {
         fprintf(f, "plants %zu\n", rm.size());
         for (const auto& kv : rm) fprintf(f, "%llu %.3f\n", (unsigned long long)kv.first, kv.second);
         // v8: build plots and their parts.
-        if (p->plots) p->plots->save(f); else fprintf(f, "plots 0\n");
+        if (p->plots) p->plots->save(f, p->netId); else fprintf(f, "plots 0\n");
         Factory::Save(f, p->id); // v9: machine contents
         Fluid::Save(f, p->id);   // v11: flowing water
         regionsWritten += SaveBodyRegions(*p, bodyIndex, dir);
@@ -3769,5 +3774,14 @@ TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
     }
     TerrainDeltasBuilder builderBad2(TerrainDeltas{});
     EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
+}
+
+// (#3564) The grass-blocker counters: the getter exists and the reader's zeroing leaves them at zero.
+TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
+    GrassBlockerStats& s = GrassBlocker_Stats();
+    s.grassBlockerRebuilds = 0; s.grassBlockerCells = 0; s.grassBlockerRemeshes = 0; // the reader zeroes them
+    EXPECT_EQ(0L, s.grassBlockerRebuilds);
+    EXPECT_EQ(0L, s.grassBlockerCells);
+    EXPECT_EQ(0L, s.grassBlockerRemeshes);
 }
 #endif

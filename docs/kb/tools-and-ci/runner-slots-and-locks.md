@@ -4,7 +4,7 @@ title: Runner job slots, the GPU lock, compile slots, the load wait and the LFS 
 kind: subsystem
 area: tools-and-ci
 topics: [ci, runner, locks, deweyserver]
-sources: [tools/ci/lfs_models.sh, "#2882", tools/ci/selfhosted_env.sh, tools/ci/gpu_lock.sh, tools/ci/compile_slot.sh, tools/ci/wait_load.sh, .github/workflows/selfhosted.yml, "#1410", "#1447", "#2706", "#2720"]
+sources: [tools/ci/lfs_models.sh, "#2882", tools/ci/selfhosted_env.sh, tools/ci/gpu_lock.sh, tools/ci/compile_slot.sh, tools/ci/wait_load.sh, .github/workflows/selfhosted.yml, "#1410", "#1447", "#2706", "#2720", "#4058"]
 paths: [tools/ci/lfs_models.sh, tools/ci/selfhosted_env.sh, tools/ci/gpu_lock.sh, tools/ci/compile_slot.sh, tools/ci/wait_load.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-runner-load-timeouts, tools-and-ci.gotcha-lfs-pointers-on-runner]
@@ -32,7 +32,8 @@ extraction pass; unverified). The runners, the build sandbox and code_worker sha
 
 **Load wait (`tools/ci/wait_load.sh MAX_CORES [WAIT_S] -- cmd`, #2720).** Waits until fewer than `MAX_CORES` cores
 are busy (from `/proc/stat` over 5 s), then runs the command; after `WAIT_S` (default 600 s) it runs anyway. The
-workflow uses `8 480` before `tools/test_join.sh`.
+workflow uses `8 480` before `tools/test_join.sh` and, as `8 480 -- true`, before the launch loop of the headless scenario
+shard step (#4058: the nightly runs timed out on an oversubscribed runner).
 
 All three waits end by running the command anyway: a timeout shows as odd timings or failures, not as a refused step.
 
@@ -45,7 +46,11 @@ above 0 explains a failing model scenario. Hosted CI does not run it.
 **Gotcha: load reads as failure.** `tools/test_join.sh` failing with "could not join" or a bake download line, a
 scenario past its deadline "waiting for an idle world", a run queued for hours: usually load on deweyserver, not the
 change (#2720, #2706 and #2119 have known lines). Look at `scenario_history(name)` and `runner_digest`, compare with
-a sandbox run, and do not raise a deadline to make a loaded run pass.
+a sandbox run, and do not raise a deadline to make a loaded run pass. A run-wide cascade is one load event, not many
+failures: on an oversubscribed runner a single run can end with many unrelated scenarios still RUNNING or TIMEOUT
+("step ... still running after the scenario's ... of wall time", "sim only N s: the run stopped advancing"); before
+triaging, check `ci_summary(run=<id>)` for whether the failures cluster in one run. Since the shard step now waits for load (#4058), a fresh run-wide cascade means the gate
+did not help: ask Infrastructure, do not line the scenarios.
 
 **The live machine (Deweyserver Infrastructure, read on the host 2026-12-04; not in the repository, so it can change
 without a commit):** two runners, the systemd units `raylibgame-runner@1` and `raylibgame-runner@2` (ephemeral

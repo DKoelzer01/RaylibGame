@@ -44,6 +44,7 @@ struct Drag {
     uint32_t plot = 0;
     CInt3 a, b;
     bool xFirst = true, reversed = false;
+    int lift = 0; // (#3997) cells the far end is raised (+) / lowered (-) below the start's layer: the bare wheel during the drag
 } drag;
 struct Hover {
     Planetoid* body = nullptr;
@@ -65,8 +66,22 @@ Plot* PlotById(Planetoid* body, uint32_t id) { return body && body->plots ? body
 // Pure parts
 // ---------------------------------------------------------------------------------------------
 
-std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis, int* lastAxis) {
+std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis, int* lastAxis, bool lift) {
     if (a == b) return {};
+    if (lift && b.y != a.y) { // (#3997) a lift: b keeps its layer, one axis per segment
+        if (a.x == b.x && a.z == b.z) {
+            if (firstAxis) *firstAxis = 1;
+            if (lastAxis) *lastAxis = 1;
+            return { a, b };
+        }
+        const int haxis = a.x == b.x ? 2 : a.z == b.z ? 0 : (xFirst ? 0 : 2);
+        if (firstAxis) *firstAxis = haxis;
+        if (lastAxis) *lastAxis = 1;
+        if (a.x != b.x && a.z != b.z) // both horizontal axes differ: two horizontal segments on the start's layer, then the climb at b's x and z
+            return { a, xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z }, CInt3{ b.x, a.y, b.z }, b };
+        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : CInt3{ b.x, a.y, a.z };
+        return { a, corner, b };
+    }
     b.y = a.y; // one floor layer
     if (a.x == b.x || a.z == b.z) {
         const int axis = a.x == b.x ? 2 : 0;
@@ -103,10 +118,18 @@ CInt3 BeltTool_SnapEnd(const Plot& plot, CInt3 p, int axis, int sign, bool start
     return q;
 }
 
-std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst) {
+std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst, bool lift) {
     int fa = 0, la = 0;
-    std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la);
+    std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la, lift);
     if (pts.size() < 2) return pts;
+    if (lift && a.y != b.y) { // (#3997) a lift route: only the start snaps (SnapEnd is x/z only); the lifted
+        // end stays where the drag left it (BeltEnd::None)
+        if (fa == 1) return pts;
+        const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
+        const CInt3 a2 = BeltTool_SnapEnd(plot, pts[0], fa, s0, true);
+        if (a2 == pts[0]) return pts;
+        return BeltTool_Route(a2, b, xFirst, nullptr, nullptr, true);
+    }
     const size_t n = pts.size();
     const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
     const int s1 = Get(pts[n - 1], la) > Get(pts[n - 2], la) ? 1 : -1;
@@ -254,6 +277,8 @@ const ConduitPlaceResult& BeltTool_PlannedCheck() { return plannedCheck; }
 
 bool BeltTool_On() { return buildTool.active && beltMode && buildTool.part == (int)PartType::Conveyor; }
 
+bool BeltTool_Dragging() { return drag.on; } // (#3997)
+
 void BeltTool_ForgetWorld() {
     drag = Drag{}; hover = Hover{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{};
     planPlot = nullptr; planBody = nullptr; benchShow = nullptr;
@@ -299,6 +324,15 @@ bool AimFloor(Scene& world, Planetoid& body, const DVec3& lo, Vector3 ld, Vector
     return true;
 }
 
+// (#3997 step 2b) The bare wheel during a drag raises or lowers the far end one cell per click (the decision on #3997:
+// no new Act, no keybind; Ctrl/Alt+wheel stays the belt-mode toggle, which cancels the drag and never reaches here).
+void WheelLift(float wheel) {
+    drag.lift += wheel > 0.0f ? 1 : -1;
+    drag.lift = std::clamp(drag.lift, -8, 8); // +-8 cells (64 slots)
+}
+// The far end's y slot for the current drag: the start's layer plus the wheel lift.
+int LiftEndY() { return drag.a.y + drag.lift * 8; }
+
 // Where the drag's far end is: on a machine the crosshair is on, else where the view meets the start's floor layer.
 bool DragEnd(Scene& world, Planetoid& body, Plot& plot, const DVec3& lo, Vector3 ld, Vector3 dir, CInt3& out) {
     Plot* p = nullptr;
@@ -306,11 +340,11 @@ bool DragEnd(Scene& world, Planetoid& body, Plot& plot, const DVec3& lo, Vector3
     if (AimFloor(world, body, lo, ld, dir, p, s) && p == &plot && MachineAt(plot, { FloorDiv8(s.x), FloorDiv8(s.y), FloorDiv8(s.z) }) >= 0) { out = s; return true; }
     const Vector3 o = plot.toPlot(lo);
     const Vector3 d{ Vector3DotProduct(ld, plot.east), Vector3DotProduct(ld, plot.up), Vector3DotProduct(ld, plot.north) };
-    const float y = drag.a.y / 8.0f * kCellSize;
+    const float y = LiftEndY() / 8.0f * kCellSize;
     if (fabsf(d.y) < 1e-4f) return false;
     const float t = (y - o.y) / d.y;
     if (t <= 0.0f || t > kDragReach) return false;
-    out = { EvenSlot(o.x + d.x * t), drag.a.y, EvenSlot(o.z + d.z * t) };
+    out = { EvenSlot(o.x + d.x * t), LiftEndY(), EvenSlot(o.z + d.z * t) };
     for (int axis : { 0, 2 }) // clamp to the run's reach
         Set(out, axis, std::clamp(Get(out, axis), Get(drag.a, axis) - kMaxRunSlots, Get(drag.a, axis) + kMaxRunSlots));
     return true;
@@ -322,7 +356,8 @@ void Replan() {
     if (!drag.on || !planPlot) return;
     if (TubeMode()) { planned.kind = ConduitKind::Tube; planned.size = kTubeWidth; planned.material = kTubeMaterial; }
     else { planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial; }
-    planned.points = drag.reversed ? BeltTool_Plan(*planPlot, drag.b, drag.a, drag.xFirst) : BeltTool_Plan(*planPlot, drag.a, drag.b, drag.xFirst);
+    planned.points = drag.reversed ? BeltTool_Plan(*planPlot, drag.b, drag.a, drag.xFirst, drag.lift != 0)
+                                   : BeltTool_Plan(*planPlot, drag.a, drag.b, drag.xFirst, drag.lift != 0);
     if (planned.points.size() < 2) { plannedCheck.why = "drag to lay a belt"; return; }
     plannedCheck = planBody ? BeltTool_Check(*planPlot, planned, BeltTool_Ground(*planBody, *planPlot)) : BeltTool_Check(*planPlot, planned, nullptr);
 }
@@ -356,6 +391,7 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
         if (in.hit(Act::Primary)) { drag = Drag{}; planned = ConduitRun{}; GameUI_Toast("Belt cancelled"); return true; }
         if (in.hit(Act::Rotate)) drag.xFirst = !drag.xFirst;
         if (in.hit(Act::Flip)) drag.reversed = !drag.reversed;
+        if (in.wheel != 0.0f) WheelLift(in.wheel); // (#3997 step 2b) bare wheel: the end one cell up or down
         CInt3 e;
         if (DragEnd(world, *body, *dp, lo, ld, dir, e)) drag.b = e;
         Replan();
@@ -422,6 +458,13 @@ void DrawRun(const ConduitRun& run, Color fill, Color edge, bool cross) {
     constexpr float kPad = 0.01f;
     for (size_t i = 0; i + 1 < run.points.size(); ++i) {
         const CInt3 a = run.points[i], b = run.points[i + 1];
+        if (a.x == b.x && a.z == b.z) { // (#3997) a lift column: kBeltWidth x kBeltWidth in x and z, from the lower end to the upper
+            const int y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
+            const Vector3 l{ (a.x - kBeltWidth / 2) * kSlotM - kPad, y0 * kSlotM + kPad, (a.z - kBeltWidth / 2) * kSlotM - kPad };
+            const Vector3 h{ (a.x + kBeltWidth / 2) * kSlotM + kPad, (y1 + 1) * kSlotM + kPad, (a.z + kBeltWidth / 2) * kSlotM + kPad };
+            Box(l, h, fill, edge, cross);
+            continue; // no chevrons on a column
+        }
         const int axis = a.x != b.x ? 0 : 2, across = axis == 0 ? 2 : 0;
         CInt3 lo = a, hi = a;
         Set(lo, axis, std::min(Get(a, axis), Get(b, axis)));
@@ -606,6 +649,89 @@ TEST(BeltTool, CheckRefusesFloatingCrossingAndPartCells) {
     EXPECT_EQ(BeltTool_RunAt(t.plot, { 20, 0, 32 }), 0);
     run.points = { { 0, 0, -16 }, { 400, 0, -16 } };
     EXPECT_FALSE(BeltTool_Check(t.plot, run, [](CInt3 c) { return c.y < 0; }).ok) << "longer than 32 cells";
+}
+
+TEST(BeltTool, LiftRoutesKeepTheRaisedEnd) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 24, 0, 24 }, { 24, 8, 24 }, true, &fa, &la, true), (std::vector<CInt3>{ { 24, 0, 24 }, { 24, 8, 24 } }));
+    EXPECT_EQ(fa, 1);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true, nullptr, nullptr, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 8, 24 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 } })); // without the flag: the old flattening
+}
+
+// (#3997) A lift whose end differs in both x and z: two horizontal segments, then the climb. The old 3-point
+// route ended diagonal and Conduit_ValidRun refused it.
+TEST(BeltTool, LiftRouteTurnsInBothAxesThenClimbs) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, &fa, &la, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(fa, 0);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, false, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 0, 0, 40 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, -8, 40 }, true, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, -8, 40 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, nullptr, nullptr, true);
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(run, &why)) << why;
+}
+
+TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
+    TwoChests t;
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Plan(t.plot, { 0, 0, 24 }, { 24, 8, 24 }, true, true);
+    ASSERT_EQ(run.points.size(), 3u);
+    EXPECT_EQ(run.points.back(), (CInt3{ 24, 8, 24 })) << "the free end one cell (8 slots) up";
+    const ConduitPlaceResult up = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(up.ok) << up.why; // the cube floor supports the lowest cell
+    run.points = BeltTool_Plan(t.plot, { 0, 0, 24 }, { 24, -8, 24 }, true, true);
+    ASSERT_EQ(run.points.size(), 3u);
+    const ConduitPlaceResult down = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_FALSE(down.ok) << "lowered below the cube floor: nothing supports it";
+}
+
+// (#3997) A lift drag started inside chest A: the start snaps to A's east face and the run places; off a
+// machine, unchanged.
+TEST(BeltTool, LiftStartOnAChestSnapsToItsFace) {
+    TwoChests t;
+    const std::vector<CInt3> pts = BeltTool_Plan(t.plot, { 4, 0, 4 }, { 24, 8, 4 }, true, true);
+    EXPECT_EQ(pts, (std::vector<CInt3>{ { 14, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = pts;
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    EXPECT_EQ(res.portIdx.size(), 1u) << "the snapped start docks on chest A's east face; the lifted end docks nowhere";
+    EXPECT_EQ(BeltTool_Plan(t.plot, { 20, 0, 4 }, { 24, 8, 4 }, true, true),
+              (std::vector<CInt3>{ { 20, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
+}
+
+// (#3997 step 2b) The bare wheel during a drag: one cell per click, clamped to +-8; the plan keeps the raised end.
+TEST(BeltTool, WheelLiftMovesThePlannedEnd) {
+    TwoChests t;
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    buildTool.variant = 0; // belt mode, not tube
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 24 }, { 24, 0, 24 }, true);
+    drag.lift = 0;
+    WheelLift(1.0f);
+    EXPECT_EQ(drag.lift, 1);
+    WheelLift(1.0f); WheelLift(-1.0f);
+    EXPECT_EQ(drag.lift, 1);
+    for (int i = 0; i < 12; ++i) WheelLift(-1.0f);
+    EXPECT_EQ(drag.lift, -8) << "clamped at -8 cells";
+    for (int i = 0; i < 20; ++i) WheelLift(1.0f);
+    EXPECT_EQ(drag.lift, 8) << "clamped at +8 cells";
+    // The end the drag plans: the start's layer plus the lift, kept by the plan (BeltTool_Plan's lift flag).
+    drag.lift = 1;
+    drag.b = { 24, LiftEndY(), 24 };
+    Replan();
+    ASSERT_EQ(BeltTool_Planned().points.size(), 3u) << "along x, then up the column";
+    EXPECT_EQ(BeltTool_Planned().points.back(), (CInt3{ 24, 8, 24 }));
+    drag.lift = 0;
+    drag.b = { 24, LiftEndY(), 24 };
+    Replan();
+    EXPECT_EQ(BeltTool_Planned().points.back(), (CInt3{ 24, 0, 24 })) << "no lift: the old flat run";
+    BeltTool_ForgetWorld();
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)

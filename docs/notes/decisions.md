@@ -264,6 +264,14 @@ Rulings 2026-11-23 (user)
   about 45-50 h.)*
 - Logistics (#1695): all 5 accepted: tubes on the conduit sub-grid; storage without type limits; one logistics step per
   tier; cross-plot storage later at EV; the slowest belt sets the budget.
+- **Tubes and the storage network stay separate (user, 2026-12-12, #1695):** tubes are purely the higher-tier
+  replacement for belts, the Ender IO item conduit analogue: machine to machine, per-side in/out, filters, routing. The
+  storage network (T5) gets its own cable, **fiber optic cable**, the AE2 cable analogue without channels: it connects
+  the controller, drives, interfaces and terminals and carries no tube traffic. A tube network never becomes a storage
+  network. *(Replaces design §5's "a tube network with a controller is a storage network".)*
+- **What each logistics layer is for (user, 2026-12-12, #1695):** belts move items in bulk and also get vertical and
+  through-wall pieces (#3997), so reach is not what tubes add. Tubes add filtering and more complicated routing. The
+  storage network adds autocrafting, remote access and seamless logistics.
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
   proposed. **Added: fission; liquid and gas fuels in generators/turbines; physical power plants** (heat pipes -> heat
   exchangers -> boiling -> steam -> turbines through the rotation system -> electricity; several heat/steam sources =
@@ -750,6 +758,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
 - D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
 - Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
+- Trader reply speed (user, 2026-12-13 22:10, #3104): short, warm, streamed. Replies capped at ~40-48 tokens, the model kept warm from load (no cold first token in a conversation), words streamed onto the screen as they decode, deadline ~4 s; final numbers after an -O3 measurement on the PC under a quiet slot.
+- Trained adapters (user, 2026-12-13 22:10, #3104): runtime LoRA adapter loading is built now (an adapter parameter on masked generation, a manifest entry), not an offline merge into the base, so one shared base with per-class adapters is the design from the first trader on.
 
 ## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
 The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
@@ -1389,6 +1399,128 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   behaviour gets fixed so joined players get the same game (e.g. food spoiling, #3906; flares, #2079). Don't park a
   host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
   batch. Host authority itself and server admin commands stay with the host.
+- **No text pop-ups narrating events (user, 2026-12-12, #4024):** a toast explaining what just happened ("X bites
+  you", parried, dodged, blocked) is a UI/UX failure. The player must be able to tell by seeing it happen or hearing
+  it. The words go only through Subtitles, an accessibility option (Settings > Subtitles, #1244). This holds for the
+  host and for joined players alike. Messages about results the player can't see (death drops, grave contents, no room)
+  stay.
+
+## Structure planning stack (user, 2026-12-12, #3981; full table S1-S19 on the issue)
+
+- **Five plan kinds** share one site/terrain-edit stage, validation and builder: Building, Structure (towers, walls,
+  monuments), Linear (roads, bridges, pipes, rails, power lines), Machine group (factory requests), Terrain work order
+  (dig, flatten, strip mine, tunnel, fill). Site modes (surface, embedded, hanging, cave wall, underground, #3980)
+  apply to every kind.
+- **One plan, three builders:** world generation places it instantly; a blueprint ghost the player or colonists build
+  from storage (#3198); a builder NPC drafts it from a prompt. Requests: pick and mark, or prompt; always a ghost
+  preview with cost and time first.
+- **Work orders cost labour and yield materials** (dug material and ores go to colony storage; fill uses storage).
+  Labour is colonists early, then builder drones, excavators and tunnel borers at later tiers.
+- **Roads are graded** (cut and fill, switchbacks, surface by tier) and hand off to bridges or tunnels; **bridges** pick
+  their form by span and era; **dams hold real water**; world generation lays roads between towns by history, with
+  older ones worn.
+- **Factory requests:** machine groups first (siting, placement, routing), goal-based production lines later. The
+  planner's own layouts are **deliberately simple**, and it **prefers the player's saved blueprints**: "it doesn't
+  replace human ingenuity"; player designs win on everything but effort.
+- **The model writes intent plus layout hints;** rules check and correct every hint and do the final geometry; the
+  rule writer works without the model. **Multiplayer is claim-based** (own claim yes, others' with permission,
+  unclaimed open); the host validates and runs plans.
+- **Order:** site stage (inside building round 3, #3563), work orders, roads, bridges, machine groups, dams, production
+  lines. Design now; the rest builds after round 3.
+- **Who plans, by phase (G1-G7 on #3981):** phase I, designed plans come only from NPCs (the model is reached only
+  through them), plus simple non-AI marked orders (flatten, dig, clear) for colonists; phase II, drones build
+  blueprints but plan nothing; phase III, a planner machine plans without NPCs, limited by a compute budget from the
+  storage network plus energy, and its layouts are plain. Quality order: the player's blueprints, then skilled NPCs,
+  then the planner machine.
+- **Roles:** builders design non-tech work and build every plan; engineers design tech and install machines;
+  artificers design magic structures and works and enchant them. Skill and style traits shape NPC designs.
+  These are colony job kinds in #3181, not a separate system.
+- **Where plans are generated (user, 2026-12-13 00:00 CST):**
+  - **Interactive planning runs on the player's client.** The model proposes a declarative plan (schema-checked,
+    grammar-masked) on the CPU first, on the GPU later if one is free. Planning with an NPC behaves like dialogue.
+  - **A deterministic checker rejects bad plans:** schema, support and structure rules, material counts, reachability,
+    permissions. A failed plan is regenerated or repaired up to a retry limit, then shown to the player as a failure.
+  - **The accepted plan becomes ordinary build commands,** which the host re-validates like any player's build. Only
+    validated plans reach the world, and the 20 Hz factory sim stays deterministic.
+  - **Background planning** (an NPC planning offscreen) runs on the host CPU under a tick budget.
+  - This replaces "inference is host-only in multiplayer" for interactive plans. The phase III planner machine calls
+    the same service; check its design before building it.
+
+## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
+
+- **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
+  The GPU fluid code is removed after the CPU-default preconditions (CPU flow readout, steady bricks #674, -O3 bench,
+  regenerated goldens) and one playtest on CPU default. What players see is ported (flow readout); GPU-only extras go.
+  GPU terrain generation and the GPU water *drawing* path stay (11:38 CST): water look bugs (#3420, #3531, #3590)
+  are P1, diagnosed as sim data vs drawing first. Making the CPU sim run at least real time is the CPU side's top
+  priority (11:39 CST, #747, #3651).
+- **Water in multiplayer is deterministic lockstep, not host streaming (07:58 CST):** every machine runs identical
+  water from the same tick-stamped water actions (Take, Pour, sources, pumps). Input delay 4 ticks (100 ms), a fluid
+  state hash every 40 ticks (1 s), resync from a host snapshot on mismatch.
+- **A machine that can't keep up** is resynced up to 3 times a minute, then messaged and removed. No lite-water mode.
+- **Far-skip (#3757) and quiet bricks (#3756) stay on in multiplayer but are shared:** every machine makes the same
+  skip choices, from sim state and all players' positions, never the local player alone.
+- **The factory stays host-run** (not lockstepped): water wheel and pump effects reach the water as tick-stamped
+  water actions from the host.
+- **Soil soak keeps its measured rate** (soil ~2x rock, #3681) until a playtest says otherwise; soak thins only
+  settled films; it turns on by default once measured on the CPU default path.
+- **Sim rules from the miplands review (11:55 CST; `Z:\claude-media\notes\water\2026-12-12-miplands-deep-review.md`):**
+  thin films evaporate below a set depth (mass is no longer exactly conserved for films; accepted), as a pure function
+  of sim state so lockstep holds; momentum feedback (the flow kept is the flow sent) once a check confirms it's
+  missing; still water sleeps once its surface is flat within 5 cm, counted in sim steps; the sub-unit carry (#2762)
+  is the default. Baselines are re-recorded once for all of these, after the speed work.
+- **Sim results and baselines may change freely during the fluid rework (11:56 CST):** the whole fluid sim is being
+  reworked, so changed behaviour, re-recorded goldens and rebaselined water scenarios need no user OK. Still bring
+  the user design choices (what water should do), not result shifts.
+- **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
+  flow meter keep working (#3650).
+
+## Water: CPU fluid speed direction after the system review (user, 2026-12-13 ~19:20-19:45 CST, #747, #674; review `Z:\claude-media\notes\water\2026-12-13-fluid-system-review.md`)
+
+- **Steady skipping is a flux-holding freeze:** whole brick column stacks freeze with their stored boundary fluxes and
+  an integer debt ledger (exact mass, lockstep-safe, default-off switch), after "flowing" is split from "changed".
+  This replaces a freeze on unchanged fill, which never fires on flowing water. An approximate freeze is acceptable if
+  mass stays exact, it saves at least 15% and the drain curve stays within 5% of the unfrozen sim. The column-interior
+  skip stays bit-identical.
+- **No layered pools/columns/cells model:** "We had this previously and it did not work well. We could revisit it if
+  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. (The
+  review also advises against 4x4x4 cube tiles inside bricks, since a column is the independent unit, and against a 3D
+  velocity solver. These are recommendations, not user rulings.)
+- **No reserved worker threads for fluid:** the shared job pool stays. Fix fluid jobs queueing behind chunk jobs another
+  way (counters first).
+- **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
+  together. Speed work is judged by that scene set.
+- **Direction reopened (~19:55-20:20 CST; design study `Z:\claude-media\notes\water\2026-12-13-water-model-design-study.md`):**
+  - **The S0 prototype decides the model:** a 2D shallow-water prototype (#4176): fixed point, depth plus velocity per
+    column, the river graph as its boundary. If it meets its gates (the three-scene set under 8 ms CPU per tick at -O3,
+    start pop under 1 cm, exact mass, identical hashes across thread counts, currents that follow bends), shallow water
+    becomes the target model, with one physics for the graph, the columns and the drawn surface, so nothing pops. If it
+    misses a gate by more than 2x, work stays on the voxel kernel.
+  - **The prototype's numerical core and tests are written by an Opus subagent**, an exception to the code_worker rule
+    for this task only. Local models do the harness and the scenes.
+  - **Meanwhile:** the flowing/changed split and the open-water pressure shortcut go ahead; the flux-holding freeze
+    above is paused until S0 reports.
+  - **Design defaults accepted (20:22 CST):** a dam's effect travels downstream at the routed wave speed; the river
+    below a lake follows the lake's inflow while the lake keeps its level; a detailed region gets a hidden settle of a
+    few seconds when it starts.
+  - **Rejected:** waterfalls and splashes drawn instead of simulated, and caves and tunnels as layered columns with slot
+    pressure. The user's goal is water that behaves as 3D voxels (Terraria-style, extended to 3D with realistic physics
+    that interacts convincingly with other systems), so falls and caves must be real simulated water.
+  - **S0 is a hybrid (20:25 CST):** 2D shallow water for open rivers, lakes and reservoirs, plus real 3D voxel cells
+    with velocity (momentum) wherever water is truly 3D (falls, caves, rooms, pipes, overhangs). An exact integer
+    flux seam joins them. Extra scenes: a waterfall into a pool, a river breaking into a cave, a two-storey flood
+    through a ceiling hole, a U-bend. Extra gates: no visible step at the seam, exact mass across it, identical
+    hashes. Water simulated entirely as 3D cells with velocity everywhere is out of reach at planet scale on the CPU
+    in lockstep.
+- **Shallow water holes and sawtooth shores (~21:30 CST, #4186; root cause `Z:\claude-media\notes\water\2026-12-13-water-surface-holes-root-cause.md`):**
+  - The whole-triangle 2 cm skin cull for simulated water is dropped. This replaces "one 2 cm skin for all simulated
+    water" (2026-12-09).
+  - PR #3456 (drape thin films on the terrain) is unparked in today's mesher; it no longer waits for the GPU surface
+    phase #3454.
+  - Draped films are drawn at their true thickness, with no floor; the shader's edge fade is fixed instead.
+  - Any water model draws shallow water as drawn terrain plus depth, never as its own bed plus depth.
+  - Every water-look PR needs a counted check on a named scene (wet cells the mesh fails to cover, shore sliver
+    metrics) besides same-scene, same-camera before/after captures. An eye verdict alone does not pass.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
@@ -1408,3 +1540,27 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   gravity auto, 9.81 * 60 km / 100 km) and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp
   ("Multiplayer rules" above) shortens the trip. The 20-60 game minutes transfer range in space.md was the research's
   guess, not a ruling.
+
+## Quiet slots need no ask (user, 2026-12-13, relayed by coordinator-3, board #1178)
+
+- "Queue a quiet slot when needed, you do not have to wait for me. If I have a time I don't want quiet slots, I will
+  put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
+  <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
+  playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
+
+## All sessions run on deweyserver; the PC hands session is retired (user, 2026-12-14, #4204)
+
+- "Coordinator-3 on the pc isn't coming back, all sessions are going to be run on deweyserver from now on." The
+  Planner and the 18 topic lanes (coordinator-5..22) run headless on deweyserver. Coordinators 1-4 and every PC
+  session are retired.
+- Lanes push their own branches and open their own PRs from the server. No "for coordinator-N" hands tasks go to
+  coordinator-3 any more.
+- Correction (user via Infrastructure, same day): this retires the Claude sessions on the PC, not PC work. The PC job
+  queue stays as planned: checks that genuinely need the PC (-O3 timing on the PC, PC GPU visuals, Windows on the PC's
+  own hardware) go to pc_job_add, soft or hard, and a hard job still blocks its task. Everything the server can do
+  uses the server path first: hosted CI for the Windows build, ~/rg-sandbox/rb.sh <pushed branch> for builds and tests on the server
+  (tools/sandbox.sh is the PC's script and does not run on the server), the self-hosted
+  gpu runner for real-GL captures. How the PC queue is drained without a hands session is Infrastructure's to settle
+  with the user.
+- Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
+- Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.

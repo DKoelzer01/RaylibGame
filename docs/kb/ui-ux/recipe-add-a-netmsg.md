@@ -8,7 +8,7 @@ sources: [src/engine/netproto.h, src/engine/netproto.cpp:ParseAny, src/engine/ne
 paths: [src/engine/netproto.h, src/engine/netproto.cpp, src/space/netguard.cpp, src/space/netguard.h, src/space/hostserver.cpp, src/space/netclient.cpp, tools/ci/protocol_reservations.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe ui-ux-session
+verified: 2026-12-13 8d1bcd14 UI/UX
 status: reviewed
 ---
 incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The code needs all of this, in one change:
@@ -26,4 +26,4 @@ incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The cod
 
 **Symptoms of a missed step:** the feature works offline and for the host but a joined client's request does nothing; the host logs `host: dropped a <name> from session N (B bytes): <why>` (only the first 20 drops are logged). It happened twice: `MapPin` and `ResearchQueue` (#2047: `net/team-store` failed 5 of 26 checks), `SetGem` (#2649).
 
-Static check 1 only warns when `NetMsg` changes without a bump; check 6 fails an unreserved number. A protocol change is a manual edit, not a code_worker job (CLAUDE.md).
+Static check 1 only warns when `NetMsg` changes without a bump; check 6 fails an unreserved number. A protocol change is a manual edit, not a code_worker job (`protocol-save` exception, docs/notes/code-worker.md): the reviewer reserves the number in `tools/ci/protocol_reservations.txt` and bumps `kNetProtocol`.

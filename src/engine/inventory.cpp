@@ -21,8 +21,10 @@ int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
+// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
+// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
-    return !IsShape(t) && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
+    return !IsShape(t) && t != PartType::ValleyRoof && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
 } // namespace
 
@@ -315,12 +317,12 @@ void Inventory::spoil(int64_t dtTicks) { // (#3802)
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 
-double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit) {
+double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
     const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
-    const int64_t fresh = fdays > 0 ? fdays * Inventory::kTicksPerDay : -1;
+    const int64_t fresh = freshIn >= 0 ? freshIn : (fdays > 0 ? fdays * Inventory::kTicksPerDay : -1);
     // Tools and blocks come in whole units.
     int64_t left = KindOf(id) == ItemKind::Resource ? ToCenti(amount) : (int64_t)floor(amount + 1e-6) * 100;
     const int64_t cap = (int64_t)StackLimit(id) * 100;
@@ -904,6 +906,18 @@ TEST(ItemDBExtra, MagicItemsAddWithoutReplacing) {
     EXPECT_FALSE(db.loadExtra("resources/data/no_such_file.txt"));
 }
 
+// (#3727) ValleyRoof is a build piece costed in the build material, not a placeable block item: its cost item
+// (stone_brick, PartCostItem's default) must stay a Resource, or the half-item chisel refund in net/micro-place
+// truncates to zero.
+TEST(ItemDBPartCost, BuildMaterialStaysResource) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const char* item = PartCostItem(PartType::ValleyRoof);
+    ASSERT_STREQ(item, "stone_brick") << "ValleyRoof is costed in build material 0";
+    ASSERT_NE(db.find(item), nullptr);
+    EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "a build piece's cost item must not become a Block";
+}
+
 TEST(ItemDBData, EveryRecipeItemResolves) {
     ItemDB db;
     ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
@@ -945,6 +959,30 @@ TEST(ItemDBData, TubeItemAndRecipeLoad) {
     for (const auto& in : r->inputs) { if (in.first == "steel_plate") steel = in.second; if (in.first == "glass") glass = in.second; }
     EXPECT_EQ(steel, 2);
     EXPECT_EQ(glass, 1);
+}
+
+TEST(ItemDBData, ClayTextNamesMouldIds) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("clay"), nullptr) << "the clay item loads";
+    const std::string desc = db.find("clay")->description;
+    EXPECT_NE(desc.find("crucible_mold"), std::string::npos) << "clay description mentions crucible_mold: " << desc;
+    EXPECT_NE(desc.find("clay_mould"), std::string::npos) << "clay description mentions clay_mould: " << desc;
+
+    std::ifstream help("resources/data/help.txt");
+    ASSERT_TRUE(help.is_open()) << "help.txt loads";
+    std::string line;
+    bool found = false;
+    while (std::getline(help, line)) {
+        if (line.find("Your first tools are stone") == 0) {
+            found = true;
+            EXPECT_NE(line.find("stone_pick_head"), std::string::npos) << "help mentions stone_pick_head: " << line;
+            EXPECT_NE(line.find("tool_pickaxe"), std::string::npos) << "help mentions tool_pickaxe: " << line;
+            EXPECT_NE(line.find("tool_axe"), std::string::npos) << "help mentions tool_axe: " << line;
+            EXPECT_NE(line.find("tool_hoe"), std::string::npos) << "help mentions tool_hoe: " << line;
+        }
+    }
+    EXPECT_TRUE(found) << "found the 'Your first tools are stone' line in help.txt";
 }
 
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
@@ -1047,6 +1085,20 @@ TEST_F(InventoryTest, FoodStacksAgeAndTurnToRot) {
     EXPECT_EQ(inv.grid()[0].freshLeft, -1);
     EXPECT_FLOAT_EQ(inv.grid()[0].heat, 0.0f);
     EXPECT_EQ(inv.grid()[0].centi, 800);
+    gFoodShelfDays = saved;
+}
+
+TEST_F(InventoryTest, AddAmountCarriesTheFreshnessItIsGiven) {
+    int (*saved)(const std::string&) = gFoodShelfDays;
+    gFoodShelfDays = [](const std::string& id) { return id == "berries" ? 2 : 0; };
+    Inventory inv;
+    inv.addAmount("berries", 2, 0.0f, true, 5000); // (#3802) explicit ticks: carried as-is
+    EXPECT_EQ(inv.grid()[0].centi, 200);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 5000) << "not the full 2 days: it came from a chest that aged it";
+    inv.addAmount("berries", 2); // default: computed as before, merged by amount
+    EXPECT_EQ(inv.grid()[0].freshLeft, 74500) << "(200 * 5000 + 200 * 144000) / 400";
+    inv.addAmount("stone", 5);
+    EXPECT_EQ(inv.grid()[1].freshLeft, -1) << "non-food default: untracked as before";
     gFoodShelfDays = saved;
 }
 

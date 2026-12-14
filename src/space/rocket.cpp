@@ -1158,7 +1158,7 @@ void Rocket_Save(FILE* f) {
     fprintf(f, "rocket flying %.6f %.6f %.6f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %.3f\n", com.x, com.y, com.z, vel.x, vel.y, vel.z,
             rot.x, rot.y, rot.z, rot.w, angVel.x, angVel.y, angVel.z, comLocal.x, comLocal.y, comLocal.z, throttle, plot->fuel, flightTime);
     Planetoid* v = Vehicle();
-    v->plots->save(f);
+    v->plots->save(f, v->netId);
     Factory::Save(f, v->id); // its machines' contents
     fprintf(f, "rocket_id %llu\n", (unsigned long long)v->netId); // its own line: older builds skip it (#317)
     // (Plan 11 F7a, #2074) The frame state the flight runs on, in double: without it a load re-seeded it from the float

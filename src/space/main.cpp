@@ -41,6 +41,7 @@
 #include "scene.h"
 #include "object.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h" // (#4089) CpuThreads(): the play loading budgets scale with the CPU cap
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
@@ -151,6 +152,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "skillplay.h"
 #include "gearbenchplay.h"
 #include "fluid.h"
+#include "contraption.h"
 #include "fluidkernel.h" // --test-half (#968): FluidKernel::HalfRound
 #include "watersurface.h"
 #include "waterfield.h"
@@ -645,6 +647,12 @@ int main(int argc, char** argv)
     bool benchFluidCpu = false;     // --bench-fluid-cpu [TICKS] [REPEATS] / --bench-fluid-cpu-lake (#3650): headless CPU fluid timing bench - no world, no window
     bool benchFluidCpuLake = false; // the settled-lake variant: the same basin undisturbed for the whole run
     int benchFluidCpuTicks = 600, benchFluidCpuRepeats = 3;
+    int benchFluidCpuBricks = 36; // target awake bricks (#747)
+    bool benchFluidCpuAsleep = false; // --bench-fluid-cpu-asleep [TICKS=600] [REPEATS=3] [STILL=0|1] (#747): the asleep-scene CPU bench, headless
+    int benchFluidCpuAsleepStill = 0; // the STILL argument: 1 runs the asleep-still scene (no ripple), 0 the rippled one
+    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river, 3: canal steady (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
+    int benchFluidSteadyTicks = 600, benchFluidSteadyRepeats = 1;
+    int benchFluidSteadyStructures = 0; // 1: the scene's structure bricks (#747)
     bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
     int benchFluidPublishBricks = 24, benchFluidPublishTicks = 300;
     bool startWithOverlay = false;
@@ -1010,6 +1018,37 @@ int main(int argc, char** argv)
             benchFluidCpu = true;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
+            if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuBricks = atoi(argv[i + 3]);
+        }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-dam") {
+            // (#747) Dam-break bench: the same run as --bench-fluid-cpu; the scene comes from two env vars.
+            const Fluid::DamBenchArgs damArgs = Fluid::ParseDamBenchArgs(
+                (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) ? argv[i + 1] : nullptr,
+                (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) ? argv[i + 2] : nullptr,
+                (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) ? argv[i + 3] : nullptr);
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_BENCH_SCENE", damArgs.sceneEnv.c_str());
+            _putenv_s("RAYLIBGAME_BENCH_DAM_OUTLETS", damArgs.outletsEnv.c_str());
+#else
+            setenv("RAYLIBGAME_BENCH_SCENE", damArgs.sceneEnv.c_str(), 1);
+            setenv("RAYLIBGAME_BENCH_DAM_OUTLETS", damArgs.outletsEnv.c_str(), 1);
+#endif
+            benchFluidCpu = true;
+            benchFluidCpuLake = false;
+            benchFluidCpuTicks = damArgs.ticks;
+            benchFluidCpuRepeats = damArgs.repeats;
+        }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-asleep") {
+            benchFluidCpuAsleep = true;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidCpuTicks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
+            if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuAsleepStill = atoi(argv[i + 3]);
+        }
+        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river" || std::string(argv[i]) == "--bench-fluid-cpu-canal-steady") {
+            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : std::string(argv[i]) == "--bench-fluid-cpu-canal-steady" ? 3 : 1;
+            if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidSteadyTicks = atoi(argv[i + 1]);
+            if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidSteadyRepeats = atoi(argv[i + 2]);
+            if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidSteadyStructures = atoi(argv[i + 3]);
         }
         if (std::string(argv[i]) == "--bench-fluid-publish") {
             benchFluidPublish = true;
@@ -1396,9 +1435,10 @@ int main(int argc, char** argv)
     if (benchFluidCpu) {
         if (benchFluidCpuTicks < 1) benchFluidCpuTicks = 1;
         if (benchFluidCpuRepeats < 1) benchFluidCpuRepeats = 1;
-        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(benchFluidCpuLake, benchFluidCpuTicks, benchFluidCpuRepeats);
-        printf("bench: cpu-fluid %s: %d ticks x %d repeats, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
-               benchFluidCpuLake ? "lake" : "dam-break", benchFluidCpuTicks, benchFluidCpuRepeats, (int)r.slots, (int)r.lod);
+        if (benchFluidCpuBricks < 4) benchFluidCpuBricks = 4;
+        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(benchFluidCpuLake, benchFluidCpuTicks, benchFluidCpuRepeats, benchFluidCpuBricks);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, %d bricks target, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n",
+               benchFluidCpuLake ? "lake" : "dam-break", benchFluidCpuTicks, benchFluidCpuRepeats, benchFluidCpuBricks, (int)r.slots, (int)r.lod);
         // Nearest-rank percentiles over a slice of the ticks.
         auto stats = [&](const char* label, int from, int count) {
             std::vector<double> v(r.ms.begin() + from, r.ms.begin() + from + count);
@@ -1410,6 +1450,43 @@ int main(int argc, char** argv)
         for (int rep = 0; rep < benchFluidCpuRepeats; ++rep) stats(("repeat " + std::to_string(rep + 1)).c_str(), rep * benchFluidCpuTicks, benchFluidCpuTicks);
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        return r.massOk ? 0 : 1;
+    }
+    // (#747) --bench-fluid-cpu-asleep: the asleep-scene CPU bench - a 324-brick lake born asleep, one poured ripple (STILL=0) or none (STILL=1), the per-tick scan cost when almost every brick sleeps. Headless; exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
+    if (benchFluidCpuAsleep) {
+        if (benchFluidCpuTicks < 1) benchFluidCpuTicks = 1;
+        if (benchFluidCpuRepeats < 1) benchFluidCpuRepeats = 1;
+        #ifdef _WIN32
+        _putenv_s("RAYLIBGAME_BENCH_SCENE", benchFluidCpuAsleepStill ? "asleep-still" : "asleep");
+        #else
+        setenv("RAYLIBGAME_BENCH_SCENE", benchFluidCpuAsleepStill ? "asleep-still" : "asleep", 1);
+        #endif
+        const Fluid::CpuBenchResult r = Fluid::RunCpuBench(true, benchFluidCpuTicks, benchFluidCpuRepeats);
+        printf("bench: cpu-fluid-asleep%s: %d ticks x %d repeats, 324 bricks, RAYLIBGAME_CPU_SLOTS=%d RAYLIBGAME_CPU_LOD=%d (as the run saw them)\n", benchFluidCpuAsleepStill ? "-still" : "", benchFluidCpuTicks, benchFluidCpuRepeats, (int)r.slots, (int)r.lod);
+        auto stats = [&](const char* label, int from, int count) {
+            std::vector<double> v(r.ms.begin() + from, r.ms.begin() + from + count);
+            std::sort(v.begin(), v.end());
+            double sum = 0; for (double x : v) sum += x;
+            auto p = [&](double q) { return v[(size_t)std::min(v.size() - 1, (size_t)(q * (double)(v.size() - 1) + 0.5))]; };
+            printf("  %s: mean %.3f p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", label, sum / v.size(), p(0.50), p(0.95), p(0.99), v.back());
+        };
+        for (int rep = 0; rep < benchFluidCpuRepeats; ++rep) stats(("repeat " + std::to_string(rep + 1)).c_str(), rep * benchFluidCpuTicks, benchFluidCpuTicks);
+        stats("total", 0, (int)r.ms.size());
+        printf("bench: cpu-fluid-asleep: awake bricks per tick: %.1f\n", r.awakeMean);
+        printf("bench: cpu-fluid-asleep: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        return r.massOk ? 0 : 1;
+    }
+    // (#747) --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]: the steady-flow
+    // CPU bench, headless. Exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
+    if (benchFluidSteady) {
+        if (benchFluidSteadyTicks < 1) benchFluidSteadyTicks = 1;
+        if (benchFluidSteadyRepeats < 1) benchFluidSteadyRepeats = 1;
+        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures, benchFluidSteady == 3);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 3 ? "canal-steady" : benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
+        double sum = 0.0; for (double x : r.ms) sum += x;
+        printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
+        printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
         return r.massOk ? 0 : 1;
     }
@@ -11312,9 +11389,11 @@ int main(int argc, char** argv)
                 ship.update(world, PlayerInput_If(gameInput && alive, stepIn), simDt);
                 player.position = ship.position; // the pilot rides inside
                 player.velocity = ship.velocity;
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else if (Rocket_Boarded()) {
                 ship.update(world, PlayerInput::None(), simDt);
                 Rocket_Update(world, PlayerInput_If(gameInput && alive, stepIn), simDt * timeScale * Rocket_Warp()); // flight (and its camera)
+                if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_AboardStep(gJoin, world, player, stepIn); // (#3701) the rider's pose rides the input
             } else {
                 ship.update(world, PlayerInput::None(), simDt);
                 Suit_Apply(world, simDt); // the worn suit and modules: walk, jetpack, grip, the scanner
@@ -11492,6 +11571,7 @@ int main(int argc, char** argv)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
+            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world, simDt); } // (#3839 C1) assembled bodies' pistons
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
@@ -15095,7 +15175,10 @@ int main(int argc, char** argv)
                     static const double kLoadTimeoutEnv = getenv("RAYLIBGAME_LOAD_TIMEOUT_S") ? atof(getenv("RAYLIBGAME_LOAD_TIMEOUT_S")) : -1.0;
                     // (#2586) A scenario waits up to 120 s (GUESS) for readiness: the timeout is wall clock, and a loaded runner
                     // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : preparing ? 90.0 : 20.0;
+                    // (#4089) A low RAYLIBGAME_CPU_THREADS cap stretches the foreground build, so the two play budgets
+                    // scale with the cap: unchanged at 8 threads or more, doubled at 4.
+                    const double capScale = LoadBudgetScale(CpuThreads());
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : (preparing ? 90.0 : 20.0) * capScale;
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {

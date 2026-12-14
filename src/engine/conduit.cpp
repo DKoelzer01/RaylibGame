@@ -64,10 +64,16 @@ void AddBlock(CInt3 c, int axis, int size, std::vector<CInt3>& out) {
     for (int da = lo; da <= hi; ++da)
         for (int db = lo; db <= hi; ++db) out.push_back(Add(Add(c, ca, da), cb, db));
 }
-// A belt's cross-section around one centreline slot of a horizontal segment: kBeltWidth across, kBeltHeight up.
+// A belt's cross-section around one centreline slot: a horizontal segment kBeltWidth across and kBeltHeight up;
+// a y segment (#3997) kBeltWidth x kBeltWidth in x and z at one y.
 void AddBeltBlock(CInt3 c, int axis, std::vector<CInt3>& out) {
-    const int cross = axis == 0 ? 2 : 0;
     const int lo = -(kBeltWidth / 2);
+    if (axis == 1) {
+        for (int d = lo; d < lo + kBeltWidth; ++d)
+            for (int e = lo; e < lo + kBeltWidth; ++e) out.push_back(Add(Add(c, 0, d), 2, e));
+        return;
+    }
+    const int cross = axis == 0 ? 2 : 0;
     for (int d = lo; d < lo + kBeltWidth; ++d)
         for (int h = 0; h < kBeltHeight; ++h) out.push_back(Add(Add(c, cross, d), 1, h));
 }
@@ -169,7 +175,6 @@ bool Conduit_ValidRun(const ConduitRun& run, std::string* why) {
     if (run.kind == ConduitKind::Belt) {
         if (run.size != kBeltWidth) return fail("a belt's size must be " + std::to_string(kBeltWidth));
         for (const CInt3& p : run.points) {
-            if (p.y != run.points[0].y) return fail("a belt is horizontal");
             if (p.y - Conduit_CellOf(p).y * 8 != 0) return fail("a belt lies on a cell floor (y a multiple of 8)");
             if ((p.x & 1) || (p.z & 1)) return fail("a belt's points are on the quarter-cell grid (even x and z)");
         }
@@ -342,6 +347,11 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
     }
 
     std::set<CInt3> blocked;
+    int lowCellY = 0;
+    if (belt) {
+        lowCellY = Conduit_CellOf(run.points[0]).y;
+        for (const CInt3& p : run.points) lowCellY = std::min(lowCellY, Conduit_CellOf(p).y);
+    }
     for (const CInt3& s : Conduit_Slots(run)) {
         const int o = occ.ownerAt(s);
         if (o != 0 && o != run.id) {
@@ -356,8 +366,8 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
             for (const End& e : ends) if (e.portOk && e.cap.count(s)) exempt = true;
             if (!exempt) blocked.insert(s);
         }
-        // A belt lies on something: the cell under its floor layer is solid (the ground or a part's top).
-        if (belt && solidCell && s.y == cell.y * 8 && !solidCell({ cell.x, cell.y - 1, cell.z })) {
+        // A belt lies on something: only the cell under its lowest cell's floor layer is solid (the ground or a part's top).
+        if (belt && solidCell && cell.y == lowCellY && s.y == cell.y * 8 && !solidCell({ cell.x, cell.y - 1, cell.z })) {
             bool exempt = false;
             for (const End& e : ends) if (e.portOk && e.portCell == cell) exempt = true;
             if (!exempt) blocked.insert(s);
@@ -900,10 +910,11 @@ TEST(Conduit, BeltValidAndSlots) {
     std::string why;
     EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {20, 0, 4}, {20, 0, 30} }), &why)) << why;
     EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {-6, -8, 4}, {-30, -8, 4} }), &why)) << why;
-    EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {2, 8, 4} }), &why));        // vertical
+    EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {2, 8, 4} }), &why)) << why;        // a vertical lift (#3997)
     EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {2, 2, 4}, {20, 2, 4} }), &why));       // off the floor layer
     EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {3, 0, 4}, {21, 0, 4} }), &why));       // odd x
-    EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {20, 0, 4}, {20, 8, 4}, {30, 8, 4} }), &why)); // climbs
+    EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {20, 0, 4}, {20, 8, 4}, {30, 8, 4} }), &why)) << why; // climbs
+    EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {2, 0, 4}, {10, 8, 4} }), &why));       // diagonal
     ConduitRun wide = Belt(1, { {2, 0, 4}, {20, 0, 4} });
     wide.size = 2;
     EXPECT_FALSE(Conduit_ValidRun(wide, &why));
@@ -930,6 +941,24 @@ TEST(Conduit, BeltValidAndSlots) {
     const ConduitMaterial m = *Conduit_ParseMaterials("belt t | item conveyor | units 8 | speed 6\n", nullptr).find("t");
     EXPECT_EQ(Conduit_Cost(Belt(1, { {0, 0, 4}, {16, 0, 4} }), m), 2); // one conveyor per cell of length, not per slot of area
     EXPECT_EQ(Conduit_Cost(Belt(1, { {0, 0, 4}, {2, 0, 4} }), m), 1);
+}
+
+TEST(Conduit, BeltLift) {
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(Belt(1, { {0, 0, 4}, {0, 8, 4} }), &why)) << why;
+    EXPECT_FALSE(Conduit_ValidRun(Belt(1, { {0, 0, 4}, {8, 8, 4} }), &why));   // diagonal
+    // a y segment: 4x4 in x and z at one y, no height layer
+    const std::vector<CInt3> s = Conduit_Slots(Belt(1, { {0, 0, 4}, {0, 8, 4} }));
+    EXPECT_EQ(s.size(), 9u * kBeltWidth * kBeltWidth);
+    EXPECT_TRUE(Has(s, { -2, 0, 2 }));
+    EXPECT_TRUE(Has(s, { 1, 8, 5 }));
+    EXPECT_FALSE(Has(s, { 0, 9, 4 }));
+    // only the run's lowest cell needs a solid cell under it
+    Plot plot;
+    plot.put(Belt(1, { {0, 0, 4}, {0, 0, 20} }));
+    EXPECT_TRUE(Conduit_CheckPlace(Belt(2, { {8, 0, 4}, {8, 8, 4}, {24, 8, 4} }), plot.occ, plot.runs, kGround, {}).ok);
+    EXPECT_FALSE(Conduit_CheckPlace(Belt(3, { {8, 8, 12}, {8, 16, 12} }), plot.occ, plot.runs, kGround, {}).ok)
+        << "a floating lift has no ground under its bottom cell";
 }
 
 TEST(Conduit, BeltPlace) {

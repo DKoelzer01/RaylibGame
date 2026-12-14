@@ -34,6 +34,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <atomic>
 #include <mutex>
 #include <set>
@@ -830,6 +831,13 @@ uint64_t EditsHash(const Planetoid* body) {
     }
     return h;
 }
+// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
+// sorted by region key (Regions_List sorts).
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& d) {
+    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
+    for (const TerrainDeltas::Key r : Regions_List(d)) out.push_back({ r, Region_Hash(Region_Encode(d, r)) });
+    return out;
+}
 // Every site's bricks in key order: the simulated fill and the flags (not the drawn water, which eases on the main thread).
 uint64_t WaterHash() {
     const WaterField::SnapshotPtr snap = WaterField::Current();
@@ -904,6 +912,32 @@ bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::str
         else note("could not write " + out);
     }
     return all;
+}
+
+std::vector<std::string> ScenarioCtx::regionChecksumLines() {
+    std::vector<std::string> lines;
+    char hex[24];
+    for (const auto& e : Factory::RegionHashes()) {
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)e.second);
+        lines.push_back("region factory " + std::to_string(e.first.first) + " " + std::to_string(e.first.second) + " " + hex);
+    }
+    if (body && body->edits) {
+        for (const auto& e : TerrainRegionHashes(*body->edits)) {
+            int cx = 0, cy = 0, cz = 0;
+            TerrainDeltas::Unpack(e.first, cx, cy, cz);
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)e.second);
+            lines.push_back("region terrain " + std::to_string(cx) + " " + std::to_string(cy) + " " + std::to_string(cz) + " " + hex);
+        }
+    }
+    return lines;
+}
+void ScenarioCtx::dumpRegionChecksums(const std::string& when) {
+    const std::string path = R.runDir + "/region_checksums.txt"; // R.runDir, as hashState's golden write
+    if (FILE* f = fopen(path.c_str(), "ab")) {
+        for (const std::string& l : regionChecksumLines()) fprintf(f, "%s %s\n", when.c_str(), l.c_str());
+        fclose(f);
+        note("region checksums (" + when + ") appended to " + path);
+    } else note("could not write region checksums (" + when + ") to " + path);
 }
 
 // ---- Visual checks against baselines (#870 visual tier) ----
@@ -1120,5 +1154,22 @@ TEST(ScenarioGpuFluid, FilterModes) {
     EXPECT_TRUE(GpuFluidFilterKeeps("skip", false));
     EXPECT_TRUE(GpuFluidFilterKeeps("only", true));
     EXPECT_TRUE(GpuFluidFilterKeeps("only", false));
+}
+
+// (#3699) The terrain half of the region table: sorted by region key, and the same edits in either
+// insertion order give the same table (the chunk map's order must not leak into the dump).
+TEST(ScenarioRegionHashes, TerrainTableIsSortedByRegionAndEqualForEqualEdits) {
+    TerrainDeltas d;
+    const TerrainDeltas::Key nearK = TerrainDeltas::KeyOf(0, 0, 1);
+    const TerrainDeltas::Key farK = TerrainDeltas::KeyOf(16, 0, 0); // kRegionChunks 16: two regions
+    d.chunks[farK] = std::make_shared<DeltaChunk>(); // the far region first: the table must sort it
+    d.chunks[nearK] = std::make_shared<DeltaChunk>();
+    const std::vector<std::pair<TerrainDeltas::Key, uint64_t>> table = TerrainRegionHashes(d);
+    ASSERT_EQ(table.size(), 2u);
+    EXPECT_LT(table[0].first, table[1].first) << "sorted by region key";
+    TerrainDeltas e; // the same edits, the other insertion order
+    e.chunks[nearK] = std::make_shared<DeltaChunk>();
+    e.chunks[farK] = std::make_shared<DeltaChunk>();
+    EXPECT_EQ(TerrainRegionHashes(e), table) << "equal edits, equal table";
 }
 #endif

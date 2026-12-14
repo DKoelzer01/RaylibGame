@@ -1,5 +1,6 @@
 #include "jobsystem.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h"
 #include <cstdio>
 
 #include <algorithm>
@@ -20,7 +21,7 @@ JobSystem::JobSystem(unsigned threadCount) {
     if (const char* e = getenv("RAYLIBGAME_JOB_THREADS"); e && threadCount == 0) threadCount = (unsigned)std::max(1, atoi(e));
     if (const char* e = getenv("RAYLIBGAME_JOB_PRIORITY")) lowPriority = e[0] != 'n'; // default low (#387); =normal for A/B
     if (threadCount == 0) {
-        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned hw = (unsigned)CpuThreads();
         threadCount = std::max(1u, hw > 1 ? hw - 1 : 1u); // leave a core for the main/render thread
     }
     workers.reserve(threadCount);
@@ -127,5 +128,92 @@ TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     js.clearQueued();
     release = true;
     EXPECT_EQ(runs.load(), 4);
+}
+
+// (#747) Bounded backoff: an already-done predicate returns without yielding; a flag another thread sets after ~2 ms
+// is waited out with at most 64 yields and then pause-spin rounds, never a sleep, and the wait returns promptly.
+// (#747) A counting wait policy: the counted calls are all the waits SpinWaitBackoff makes, and none of them is a sleep.
+namespace {
+int gCountedYields = 0, gCountedPauses = 0;
+bool gCountedReady = false;
+struct DoneReady { bool operator()() const { return true; } };
+struct DoneCounted { bool operator()() const { return gCountedReady; } };
+struct CountingWait {
+    static void Yield() { ++gCountedYields; }
+    static void Pause() { ++gCountedPauses; gCountedReady = true; }
+};
+} // namespace
+TEST(JobSystem, SpinWaitBackoffBoundsYieldsAndWaits) {
+    EXPECT_EQ(SpinWaitBackoff([] { return true; }), 0);
+    std::atomic<bool> flag{ false };
+    std::thread setter([&flag] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        flag = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    const int yields = SpinWaitBackoff([&flag] { return flag.load(); });
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    setter.join();
+    EXPECT_LE(yields, 64); // bounded spin: at most kBackoffYields yields before the pause phase
+    EXPECT_GE(ms, 1.0);    // the setter really waited ~2 ms
+    EXPECT_LT(ms, 500.0);  // and the wait returned promptly, bounded by the pause rounds
+}
+
+// (#747) The policy counts every wait: done immediately -> zero waits; a predicate true in the pause phase costs
+// exactly kBackoffYields yields then one pause - no sleep, no OS wait.
+TEST(JobSystem, SpinWaitBackoffCountsWaitsThroughPolicy) {
+    const int zero = SpinWaitBackoff<DoneReady, CountingWait>(DoneReady{});
+    EXPECT_EQ(zero, 0);
+    EXPECT_EQ(gCountedYields, 0);
+    EXPECT_EQ(gCountedPauses, 0);
+    gCountedReady = false;
+    const int yields = SpinWaitBackoff<DoneCounted, CountingWait>(DoneCounted{});
+    EXPECT_EQ(yields, 64);
+    EXPECT_EQ(gCountedYields, 64);
+    EXPECT_GE(gCountedPauses, 1);
+}
+
+// (#747) A late part: the wait polls done(), so a slow helper never deadlocks the barrier and the return follows
+// promptly.
+TEST(JobSystem, ParallelPartsBarrierLateNotifier) {
+    JobSystem js(2);
+    std::atomic<int> runs{ 0 };
+    const auto t0 = std::chrono::steady_clock::now();
+    ParallelParts(js, 4, [&](int p) {
+        if (p == 3) std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        runs.fetch_add(1);
+    }, 0.0f, JobTag::Other);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(runs.load(), 4);
+    EXPECT_GE(ms, 2.0);
+    EXPECT_LT(ms, 250.0);
+}
+
+// (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
+TEST(JobSystem, CpuThreadsCapsWorkerCount) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
+#else
+    setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
+#endif
+    JobSystem js(0);
+    EXPECT_EQ(js.threadCount(), 1u); // cap 2 -> one worker, one thread left for main
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+#else
+    unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
+}
+
+// (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
+// the 20 s / 90 s budgets.
+TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(1), 8.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(2), 4.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(4), 2.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(8), 1.0);
+    EXPECT_DOUBLE_EQ(LoadBudgetScale(16), 1.0);
+    EXPECT_GE(LoadBudgetScale(0), 1.0);
+    EXPECT_GE(LoadBudgetScale(-4), 1.0);
 }
 #endif

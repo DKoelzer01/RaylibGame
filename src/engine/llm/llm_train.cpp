@@ -1,0 +1,469 @@
+#include "llm/llm_train.h"
+
+#include <cmath>
+#include <vector>
+
+// ---- helpers ----
+
+// (in, out) of one adapter slot for this model: H = hidden, F = ffn, D = headDim, kvDim = nKvHeads*D. Slot order as
+// llm_lora.h line 9: 0 q, 1 k, 2 v, 3 o, 4 gate, 5 up, 6 down.
+static void TrainSlotDims(uint32_t slot, const LlmModel& m, uint32_t* inDim, uint32_t* outDim) {
+    const uint32_t H = m.hidden;
+    const uint32_t F = m.ffn;
+    const uint32_t D = m.headDim;
+    const uint32_t kvDim = m.nKvHeads * D;
+    switch (slot) {
+        case 0: *inDim = H;       *outDim = m.nHeads * D; break;   // q
+        case 1: *inDim = H;       *outDim = kvDim;        break;   // k
+        case 2: *inDim = H;       *outDim = kvDim;        break;   // v
+        case 3: *inDim = m.nHeads * D; *outDim = H;       break;   // o
+        case 4: *inDim = H;       *outDim = F;            break;   // gate
+        case 5: *inDim = H;       *outDim = F;            break;   // up
+        case 6: *inDim = F;       *outDim = H;            break;   // down
+        default: *inDim = 0;      *outDim = 0;            break;
+    }
+}
+
+// ---- Llm_TrainInit ----
+
+bool Llm_TrainInit(const LlmModel& m, uint32_t rank, uint64_t seed, LlmTrainState* st) {
+    if (rank == 0 || rank > 256 || m.nLayers == 0) return false;
+
+    st->rank = rank;
+    st->scale = 1.0f;
+    st->t = 0;
+    st->layers.assign(m.nLayers, std::array<LlmTrainMat, 7>());
+
+    // PRNG: xorshift64 state = seed*2654435761+88172645463325252, float = ((x>>40)&0xFFFF)/65536.0f*0.1f-0.05f
+    // (the Synth_Rba recipe, llm_adapter.cpp line 270). Drawn in order over every layer, slot and element of A, so
+    // one seed always yields the same starting weights.
+    uint64_t x = seed * 2654435761ull + 88172645463325252ull;
+    auto nextFloat = [&x]() -> float {
+        // xorshift64: x ^= x << 13; x ^= x >> 7; x ^= x << 17.
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        return static_cast<float>((x >> 40) & 0xFFFF) / 65536.0f * 0.1f - 0.05f;
+    };
+
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st->layers[l][s];
+            uint32_t inDim = 0, outDim = 0;
+            TrainSlotDims(s, m, &inDim, &outDim);
+            mat.rank = rank;
+            mat.inDim = inDim;
+            mat.outDim = outDim;
+
+            // a: rank x inDim row-major f32, every element drawn in order.
+            mat.a.assign(static_cast<size_t>(rank) * inDim, 0.0f);
+            for (size_t i = 0; i < mat.a.size(); ++i) mat.a[i] = nextFloat();
+            // b: outDim x rank row-major f32.
+            mat.b.assign(static_cast<size_t>(outDim) * rank, 0.0f);
+
+            // Adam moments: same sizes as their weights, zero until the first step.
+            mat.ma.assign(mat.a.size(), 0.0f);
+            mat.va.assign(mat.a.size(), 0.0f);
+            mat.mb.assign(mat.b.size(), 0.0f);
+            mat.vb.assign(mat.b.size(), 0.0f);
+        }
+    }
+    return true;
+}
+
+// ---- Llm_TrainCrossEntropy ----
+
+float Llm_TrainCrossEntropy(const float* logits, uint32_t vocab, int32_t target) {
+    // log-sum-exp with the max shifted out, so expf never overflows.
+    float mx = logits[0];
+    for (uint32_t i = 1; i < vocab; ++i) {
+        if (logits[i] > mx) mx = logits[i];
+    }
+    float sum = 0.0f;
+    for (uint32_t i = 0; i < vocab; ++i) sum += expf(logits[i] - mx);
+    return (mx + logf(sum)) - logits[target];
+}
+
+// ---- Llm_TrainAdam ----
+
+void Llm_TrainAdam(std::vector<float>& x, const std::vector<float>& g, std::vector<float>& m, std::vector<float>& v, uint64_t t, float lr) {
+    // Adam with bias correction: bc1/bc2 undo the moments' start at zero, so the first step has unit magnitude.
+    const float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+    const float bc1 = 1.0f - powf(b1, static_cast<float>(t));
+    const float bc2 = 1.0f - powf(b2, static_cast<float>(t));
+    for (size_t i = 0; i < x.size(); ++i) {
+        m[i] = b1 * m[i] + (1.0f - b1) * g[i];
+        v[i] = b2 * v[i] + (1.0f - b2) * g[i] * g[i];
+        x[i] -= lr * (m[i] / bc1) / (sqrtf(v[i] / bc2) + eps);
+    }
+}
+
+// One slot's adapter delta over the f32 master weights: y += scale * B (A x). The two dot products run over the raw
+// vectors in the same order and the same accumulator as Llm_MatVec (llm_model.cpp) does over quantised views, which is
+// what Llm_LoraAdd (llm_lora.cpp) runs over the f32 views the trainer fills, so the trained forward matches the served one.
+static void TrainLoraFwd(const LlmTrainMat& m, float scale, const float* x, float* y) {
+    std::vector<float> t(m.rank);
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        // t[i] = row i of A (rank x inDim, a[i*inDim + c]) dotted with x, c ascending.
+        float acc = 0.0f;
+        for (uint32_t c = 0; c < m.inDim; ++c) acc += m.a[static_cast<size_t>(i) * m.inDim + c] * x[c];
+        t[i] = acc;
+    }
+    std::vector<float> d(m.outDim);
+    for (uint32_t o = 0; o < m.outDim; ++o) {
+        // d[o] = row o of B (outDim x rank, b[o*rank + i]) dotted with t, i ascending.
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < m.rank; ++i) acc += m.b[static_cast<size_t>(o) * m.rank + i] * t[i];
+        d[o] = acc;
+    }
+    for (uint32_t o = 0; o < m.outDim; ++o) y[o] += scale * d[o];
+}
+
+// The sequence forward of Llm_ForwardToken (llm_forward.cpp) on the trainable adapter, one token at a time on a fresh
+// empty cache with no prefix: position t is the token's own index, so RoPE angles are t. `kv` is NEITHER read NOR
+// written -- it is only there to keep the signature beside Llm_ForwardToken's, the keys and values this pass attends
+// over live in `cache` -- and every mat-vec takes the reference path (kLlmPathRef) with no pool. Bit-identical to the
+// per-token reference loop under the same adapter, which is what the trainer is measured against.
+bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, const std::vector<int32_t>& tokens, LlmTrainCache* cache) {
+    (void)kv;  // by design: no cache state is read or written here
+    const uint32_t hidden = m.hidden, ffn = m.ffn, headDim = m.headDim;
+    const uint32_t nHeads = m.nHeads, nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * headDim;
+    const uint32_t T = static_cast<uint32_t>(tokens.size());
+
+    // The whole sequence is validated first: a rejected call leaves the cache untouched, so ok stays false.
+    if (tokens.empty() || T > m.ctx) return false;
+    for (uint32_t t = 0; t < T; ++t) {
+        if (tokens[t] < 0 || static_cast<uint32_t>(tokens[t]) >= m.vocab) return false;
+    }
+
+    cache->T = T;
+    cache->emb.assign(static_cast<size_t>(T) * hidden, 0.0f);
+    cache->layers.assign(m.nLayers, LlmTrainLayerCache());
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        LlmTrainLayerCache& lc = cache->layers[l];
+        lc.xn.assign(static_cast<size_t>(T) * hidden, 0.0f);
+        lc.xf.assign(static_cast<size_t>(T) * hidden, 0.0f);
+        lc.q.assign(static_cast<size_t>(T) * nHeads * headDim, 0.0f);
+        lc.k.assign(static_cast<size_t>(T) * kvDim, 0.0f);
+        lc.v.assign(static_cast<size_t>(T) * kvDim, 0.0f);
+        lc.s.assign(static_cast<size_t>(T) * nHeads * (T + 1), 0.0f);
+        lc.attnOut.assign(static_cast<size_t>(T) * nHeads * headDim, 0.0f);
+        lc.hAttn.assign(static_cast<size_t>(T) * hidden, 0.0f);
+        lc.g.assign(static_cast<size_t>(T) * ffn, 0.0f);
+        lc.u.assign(static_cast<size_t>(T) * ffn, 0.0f);
+        lc.a.assign(static_cast<size_t>(T) * ffn, 0.0f);
+        lc.hOut.assign(static_cast<size_t>(T) * hidden, 0.0f);
+    }
+    cache->xHead.assign(static_cast<size_t>(T) * hidden, 0.0f);
+    cache->logits.assign(static_cast<size_t>(T) * m.vocab, 0.0f);
+
+    // Scratch reused by every position: h the running residual, xn a norm output, q/k/v the three projections.
+    std::vector<float> h(hidden), xn(hidden), q(nHeads * headDim), k(kvDim), v(kvDim);
+    // 0.0f keeps the same 0/1 choice Llm_Softmax makes over equal scores, so the probabilities stay bit-identical.
+    const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(headDim));
+
+    for (uint32_t t = 0; t < T; ++t) {
+        // The token id becomes the first residual state: its dequantised embedding row, scaled once.
+        Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes, m.embd.rowLen,
+                       cache->emb.data() + static_cast<size_t>(t) * hidden);
+        for (uint32_t i = 0; i < hidden; ++i) {
+            cache->emb[static_cast<size_t>(t) * hidden + i] *= m.embScale;
+            h[i] = cache->emb[static_cast<size_t>(t) * hidden + i];
+        }
+
+        for (uint32_t l = 0; l < m.nLayers; ++l) {
+            const LlmLayer& layer = m.layers[l];
+            LlmTrainLayerCache& lc = cache->layers[l];
+
+            // Layer l reads what layer l-1 left behind; the first one reads the embedding.
+            if (l > 0) {
+                for (uint32_t i = 0; i < hidden; ++i) {
+                    h[i] = cache->layers[l - 1].hOut[static_cast<size_t>(t) * hidden + i];
+                }
+            }
+
+            // Attention: the base mat-vec, then this slot's adapter delta, slot order 0 q, 1 k, 2 v (llm_lora.h line 9).
+            Llm_RmsNorm(h.data(), layer.attnNorm.data(), hidden, m.eps, xn.data());
+            for (uint32_t i = 0; i < hidden; ++i) lc.xn[static_cast<size_t>(t) * hidden + i] = xn[i];
+            Llm_MatVec(layer.q, kLlmPathRef, xn.data(), q.data());
+            TrainLoraFwd(st.layers[l][0], st.scale, xn.data(), q.data());
+            Llm_MatVec(layer.k, kLlmPathRef, xn.data(), k.data());
+            TrainLoraFwd(st.layers[l][1], st.scale, xn.data(), k.data());
+            Llm_MatVec(layer.v, kLlmPathRef, xn.data(), v.data());
+            TrainLoraFwd(st.layers[l][2], st.scale, xn.data(), v.data());
+            // The attention biases are optional in .rbm: an empty vector means the tensor was absent.
+            if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) q[i] += layer.qBias[i];
+            if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) k[i] += layer.kBias[i];
+            if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) v[i] += layer.vBias[i];
+
+            // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
+            if (!layer.qNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nHeads; ++i) {
+                    Llm_RmsNorm(q.data() + i * headDim, layer.qNorm.data(), headDim, m.eps, tmp.data());
+                    for (uint32_t j = 0; j < headDim; ++j) q[i * headDim + j] = tmp[j];
+                }
+            }
+            if (!layer.kNorm.empty()) {
+                std::vector<float> tmp(headDim);
+                for (uint32_t i = 0; i < nKvHeads; ++i) {
+                    Llm_RmsNorm(k.data() + i * headDim, layer.kNorm.data(), headDim, m.eps, tmp.data());
+                    for (uint32_t j = 0; j < headDim; ++j) k[i * headDim + j] = tmp[j];
+                }
+            }
+
+            // Rotate every head at this sequence position: this is where the cached q and k are stored.
+            for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * headDim, headDim, t, m.ropeBase, m.ropeInterleaved);
+            for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * headDim, headDim, t, m.ropeBase, m.ropeInterleaved);
+
+            for (uint32_t i = 0; i < nHeads * headDim; ++i) lc.q[static_cast<size_t>(t) * nHeads * headDim + i] = q[i];
+            for (uint32_t i = 0; i < kvDim; ++i) {
+                lc.k[static_cast<size_t>(t) * kvDim + i] = k[i];   // after RoPE
+                lc.v[static_cast<size_t>(t) * kvDim + i] = v[i];   // raw
+            }
+
+            // Grouped-query attention: two query heads share one cached key/value head. This position attends over
+            // positions 0..t, whose rows the cache itself holds, so no kv cache is involved.
+            for (uint32_t hq = 0; hq < nHeads; ++hq) {
+                const uint32_t kvh = hq / headsPerKv;
+                const float* qh = q.data() + hq * headDim;
+                float* s = lc.s.data() + (static_cast<size_t>(t) * nHeads + hq) * (T + 1);
+                for (uint32_t p = 0; p <= t; ++p) {
+                    const float* kh = lc.k.data() + static_cast<size_t>(p) * kvDim + kvh * headDim;
+                    float acc = 0.0f;
+                    for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
+                    s[p] = acc * attnScale;
+                }
+                Llm_Softmax(s, t + 1);
+                // One head's weighted sum of the values; the row is written straight out of the accumulator.
+                float* out = lc.attnOut.data() + static_cast<size_t>(t) * nHeads * headDim + hq * headDim;
+                for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
+                for (uint32_t p = 0; p <= t; ++p) {
+                    const float* vh = lc.v.data() + static_cast<size_t>(p) * kvDim + kvh * headDim;
+                    for (uint32_t d = 0; d < headDim; ++d) out[d] += s[p] * vh[d];
+                }
+            }
+
+            // Output projection plus the residual add, slot 3 (o).
+            const float* attnOut = lc.attnOut.data() + static_cast<size_t>(t) * nHeads * headDim;
+            std::vector<float> o(hidden);
+            Llm_MatVec(layer.o, kLlmPathRef, attnOut, o.data());
+            TrainLoraFwd(st.layers[l][3], st.scale, attnOut, o.data());
+            for (uint32_t i = 0; i < hidden; ++i) h[i] += o[i] * m.residScale;
+            for (uint32_t i = 0; i < hidden; ++i) lc.hAttn[static_cast<size_t>(t) * hidden + i] = h[i];
+
+            // FFN: slot 4 gate, slot 5 up, the SiLU gate, then slot 6 down and the second residual add.
+            Llm_RmsNorm(h.data(), layer.ffnNorm.data(), hidden, m.eps, xn.data());
+            for (uint32_t i = 0; i < hidden; ++i) lc.xf[static_cast<size_t>(t) * hidden + i] = xn[i];
+            std::vector<float> g(ffn), u(ffn), a(ffn);
+            Llm_MatVec(layer.gate, kLlmPathRef, xn.data(), g.data());
+            TrainLoraFwd(st.layers[l][4], st.scale, xn.data(), g.data());
+            Llm_MatVec(layer.up, kLlmPathRef, xn.data(), u.data());
+            TrainLoraFwd(st.layers[l][5], st.scale, xn.data(), u.data());
+            for (uint32_t i = 0; i < ffn; ++i) a[i] = Llm_Silu(g[i]) * u[i];
+            for (uint32_t i = 0; i < ffn; ++i) {
+                lc.g[static_cast<size_t>(t) * ffn + i] = g[i];
+                lc.u[static_cast<size_t>(t) * ffn + i] = u[i];
+                lc.a[static_cast<size_t>(t) * ffn + i] = a[i];
+            }
+            std::vector<float> dn(hidden);
+            Llm_MatVec(layer.down, kLlmPathRef, a.data(), dn.data());
+            TrainLoraFwd(st.layers[l][6], st.scale, a.data(), dn.data());
+            for (uint32_t i = 0; i < hidden; ++i) h[i] += dn[i] * m.residScale;
+            for (uint32_t i = 0; i < hidden; ++i) lc.hOut[static_cast<size_t>(t) * hidden + i] = h[i];
+        }
+
+        // Head: the out-normed residual, then the head mat-vec, undone by logitScale when the model carries one.
+        Llm_RmsNorm(h.data(), m.outNorm.data(), hidden, m.eps, xn.data());
+        for (uint32_t i = 0; i < hidden; ++i) cache->xHead[static_cast<size_t>(t) * hidden + i] = xn[i];
+        Llm_MatVec(m.head, kLlmPathRef, xn.data(), cache->logits.data() + static_cast<size_t>(t) * m.vocab);
+        if (m.logitScale != 0.0f) {
+            for (uint32_t vix = 0; vix < m.vocab; ++vix) {
+                cache->logits[static_cast<size_t>(t) * m.vocab + vix] /= m.logitScale;
+            }
+        }
+    }
+
+    cache->ok = true;
+    return true;
+}
+
+// Backward of y += scale*B(A x). dx (length inDim), ga (rank*inDim), gb (outDim*rank) are all accumulated with +=.
+static void TrainLoraGrad(const LlmTrainMat& m, float scale, const float* x, const float* dy, float* dx, float* ga, float* gb) {
+    // t[i] = row i of A dotted with x.
+    std::vector<float> t(m.rank);
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        float acc = 0.0f;
+        for (uint32_t c = 0; c < m.inDim; ++c) acc += m.a[static_cast<size_t>(i) * m.inDim + c] * x[c];
+        t[i] = acc;
+    }
+    // e[i] = column i of B dotted with dy. Length rank, not outDim.
+    std::vector<float> e(m.rank);
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        float acc = 0.0f;
+        for (uint32_t o = 0; o < m.outDim; ++o) acc += m.b[static_cast<size_t>(o) * m.rank + i] * dy[o];
+        e[i] = acc;
+    }
+    // gb[o*rank + i] += scale * dy[o] * t[i]
+    for (uint32_t o = 0; o < m.outDim; ++o) {
+        for (uint32_t i = 0; i < m.rank; ++i) {
+            gb[static_cast<size_t>(o) * m.rank + i] += scale * dy[o] * t[i];
+        }
+    }
+    // ga[i*inDim + c] += scale * e[i] * x[c]
+    for (uint32_t i = 0; i < m.rank; ++i) {
+        for (uint32_t c = 0; c < m.inDim; ++c) {
+            ga[static_cast<size_t>(i) * m.inDim + c] += scale * e[i] * x[c];
+        }
+    }
+    // dx[c] += scale * sum over i of m.a[i*inDim + c] * e[i], i ascending.
+    for (uint32_t c = 0; c < m.inDim; ++c) {
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < m.rank; ++i) {
+            acc += m.a[static_cast<size_t>(i) * m.inDim + c] * e[i];
+        }
+        dx[c] += scale * acc;
+    }
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
+#include <gtest/gtest.h>
+#include "llm/llm_convert.h"
+#include "llm/llm_lora.h"
+
+TEST(LlmTrain, CrossEntropyMatchesHand) {
+    const float lg[4] = {1.0f, 3.0f, 0.5f, 2.0f};
+    // In double: shift by the max, sum the exponentials, then log-sum-exp minus the target logit.
+    const double mx = 3.0;
+    const double sum = exp(1.0 - mx) + exp(3.0 - mx) + exp(0.5 - mx) + exp(2.0 - mx);
+    const double ce = mx + log(sum) - 3.0;   // target 1, logit 3.0
+    EXPECT_NEAR(Llm_TrainCrossEntropy(lg, 4, 1), (float)ce, 1e-5f);
+
+    const double ce0 = mx + log(sum) - 1.0;  // target 0, logit 1.0
+    EXPECT_NEAR(Llm_TrainCrossEntropy(lg, 4, 0), (float)ce0, 1e-5f);
+}
+
+TEST(LlmTrain, AdamMovesDownhill) {
+    std::vector<float> x = {1.0f, -2.0f}, g = {0.5f, -0.1f}, m = {0.0f, 0.0f}, v = {0.0f, 0.0f};
+    Llm_TrainAdam(x, g, m, v, 1, 0.1f);
+    // At t = 1 the bias correction cancels exactly: m/bc1 = g and v/bc2 = g*g.
+    EXPECT_NEAR(x[0], 1.0f - 0.1f * 0.5f / (0.5f + 1e-8f), 1e-6f);
+    EXPECT_NEAR(x[1], -2.0f + 0.1f * 0.1f / (0.1f + 1e-8f), 1e-6f);
+    // Both entries move against their own gradient.
+    EXPECT_LT(x[0], 1.0f);
+    EXPECT_GT(x[1], -2.0f);
+}
+
+TEST(LlmTrain, ForwardMatchesTokenLoop) {
+    // The synthetic model, then a trainer over it with a nonzero B in every slot.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+    // Every B starts at zero, which would hide the adapter entirely: fill all of them from one PRNG stream.
+    uint64_t x = 12345;
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            for (size_t i = 0; i < mat.b.size(); ++i) {
+                x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+                mat.b[i] = 0.05f * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+            }
+        }
+    }
+
+    const std::vector<int32_t> tokens = {3, 17, 42, 99, 150, 200, 250, 300, 350, 400, 450, 500};
+
+    // The reference: the same weights as a quantised-view adapter, replayed one token at a time on one cache.
+    LlmAdapter ad;
+    ad.scale = st.scale;
+    ad.layers.assign(model.nLayers, std::array<LlmLoraMat, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            const LlmTrainMat& mat = st.layers[l][s];
+            uint32_t inDim = 0, outDim = 0;
+            TrainSlotDims(s, model, &inDim, &outDim);
+            ASSERT_EQ(mat.inDim, inDim);
+            ASSERT_EQ(mat.outDim, outDim);
+            LlmLoraMat& lm = ad.layers[l][s];
+            lm.present = true;
+            lm.a.data = reinterpret_cast<const uint8_t*>(mat.a.data());
+            lm.a.quant = 0;
+            lm.a.rowLen = inDim;
+            lm.a.rows = mat.rank;
+            lm.a.rowBytes = static_cast<uint64_t>(inDim) * 4;
+            lm.b.data = reinterpret_cast<const uint8_t*>(mat.b.data());
+            lm.b.quant = 0;
+            lm.b.rowLen = mat.rank;
+            lm.b.rows = outDim;
+            lm.b.rowBytes = static_cast<uint64_t>(mat.rank) * 4;
+        }
+    }
+
+    const size_t T = tokens.size();
+    std::vector<std::vector<float>> lg(T), hid(T);
+    LlmKv kv;
+    Llm_KvInit(model, &kv, false);
+    for (size_t t = 0; t < T; ++t) {
+        lg[t].assign(model.vocab, 0.0f);
+        hid[t].assign(static_cast<size_t>(model.nLayers) * model.hidden, 0.0f);
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, tokens[t], &lg[t], &hid[t], &ad)) << "token " << t;
+    }
+
+    // The trainer's own forward over the whole sequence: same numbers, exact.
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, &kv, tokens, &cache));
+    ASSERT_TRUE(cache.ok);
+    ASSERT_EQ(cache.T, static_cast<uint32_t>(T));
+
+    for (size_t t = 0; t < T; ++t) {
+        for (uint32_t v = 0; v < model.vocab; ++v) {
+            EXPECT_EQ(cache.logits[t * model.vocab + v], lg[t][v]) << "logit t=" << t << " v=" << v;
+        }
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t i = 0; i < model.hidden; ++i) {
+                EXPECT_EQ(cache.layers[l].hOut[t * model.hidden + i], hid[t][static_cast<size_t>(l) * model.hidden + i])
+                    << "hOut l=" << l << " t=" << t << " i=" << i;
+            }
+        }
+    }
+}
+
+TEST(LlmTrain, LoraGradHelper) {
+    const float scale = 0.5f;
+    LlmTrainMat m;
+    m.rank = 2;
+    m.inDim = 3;
+    m.outDim = 4;
+    m.a = {1, 0, 2, 0, 1, 1};
+    m.b = {1, 0, 0, 1, 1, 1, 0, 2};
+    const float x[3] = {2, 1, 3};
+    const float dy[4] = {1, -1, 2, 0.5f};
+
+    std::vector<float> dx(3), ga(6), gb(8);
+    TrainLoraGrad(m, scale, x, dy, dx.data(), ga.data(), gb.data());
+
+    const float gaExp[6] = {3, 1.5f, 4.5f, 2, 1, 3};
+    const float gbExp[8] = {4, 2, -4, -2, 8, 4, 2, 1};
+    const float dxExp[3] = {1.5f, 1, 4};
+
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(ga[i], gaExp[i]) << "ga[" << i << "]";
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(gb[i], gbExp[i]) << "gb[" << i << "]";
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i]) << "dx[" << i << "]";
+
+    // Second call accumulates: every value should be exactly double.
+    TrainLoraGrad(m, scale, x, dy, dx.data(), ga.data(), gb.data());
+    for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(ga[i], gaExp[i] * 2.0f) << "ga2[" << i << "]";
+    for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(gb[i], gbExp[i] * 2.0f) << "gb2[" << i << "]";
+    for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(dx[i], dxExp[i] * 2.0f) << "dx2[" << i << "]";
+}
+#endif // RAYLIBGAME_UNIT_TESTS

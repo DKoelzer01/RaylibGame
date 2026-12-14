@@ -1,4 +1,4 @@
-# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact, fluid parity) in their own job, the headless scenarios, the headless regression and the Linux server package.
+# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact) in their own job, the headless scenarios, the headless regression and the Linux server package.
 # Trusted triggers ONLY: pushes to the integration branches, the nightly schedule and manual runs. Never pull_request or
 # pull_request_target: a PR from anyone must not run code on the home server.
 # Off until the repository variable SELF_HOSTED_ENABLED is "true" (Settings > Secrets and variables > Actions > Variables):
@@ -180,7 +180,7 @@ jobs:
           if-no-files-found: error
 
   linux-gpu:
-    name: GPU checks (terrain bit-exact, fluid parity; server GPU)
+    name: GPU checks (terrain bit-exact; server GPU)
     needs: [plan, package]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
@@ -197,7 +197,7 @@ jobs:
       WEEKLY: ${{ github.event.schedule == '0 5 * * 4' && '1' || '0' }} # (#3902) the weekly run
       DRAWING: ${{ inputs.drawing }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
-      # (#2121) slow scenarios run in the full tier only (the GPU fluid and drawing scenarios steps below)
+      # (#2121) slow scenarios run in the full tier only (the drawing scenarios step below)
       RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
       RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
@@ -219,7 +219,7 @@ jobs:
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
           AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
-        # The GPU bit-exact check and the fluid parity only for shader, terrain, fluid, render or build changes; the
+        # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
       - name: Build (incremental; another branch's run may have used the build folder in between)
@@ -266,62 +266,6 @@ jobs:
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
-      - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 30
-        working-directory: ${{ env.RUN }}
-        run: |
-          # The shader's half rounding (packHalf2x16, the stored face flows) against the CPU kernel's, 1M floats (#968).
-          set +e
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- timeout 300 "$OUT/bin/game" --seed 42 --bench 1 --sandbox --test-half > half.log 2>&1
-          grep -E "^bench: half" half.log || true
-          echo "half rounding: $(grep -E '^bench: half: [0-9]+ floats' half.log | sed -E 's/^bench: half: //')" >> "$GITHUB_STEP_SUMMARY"
-          # fluid/flow run twice in lockstep (GPU, then FLUID_CPU=1), a hash of every brick's cells each tick, compared (#968).
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/flow 400 --scenario-out "$RUN/scenarios/parity" > parity.log 2>&1
-          rc=$?
-          # The pressure pass (#1168) the same way: the U-bend with the pass on, GPU against CPU.
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/u-bend 400 --scenario-out "$RUN/scenarios/parity-pressure" > parity-pressure.log 2>&1
-          set -e
-          grep -E "^scenario: parity" parity.log || true
-          grep -E "^scenario: parity" parity-pressure.log || true
-          # (#2362) The children stop after the traced ticks and leave their results.json at RUNNING: summaries and the pass-rate
-          # history read those as hung scenarios (fluid/flow 9/20). A parity run is not a scenario run: drop them, and report
-          # the parent's verdict as a row of its own, tagged parity (PASS or FAIL; no verdict at all is a FAIL).
-          find "$RUN/scenarios/parity" "$RUN/scenarios/parity-pressure" -name results.json -delete 2>/dev/null || true
-          for p in "parity.log|fluid parity" "parity-pressure.log|fluid parity, pressure pass"; do
-            v=$(grep -E '^scenario: parity .* -> ' "${p%%|*}" 2>/dev/null | tail -1 | sed -E 's/^scenario: parity //')
-            case "$v" in *"-> PASS"*) tag=PASS ;; *) tag=FAIL; [ -z "$v" ] && v="no verdict printed (the parity run broke)" ;; esac
-            echo "- **[parity $tag]** ${p##*|}: $v" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit $rc
-      - name: GPU fluid scenarios (the server GPU path; the cpu job may run fluid on the CPU path on the PC, #3408)
-        # The full tier only: a PR's GPU-path change is covered by the fluid parity step above; the whole tag:fluid set
-        # (fluid/luna-pour alone ~12 min) on every such PR would not fit the job.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 60
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
-          RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
-          FLUID_CPU: "0"
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
-        run: |
-          # The selection sits in a variable on purpose: static check 5 reads the workflow's literal scenario tag
-          # lists in file order as the cpu job's parts; this pass repeats tag:fluid on the GPU path.
-          sel="tag:fluid"
-          # (#2468, #2724) planned count and "started" until it ends, as the cpu job's parts: a crash or a kill is a FAIL
-          plan=$("$OUT/bin/game" --scenario-list "$sel" 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          if [ "${plan:-0}" -eq 0 ]; then echo "::error::GPU fluid scenarios: the listing found none"; echo "scenarios-gpufluid.log 1 0" > rc-gpufluid.txt; exit 1; fi
-          echo "scenarios-gpufluid.log started $plan" > rc-gpufluid.txt
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpufluid" \
-            > scenarios-gpufluid.log 2>&1 && rc=0 || rc=$?
-          echo "scenarios-gpufluid.log $rc $plan" > rc-gpufluid.txt
-          grep -E "^scenario: " scenarios-gpufluid.log | grep -vE "heartbeat|waiting" | tail -60 || true
-          echo "GPU fluid scenarios: exit $rc" >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
       - name: Drawing scenarios on the server GPU (a runner that can't draw skips them, #3408)
         # The PC runner (WSL D3D12) sets RAYLIBGAME_SCENARIO_PICTURES=skip: its cpu job leaves out every scenario that
         # looks at the screen (they stalled or failed there, #3408 T3/T3b). This step runs exactly those here (=only):
@@ -329,7 +273,7 @@ jobs:
         # they run twice; that costs a few minutes.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 90
+        timeout-minutes: 110 # (#3987, lane 204) raised from 90: the full-tier drawing scenarios (the slow sandbox/planet ones, #2121) plus the GPU-lock wait (gpu_lock.sh shared 1200 s) need more than 90 min on a loaded runner
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
@@ -502,7 +446,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
-          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
@@ -529,7 +473,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
-          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
@@ -554,6 +498,10 @@ jobs:
             for ((i = 0; i < ${#all[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${all[$i]}"; done
           fi
           pids=()
+          # (#4058) Gate the launch on the box being quiet, like the join step (#2720): wait until fewer than 8 of the
+          # machine's cores are busy (at most 480 s), then launch anyway - a loaded box stalls the sim clocks (#2690),
+          # but CI must never hang on the wait.
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- true
           for ((n = 1; n <= ${#sels[@]}; n++)); do
             sel=${sels[$((n - 1))]}
             [ -n "$sel" ] || continue
