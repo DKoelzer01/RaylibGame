@@ -175,6 +175,12 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     return result;
 }
 
+void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, const std::string& reply) {
+    c.history.push_back({d, reply});
+    if (c.history.size() > 3) c.history.erase(c.history.begin());  // keep the last 3 turns
+    if (c.round < 3) ++c.round;  // round counts completed player turns; wire2 max is 3
+}
+
 bool Trader_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_TRADER_LLM", false);
 }
@@ -384,6 +390,24 @@ TEST(TraderStock, BadLines) {
         EXPECT_FALSE(Trader_LoadStock(path, &rec, &err)) << text;
         EXPECT_FALSE(err.empty());
     }
+}
+
+TEST(TraderConversation, AddTurnAppendsAndCounts) {
+    Trader_Conversation c;
+    EXPECT_EQ(c.round, 0);
+    EXPECT_EQ(c.deal, "none");
+    Trader_Conversation_AddTurn(c, "d1", "r1");
+    Trader_Conversation_AddTurn(c, "d2", "r2");
+    Trader_Conversation_AddTurn(c, "d3", "r3");
+    ASSERT_EQ(c.history.size(), 3u);
+    EXPECT_EQ(c.round, 3);
+    EXPECT_EQ(c.history[0].d, "d1");
+    EXPECT_EQ(c.history[2].reply, "r3");
+    Trader_Conversation_AddTurn(c, "d4", "r4");  // fourth: oldest dropped, round clamped at 3
+    ASSERT_EQ(c.history.size(), 3u);
+    EXPECT_EQ(c.round, 3);
+    EXPECT_EQ(c.history[0].d, "d2");
+    EXPECT_EQ(c.history[2].d, "d4");
 }
 
 static TraderRecord MakeRecord() {
