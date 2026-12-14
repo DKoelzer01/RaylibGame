@@ -21,6 +21,10 @@ const char* MachineSound_Hum(PartType t);
 // loops' pitch from the network's speed (made at 64 RPM; 0.5x..2x).
 bool MachineSound_IsTransmission(PartType t);
 float MachineSound_RpmPitch(float rpm);
+// (#1356) A machine's hum follows its work rate (0..1, Factory::WorkRate): pitch 0.85..1.0 and the working
+// volume 0.4..0.8 fall with it; full speed plays as before (volume 0.8, pitch as made).
+float MachineSound_RatePitch(float rate);
+float MachineSound_WorkVolume(float rate);
 // Whether it hums softly when idle (powered electric machines do; fires and steam engines are silent).
 bool MachineSound_IdleHums(PartType t);
 
