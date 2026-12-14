@@ -325,14 +325,26 @@ TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& tra
 }
 }  // namespace
 
-TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine) {
-    return Trader_RunRequest(Trader_BuildRequest(trader, playerLine), trader);
+TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
+                                std::function<void(const std::string&)> onPartial) {
+    LlmRequest request = Trader_BuildRequest(trader, playerLine);
+    request.onPartial = onPartial;
+    return Trader_RunRequest(request, trader);
+}
+
+std::string Trader_PartialSpeech(const std::string& partial) {
+    const size_t first = partial.find('\n');
+    if (first == std::string::npos) return "";
+    const size_t start = first + 1;
+    const size_t end = partial.find('\n', start);
+    return end == std::string::npos ? partial.substr(start) : partial.substr(start, end - start);
 }
 
 TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems,
-                                  const std::string& playerLine, TraderReply* reply) {
-    const TraderReply request = Trader_RequestTrade(trader, playerLine);
+                                  const std::string& playerLine, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial) {
+    const TraderReply request = Trader_RequestTrade(trader, playerLine, onPartial);
     if (reply) *reply = request;
     // A fallback is the trader stalling: nothing was offered, so nothing may move.
     if (request.usedFallback) return {false, "trader refused", 0, 0};
@@ -341,8 +353,10 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
 
 TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
                                   Trader_Conversation& conv, int64_t* playerCopper,
-                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply) {
-    const LlmRequest request = Trader_BuildRequest(trader, playerLine, conv.history, conv.round, conv.deal);
+                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial) {
+    LlmRequest request = Trader_BuildRequest(trader, playerLine, conv.history, conv.round, conv.deal);
+    request.onPartial = onPartial;
     const std::string sentTurn = request.messages.back().content;  // the wire2 turn sent, sanitized
     const TraderReply got = Trader_RunRequest(request, trader);
     if (reply) *reply = got;
@@ -903,5 +917,45 @@ TEST(TraderPromptCtx, DefaultsFromRecord) {
     EXPECT_EQ(clamped.stock[0].qty, 5);
     EXPECT_EQ(clamped.stock[0].lo, 1);
     EXPECT_EQ(clamped.stock[0].hi, 1);
+}
+
+TEST(TraderRequest, OnPartialIsForwarded) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_partial.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+
+    int partialCalls = 0;
+    std::function<void(const std::string&)> record = [&](const std::string&) { ++partialCalls; };
+
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items;
+    TraderReply reply;
+    const TraderTradeResult r1 = Trader_Converse(trader, &copper, &items, "Hello", &reply, record);
+
+    Trader_Conversation conv;
+    const TraderTradeResult r2 = Trader_Converse(trader, "Hello", conv, &copper, &items, &reply, record);
+
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+
+    EXPECT_EQ(partialCalls, 0);
+    EXPECT_TRUE(reply.usedFallback);
+    EXPECT_EQ(reply.text, F);
+    EXPECT_FALSE(r1.ok);
+    EXPECT_EQ(r1.reason, "trader refused");
+    EXPECT_FALSE(r2.ok);
+    EXPECT_TRUE(conv.history.empty());
+}
+
+TEST(TraderPartial, SpeechLine) {
+    EXPECT_EQ(Trader_PartialSpeech("greet warm"), "");
+    EXPECT_EQ(Trader_PartialSpeech("greet warm\nHello the"), "Hello the");
+    EXPECT_EQ(Trader_PartialSpeech("greet warm\nHello there.\nsell 3"), "Hello there.");
+    EXPECT_EQ(Trader_PartialSpeech(""), "");
 }
 #endif
