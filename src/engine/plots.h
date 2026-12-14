@@ -151,7 +151,10 @@ struct Part {
     Int3 origin;        // plot cell of the part's origin cell
     uint8_t orient;     // 0..23
     uint8_t material = 0; // shapes: BuildMaterial index
+    uint8_t tint = 0; // (#3726) per-part tint; 0 = none
 };
+static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
+float PartTintFactor(uint8_t tint);
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon

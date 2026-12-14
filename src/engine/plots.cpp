@@ -499,6 +499,12 @@ static Color PartColor(PartType t) {
     }
 }
 
+// (#3726) The colour factor of a part's tint: 0 leaves the colour as it is, each step darkens by 5 percent, down to 25 percent.
+float PartTintFactor(uint8_t t) {
+    if (t == 0) return 1.0f;
+    return std::max(0.25f, 1.0f - 0.05f * (float)t);
+}
+
 // Surface pattern of a part (parts.fs draws it procedurally; the id rides in the vertex colour's alpha).
 enum PartPattern : unsigned char {
     PatConcrete = 0, PatStone, PatMetal, PatGlass, PatDirt, PatTiles, PatPlanks, PatPolished, PatBrick, PatPlaster,
@@ -800,7 +806,7 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(beam, fp);
     out.clear();
-    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material });
+    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
 bool Plot::canPlace(const Part& p) const {
@@ -1379,6 +1385,12 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
         if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
         color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
+        if (pp.tint != 0) { // (#3726) the per-part tint darkens rgb only: the pattern id rides in alpha
+            const float tf = PartTintFactor(pp.tint);
+            color.r = (unsigned char)(color.r * tf);
+            color.g = (unsigned char)(color.g * tf);
+            color.b = (unsigned char)(color.b * tf);
+        }
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
         const bool glassCell = splitGlass && isGlassCell(c);
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
@@ -1918,9 +1930,11 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
+    bool anyTint = false; // (#3726)
+    for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    if (nc > 0 || anyTint) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1930,12 +1944,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    fprintf(f, "%s %d\n", nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    fprintf(f, "%s %d\n", anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
+            else if (anyTint) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -1956,7 +1971,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
         Contraption_SaveFor(*this, f, bodyNetId);
     }
@@ -1966,8 +1981,9 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0; // (#3839 C1e)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0)) return false;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0; // (#3726)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -1999,13 +2015,15 @@ bool PlotSet::load(FILE* f) {
             if (slots && t < 0) { p->parts.push_back(dead); continue; } // a removed part's slot
             if (fscanf(f, " %d %d %d %d", &x, &y, &z, &o) != 4) return false;
             if (materials && fscanf(f, " %d", &m) != 1) return false;
+            int tint = 0; // (#3726) plots11 carries one more number per part: its tint
+            if (hasTint && fscanf(f, " %d", &tint) != 1) return false;
             // Old saves: beams were iron.
             // (#1881) the saved number through the file's palette; a type this build doesn't have keeps its slot, empty
             const PartType type = PartPalette_Map(t);
             if (type == PartType::Count) { p->parts.push_back(dead); continue; }
             if (!materials && IsBeam(type)) m = BuildMaterialForItem("iron_plate");
             // A part that no longer fits still keeps its slot, so the indices after it don't shift.
-            Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1) };
+            Part part{ type, { x, y, z }, (uint8_t)o, (uint8_t)std::clamp(m, 0, BuildMaterialCount() - 1), (uint8_t)std::clamp(tint, 0, 255) };
             if (IsBeam(part.type)) { // beams are single cubes now (#200): the first takes the slot, the rest go on the end
                 std::vector<Part> cubes;
                 Plot::SplitBeam(part, cubes);
@@ -2679,5 +2697,82 @@ TEST(MicroSky, EditVisitsOnlyNearColumns) {
     auto col0 = p.microSkyCache.find(SkyColKey(0, 0));
     ASSERT_NE(col0, p.microSkyCache.end());
     EXPECT_EQ(col0->second.count(5), 1u) << "y = 5 is above cell.y + 1 = 4, so it stays";
+}
+
+TEST(PlotTint, TintRidesSaveAndOldTagsLoadUntinted) {
+    EXPECT_FLOAT_EQ(PartTintFactor(0), 1.0f);
+    EXPECT_FLOAT_EQ(PartTintFactor(1), 0.95f);
+    EXPECT_FLOAT_EQ(PartTintFactor(8), 0.6f);
+    EXPECT_FLOAT_EQ(PartTintFactor(15), 0.25f);
+    EXPECT_FLOAT_EQ(PartTintFactor(200), 0.25f); // past the floor: the darkest step
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 1);
+    p->parts[1].tint = 5;
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    char tag[16] = {};
+    EXPECT_EQ(fscanf(f, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots11");
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(back.plots[0]->parts.size(), 2u);
+    EXPECT_EQ(back.plots[0]->parts[0].tint, 0);
+    EXPECT_EQ(back.plots[0]->parts[1].tint, 5);
+    PlotSet plain; // an untinted set keeps the old tag
+    Plot* q = plain.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(q, nullptr);
+    ASSERT_GE(q->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    FILE* g = UnitTest::ScratchFile();
+    ASSERT_NE(g, nullptr);
+    plain.save(g);
+    rewind(g);
+    EXPECT_EQ(fscanf(g, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots7");
+    rewind(g);
+    PlotSet oldBack;
+    ASSERT_TRUE(oldBack.load(g));
+    fclose(g);
+    ASSERT_EQ(oldBack.plots.size(), 1u);
+    ASSERT_EQ(oldBack.plots[0]->parts.size(), 1u);
+    EXPECT_EQ(oldBack.plots[0]->parts[0].tint, 0);
+}
+
+TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
+    auto pl = std::make_unique<Plot>();
+    pl->id = 4242; // unique: the contraption registry is global
+    ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    pl->parts[0].tint = 5;
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    PlotSet set;
+    set.plots.push_back(std::move(pl));
+    const int before = Contraption_CountFor(set, 77);
+    ASSERT_EQ(before, 1) << "the assembled body is the only registry entry";
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f, 77);
+    fputs("sentinel\n", f); // the file's own section after the plot set
+    fflush(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    char line[256] = {};
+    ASSERT_NE(fgets(line, sizeof line, f), nullptr);
+    EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_FALSE(back.plots[0]->parts.empty());
+    EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
+    Contraption_Disassemble(*back.plots[0], c);
+    fclose(f);
 }
 #endif
