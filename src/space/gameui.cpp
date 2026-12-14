@@ -30,6 +30,7 @@
 #include <map>
 #include "world.h"
 #include "ship.h"
+#include "uipalette.h"
 
 #include "imgui.h"
 #include <string>
@@ -210,6 +211,9 @@ void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
+static ImVec4 UiGood() { return ToImColor(Ui().good); }
+static ImVec4 UiWarn() { return ToImColor(Ui().warn); }
+static ImVec4 UiBad() { return ToImColor(Ui().bad); }
 
 static const char* KindName(ItemKind k) { return k == ItemKind::Tool ? "tool" : k == ItemKind::Block ? "block" : "resource"; }
 
@@ -1164,7 +1168,7 @@ static void DrawCrafting() {
             const ItemDef* id = itemDB.find(in.first);
             const int inv = inventory.count(in.first), all = have(in.first);
             const bool enough = creative || all >= in.second, madeFirst = !enough && plan1.ok; // (#928: crafted from what you carry)
-            ImGui::TextColored(enough ? ImVec4(0.55f, 0.9f, 0.55f, 1.0f) : madeFirst ? ImVec4(0.95f, 0.8f, 0.4f, 1.0f) : ImVec4(0.95f, 0.45f, 0.4f, 1.0f), "  %d %s   (have %d%s)%s", in.second,
+            ImGui::TextColored(enough ? UiGood() : madeFirst ? UiWarn() : UiBad(), "  %d %s   (have %d%s)%s", in.second,
                                id ? id->name.c_str() : in.first.c_str(), all, all > inv ? TextFormat(", %d in chests", all - inv) : "", madeFirst ? "  - made first" : "");
             if (ImGui::IsItemClicked()) { HelpManual_OpenItem(in.first); databaseOpen = true; } // (#826) an ingredient: its page
         }
@@ -1330,7 +1334,7 @@ static void DrawContainer() {
         ImGui::Text("%s", d ? d->name.c_str() : PartName(container.type));
     }
     ImGui::SameLine();
-    if (v.valid) ImGui::TextColored(v.status == MachineStatus::Working ? ImVec4(0.5f, 0.9f, 0.5f, 1.0f) : ImVec4(0.9f, 0.8f, 0.5f, 1.0f), "  %s", MachineStatusName(v.status));
+    if (v.valid) ImGui::TextColored(v.status == MachineStatus::Working ? UiGood() : UiWarn(), "  %s", MachineStatusName(v.status));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
     if (ImGui::Button("Close")) { container.open = false; return; }
     if (const int t = ContainerTier(); t >= 0) { // (#1427 L7d) its tier and voltage on a line of their own (the title row: name, status, Close)
@@ -1686,7 +1690,7 @@ static void DrawSkills() {
     ImGui::TextDisabled("  %.0f / %.0f XP to level %d", into, Skills_XpForLevel(level + 1), level + 1);
     { // (#828) the points on a line of their own (the header ran out of the pane at 1080p)
         const int pts = Skills_PointsFree(st, d.id);
-        ImGui::TextColored(pts > 0 ? ImVec4(0.55f, 0.9f, 0.6f, 1.0f) : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "%d point%s to spend", pts, pts == 1 ? "" : "s");
+        ImGui::TextColored(pts > 0 ? UiGood() : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "%d point%s to spend", pts, pts == 1 ? "" : "s");
         ImGui::SameLine(); ImGui::TextDisabled("   world XP rate %gx", worldXpRate);
     }
     std::string earns;
@@ -2779,6 +2783,16 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     GameUI_Toast("one");
     GameUI_Toast("two");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
+TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 213.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_FLOAT_EQ(UiGood().y, 228.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal);
 }
 
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
