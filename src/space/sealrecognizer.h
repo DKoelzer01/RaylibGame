@@ -30,7 +30,7 @@ struct RingFit {
 };
 
 struct GlyphMatch {
-    std::string sign;        // template name ("flame", "arrow", ...)
+    std::string sign;        // template name ("fire", "arrow", ...)
     float score = 0.0f;      // $P match score 0..1
     Vector2 center{};
     float size = 0.0f;       // bounding-box diagonal
@@ -52,11 +52,10 @@ struct SealAnalysis {
 SealAnalysis AnalyzeSeal(const std::vector<Stroke>& strokes);
 
 // Recognise one glyph (one or more strokes) against the templates. With coreOnly the match is
-// restricted to CoreSigns(): a glyph centred in the core zone can only be a core sign.
+// restricted to SigilSigns(): a glyph centred in the core zone can only be a core sign.
 GlyphMatch RecognizeGlyph(const std::vector<Stroke>& strokes, bool coreOnly = false);
 
-// Names of core signs and modifier signs the templates know.
-const std::vector<std::string>& CoreSigns();      // flame, water, wind, light, earth
+const std::vector<std::string>& SigilSigns(); // the 17 aspect ids of resources/data/aspects.txt
 const std::vector<std::string>& ModifierSigns();  // arrow, orb, line
 
 // Test helper: draw a seal procedurally (ring + signs) the way a player might, with
