@@ -2058,8 +2058,9 @@ bool PlotSet::load(FILE* f) {
             if (fscanf(f, " %15s", tok) == 1 && strcmp(tok, "frame") == 0) {
                 float ex, ey, ez, nx, ny, nz;
                 if (fscanf(f, " %f %f %f %f %f %f", &ex, &ey, &ez, &nx, &ny, &nz) != 6) return false;
-                p->east = { ex, ey, ez };
-                p->north = { nx, ny, nz };
+                const Vector3 e = { ex, ey, ez }, nn = { nx, ny, nz }; // a corrupt frame (NaN, not unit length) keeps the cardinal one
+                const float le = Vector3Length(e), ln = Vector3Length(nn);
+                if (std::isfinite(le) && std::isfinite(ln) && le > 0.5f && le < 1.5f && ln > 0.5f && ln < 1.5f) { p->east = e; p->north = nn; }
             } else {
                 fseek(f, pos, SEEK_SET);
             }
