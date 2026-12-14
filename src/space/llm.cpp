@@ -106,6 +106,7 @@ std::string DevBackendUrl() {
 // Player text is fenced into a prompt slot so it cannot act as instructions (#3105).
 LlmRequest FencedRequest(const LlmRequest& req) {
     LlmRequest safe = req;
+    if (safe.prefenced) return safe; // the caller sanitized the player text; keep the trained wire2 turn (#3105)
     for (LlmMessage& m : safe.messages) {
         if (m.role == "user") m.content = TextSafe_PromptSlot("turn", m.content);
     }
@@ -1148,6 +1149,19 @@ TEST(Llm, TextSafePromptSlotFencesAndCapsPlayerText) {
     const std::string capped = FencedRequest(r2).messages[0].content;
     const std::string body = capped.substr(open.size(), capped.size() - open.size() - close.size());
     EXPECT_EQ(body.size(), TextSafe_MaxBytes(TextKind::Prompt));
+}
+
+TEST(Llm, PrefencedRequestKeepsPlayerFormat) {
+    LlmRequest r;
+    r.persona = "p";
+    r.prefenced = true;
+    r.messages.push_back({"user", "round: 0/3\ndeal: none\nthem: \xc2\xab" "how much?\xc2\xbb"});
+    const LlmRequest f = FencedRequest(r);
+    EXPECT_TRUE(f.prefenced);
+    ASSERT_EQ(f.messages.size(), 1u);
+    EXPECT_EQ(f.messages[0].content, r.messages[0].content);
+    EXPECT_EQ(f.messages[0].content.find("<<<PLAYER"), std::string::npos);
+    EXPECT_EQ(f.messages[0].content.find("<<<END"), std::string::npos);
 }
 
 TEST(Llm, EngineChatMessagesMapsPersonaAndTurns) {
