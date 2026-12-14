@@ -55,6 +55,7 @@ struct DevState {
     bool done = false;
     bool ok = false;
     std::string text, error;
+    std::string partial; // guarded by m
     double ms = 0;
 };
 
@@ -62,6 +63,8 @@ struct PendingEntry {
     LlmRequestId id;
     LlmCallback cb;
     double deadlineSec;
+    std::function<void(const std::string&)> onPartial;
+    std::string lastPartial;
     std::string text;
     bool dev = false;          // false: scripted reply, ready at once; true: the detached thread fills dev
     bool engine = false;       // true: the thread runs the engine runtime; on failure the pump delivers the scripted reply
@@ -293,7 +296,7 @@ bool LlmEngineLoad(std::string* err) {
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
+bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr) {
     static std::mutex mu;
     std::lock_guard<std::mutex> lock(mu);
     if (req.messages.empty()) { *err = "no messages"; return false; }
@@ -344,8 +347,10 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err) {
     if (total > cap) { *err = "prompt too long: " + std::to_string(total) + " tokens > " + std::to_string(cap); return false; }
     if (total + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
+    std::function<void(uint32_t)> onTok;
+    if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -363,6 +368,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
     e.id = id;
     e.cb = std::move(onDone);
     e.deadlineSec = req.deadlineSec;
+    e.onPartial = req.onPartial;
     const std::string url = DevBackendUrl();
     if (!url.empty()) {
         // Dev backend: the blocking call runs on a detached thread; the entry only carries its state.
@@ -405,7 +411,8 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         std::thread([st, reqCopy] {
             std::string text, err;
             const double t0 = SteadyNowSec();
-            const bool ok = LlmEngineRun(reqCopy, &text, &err);
+            std::function<void(const std::string&)> sink = [st](const std::string& s) { std::lock_guard<std::mutex> lock(st->m); st->partial = s; };
+            const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink);
             std::lock_guard<std::mutex> lock(st->m);
             st->ok = ok;
             if (ok) st->text = std::move(text); else st->error = std::move(err);
@@ -442,6 +449,7 @@ void Llm_Pump() {
     // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
     // Llm_Cancel, so it must never run while g_pending is being iterated.
     std::vector<std::pair<LlmCallback, LlmResult>> ready;
+    std::vector<std::pair<std::function<void(const std::string&)>, std::string>> partials;
 
     auto it = g_pending.begin();
     while (it != g_pending.end()) {
@@ -466,6 +474,7 @@ void Llm_Pump() {
         bool done = false, ok = false;
         std::string text;
         std::string error;
+        std::string partial;
         double ms = 0.0;
         {
             std::lock_guard<std::mutex> lock(it->devState->m);
@@ -473,6 +482,7 @@ void Llm_Pump() {
             ok = it->devState->ok;
             text = it->devState->text;
             error = it->devState->error;
+            partial = it->devState->partial;
             ms = it->devState->ms;
         }
 
@@ -502,6 +512,7 @@ void Llm_Pump() {
 
         if (!done) {
             // Not done, not expired: keep it.
+            if (!partial.empty() && partial != it->lastPartial && it->onPartial) { const std::string f = TextSafe_FilterModelOutput(partial); it->lastPartial = f; partials.emplace_back(it->onPartial, f); }
             ++it;
             continue;
         }
@@ -524,6 +535,7 @@ void Llm_Pump() {
     }
 
     // Invoke callbacks after the loop.
+    for (auto& [cb, s] : partials) { if (cb) cb(s); }
     for (auto& [cb, res] : ready) {
         // Model output is untrusted: filter before delivery (#3105).
         if (res.status == LlmStatus::Ok) res.text = TextSafe_FilterModelOutput(res.text);
@@ -935,6 +947,91 @@ TEST(Llm, EngineBackendRunsWhenFlagAndWeights) {
     out.s = text;
     std::string reason;
     EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
+}
+
+// The engine backend streams the whole filtered reply text so far via onPartial; every partial is a prefix
+// of the final text delivered on onDone.
+TEST(Llm, PartialStreamsFromEngineBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    std::vector<std::string> partials;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string& s) { partials.push_back(s); };
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    for (int i = 0; i < 500; ++i) { // the detached thread runs the engine; the pump delivers it
+        Llm_Pump();
+        if (fired) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_TRUE(fired);
+    ASSERT_EQ(status, LlmStatus::Ok);
+    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+}
+
+// onPartial fires only where the backend streams: a scripted reply has no partial, so the request is done
+// in the first pump and the callback must never run.
+TEST(Llm, PartialNeverFiresOnScriptedBackend) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    bool fired = false;
+    bool partialFired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_FALSE(partialFired);
+}
+
+// A cancelled entry is dropped by the pump without any callback: onPartial must not run either.
+TEST(Llm, PartialNeverFiresAfterCancel) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    bool partialFired = false;
+    bool fired = false;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "ok?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.onPartial = [&](const std::string&) { partialFired = true; };
+    const LlmRequestId id = Llm_Submit(r, [&](const LlmResult&) { fired = true; });
+    Llm_Cancel(id);
+    for (int i = 0; i < 500; ++i) { // the detached thread may already be running: wait for the pump to drop the entry
+        Llm_Pump();
+        bool stillPending = false;
+        for (const PendingEntry& e : g_pending) {
+            if (e.id == id) { stillPending = true; break; }
+        }
+        if (!stillPending) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_FALSE(partialFired);
+    EXPECT_FALSE(fired);
 }
 
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
