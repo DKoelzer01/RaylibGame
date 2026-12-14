@@ -7,6 +7,7 @@
 #include "llm/aischema.h"
 #include "llm/aigrammar.h"
 #include "envflag.h"
+#include "trader_prompt.h"
 
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err) {
     std::ifstream f(path);
@@ -48,13 +49,19 @@ bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* e
     return true;
 }
 
+// Price band of one stock item: lo = max(1, price/2), hi = price + price/2 (trader.h header comment).
+static void Trader_StockBand(int64_t priceCopper, int64_t* lo, int64_t* hi) {
+    *lo = priceCopper / 2 < 1 ? 1 : priceCopper / 2;
+    *hi = priceCopper + priceCopper / 2;
+}
+
 // JSON string: item ids are [a-z0-9_] (Trader_LoadStock), so no escape is needed.
 std::string Trader_BuildCtxJson(const TraderRecord& trader) {
     std::string json = "{\"items\":[";
     for (size_t i = 0; i < trader.stock.size(); ++i) {
         const TraderStockEntry& e = trader.stock[i];
-        const int64_t lo = e.priceCopper / 2 < 1 ? 1 : e.priceCopper / 2;
-        const int64_t hi = e.priceCopper + e.priceCopper / 2;
+        int64_t lo = 0, hi = 0;
+        Trader_StockBand(e.priceCopper, &lo, &hi);
         if (i) json += ",";
         json += "{\"id\":\"" + e.item + "\",\"side\":\"sell\",\"qty\":" + std::to_string(e.stock) +
                 ",\"lo\":" + std::to_string(lo) + ",\"hi\":" + std::to_string(hi) + "}";
@@ -185,6 +192,24 @@ std::string Trader_FallbackText() {
     std::string jsonErr;
     if (AiJson_Parse(schema.fallback, &parsed, &jsonErr) && parsed.kind == AiJson::Str) return parsed.s;
     return kTraderReplyFallback;
+}
+
+// Placeholder prompt ctx (#3104): the record has no persona or place data yet; a later slice fills
+// the defaults below from the world. Stock bands reuse Trader_StockBand, the ctx JSON arithmetic.
+TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const std::string& deal) {
+    TraderPromptCtx ctx;
+    ctx.name = trader.name;
+    ctx.trade = "trader"; ctx.temper = "calm"; ctx.honesty = "fair"; ctx.haggle = "fair";
+    ctx.speech = "plain"; ctx.of = "none";
+    // memory stays empty: Trader_BuildSystem renders "none".
+    ctx.place = "the market"; ctx.time = "day 1"; ctx.them = "a customer";
+    ctx.round = round; ctx.maxRounds = 3; ctx.deal = deal;
+    for (const TraderStockEntry& e : trader.stock) {
+        int64_t lo = 0, hi = 0;
+        Trader_StockBand(e.priceCopper, &lo, &hi);
+        ctx.stock.push_back({e.item, static_cast<int>(e.stock), static_cast<int>(lo), static_cast<int>(hi)});
+    }
+    return ctx;
 }
 // One trade ask's LlmRequest (#3104). A failed ctx or grammar build leaves the grammar
 // empty: the engine rejects grammar-less requests and the scripted fallback answers.
@@ -644,5 +669,47 @@ TEST(TraderConverse, TimeoutFallsBack) {
 #else
     RunRefusalCase("sleep 5");
 #endif
+}
+
+TEST(TraderPromptCtx, DefaultsFromRecord) {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(MakeRec2(), 0, "none");
+    EXPECT_EQ(ctx.name, "Otto");
+    EXPECT_EQ(ctx.trade, "trader");
+    EXPECT_EQ(ctx.temper, "calm");
+    EXPECT_EQ(ctx.honesty, "fair");
+    EXPECT_EQ(ctx.haggle, "fair");
+    EXPECT_EQ(ctx.speech, "plain");
+    EXPECT_EQ(ctx.of, "none");
+    EXPECT_TRUE(ctx.memory.empty());
+    EXPECT_EQ(ctx.place, "the market");
+    EXPECT_EQ(ctx.time, "day 1");
+    EXPECT_EQ(ctx.them, "a customer");
+    EXPECT_EQ(ctx.round, 0);
+    EXPECT_EQ(ctx.maxRounds, 3);
+    EXPECT_EQ(ctx.deal, "none");
+    EXPECT_TRUE(ctx.wants.empty());
+    EXPECT_TRUE(ctx.news.empty());
+    ASSERT_EQ(ctx.stock.size(), 2u);
+    EXPECT_EQ(ctx.stock[0].item, "egg");
+    EXPECT_EQ(ctx.stock[0].qty, 32);
+    EXPECT_EQ(ctx.stock[0].lo, 60);
+    EXPECT_EQ(ctx.stock[0].hi, 180);
+    EXPECT_EQ(ctx.stock[1].item, "shears");
+    EXPECT_EQ(ctx.stock[1].qty, 4);
+    EXPECT_EQ(ctx.stock[1].lo, 90);
+    EXPECT_EQ(ctx.stock[1].hi, 270);
+
+    TraderRecord cheap;
+    cheap.name = "Bo";
+    cheap.stock = { {"nail", 1, 5} };
+    const TraderPromptCtx clamped = Trader_PromptCtxFor(cheap, 2, "sell egg 1 1");
+    EXPECT_EQ(clamped.name, "Bo");
+    EXPECT_EQ(clamped.round, 2);
+    EXPECT_EQ(clamped.deal, "sell egg 1 1");
+    ASSERT_EQ(clamped.stock.size(), 1u);
+    EXPECT_EQ(clamped.stock[0].item, "nail");
+    EXPECT_EQ(clamped.stock[0].qty, 5);
+    EXPECT_EQ(clamped.stock[0].lo, 1);
+    EXPECT_EQ(clamped.stock[0].hi, 1);
 }
 #endif
