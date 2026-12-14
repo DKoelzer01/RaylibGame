@@ -20,15 +20,17 @@ sha() {
 mkdir -p "$tmp/fix/w/sub"
 printf 'alpha' > "$tmp/fix/w/a.bin"
 printf 'beta' > "$tmp/fix/w/sub/b.bin"
+printf 'gamma' > "$tmp/fix/w/ad.rba"
 
 sha_a="$(sha "$tmp/fix/w/a.bin")"
 sha_b="$(sha "$tmp/fix/w/sub/b.bin")"
+sha_ad="$(sha "$tmp/fix/w/ad.rba")"
 
 cat > "$tmp/manifest.txt" <<EOF
 # c
 
 schema 1
-adapter x y
+adapter w/ad.rba $sha_ad
 file w/a.bin $sha_a
 file w/sub/b.bin $sha_b
 EOF
@@ -46,7 +48,7 @@ cases=$((cases + 1))
 rm -rf "$tmp/target1"
 mkdir -p "$tmp/target1"
 if bash "$SCRIPT" --base-url "$url" "$tmp/manifest.txt" "$tmp/target1" > /dev/null 2>&1; then
-  if [ "$(cat "$tmp/target1/w/a.bin")" = "alpha" ] && [ "$(cat "$tmp/target1/w/sub/b.bin")" = "beta" ]; then
+  if [ "$(cat "$tmp/target1/w/a.bin")" = "alpha" ] && [ "$(cat "$tmp/target1/w/sub/b.bin")" = "beta" ] && [ "$(cat "$tmp/target1/w/ad.rba")" = "gamma" ]; then
     echo "ok   fetch-good"
   else
     echo "FAIL fetch-good (content mismatch)"
@@ -80,6 +82,7 @@ mkdir -p "$tmp/target3/w/sub"
 printf 'alpha' > "$tmp/fix/w/a.bin"
 cp "$tmp/fix/w/a.bin" "$tmp/target3/w/a.bin"
 cp "$tmp/fix/w/sub/b.bin" "$tmp/target3/w/sub/b.bin"
+cp "$tmp/fix/w/ad.rba" "$tmp/target3/w/ad.rba"
 if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest.txt" "$tmp/target3" > /dev/null 2>&1; then
   echo "ok   check-present"
 else
@@ -142,9 +145,9 @@ fi
 cases=$((cases + 1))
 rm -rf "$tmp/target8"
 mkdir -p "$tmp/target8"
-printf '# c\r\n\r\nschema 1\r\nadapter x y\r\nfile w/a.bin %s\r\nfile w/sub/b.bin %s\r\n' "$sha_a" "$sha_b" > "$tmp/manifest-crlf.txt"
+printf '# c\r\n\r\nschema 1\r\nadapter w/ad.rba %s\r\nfile w/a.bin %s\r\nfile w/sub/b.bin %s\r\n' "$sha_ad" "$sha_a" "$sha_b" > "$tmp/manifest-crlf.txt"
 if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-crlf.txt" "$tmp/target8" > /dev/null 2>&1; then
-  if [ "$(cat "$tmp/target8/w/a.bin")" = "alpha" ] && [ "$(cat "$tmp/target8/w/sub/b.bin")" = "beta" ]; then
+  if [ "$(cat "$tmp/target8/w/a.bin")" = "alpha" ] && [ "$(cat "$tmp/target8/w/sub/b.bin")" = "beta" ] && [ "$(cat "$tmp/target8/w/ad.rba")" = "gamma" ]; then
     echo "ok   crlf"
   else
     echo "FAIL crlf (content mismatch)"
@@ -153,6 +156,19 @@ if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-crlf.txt" "$tmp/target8" > /d
 else
   echo "FAIL crlf (exit code)"
   fails=$((fails + 1))
+fi
+
+# Case 9: adapter-missing (adapter file absent, --check must fail)
+cases=$((cases + 1))
+rm -rf "$tmp/target9"
+mkdir -p "$tmp/target9/w/sub"
+cp "$tmp/fix/w/a.bin" "$tmp/target9/w/a.bin"
+cp "$tmp/fix/w/sub/b.bin" "$tmp/target9/w/sub/b.bin"
+if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest.txt" "$tmp/target9" > /dev/null 2>&1; then
+  echo "FAIL adapter-missing (should have failed)"
+  fails=$((fails + 1))
+else
+  echo "ok   adapter-missing"
 fi
 
 echo "test_fetch_weights: $cases cases, $fails failures"
