@@ -2924,6 +2924,15 @@ void TickMark() { // accumulate the time since the previous mark, then advance
 
 // #747 census: where the CPU tick's cost goes. Read-only counts; one EnvFlag read here.
 bool gFluidCensus = EnvFlag("RAYLIBGAME_FLUID_CENSUS");
+constexpr int kCensusRing = 100; // (#747) ticks of census counts kept in the ring
+enum : int { kRoleBed = 0, kRoleInterior = 1, kRoleSurface = 2, kRoleFilling = 3, kRoleDraining = 4 }; // (#747) role of a changed cell
+// (#747) The fill each brick had when the census last saw it, in a side table: a Brick member cost 4 KiB a brick with the
+// census off. Allocated only while RAYLIBGAME_FLUID_CENSUS is on. The key is the brick's address, which a later brick can
+// reuse, so an entry also holds its brick's coordinates (a mismatch counts as "no previous fill"), and CensusCollect prunes
+// entries not refreshed for kCensusPrevKeep ticks (their brick is gone or long asleep).
+struct CensusPrevEntry { int bi, bj, bk; long long stamp; std::array<uint8_t, B3> fill; };
+std::unordered_map<const Brick*, CensusPrevEntry> gCensusPrev;
+constexpr long long kCensusPrevKeep = 600; // ticks an entry may go unrefreshed before the prune drops it
 struct FluidCensus {
     long long ticks, processed, ringOnly, lodSkipped, farSkipped;
     long long clsSolid, clsDry, clsNoFlow, clsSteady, clsSettled, clsDeepCalm, clsThin, clsOther;
@@ -2933,7 +2942,10 @@ struct FluidCensus {
     long long stable1, stable10, stable40;             // (#747) wet bricks at streak >= 1, >= 10, >= 40 ticks
     long long stable1Flow, stable10Flow, stable40Flow; // of those, the ones with a nonzero flow vector
     long long stable1Film, stable10Film, stable40Film; // of those, the ones with any film cell (0 < fill < FilmMinFill)
-    void Reset() { *this = FluidCensus{}; }
+    long long roleChanged[5]; // (#747) changed cells by role
+    long long ringProc[kCensusRing], ringS1[kCensusRing], ringS10[kCensusRing], ringS40[kCensusRing]; // (#747) per-tick stable counts
+    int ringPos = 0, ringN = 0; // (#747) ring write position and entries written so far
+    void Reset() { *this = FluidCensus{}; gCensusPrev.clear(); }
 };
 FluidCensus gCensus{};
 
@@ -3204,15 +3216,36 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
         for (int16_t e : v) if (e != 0) return false;
         return true;
     };
+    long long tS1 = 0, tS10 = 0, tS40 = 0; // (#747) this tick's stable-brick counts, for the ring
     for (int k : list) {
         Brick* b = slots[k];
         // Its cells: how many of the brick's 4096 are solid, wet, dry, and of the dry ones how many touch water.
         long long nSolid = 0, nWet = 0, nDry = 0, nDryWetNb = 0, nActive = 0;
+        CensusPrevEntry* prevE = nullptr; // the fill the census saw last, if this very brick was seen
+        { auto pit = gCensusPrev.find(b); if (pit != gCensusPrev.end() && pit->second.bi == b->bi && pit->second.bj == b->bj && pit->second.bk == b->bk) prevE = &pit->second; }
         for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
             const int i = Idx(x, y, z);
             const bool solid = b->flags[i] & kSolid;
             const bool wet = !solid && b->fill[i] > 0;
             if (solid) ++nSolid; else if (wet) ++nWet; else ++nDry;
+            // (#747) a non-solid cell whose fill changed since the census last saw it: which role the change plays.
+            // Wet = non-solid and fill > 0; at z == B-1 there is no above, at z == 0 no below.
+            if (!solid && prevE) {
+                const uint8_t now = b->fill[i], prev = prevE->fill[i];
+                if (now != prev) {
+                    if (prev > 0 && now == 0) ++gCensus.roleChanged[kRoleDraining];
+                    else if (prev == 0 && now > 0) ++gCensus.roleChanged[kRoleFilling];
+                    else {
+                        const bool lidded = z + 1 < B && (b->flags[i + B * B] & kSolid) != 0; // solid above: confined, however full
+                        const bool wetAbove = z + 1 < B && (b->flags[i + B * B] & kSolid) == 0 && b->fill[i + B * B] > 0;
+                        const bool wetBelow = z > 0 && (b->flags[i - B * B] & kSolid) == 0 && b->fill[i - B * B] > 0;
+                        if (lidded) ++gCensus.roleChanged[kRoleInterior];
+                        else if (z + 1 >= B || !wetAbove) ++gCensus.roleChanged[kRoleSurface];
+                        else if (z == 0 || !wetBelow) ++gCensus.roleChanged[kRoleBed];
+                        else ++gCensus.roleChanged[kRoleInterior];
+                    }
+                }
+            }
             bool nbWet = false;
             for (int fc = 0; fc < 6 && !nbWet; ++fc) { // a face's neighbour cell: in this brick, or across the edge in the next one
                 const int nx = x + d[fc][0], ny = y + d[fc][1], nz = z + d[fc][2];
@@ -3225,6 +3258,9 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
             if (!wet && !solid && nbWet) ++nDryWetNb;
             if (wet || nbWet) ++nActive;
         }
+        if (!prevE) prevE = &gCensusPrev[b]; // (#747) this tick's fill is the next tick's prev
+        prevE->bi = b->bi; prevE->bj = b->bj; prevE->bk = b->bk; prevE->stamp = gCensus.ticks;
+        std::copy(b->fill.begin(), b->fill.end(), prevE->fill.begin());
         gCensus.cellsSolid += nSolid; gCensus.cellsWet += nWet; gCensus.cellsDry += nDry;
         gCensus.cellsDryWetNb += nDryWetNb; gCensus.cellsActive += nActive; gCensus.cellsTotal += B3;
         // The active cells of a brick, as five buckets: nothing awake, a puddle, a pool, a channel, a basin's worth.
@@ -3255,9 +3291,9 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
             const int filmUnits = WaterField::FilmMinFill(); // named filmUnits: filmMin is taken at 3180 in this scope
             bool hasFilm = false;
             for (int i = 0; i < B3 && !hasFilm; ++i) if (!(b->flags[i] & kSolid) && b->fill[i] > 0 && b->fill[i] < filmUnits) hasFilm = true;
-            if (b->censusStreak >= 1) { ++gCensus.stable1; if (hasFlow) ++gCensus.stable1Flow; if (hasFilm) ++gCensus.stable1Film; }
-            if (b->censusStreak >= 10) { ++gCensus.stable10; if (hasFlow) ++gCensus.stable10Flow; if (hasFilm) ++gCensus.stable10Film; }
-            if (b->censusStreak >= 40) { ++gCensus.stable40; if (hasFlow) ++gCensus.stable40Flow; if (hasFilm) ++gCensus.stable40Film; }
+            if (b->censusStreak >= 1) { ++gCensus.stable1; ++tS1; if (hasFlow) ++gCensus.stable1Flow; if (hasFilm) ++gCensus.stable1Film; }
+            if (b->censusStreak >= 10) { ++gCensus.stable10; ++tS10; if (hasFlow) ++gCensus.stable10Flow; if (hasFilm) ++gCensus.stable10Film; }
+            if (b->censusStreak >= 40) { ++gCensus.stable40; ++tS40; if (hasFlow) ++gCensus.stable40Flow; if (hasFilm) ++gCensus.stable40Film; }
         }
         // What kind of brick it is (GUESS: first match wins), the solid rock and the dry one before the flow ones.
         if (nSolid == B3) { ++gCensus.clsSolid; continue; }
@@ -3292,6 +3328,15 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
         if (maxDepth < 0.05) { ++gCensus.clsThin; continue; }
         ++gCensus.clsOther;
     }
+    // (#747) this tick's processed count and stable counts into the ring of the last kCensusRing ticks.
+    gCensus.ringProc[gCensus.ringPos] = (long long)list.size();
+    gCensus.ringS1[gCensus.ringPos] = tS1;
+    gCensus.ringS10[gCensus.ringPos] = tS10;
+    gCensus.ringS40[gCensus.ringPos] = tS40;
+    gCensus.ringPos = (gCensus.ringPos + 1) % kCensusRing;
+    if (gCensus.ringN < kCensusRing) ++gCensus.ringN;
+    if (gCensus.ticks % kCensusPrevKeep == 0) // drop the entries of bricks not seen for a while (erased or long asleep)
+        for (auto it = gCensusPrev.begin(); it != gCensusPrev.end();) it = it->second.stamp + kCensusPrevKeep <= gCensus.ticks ? gCensusPrev.erase(it) : std::next(it);
 }
 
 // One census block on stdout (#747): printf only, no locks, every share guarded against a zero divisor (ticks,
@@ -3321,6 +3366,17 @@ void FluidCensusPrint(const char* label) {
            pct((double)gCensus.stable1, (double)gCensus.processed), pct((double)gCensus.stable1Flow, (double)gCensus.processed), pct((double)gCensus.stable1Film, (double)gCensus.processed),
            pct((double)gCensus.stable10, (double)gCensus.processed), pct((double)gCensus.stable10Flow, (double)gCensus.processed), pct((double)gCensus.stable10Film, (double)gCensus.processed),
            pct((double)gCensus.stable40, (double)gCensus.processed), pct((double)gCensus.stable40Flow, (double)gCensus.processed), pct((double)gCensus.stable40Film, (double)gCensus.processed));
+    { // (#747) role shares over the changed cells; stable shares over the ring's ringN entries.
+        const long long roleSum = gCensus.roleChanged[0] + gCensus.roleChanged[1] + gCensus.roleChanged[2] + gCensus.roleChanged[3] + gCensus.roleChanged[4];
+        printf("  roles (%% of changed cells): bed %6.1f interior %6.1f surface %6.1f filling %6.1f draining %6.1f  changed %lld\n",
+               pct((double)gCensus.roleChanged[kRoleBed], (double)roleSum), pct((double)gCensus.roleChanged[kRoleInterior], (double)roleSum),
+               pct((double)gCensus.roleChanged[kRoleSurface], (double)roleSum), pct((double)gCensus.roleChanged[kRoleFilling], (double)roleSum),
+               pct((double)gCensus.roleChanged[kRoleDraining], (double)roleSum), roleSum);
+        long long sProc = 0, s1 = 0, s10 = 0, s40 = 0; // sums of the last ringN ticks
+        for (int t = 0; t < gCensus.ringN; ++t) { sProc += gCensus.ringProc[t]; s1 += gCensus.ringS1[t]; s10 += gCensus.ringS10[t]; s40 += gCensus.ringS40[t]; }
+        printf("  stable fill last %d ticks (%% of processed): >=1 %6.1f >=10 %6.1f >=40 %6.1f\n", gCensus.ringN,
+               pct((double)s1, (double)sProc), pct((double)s10, (double)sProc), pct((double)s40, (double)sProc));
+    }
 }
 
 // (#747) A ring brick the tick need not pack: fresh stats say no wet and no solid cell (any write since the
@@ -3577,12 +3633,17 @@ std::unique_ptr<Site> BenchScene(bool lake, int bricks = kbenchN * kbenchN) {
     return site;
 }
 constexpr int kCanalLen = 6, kCanalWide = 2; // 6 x 2 bricks of 4 m = 24 x 8 m (#747)
+constexpr int kSteadySettle = 100; // (#747) ticks the steady scene runs before the census counts and the bench times
+// (#747) The sink deletes only while its fill is above this, and the source forces its column to 255 every substep. A sink target
+// far below the channel's fill (64) drained 3.4% of the water in the settle and 10.1% in the next 300 ticks; 253 (just under the
+// full cells upstream) holds it to 0.03% and 0.08% (headless -O1, measured over targets 64, 200, 235, 245, 250, 253).
+constexpr uint8_t kSteadySinkTarget = 253;
 // (#747) Steady-flow bench scene, built like BenchScene: no world, no window, no GPU. Canal (river = false):
 // the west 2 columns (bi < 2) wet rows 1..12 at fill 255, the rest dry - the head drives an eastward flow.
 // River (river = true): each column's channel brick (bj == bi % 2) wet rows 1..8 at 255, the rest dry.
 // structures: one structure brick per row at bi == 3 - cells z 0..7 forced solid (fill 0), open cells
 // z 8..15 wet at 255. The fill loop runs z 0..B-1, so the open cells z 8..15 do end up wet.
-std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
+std::unique_ptr<Site> BenchCanalScene(bool river, bool structures, bool steady = false) {
     auto site = std::make_unique<Site>();
     site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
     Site& s = *site;
@@ -3609,6 +3670,31 @@ std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
                             if (z < 8) { up->flags[i] |= kSolid; up->fill[i] = 0; }
                             else if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
                         }
+            if (steady) {
+                // Wall the channel: outer cells solid, interior open and full
+                for (int z = 0; z < B; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) {
+                            int i = Idx(x, y, z);
+                            if (z == 0 || z >= 11 || y == 0 || y == 15 || (x == 0 && bi == 0) || (x == 15 && bi == 5)) {
+                                up->flags[i] |= kSolid; up->fill[i] = 0; up->target[i] = 0;
+                            } else {
+                                up->flags[i] = kDug; up->fill[i] = 255; up->target[i] = 0;
+                            }
+                        }
+                // Source at the west end
+                if (bi == 0)
+                    for (int z = 1; z <= 10; ++z) {
+                        int i = Idx(1, 8, z);
+                        up->flags[i] = kSource | kStatic; up->target[i] = up->fill[i] = 255;
+                    }
+                // Sink at the east end
+                if (bi == 5)
+                    for (int z = 1; z <= 10; ++z) {
+                        int i = Idx(14, 8, z);
+                        up->flags[i] = kSource | kStatic | kSink; up->target[i] = kSteadySinkTarget; up->fill[i] = 255;
+                    }
+            }
             bs[bi][bj] = up.get();
             s.bricks[Key(bi, bj, 0)] = std::move(up);
         }
@@ -3890,7 +3976,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     return res;
 }
 
-Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures) {
+Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures, bool steady) {
     Fluid::SteadyBenchResult res;
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
@@ -3899,9 +3985,21 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear();
-        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0);
+        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0, steady);
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
+        if (steady) { // (#747) settle: the prefilled scene finds its equilibrium before anything is counted or timed
+            const long long v0 = BenchVolume(*sp);
+            for (int t = 0; t < kSteadySettle; ++t) { // no CpuSlotTableClear() inside a tick loop (#747)
+                for (auto& kv : sp->bricks) kv.second->changed = false;
+                cpuEvapTick = 0;
+                CpuTick(3);
+            }
+            gCensus.Reset(); // counters, ring and prev table; the streaks live on the bricks
+            for (auto& kv : sp->bricks) { kv.second->censusHash = 0; kv.second->censusStreak = 0; }
+            printf("bench: cpu-fluid steady: settle %d ticks, water %.3f -> %.3f m^3\n", kSteadySettle,
+                   (double)v0 * WaterField::CellVolume() / 255.0, (double)BenchVolume(*sp) * WaterField::CellVolume() / 255.0);
+        }
         const long long start = BenchVolume(*sp);
         if (r == 0) res.volumeStart = (double)start * WaterField::CellVolume() / 255.0;
         int awake = 0;
@@ -3916,7 +4014,9 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
             awakeSum += awake; awake = 0; ++ticksRun;
         }
         const long long end = BenchVolume(*sp);
-        if (end != start) massOk = false;
+        if (steady && gFluidCensus) FluidCensusPrint("steady"); // the window after the settle only (the census was reset at its start)
+        if (steady) { if (std::abs(end - start) * 20 > start) massOk = false; }
+        else { if (end != start) massOk = false; }
         if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0;
         CpuSlotTableClear();
         sites.pop_back();
@@ -6030,6 +6130,115 @@ TEST(FluidSteadyBench, SamplingLeavesStateHashUnchanged) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
+TEST(FluidSteadyBench, SteadySceneWallsItsChannelAndPlacesSourceAndSink) {
+    // (#747) steady scene: walls, source, sink
+    {
+        std::unique_ptr<Site> scene = BenchCanalScene(false, false, true);
+        Site& s = *scene;
+        // Source brick: Key(0,0,0)
+        auto it0 = s.bricks.find(Key(0, 0, 0));
+        ASSERT_NE(it0, s.bricks.end());
+        Brick* b0 = it0->second.get();
+        int srcCount = 0;
+        for (int z = 1; z <= 10; ++z) {
+            int i = Idx(1, 8, z);
+            EXPECT_TRUE(b0->flags[i] & kSource) << "source cell z=" << z;
+            EXPECT_EQ(b0->target[i], 255);
+            EXPECT_EQ(b0->fill[i], 255);
+            if (b0->flags[i] & kSource) ++srcCount;
+            EXPECT_FALSE(b0->flags[i] & kSink);
+        }
+        // Count total kSource cells in the brick
+        int totalSrc = 0;
+        for (int i = 0; i < B3; ++i) if (b0->flags[i] & kSource) ++totalSrc;
+        EXPECT_EQ(totalSrc, 10);
+        // Sink brick: Key(5,0,0)
+        auto it5 = s.bricks.find(Key(5, 0, 0));
+        ASSERT_NE(it5, s.bricks.end());
+        Brick* b5 = it5->second.get();
+        int totalSink = 0;
+        for (int i = 0; i < B3; ++i) if (b5->flags[i] & kSink) ++totalSink;
+        EXPECT_EQ(totalSink, 10);
+        for (int z = 1; z <= 10; ++z) {
+            int i = Idx(14, 8, z);
+            EXPECT_TRUE(b5->flags[i] & kSink) << "sink cell z=" << z;
+            EXPECT_EQ(b5->target[i], kSteadySinkTarget);
+            EXPECT_EQ(b5->fill[i], 255);
+        }
+        // Interior brick: Key(1,0,0)
+        auto it1 = s.bricks.find(Key(1, 0, 0));
+        ASSERT_NE(it1, s.bricks.end());
+        Brick* b1 = it1->second.get();
+        { int i = Idx(8, 8, 5); EXPECT_TRUE(b1->flags[i] & kDug); EXPECT_EQ(b1->fill[i], 255); }
+        { int i = Idx(8, 0, 5); EXPECT_TRUE(b1->flags[i] & kSolid); }
+        { int i = Idx(8, 8, 11); EXPECT_TRUE(b1->flags[i] & kSolid); }
+        { int i = Idx(8, 8, 0); EXPECT_TRUE(b1->flags[i] & kSolid); }
+    }
+    // Non-steady: zero kSource and kSink cells
+    {
+        std::unique_ptr<Site> scene = BenchCanalScene(false, false);
+        for (auto& kv : scene->bricks) {
+            for (int i = 0; i < B3; ++i) {
+                EXPECT_FALSE(kv.second->flags[i] & kSource);
+                EXPECT_FALSE(kv.second->flags[i] & kSink);
+            }
+        }
+    }
+    // RunSteadyBench with steady=true passes massOk
+    {
+        CpuSlotTableClear();
+        gCpuSlots = false; gCpuLod = false;
+        EXPECT_TRUE(Fluid::RunSteadyBench(false, 20, 1, 0, true).massOk);
+        gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+    }
+}
+
+// (#747) The steady scene's source creates and its sink deletes in balance; the census counts the changed cells per role
+// over the last 100 ticks, after the settle (printed per tick: a measurement first, an assertion only where the numbers hold).
+TEST(FluidSteadyBench, SteadyFlowHoldsItsVolumeAndChangesOnlyInsideTheFullChannel) {
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    CpuSlotTableClear();
+    std::unique_ptr<Site> scene = BenchCanalScene(false, false, true); // 12 bricks, nbr wired, ready and active
+    Site* sp = scene.get(); // the unique_ptr is moved into sites below: keep the raw pointer
+    sp->index = (int)sites.size();
+    sites.push_back(std::move(scene));
+    long long v200 = 0, tail[5] = { 0, 0, 0, 0, 0 }, prev[5] = { 0, 0, 0, 0, 0 };
+    for (int t = 0; t < kSteadySettle + 300; ++t) {
+        for (auto& kv : sp->bricks) { kv.second->changed = false; kv.second->active = true; kv.second->idle = 0; }
+        CpuTick(3);
+        // No CpuSlotTableClear() here: it zeroes cpuTickNo but not the bricks' cpuSlotNeeded, so from the second tick on
+        // every brick reads as "already added this tick" and the list stays empty (a frozen, uncounted scene).
+        if (t == kSteadySettle - 1) { // the settle ends: counters, ring and streaks start afresh, as the bench does
+            gCensus.Reset();
+            for (auto& kv : sp->bricks) { kv.second->censusHash = 0; kv.second->censusStreak = 0; }
+        }
+        if (t < kSteadySettle) continue;
+        if (t == kSteadySettle + 199) v200 = BenchVolume(*sp);
+        if (t >= kSteadySettle + 200) {
+            long long d[5];
+            for (int k = 0; k < 5; ++k) { d[k] = gCensus.roleChanged[k] - prev[k]; tail[k] += d[k]; }
+            printf("steady-tail t=%d changed/role: bed %lld interior %lld surface %lld filling %lld draining %lld\n", t, d[0], d[1], d[2], d[3], d[4]);
+        }
+        for (int k = 0; k < 5; ++k) prev[k] = gCensus.roleChanged[k];
+    }
+    const long long v300 = BenchVolume(*sp);
+    printf("steady-tail total (ticks 200-299): bed %lld interior %lld surface %lld filling %lld draining %lld; volume %lld -> %lld (255 per full cell)\n",
+           tail[0], tail[1], tail[2], tail[3], tail[4], v200, v300);
+    EXPECT_GT(v200, 0) << "the channel is wet at tick 200";
+    EXPECT_GT(v300, 0) << "the channel is wet at tick 300";
+    EXPECT_LE(std::llabs(v300 - v200) * 20, v200) << "the source creates and the sink deletes in balance over the last 100 ticks";
+    // Measured (headless -O1, 100 settle + 300 ticks, sink target 253): the channel is walled, lidded and full, so it has no free
+    // surface: every change is interior (~1020 cells/tick, a flicker inside the flowing full channel), volume -0.03% over the
+    // last 100 ticks. (With the sink at 64 the lid row counted as "surface" and the volume fell 10%.)
+    EXPECT_GT(tail[kRoleInterior], 0) << "the flowing full channel keeps changing cell fills in the tail";
+    EXPECT_EQ(tail[kRoleSurface], 0) << "a lidded, full channel has no free surface";
+    EXPECT_EQ(tail[kRoleFilling] + tail[kRoleDraining], 0) << "no cell fills from or drains to zero";
+    EXPECT_EQ(gCensus.ringN, kCensusRing);
+    EXPECT_EQ(gCensus.ticks, 300) << "every tick after the settle ran the census (a dead tick loop would show here)";
+    gFluidCensus = false; gCensus.Reset(); gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
 TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
     // (#747) the path line: "[fluid] path=cpu" for the CPU kernel, printed once however often it is asked.
     FILE* tmp = std::tmpfile();
@@ -6521,6 +6730,84 @@ TEST(FluidCensus, StableFillStreakCountsAPoolAtRest) {
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 
+// (#747) role buckets: the rig of the streak test with only the west brick wet (a dam break), so cells do change fill.
+TEST(FluidCensus, RoleBucketsCountCellsThatChangeFill) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = (bi == 0 ? 255 : 0); // dam break: only the west brick holds water, so its cells change
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    for (int t = 0; t < 45; ++t) {
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->changed = false; bs[bi]->active = true; bs[bi]->idle = 0; }
+        CpuTick(3);
+    }
+    EXPECT_EQ(gCensus.ticks, 45);
+    EXPECT_GT(gCensus.roleChanged[kRoleFilling], 0);
+    EXPECT_EQ(gCensus.ringN, 45);
+    long long s1 = 0, s40 = 0; // the ring's sums over its 45 entries (45 < kCensusRing)
+    for (int t = 0; t < 45; ++t) { s1 += gCensus.ringS1[t]; s40 += gCensus.ringS40[t]; }
+    EXPECT_EQ(s1, gCensus.stable1);
+    EXPECT_EQ(s40, gCensus.stable40);
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747) A column under a lid is confined: a change at its top cell (nothing wet above it, but solid) is interior, not surface.
+// One brick, every open cell from z = 10 up made solid (the lid) and the rest full; one cell under the lid is emptied by hand, so
+// the water around it has to refill it. Without the lidded case that top cell counted as "surface".
+TEST(FluidCensus, LiddedColumnChangesCountAsInteriorNotSurface) {
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    auto up = std::make_unique<Brick>(); up->bi = 0;
+    ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+    for (int z = 0; z < B; ++z) for (int y = 0; y < B; ++y) for (int x = 0; x < B; ++x) {
+        const int i = Idx(x, y, z);
+        if (z >= 10) { up->flags[i] |= kSolid; up->fill[i] = 0; }
+        else if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+    }
+    Brick* b = up.get(); s.bricks[Key(0, 0, 0)] = std::move(up);
+    b->ready = true; b->active = true;
+    const int hole = Idx(8, 8, 9);
+    ASSERT_FALSE(b->flags[hole] & kSolid) << "the cell under the lid is open";
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    gFluidCensus = true; gCensus.Reset();
+    sites.push_back(std::move(site));
+    auto tick = [&] { b->changed = false; b->active = true; b->idle = 0; CpuTick(3); };
+    tick(); tick(); // the first tick has no previous fill to compare with
+    b->fill[hole] = 100; b->cpuDirty = true; // a hand edit: the census sees it as a change on the next tick too
+    for (int t = 0; t < 10; ++t) tick();
+    const long long changed = gCensus.roleChanged[kRoleBed] + gCensus.roleChanged[kRoleInterior] + gCensus.roleChanged[kRoleSurface]
+                            + gCensus.roleChanged[kRoleFilling] + gCensus.roleChanged[kRoleDraining];
+    EXPECT_GT(changed, 0);
+    EXPECT_GT(gCensus.roleChanged[kRoleInterior], 0);
+    EXPECT_EQ(gCensus.roleChanged[kRoleSurface], 0) << "every wet cell here has a lid or water above it";
+    gFluidCensus = false;
+    gCensus.Reset();
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+// (#747) The census's previous fill lives in a side table, not in the Brick: 4 KiB a brick with the census off (the first cut
+// kept it as a member). sizeof(Brick) on the 64-bit builds is its pre-#4165 size.
+constexpr size_t kBrickBytesBeforeCensusPrev = 34816; // bytes: the Brick of staging before the member was added (64-bit)
+TEST(FluidCensus, BrickCarriesNoCensusPrevFill) {
+    if (sizeof(void*) != 8) GTEST_SKIP() << "the size is the 64-bit layout's";
+    EXPECT_EQ(sizeof(Brick), (size_t)kBrickBytesBeforeCensusPrev);
+}
+
 // (#747) A change to a settled pool: the pool at rest reaches a streak of 10, one changed cell (upload) moves water and breaks it.
 TEST(FluidCensus, PourOnAPoolBreaksItsStableStreak) {
     auto site = std::make_unique<Site>();
@@ -6631,6 +6918,52 @@ TEST(FluidOneFanOut, PersistentPathStateHashUnchangedByTheSwitch) {
     EXPECT_EQ(off[0], on[0]) << "the fused fan-out changes no cell on the persistent tick path";
     EXPECT_EQ(off[1], 0u) << "the old path runs no fused tick";
     EXPECT_GT(on[1], 0u) << "the switch ran fused ticks";
+}
+
+// (#747 cheap win 3) RAYLIBGAME_FLUID_FLAG_FIXUP defers the apply pass's flag and wet-mask writes to a per-slot flush.
+// Within EACH tick path (the old per-tick one and the persistent slot table) the state hash after 30 ticks must not
+// depend on the switch; the two paths are never compared to each other (they differ by design).
+TEST(FluidStateHash, FlagFixupLeavesTheStateHashUnchangedOnBothPaths) {
+    auto setSwitch = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_FLAG_FIXUP", v);
+#else
+        setenv("RAYLIBGAME_FLUID_FLAG_FIXUP", v, 1);
+#endif
+    };
+    const char* prev = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP");
+    const std::string saved = prev ? prev : "0"; // the default is off
+    auto run = [&](bool persistent, const char* sw) {
+        setSwitch(sw);
+        gCpuSlots = persistent; gCpuLod = false; cpuEvapTick = 0;
+        auto site = std::make_unique<Site>();
+        Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        Brick* bs[3];
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255; // the lake
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        // The pour: a block of water above the floor of brick 1, so it falls and spreads into the neighbours.
+        for (int z = 8; z < 12; ++z) for (int y = 8; y < 12; ++y) for (int x = 4; x < 8; ++x)
+            if (!(bs[1]->flags[Idx(x, y, z)] & kSolid)) bs[1]->fill[Idx(x, y, z)] = 255;
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+        for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+        const uint64_t h = Fluid::StateHash();
+        gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+        return h;
+    };
+    const uint64_t h0 = run(false, "0"), h0Start = run(false, "0");
+    EXPECT_EQ(h0, h0Start) << "the rig is deterministic (else the off/on comparison means nothing)";
+    EXPECT_EQ(run(false, "1"), h0) << "old tick path: the switch changed the state";
+    const uint64_t p0 = run(true, "0");
+    EXPECT_EQ(run(true, "1"), p0) << "persistent tick path: the switch changed the state";
+    setSwitch(saved.c_str());
 }
 
 TEST(FluidLockstepFoci, SamePlayersInDifferentOrderPickTheSameFociAndHashEqual) {
@@ -6764,8 +7097,8 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
-        "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT",
-        "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
+        "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
         "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
