@@ -3561,7 +3561,7 @@ constexpr int kCanalLen = 6, kCanalWide = 2; // 6 x 2 bricks of 4 m = 24 x 8 m (
 // River (river = true): each column's channel brick (bj == bi % 2) wet rows 1..8 at 255, the rest dry.
 // structures: one structure brick per row at bi == 3 - cells z 0..7 forced solid (fill 0), open cells
 // z 8..15 wet at 255. The fill loop runs z 0..B-1, so the open cells z 8..15 do end up wet.
-std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
+std::unique_ptr<Site> BenchCanalScene(bool river, bool structures, bool steady = false) {
     auto site = std::make_unique<Site>();
     site->origin = { 0, 0, 0 }; site->e = { 1, 0, 0 }; site->n = { 0, 0, 1 }; site->u = { 0, 1, 0 };
     Site& s = *site;
@@ -3588,6 +3588,31 @@ std::unique_ptr<Site> BenchCanalScene(bool river, bool structures) {
                             if (z < 8) { up->flags[i] |= kSolid; up->fill[i] = 0; }
                             else if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
                         }
+            if (steady) {
+                // Wall the channel: outer cells solid, interior open and full
+                for (int z = 0; z < B; ++z)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x) {
+                            int i = Idx(x, y, z);
+                            if (z == 0 || z >= 11 || y == 0 || y == 15 || (x == 0 && bi == 0) || (x == 15 && bi == 5)) {
+                                up->flags[i] |= kSolid; up->fill[i] = 0; up->target[i] = 0;
+                            } else {
+                                up->flags[i] = kDug; up->fill[i] = 255; up->target[i] = 0;
+                            }
+                        }
+                // Source at the west end
+                if (bi == 0)
+                    for (int z = 1; z <= 10; ++z) {
+                        int i = Idx(1, 8, z);
+                        up->flags[i] = kSource | kStatic; up->target[i] = up->fill[i] = 255;
+                    }
+                // Sink at the east end
+                if (bi == 5)
+                    for (int z = 1; z <= 10; ++z) {
+                        int i = Idx(14, 8, z);
+                        up->flags[i] = kSource | kStatic | kSink; up->target[i] = 64; up->fill[i] = 255;
+                    }
+            }
             bs[bi][bj] = up.get();
             s.bricks[Key(bi, bj, 0)] = std::move(up);
         }
@@ -3869,7 +3894,7 @@ Fluid::CpuBenchResult Fluid::RunCpuBench(bool lake, int ticks, int repeats, int 
     return res;
 }
 
-Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures) {
+Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeats, int structures, bool steady) {
     Fluid::SteadyBenchResult res;
     if (ticks < 1) ticks = 1;
     if (repeats < 1) repeats = 1;
@@ -3878,7 +3903,7 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
     int ticksRun = 0;
     for (int r = 0; r < repeats; ++r) {
         CpuSlotTableClear();
-        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0);
+        std::unique_ptr<Site> scene = BenchCanalScene(river, structures != 0, steady);
         Site* sp = scene.get();
         sites.push_back(std::move(scene));
         const long long start = BenchVolume(*sp);
@@ -3895,7 +3920,8 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
             awakeSum += awake; awake = 0; ++ticksRun;
         }
         const long long end = BenchVolume(*sp);
-        if (end != start) massOk = false;
+        if (steady) { if (std::abs(end - start) * 20 > start) massOk = false; }
+        else { if (end != start) massOk = false; }
         if (r + 1 == repeats) res.volumeEnd = (double)end * WaterField::CellVolume() / 255.0;
         CpuSlotTableClear();
         sites.pop_back();
@@ -5960,6 +5986,69 @@ TEST(FluidSteadyBench, SamplingLeavesStateHashUnchanged) {
     EXPECT_TRUE(r.massOk) << "the steady bench conserved its water";
     EXPECT_EQ(r.ms.size(), (size_t)5);
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
+TEST(FluidSteadyBench, SteadySceneWallsItsChannelAndPlacesSourceAndSink) {
+    // (#747) steady scene: walls, source, sink
+    {
+        std::unique_ptr<Site> scene = BenchCanalScene(false, false, true);
+        Site& s = *scene;
+        // Source brick: Key(0,0,0)
+        auto it0 = s.bricks.find(Key(0, 0, 0));
+        ASSERT_NE(it0, s.bricks.end());
+        Brick* b0 = it0->second.get();
+        int srcCount = 0;
+        for (int z = 1; z <= 10; ++z) {
+            int i = Idx(1, 8, z);
+            EXPECT_TRUE(b0->flags[i] & kSource) << "source cell z=" << z;
+            EXPECT_EQ(b0->target[i], 255);
+            EXPECT_EQ(b0->fill[i], 255);
+            if (b0->flags[i] & kSource) ++srcCount;
+            EXPECT_FALSE(b0->flags[i] & kSink);
+        }
+        // Count total kSource cells in the brick
+        int totalSrc = 0;
+        for (int i = 0; i < B3; ++i) if (b0->flags[i] & kSource) ++totalSrc;
+        EXPECT_EQ(totalSrc, 10);
+        // Sink brick: Key(5,0,0)
+        auto it5 = s.bricks.find(Key(5, 0, 0));
+        ASSERT_NE(it5, s.bricks.end());
+        Brick* b5 = it5->second.get();
+        int totalSink = 0;
+        for (int i = 0; i < B3; ++i) if (b5->flags[i] & kSink) ++totalSink;
+        EXPECT_EQ(totalSink, 10);
+        for (int z = 1; z <= 10; ++z) {
+            int i = Idx(14, 8, z);
+            EXPECT_TRUE(b5->flags[i] & kSink) << "sink cell z=" << z;
+            EXPECT_EQ(b5->target[i], 64);
+            EXPECT_EQ(b5->fill[i], 255);
+        }
+        // Interior brick: Key(1,0,0)
+        auto it1 = s.bricks.find(Key(1, 0, 0));
+        ASSERT_NE(it1, s.bricks.end());
+        Brick* b1 = it1->second.get();
+        { int i = Idx(8, 8, 5); EXPECT_TRUE(b1->flags[i] & kDug); EXPECT_EQ(b1->fill[i], 255); }
+        { int i = Idx(8, 0, 5); EXPECT_TRUE(b1->flags[i] & kSolid); }
+        { int i = Idx(8, 8, 11); EXPECT_TRUE(b1->flags[i] & kSolid); }
+        { int i = Idx(8, 8, 0); EXPECT_TRUE(b1->flags[i] & kSolid); }
+    }
+    // Non-steady: zero kSource and kSink cells
+    {
+        std::unique_ptr<Site> scene = BenchCanalScene(false, false);
+        for (auto& kv : scene->bricks) {
+            for (int i = 0; i < B3; ++i) {
+                EXPECT_FALSE(kv.second->flags[i] & kSource);
+                EXPECT_FALSE(kv.second->flags[i] & kSink);
+            }
+        }
+    }
+    // RunSteadyBench with steady=true passes massOk
+    {
+        CpuSlotTableClear();
+        gCpuSlots = false; gCpuLod = false;
+        EXPECT_TRUE(Fluid::RunSteadyBench(false, 20, 1, 0, true).massOk);
+        gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+    }
 }
 
 TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
