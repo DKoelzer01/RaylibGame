@@ -1,12 +1,12 @@
 # Water lockstep netcode plan (#333)
 
-Next lockstep steps for CPU water in MP. Rulings (user 2026-12-12): D1 MP runs the CPU water sim on every machine (GPU sim dropped). D5 a lagging machine is resynced from the host up to 3x/min, then messaged and removed; no lite-water. D6 far-skip (#3757) and quiet bricks (#3756) stay ON in MP with shared deterministic foci (PR #4013: RAYLIBGAME_LOCKSTEP_SHARED_SKIPS snaps foci to a 0.25 m lattice, QuantisedFoci fluid.cpp:2873 - all peers get the same FarSkip set). D7 no factory lockstep: the factory stays host-run; its water effects are tick-stamped actions.
+Next lockstep steps for CPU water in MP. Rulings (user 2026-12-12): D1 MP runs the CPU water sim on every machine (GPU sim dropped). D5 a lagging machine is resynced from the host up to 3x/min, then messaged and removed; no lite-water. D6 far-skip (#3757) and quiet bricks (#3756) stay ON in MP with shared deterministic foci: the focus list is every player's position at a stamped tick, not the local player's (user ruling 2026-12-12). PR #4013 (lockstep: far-skip and LOD on quantised sorted shared foci) snaps foci to a 0.25 m lattice (RAYLIBGAME_LOCKSTEP_SHARED_SKIPS, QuantisedFoci fluid.cpp:2874), so peers compute the same FarSkip set from the same foci; the position feed is not designed here (see open questions). D7 no factory lockstep: the factory stays host-run; its water effects are tick-stamped actions.
 
 ## (a) Tick-stamped fluid clock
 
-- Host owns the clock: stamp its fluid tick into a periodic server->client FluidStamp {fluidTick, fluidHash} (~1/s + on join; kNetProtocol bump; reserve only when code lands.
+- Host owns the clock: stamp its fluid tick into a periodic server->client FluidStamp {fluidTick, fluidHash} (~1/s + on join; kNetProtocol bump; reserve only when code lands).
 - Client keeps a fluid tick counter; on stamp T it steps until counter==T. Catch-up runs missed ticks back-to-back, each tick exactly SubstepScale() substeps (fluid.cpp:97) - unchanged, so state stays bit-identical; a lagging client runs more ticks per frame. Cap per frame like kMaxCatchUp (fluid.cpp:85); ahead: wait.
-- Ticks are never dropped (unlike TicksDue's 0.1 s cap, never used in MP): can't keep up -> resync (c), D5. Join/resync: the stamp carries tick + host grid origin; client calls Fluid::LockstepAnchor() (fluid.cpp:4422), then steps to it.
+- Ticks are never dropped (unlike TicksDue, fluid.cpp:89, which carries at most 0.1 s of unspent time and runs off frame time; the stamped clock does not use it): can't keep up -> resync (c), D5. Join/resync: the stamp carries tick + host grid origin; client calls Fluid::LockstepAnchor() (fluid.cpp:4422), then steps to it.
 
 ## (b) Fluid::StateHash exchange schedule
 
@@ -49,3 +49,8 @@ Next lockstep steps for CPU water in MP. Rulings (user 2026-12-12): D1 MP runs t
 
 - The wire has sim ticks (60 Hz: MsgWelcome/MsgPong.serverTick, netproto.h:169) but no fluid tick (40 Hz grid); dropped steps diverge the sim clocks: the stamp is a new field/message, not a redesign.
 - Bandwidth: full-body resync vs a changed-region list; the section ring (#3652) tracks changed sections locally and could bound it.
+- Stamp rate: a client steps only up to the last stamp, and stamps come ~1/s, so between stamps it either stalls or runs on its own clock. Pick one before step 2; it sets how far ahead of a stamp a client may run.
+- Sim clock: `gSimTick` drops steps under load (`kSimMaxSteps` = 6, `gSimDropped`, simclock.h:14-25, #2734), so two machines can reach the same stamp at different sim times. Net sessions need no drops or a deterministic re-anchor. This is ours to design (Planner ruling 2026-12-12) and is not in steps 1-7.
+- CrustLava timing reads the wall clock (`GetTime()`, per the 2026-12-12 plan note on Z:); it must run on fluid ticks in net sessions before StateHash can agree. Not in steps 1-7.
+- Input delay: the Planner's D3 (4 ticks, input barrier on the server) is not in this design; the stamp here is a clock, not a barrier. Decide whether actions need the barrier before step 3.
+- Focus feed: the every-player positions behind the D6 shared foci are not designed here (see the D6 ruling above).
