@@ -758,6 +758,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
 - D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
 - Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
+- Trader reply speed (user, 2026-12-13 22:10, #3104): short, warm, streamed. Replies capped at ~40-48 tokens, the model kept warm from load (no cold first token in a conversation), words streamed onto the screen as they decode, deadline ~4 s; final numbers after an -O3 measurement on the PC under a quiet slot.
+- Trained adapters (user, 2026-12-13 22:10, #3104): runtime LoRA adapter loading is built now (an adapter parameter on masked generation, a manifest entry), not an offline merge into the base, so one shared base with per-class adapters is the design from the first trader on.
 
 ## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
 The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
