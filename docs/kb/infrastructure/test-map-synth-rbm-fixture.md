@@ -8,10 +8,10 @@ sources: ["src/engine/llm/llm_synth.cpp:Synth_Gguf", "src/engine/llm/llm_convert
 paths: [src/engine/llm/llm_synth.cpp, src/engine/llm/llm_convert.cpp, src/engine/llm/llm_model.cpp, src/engine/llm/llm_train.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 6ceede8a kb-llm-infra-cards-3893j
+verified: 2026-12-14 3a987eda kb-llm-infra-cards-3893j
 status: draft
 ---
-Synth_Rbm(seed, out, err) (llm_convert.h, defined in llm_synth.cpp) is Synth_Gguf then Rbm_ConvertGguf. Standard setup: Synth_Rbm, then Rbm_Parse(data, size, true, file, err) (llm_format.h), then Llm_ModelLoad(file, model, err).
+Synth_Rbm(seed, out, err) (llm_convert.h, defined in llm_synth.cpp) is Synth_Gguf then Rbm_ConvertGguf. Standard setup: Synth_Rbm, then Rbm_Parse(data, size, verifyData, file, err) (llm_format.h; the trainer test passes true, the model tests false), then Llm_ModelLoad(file, model, err).
 
 The shape is seed-independent: Synth_Gguf hard-codes the dimensions (two layers, GQA - fewer kv heads than heads - and a small vocab); the seed only changes the weight bytes. Seed 7 is the adapter and trainer standard: LlmLora.RbaRoundTrip pairs Synth_Rbm(7) with Synth_Rba(7, 2); LlmTrain.ForwardMatchesTokenLoop and LlmModel.ScaleKeysLoadAndFfnDerive load Synth_Rbm(7); aievalgen.cpp builds its adapter pair on seed 7. Seed 1 serves the model, forward and scheduler fixtures.
 

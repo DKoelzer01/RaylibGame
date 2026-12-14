@@ -7,7 +7,7 @@ topics: [llm, adapters, trader, training, data-pipeline]
 sources: ["src/engine/llm/llm_adapter.h", "src/engine/llm/llm_lora.cpp", "src/engine/llm/llm_adapter.cpp", "tools/llm/rbmconvert.cpp", "tools/llm/llmrun.cpp", "resources/ai/evals/README.md", "docs/notes/decisions.md", "docs/project/design/model-runtime.md"]
 paths: [src/engine/llm/llm_adapter.h, tools/llm/rbmconvert.cpp, tools/llm/llmrun.cpp]
 confidence: code-verified
-verified: 2026-12-14 6ceede8a kb-llm-infra-cards-3893j
+verified: 2026-12-14 3a987eda kb-llm-infra-cards-3893j
 status: draft
 ---
 **The repo carries the consumers, not the finished training.** The trader adapter pipeline is split: data generation and production training run outside the repo, and the repo holds the runtime, the validator and grammar twins, the converter, the eval tools and an unfinished in-repo trainer skeleton (below).
