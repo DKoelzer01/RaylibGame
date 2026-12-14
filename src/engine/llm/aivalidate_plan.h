@@ -17,4 +17,4 @@ struct PlanCtx {
     int sizeBudget = 0;
 };
 bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reason);
-void Ai_ClampPlanHints(PlanHints* hints, const PlanCtx& ctx);  // defined in a later chunk of this batch: do NOT define it here
+void Ai_ClampPlanHints(PlanHints* hints, const PlanCtx& ctx);

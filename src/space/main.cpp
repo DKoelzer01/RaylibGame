@@ -650,7 +650,7 @@ int main(int argc, char** argv)
     int benchFluidCpuBricks = 36; // target awake bricks (#747)
     bool benchFluidCpuAsleep = false; // --bench-fluid-cpu-asleep [TICKS=600] [REPEATS=3] [STILL=0|1] (#747): the asleep-scene CPU bench, headless
     int benchFluidCpuAsleepStill = 0; // the STILL argument: 1 runs the asleep-still scene (no ripple), 0 the rippled one
-    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
+    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river, 3: canal steady (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
     int benchFluidSteadyTicks = 600, benchFluidSteadyRepeats = 1;
     int benchFluidSteadyStructures = 0; // 1: the scene's structure bricks (#747)
     bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
@@ -1044,8 +1044,8 @@ int main(int argc, char** argv)
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuAsleepStill = atoi(argv[i + 3]);
         }
-        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river") {
-            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : 1;
+        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river" || std::string(argv[i]) == "--bench-fluid-cpu-canal-steady") {
+            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : std::string(argv[i]) == "--bench-fluid-cpu-canal-steady" ? 3 : 1;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidSteadyTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidSteadyRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidSteadyStructures = atoi(argv[i + 3]);
@@ -1482,8 +1482,8 @@ int main(int argc, char** argv)
     if (benchFluidSteady) {
         if (benchFluidSteadyTicks < 1) benchFluidSteadyTicks = 1;
         if (benchFluidSteadyRepeats < 1) benchFluidSteadyRepeats = 1;
-        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
-        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
+        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures, benchFluidSteady == 3);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 3 ? "canal-steady" : benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
         double sum = 0.0; for (double x : r.ms) sum += x;
         printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);

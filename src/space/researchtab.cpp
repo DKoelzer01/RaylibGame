@@ -61,6 +61,25 @@ bool ResearchTab_TestNodeCenter(const std::string& id, Vector2& center) {
     return true;
 }
 
+namespace {
+// (#3770) checklist header: met count and need.
+std::string MilestoneGateSummary(int mt, const ResearchState& st) {
+    const TierMilestone* m = ResearchGate_Milestone(mt);
+    if (!m) return "";
+    if (!ResearchGate_TierGatesOnMilestones(mt)) return TextFormat("Tier %d milestone", mt);
+    int met = 0;
+    const bool core = ResearchGate_CoreDone(st, mt);
+    for (int l = 0; l < (int)m->lines.size(); ++l) {
+        bool ok = st.milestoneDone.count({ mt, l }) > 0;
+        for (const MilestoneOption& o : m->lines[l].options) if (o.kind == "core" && core) ok = true;
+        if (ok) ++met;
+    }
+    return TextFormat("Tier %d milestones: %d of %d met (%d needed)", mt, met, (int)m->lines.size(), ResearchGate_MilestoneNeed(mt));
+}
+// (#3770) track tag.
+std::string MilestoneTrackTag(const MilestoneLine& l) { return l.track == "TEC" ? "" : "[" + l.track + "] "; }
+} // namespace
+
 void ResearchTab_Draw() {
     drawnCenters.clear();
     if (Research_Nodes().empty()) Research_Load();
@@ -200,8 +219,9 @@ void ResearchTab_Draw() {
         ImGui::PopID();
     }
     ImGui::Spacing();
-    const int mt = std::clamp(tier < 3 ? 3 : tier, 3, 7 + (ResearchGate_Milestone(8) ? 1 : 0)); // the milestone the team works on (research from tier 3)
-    ImGui::Text("Tier %d milestone", mt);
+    int mt = tier < 3 ? 3 : tier; // switched tier: its own
+    if (!(ResearchGate_TierGatesOnMilestones(mt) && ResearchGate_Milestone(mt))) mt = std::clamp(mt, 3, 7 + (ResearchGate_Milestone(8) ? 1 : 0));
+    ImGui::Text("%s", MilestoneGateSummary(mt, st).c_str());
     ImGui::Separator();
     int core = 0, coreDone = 0;
     for (const ResearchNode& n : Research_Nodes()) if (n.tier == mt && n.core) { ++core; coreDone += st.Done(n.id); }
@@ -210,7 +230,7 @@ void ResearchTab_Draw() {
     if (const TierMilestone* m = ResearchGate_Milestone(mt))
         for (int l = 0; l < (int)m->lines.size(); ++l) {
             const bool done = st.milestoneDone.count({ mt, l }) > 0;
-            const std::string text = m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text;
+            const std::string text = MilestoneTrackTag(m->lines[l]) + (m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
             if (done) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "[x] %s", text.c_str());
             else ImGui::Text("[ ] %s", text.c_str());
         }
@@ -267,5 +287,21 @@ TEST(ResearchTab, AClickQueuesAndUnqueuesOnlyWhatTheTeamMaySee) {
     Teams_Reset();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+TEST(ResearchTab, MilestoneGateSummaryCountsASwitchedTierAndTagsTracks) {
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n    milestone | deliver coal 20 | x\n    milestone | build lab_node | y\n    milestone | deliver coal 5 | z | MAG\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(1);
+    ASSERT_TRUE(m != nullptr) << "a milestones-switched tier 1 has a milestone";
+    ASSERT_EQ((int)m->lines.size(), 3);
+    EXPECT_EQ(MilestoneTrackTag(m->lines[0]), "") << "TEC is the default: no tag";
+    EXPECT_EQ(MilestoneTrackTag(m->lines[2]), "[MAG] ");
+    ResearchState st;
+    st.milestoneDone.insert({ 1, 1 });
+    EXPECT_EQ(MilestoneGateSummary(1, st), "Tier 1 milestones: 1 of 3 met (2 needed)");
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steel | - | text\n    milestone | deliver steel_plate 50 | x\n", error)) << error;
+    EXPECT_EQ(MilestoneGateSummary(3, ResearchState{}), "Tier 3 milestone") << "a tasks tier names only its tier";
+    ASSERT_TRUE(ResearchGate_LoadMilestones()) << "the shipped tiers are back";
 }
 #endif

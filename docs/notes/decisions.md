@@ -1473,6 +1473,22 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
   flow meter keep working (#3650).
 
+## Water: CPU fluid speed direction after the system review (user, 2026-12-13 ~19:20-19:45 CST, #747, #674; review `Z:\claude-media\notes\water\2026-12-13-fluid-system-review.md`)
+
+- **Steady skipping is a flux-holding freeze:** whole brick column stacks freeze with their stored boundary fluxes and
+  an integer debt ledger (exact mass, lockstep-safe, default-off switch), after "flowing" is split from "changed".
+  This replaces a freeze on unchanged fill, which never fires on flowing water. An approximate freeze is acceptable if
+  mass stays exact, it saves at least 15% and the drain curve stays within 5% of the unfrozen sim. The column-interior
+  skip stays bit-identical.
+- **No layered pools/columns/cells model:** "We had this previously and it did not work well. We could revisit it if
+  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. (The
+  review also advises against 4x4x4 cube tiles inside bricks, since a column is the independent unit, and against a 3D
+  velocity solver. These are recommendations, not user rulings.)
+- **No reserved worker threads for fluid:** the shared job pool stays. Fix fluid jobs queueing behind chunk jobs another
+  way (counters first).
+- **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
+  together. Speed work is judged by that scene set.
+
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
 - **T7-T9 are milestone tiers** in the phase I-II shape: 5 milestones per route per tier, any 4 open the next tier.

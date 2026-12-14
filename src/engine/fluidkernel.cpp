@@ -36,6 +36,7 @@ namespace {
 constexpr uint32_t SOLID = 1u, SOURCE = 2u, DUG = 8u, SINK = 16u;
 constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
+bool gFlagFixup = false; // (#747 cheap win 3) flag fix-up split; RAYLIBGAME_FLUID_FLAG_FIXUP=1 turns it on
 bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
@@ -55,6 +56,21 @@ inline float H(float f) {
     return f;
 }
 inline Vec4 H(Vec4 v) { return { H(v.x), H(v.y), H(v.z), H(v.w) }; }
+
+// (#747 cheap win 3) Flag fix-up split: entry (local << 3) | tag; tag 0 = changed (g.flags |= 1u), 1 = wet
+// (markWet's gmask bit), 2 + face = wake edge (g.flags |= 1u << (1 + face)). One thread per slot (RunPass's
+// i += parts split), so thread_local is race-free.
+thread_local std::vector<uint16_t> tFlagFixup;
+inline void pushFlagFixup(int local, int tag) { tFlagFixup.push_back((uint16_t)((local << 3) | (uint32_t)tag)); }
+void FlushFlagFixup(Grid& g, int slot) {
+    for (const uint16_t e : tFlagFixup) {
+        const int local = e >> 3, tag = e & 7;
+        if (tag == 0) g.flags[slot] |= 1u;
+        else if (tag == 1) g.gmask[(size_t)slot * 6 + g.gcur * 2 + (local >> 11)] |= 1u << ((local >> 6) & 31);
+        else g.flags[slot] |= 1u << (1 + (tag - 2));
+    }
+    tFlagFixup.clear();
+}
 
 struct Pass {
     Grid& g;
@@ -800,7 +816,7 @@ struct Pass {
                 && (!p.evaporate || f == 0 || f >= p.minSpread[kind])
                 && (!p.filmEvap || f == 0 || f >= p.filmEvapUnits); // film evaporation (#3681) reaches past minSpread
             if (quiet) {
-                if (f > 0) markWet(slot, local);
+                if (f > 0) { if (gFlagFixup) pushFlagFixup(local, 1); else markWet(slot, local); }
                 return;
             }
             int nf = colApply(gi, c, inKind, bl, pb, ab, pa);
@@ -814,9 +830,9 @@ struct Pass {
             // Changed against the cell before this substep (A, as the face rules compare), not after the vertical pass: water
             // that only fell inside a brick left it unflagged, so the unpack skipped it and the fall was lost (#680: the leak
             // test's sim volume fell 103 -> 55 m^3 in 60 s with nothing reaching the channel).
-            if (F(outC[gi]) != (uint32_t)nf) g.flags[slot] |= 1u;
+            if (F(outC[gi]) != (uint32_t)nf) { if (gFlagFixup) pushFlagFixup(local, 0); else g.flags[slot] |= 1u; }
             outC[gi] = Pack((uint32_t)nf, (fl & 31u) | (kind << 5), c);
-            if (nf > 0) markWet(slot, local);
+            if (nf > 0) { if (gFlagFixup) pushFlagFixup(local, 1); else markWet(slot, local); }
             return;
         }
         float mine[4];
@@ -827,7 +843,7 @@ struct Pass {
             && mine[0] == 0.0f && mine[1] == 0.0f && mine[2] == 0.0f && mine[3] == 0.0f;
         if (quiet) {
             g.faceP[gi] = Vec4{};
-            if (f > 0) markWet(slot, local);
+            if (f > 0) { if (gFlagFixup) pushFlagFixup(local, 1); else markWet(slot, local); }
             return;
         }
         float myScale = -1.0f; // computed when a face first needs them (#669)
@@ -841,7 +857,7 @@ struct Pass {
             bool pN; int face;
             const int gn = neighbour(slot, x, y, z, dx, dy, 0, pN, face);
             if (gn < 0) {
-                if (f >= p.minSpread[kind] && !(fl & SOURCE) && rests(slot, x, y, z, c)) g.flags[slot] |= 1u << (1 + face);
+                if (f >= p.minSpread[kind] && !(fl & SOURCE) && rests(slot, x, y, z, c)) { if (gFlagFixup) pushFlagFixup(local, 2 + face); else g.flags[slot] |= 1u << (1 + face); }
                 continue;
             }
             const float a = mine[k];
@@ -882,9 +898,9 @@ struct Pass {
         else if (p.evaporate && nf > 0 && nf < p.minSpread[kind] && moving == 0u && onGround(slot, x, y, z)) nf = nf <= 2 ? 0 : nf - 1; // resting films dry up (#454)
         const uint32_t old = outC[gi];
         const uint32_t res = Pack((uint32_t)nf, (fl & 31u) | (kind << 5), c);
-        if (F(old) != (uint32_t)nf) g.flags[slot] |= 1u;
+        if (F(old) != (uint32_t)nf) { if (gFlagFixup) pushFlagFixup(local, 0); else g.flags[slot] |= 1u; }
         outC[gi] = res;
-        if (nf > 0) markWet(slot, local);
+        if (nf > 0) { if (gFlagFixup) pushFlagFixup(local, 1); else markWet(slot, local); }
     }
     // The dry-cell skip (#747): this substep's groups that hold water. A slot's cells run on one thread: no atomics.
     void markWet(int slot, int local) const { g.gmask[(size_t)slot * 6 + g.gcur * 2 + (local >> 11)] |= 1u << ((local >> 6) & 31); }
@@ -915,6 +931,7 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
                     if ((on >> grp) & 1ull)
                         for (int local = grp * 64; local < grp * 64 + 64; ++local) ps.cell(slot, local);
             }
+            if (gFlagFixup) FlushFlagFixup(g, slot); // (#747 cheap win 3) this slot's deferred writes; its cells ran on this thread
             if (t) busy[i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0; // ns -> ms
         }
     };
@@ -1017,6 +1034,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     }
     static const bool quarter = EnvFlag("FLUID_COL_QUARTER");
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+    gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) default off: the old path is the reference
     gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
@@ -1038,6 +1056,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         Params grp[4];
         for (int j = 0; j < m; ++j) { grp[j] = p0; beforeSubstep(k0 + j, grp[j]); }
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
+        gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) read per group like gApplyFast
         gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per group like gApplyFast: Pass::fall reads it
         PhaseBarrier bar(W);
 
@@ -1184,6 +1203,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
                                 if ((on >> grp2) & 1ull)
                                     for (int local = grp2 * 64; local < grp2 * 64 + 64; ++local) ps.cell(slot, local);
                         }
+                        if (gFlagFixup) FlushFlagFixup(g, slot); // (#747 cheap win 3) the fused runner's apply pass owns its slot on this thread too
                         if (t) busy[(size_t)(ph + 4) * listN + i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0;
                     }
                 });
@@ -1421,6 +1441,81 @@ TEST(FluidKernel, ApplyFastIsBitIdentical) {
             ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
             ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
             ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
+}
+
+// (#747 cheap win 3) flag fix-up split identity: identical grids after 60 substeps, RAYLIBGAME_FLUID_FLAG_FIXUP=0 vs =1, column and face modes, DamBreak rig.
+TEST(FluidKernel, FlagFixupSplitIsBitIdentical) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setApplyFast = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_FLAG_FIXUP";
+    const std::string saved = getenv(name) ? getenv(name) : "0"; // the default is off: the old path is the reference
+    auto runRig = [name, &setApplyFast](bool fast, bool columns) -> Grid {
+        setApplyFast(name, fast ? "1" : "0");
+        Params p = WaterParams();
+        p.evaporate = true;
+        p.filmEvap = true; // films of 10..19 units (past minSpread, under filmEvapUnits) must still evaporate
+        p.columns = columns;
+        Grid g = DamBreak(3, true);
+        for (int z = 12; z < 16; ++z) for (int y = 4; y < 12; ++y) for (int x = 2; x < 6; ++x) g.a[Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 3; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) g.a[(size_t)1 * 4096 + Idx(x, y, z)] = Cell(255);
+        for (int z = 1; z < 16; ++z) for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, z)] = Cell(0, kSolidFlag);
+        for (int y = 0; y < 16; ++y) for (int x = 4; x < 16; ++x) g.a[(size_t)2 * 4096 + Idx(x, y, 1)] = Cell(12); // a uniform film at rest (a lone film would spread first)
+        g.b = g.a;
+        RunSubsteps(g, p, 60);
+        return g;
+    };
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool columns = mode == 0;
+        const Grid off = runRig(false, columns);
+        const Grid on = runRig(true, columns);
+        setApplyFast(name, saved.c_str()); // off is the default
+        const char* m = columns ? "col." : "face.";
+        ASSERT_EQ(off.a[(size_t)2 * 4096 + Idx(10, 8, 1)] & 255u, 0u) << m << "the seeded film evaporated (else the rig is vacuous)";
+        bool anyWet = false; for (uint32_t w : off.gmask) anyWet |= w != 0u; // brick 0 is a full lake: every substep marks its groups
+        EXPECT_TRUE(anyWet) << m << "the wet mask was written (else the rig is vacuous)";
+        ASSERT_EQ(on.a, off.a) << m << "a";
+        ASSERT_EQ(on.b, off.b) << m << "b";
+        ASSERT_EQ(on.pr, off.pr) << m << "pr";
+        ASSERT_EQ(on.carry, off.carry) << m << "carry";
+        ASSERT_EQ(on.flags, off.flags) << m << "flags";
+        ASSERT_EQ(on.gmask, off.gmask) << m << "gmask";
+        for (size_t i = 0; i < off.faceP.size(); ++i) {
+            ASSERT_EQ(on.faceP[i].x, off.faceP[i].x) << m << "faceP[" << i << "].x";
+            ASSERT_EQ(on.faceP[i].y, off.faceP[i].y) << m << "faceP[" << i << "].y";
+            ASSERT_EQ(on.faceP[i].z, off.faceP[i].z) << m << "faceP[" << i << "].z";
+            ASSERT_EQ(on.faceP[i].w, off.faceP[i].w) << m << "faceP[" << i << "].w";
+        }
+    }
+}
+
+TEST(FluidKernel, FlagFixupDeferralMatchesDirectWrites) {
+    // (#747 cheap win 3) deferred writes flush to exactly the bits the old direct writes set: every local
+    // 0..4095, every tag (0 changed, 1 wet, 2..7 = faces 0..5), every gcur.
+    Grid g; g.resize(1);
+    for (int gcur = 0; gcur < 3; ++gcur) {
+        g.gcur = gcur;
+        for (int tag = 0; tag < 8; ++tag) {
+            uint32_t ef = 0u, ew[2] = { 0u, 0u };
+            for (int local = 0; local < 4096; ++local) {
+                if (tag == 0) ef = 1u;
+                else if (tag == 1) ew[local >> 11] |= 1u << ((local >> 6) & 31);
+                else ef |= 1u << (1 + (tag - 2));
+            }
+            g.flags[0] = 0u; g.gmask[(size_t)gcur * 2] = 0u; g.gmask[(size_t)gcur * 2 + 1] = 0u;
+            tFlagFixup.clear();
+            for (int local = 0; local < 4096; ++local) pushFlagFixup(local, tag);
+            FlushFlagFixup(g, 0);
+            ASSERT_EQ(g.flags[0], ef) << "gcur " << gcur << " tag " << tag;
+            ASSERT_EQ(g.gmask[(size_t)gcur * 2], ew[0]) << "tag " << tag;
+            ASSERT_EQ(g.gmask[(size_t)gcur * 2 + 1], ew[1]) << "tag " << tag;
         }
     }
 }
