@@ -2,12 +2,13 @@
 # Kinds don't mix: a fluid flows only into empty cells or cells of its own kind (oil rests on water).
 # id | name | colour r,g,b (sRGB) | opacity | glow (emissive) | viscosity (sideways flow = difference / this; water 5) |
 #   min spread (films thinner than this /255 m stay put) | bucket item and count (- 0: the water bucket)
-water     | Water     | 40,90,160   | 0.6  | 0.0 | 5  | 10 | - 0
-crude_oil | Crude oil | 26,20,15    | 0.97 | 0.0 | 9  | 16 | crude_oil 4
+# tint (optional, #4179): per-channel absorption r,g,b and the foam colour r,g,b (water.fs); a line without them keeps the defaults 0.7,0.28,0.2 and 0.7,0.78,0.8
+water     | Water     | 40,90,160   | 0.6  | 0.0 | 5  | 10 | - 0 | 0.7,0.28,0.2 | 0.7,0.78,0.8
+crude_oil | Crude oil | 26,20,15    | 0.97 | 0.0 | 9  | 16 | crude_oil 4 | 0.7,0.28,0.2 | 0.7,0.78,0.8
 # (#1254) Alchemy's essence spilled into the world: one kind for every aspect (the aspect lives on its tank, phial or pipe
 # run, and a spill loses it). Reserved: outlets don't pour it yet (sparks instead) until Fluid::Take removes it there. Nothing to scoop.
-essence   | Essence   | 205,190,255 | 0.5  | 0.6 | 4  | 8  | - 0
+essence   | Essence   | 205,190,255 | 0.5  | 0.6 | 4  | 8  | - 0 | 0.7,0.28,0.2 | 0.7,0.78,0.8
 # (#1469) Lava: slow and viscous (a tenth of water's sideways rate), glowing, opaque. Appended last: saves and the GPU kind table
 # index by position. No bucket yet (a lava bucket needs its item); heat damage, the lava + water -> obsidian rule and generated
 # lava bodies follow in #1469.
-lava      | Lava      | 255,92,20   | 0.98 | 1.0 | 50 | 40 | lava_bucket 1
+lava      | Lava      | 255,92,20   | 0.98 | 1.0 | 50 | 40 | lava_bucket 1 | 0.7,0.28,0.2 | 0.7,0.78,0.8

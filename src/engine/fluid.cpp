@@ -4187,7 +4187,7 @@ int Fluid::SourceCount() {
     return n;
 }
 
-// fluids.txt: id | name | colour r,g,b | opacity | glow | viscosity | min spread | bucket item count
+// fluids.txt: id | name | colour r,g,b | opacity | glow | viscosity | min spread | bucket item count | tint absorb r,g,b | foam r,g,b (optional)
 void Fluid::LoadKinds(const char* path) {
     kinds.assign(1, Kind{});
     FILE* f = fopen(path, "r");
@@ -4198,13 +4198,16 @@ void Fluid::LoadKinds(const char* path) {
             char id[64] = {}, name[64] = {}, item[64] = {};
             int r = 0, g = 0, b = 0, visc = 5, minSpread = 10, count = 0;
             float opacity = 0.9f, glow = 0.0f;
-            if (sscanf(line, " %63[^| ] | %63[^|] | %d , %d , %d | %f | %f | %d | %d | %63s %d", id, name, &r, &g, &b, &opacity, &glow, &visc, &minSpread, item, &count) < 9) continue;
+            float ar = 0.7f, ag = 0.28f, ab = 0.2f, fr = 0.7f, fg = 0.78f, fb = 0.8f; // tint defaults: the water.fs constants (#4179)
+            if (sscanf(line, " %63[^| ] | %63[^|] | %d , %d , %d | %f | %f | %d | %d | %63s %d | %f , %f , %f | %f , %f , %f", id, name, &r, &g, &b, &opacity, &glow, &visc, &minSpread, item, &count, &ar, &ag, &ab, &fr, &fg, &fb) < 9) continue;
             Kind k;
             k.id = id; k.name = name;
             while (!k.name.empty() && k.name.back() == ' ') k.name.pop_back();
             k.color = { (unsigned char)r, (unsigned char)g, (unsigned char)b, 255 };
             k.opacity = opacity; k.glow = glow; k.viscosity = std::max(1, visc); k.minSpread = std::max(1, minSpread);
             k.bucketItem = strcmp(item, "-") == 0 ? "" : item; k.bucketCount = count;
+            k.absorb[0] = ar; k.absorb[1] = ag; k.absorb[2] = ab;
+            k.foam[0] = fr; k.foam[1] = fg; k.foam[2] = fb;
             if (k.id == "water") kinds[0] = k;
             else if (kinds.size() < 8) kinds.push_back(k);
         }
@@ -7208,5 +7211,27 @@ TEST(FluidFlatSleep, TouchRestartsTheStreak) {
     Touch(&b); // an edit wakes it and restarts the streak
     EXPECT_TRUE(b.active); EXPECT_FALSE(b.settled); EXPECT_EQ(b.flatSince, -1); // woken, streak reset
     EXPECT_FALSE(FlatSleepDue(b, 501)); EXPECT_EQ(b.flatSince, 501); // a fresh streak starts at 501
+}
+
+// #4179: the tint columns parse to the constants water.fs hard-codes today, and a line without them keeps the defaults.
+TEST(FluidKindTint, ParsedTintEqualsTheShaderConstants) {
+    std::vector<Fluid::Kind> savedKinds = kinds;
+    int savedVisc[8], savedSpread[8];
+    std::copy(kindVisc, kindVisc + 8, savedVisc); std::copy(kindMinSpread, kindMinSpread + 8, savedSpread);
+    Fluid::LoadKinds("resources/data/fluids.txt");
+    ASSERT_GE(kinds.size(), 1u);
+    EXPECT_FLOAT_EQ(kinds[0].absorb[0], 0.7f); EXPECT_FLOAT_EQ(kinds[0].absorb[1], 0.28f); EXPECT_FLOAT_EQ(kinds[0].absorb[2], 0.2f);
+    EXPECT_FLOAT_EQ(kinds[0].foam[0], 0.7f); EXPECT_FLOAT_EQ(kinds[0].foam[1], 0.78f); EXPECT_FLOAT_EQ(kinds[0].foam[2], 0.8f);
+    const std::string tmp = ::testing::TempDir() + "game_tests_tint.txt";
+    FILE* t = fopen(tmp.c_str(), "w");
+    ASSERT_TRUE(t);
+    fputs("water | Water | 40,90,160 | 0.6 | 0.0 | 5 | 10 | - 0\n", t);
+    fclose(t);
+    Fluid::LoadKinds(tmp.c_str());
+    remove(tmp.c_str());
+    EXPECT_FLOAT_EQ(kinds[0].absorb[0], 0.7f); EXPECT_FLOAT_EQ(kinds[0].absorb[1], 0.28f); EXPECT_FLOAT_EQ(kinds[0].absorb[2], 0.2f);
+    EXPECT_FLOAT_EQ(kinds[0].foam[0], 0.7f); EXPECT_FLOAT_EQ(kinds[0].foam[1], 0.78f); EXPECT_FLOAT_EQ(kinds[0].foam[2], 0.8f);
+    kinds = savedKinds;
+    std::copy(savedVisc, savedVisc + 8, kindVisc); std::copy(savedSpread, savedSpread + 8, kindMinSpread);
 }
 #endif
