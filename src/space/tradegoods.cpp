@@ -62,4 +62,66 @@ TEST(TradeGoods, ParseMissingFile) {
     EXPECT_FALSE(TradeGoods_LoadTable("resources/data/no_such_tradegoods.txt", &table, &err));
     EXPECT_FALSE(err.empty());
 }
+
+TEST(TradeGoods, ParseShippedTable) {
+    TradeGoodsTable table;
+    std::string err;
+    ASSERT_TRUE(TradeGoods_LoadTable("resources/data/tradegoods.txt", &table, &err)) << err;
+    ASSERT_EQ(table.goods.size(), 17u);
+    const TradeGoodsEntry* stone = table.Find("stone");
+    ASSERT_NE(stone, nullptr);
+    EXPECT_EQ(stone->tier, 1);
+    EXPECT_EQ(stone->buyCopper, 4);
+    EXPECT_EQ(stone->stock, 20);
+    const TradeGoodsEntry* egg = table.Find("egg");
+    ASSERT_NE(egg, nullptr);
+    EXPECT_EQ(egg->tier, 1);
+    EXPECT_EQ(egg->buyCopper, 12);
+    EXPECT_EQ(egg->stock, 16);
+    const TradeGoodsEntry* ironPlate = table.Find("iron_plate");
+    ASSERT_NE(ironPlate, nullptr);
+    EXPECT_EQ(ironPlate->tier, 2);
+    EXPECT_EQ(ironPlate->buyCopper, 40);
+    EXPECT_EQ(ironPlate->stock, 10);
+    const TradeGoodsEntry* advanced = table.Find("advanced_circuit");
+    ASSERT_NE(advanced, nullptr);
+    EXPECT_EQ(advanced->tier, 3);
+    EXPECT_EQ(advanced->buyCopper, 240);
+    EXPECT_EQ(advanced->stock, 5);
+    EXPECT_EQ(table.Find("shears"), nullptr);
+    EXPECT_EQ(TradeGoods_SellCopper(*egg), 6);
+}
+
+TEST(TradeGoods, ParseBadLines) {
+    const std::string cases[] = {
+        "tier 4\ngoods stone 4 20\n",
+        "tier 1\ntier 1\ngoods stone 4 20\n",
+        "goods stone 4 20\n",
+        "tier 1\ngoods stone 4\n",
+        "tier 1\ngoods stone abc 20\n",
+        "tier 1\ngoods stone 4 3\n",
+        "tier 1\ngoods stone 100000 20\n",
+        "tier 1\ngoods stone 4 20 extra\n",
+        "tier 1\ngoods stone 4 20\ngoods stone 5 10\n",
+        "tier 1 extra\n",
+        "tier 1\ngoods stone 4 20\nstone 4 20\n",
+        "# only a comment\n\n",
+    };
+    for (const std::string& text : cases) {
+        SCOPED_TRACE(text);
+        const std::string path = UnitTest::ScratchDir() + "/bad.txt";
+        { std::ofstream f(path); f << text; }
+        TradeGoodsTable table;
+        std::string err;
+        EXPECT_FALSE(TradeGoods_LoadTable(path, &table, &err)) << text;
+        EXPECT_FALSE(err.empty());
+    }
+    // The duplicate-tier case must fail with exactly this reason.
+    const std::string dupPath = UnitTest::ScratchDir() + "/dup.txt";
+    { std::ofstream f(dupPath); f << "tier 1\ntier 1\ngoods stone 4 20\n"; }
+    TradeGoodsTable table;
+    std::string err;
+    ASSERT_FALSE(TradeGoods_LoadTable(dupPath, &table, &err));
+    EXPECT_EQ(err, "duplicate tier");
+}
 #endif
