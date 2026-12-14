@@ -532,6 +532,13 @@ TEST(SweScenes, F_RiverIntoCave) {
                 }
             }
             ++profN;
+            if (t % 80 == 0 && t >= (secs - 60) * 40)
+                std::printf("  F ts %.0f: x10 %.4f x24 %.4f b0 %.4f b5 %.4f b9 %.4f x35 %.4f x60 %.4f | u x24 %.3f b0 %.3f b9 %.3f x35 %.3f\n",
+                            Sec(*sc), sc->g.surfaceUm(10, 4) * 1e-6, sc->g.surfaceUm(24, 4) * 1e-6,
+                            BoxVolumeLevel(sc->c, 0, 4) * 1e-6, BoxVolumeLevel(sc->c, 5, 4) * 1e-6,
+                            BoxVolumeLevel(sc->c, 9, 4) * 1e-6, sc->g.surfaceUm(35, 4) * 1e-6, sc->g.surfaceUm(60, 4) * 1e-6,
+                            sc->g.velXMmS(24, 4) * 1e-3, sc->c.velE9(0, 4, 3, 0) * 1e-9, sc->c.velE9(9, 4, 3, 0) * 1e-9,
+                            sc->g.velXMmS(35, 4) * 1e-3);
         }
         int64_t held = 0;
         for (int k = 0; k < 3; ++k)
