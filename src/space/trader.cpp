@@ -618,6 +618,38 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <90-270> )"), std::string::npos) << r.grammar;
 }
 
+TEST(TraderRequest, Wire2DefaultRequest) {
+    const TraderRecord rec = MakeRec2();
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(rec, 0, "none");
+    const LlmRequest r = Trader_BuildRequest(rec, "Hello");
+    EXPECT_EQ(r.persona, Trader_BuildSystem(ctx));
+    EXPECT_NE(r.persona.find("[you]\nname: Otto\n"), std::string::npos);
+    EXPECT_NE(r.persona.find("[stock]\negg 32 60-180\nshears 4 90-270\n"), std::string::npos);
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
+    EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
+    const LlmRequest r2 = Trader_BuildRequest(rec, "Hi", {}, 2, "sell egg 1 120");
+    ASSERT_EQ(r2.messages.size(), 1u);
+    EXPECT_EQ(r2.messages[0].content, "round: 2/3\ndeal: sell egg 1 120\nthem: \xc2\xabHi\xc2\xbb");
+    EXPECT_EQ(r2.persona, Trader_BuildSystem(Trader_PromptCtxFor(rec, 2, "sell egg 1 120")));
+}
+
+TEST(TraderRequest, Wire2HistoryMessages) {
+    const std::vector<TraderTurn> history = {
+        {"round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb",
+         "offer warm\nTwo eggs for you.\nsell egg 2 120\n"},
+        {"round: 1/3\ndeal: failed no_coin\nthem: \xc2\xabtoo much\xc2\xbb",
+         "refuse flat\nEggs are dear.\n-\n"}};
+    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "How much?", history, 2, "none");
+    ASSERT_EQ(r.messages.size(), 5u);
+    EXPECT_EQ(r.messages[0].role, "user");      EXPECT_EQ(r.messages[0].content, history[0].d);
+    EXPECT_EQ(r.messages[1].role, "assistant"); EXPECT_EQ(r.messages[1].content, history[0].reply);
+    EXPECT_EQ(r.messages[2].role, "user");      EXPECT_EQ(r.messages[2].content, history[1].d);
+    EXPECT_EQ(r.messages[3].role, "assistant"); EXPECT_EQ(r.messages[3].content, history[1].reply);
+    EXPECT_EQ(r.messages[4].role, "user");
+    EXPECT_EQ(r.messages[4].content, "round: 2/3\ndeal: none\nthem: \xc2\xabHow much?\xc2\xbb");
+}
+
 TEST(TraderRequest, ConverseRefusalNoStateChange) {
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
