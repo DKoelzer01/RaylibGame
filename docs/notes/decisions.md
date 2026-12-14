@@ -1580,3 +1580,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
   user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
   playtest.
+- **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
+  become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
+- **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
+  and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
