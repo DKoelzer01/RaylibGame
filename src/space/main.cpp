@@ -11352,7 +11352,7 @@ int main(int argc, char** argv)
         const int simState = gameState == 2 && !paused ? 1 : gameState;
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
-        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
+        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; SceneTarget_ResetHistory(); if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } } // (#4223 B3) a spawn or teleport: the frames from the old place are not history
         GpuTimer_CpuMark("bench-logic");
         MainBudget_SetLoading(loading || gameState != 1); // (#2437) overruns count in play only (not loading screens, not menus)
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
@@ -14839,6 +14839,7 @@ int main(int argc, char** argv)
                 requestedLoad = false;
                 loading = realLoad; loadStart = GetTime(); // the loading screen until the terrain around you is in
                 entryLoad = loading; // (#2249) entering a world: its loading screen offers Cancel
+                SceneTarget_ResetHistory(); // (#4223 B3) entering a world (a load, a new world, a join): no history from before
                 if (fresh && realLoad) BeginSpawnPreload(); // a new or loaded world: the ring around the spawn first (#294)
             };
             auto toMenu = [&] {

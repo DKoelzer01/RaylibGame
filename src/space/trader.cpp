@@ -7,6 +7,7 @@
 #include "llm/aischema.h"
 #include "llm/aigrammar.h"
 #include "envflag.h"
+#include "trader_prompt.h"
 
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err) {
     std::ifstream f(path);
@@ -48,13 +49,19 @@ bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* e
     return true;
 }
 
+// Price band of one stock item: lo = max(1, price/2), hi = price + price/2 (trader.h header comment).
+static void Trader_StockBand(int64_t priceCopper, int64_t* lo, int64_t* hi) {
+    *lo = priceCopper / 2 < 1 ? 1 : priceCopper / 2;
+    *hi = priceCopper + priceCopper / 2;
+}
+
 // JSON string: item ids are [a-z0-9_] (Trader_LoadStock), so no escape is needed.
 std::string Trader_BuildCtxJson(const TraderRecord& trader) {
     std::string json = "{\"items\":[";
     for (size_t i = 0; i < trader.stock.size(); ++i) {
         const TraderStockEntry& e = trader.stock[i];
-        const int64_t lo = e.priceCopper / 2 < 1 ? 1 : e.priceCopper / 2;
-        const int64_t hi = e.priceCopper + e.priceCopper / 2;
+        int64_t lo = 0, hi = 0;
+        Trader_StockBand(e.priceCopper, &lo, &hi);
         if (i) json += ",";
         json += "{\"id\":\"" + e.item + "\",\"side\":\"sell\",\"qty\":" + std::to_string(e.stock) +
                 ",\"lo\":" + std::to_string(lo) + ",\"hi\":" + std::to_string(hi) + "}";
@@ -186,19 +193,46 @@ std::string Trader_FallbackText() {
     if (AiJson_Parse(schema.fallback, &parsed, &jsonErr) && parsed.kind == AiJson::Str) return parsed.s;
     return kTraderReplyFallback;
 }
-// One trade ask's LlmRequest (#3104). A failed ctx or grammar build leaves the grammar
-// empty: the engine rejects grammar-less requests and the scripted fallback answers.
-LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine) {
+
+// Placeholder prompt ctx (#3104): the record has no persona or place data yet; a later slice fills
+// the defaults below from the world. Stock bands reuse Trader_StockBand, the ctx JSON arithmetic.
+TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const std::string& deal) {
+    TraderPromptCtx ctx;
+    ctx.name = trader.name;
+    ctx.trade = "trader"; ctx.temper = "calm"; ctx.honesty = "fair"; ctx.haggle = "fair";
+    ctx.speech = "plain"; ctx.of = "none";
+    // memory stays empty: Trader_BuildSystem renders "none".
+    ctx.place = "the market"; ctx.time = "day 1"; ctx.them = "a customer";
+    ctx.round = round; ctx.maxRounds = 3; ctx.deal = deal;
+    for (const TraderStockEntry& e : trader.stock) {
+        int64_t lo = 0, hi = 0;
+        Trader_StockBand(e.priceCopper, &lo, &hi);
+        ctx.stock.push_back({e.item, static_cast<int>(e.stock), static_cast<int>(lo), static_cast<int>(hi)});
+    }
+    return ctx;
+}
+// One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
+// player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
+// the engine rejects grammar-less requests and the scripted fallback answers.
+LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine,
+                               const std::vector<TraderTurn>& history = {},
+                               int round = 0, const std::string& deal = "none") {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal);
     LlmRequest request;
-    request.persona = "trader " + trader.name;
-    request.messages.push_back({"user", playerLine});
+    request.persona = Trader_BuildSystem(ctx);
+    for (const TraderTurn& t : history) {
+        request.messages.push_back({"user", t.d});
+        request.messages.push_back({"assistant", t.reply});
+    }
+    request.messages.push_back({"user", Trader_BuildTurn(ctx, playerLine)});
     request.maxTokens = 128;
     request.adapterClass = "trader";
-    AiJson ctx;
+    // ctxJson: the stock-band JSON for the trade grammar; the prompt ctx above keeps the name ctx.
+    AiJson ctxJson;
     std::string err;
     std::string grammar;
-    if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &err)
-        && AiGrammar_TradeText(ctx, &grammar, &err)) request.grammar = grammar;
+    if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctxJson, &err)
+        && AiGrammar_TradeText(ctxJson, &grammar, &err)) request.grammar = grammar;
     // deadlineSec: absolute steady_clock-seconds mark, now + 2.0 s.
     const auto t0 = std::chrono::steady_clock::now();
     request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
@@ -570,17 +604,50 @@ TEST(TraderRequest, InvalidReplyFallsBack) {
 }
 
 TEST(TraderRequest, CarriesTradeGrammar) {
-    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "Hello");
-    EXPECT_EQ(r.persona, "trader Otto");
+    const TraderRecord rec = MakeRec2();
+    const LlmRequest r = Trader_BuildRequest(rec, "Hello");
+    EXPECT_EQ(r.persona, Trader_BuildSystem(Trader_PromptCtxFor(rec, 0, "none")));
     ASSERT_EQ(r.messages.size(), 1u);
     EXPECT_EQ(r.messages[0].role, "user");
-    EXPECT_EQ(r.messages[0].content, "Hello");
+    EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
     EXPECT_EQ(r.maxTokens, 128);
     EXPECT_EQ(r.adapterClass, "trader");
     EXPECT_GT(r.deadlineSec, 0.0);
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <60-180> )"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <90-270> )"), std::string::npos) << r.grammar;
+}
+
+TEST(TraderRequest, Wire2DefaultRequest) {
+    const TraderRecord rec = MakeRec2();
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(rec, 0, "none");
+    const LlmRequest r = Trader_BuildRequest(rec, "Hello");
+    EXPECT_EQ(r.persona, Trader_BuildSystem(ctx));
+    EXPECT_NE(r.persona.find("[you]\nname: Otto\n"), std::string::npos);
+    EXPECT_NE(r.persona.find("[stock]\negg 32 60-180\nshears 4 90-270\n"), std::string::npos);
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
+    EXPECT_EQ(r.messages[0].content, "round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb");
+    const LlmRequest r2 = Trader_BuildRequest(rec, "Hi", {}, 2, "sell egg 1 120");
+    ASSERT_EQ(r2.messages.size(), 1u);
+    EXPECT_EQ(r2.messages[0].content, "round: 2/3\ndeal: sell egg 1 120\nthem: \xc2\xabHi\xc2\xbb");
+    EXPECT_EQ(r2.persona, Trader_BuildSystem(Trader_PromptCtxFor(rec, 2, "sell egg 1 120")));
+}
+
+TEST(TraderRequest, Wire2HistoryMessages) {
+    const std::vector<TraderTurn> history = {
+        {"round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb",
+         "offer warm\nTwo eggs for you.\nsell egg 2 120\n"},
+        {"round: 1/3\ndeal: failed no_coin\nthem: \xc2\xabtoo much\xc2\xbb",
+         "refuse flat\nEggs are dear.\n-\n"}};
+    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "How much?", history, 2, "none");
+    ASSERT_EQ(r.messages.size(), 5u);
+    EXPECT_EQ(r.messages[0].role, "user");      EXPECT_EQ(r.messages[0].content, history[0].d);
+    EXPECT_EQ(r.messages[1].role, "assistant"); EXPECT_EQ(r.messages[1].content, history[0].reply);
+    EXPECT_EQ(r.messages[2].role, "user");      EXPECT_EQ(r.messages[2].content, history[1].d);
+    EXPECT_EQ(r.messages[3].role, "assistant"); EXPECT_EQ(r.messages[3].content, history[1].reply);
+    EXPECT_EQ(r.messages[4].role, "user");
+    EXPECT_EQ(r.messages[4].content, "round: 2/3\ndeal: none\nthem: \xc2\xabHow much?\xc2\xbb");
 }
 
 TEST(TraderRequest, ConverseRefusalNoStateChange) {
@@ -644,5 +711,47 @@ TEST(TraderConverse, TimeoutFallsBack) {
 #else
     RunRefusalCase("sleep 5");
 #endif
+}
+
+TEST(TraderPromptCtx, DefaultsFromRecord) {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(MakeRec2(), 0, "none");
+    EXPECT_EQ(ctx.name, "Otto");
+    EXPECT_EQ(ctx.trade, "trader");
+    EXPECT_EQ(ctx.temper, "calm");
+    EXPECT_EQ(ctx.honesty, "fair");
+    EXPECT_EQ(ctx.haggle, "fair");
+    EXPECT_EQ(ctx.speech, "plain");
+    EXPECT_EQ(ctx.of, "none");
+    EXPECT_TRUE(ctx.memory.empty());
+    EXPECT_EQ(ctx.place, "the market");
+    EXPECT_EQ(ctx.time, "day 1");
+    EXPECT_EQ(ctx.them, "a customer");
+    EXPECT_EQ(ctx.round, 0);
+    EXPECT_EQ(ctx.maxRounds, 3);
+    EXPECT_EQ(ctx.deal, "none");
+    EXPECT_TRUE(ctx.wants.empty());
+    EXPECT_TRUE(ctx.news.empty());
+    ASSERT_EQ(ctx.stock.size(), 2u);
+    EXPECT_EQ(ctx.stock[0].item, "egg");
+    EXPECT_EQ(ctx.stock[0].qty, 32);
+    EXPECT_EQ(ctx.stock[0].lo, 60);
+    EXPECT_EQ(ctx.stock[0].hi, 180);
+    EXPECT_EQ(ctx.stock[1].item, "shears");
+    EXPECT_EQ(ctx.stock[1].qty, 4);
+    EXPECT_EQ(ctx.stock[1].lo, 90);
+    EXPECT_EQ(ctx.stock[1].hi, 270);
+
+    TraderRecord cheap;
+    cheap.name = "Bo";
+    cheap.stock = { {"nail", 1, 5} };
+    const TraderPromptCtx clamped = Trader_PromptCtxFor(cheap, 2, "sell egg 1 1");
+    EXPECT_EQ(clamped.name, "Bo");
+    EXPECT_EQ(clamped.round, 2);
+    EXPECT_EQ(clamped.deal, "sell egg 1 1");
+    ASSERT_EQ(clamped.stock.size(), 1u);
+    EXPECT_EQ(clamped.stock[0].item, "nail");
+    EXPECT_EQ(clamped.stock[0].qty, 5);
+    EXPECT_EQ(clamped.stock[0].lo, 1);
+    EXPECT_EQ(clamped.stock[0].hi, 1);
 }
 #endif

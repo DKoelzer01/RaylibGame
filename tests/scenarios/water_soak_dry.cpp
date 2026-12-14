@@ -59,7 +59,7 @@ SCENARIO("water/soak-dry") {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_SOAK", "1" } };
+    s.env = { { "RAYLIBGAME_SOAK", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the patches are built on
     s.timeout = 360.0;
     s.step("build the caps and pens", 90.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

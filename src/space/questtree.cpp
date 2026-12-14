@@ -425,4 +425,17 @@ TEST(QuestTree, TheStarterWandStepsFollowTheSight) {
         EXPECT_TRUE(n->reward.empty());
     }
 }
+
+TEST(QuestTree, TheHandCircleStepFollowsTheSight) {
+    ASSERT_GT(QuestTree_NodeCount(), 0) << "quests.txt loads (run from the repo root)";
+    const Node* n = Find("a15");
+    ASSERT_TRUE(n) << "a15 exists";
+    EXPECT_EQ(n->line, "arcane");
+    EXPECT_EQ(n->kind, "do");
+    EXPECT_EQ(n->target, "arcane_transmute");
+    EXPECT_EQ(n->n, 20.0);
+    ASSERT_EQ(n->reqNodes.size(), 1u);
+    EXPECT_EQ(n->reqNodes[0], "a2");
+    EXPECT_TRUE(n->reward.empty());
+}
 #endif
