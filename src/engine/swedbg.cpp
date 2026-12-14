@@ -58,7 +58,7 @@ void BuildSurfaceQuads(const swe::Grid& g, SurfaceQuads* out) {
             }
 
             // Two triangles
-            const uint16_t base = (uint16_t)out->idx.size();
+            const uint16_t base = (uint16_t)(out->pos.size() / 3 - 4);
             out->idx.push_back(base + 0);
             out->idx.push_back(base + 1);
             out->idx.push_back(base + 2);
@@ -110,7 +110,9 @@ void Draw3D(Scene& world) {
     m.vertices = g_quads.pos.data(); m.normals = g_quads.nrm.data();
     m.texcoords = g_quads.uv.data(); m.colors = g_quads.col.data();
     m.indices = (unsigned short*)g_quads.idx.data();
-    UploadMesh(&m, false); // copies; the vectors live until UnloadMesh
+    UploadMesh(&m, false); // copies to the GPU; null the CPU pointers (alias g_quads vectors) so UnloadMesh does not RL_FREE them
+    m.vertices = nullptr; m.normals = nullptr;
+    m.texcoords = nullptr; m.colors = nullptr; m.indices = nullptr;
     BeginShaderMode(ws);
     static int clipLoc = 0, texLoc = 0, occlLoc = 0, hfLoc = 0; // 0 = not fetched (a location 0 just refetches; harmless)
     if (!clipLoc) { clipLoc = GetShaderLocation(ws, "chunkClipMax"); texLoc = GetShaderLocation(ws, "chunkTexOrigin"); occlLoc = GetShaderLocation(ws, "sunOccluder"); hfLoc = GetShaderLocation(ws, "hfMode"); }
@@ -242,6 +244,26 @@ TEST(SweDbg, DryColumnsSkipped) {
     EXPECT_TRUE(q2.uv.empty());
     EXPECT_TRUE(q2.col.empty());
     EXPECT_TRUE(q2.idx.empty());
+}
+
+TEST(SweDbg, QuadIndicesStayInVertexRange) {
+    swe::Config c;
+    c.nx = 4;
+    c.ny = 4;
+    c.cellMm = 1000;
+    swe::Grid g(c);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i)
+            g.setDepthUm(i, j, 1000000); // every column wet
+    swedbg::SurfaceQuads q;
+    swedbg::BuildSurfaceQuads(g, &q);
+    const int vertexCount = (int)(q.pos.size() / 3);
+    EXPECT_EQ(q.wet, 16);
+    ASSERT_EQ(vertexCount, 64);
+    EXPECT_EQ(q.idx[5 * 6 + 0], 20); // quad 5 starts at vertex 20, not at index count 30
+    uint16_t maxIdx = 0;
+    for (uint16_t v : q.idx) if (v > maxIdx) maxIdx = v;
+    EXPECT_EQ((int)maxIdx, vertexCount - 1); // last quad's indices stay in range
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
