@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm> // std::min, std::find
+#include <cstring>   // strcmp: the extras line token
 #include <map>
 #include <string>
 #include <vector>
@@ -159,6 +160,25 @@ bool TownQuests_Complete(const std::string& uuid, const TownQuest& q,
 
 void TownQuests_Reset() {
     state_.clear();
+}
+
+// (#3818) Deltas only: TownQuestState::None is what a fresh load holds, so those lines are never written.
+void TownQuests_Save(FILE* f) {
+    for (const auto& [uuid, quests] : state_) {
+        for (const auto& [questId, qs] : quests) {
+            if (qs.state == TownQuestState::None) continue;
+            fprintf(f, "townquest %s %s %d %d\n", uuid.c_str(), questId.c_str(), (int)qs.state, qs.progress);
+        }
+    }
+}
+
+bool TownQuests_LoadLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "townquest") != 0) return false;
+    char uuid[128] = {}, qid[128] = {};
+    int st = 0, pr = -1;
+    if (fscanf(f, " %127s %127s %d %d", uuid, qid, &st, &pr) != 4) return true; // the whole line is consumed either way
+    if (uuid[0] && qid[0] && st >= 1 && st <= 2 && pr >= 0) state_[uuid][qid] = { (TownQuestState)st, pr };
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

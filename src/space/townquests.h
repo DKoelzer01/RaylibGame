@@ -36,3 +36,9 @@ void TownQuests_ProgressAdd(const std::string& uuid, const TownQuest& q, int n);
 bool TownQuests_Complete(const std::string& uuid, const TownQuest& q,
     const std::function<void(const TownQuest&)>& pay);
 void TownQuests_Reset();
+
+// (#3818) The world file's extras, one "townquest <uuid> <questId> <state> <progress>" line per quest that is not None:
+// a None is the state a load starts in, so it is never written.
+void TownQuests_Save(FILE* f);
+// One extras line: true when it was this token's (its fields read or skipped, so the caller must not try the next token).
+bool TownQuests_LoadLine(const char* tok, FILE* f);
