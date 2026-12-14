@@ -102,7 +102,8 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
             recordSize += size;
             continue;
         }
-        if (line.rfind("format binary_little_endian", 0) == 0) {
+        if (line == "format binary_little_endian" ||
+            line.rfind("format binary_little_endian ", 0) == 0) {
             formatSeen = true;
             continue;
         }
@@ -146,7 +147,9 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
         }
     }
 
-    if (byteCount - offset < static_cast<size_t>(vertexCount) * static_cast<size_t>(recordSize)) {
+    // Divide instead of multiplying so a huge vertex count cannot overflow size_t.
+    if (recordSize <= 0 ||
+        static_cast<size_t>(vertexCount) > (byteCount - offset) / static_cast<size_t>(recordSize)) {
         if (err != nullptr) *err = "truncated PLY vertex data";
         return false;
     }
@@ -357,6 +360,28 @@ TEST(SplatPLY, WrongPropertySetFails) {
         std::string blob = base;
         size_t pos = blob.find("ply\n");
         blob.replace(pos, 4, "PLY\n");
+        std::vector<Splat> out;
+        std::string err;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(err.empty());
+    }
+}
+
+TEST(SplatPLY, RejectsFormatSuffixAndHugeCount) {
+    std::vector<float> row0 = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    std::string base = MakeSplatPly(kSplatProps, {row0});
+    {   // "binary_little_endian_foo" must not pass the format check.
+        std::string blob = base;
+        blob.replace(blob.find("binary_little_endian 1.0"), 24, "binary_little_endian_foo");
+        std::vector<Splat> out;
+        std::string err;
+        EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
+        EXPECT_FALSE(err.empty());
+    }
+    {   // count * recordSize would wrap size_t; must fail cleanly, not allocate.
+        std::string blob = base;
+        blob.replace(blob.find("element vertex 1"), 16, "element vertex 9223372036854775807");
         std::vector<Splat> out;
         std::string err;
         EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
