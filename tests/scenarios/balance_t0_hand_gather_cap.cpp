@@ -165,6 +165,7 @@ struct Expansion {
 
 SCENARIO("balance/t0-hand-gather-cap") {
     s.needsWorld = false; // (#2249) no world: the data is read from the working directory (the repo root)
+    s.tags = { "local" }; // data-only guard (reads resources/data): no runner step needed
     s.step("sum tiers 0-1 task requirements expanded to raw items; at most 300", 15.0, [](ScenarioCtx& c) {
         // Everything is read and expanded on the first call: the step is done in one frame.
         std::vector<Requirement> reqs;
