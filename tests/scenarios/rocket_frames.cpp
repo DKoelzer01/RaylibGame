@@ -38,6 +38,11 @@ struct RState {
     // Orbit drift: the radius range over the first orbit and over the last.
     double firstMin = 1e30, firstMax = 0.0, lastMin = 1e30, lastMax = 0.0, doneMin = 0.0, doneMax = 0.0; int lastOrbit = -1;
     bool inLuna = false, leftLuna = false;
+    // Orbit invariance across warp changes (#3704).
+    int changes = 0;                  // warp changes applied so far (4 in all)
+    bool sampling = false; double sampleAt = 0.0; int sampleChange = -1; // sample 0.5 s after change sampleChange (-1: control)
+    double preA = 0.0, preE = 0.0;    // elements at the change frame
+    double worstDa = 0.0, worstDe = 0.0, ctrlDa = -1.0, ctrlDe = 0.0; // worst over changes; control window
 };
 RState S;
 
@@ -149,6 +154,66 @@ static void OrbitClosure(ScenarioDef& s) {
         // plan's 10 m bound (two bodies only) doesn't apply; what F5 has to show is that both paths agree (compare the two
         // results). This guards against a blow-up.
         c.lt("the orbit's drift over 10 orbits (m; physics, ~400 m with Luna)", drift, 600.0);
+        return true;
+    });
+}
+
+// #3704 slice 1: a coasting orbit keeps its Kepler elements across warp changes; placed as OrbitClosure, warp 0 -> 6 -> 0 -> 3 -> 0 on a c.T schedule, each change's elements compared with those 0.5 s (c.T) later. Bounds: guesses.
+static void OrbitInvariance(ScenarioDef& s) {
+    Common(s);
+    s.step("warp changes keep the orbit", 240.0, [](ScenarioCtx& c) {
+        Planetoid& t = *S.terra;
+        const double R = t.radius * t.scale, r = R + 45000.0, mu = Mu(t);
+        if (!S.placed) {
+            const DVec3 u(0.0, 1.0, 0.0), e(1.0, 0.0, 0.0);      // over the pole, moving along X: a polar orbit
+            const DVec3 pos = t.worldPos + u * r;
+            const DVec3 v = DVec3(t.linearVelocity) + e * sqrt(mu / r);
+            if (!Rocket_TestSetState(pos, v.toFloat())) { c.fail("not flying"); return true; }
+            Rocket_SetWarp(0);
+            S.placed = true; S.t0 = c.T;
+            return false;
+        }
+        DVec3 com; Vector3 vel;
+        if (!Rocket_TestState(com, vel)) { c.fail("the rocket stopped flying (crashed or landed)"); return true; }
+        const double u = c.T - S.t0;
+        const DVec3 rr = com - t.worldPos, vv = DVec3(vel) - DVec3(t.linearVelocity);
+        const double rl = rr.length(), v2 = vv.x * vv.x + vv.y * vv.y + vv.z * vv.z;
+        const double dot = rr.x * vv.x + rr.y * vv.y + rr.z * vv.z;   // DVec3 has no dot product
+        const double a = 1.0 / (2.0 / rl - v2 / mu);                           // semi-major axis, m
+        const double ecc = ((rr * (v2 - mu / rl)) - (vv * dot)).length() / mu; // eccentricity
+        static const int levels[4] = { 6, 0, 3, 0 };      // schedule: 6 at u = 5 s, 0 at 25, 3 at 30, 0 at 40
+        static const double at[4] = { 5.0, 25.0, 30.0, 40.0 };
+        if (S.sampling && c.T >= S.sampleAt) {                        // the 0.5 s sample
+            const double da = fabs(a - S.preA), de = fabs(ecc - S.preE);
+            if (S.sampleChange < 0) { S.ctrlDa = da; S.ctrlDe = de; } // the control: no warp change
+            else {
+                if (S.sampleChange == 0) {                            // level 6 must have taken
+                    const bool took = Rocket_Warp() > 99.0f;
+                    c.check("warp level 6 took", took, TextFormat("Rocket_Warp() = %.1f (want 100)", (double)Rocket_Warp()));
+                    if (!took) { c.fail("warp dropped after Rocket_SetWarp(6): the coast conditions were not met"); return true; }
+                }
+                S.worstDa = std::max(S.worstDa, da); S.worstDe = std::max(S.worstDe, de);
+                c.note(TextFormat("warp change %d (to level %d): a %.1f -> %.1f m (da %.4f m), e %.7f -> %.7f (de %.3e)",
+                                  S.sampleChange + 1, levels[S.sampleChange], S.preA, a, da, S.preE, ecc, de));
+            }
+            S.sampling = false;
+        }
+        if (!S.sampling && S.ctrlDa < 0.0 && u >= 2.0) {              // control: 0.5 s, no warp change
+            S.preA = a; S.preE = ecc; S.sampling = true; S.sampleAt = c.T + 0.5; S.sampleChange = -1;
+        }
+        if (!S.sampling && S.changes < 4 && u >= at[S.changes]) {     // a scheduled warp change
+            S.preA = a; S.preE = ecc;                                 // elements before the change
+            Rocket_SetWarp(levels[S.changes]); ++S.changes;
+            S.sampling = true; S.sampleAt = c.T + 0.5; S.sampleChange = S.changes - 1;
+        }
+        c.waitingFor(TextFormat("warp schedule (%.1f of 45 s, %d of 4 changes)", u, S.changes));
+        if (u < 45.0 || S.changes < 4 || S.sampling) return false;    // end once the last change is sampled
+        c.note(TextFormat("control window (0.5 s at warp 0, no change): da %.4f m, de %.3e", S.ctrlDa, S.ctrlDe));
+        c.metric("worst da across warp switches", S.worstDa, "m");
+        c.metric("worst de across warp switches", S.worstDe);
+        // Bounds a guess: a warp switch must not move a or e; Luna's drift (~400 m / 10 orbits) is far below over 0.5 s.
+        c.lt("semi-major axis change across a warp switch (m)", S.worstDa, 1.0);
+        c.lt("eccentricity change across a warp switch", S.worstDe, 1e-5);
         return true;
     });
 }
@@ -397,6 +462,8 @@ SCENARIO("rocket/luna-landing") { LunaLanding(s); }
 SCENARIO("rocket/frame-save") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; FrameSave(s); s.tags = { "frames", "saves", "local" }; }
 SCENARIO("rocket/orbit-closure") { OrbitClosure(s); }
 SCENARIO("rocket/orbit-closure-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitClosure(s); s.tags = { "pose", "local" }; }
+SCENARIO("rocket/orbit-invariance") { OrbitInvariance(s); }
+SCENARIO("rocket/orbit-invariance-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitInvariance(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/soi-trip") { SoiTrip(s); }
 SCENARIO("rocket/soi-trip-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; SoiTrip(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/dock-warp") { D = DState{}; DockWarp(s); }
