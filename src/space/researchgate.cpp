@@ -215,6 +215,12 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
     }
     milestones = std::move(out);
     milestoneGateTiers = std::move(gateTiers); // (#3770) committed only on success: a failed parse leaves the old table
+    if (!gMilestoneSaveFields) gMilestoneSaveFields = [](int tier, int line) -> std::string { // (#3770)
+        const TierMilestone* m = ResearchGate_Milestone(tier);
+        if (!m || line < 0 || line >= (int)m->lines.size()) return "";
+        const MilestoneLine& l = m->lines[line];
+        return " T" + std::to_string(tier) + "-" + l.track + "-" + std::to_string(line) + (l.persistent ? " persistent" : " latch");
+    };
     return true;
 }
 
