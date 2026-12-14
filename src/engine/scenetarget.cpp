@@ -716,9 +716,9 @@ void main() {
         // HDR switches (#131): RAYLIBGAME_HDR=0 (RGBA8, no tonemap), RAYLIBGAME_TONEMAP=knee|neutral|agx|aces|clip,
         // RAYLIBGAME_AUTO_EXPOSURE=0, RAYLIBGAME_EXPOSURE_KEY / _MIN / _MAX, RAYLIBGAME_TONEMAP_KNEE.
         auto envF = [](const char* n, float d) { const char* v = getenv(n); return v && v[0] ? (float)atof(v) : d; };
-        if (const char* h = getenv("RAYLIBGAME_HDR"); h && h[0] == '0') S.hdr = false;
-        if (const char* z = getenv("RAYLIBGAME_HIZ"); z && z[0] == '0') S.hiz = false; // #134
-        if (const char* c = getenv("RAYLIBGAME_CONTACT_SHADOWS"); c && c[0] == '0') S.contact = false; // #137
+        S.hdr = EnvFlagOr("RAYLIBGAME_HDR", true); // #3042: "0", "false" or "off" also turn it off
+        S.hiz = EnvFlagOr("RAYLIBGAME_HIZ", true); // #134; #3042: "0", "false" or "off" also turn it off
+        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", true); // #137; #3042: "0", "false" or "off" also turn it off
         S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", true); // #933; #3042: "0", "false" or "off" also turn it off
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
         S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
