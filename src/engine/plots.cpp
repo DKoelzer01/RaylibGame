@@ -806,7 +806,7 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(beam, fp);
     out.clear();
-    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material });
+    for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
 bool Plot::canPlace(const Part& p) const {
