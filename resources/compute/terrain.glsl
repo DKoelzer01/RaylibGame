@@ -534,7 +534,13 @@ float caveGraphDistance(vec3 q, out float solid) {
             }
         }
         precise float lw = len - rw + intrude;
-        m = min(m, max(lw, floorCut));
+        precise float cand = max(lw, floorCut);
+        if (kSminK > 0.0) {
+            precise float sminH = clamp(0.5 + xdiv(0.5 * (cand - m), kSminK), 0.0, 1.0);
+            m = cand + sminH * (m - cand) - kSminK * sminH * (1.0 - sminH);
+        } else {
+            m = min(m, cand);
+        }
     }
     return m;
 }

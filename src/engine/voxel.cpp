@@ -3376,7 +3376,16 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
                 intrude = K.intrude * ra * fade * wn;
             }
         }
-        m = std::min(m, std::max(len - rw + intrude, floorCut));
+        // (#2025) smooth-min merge (k = kSminK): removes rock thinner than ~2.5 m between two bores (#2431: per sample).
+        // RAYLIBGAME_CAVE_MINWALL=0: the old plain min. Not in the bake cache key (caves are carved per sample).
+        static const float sminK = getenv("RAYLIBGAME_CAVE_MINWALL") && getenv("RAYLIBGAME_CAVE_MINWALL")[0] == '0' ? 0.0f : kSminK;
+        const float cand = std::max(len - rw + intrude, floorCut);
+        if (sminK > 0.0f) {
+            const float sminH = std::clamp(0.5f + 0.5f * (cand - m) / sminK, 0.0f, 1.0f);
+            m = cand + sminH * (m - cand) - sminK * sminH * (1.0f - sminH);
+        } else {
+            m = std::min(m, cand);
+        }
     }
     return m;
 }

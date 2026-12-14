@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -35,6 +36,9 @@ std::string CaveKinds_Glsl() {
     s += Array("int", "kCK_wander", [](const CaveKindDef& k) { return std::to_string(k.wander); });
     s += Array("float", "kCK_crease", [](const CaveKindDef& k) { return F(k.crease); });
     s += Array("int", "kCK_slot", [](const CaveKindDef& k) { return std::to_string(k.slot); });
+    // (#2025) the merge radius from cavekinds.h; =0 -> the old plain min.
+    const char* mw = getenv("RAYLIBGAME_CAVE_MINWALL");
+    s += std::string("const float kSminK = ") + (mw && mw[0] == '0' ? std::string("0.0") : F(kSminK)) + ";\n";
     // CaveKind_Index, as in cavekinds.h
     s += "int caveKindIndex(float k) { int i = int(k + 0.5); return k < 0.5 ? 0 : i >= kCaveKindCount ? kCaveKindCount - 1 : i; }\n";
     return s;
@@ -42,6 +46,7 @@ std::string CaveKinds_Glsl() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include <cstdlib>
 TEST(CaveKinds, TodaysKindsAndTheirIndex) {
     ASSERT_EQ(kCaveKindCount, 8);
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Passage].name, "passage");
@@ -71,5 +76,13 @@ TEST(CaveKinds, TheGlslBlockReadsBackExactly) {
     EXPECT_NE(g.find("const int kCK_solid[8] = int[](0, 0, 1, 0, 0, 0, 0, 0);"), std::string::npos) << g;
     EXPECT_NE(g.find("const float kCK_crease[8] = float[](1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0);"), std::string::npos) << g << " (#2431: chambers' crease at half weight)";
     EXPECT_NE(g.find("const int kCK_slot[8] = int[](0, 0, 0, 0, 0, 0, 0, 1);"), std::string::npos) << g << " (#1076: only the fissure)";
+}
+TEST(CaveKinds, TheGlslBlockCarriesSminK) {
+    setenv("RAYLIBGAME_CAVE_MINWALL", "0", 1);
+    const std::string off = CaveKinds_Glsl();
+    EXPECT_NE(off.find("const float kSminK = 0.0;"), std::string::npos) << off;
+    unsetenv("RAYLIBGAME_CAVE_MINWALL");
+    const std::string def = CaveKinds_Glsl();
+    EXPECT_NE(def.find("const float kSminK = 5.0;"), std::string::npos) << def;
 }
 #endif
