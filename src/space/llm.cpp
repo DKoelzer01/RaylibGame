@@ -1115,4 +1115,41 @@ TEST(Llm, EngineRunUsesAdapterClass) {
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
+
+// An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
+// is right, so only Llm_AdapterLoad rejects it and the base still answers (#3104).
+TEST(Llm, EngineAdapterBaseHashMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;   // the base on disk: Synth_Rbm(1)
+    // Synth_Rba's base_hash is Llm_ModelHash of its own unpatched Synth_Rbm(2): a different base model.
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(2, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    // The manifest hash is the file's real sha256, so the checksum passes and the load step fails.
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A wrong manifest hash skips the class before it is parsed, so no adapter code runs at all (#3104).
+TEST(Llm, EngineAdapterShaMismatchSkipped) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;   // the right base: the manifest hash is what fails
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + std::string(64, '0')));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
 #endif
