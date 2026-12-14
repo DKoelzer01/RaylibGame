@@ -716,14 +716,14 @@ void main() {
         // HDR switches (#131): RAYLIBGAME_HDR=0 (RGBA8, no tonemap), RAYLIBGAME_TONEMAP=knee|neutral|agx|aces|clip,
         // RAYLIBGAME_AUTO_EXPOSURE=0, RAYLIBGAME_EXPOSURE_KEY / _MIN / _MAX, RAYLIBGAME_TONEMAP_KNEE.
         auto envF = [](const char* n, float d) { const char* v = getenv(n); return v && v[0] ? (float)atof(v) : d; };
-        if (const char* h = getenv("RAYLIBGAME_HDR"); h && h[0] == '0') S.hdr = false;
-        if (const char* z = getenv("RAYLIBGAME_HIZ"); z && z[0] == '0') S.hiz = false; // #134
-        if (const char* c = getenv("RAYLIBGAME_CONTACT_SHADOWS"); c && c[0] == '0') S.contact = false; // #137
-        if (const char* c = getenv("RAYLIBGAME_SSAO"); c && c[0] == '0') S.ssao = false; // #933
+        S.hdr = EnvFlagOr("RAYLIBGAME_HDR", true); // #3042: "0", "false" or "off" also turn it off
+        S.hiz = EnvFlagOr("RAYLIBGAME_HIZ", true); // #134; #3042: "0", "false" or "off" also turn it off
+        S.contact = EnvFlagOr("RAYLIBGAME_CONTACT_SHADOWS", true); // #137; #3042: "0", "false" or "off" also turn it off
+        S.ssao = EnvFlagOr("RAYLIBGAME_SSAO", true); // #933; #3042: "0", "false" or "off" also turn it off
         S.ssaoStrength = envF("RAYLIBGAME_SSAO_STRENGTH", S.ssaoStrength); S.ssaoRadius = envF("RAYLIBGAME_SSAO_RADIUS", S.ssaoRadius);
         S.groundStrength = std::clamp(envF("RAYLIBGAME_GROUNDING_STRENGTH", S.groundStrength), 0.0f, 1.0f); // #137
         if (const char* t = getenv("RAYLIBGAME_TONEMAP")) S.tonemap = TonemapModeFromName(t);
-        if (const char* a = getenv("RAYLIBGAME_AUTO_EXPOSURE"); a && a[0] == '0') S.autoExposure = false;
+        S.autoExposure = EnvFlagOr("RAYLIBGAME_AUTO_EXPOSURE", true); // #3042: "0", "false" or "off" also turn it off
         S.key = envF("RAYLIBGAME_EXPOSURE_KEY", S.key);
         S.eMin = envF("RAYLIBGAME_EXPOSURE_MIN", S.eMin);
         S.eMax = envF("RAYLIBGAME_EXPOSURE_MAX", S.eMax);
@@ -749,7 +749,7 @@ void main() {
                 S.locEMax = glGetUniformLocation(S.expProg, "eMax");
                 S.locTau = glGetUniformLocation(S.expProg, "tau");
                 // Bloom (#140): RAYLIBGAME_BLOOM=0 off, RAYLIBGAME_BLOOM_STRENGTH (0.04).
-                if (const char* b = getenv("RAYLIBGAME_BLOOM"); b && b[0] == '0') S.bloom = false;
+                S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", true); // #3042: "0", "false" or "off" also turn it off
                 S.bloomStrength = std::clamp(envF("RAYLIBGAME_BLOOM_STRENGTH", S.bloomStrength), 0.0f, 1.0f);
                 if (S.bloom) {
                     const unsigned bvs = rlCompileShader(kVs, RL_VERTEX_SHADER), dfs = rlCompileShader(kFsDown, RL_FRAGMENT_SHADER);
@@ -854,6 +854,7 @@ int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.ta
 int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
 void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
 bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
+bool SceneTarget_TaaResetPending() { return S.taaResetPending; }
 Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
 const Taa::Stored& SceneTarget_TaaPrevious() { return S.taaPrev; }
 bool SceneTarget_TaaMode() { return S.taaMode; }
@@ -1193,5 +1194,14 @@ TEST(SceneTargetTonemap, SetTonemapClampsToTheShaderModeRange) {
     EXPECT_EQ(SceneTarget_Tonemap(), 5);
     SceneTarget_SetTonemap(2);
     EXPECT_EQ(SceneTarget_Tonemap(), 2);
+}
+
+TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
+    SceneTarget_ResetHistory();
+    EXPECT_TRUE(SceneTarget_TaaResetPending());
+    const Taa::Pose cur{};
+    SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
+    EXPECT_FALSE(SceneTarget_TaaResetPending());
+    EXPECT_FALSE(SceneTarget_TaaHistoryValid());
 }
 #endif

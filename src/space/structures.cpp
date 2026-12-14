@@ -377,7 +377,7 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
     return cache[key] = s;
 }
 // The seed-derived rift pair (#3804): the two ends of the rift, a "rift" set each, at least kRiftApart from each other.
-struct RiftPair { Site ends[2]; };
+struct RiftPair { Site ends[2]; bool repaired = false; }; // (#3804) repaired: the gate is fixed; false = broken (default). Step 2 (#3859) sets it; nothing here reads or writes it.
 RiftPair RiftPairFor(const PlanetField& pf, Vector3 start) {
     // Cached per world and start: every tile's check asks for the pair.
     static std::unordered_map<uint64_t, RiftPair> cache;
@@ -1918,11 +1918,29 @@ TEST(Structures, RiftArchSetLoads) {
 }
 
 // (#3804 step 2) The rift pair comes from the seed: both ends exist, far apart, the same on a repeat call,
-// elsewhere on another foliageSeed, and SiteOf finds them through their tiles.
+// elsewhere on another world seed, and SiteOf finds them through their tiles.
 TEST(Structures, RiftPairComesFromTheSeed) {
     Ensure();
     PlanetField pf(7u, 60000.0f, false);
     pf.foliageSeed = 4242u; // bare defaults to 0
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
     const Vector3 start = pf.findSpawnDir(7u);
     const Site a = RiftEnd(pf, start, 0), b = RiftEnd(pf, start, 1);
     ASSERT_TRUE(a.any);
@@ -1930,10 +1948,14 @@ TEST(Structures, RiftPairComesFromTheSeed) {
     EXPECT_GE(GroundDistance(a.dir, b.dir, pf.radius), kRiftApart);
     EXPECT_GT(GroundDistance(a.dir, start, pf.radius), kSpawnKeepOut);
     EXPECT_GT(GroundDistance(b.dir, start, pf.radius), kSpawnKeepOut);
+    EXPECT_FALSE(Wet(pf, a.dir)); // (#3804) neither end is in water
+    EXPECT_FALSE(Wet(pf, b.dir));
     const Site again = RiftEnd(pf, start, 0); // a repeat call: the same start gives the same end
     EXPECT_EQ(Vector3Distance(again.dir, a.dir), 0.0f);
-    pf.foliageSeed = 99u;
-    const Site c = RiftEnd(pf, start, 0);
+    PlanetField pf2(8u, 60000.0f, false); // another world seed: the pair follows terrainSeed()
+    pf2.foliageSeed = 4242u;
+    const Site c = RiftEnd(pf2, pf2.findSpawnDir(8u), 0);
+    ASSERT_TRUE(c.any);
     EXPECT_GT(GroundDistance(c.dir, a.dir, pf.radius), 1.0f);
     const Site sa = SiteOf(pf, kRiftTile, Vector3{ 0, 1, 0 }, pf.radius, start);
     const Site sb = SiteOf(pf, kRiftTile + 1, Vector3{ 0, 1, 0 }, pf.radius, start);

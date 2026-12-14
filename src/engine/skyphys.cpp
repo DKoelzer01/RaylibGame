@@ -1,6 +1,7 @@
 #include "skyphys.h"
 #include "gpumem.h"
 #include "utils/logger.h"
+#include "envflag.h"
 
 #include "external/glad.h"
 #include <raylib.h>
@@ -165,7 +166,7 @@ void main()
         float tint = 0.35f, exposure = 10.0f;
     } S;
 
-    bool EnvOn() { const char* e = getenv("RAYLIBGAME_SKY_PHYS"); return !(e && e[0] == '0'); } // on by default (user, 2026-11-18); =0 off
+    bool EnvOn() { return EnvFlagOr("RAYLIBGAME_SKY_PHYS", true); } // on by default (user, 2026-11-18); #3042: "0", "false" or "off" also turn it off
 
     GLuint Program(const std::string& common, const char* body, const char* name)
     {
@@ -307,3 +308,31 @@ void SkyPhys_Update(float planetRadius, float airTop, float camDist, float sunCo
     if (blend) glEnable(GL_BLEND);
     if (cull) glEnable(GL_CULL_FACE);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// #3042: the documented off values turn the physical sky off; unset keeps it on. EnvOn is in this file's
+// anonymous namespace, so the test calls it directly.
+TEST(SkyPhysEnv, TheDocumentedOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_SKY_PHYS";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+    setV("0");   EXPECT_FALSE(EnvOn());
+    setV("false"); EXPECT_FALSE(EnvOn());
+    setV("off"); EXPECT_FALSE(EnvOn());
+    setV("1");   EXPECT_TRUE(EnvOn());
+    setV("");    EXPECT_TRUE(EnvOn()) << "empty: the default";
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
+    EXPECT_TRUE(EnvOn()) << "unset: the default";
+}
+#endif // RAYLIBGAME_UNIT_TESTS

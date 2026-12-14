@@ -47,6 +47,7 @@ static int BakeThreads() {
 #include <cmath>
 #include <random>
 #include <cstdlib>
+#include <map>
 
 // ---------------------------------------------------------------------------------------------
 // PlanetoidField
@@ -3190,6 +3191,37 @@ void PlanetField::caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntr
     });
 }
 
+void PlanetField::wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const {
+    out.clear();
+    if (moon || !CavesGraph()) return;
+    std::vector<CaveSpan> spans;
+    caveSpansNear(Vector3SubtractValue(local, range), Vector3AddValue(local, range), spans);
+    std::vector<CaveEntrance> ents; // a karst sink's at is on the surface above its passage: expand the box by the reach
+    const float r2 = range + 60.0f;
+    caveEntrancesNear(Vector3SubtractValue(local, r2), Vector3AddValue(local, r2), ents);
+    for (const CaveSpan& sp : spans) {
+        if (sp.kind != 0 && sp.kind != 3) continue; // passages and chambers (as cavegas.cpp:141)
+        const Vector3 ab = Vector3Subtract(sp.b, sp.a);
+        const float t = std::clamp(Vector3DotProduct(Vector3Subtract(local, sp.a), ab) / std::max(1.0f, Vector3LengthSqr(ab)), 0.0f, 1.0f);
+        const Vector3 at = Vector3Lerp(sp.a, sp.b, t);
+        const float d = Vector3Distance(local, at);
+        if (d > range) continue;
+        float wet = 0.0f;
+        for (const CaveEntrance& e : ents) // (#1052) a karst sink or resurgence near the axis marks the river passage
+            if ((e.kind == 1 || e.kind == 2) && Vector3Distance(e.at, at) <= 60.0f) { wet = 1.0f; break; }
+        if (wet <= 0.0f) {
+            const float ml = Vector3Length(at);
+            if (ml <= 1.0f) continue;
+            const Vector3 dir = Vector3Scale(at, 1.0f / ml);
+            wet = caveWetColumn(dir, elevation(dir)); // (#1226) the game's wet rule, as animals.cpp:1576
+            if (wet <= 0.3f) wet = 0.0f;
+        }
+        if (wet > 0.0f) out.push_back({ at, sp.ra + (sp.rb - sp.ra) * t, wet, d });
+    }
+    std::sort(out.begin(), out.end(), [](const WetPassage& x, const WetPassage& y) { return x.dist < y.dist; });
+    if ((int)out.size() > most) out.resize(std::max(0, most));
+}
+
 int PlanetField::caveMouthsNear(Vector3 dir, float range) const {
     if (!CavesGraph() || moon) return 0;
     const Vector3 s = Vector3Scale(Vector3Normalize(dir), radius);
@@ -3769,11 +3801,22 @@ int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c) con
     return variantOf(biomeOf(c, elev), c, elev, variantU(uDir));
 }
 
+static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
+    for (int k = 0; k < 8; ++k) {
+        const float a = k * PI / 4.0f;
+        out[k] = Vector3Normalize(Vector3Add(Vector3Scale(t1, det::Cosf(a)), Vector3Scale(t2, det::Sinf(a))));
+    }
+}
+
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
+    const char* se = getenv("RAYLIBGAME_SPAWN_SCORE");
+    const bool scoreOn = !se || strcmp(se, "0") != 0;
     std::mt19937 rng(seed ^ 0x5eedu);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
     Vector3 best = { 0, 1, 0 };
     float bestScore = -1e30f;
+    std::vector<Vector3> spots;
+    spots.reserve(12);
     for (int attempt = 0; attempt < 4000; ++attempt) {
         // Temperate band: 25-45 degrees north or south.
         const float lat = (25.0f + 20.0f * unit(rng)) * DEG2RAD * (unit(rng) < 0.5f ? 1.0f : -1.0f);
@@ -3801,9 +3844,26 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
         // Start in a temperate forest or meadow (Plan 5 B); other biomes only when none is found.
         const Biome b = biomeAt(dir, e);
         const bool temperate = b == Biome::Forest || b == Biome::Meadow;
+        if (scoreOn && temperate) { spots.push_back(dir); if (spots.size() == 12) break; }
         const float score = -slope * 100.0f - e * 0.01f - (temperate ? 0.0f : 1000.0f);
         if (score > bestScore) { bestScore = score; best = dir; }
-        if (slope < 0.01f && temperate) break;
+        if (!scoreOn && slope < 0.01f && temperate) break;
+    }
+    if (scoreOn && !spots.empty()) {
+        static std::mutex m; static std::map<std::pair<const PlanetField*, unsigned int>, Vector3> cache;
+        std::lock_guard<std::mutex> lock(m);
+        const auto key = std::make_pair(this, seed);
+        auto it = cache.find(key);
+        if (it == cache.end()) {
+            Vector3 pick = spots.front();
+            float pickScore = spawnScore(pick);
+            for (size_t n = 1; n < spots.size(); ++n) {
+                const float sc = spawnScore(spots[n]);
+                if (sc > pickScore) { pickScore = sc; pick = spots[n]; }
+            }
+            it = cache.emplace(key, pick).first;
+        }
+        best = it->second;
     }
     if (gSpawnPond && !moon) { // bench override: the rim of the nearest pond within 6 km (cached per field)
         static std::mutex m; static std::unordered_map<const PlanetField*, Vector3> cache;
@@ -3850,6 +3910,45 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
     return best;
 }
 
+float PlanetField::spawnScore(Vector3 dir) const {
+    const float e = elevation(dir);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, { 0, 1, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, dir);
+    Vector3 tang[8];
+    SpawnRingDirs(t1, t2, tang);
+    int flat = 0;
+    for (int k = 0; k < 8; ++k)
+        for (float r = 50.0f; r <= 300.0f; r += 50.0f) {
+            const Vector3 p = Vector3Normalize(Vector3Add(dir, Vector3Scale(tang[k], r / radius)));
+            const float pe = elevation(p);
+            if (pe <= 0.0f) continue;
+            const float step = 4.0f, ang = step / (radius + pe);
+            const float e1 = elevation(Vector3Normalize(Vector3Add(p, Vector3Scale(t1, ang))));
+            const float e2 = elevation(Vector3Normalize(Vector3Add(p, Vector3Scale(t2, ang))));
+            const Vector3 normal = Vector3Normalize(Vector3Subtract(p, Vector3Add(Vector3Scale(t1, (e1 - pe) / step), Vector3Scale(t2, (e2 - pe) / step))));
+            if (1.0f - Vector3DotProduct(normal, p) <= 0.05f) ++flat;
+        }
+    const float flatPts = 25.0f * (float)flat / 48.0f;
+    int waterM = -1;
+    for (float r = 50.0f; r <= 300.0f && waterM < 0; r += 50.0f)
+        for (int k = 0; k < 8; ++k)
+            if (waterSourceAt(Vector3Normalize(Vector3Add(dir, Vector3Scale(tang[k], r / radius)))).kind >= 1) { waterM = (int)r; break; }
+    const float waterPts = waterM >= 0 ? 20.0f + 10.0f * (1.0f - (float)waterM / 300.0f) : 0.0f;
+    static const char* tierIds[] = { "iron", "copper", "tin", "coal" };
+    int tierIndex[4] = { -1, -1, -1, -1 };
+    for (float d = 5.0f; d <= 40.0f; d += 5.0f) {
+        const int k = oreKind(Vector3Scale(dir, radius + e - d), d);
+        if (k < 0) continue;
+        const OreDef* o = Ores_Get(k);
+        if (!o) continue;
+        for (int n = 0; n < 4; ++n) if (o->id == tierIds[n]) { tierIndex[n] = k; break; }
+    }
+    int tiers = 0;
+    for (int n = 0; n < 4; ++n) if (tierIndex[n] >= 0) ++tiers;
+    const float orePts = 5.0f * (float)tiers;
+    return flatPts + waterPts + orePts;
+}
+
 // The nearest deep patch of biome b (the same biome 200 m out on four sides) to home, from 60k random directions;
 // home if none. Used by --bench-biome (gSpawnBiome).
 Vector3 PlanetField::nearestBiomeDir(Vector3 home, Biome b) const {
@@ -3873,6 +3972,7 @@ Vector3 PlanetField::nearestDeepDir(Vector3 home, const std::function<bool(Vecto
         if (close <= best) continue;
         const float e = elevation(d, 32.0f);
         if (e < 6.0f || !is(d, e)) continue;
+        if (inlandWaterNear(d, 0)) continue; // #1937: an inland lake is not a deep patch of the biome
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(d, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, d);
         bool deep = true;
         for (int s = 0; s < 4 && deep; ++s) {
@@ -5980,6 +6080,33 @@ TEST(Voxel, CaveQueriesAtTheCentreReturnNothing) {
     PlanetField::tIgnoreBake = false;
 }
 
+TEST(Voxel, WetPassagesNearIsBoundedSortedAndDeterministic) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 60000.0f, false);
+    const Vector3 at = Vector3Scale(f.findSpawnDir(42u), f.radius - 90.0f); // 90 m under sea level, as CaveGas's test
+    std::vector<PlanetField::WetPassage> a, b;
+    f.wetPassagesNear(at, 60.0f, 2, a);
+    f.wetPassagesNear(at, 60.0f, 2, b);
+    EXPECT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_LE(a[i].dist, 60.0f);
+        EXPECT_GT(a[i].wetness, 0.0f);
+        EXPECT_LE(a[i].wetness, 1.0f);
+        EXPECT_GE(a[i].radius, 0.0f);
+        if (i + 1 < a.size()) EXPECT_LE(a[i].dist, a[i + 1].dist);
+        EXPECT_FLOAT_EQ(a[i].dist, b[i].dist);
+        EXPECT_FLOAT_EQ(a[i].wetness, b[i].wetness);
+    }
+    std::vector<PlanetField::WetPassage> one;
+    f.wetPassagesNear(at, 60.0f, 1, one);
+    EXPECT_LE(one.size(), 1u);
+    PlanetField m(42u, 60000.0f, true);
+    std::vector<PlanetField::WetPassage> none;
+    m.wetPassagesNear(Vector3Scale(f.findSpawnDir(42u), m.radius - 90.0f), 60.0f, 2, none);
+    EXPECT_TRUE(none.empty());
+    PlanetField::tIgnoreBake = false;
+}
+
 // (#1905) The erosion bake's input heights give the same bits on every platform: a Linux server and a Windows client
 // baked different planets from one seed, and their first difference was already in these samples. Each term is hashed
 // on its own and printed, so the hosted CI's two legs show which one parts.
@@ -6575,5 +6702,31 @@ TEST(Voxel, ManaFieldLeavesTheGroundAsItWasWhileThereAndAfterItExpires) {
     for (int z = -8; z < 40; ++z) for (int y = -40; y < 8; ++y) for (int x = -8; x < 40; ++x) differ += swept->at(x, y, z) != gone->at(x, y, z);
     EXPECT_EQ(differ, 0) << "the load sweep left the lattice unlike the fields' own expiry";
     EXPECT_EQ(TerrainDeltasBuilder(*swept).unfillAll(field), 0) << "a field point left after the sweep";
+}
+namespace {
+// (#1883) w64devkit (MinGW) has _putenv_s but no setenv/unsetenv; one helper keeps the test portable.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
+TEST(Voxel, SpawnScoringABSwitchMovesTheSeed42Start) {
+    PlanetField scored(42u, 60000.0f, false);
+    const Vector3 a = scored.findSpawnDir(42u);
+    const Vector3 b = scored.findSpawnDir(42u);
+    EXPECT_GT(Vector3DotProduct(a, b), 0.999999f) << "the scored pick is not deterministic";
+    SetEnvVar("RAYLIBGAME_SPAWN_SCORE", "0");
+    PlanetField legacy(42u, 60000.0f, false);
+    const Vector3 oldPick = legacy.findSpawnDir(42u);
+    SetEnvVar("RAYLIBGAME_SPAWN_SCORE", nullptr);
+    EXPECT_LT(Vector3DotProduct(a, oldPick), 0.999999f) << "scoring moved the start nowhere";
+    const float ea = scored.elevation(a);
+    EXPECT_GE(ea, 8.0f);
+    EXPECT_LE(ea, 400.0f);
+    EXPECT_TRUE(scored.biomeAt(a, ea) == Biome::Forest || scored.biomeAt(a, ea) == Biome::Meadow) << "the start left its temperate biome";
 }
 #endif

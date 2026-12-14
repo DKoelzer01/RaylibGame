@@ -969,6 +969,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     std::unordered_map<Int3, int> machineAt;
     for (size_t i = 0; i < ps.machines.size(); ++i) {
         ps.machines[i].itemNet = ps.machines[i].powerNet = -1;
+        ps.machines[i].received = 0; // (#3483) off every net a machine draws nothing: a stale received would keep powering its multiblock
         for (const Int3& c : ps.machines[i].cells) machineAt[c] = (int)i;
     }
     auto flood = [&](const std::vector<Int3>& cellsIn, std::vector<Net>& nets, bool power) {
@@ -1126,7 +1127,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear();
     ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot
     std::vector<const ConduitRun*> runs;
-    for (const ConduitRun& r : L.belts) if (r.kind == ConduitKind::Belt && r.points.size() >= 2) runs.push_back(&r);
+    for (const ConduitRun& r : L.belts) if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && r.points.size() >= 2) runs.push_back(&r);
     std::stable_sort(runs.begin(), runs.end(), [](const ConduitRun* a, const ConduitRun* b) { return a->id < b->id; });
     for (const ConduitRun* r : runs) {
         const ConduitMaterial* mat = Conduit_Materials().find(r->material);
@@ -3187,6 +3188,7 @@ void Factory::Sync(Scene& world) {
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
             if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+                const double probeLayout0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
                 sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
@@ -3276,6 +3278,7 @@ void Factory::Sync(Scene& world) {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentVersions[key] = pl->version;
+                if (probeLayout0 > 0.0) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
                 const Vector3 o = body->toWorld({ (float)pl->origin.x, (float)pl->origin.y, (float)pl->origin.z });
@@ -6162,6 +6165,41 @@ TEST(Factory, AnEnergyHatchSharedByTwoStructuresSlowsBothEvenly) {
     MbReset();
 }
 
+// (#3483) A formed structure whose energy hatch's cable was cut: the hatch is off every net, and its stale
+// received must not keep powering the controller.
+TEST(Factory, AnEnergyHatchCutFromItsCablesStopsTheStructureItFed) {
+    LoadRecipes();
+    MbReset();
+    const auto* iron = RecipeFor(PartType::Macerator, "iron_ore");
+    ASSERT_TRUE(iron);
+    const int parallel = std::max(1, 32 / std::max(1, iron->eu));
+    const std::vector<std::pair<PartType, uint8_t>> parts = { { PartType::Generator, kHatchNone }, { PartType::MbHatch, kHatchEnergy }, { PartType::MbController, kHatchNone }, { PartType::MbHatch, kHatchItemIn }, { PartType::MbHatch, kHatchItemOut } };
+    const std::vector<LayoutMsg::Structure> structures = { MbOf(2, PartType::Macerator, parallel, { 1, 3, 4 }, 0) };
+    ApplyLayout(MbLayout(4, parts, structures, Row(0, 2, -1))); // part i sits at (2i,0,0): the cable row touches generator and hatch
+    PlotSim& ps = *FindPlot(9, 4);
+    auto M = [&](int part) -> Machine& { return ps.machines[ps.byPart.at(part)]; };
+    int b = 0;
+    InsertInto(M(0), tables.item("coal"), 64, true, b);
+    InsertInto(M(3), tables.item("iron_ore"), 256, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < iron->ticks + 5; ++t) TickPlot(ps, 1, made, active);
+    auto crafts = [](const Machine& m) { int n = 0; for (const auto& kv : m.crafts) n += kv.second; return n; };
+    ASSERT_GT(M(1).received, 0) << "the hatch draws while its cable feeds it";
+    const int before = crafts(M(2));
+    ASSERT_GT(before, 0);
+    const int outBefore = CountItems(M(4).out, kSlots, iron->out[0].item);
+    ApplyLayout(MbLayout(4, parts, structures, Row(0, 1, -1))); // cut: the cable touching the hatch is gone
+    EXPECT_EQ(M(1).powerNet, -1);
+    EXPECT_EQ(M(1).received, 0) << "received resets with the nets for a machine on no net";
+    for (int t = 0; t < 4 * iron->ticks; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(M(1).received, 0);
+    EXPECT_EQ(M(1).status, MachineStatus::Idle) << "a hatch that draws nothing is not Working";
+    EXPECT_EQ(M(2).mbEu, 0) << "the controller gets no EU from it";
+    EXPECT_EQ(crafts(M(2)), before) << "the jobs stand still where the cut left them";
+    EXPECT_EQ(CountItems(M(4).out, kSlots, iron->out[0].item), outBefore);
+    MbReset();
+}
+
 // (#1763 3/3) A formed controller's summary node takes its EU through its energy hatch's power net: its generator burns.
 TEST(Factory, AFormedStructureSummaryNodeTakesEuThroughItsEnergyHatch) {
     LoadRecipes();
@@ -6591,6 +6629,35 @@ TEST(Factory, AChestLoadsABeltThatFeedsAnotherChest) {
     run(h1);
     run(h2);
     EXPECT_EQ(h1, h2);
+    MbReset();
+}
+
+TEST(Factory, ATubeRunCarriesItemsLikeABelt) { // (#1695) a tube run carries items like a belt run
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    const ConduitMaterial* mat = Conduit_Materials().find("tube");
+    ASSERT_NE(mat, nullptr) << "conduits.txt declares the tube material";
+    ASSERT_GE(mat->speed, 1);
+    ConduitRun tube = kBelt1; // the two-chest run (6, 0, 4) to (32, 0, 4)
+    tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { tube }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 1u) << "a tube run is a belt line (#1695)";
+    EXPECT_EQ(ps.belts[0].end, BeltEnd::Sink);
+    EXPECT_EQ(ps.belts[0].sink, ps.byPart.at(1));
+    EXPECT_EQ(ps.belts[0].speed, mat->speed) << "the line runs at the tube material's speed";
+    Machine& a = ps.machines[ps.byPart.at(0)];
+    Machine& b = ps.machines[ps.byPart.at(1)];
+    AddItems(a.in.data(), kChestSlots, stone, 10);
+    long long made = 0; int active = 0;
+    TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(a.in.data(), kChestSlots, stone), 9);
+    EXPECT_EQ(OnBelts(ps), 1);
+    for (int t = 0; t < 300; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(a.in.data(), kChestSlots, stone), 0);
+    EXPECT_EQ(OnBelts(ps), 0);
+    EXPECT_EQ(CountItems(b.in.data(), kChestSlots, stone), 10) << "every stone arrived";
     MbReset();
 }
 

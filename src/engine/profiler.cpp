@@ -99,6 +99,7 @@ double gNsPerTick = 1.0;
 uint64_t gLastFrameTsc = 0;
 double gPeakVramMB = 0.0; uint64_t gLastVram = 0;
 long long gLostTotal = 0;
+double gLastStallLogS = -1e9; // (#1778) last stall-log print, seconds since profiler start
 
 void Calibrate() {
     const uint64_t t = Prof::Now();
@@ -115,6 +116,24 @@ Stat& ZoneStat(const char* name) {
 void AddFrameZone(const char* name, double ms) {
     for (auto& z : gFrameZones) if (z.first == name) { z.second += ms; return; }
     gFrameZones.push_back({ name, ms });
+}
+// (#1778) The stall log line for a frame, or "" for none.
+std::string StallLine(double ms, double atS, uint64_t frame, bool envOn) {
+    if (!envOn || ms <= 100.0 || atS - gLastStallLogS < 1.0) return "";
+    gLastStallLogS = atS;
+    std::vector<std::pair<std::string, double>> kids;
+    double guMs = -1.0;
+    for (const auto& z : gFrameZones) {
+        if (!strncmp(z.first, "cpu:", 4)) { if (!strcmp(z.first, "cpu:game-update")) guMs = z.second; continue; }
+        if (!strncmp(z.first, "gpu:", 4)) continue;
+        kids.push_back({ z.first, z.second });
+    }
+    std::sort(kids.begin(), kids.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    auto f1 = [](double v) { char b[32]; snprintf(b, sizeof b, "%.1f", v); return std::string(b); };
+    std::string s = "stall: frame " + std::to_string(frame) + " " + f1(ms) + " ms at " + f1(atS) + " s";
+    if (guMs >= 0.0) s += ", cpu:game-update " + f1(guMs);
+    for (size_t i = 0; i < kids.size() && i < 3; ++i) s += ", " + kids[i].first + " " + f1(kids[i].second);
+    return s;
 }
 std::string Esc(const std::string& s) { std::string o; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += c; } return o; }
 std::string N(double v) { char b[48]; snprintf(b, sizeof b, "%.4g", v); return b; }
@@ -207,6 +226,11 @@ void Frame() {
                     if (ms >= 2.0 * gHitchMs && z.second >= 1.0 && strncmp(z.first, "cpu:", 4) == 0 && h.tree.size() < kTreeMax + 16) h.tree.push_back({ 0, z.first, z.second });
                 gHitches.push_back(std::move(h));
             }
+        }
+        if (ms > 100.0) { // (#1778) the stall log, once a second
+            const char* e = getenv("RAYLIBGAME_STALL_LOG");
+            const std::string line = StallLine(ms, (double)(now - gTsc0) * gNsPerTick / 1e9, gFrames.count, e && e[0] == '1');
+            if (!line.empty()) { printf("%s\n", line.c_str()); fflush(stdout); }
         }
     }
     gLastFrameTsc = now;
@@ -447,6 +471,19 @@ TEST(Profiler, AHitchKeepsTheMainThreadsZoneTree) {
     EXPECT_LT(t.find("unit/tree quick"), t.find("unit/tree stall")) << t; // in start order
     EXPECT_NE(t.find("\"zone\": \"cpu:unit mark\", \"ms\": 3"), std::string::npos) << t;
     EXPECT_EQ(t.find("unit/tree worker"), std::string::npos) << t;
+}
+
+// (#1778) The stall line names the frame's biggest non-cpu:/gpu: zones, and stays quiet under 100 ms and within a second.
+TEST(Profiler, StallLineNamesTheFramesTopChildZones) {
+    Profiler_Reset(); gLastStallLogS = -1e9;
+    AddFrameZone("cpu:game-update", 233.0); AddFrameZone("gpu:swap+poll", 50.0);
+    AddFrameZone("gu: autosave", 180.0); AddFrameZone("st: BuildAround", 40.0); AddFrameZone("cpu:step: farm", 1.0);
+    EXPECT_EQ(StallLine(245.0, 10.0, 1234, false), ""); // env off
+    EXPECT_EQ(StallLine(50.0, 10.0, 1234, true), ""); // under 100 ms
+    EXPECT_EQ(StallLine(245.0, 12.0, 1236, true),
+              "stall: frame 1236 245.0 ms at 12.0 s, cpu:game-update 233.0, gu: autosave 180.0, st: BuildAround 40.0");
+    EXPECT_EQ(StallLine(300.0, 12.5, 1237, true), ""); // once a second
+    gLastStallLogS = -1e9; Profiler_Reset();
 }
 
 TEST(Profiler, PercentilesFromTheHistogramAreWithinABin) {
