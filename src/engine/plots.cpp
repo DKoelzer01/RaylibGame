@@ -1945,15 +1945,37 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
+// (#1771) The cardinal frame PlotSet::load recomputes from a plot's origin when no "frame" line is stored.
+static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
+    east = Vector3CrossProduct({ 0, 1, 0 }, up);
+    if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+    east = Vector3Normalize(east);
+    north = Vector3CrossProduct(up, east);
+}
+
+// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
+// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+static bool FrameIsCardinal(const Plot& p) {
+    const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
+    Vector3 east, north;
+    CardinalFrame(up, east, north);
+    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
+    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
+        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+}
+
 void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     bool anyTint = false; // (#3726)
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
+    bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
+    for (const auto& p : plots)
+        if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0 || anyTint) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    if (nc > 0 || anyTint || anyFrame) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -1963,13 +1985,15 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    fprintf(f, "%s %d\n", anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    // plots12 (#1771): a "frame ex ey ez nx ny nz" line after the plot header of every written plot whose frame is not cardinal; part lines carry the tint column whenever anyTint or anyFrame.
+    fprintf(f, "%s %d\n", anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
-            else if (anyTint) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
+            else if (anyTint || anyFrame) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -1990,7 +2014,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0 || anyTint) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint || anyFrame) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
         Contraption_SaveFor(*this, f, bodyNetId);
     }
@@ -2000,9 +2024,10 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
-    const bool hasTint = strcmp(tag, "plots11") == 0; // (#3726)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0)) return false;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || strcmp(tag, "plots12") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0 || strcmp(tag, "plots12") == 0; // (#3726) (#1771) plots12 forces the tint column for every part, as plots11 does
+    const bool hasFrame = strcmp(tag, "plots12") == 0; // (#1771)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -2027,6 +2052,18 @@ bool PlotSet::load(FILE* f) {
         if (Vector3Length(p->east) < 0.1f) p->east = { 1, 0, 0 };
         p->east = Vector3Normalize(p->east);
         p->north = Vector3CrossProduct(p->up, p->east);
+        if (hasFrame) { // (#1771) plots12: a plot whose frame was not cardinal stored it; a cardinal plot's line is absent, so peek
+            const long pos = ftell(f);
+            char tok[16] = {};
+            if (fscanf(f, " %15s", tok) == 1 && strcmp(tok, "frame") == 0) {
+                float ex, ey, ez, nx, ny, nz;
+                if (fscanf(f, " %f %f %f %f %f %f", &ex, &ey, &ez, &nx, &ny, &nz) != 6) return false;
+                p->east = { ex, ey, ez };
+                p->north = { nx, ny, nz };
+            } else {
+                fseek(f, pos, SEEK_SET);
+            }
+        }
         std::vector<Part> extraCubes;
         for (int k = 0; k < count; ++k) {
             int t, x, y, z, o, m = 0;
@@ -2190,6 +2227,116 @@ TEST(PlotSetFrame, CreateAtTakesAFacing) {
     Plot* r = set2.plotFor(Vector3{ 0, 100, 0 }, 0.0f, true, Vector3{ 1, 0, -1 }); // plotFor passes the facing on
     ASSERT_NE(r, nullptr);
     EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
+}
+
+// (#1771) a plot placed facing the player reloads with the same frame and re-saves byte-identical; an old-format save (no frame line) loads cardinal.
+TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
+    // a) non-cardinal facing round-trips through plots12
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east0 = p->east, north0 = p->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        fflush(f);
+        rewind(f);
+        std::string a;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, f)) > 0) a.append(buf, got); }
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east0.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north0.z);
+
+        // b) re-saving the loaded set gives the same bytes
+        FILE* g = UnitTest::ScratchFile();
+        ASSERT_NE(g, nullptr);
+        back.save(g);
+        fflush(g);
+        rewind(g);
+        std::string b;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, g)) > 0) b.append(buf, got); }
+        fclose(g);
+        EXPECT_EQ(a, b) << "re-saving the loaded set gives the same bytes";
+    }
+    // c) a plain (no-facing) plot saves as plots7 and loads its cardinal frame
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots7");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, 1.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, -1.0f);
+    }
+    // d) mixed: a non-cardinal plot keeps its frame, a cardinal one loads cardinal
+    {
+        PlotSet set;
+        Plot* m1 = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        Plot* m2 = set.createAt(2, Vector3{ 0, 100, 0 });
+        ASSERT_NE(m1, nullptr);
+        ASSERT_NE(m2, nullptr);
+        ASSERT_GE(m1->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(m2->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east1 = m1->east, north1 = m1->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 2u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east1.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north1.z);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize({ 0.f, 100.f, 0.f }), ce, cn);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.x, ce.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.y, ce.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.z, ce.z);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.x, cn.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.y, cn.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.z, cn.z);
+    }
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
