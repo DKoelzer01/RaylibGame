@@ -33,8 +33,11 @@
 #      or src/fantasy (by path, or a bare name that exists only there); its planted-include tests run too. An error.
 #  15. Shader text rules (tools/ci/shader_lint.sh, #3335): no plain sampler2D shadow map, no #include of a missing file, no #version above 430, no
 #      ungated #extension, no fastmath pragma, no legacy GLSL names. An error on a line added against BASE, else a warning; its own tests run too.
+#  17. The slot.sh queue heartbeat's own tests (tools/slot.tests.sh, #4012): a throwaway repo (mktemp + git init)
+#      exercises the 60+ s stale-head drop and the 5-field compatibility; every FAIL is an error. Always runs (~15 s):
+#      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 14 and 15). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16 and 17). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -466,6 +469,17 @@ if [ "$ss_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**save_summary tests (check 16):** $(printf '%s\n' "$ss_out" | grep -c '^ok') ok, $(printf '%s\n' "$ss_out" | grep -c '^FAIL') failed"
+
+# ---- 17. (#4012) the slot.sh queue heartbeat's own tests (tools/slot.tests.sh): errors fail the job ----
+# Not behind STATIC_SKIP_SELFTESTS: ~15 s, and tools/slot.sh lives outside tools/ci, where prereview's skip gate
+# looks, so gating it would skip it exactly when slot.sh changes. Throwaway repo: no machine slot, no network.
+st_out=$("$BASH" tools/slot.tests.sh 2>&1)
+st_rc=$?
+if [ "$st_rc" -ne 0 ]; then
+    printf '%s\n' "$st_out" | grep '^FAIL' | sed 's/^/::error file=tools\/slot.sh::slot test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**slot tests (check 17):** $(printf '%s\n' "$st_out" | grep -c '^ok') ok, $(printf '%s\n' "$st_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
