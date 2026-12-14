@@ -1498,12 +1498,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
     for this task only. Local models do the harness and the scenes.
   - **Meanwhile:** the flowing/changed split and the open-water pressure shortcut go ahead; the flux-holding freeze
     above is paused until S0 reports.
-  - **Design defaults accepted:** waterfalls and splashes are drawn, not simulated, with their water landing in the
-    column below; caves and tunnels become layered columns with slot pressure, not 3D cells (later stages).
-  - **Not accepted, still open:**
-    - a dam's effect travelling downstream at the routed wave speed;
-    - the river below a lake following the lake's inflow;
-    - a hidden settle when a detailed region starts.
+  - **Design defaults accepted (20:22 CST):** a dam's effect travels downstream at the routed wave speed; the river
+    below a lake follows the lake's inflow while the lake keeps its level; a detailed region gets a hidden settle of a
+    few seconds when it starts.
+  - **Rejected:** waterfalls and splashes drawn instead of simulated, and caves and tunnels as layered columns with slot
+    pressure. The user's goal is water that behaves as 3D voxels (Terraria-style, extended to 3D with realistic physics
+    that interacts convincingly with other systems), so falls and caves must be real simulated water.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
