@@ -714,6 +714,7 @@ std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView;     // (#1613) the
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot; // (#332) the same, by plot
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> stalledByPlot; // (#1243) machines stopped for a reason (no power, output full, no fuel, no water) on near plots (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> unpoweredByPlot; // (#2773) those of them stopped for no power (viewMutex)
+std::map<uint64_t, int> workRateByPart; // (#1356) slowed working machines of near plots: WorkingKey -> percent (viewMutex); absent: full speed
 // (#1269) every rotation part of the plots near the player, as of the last tick (viewMutex): models, gauges, tooltips
 struct RotPub { int part = -1; int64_t milli = 0; Rotation::Status status = Rotation::Status::Stopped; Rotation::NetResult net; };
 std::map<std::pair<uint64_t, uint32_t>, std::vector<RotPub>> rotView;
@@ -3011,7 +3012,7 @@ void SimLoop() {
                 // plot republishes only what changed since it last did (they were rebuilt for every machine every tick: ~60%
                 // of a 5000-machine tick). A plot leaving "near" takes its entries away; a reset or a moved plot rebuilds all.
                 if (reset || viewsRebuild) {
-                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear();
+                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
                     for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
                     viewsRebuild = false;
                 }
@@ -3019,7 +3020,7 @@ void SimLoop() {
                 static std::vector<std::pair<int, int>> anvils;
                 for (PlotSim& ps : plots) {
                     PlotSim::Published& pub = ps.pub;
-                    auto unpublishWorking = [&] { for (int part : pub.working) workingView.erase(WorkingKey(ps.body, ps.plot, part)); workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                    auto unpublishWorking = [&] { for (int part : pub.working) { workingView.erase(WorkingKey(ps.body, ps.plot, part)); workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); } workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
                                                   stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
                                                   unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
                     auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
@@ -3041,6 +3042,13 @@ void SimLoop() {
                             const int item = AnvilPiece(m);
                             if (item >= 0) anvils.push_back({ m.part, item });
                         }
+                        int rate = 100; // (#1356) an EU machine on a short share of its recipe's EU runs slower
+                        if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) {
+                            const int need = JobEu(m);
+                            if (need > 0) rate = std::min(100, (int)((long long)m.received * 100 / need));
+                        }
+                        const uint64_t rk = WorkingKey(ps.body, ps.plot, m.part);
+                        if (rate < 100) workRateByPart[rk] = rate; else workRateByPart.erase(rk);
                         if (m.type != PartType::Chest) continue;
                         chests.push_back(m.part);
                         mix((uint64_t)m.part);
@@ -4012,6 +4020,11 @@ std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
     if (remoteMode) { auto it = remoteUnpoweredByPlot.find({ body, plot }); return it == remoteUnpoweredByPlot.end() ? std::vector<int>{} : it->second; } // (#3914) the host's list
     auto it = unpoweredByPlot.find({ body, plot });
     return it == unpoweredByPlot.end() ? std::vector<int>{} : it->second;
+}
+float Factory::WorkRate(uint64_t body, uint32_t plot, int part) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    auto it = workRateByPart.find(WorkingKey(body, plot, part));
+    return it == workRateByPart.end() ? 1.0f : it->second / 100.0f; // (#1356) absent: full speed
 }
 void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
@@ -5027,6 +5040,34 @@ TEST(Factory, AJoinedClientHearsTheHostsStalledAndUnpoweredParts) {
     EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "another plot stays its own";
     Factory::SetRemote(false);
     EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "offline again";
+}
+
+TEST(Factory, AWorkRateGetterReportsTheShareOfPowerASlowedMachineGets) {
+    LoadRecipes();
+    Factory::Start();
+    {
+        LayoutMsg L{};
+        L.body = 9; L.plot = 2; L.version = 1;
+        const PartType T[7] = { PartType::Generator, PartType::Macerator, PartType::Macerator, PartType::Macerator, PartType::Macerator, PartType::Macerator, PartType::Macerator };
+        for (int i = 0; i < 7; ++i) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ i * 3 + dx, dy, dz });
+            L.machines.push_back({ i, T[i] }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        for (int x = 0; x <= 19; ++x) L.cables.push_back({ x, 0, -1 });
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(L);
+    }
+    Factory::WaitTicks(2);
+    Factory::InsertFuel(9, 2, 0, "coal", 64, 0);
+    for (int k = 1; k <= 6; ++k) Factory::Insert(9, 2, k, "iron_ore", 64, 0, 0);
+    Factory::WaitTicks(6);
+    for (int k = 1; k <= 6; ++k) { const float r = Factory::WorkRate(9, 2, k); EXPECT_GE(r, 0.5f) << "about 5/8 (62%), got " << r; EXPECT_LT(r, 1.0f); }
+    EXPECT_FLOAT_EQ(Factory::WorkRate(9, 2, 0), 1.0f) << "the generator is no EU consumer";
+    EXPECT_FLOAT_EQ(Factory::WorkRate(9, 2, 42), 1.0f) << "unknown part";
+    Factory::Stop();
+    plots.clear(); plotIndexDirty = true;
+    { std::lock_guard<std::mutex> v(viewMutex); workRateByPart.clear(); }
 }
 
 // (#2071) Drills share their deposit's finite pool: two miners 20 m apart mine a 20-unit pool at grade 1.5 (30 ore between
