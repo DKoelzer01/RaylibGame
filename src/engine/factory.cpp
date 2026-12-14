@@ -1158,9 +1158,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
         for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
     }
     auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) {
-        for (const auto& [p, mi] : ports) {
-            if (run.kind == ConduitKind::Tube ? Conduit_BeltEndAtPort(end, next, p) : Conduit_EndAtPort(run, end, next, p)) return mi;
-        }
+        for (const auto& [p, mi] : ports) if (Conduit_EndAtPort(run, end, next, p)) return mi;
         return -1;
     };
     ps.beltsInto.assign(ps.machines.size(), {});
