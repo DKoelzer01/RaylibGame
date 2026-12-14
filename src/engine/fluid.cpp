@@ -3423,12 +3423,14 @@ void CpuTick(int n) {
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
     if (gOneFanOut) { // (#747 step 3) one fan-out per group of at most 4 substeps: TickFused begins the phases itself, so
-        // the fused section gets ONE TickMark (the old path keeps its begin and substeps marks, in the old order).
+        // the fused section is timed under "begin"; the TickMark below closes an empty "substeps", so unpack, post and
+        // flush keep their section indices (the marks stay seven, kSecCount).
         FluidKernel::TickFused(g, list, S, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
             q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
             q.filmEvap = q.evaporate && filmEvapOn; // (#3681) the same fire schedule, once per substep, same order and count
         });
         ++cpuFusedTicks;
+        TickMark();
     } else {
         if (fullFirst) g.groupsFull = true;
         else FluidKernel::BeginTick(g, list, S);
