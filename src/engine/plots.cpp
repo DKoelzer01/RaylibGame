@@ -1857,7 +1857,7 @@ bool Plot::raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& f
 // PlotSet
 // ---------------------------------------------------------------------------------------------
 
-Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
+Plot* PlotSet::plotFor(Vector3 b, float reach, bool create, Vector3 facing) {
     Plot* best = nullptr;
     float bestD = reach;
     for (auto& pl : plots) {
@@ -1877,20 +1877,27 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
         if (d < bestD) { bestD = d; best = pl.get(); }
     }
     if (best || !create) return best;
-    return createAt(nextId, b);
+    return createAt(nextId, b, facing);
 }
 
-Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
+Plot* PlotSet::createAt(uint32_t id, Vector3 b, Vector3 facing) {
     if (byId(id)) return nullptr;
     auto pl = std::make_unique<Plot>();
     pl->id = id;
     nextId = std::max(nextId, id + 1);
     pl->origin = DVec3(b);
     pl->up = Vector3Normalize(b);
-    pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
-    if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
-    pl->east = Vector3Normalize(pl->east);
-    pl->north = Vector3CrossProduct(pl->up, pl->east);
+    Vector3 fwd = Vector3Subtract(facing, Vector3Scale(pl->up, Vector3DotProduct(facing, pl->up)));
+    if (Vector3Length(fwd) >= 0.1f) {
+        fwd = Vector3Normalize(fwd);
+        pl->east = Vector3Normalize(Vector3CrossProduct(fwd, pl->up));
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    } else {
+        pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
+        if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
+        pl->east = Vector3Normalize(pl->east);
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    }
     plots.push_back(std::move(pl));
     return plots.back().get();
 }
@@ -2169,6 +2176,20 @@ TEST(PlotMicroSave, BitsOnlyPlotSetHasContentAndSurvivesSave) {
     EXPECT_TRUE(back.hasContent());
     ASSERT_EQ(back.plots.size(), 1u);
     EXPECT_EQ(back.plots[0]->micro.at(Int3{ 0, 0, 0 }).bitCount(2), 64);
+}
+
+TEST(PlotSetFrame, CreateAtTakesAFacing) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 }); // up=(0,1,0); cardinal there: east (1,0,0), north (0,0,-1)
+    ASSERT_NE(p, nullptr);
+    EXPECT_NEAR(p->north.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->north.y, 0.0f, 1e-3f); EXPECT_NEAR(p->north.z, -0.7071f, 1e-3f);
+    EXPECT_NEAR(p->east.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->east.z, 0.7071f, 1e-3f);
+    Plot* q = set.createAt(2, Vector3{ 0, 100, 0 }); // empty facing: today's cardinal frame
+    EXPECT_NEAR(q->east.x, 1.0f, 1e-3f); EXPECT_NEAR(q->north.z, -1.0f, 1e-3f);
+    PlotSet set2;
+    Plot* r = set2.plotFor(Vector3{ 0, 100, 0 }, 0.0f, true, Vector3{ 1, 0, -1 }); // plotFor passes the facing on
+    ASSERT_NE(r, nullptr);
+    EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
