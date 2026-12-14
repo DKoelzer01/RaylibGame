@@ -41,6 +41,10 @@ struct State {
     int chest = -1;                       // the part index of the chest at its feet
     int recipe = -1;                      // the iron_plate row of recipes.txt
     bool skip = false;
+    bool sent = false;                    // the current step's craft has gone out (a step body re-runs until it returns true)
+    size_t chatFrom = 0;                  // chat lines before the second request: only a new refusal counts
+    uint32_t farPlot = 0;
+    int farChest = -1;
 } S;
 bool ClientFrame(ScenarioCtx& c) {
     RealTime(); NetClient_Update(S.cl);
@@ -48,7 +52,7 @@ bool ClientFrame(ScenarioCtx& c) {
     if (S.p) for (; S.stepped < SimTick(); ++S.stepped) { PlayerInput in; NetClient_Step(S.cl, c.world, *S.p, in); }
     return true;
 }
-bool Heard(const NetClient& n, const char* text) { for (const MsgChat& m : n.chat) if (m.text.find(text) != std::string::npos) return true; return false; }
+bool Heard(const NetClient& n, size_t from, const char* text) { for (size_t i = from; i < n.chat.size(); ++i) if (n.chat[i].text.find(text) != std::string::npos) return true; return false; }
 std::string ChatTail(const NetClient& n) { std::string out; const size_t from = n.chat.size() > 4 ? n.chat.size() - 4 : 0; for (size_t i = from; i < n.chat.size(); ++i) out += (out.empty() ? "" : " | ") + n.chat[i].text; return out.empty() ? std::string("-") : out; }
 int ChestIngot(uint64_t body, uint32_t plot, int part) {
     for (const auto& kv : Factory::ChestContents(body, plot, part)) if (kv.first == "iron_ingot") return kv.second;
@@ -135,7 +139,10 @@ SCENARIO("net/craft-chests") {
     s.step("the craft pays from the chest in range", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         if (!ClientFrame(c)) return true;
-        NetClient_Craft(S.cl, S.recipe, "iron_plate", 1, true, false); // useChests: what the inventory lacks comes from the chests near it
+        if (!S.sent) {
+            S.sent = true; S.t0 = c.clock;
+            NetClient_Craft(S.cl, S.recipe, "iron_plate", 1, true, false); // useChests: what the inventory lacks comes from the chests near it
+        }
         c.waitingFor("the plate to come back from the host");
         if (S.inv.count("iron_plate") < 1 || S.cl.inventoryDeltas < 1) {
             if (c.clock - S.t0 > 10.0) c.fail(TextFormat("no iron_plate after 10 s (%d plate, %d deltas; last chat: %s)", S.inv.count("iron_plate"), S.cl.inventoryDeltas, ChatTail(S.cl).c_str()));
@@ -144,35 +151,39 @@ SCENARIO("net/craft-chests") {
         c.eq("the host made the plate", Host_InventoryAmount(S.cl.welcome.session, "iron_plate"), 1);
         c.eq("the crafter's ingot paid for it", (double)S.inv.count("iron_ingot"), 0);
         c.eq("the near chest is emptied", (double)ChestIngot(S.body, S.plotId, S.chest), 0);
+        S.sent = false;
         return true;
     });
 
     s.step("a chest 20 m off is out of range: refused", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         if (!ClientFrame(c)) return true;
-        Vector3 feet;
-        if (!c.check("the crafter's feet are known on the host", FeetOn(c, feet))) return true;
-        const Vector3 up = Vector3Normalize(feet);
-        const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
-        const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(feet)), Vector3Scale(east, kFarMetres / c.field->radius)));
-        const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f); // (m above the field)
-        uint32_t farPlot = 0; int farChest = -1;
-        if (!ChestAt(c, *c.body, ground, farPlot, farChest)) { c.fail("no chest laid 20 m off"); return true; }
-        Factory::Sync(c.world);
-        Factory::WaitTicks(3);
-        Factory::Insert(S.body, farPlot, farChest, "iron_ingot", 2);
-        Factory::WaitTicks(5);
-        c.eq("the far chest holds its ingots", (double)ChestIngot(S.body, farPlot, farChest), 2);
-        S.t0 = c.clock;
-        NetClient_Craft(S.cl, S.recipe, "iron_plate", 1, true, false);
+        if (!S.sent) {
+            Vector3 feet;
+            if (!c.check("the crafter's feet are known on the host", FeetOn(c, feet))) return true;
+            const Vector3 up = Vector3Normalize(feet);
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(feet)), Vector3Scale(east, kFarMetres / c.field->radius)));
+            const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f); // (m above the field)
+            if (!ChestAt(c, *c.body, ground, S.farPlot, S.farChest)) { c.fail("no chest laid 20 m off"); return true; }
+            Factory::Sync(c.world);
+            Factory::WaitTicks(3);
+            Factory::Insert(S.body, S.farPlot, S.farChest, "iron_ingot", 2);
+            Factory::WaitTicks(5);
+            c.eq("the far chest holds its ingots", (double)ChestIngot(S.body, S.farPlot, S.farChest), 2);
+            S.t0 = c.clock;
+            S.chatFrom = S.cl.chat.size();
+            S.sent = true;
+            NetClient_Craft(S.cl, S.recipe, "iron_plate", 1, true, false);
+        }
         c.waitingFor("the refusal for the far chest");
-        if (!Heard(S.cl, "Missing items for iron_plate")) {
+        if (!Heard(S.cl, S.chatFrom, "Missing items for iron_plate")) {
             if (c.clock - S.t0 > 4.0) c.fail(TextFormat("no refusal after 4 s (last chat: %s)", ChatTail(S.cl).c_str()));
             return false;
         }
         c.eq("the host still holds one plate", Host_InventoryAmount(S.cl.welcome.session, "iron_plate"), 1);
         c.eq("the client still holds one plate", (double)S.inv.count("iron_plate"), 1);
-        c.eq("the far chest keeps its ingots", (double)ChestIngot(S.body, farPlot, farChest), 2);
+        c.eq("the far chest keeps its ingots", (double)ChestIngot(S.body, S.farPlot, S.farChest), 2);
         NetClient_Disconnect(S.cl);
         return true;
     });
