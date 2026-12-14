@@ -427,6 +427,20 @@ uint8_t HatchOf(const std::string& kind) {
     return kind == "item_in" ? kHatchItemIn : kind == "item_out" ? kHatchItemOut : kind == "energy" ? kHatchEnergy
          : kind == "fluid_in" ? kHatchFluidIn : kind == "fluid_out" ? kHatchFluidOut : kHatchOther;
 }
+// (#3063) A hatch's conduit ports by kind: item hatches take belts on the four side faces, energy and fluid all six.
+std::vector<ConduitPortDef> HatchPorts(uint8_t kind) {
+    std::vector<ConduitPortDef> out;
+    auto add = [&](int face, ConduitPortKind k) { ConduitPortDef d; d.face = face; d.kind = k; out.push_back(d); };
+    switch (kind) {
+        case kHatchItemIn: for (int f = 0; f < 4; ++f) add(f, ConduitPortKind::ItemIn); break;
+        case kHatchItemOut: for (int f = 0; f < 4; ++f) add(f, ConduitPortKind::ItemOut); break;
+        case kHatchEnergy: for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::PowerIn); break;
+        case kHatchFluidIn: for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::FluidIn); break;
+        case kHatchFluidOut: for (int f = 0; f < 6; ++f) add(f, ConduitPortKind::FluidOut); break;
+        default: break;
+    }
+    return out;
+}
 // (#1427 L7a) A recipe in a machine: overclocked by the tiers it is under the machine (machine_tiers.txt), its time down
 // and its EU a tick up; and the voltage a machine takes (a tiered variant's, else machines.txt's).
 static int StepsOf(const Machine& m, const Recipe& r) { return std::max(0, MachineTiers_Steps(m.tier, r.tier)); }
@@ -1161,7 +1175,9 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
         std::vector<CInt3> cells;
         for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
-        for (const ConduitPortAt& p : Conduit_CellPorts(cells, Def(ps.machines[mi].type).ports)) ports.push_back({ p, (int)mi });
+        std::vector<ConduitPortDef> decl = HatchPorts(ps.machines[mi].hatch); // (#3063) hatch ports by kind
+        if (decl.empty()) decl = Def(ps.machines[mi].type).ports;
+        for (const ConduitPortAt& p : Conduit_CellPorts(cells, decl)) ports.push_back({ p, (int)mi });
     }
     auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) {
         for (const auto& [p, mi] : ports) if (Conduit_EndAtPort(run, end, next, p)) return mi;
@@ -3512,6 +3528,15 @@ std::vector<std::pair<std::string, int>> Factory::DrainOutputs(uint64_t body, ui
 // (#1254) Fluid items in machine slots (alchemy's essences).
 void Factory::AddFluidPrefix(const std::string& prefix) { tables.addFluidPrefix(prefix); }
 std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t) { LoadRecipes(); return Def(t).ports; }
+// (#3063) A part whose ports depend on its material: a hatch ports by kind; others: the machine's ports.
+std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t, int material) {
+    if (t == PartType::MbHatch) {
+        const std::vector<ConduitPortDef> hatch = HatchPorts(HatchOf(Multiblock_HatchKind(material)));
+        if (!hatch.empty()) return hatch;
+    }
+    LoadRecipes();
+    return Def(t).ports;
+}
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());

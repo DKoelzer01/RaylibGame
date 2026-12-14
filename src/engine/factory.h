@@ -218,6 +218,7 @@ namespace Factory {
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
     std::vector<ConduitPortDef> DeclaredPorts(PartType type); // (#2559) its ports: the machines.txt 7th column, else the default from its power kind
+    std::vector<ConduitPortDef> DeclaredPorts(PartType type, int material); // (#3063) hatch ports by kind
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
     // Container screen: one slot's whole stack back to the inventory (next tick).
     // which: 0 inputs, 1 outputs, 2 the fuel slot.
