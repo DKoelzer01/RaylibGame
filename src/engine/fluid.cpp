@@ -4433,7 +4433,7 @@ void UpdateRiverFlow() {
             r.peakBlocked = std::max(r.peakBlocked, blocked);
             const bool open = (float)blocked * WaterField::CellVolume() <= std::max(2.0f * WaterField::CellVolume(), 0.5f) || blocked <= r.peakBlocked * 15 / 100;
             if (open) r.shareQ = 1024;
-            else { const int64_t tq = std::clamp<int64_t>((int64_t)((double)q * 1024000.0 / (double)r.natQm), 0, 1536); r.shareQ += (int32_t)((tq - r.shareQ) * 3 / 10); } // smoothed: a few seconds of trend
+            else { const int64_t tq = std::clamp<int64_t>((int64_t)((double)q * 1024000.0 / (double)r.natQm), 0, 1536); const int64_t gap = tq - r.shareQ; int32_t inc = (int32_t)(gap * 3 / 10); if (gap != 0 && inc == 0) inc = gap > 0 ? 1 : -1; r.shareQ += inc; } // smoothed: a few seconds of trend; the last step rounds away from zero so a gap below 4 does not freeze short of the target (#4178)
             // Most of the inflow leaving: the river as generated (the springs' spread and the reach's side edges lose some).
             if (r.shareQ > 614) net->clearReachFlow(r.piece);
             else net->setReachFlow(r.piece, (r.shareQ / 1024.0f) / 0.6f);

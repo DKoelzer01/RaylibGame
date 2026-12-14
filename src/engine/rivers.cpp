@@ -1572,7 +1572,10 @@ bool RiverNetwork::stepFlow(float dt, std::vector<int>& changed) const {
         if (pc.inLake) targetQ = 1024; else targetQ = std::clamp<int64_t>(targetQ, 0, 1536);
         const int64_t eQ = std::min<int64_t>(1024, (int64_t)ticks * 384 * 1024 / std::max<int64_t>(1024, flowDen[k])); // 384 = Q10(3*0.025*5.0)
         int32_t f = flowCur[k].load(std::memory_order_relaxed);
-        f = (int32_t)((int64_t)f + (targetQ - (int64_t)f) * eQ / 1024);
+        const int64_t gap = targetQ - (int64_t)f;
+        int64_t inc = gap * eQ / 1024;
+        if (gap != 0 && inc == 0) inc = gap > 0 ? 1 : -1; // truncation would freeze a short gap: the last step moves at least 1 Q10 (#4178)
+        f = (int32_t)((int64_t)f + inc);
         // Snap to natural within 2 Q10 shares of it, unless a released reach holds it elsewhere (#656; 0.002 share before).
         if (std::abs((int)f - 1024) < 2 && flowSet[k] < 0) f = 1024;
         flowCur[k].store(f, std::memory_order_relaxed);
