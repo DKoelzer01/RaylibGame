@@ -593,7 +593,7 @@ TEST(Conduit, TheGameFileParses) {
     EXPECT_EQ(cat.find("iron")->item, "pipe");
     ASSERT_NE(cat.find("tube"), nullptr) << "(#3812) the game file declares the tube material";
     EXPECT_TRUE(cat.find("tube")->kind == ConduitKind::Tube);
-    EXPECT_EQ(cat.find("tube")->speed, 4);
+    EXPECT_EQ(cat.find("tube")->speed, 8); // (#1695) tubes outrun the fastest belt (6)
 }
 
 TEST(Conduit, ParseTubeMaterial) {
