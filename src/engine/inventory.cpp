@@ -961,6 +961,30 @@ TEST(ItemDBData, TubeItemAndRecipeLoad) {
     EXPECT_EQ(glass, 1);
 }
 
+TEST(ItemDBData, ClayTextNamesMouldIds) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("clay"), nullptr) << "the clay item loads";
+    const std::string desc = db.find("clay")->description;
+    EXPECT_NE(desc.find("crucible_mold"), std::string::npos) << "clay description mentions crucible_mold: " << desc;
+    EXPECT_NE(desc.find("clay_mould"), std::string::npos) << "clay description mentions clay_mould: " << desc;
+
+    std::ifstream help("resources/data/help.txt");
+    ASSERT_TRUE(help.is_open()) << "help.txt loads";
+    std::string line;
+    bool found = false;
+    while (std::getline(help, line)) {
+        if (line.find("Your first tools are stone") == 0) {
+            found = true;
+            EXPECT_NE(line.find("stone_pick_head"), std::string::npos) << "help mentions stone_pick_head: " << line;
+            EXPECT_NE(line.find("tool_pickaxe"), std::string::npos) << "help mentions tool_pickaxe: " << line;
+            EXPECT_NE(line.find("tool_axe"), std::string::npos) << "help mentions tool_axe: " << line;
+            EXPECT_NE(line.find("tool_hoe"), std::string::npos) << "help mentions tool_hoe: " << line;
+        }
+    }
+    EXPECT_TRUE(found) << "found the 'Your first tools are stone' line in help.txt";
+}
+
 // (#1446) Items with their own data: one per cell, never merged, never taken to pay for anything.
 TEST_F(InventoryTest, ItemsWithDataStaySeparateAndAreNeverSpent) {
     Inventory inv;
