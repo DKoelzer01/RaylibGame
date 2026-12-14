@@ -36,6 +36,9 @@
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
 //   sideways truncated both to 0 and hung in the air at the speed cap for ever).
+// - Falling (unsupported) water moves only vertically: it keeps its horizontal momentum and delivers it where it lands.
+//   Donor-cell sideways transfers smeared a waterfall's jet into a few mm of spray over every column it passed (#4176
+//   scene E: 12% of the pool's outflow left through the box's side ports above the pool).
 // - Supported water in a partial cell lies on its floor: it never leaves through the cell's roof (it rises by filling),
 //   and falling water above a cell presses on nothing (its face's -g is not a force on the cell below). Without these a
 //   rising slab sprayed water up that fell back and dragged it down: a U-bend settled 0.34 m unlevel (UTubeLevelsEqual).

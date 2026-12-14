@@ -467,10 +467,10 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(fallMax, 0.8 * std::sqrt(2 * 9.81 * 9.0)) << "the fall keeps its speed";
     EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "steady: what the river brings leaves the pool";
-    // OPEN (S0 gate 1 cm): 10.2 mm at the outflow seam. Donor-cell diffusion spreads the jet into 2-5 mm of spray over
-    // every box column; at the east column it rains at 13 m/s (pumping k0's head) and ~12% of the outflow leaves through
-    // the east ports at k1-k10. Held at 15 mm until the jet is sharpened.
-    EXPECT_LT(MeanStepUm(*sc), 15000) << "time-averaged step across the seams (gate 1 cm OPEN, 10.2 mm)";
+    // Gate 1 cm: 4.0 mm (pass 3; was 10.2 mm while donor-cell transfers spread the jet into 2-5 mm of spray over every
+    // box column and ~12% of the outflow left through the east ports above the pool: falling water now falls in its
+    // column and delivers its sideways momentum where it lands).
+    EXPECT_LT(MeanStepUm(*sc), 10000) << "gate: under 1 cm, time-averaged, across the seams";
     EXPECT_LT(sc->worstStepUm, 150000) << "the instantaneous step (slosh included) stays bounded";
 }
 
@@ -511,7 +511,22 @@ TEST(SweScenes, F_RiverIntoCave) {
     const bool dbg = std::getenv("SWE_SCENE_DEBUG") != nullptr;
     const int secs = 960, win = 400;                              // full by ~210 s; the 35 m below fills by ~400 s
     int64_t outPrev = 0;
+    std::vector<double> prof(20, 0.0), profU(20, 0.0);           // SWE_SCENE_DEBUG: row 4 means over the window, x 20..39
+    int profN = 0;
     RunScene(*sc, secs, secs - win, [&](int t) {
+        if (dbg && t >= (secs - win) * 40) {
+            for (int q = 0; q < 20; ++q) {
+                int x = 20 + q;
+                if (x >= 25 && x < 35) {
+                    prof[q] += BoxVolumeLevel(sc->c, x - 25, 4) * 1e-6;
+                    profU[q] += sc->c.velE9(x - 25, 4, 3, 0) * 1e-9;
+                } else {
+                    prof[q] += sc->g.surfaceUm(x, 4) * 1e-6;
+                    profU[q] += sc->g.velXMmS(x, 4) * 1e-3;
+                }
+            }
+            ++profN;
+        }
         int64_t held = 0;
         for (int k = 0; k < 3; ++k)
             for (int j = 0; j < 8; ++j)
@@ -533,6 +548,10 @@ TEST(SweScenes, F_RiverIntoCave) {
     double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / win, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / win;
     DumpPairs(*sc);
     Profile(*sc, 4);
+    if (dbg)
+        for (int q = 0; q < 20; ++q)
+            std::printf("  F mean x %d %s: level %.4f u %.3f\n", 20 + q, q >= 5 && q < 15 ? "3D" : "2D", prof[q] / profN,
+                        profU[q] / profN);
     std::printf("[ swe scene F ] chamber (%.0f m^3) 98%% full at %.1f s (%.1f s at 1 m^3/s after the ~%.0f s the river "
                 "takes to arrive); then outflow %.3f of %.3f m^3/s; seam step %.1f mm time-averaged over the last 400 s "
                 "(top-cell surface %.1f; instantaneous max %.1f); ledger %lld um\n", chamber, tFull, chamber, 25.0, qOut,

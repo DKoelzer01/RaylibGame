@@ -356,6 +356,14 @@ void Cells::passFaces(int j) {
         u = Clamp64(u, -vmax, vmax);
         T = TransferUm(u, dt, wet, tDen);
     };
+    // Water in the air: unsupported, over a cell that is falling too or less than half full (not a slab resting on
+    // water that dipped under its suction limit for a moment: that one still flows sideways)
+    const size_t layer = (size_t)nx * ny;
+    auto airborne = [&](size_t d, int k) {
+        if (sup[d] || k == 0) return false;
+        const size_t u = d - layer;
+        return sol[u] == 0 && (!sup[u] || f[u] < cap / 2);
+    };
     auto horizontalAcc = [&](size_t b, size_t c) { return RoundDiv((i128)kG * (H[b] - H[c]) * dt, cap); };
     // t rests on b (sup[t] with b open: b full, or within its suction limit under t's water): pressure; else free
     // fall. With a gap d in b the support blends to free fall: s = (tension - d) / tension of the full column's
@@ -422,6 +430,7 @@ void Cells::passFaces(int j) {
             size_t b = idx(i - 1, j, k), c = idx(i, j, k);
             if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
             interior(b, c, 0, horizontalAcc(b, c), T, A);
+            if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;       // falling water falls in its column (see the header)
         }
         // y faces owned by row j: its south face, and the north boundary for the last row
         for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
@@ -439,6 +448,7 @@ void Cells::passFaces(int j) {
                 size_t b = idx(i, jj - 1, k), c = idx(i, jj, k);
                 if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
                 interior(b, c, 1, horizontalAcc(b, c), T, A);
+                if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;
             }
     }
     // z faces of row j (k = 0 is the box floor or a Down port; k = nz the box ceiling, a wall)
