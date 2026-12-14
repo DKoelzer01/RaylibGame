@@ -191,19 +191,26 @@ uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vec
     return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
 }
 
-// Tok_ChatML encodes each message independently, so the system message's ids are exactly a prefix of the
-// conversation ids `all`. The 16-token floor keeps a short persona ("trader Brann") on today's path.
-bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::vector<int32_t>& all,
-                       std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
-    if (persona.empty()) return false;
+// Tok_ChatML encodes each message independently, so the system message's ids are a prefix of the conversation
+// ids `all`. splitText is a prefix of persona; the split point is the end of splitText's tokens. splitText ==
+// persona keeps today's whole-system-message prefix; a strict prefix stops before the message's two end
+// tokens (<|im_end|>, "\n"). The 16-token floor keeps a short persona on today's path.
+bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, const std::string& splitText,
+                       const std::vector<int32_t>& all, std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (splitText.empty()) return false;
     std::vector<LlmChatMessage> sys;
-    sys.push_back({"system", persona});
+    sys.push_back({"system", splitText});
     std::vector<int32_t> ids;
     if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
-    if (ids.size() < 16 || ids.size() > all.size()) return false;
-    if (!std::equal(ids.begin(), ids.end(), all.begin())) return false;
-    *prefixTokens = ids;
-    rest->assign(all.begin() + static_cast<ptrdiff_t>(prefixTokens->size()), all.end());
+    size_t len = ids.size();
+    if (splitText.size() < persona.size()) {
+        if (ids.size() < 3) return false;
+        len = ids.size() - 2;   // the end tokens are not part of a mid-persona prefix
+    }
+    if (len < 16 || len > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len), all.begin())) return false;
+    prefixTokens->assign(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len));
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(len), all.end());
     return true;
 }
 
@@ -315,7 +322,15 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::vector<int32_t> ids = all;
     std::shared_ptr<const LlmKvPrefix> prefix;
     std::vector<int32_t> prefixTokens;
-    if (EnginePrefixEnabled() && EngineSplitPrefix(em.tok, req.persona, all, &prefixTokens, &ids)) {
+    bool split = false;
+    if (EnginePrefixEnabled()) {
+        // Shared text first when the persona starts with it; any miss falls back to the persona split (#3104).
+        if (!req.sharedPrefix.empty() && req.persona.size() >= req.sharedPrefix.size() &&
+            req.persona.compare(0, req.sharedPrefix.size(), req.sharedPrefix) == 0)
+            split = EngineSplitPrefix(em.tok, req.persona, req.sharedPrefix, all, &prefixTokens, &ids);
+        if (!split) split = EngineSplitPrefix(em.tok, req.persona, req.persona, all, &prefixTokens, &ids);
+    }
+    if (split) {
         const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
         const auto hit = em.prefixes.find(key);
         if (hit != em.prefixes.end()) {
@@ -1589,6 +1604,52 @@ TEST(Llm, EngineRunPrefixPerAdapter) {
     ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
     std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// Personas differing only after their shared text share one cache entry; a shared text that is not the
+// persona's start falls back to the persona split with the same reply (#3104).
+TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    // Ends with '.' and the tails start with ' ': no merge spans the split point.
+    const std::string shared = "You are a trader of the skyport.";
+    LlmRequest rA;
+    rA.persona = shared + " Brann, western gate.";
+    rA.messages.push_back({"user", "sell?"});
+    rA.grammar = "root ::= \"ok\"";
+    rA.maxTokens = 16;
+    rA.sharedPrefix = shared;
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(rA, &replyA, &err)) << err;
+    EXPECT_EQ(replyA.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    LlmRequest rB = rA;
+    rB.persona = shared + " Orin, eastern gate.";
+    rB.messages[0].content = "buy?";
+    rB.sharedPrefix = shared;
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(rB, &replyB, &err)) << err;
+    EXPECT_EQ(replyB.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);   // same key: the entry is reused, not added
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    std::string textA, textB;
+    ASSERT_TRUE(LlmEngineRun(rA, &textA, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(rB, &textB, &err)) << err;
+    EXPECT_EQ(textA, replyA);
+    EXPECT_EQ(textB, replyB);
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    LlmRequest rC = rA;
+    rC.sharedPrefix = "Not the persona start.";
+    std::string textC;
+    ASSERT_TRUE(LlmEngineRun(rC, &textC, &err)) << err;
+    EXPECT_EQ(textC, replyA);   // persona-split fallback
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
