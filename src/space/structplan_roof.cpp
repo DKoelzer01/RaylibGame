@@ -660,10 +660,10 @@ TEST(StructRoof, GableCoversTop) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -686,10 +686,10 @@ TEST(StructRoof, GridTwoPitchedUnchanged) {
     p.roofV2 = "gable";
     p.storeys = 1;
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -728,10 +728,10 @@ TEST(StructRoof, GableInfillFramed) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 8 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 8 });
     m.w = 8;
     m.h = 8;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     BuildingStyle steep = *st; // (manual edit) a steep gable: the low pitch's two-Block ends are all frame
@@ -768,10 +768,10 @@ TEST(StructRoof, GableLowCovers) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 12, 4 } };
+    m.volumes.push_back(SpRect{ 0, 0, 12, 4 });
     m.w = 12;
     m.h = 4;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -788,7 +788,8 @@ TEST(StructRoof, GableLowCovers) {
     st = StructStyle_Get("medieval");
     ASSERT_TRUE(st != nullptr);
     p.culture = st->culture;
-    m.volumes = { { 0, 0, 8, 8 } };
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 8, 8 });
     m.w = 8;
     m.h = 8;
     out = SpBuilt();
@@ -803,7 +804,8 @@ TEST(StructRoof, GableLowCovers) {
     EXPECT_EQ(low, 32);
     EXPECT_EQ(slope2, 0);
 
-    m.volumes = { { 0, 0, 8, 6 } }; // span 6 = 4 + 2: one wedge row a side plus a flat ridge deck
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 }); // span 6 = 4 + 2: one wedge row a side plus a flat ridge deck
     m.w = 8;
     m.h = 6;
     out = SpBuilt();
@@ -814,7 +816,8 @@ TEST(StructRoof, GableLowCovers) {
     for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
     EXPECT_EQ(low, 16);
 
-    m.volumes = { { 0, 0, 8, 5 } }; // span 5 = 4 + 1: one deck column
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 8, 5 }); // span 5 = 4 + 1: one deck column
     m.w = 8;
     m.h = 5;
     out = SpBuilt();
@@ -825,7 +828,8 @@ TEST(StructRoof, GableLowCovers) {
     for (const Part& part : out.parts) if (part.type == PartType::SlopeLow) ++low;
     EXPECT_EQ(low, 16);
 
-    m.volumes = { { 0, 0, 8, 4 } }; // under medieval's roof_low 5: the regular gable
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 8, 4 }); // under medieval's roof_low 5: the regular gable
     m.w = 8;
     m.h = 4;
     out = SpBuilt();
@@ -856,10 +860,10 @@ TEST(StructRoof, ShedCoversTop) {
     p.storeys = 1;
     p.roofV2 = "shed";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -883,10 +887,10 @@ TEST(StructRoof, ShedClosedUnderHighSide) {
     p.storeys = 1;
     p.roofV2 = "shed";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 2 } }; // (#3244 R2) span 2: within every culture's shed cap; a wider shed becomes sawtooth or gable
+    m.volumes.push_back(SpRect{ 0, 0, 8, 2 }); // (#3244 R2) span 2: within every culture's shed cap; a wider shed becomes sawtooth or gable
     m.w = 8;
     m.h = 2;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -925,10 +929,10 @@ TEST(StructRoof, FlatAndSawtoothCover) {
         p.storeys = 1;
         p.roofV2 = kind;
         SpMass m;
-        m.volumes = { { 0, 0, 8, 6 } };
+        m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
         m.w = 8;
         m.h = 6;
-        m.storeys = { 1 };
+        m.storeys.push_back(1);
         m.kinds = { "main" };
         SpBuilt out;
         StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -955,10 +959,10 @@ TEST(StructRoof, HipCoversTop) {
     p.storeys = 1;
     p.roofV2 = "hip";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -977,10 +981,10 @@ TEST(StructRoof, HipRingsConnected) {
     p.storeys = 1;
     p.roofV2 = "hip";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -988,10 +992,10 @@ TEST(StructRoof, HipRingsConnected) {
     ExpectConnected(out, b);
     // Also check a second volume: a square (cone-like rings up to a ridge).
     SpMass m2;
-    m2.volumes = { { 0, 0, 6, 6 } };
+    m2.volumes.push_back(SpRect{ 0, 0, 6, 6 });
     m2.w = 6;
     m2.h = 6;
-    m2.storeys = { 1 };
+    m2.storeys.push_back(1);
     m2.kinds = { "main" };
     SpBuilt out2;
     StructPlan_BuildRoofV2(p, m2, *st, 0, out2);
@@ -1009,10 +1013,10 @@ TEST(StructRoof, SpanRuleCapsHeight) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 16, 14 } };
+    m.volumes.push_back(SpRect{ 0, 0, 16, 14 });
     m.w = 16;
     m.h = 14;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1033,10 +1037,10 @@ TEST(StructRoof, OddSpanAlongZ) {
             p.storeys = 1;
             p.roofV2 = kind;
             SpMass m;
-            m.volumes = { { 0, 0, wh[0], wh[1] } };
+            m.volumes.push_back(SpRect{ 0, 0, wh[0], wh[1] });
             m.w = wh[0];
             m.h = wh[1];
-            m.storeys = { 1 };
+            m.storeys.push_back(1);
             m.kinds = { "main" };
             SpBuilt out;
             StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1064,10 +1068,12 @@ TEST(StructRoof, AdjacentVolumes) {
             p.storeys = 1;
             p.roofV2 = kind;
             SpMass m;
-            m.volumes = { pr[0], pr[1] };
+            m.volumes.push_back(pr[0]);
+            m.volumes.push_back(pr[1]);
             m.w = std::max(pr[0].x + pr[0].w, pr[1].x + pr[1].w);
             m.h = std::max(pr[0].y + pr[0].h, pr[1].y + pr[1].h);
-            m.storeys = { 1, 1 };
+            m.storeys.push_back(1);
+            m.storeys.push_back(1);
             m.kinds = { "main", "wing" };
             SpBuilt out;
             StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1240,10 +1246,10 @@ TEST(StructRoof, GableDeckAndCrenel) {
     p.storeys = 1;
     p.roofV2 = "barrel";
     SpMass m;
-    m.volumes = { { 0, 0, 12, 8 } };
+    m.volumes.push_back(SpRect{ 0, 0, 12, 8 });
     m.w = 12;
     m.h = 8;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1261,7 +1267,8 @@ TEST(StructRoof, GableDeckAndCrenel) {
 
     // Colony tower: a crenellated flat roof -- one parapet cube per even perimeter column (Cube at u = 1).
     p.roofV2 = "flat";
-    m.volumes = { { 0, 0, 5, 5 } };
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 5, 5 });
     m.w = 5;
     m.h = 5;
     m.kinds = { "tower" };
@@ -1328,10 +1335,10 @@ TEST(StructRoof, WideRoofsConnected) {
         p.storeys = 1;
         p.roofV2 = std::get<1>(c);
         SpMass m;
-        m.volumes = { { 0, 0, std::get<2>(c), std::get<3>(c) } };
+        m.volumes.push_back(SpRect{ 0, 0, std::get<2>(c), std::get<3>(c) });
         m.w = std::get<2>(c);
         m.h = std::get<3>(c);
-        m.storeys = { 1 };
+        m.storeys.push_back(1);
         m.kinds = { "main" };
         SpBuilt out;
         StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1358,10 +1365,10 @@ TEST(StructRoof, RoofKindsRiseCapped) {
                     p.storeys = 1;
                     p.roofV2 = rw.first;
                     SpMass m;
-                    m.volumes = { { 0, 0, w, h } };
+                    m.volumes.push_back(SpRect{ 0, 0, w, h });
                     m.w = w;
                     m.h = h;
-                    m.storeys = { 1 };
+                    m.storeys.push_back(1);
                     m.kinds = { "main" };
                     SpBuilt out;
                     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1401,10 +1408,10 @@ TEST(StructRoof, EavesOverhang) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 4 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 4 });
     m.w = 8;
     m.h = 4;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1452,10 +1459,10 @@ TEST(StructRoof, GableVerges) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 8, 4 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 4 });
     m.w = 8;
     m.h = 4;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1483,9 +1490,12 @@ TEST(StructRoof, GableVerges) {
     }
 
     // A wing next to the far end: no verge cell inside it, the near end still gets its verge.
-    m.volumes = { { 0, 0, 8, 4 }, { 8, 0, 4, 4 } };
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 8, 4 });
+    m.volumes.push_back(SpRect{ 8, 0, 4, 4 });
     m.kinds = { "main", "wing" };
-    m.storeys = { 1, 1 };
+    m.storeys.push_back(1);
+    m.storeys.push_back(1);
     m.w = 12;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1524,10 +1534,10 @@ TEST(StructRoof, GableVergesRidgeAlongZ) {
     p.storeys = 1;
     p.roofV2 = "gable";
     SpMass m;
-    m.volumes = { { 0, 0, 4, 8 } };
+    m.volumes.push_back(SpRect{ 0, 0, 4, 8 });
     m.w = 4;
     m.h = 8;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     SpBuilt out;
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1549,9 +1559,12 @@ TEST(StructRoof, GableVergesRidgeAlongZ) {
 
     // A wing past the far z end: the main volume's near end keeps its verge, and the far end's cells fall inside the
     // wing's own gable, which carries verges of its own (StructPlan_VergesV2 skips only porch and gantry) at z 18..21.
-    m.volumes = { { 0, 0, 4, 8 }, { 0, 8, 4, 4 } };
+    m.volumes.clear();
+    m.volumes.push_back(SpRect{ 0, 0, 4, 8 });
+    m.volumes.push_back(SpRect{ 0, 8, 4, 4 });
     m.kinds = { "main", "wing" };
-    m.storeys = { 1, 1 };
+    m.storeys.push_back(1);
+    m.storeys.push_back(1);
     m.h = 12;
     out = SpBuilt();
     StructPlan_BuildRoofV2(p, m, *st, 0, out);
@@ -1577,10 +1590,10 @@ TEST(StructRoof, GridTwoFlatHipUnchanged) {
     p.culture = st->culture;
     p.storeys = 1;
     SpMass m;
-    m.volumes = { { 0, 0, 8, 6 } };
+    m.volumes.push_back(SpRect{ 0, 0, 8, 6 });
     m.w = 8;
     m.h = 6;
-    m.storeys = { 1 };
+    m.storeys.push_back(1);
     m.kinds = { "main" };
     for (const char* kind : { "flat", "hip" }) {
         p.roofV2 = kind;
