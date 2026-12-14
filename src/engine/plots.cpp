@@ -843,7 +843,14 @@ bool Plot::remove(int idx) {
         for (size_t i = 0; i < sec.size(); ++i) if (sec[i] == c.first) { sec[i] = sec.back(); sec.pop_back(); break; }
         changedCells.push_back(c.first);
     }
-    rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
+    // (#2733, #3564) rescan only when the removed part sat on a box face: an interior cell cannot change any
+    // axis' boxMin/boxMax, so skipping the rescan leaves the box exact.
+    bool touchesBox = false;
+    for (const auto& cs : fp) {
+        const Int3& c = cs.first;
+        if (c.x == boxMin.x || c.x == boxMax.x || c.y == boxMin.y || c.y == boxMax.y || c.z == boxMin.z || c.z == boxMax.z) { touchesBox = true; break; }
+    }
+    if (touchesBox) rebuildBox();
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
@@ -871,6 +878,7 @@ void Plot::growBox(Int3 c) {
     boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
 }
 void Plot::rebuildBox() {
+    ++rebuildBoxCalls; // (#3564) counted by tests
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
 }
@@ -2207,6 +2215,29 @@ TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
     EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
     EXPECT_TRUE(pl.touchesPart({ (float)at(-0.2, 0.5, 0.5).x, (float)at(-0.2, 0.5, 0.5).y, (float)at(-0.2, 0.5, 0.5).z }, r, PartType::Cube));
     EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
+}
+
+// (#3564) interior removal: no rescan, box exact; removal on a box face: one rescan, box shrinks to the remaining cells.
+TEST(PlotBounds, RemoveRescansOnlyWhenThePartTouchesTheBox) {
+    Plot pl;
+    pl.east = { 1, 0, 0 }; pl.up = { 0, 1, 0 }; pl.north = { 0, 0, 1 };
+    const int idxLo = pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }); // on the boxMin face of every axis
+    ASSERT_GE(idxLo, 0);
+    const int idxHi = pl.place({ PartType::Cube, { 4, 4, 4 }, 0, 0 }); // on the boxMax face of every axis
+    ASSERT_GE(idxHi, 0);
+    const int idxMid = pl.place({ PartType::Cube, { 2, 2, 2 }, 0, 0 }); // strictly inside on all three axes
+    ASSERT_GE(idxMid, 0);
+    EXPECT_TRUE(pl.cellMin() == (Int3{ 0, 0, 0 }));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 4, 4, 4 }));
+    const uint64_t calls = pl.rebuildBoxCalls; // place() only grows the box, never rescans
+    ASSERT_TRUE(pl.remove(idxMid));
+    EXPECT_EQ(pl.rebuildBoxCalls, calls) << "interior removal: no rescan";
+    EXPECT_TRUE(pl.cellMin() == (Int3{ 0, 0, 0 })) << "box unchanged";
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 4, 4, 4 })) << "box unchanged";
+    ASSERT_TRUE(pl.remove(idxLo)); // on the boxMin faces
+    EXPECT_EQ(pl.rebuildBoxCalls, calls + 1) << "boundary removal: one rescan";
+    EXPECT_TRUE(pl.cellMin() == (Int3{ 4, 4, 4 }));
+    EXPECT_TRUE(pl.cellMax() == (Int3{ 4, 4, 4 }));
 }
 
 TEST(PlotValleyRoof, UnionCollidesOnTheNearerWedge) {
