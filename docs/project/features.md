@@ -15,7 +15,7 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Caves and underground (#1465, #2070) | terrain | Building | caves on | design/underground.md | #2070 step 4+, #1467, #1468, #1471 | - (#1468 answered 2026-12-08) |
 | Biome variants (#1964) | terrain | Shipped | - | design/biome-variants.md | #1964 and #1980-#1987, #1989, #1990 still open | - |
 | Water (3D cell sim, Plans 4, 7, 10) | water | Shipped | - | design/water.md | #968 (P1), #1504 (P1), #2205, #3071, #2040, #2762, #333 (MP fluid) | - (GPU water surface #3449, phases #3450-#3455, on staging behind RAYLIBGAME_WATER_HF=1, fluid.cpp TilesOn; damping and sub-unit carry on by default, ruled 2026-12-09/10 (#3437, #2762): FLUID_DAMP=0 / FLUID_CARRY=0 turn them off) |
-| Body frames (Plan 11, #667) | water | Flagged | RAYLIBGAME_FRAMES=1 on | design/body-frames.md | #2114 (F8a, approved 11-27, waits on a playtest build), #2113 (F8b), #1412 (F4), #1703 | - |
+| Body frames (Plan 11, #667) | water | Flagged | RAYLIBGAME_FRAMES=0 off | design/body-frames.md | #2114 (F8a, approved 11-27, waits on a playtest build), #2113 (F8b), #1412 (F4), #1703 | - |
 | Rendering and lighting | lighting | Shipped | translucent on | design/lighting.md | #1576, #1924 (TAA and render scale built on staging: src/engine/taa.cpp, render scale #3383, menus.cpp; AA menu row #3430 pending), #3041-#3043 | - |
 | Ladder T0-T7 and research (#1271, #1030) | progression | Shipped | RAYLIBGAME_LADDER=0 off | design/progression-ladder.md | #1694 steps 2+ | - |
 | Machines, multiblocks, belts, conduits, power | progression | Building | - | design/machines-and-logistics.md | #2559, #3063-#3065, #997, #3001, #3004, #3005 | #3016 side shafts (ruled 2026-12-04 in decisions.md; check #3016) |
