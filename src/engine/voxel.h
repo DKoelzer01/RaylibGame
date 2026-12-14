@@ -7,6 +7,7 @@
 #include <memory>
 #include <random>
 #include <vector>
+#include <map>
 #include <mutex>
 #include <atomic>
 #include <unordered_set>
@@ -332,6 +333,9 @@ public:
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
     Vector3 findSpawnDir(unsigned int seed) const;
+    // (#1883) How good a start dir is, 0..~55 pts: flat dry land (25), fresh water near (20, up to 10 nearer), ores below
+    // (5 per tier kind: iron, copper, tin, coal). Weights are a GUESS (#2479).
+    float spawnScore(Vector3 dir) const;
     Vector3 nearestBiomeDir(Vector3 home, Biome b) const; // nearest deep patch of b (home if none)
     // Biomes (Plan 5 B): climate from latitude, height and regional noise (2-5 km patches); the biome
     // from it (Whittaker-style: temperature x moisture). biomeAt jitters the climate a little at a fine

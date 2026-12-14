@@ -11,6 +11,7 @@
 #include "translucent.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
+#include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -24,7 +25,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <sstream>
+#include <utility>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
 bool (*gPartArtModelOf)(const Part& p) = nullptr; // (#2465) plots.h
@@ -561,6 +564,41 @@ static unsigned char PartPatternOf(const Part& p) {
 }
 bool PartBlocksSky(const Part& p) { return IsShape(p.type) && PartPatternOf(p) != PatGlass; } // (#908)
 
+// (#3564 B) A cell's solid colour for the far snapshot: the values buildSection bakes into its vertex colours, so the
+// merged far quads read as the near mesh does. The pattern id still rides in the alpha.
+static Color PlotCellColor(const Part& pp) {
+    Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
+    if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
+        const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
+        color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
+    }
+    if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
+    if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
+    color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
+    if (pp.tint != 0) { // (#3726) the per-part tint darkens rgb only: the pattern id rides in alpha
+        const float tf = PartTintFactor(pp.tint);
+        color.r = (unsigned char)(color.r * tf);
+        color.g = (unsigned char)(color.g * tf);
+        color.b = (unsigned char)(color.b * tf);
+    }
+    return color;
+}
+
+// (#3564 B) The plot's far LOD input: its frame and every opaque cell with that cell's solid colour, in the plot's own
+// cell order (deterministic). The filters are the ones buildSection applies: parts drawn turning (#1269), parts whose art
+// model draws them (#2452) and glass cells (#2581) are left out.
+static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& frame) {
+    out.clear();
+    frame = { p.origin.toFloat(), p.east, p.up, p.north, p.origin }; // originD: the same corner in the body-local doubles the quads are placed by
+    for (const auto& kv : p.cells) {
+        const Part& pp = p.parts[kv.second.part];
+        if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
+        if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
+        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) continue; // (#2581) glass belongs to the translucent queue, not the far tiles
+        out.push_back({ kv.first, PlotCellColor(pp) });
+    }
+}
+
 // Cells of a part in part space, each with its shape.
 static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) {
     out.clear();
@@ -848,8 +886,8 @@ bool Plot::remove(int idx) {
         std::vector<Int3>& sec = sections[SectionOf(c.first)].cells; // (#3564) the section index follows the cells: swap out the last one
         for (size_t i = 0; i < sec.size(); ++i) if (sec[i] == c.first) { sec[i] = sec.back(); sec.pop_back(); break; }
         changedCells.push_back(c.first);
+        shrinkBox(c.first); // (#3564) O(log n) box maintenance, replacing the rebuildBox() walk
     }
-    rebuildBox(); // (#2733) one pass over the cells: removals are rare next to the queries
     parts[idx].type = PartType::Count;
     damage.erase(idx);
     --livePartCount;
@@ -872,12 +910,34 @@ bool Plot::retype(int idx, PartType t) {
 }
 
 void Plot::growBox(Int3 c) {
+    ++axisX[c.x]; ++axisY[c.y]; ++axisZ[c.z];
     if (boxMin.x > boxMax.x) { boxMin = boxMax = c; return; }
     boxMin = { std::min(boxMin.x, c.x), std::min(boxMin.y, c.y), std::min(boxMin.z, c.z) };
     boxMax = { std::max(boxMax.x, c.x), std::max(boxMax.y, c.y), std::max(boxMax.z, c.z) };
 }
+// (#3564) One removed cell: drop its coords from the per-axis counts; when a coord that WAS a box bound on an
+// axis loses its last cell, that bound becomes the map's next first / last key — or the empty sentinel
+// (1,1,1)/(0,0,0) when the map is empty (then the plot holds no cells at all and every axis resets together).
+void Plot::shrinkBox(Int3 c) {
+    PROFILE_SCOPE("plot shrinkBox"); // (#3564) the remove path's box upkeep: rebuildBox no longer runs on it
+    const int coord[3] = { c.x, c.y, c.z };
+    std::map<int, int>* const maps[3] = { &axisX, &axisY, &axisZ };
+    int* const los[3] = { &boxMin.x, &boxMin.y, &boxMin.z };
+    int* const his[3] = { &boxMax.x, &boxMax.y, &boxMax.z };
+    for (int a = 0; a < 3; ++a) {
+        auto it = maps[a]->find(coord[a]);
+        if (it == maps[a]->end() || --it->second > 0) continue; // still occupied elsewhere: no bound can move
+        maps[a]->erase(it);
+        const bool wasLo = *los[a] == coord[a], wasHi = *his[a] == coord[a];
+        if (!wasLo && !wasHi) continue;
+        if (maps[a]->empty()) { *los[a] = 1; *his[a] = 0; continue; }
+        if (wasLo) *los[a] = maps[a]->begin()->first;
+        if (wasHi) *his[a] = maps[a]->rbegin()->first;
+    }
+}
 void Plot::rebuildBox() {
     PROFILE_SCOPE("plot rebuildBox");
+    axisX.clear(); axisY.clear(); axisZ.clear(); // (#3564) rebuild the per-axis counts along with the box
     boxMin = { 1, 1, 1 }; boxMax = { 0, 0, 0 };
     for (const auto& kv : cells) growBox(kv.first);
 }
@@ -914,6 +974,7 @@ static uint64_t SkyColKey(int x, int z) { return ((uint64_t)(uint32_t)x << 32) |
 
 void Plot::markDirty(Int3 cell) {
     PROFILE_SCOPE("plot markDirty");
+    ++farVersion; // (#3564 B) the far tile cache re-reads this plot when it moves
     // The cell's section, and neighbours' sections when it sits on a section face (face culling).
     for (int a = 0; a < 7; ++a) {
         Int3 c = cell;
@@ -1135,6 +1196,10 @@ struct Plot::MicroJobState {
     std::unordered_set<Int3> inflight;                                    // sections a job is building now
 };
 
+// (#3564 B) The far tile bake jobs' shared state, mirroring MicroJobState: the worker pushes finished meshes,
+// the main thread uploads them.
+struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshData>> done; std::unordered_set<Int3> inflight; };
+
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
     PROFILE_SCOPE("plot micro");
@@ -1225,6 +1290,34 @@ const std::vector<Int3>* Plot::sectionCells(Int3 key) const {
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
     return it != sections.end() && it->second.dirty;
+}
+
+// (#3564 B) The far tile of a plot-local point: the point in plot metres becomes a body-local point through the plot's
+// own axes, added in double (DVec3) so the tile key stays exact 60 km out.
+static Int3 PlotPointTile(const Plot& p, const Vector3& c) {
+    return FarTileOfD(p.origin + DVec3(p.east) * c.x + DVec3(p.up) * c.y + DVec3(p.north) * c.z);
+}
+
+static Int3 PlotSectionTile(const Plot& p, Int3 key) {
+    return PlotPointTile(p, PlotSectionCentre(key));
+}
+
+// (#3564 B) One corner of a section's 8 m AABB in plot metres: dx, dy, dz pick its low (0) or high (1) end along the
+// plot axes, so key * s + (dx, dy, dz) * s are the AABB's own corners (PlotSectionCentre's is its centre).
+static Vector3 PlotSectionCorner(Int3 key, int dx, int dy, int dz) {
+    const float s = kSectionCells * kCellSize; // 8 m, one section
+    return { (key.x + dx) * s, (key.y + dy) * s, (key.z + dz) * s };
+}
+
+// (#3564 B) The tiles this plot's sections fall in: a section's 8 m AABB can touch 8 tiles, so all 8 of its corners are
+// mapped; the centre alone leaves the neighbours a straddling section reaches into unregistered (holes). The set
+// deduplicates.
+void Plot::farTiles(std::unordered_set<Int3>& out) const {
+    for (const auto& kv : sections) {
+        if (kv.second.cells.empty()) continue; // a section with no cells holds no far geometry
+        for (int i = 0; i < 8; ++i)
+            out.insert(PlotPointTile(*this, PlotSectionCorner(kv.first, i & 1, (i >> 1) & 1, (i >> 2) & 1)));
+    }
 }
 
 void Plot::rebuildDirty(const PlanetField* field) {
@@ -1383,20 +1476,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const Part& pp = parts[ref.part];
         if (IsSpinningPart(pp.type)) continue; // (#1269) shafts, cogs and cranks are drawn turning (rotationmodels.cpp)
         if (gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type)) continue; // (#2452) its .glb draws it (artsubmit.cpp)
-        Color color = IsShape(pp.type) ? GetBuildMaterial(pp.material).color : PartColor(pp.type);
-        if (!IsShape(pp.type) && pp.material > 0 && IsMachine(pp.type)) { // (#1427 L7d) a tiered variant: tinted toward its tier's colour
-            const Color tc = MachineTiers_Color(MachineTiers_PartTier(pp.type, pp.material, 0));
-            color = { (unsigned char)((color.r + tc.r) / 2), (unsigned char)((color.g + tc.g) / 2), (unsigned char)((color.b + tc.b) / 2), color.a };
-        }
-        if (GateSolid(pp)) color = GatePortcullis(pp) ? Color{ 52, 52, 58, 255 } : Color{ 74, 70, 66, 255 }; // (#1641) a vault door: dark iron; a portcullis: darker bars
-        if (pp.type == PartType::Block && IsShape(pp.type)) color = { (unsigned char)(color.r * 0.92f), (unsigned char)(color.g * 0.92f), (unsigned char)(color.b * 0.92f), 255 };
-        color.a = PartPatternOf(pp); // the surface pattern id (parts.fs)
-        if (pp.tint != 0) { // (#3726) the per-part tint darkens rgb only: the pattern id rides in alpha
-            const float tf = PartTintFactor(pp.tint);
-            color.r = (unsigned char)(color.r * tf);
-            color.g = (unsigned char)(color.g * tf);
-            color.b = (unsigned char)(color.b * tf);
-        }
+        Color color = PlotCellColor(pp);
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
         const bool glassCell = splitGlass && isGlassCell(c);
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
@@ -1563,6 +1643,7 @@ static Texture2D PartTiles() {
 
 // (#3405) The micro meshes' near/far LOD switch, in metres of view distance.
 static constexpr float kMicroNearM = 48.0f, kMicroFarM = 128.0f;
+static constexpr float kSectionFarM = 200.0f; // (#3564) GUESS: past this distance a section draws solid-colour
 
 int Plot::MicroLodFor(float distM) {
     if (distM < kMicroNearM) return 0; // the near mesh
@@ -1570,28 +1651,85 @@ int Plot::MicroLodFor(float distM) {
     return 2; // past it the bits are not drawn at all
 }
 
+int Plot::SectionLodFor(float distM) { return distM < kSectionFarM ? 0 : 1; }
+
+Vector3 PlotSectionCentre(Int3 key) {
+    const float s = kSectionCells * kCellSize; // 8 m, one section
+    return { (key.x + 0.5f) * s, (key.y + 0.5f) * s, (key.z + 0.5f) * s };
+}
+
+bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius) {
+    return !f || f->sphereVisible(centre, radius); // no frustum: nothing is culled
+}
+
+// (#3564) Inclusive cell indices of the parts' cells (boxMin/boxMax) and of the micro cells (microMin/microMax),
+// min > max when a box is empty; the sphere over them in plot metres.
+bool Plot::bounds(Vector3& centre, float& radius) const {
+    Vector3 lo = { 1e30f, 1e30f, 1e30f }, hi = { -1e30f, -1e30f, -1e30f };
+    const auto grow = [&lo, &hi](Int3 a, Int3 b) {
+        lo = Vector3Min(lo, Vector3{ (float)a.x, (float)a.y, (float)a.z });
+        hi = Vector3Max(hi, Vector3{ (float)b.x, (float)b.y, (float)b.z });
+    };
+    bool any = false;
+    if (boxMax.x >= boxMin.x) { grow(boxMin, boxMax); any = true; }
+    if (microMax.x >= microMin.x) { grow(microMin, microMax); any = true; }
+    if (!any) return false;
+    const Vector3 a = Vector3Scale(lo, kCellSize);                            // low cell corners, metres
+    const Vector3 c = Vector3Scale(Vector3Add(hi, Vector3{ 1, 1, 1 }), kCellSize); // high ones
+    centre = Vector3Scale(Vector3Add(a, c), 0.5f);
+    radius = Vector3Length(Vector3Scale(Vector3Subtract(c, a), 0.5f));         // half the diagonal
+    return true;
+}
+
+bool PartsProbe_On() { return getenv("RAYLIBGAME_PARTS_PROBE") != nullptr; } // (#3564)
+
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
     material.shader = shader;
     const Texture2D tiles = PartTiles();
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
+    const double probeMicro0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
-    const float half = kSectionCells * kCellSize * 0.5f;
+    if (probeMicro0 > 0.0) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
+
+    // (#3564) Frustum cull, no distance cut: the plot's own sphere first, then each section's sphere before its mesh
+    // matrix is built. A 1M-part world has ~6000 sections on a body and the matrix per section is the cost.
+    const Matrix plotModel = cellModel(body, ctx.renderOrigin);
+    Vector3 boundsCentre{}; float boundsRadius = 0.0f;
+    const bool hasBounds = bounds(boundsCentre, boundsRadius);
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
+    const double probeSubmit0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw sections");
         for (auto& kv : sections) {
             if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
+            // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
+            // frame. The glass submission below stays: glass keeps its translucent path at any distance.
+            const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
             const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-            // Cull sections outside the view (a big factory has hundreds of them).
-            const Vector3 centre = Vector3Transform({ half, half, half }, model);
-            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
-            if (kv.second.mesh.vaoId) {
-                DrawMesh(kv.second.mesh, material, model);
-                ++Plot_Stats().litDraws;
+            if (!tileFar && kv.second.mesh.vaoId) {
+                // (#3564) Past kSectionFarM: farSolid on, the shader draws the solid vertex colour, no pattern.
+                // Set 1, draw, set 0 back (uniforms go to the bound program; cf. the glass lambda).
+                if (SectionLodFor(Vector3Distance(centre, eye)) != 0) {
+                    rlEnableShader(material.shader.id);
+                    const int on = 1, off = 0;
+                    const int farLoc = GetShaderLocation(material.shader, "farSolid");
+                    SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
+                    DrawMesh(kv.second.mesh, material, model);
+                    SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
+                    ++Plot_Stats().farDraws;
+                } else {
+                    DrawMesh(kv.second.mesh, material, model);
+                }
+                ++Plot_Stats().litDraws; // a far section is still one lit draw: the existing metric stays comparable
                 if (ctx.drawCalls) ++*ctx.drawCalls;
             }
             if (kv.second.glass.vaoId) {
@@ -1616,41 +1754,56 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             }
         }
     }
+    if (probeSubmit0 > 0.0) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
+    // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
+    const double probeMicroDraw0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw micro");
-        // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
         for (const auto& kv : microMeshes) {
             if (!kv.second.vaoId) continue;
-            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-            const Vector3 centre = Vector3Transform({ half, half, half }, model);
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
             const float d = Vector3Distance(centre, eye);
             microLod[kv.first] = MicroLodFor(d); // drawDepth has no eye: it draws what this draw decided
-            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
             if (MicroLodFor(d) != 0) continue; // the far mesh takes over from here
-            DrawMesh(kv.second, material, model);
+            DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().litDraws;
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
         for (const auto& kv : microFarMeshes) { // the same sections downsampled, between the two switch distances
             if (!kv.second.vaoId) continue;
-            const Matrix model = PlotSectionModel(*this, body, ctx, kv.first);
-            const Vector3 centre = Vector3Transform({ half, half, half }, model);
+            const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
             const float d = Vector3Distance(centre, eye);
             microLod[kv.first] = MicroLodFor(d);
-            if (ctx.frustum && frustumCullingEnabled && !ctx.frustum->sphereVisible(centre, half * 1.7321f)) continue;
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
             if (MicroLodFor(d) != 1) continue;
-            DrawMesh(kv.second, material, model);
+            DrawMesh(kv.second, material, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().litDraws;
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
     }
+    if (probeMicroDraw0 > 0.0) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
-    rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
-    updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
+    // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
+    // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
+    // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
+    // Frustum::fromViewProj of the cascade's view-projection into the shadow context), so a plot or a section outside
+    // it casts no shadow: at 1M parts this pass drew all ~6000 sections of a body.
+    const Matrix plotModel = cellModel(body, ctx.renderOrigin);
+    Vector3 boundsCentre{}; float boundsRadius = 0.0f;
+    const bool hasBounds = bounds(boundsCentre, boundsRadius);
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius)) return;
+    const auto casts = [&plotModel, fr](Int3 key) {
+        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM);
+    };
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
-        if (kv.second.mesh.vaoId) {
+        // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections
+        // cast nothing here: one tile, one depth draw.
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue;
+        if (kv.second.mesh.vaoId && casts(kv.first)) {
             DrawMesh(kv.second.mesh, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
@@ -1658,18 +1811,20 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     // (#3405) The micro meshes at the LOD the last draw used for them (missing: the near mesh).
     for (const auto& kv : microMeshes) {
         if (!kv.second.vaoId) continue;
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue; // (#3564 B) the section's tile casts through its far mesh
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 0) {
+        if (lod == 0 && casts(kv.first)) {
             DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
     }
     for (const auto& kv : microFarMeshes) {
         if (!kv.second.vaoId) continue;
+        if (!farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0) continue; // (#3564 B) as above: the tile casts through its far mesh
         auto it = microLod.find(kv.first);
         const int lod = it != microLod.end() ? it->second : 0;
-        if (lod == 1) {
+        if (lod == 1 && casts(kv.first)) {
             DrawMesh(kv.second, depth, PlotSectionModel(*this, body, ctx, kv.first));
             ++Plot_Stats().depthDraws;
         }
@@ -1863,6 +2018,11 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
     for (auto& pl : plots) {
         if (pl->cells.empty()) continue;
         const Int3 c = pl->cellAt(pl->toPlot(b));
+        // (#3564) Box lower bound: the Chebyshev cell distance from c to the occupied box is <= the distance to the
+        // nearest occupied cell, so lb * kCellSize >= bestD means the plot cannot win (monotone with `d *= kCellSize`).
+        const Int3 bmin = pl->cellMin(), bmax = pl->cellMax();
+        const int lb = std::max({ bmin.x - c.x, 0, c.x - bmax.x, bmin.y - c.y, 0, c.y - bmax.y, bmin.z - c.z, 0, c.z - bmax.z });
+        if ((float)lb * kCellSize >= bestD) continue;
         // Distance (cells) to the nearest occupied cell, checked coarsely over a small box.
         const int R = (int)ceilf(reach / kCellSize);
         float d = 1e30f;
@@ -1923,6 +2083,7 @@ bool Plot::removeBelt(int id) {
 }
 
 Plot* PlotSet::byId(uint32_t id) {
+    ++Plot_Stats().byIdCalls; // (#3564 B) the linear scan the parts-scale scenario counts: farUpdate builds its own id -> Plot map instead
     for (auto& p : plots) if (p->id == id) return p.get();
     return nullptr;
 }
@@ -2101,6 +2262,176 @@ bool PlotSet::load(FILE* f) {
     return true;
 }
 
+// (#3564 B) Main thread, each frame: refresh the per-plot far snapshots, run the tile hysteresis bands, upload the
+// finished tile bakes, then start up to 4 more. The job holds only FarTileCache copies (the snapshot) and the bake,
+// never a Plot, and makes no GL call.
+// PlotSet's `far` cache is private and plots.h is not one of this step's editable files, so the two free far passes
+// (PlotSetFarDraw / PlotSetFarDepth, plotfar.h) read it from here: farUpdate publishes it under the set's address,
+// main thread only, like the cache itself.
+namespace {
+std::unordered_map<const PlotSet*, FarTileCache*>& FarCaches() {
+    static std::unordered_map<const PlotSet*, FarTileCache*> caches;
+    return caches;
+}
+} // namespace
+static const FarTileCache* FarTilesOf(const PlotSet& set) {
+    auto it = FarCaches().find(&set);
+    return it != FarCaches().end() ? it->second : nullptr;
+}
+
+void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
+    if (!far) far = std::make_shared<FarTileCache>();
+    FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
+    if (!farJobs) farJobs = std::make_shared<FarJobState>();
+    // (#3564 B) Eye in render space, exactly as Plot::draw.
+    const Matrix inv = MatrixInvert(rlGetMatrixModelview());
+    const Vector3 eye = { inv.m12, inv.m13, inv.m14 };
+    std::unordered_map<uint32_t, std::unordered_set<Int3>> tilesOf;
+    std::unordered_set<Int3> dirty;
+    std::vector<std::pair<Int3, Vector3>> centres;
+    int budget = 256;
+    for (const auto& plotPtr : plots) {
+        Plot& p = *plotPtr; // (#3564 B) mutable: a plot skipped from the near draw has its farSkipTiles cleared below
+        if (!gOcclusionSkipPlots.empty() && gOcclusionSkipPlots.count(static_cast<uint32_t>(p.id))) { p.farSkipTiles.clear(); continue; } // #134 experiment: a skipped plot draws no near sections, so no tile of it is skipped this frame
+        std::unordered_set<Int3> tiles;
+        const FarPlotState* st = far->plotState(p.id); // (#3564 B) one lookup: the memo below and the compare further on
+        if (st && st->version == p.farVersion) {
+            tiles = st->tiles; // an unchanged plot keeps its tiles: the memo makes its far cost O(1), not a walk of its sections
+        } else {
+            p.farTiles(tiles);
+        }
+        tilesOf[p.id] = tiles;
+        if (!st || st->version != p.farVersion || st->tiles != tiles) {
+            if (budget-- <= 0) continue; // the state stays old, rechecked next frame
+            std::vector<FarCell> cells;
+            FarFrame frame;
+            PlotFarSnapshot(p, cells, frame);
+            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+        }
+        for (const Int3& tk : tiles)
+            centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
+    }
+    far->updateFrame(eye, centres); // the hysteresis bands
+    // (#3564 B) The skip sets: a tile whose sections are already drawn by its far mesh needs no near draw.
+    std::unordered_map<uint32_t, Plot*> plotById; // (#3564 B) one pass over the plots instead of byId's linear scan per plot: O(plots^2) per frame at 2000 plots
+    plotById.reserve(plots.size());
+    for (auto& pp : plots) plotById[pp->id] = pp.get();
+    for (const auto& kv : tilesOf) {
+        Plot* p = plotById[kv.first];
+        p->farSkipTiles.clear();
+        for (const Int3& tk : kv.second) {
+            const FarTile& t = far->tiles[tk];
+            if (t.farActive && t.ready) p->farSkipTiles.insert(tk);
+        }
+    }
+    // (#3564 B) Upload the done tiles on the main thread, mirroring updateMicro's upload and buildSection's upload.
+    std::vector<std::pair<Int3, FarMeshData>> done;
+    {
+        std::lock_guard<std::mutex> l(farJobs->m);
+        done.swap(farJobs->done);
+    }
+    for (const auto& d : done) {
+        const Int3& tk = d.first;
+        FarMeshData data = d.second;
+        farJobs->inflight.erase(tk);
+        FarTile& t = far->tiles[tk];
+        if (data.pos.empty()) { // nothing left to draw: drop the tile, no job
+            if (t.mesh.vaoId) UnloadMesh(t.mesh);
+            t.mesh = {};
+            t.ready = false;
+            continue;
+        }
+        if (t.mesh.vaoId) UnloadMesh(t.mesh); // a re-bake replaces it
+        Mesh m{};
+        m.vertexCount = (int)(data.pos.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(data.pos.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(data.nrm.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)data.col.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(data.sky.size() * sizeof(float)));
+        memcpy(m.vertices, data.pos.data(), data.pos.size() * sizeof(float));
+        memcpy(m.normals, data.nrm.data(), data.nrm.size() * sizeof(float));
+        memcpy(m.colors, data.col.data(), data.col.size());
+        memcpy(m.texcoords, data.sky.data(), data.sky.size() * sizeof(float));
+        GpuMemTag gm("parts"); // VRAM accounting (#302)
+        UploadMesh(&m, false);
+        t.mesh = m;
+        t.data = std::move(data);
+        t.ready = true;
+        Plot_Stats().farTileTris += (int)t.data.pos.size() / 9;
+    }
+    // (#3564 B) Jobs: up to 4 tiles a frame, first the dirty ones, then a tile's first bake when it turns far.
+    std::unordered_set<Int3> want = dirty;
+    for (const auto& kv : far->tiles)
+        if (kv.second.farActive && !kv.second.ready && !farJobs->inflight.count(kv.first)) want.insert(kv.first);
+    int started = 0;
+    for (const Int3& tk : want) {
+        if (started >= 4) break;
+        if (farJobs->inflight.count(tk)) continue;
+        farJobs->inflight.insert(tk);
+        ++started;
+        auto st = farJobs;
+        auto cache = far; // shared_ptr copies: the job outlives the frame, like microJobs
+        WorldJobs().submit(2.0f, [st, cache, tk] {
+            FarMeshData data;
+            cache->bakeTile(tk, data);
+            std::lock_guard<std::mutex> l(st->m);
+            st->done.push_back({ tk, std::move(data) });
+        }, false, JobTag::ChunkMesh);
+    }
+}
+
+// (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
+// the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
+void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
+    const FarTileCache* far = FarTilesOf(set); // nullptr until farUpdate has made the cache for this set
+    if (!far) return;
+    // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
+    static Material material = LoadMaterialDefault();
+    material.shader = *ctx.partShader;
+    const Texture2D tiles = PartTiles();
+    if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    for (const auto& kv : far->tiles) {
+        const Int3& tk = kv.first;
+        const FarTile& t = kv.second;
+        if (!t.ready || !t.farActive) continue; // the remembered LOD (farDepth runs before the main pass: one frame stale, the microLod precedent)
+        // The tile's centre in render space: the baked vertices are relative to the tile anchor, so the anchor's model
+        // carries both.
+        const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
+        if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
+        // Tile vertices are in body-local axes already: no east/up/north rotation, unlike PlotSectionModel.
+        const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
+        // farSolid on for the draw and off after it, exactly as the section's far branch in Plot::draw.
+        rlEnableShader(material.shader.id);
+        const int on = 1, off = 0;
+        const int farLoc = GetShaderLocation(material.shader, "farSolid");
+        SetShaderValue(material.shader, farLoc, &on, SHADER_UNIFORM_INT);
+        DrawMesh(t.mesh, material, model);
+        SetShaderValue(material.shader, farLoc, &off, SHADER_UNIFORM_INT);
+        ++Plot_Stats().farTileDraws;
+        if (ctx.drawCalls) ++*ctx.drawCalls;
+    }
+}
+
+// (#3564 B) Main thread, after the per-plot drawDepth loop of Planetoid::drawDepthOnly: the same tiles cast the same
+// shadows the sections they replaced would have.
+void PlotSetFarDepth(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
+    const FarTileCache* far = FarTilesOf(set);
+    if (!far || !ctx.depthMaterial) return;
+    const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
+    for (const auto& kv : far->tiles) {
+        const Int3& tk = kv.first;
+        const FarTile& t = kv.second;
+        if (!t.ready || !t.farActive) continue;
+        const Vector3 centre = Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin));
+        if (!PlotSphereInFrustum(fr, centre, kFarTileHalfDiagM)) continue;
+        const Matrix model = body.localModel(far->tileAnchor(tk), ctx.renderOrigin);
+        DrawMesh(t.mesh, *ctx.depthMaterial, model);
+        ++Plot_Stats().depthDraws;
+    }
+}
+
 Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
     plot->id = nextId++;
     plot->version++;
@@ -2130,7 +2461,15 @@ TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {
     EXPECT_EQ(Plot::MicroLodFor(500.0f), 2);
 }
 
-// (#3564) The edit path's zones record: place reaches markDirty, remove reaches rebuildBox; a zone reaches the stats only
+// (#3564) The section LOD switch: patterned up to 200 m, solid-colour past it.
+TEST(PlotFarLod, SectionLodForSwitchesAtTheBandEdge) {
+    EXPECT_EQ(Plot::SectionLodFor(0.0f), 0);
+    EXPECT_EQ(Plot::SectionLodFor(199.9f), 0);
+    EXPECT_EQ(Plot::SectionLodFor(200.0f), 1);
+    EXPECT_EQ(Plot::SectionLodFor(1000.0f), 1);
+}
+
+// (#3564) The edit path's zones record: place reaches markDirty, remove reaches shrinkBox; a zone reaches the stats only
 // once the main thread drains the ring (PROFILE_FRAME).
 TEST(PlotProfileZones, EditPathZonesRecord) {
     Profiler_Enable(true);
@@ -2143,7 +2482,7 @@ TEST(PlotProfileZones, EditPathZonesRecord) {
     ASSERT_TRUE(pl.remove(second));
     PROFILE_FRAME();
     EXPECT_GE(Profiler_ZoneMeanMs("plot markDirty"), 0.0);
-    EXPECT_GE(Profiler_ZoneMeanMs("plot rebuildBox"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("plot shrinkBox"), 0.0); // remove shrinks the box per cell now (rebuildBox is the full-walk fallback)
     Profiler_Reset();
     Profiler_Enable(false);
 }
@@ -2255,6 +2594,25 @@ TEST(PlotBounds, FarQueriesSkipNearOnesStillHit) {
     EXPECT_FALSE(pl.collideSphereD(at(3.5, 2.0 + r / s - 0.01, 0.5), r, push, n));
     EXPECT_TRUE(pl.touchesPart({ (float)at(-0.2, 0.5, 0.5).x, (float)at(-0.2, 0.5, 0.5).y, (float)at(-0.2, 0.5, 0.5).z }, r, PartType::Cube));
     EXPECT_FALSE(pl.touchesPart({ (float)at(-5.0, 0.5, 0.5).x, (float)at(-5.0, 0.5, 0.5).y, (float)at(-5.0, 0.5, 0.5).z }, r, PartType::Cube));
+}
+
+// (#3564) The box lower-bound skip keeps plotFor's results identical.
+TEST(PlotFor, BoxBoundKeepsResultsAndSkipsFarPlots) {
+    PlotSet set;
+    Plot* a = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    Plot* b = set.createAt(2, Vector3{ 100.0f, 100.0f, 0.0f });
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_GE(a->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(a->place({ PartType::Cube, { 2, 1, 0 }, 0, 0 }), 0);
+    ASSERT_GE(b->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(b->place({ PartType::Cube, { 0, 0, 2 }, 0, 0 }), 0);
+    const Vector3 nextToA = a->toBody({ -0.25f, 0.25f, 0.25f }); // cell (-1,0,0), beside A's cube
+    EXPECT_EQ(set.plotFor(nextToA, 3.0f, false), a);
+    EXPECT_EQ(set.plotFor(a->toBody({ 50.0f, 0.0f, 0.0f }), 3.0f, false), nullptr); // 50 m from both
+    EXPECT_EQ(set.plotFor(b->toBody({ 0.25f, 0.25f, 0.25f }), 1.0f, false), b); // inside B's cell (0,0,0)
+    for (int i = 0; i < (int)a->parts.size(); ++i) ASSERT_TRUE(a->remove(i));
+    EXPECT_EQ(set.plotFor(nextToA, 3.0f, false), nullptr); // A empty now
 }
 
 TEST(PlotValleyRoof, UnionCollidesOnTheNearerWedge) {
@@ -2531,6 +2889,28 @@ TEST(PlotStats, SectionDirtyAt) {
     EXPECT_FALSE(p.sectionDirtyAt({ -1, 5, 5 }));  // section (-1,0,0): untouched
 }
 
+TEST(PlotCull, FrustumKeepsStraddlersDropsOutside) {
+    const Frustum f = Frustum::fromViewProj(MatrixOrtho(-10, 10, -10, 10, 1, 100));
+    EXPECT_TRUE(PlotSphereInFrustum(&f, { 0, 0, -50 }, 1.0f));
+    EXPECT_TRUE(PlotSphereInFrustum(&f, { 11, 0, -50 }, 2.0f));       // straddles the +x plane
+    EXPECT_FALSE(PlotSphereInFrustum(&f, { 30, 0, -50 }, 1.0f));
+    EXPECT_FALSE(PlotSphereInFrustum(&f, { 0, 0, -120 }, 1.0f));      // past the far plane
+    EXPECT_TRUE(PlotSphereInFrustum(nullptr, { 1000, 0, -50 }, 1.0f)); // no frustum: never culled
+}
+
+TEST(PlotCull, PlotBoundsCoverTheCells) {
+    Plot p; p.east = {1,0,0}; p.up = {0,1,0}; p.north = {0,0,1};
+    Vector3 c{}; float r = 0.0f;
+    EXPECT_FALSE(p.bounds(c, r)); // nothing placed: no sphere
+    ASSERT_GE(p.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(p.place({ PartType::Cube, { 31, 15, 15 }, 0, 0 }), 0);
+    ASSERT_TRUE(p.bounds(c, r));
+    EXPECT_NEAR(c.x, 8.0f, 1e-3f); // cells 0..31, 0..15, 0..15 are metres 0..16, 0..8, 0..8
+    EXPECT_NEAR(c.y, 4.0f, 1e-3f);
+    EXPECT_NEAR(c.z, 4.0f, 1e-3f);
+    EXPECT_NEAR(r, 9.798f, 1e-2f); // half of |(16,8,8)|
+}
+
 // (#3564) The per-section cell index a remesh walks: place and remove keep it in step with the cells, each dirty section
 // is listed once however many cells touched it, and a full remesh lists every section the plot has.
 TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
@@ -2550,6 +2930,141 @@ TEST(PlotSectionIndex, FollowsPlaceAndRemove) {
     EXPECT_EQ(p.sectionCellCount({ 1, 0, 0 }), 1);
     p.remeshAll();
     EXPECT_EQ(p.dirtySectionCount(), p.sectionCount());
+}
+
+// (#3564) The box stays exact under removal: the per-axis counts replace the rebuildBox walk without changing
+// cellMin/cellMax, so boxOverlaps / plotFor / bounds keep answering as before.
+// The comparisons wrap the Int3 in parens: without them the braces' commas would split the macro's arguments.
+TEST(PlotBox, BoxTracksPlaceAndRemoveExactly) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int x = 0; x < 5; ++x) ASSERT_GE(p->place(Part{ PartType::Cube, Int3{ x, 0, 0 }, 0, 0 }), 0);
+    EXPECT_TRUE((p->cellMin() == (Int3{ 0, 0, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 4, 0, 0 })));
+    EXPECT_TRUE(p->remove(0)); // the min face goes: x's lower bound moves to 1, y/z still hold at 0
+    EXPECT_TRUE((p->cellMin() == (Int3{ 1, 0, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 4, 0, 0 })));
+    for (int idx = 1; idx < 5; ++idx) EXPECT_TRUE(p->remove(idx)); // indices stay valid after remove
+    EXPECT_TRUE((p->cellMin() == (Int3{ 1, 1, 1 }))); // empty again: the sentinel
+    EXPECT_TRUE((p->cellMax() == (Int3{ 0, 0, 0 })));
+    ASSERT_GE(p->place(Part{ PartType::Cube, Int3{ 2, 3, 0 }, 0, 0 }), 0); // growBox after the box went empty
+    EXPECT_TRUE((p->cellMin() == (Int3{ 2, 3, 0 })));
+    EXPECT_TRUE((p->cellMax() == (Int3{ 2, 3, 0 })));
+}
+
+// (#3564 B) The far snapshot's colours are the ones the near mesh bakes: a shape reads its build material's colour, the
+// pattern id rides in the alpha, and the frame carries the plot's own origin in render floats.
+TEST(PlotFarColor, CubeColourMatchesGetBuildMaterial) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    std::vector<FarCell> cells; FarFrame frame;
+    PlotFarSnapshot(*p, cells, frame);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].key, (Int3{ 0, 0, 0 }));
+    const Color mc = GetBuildMaterial(0).color;
+    EXPECT_EQ(cells[0].color.r, mc.r);
+    EXPECT_EQ(cells[0].color.g, mc.g);
+    EXPECT_EQ(cells[0].color.b, mc.b);
+    EXPECT_EQ(cells[0].color.a, (unsigned char)PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_FLOAT_EQ(frame.origin.x, p->origin.toFloat().x);
+    EXPECT_FLOAT_EQ(frame.origin.y, p->origin.toFloat().y);
+    EXPECT_FLOAT_EQ(frame.origin.z, p->origin.toFloat().z);
+}
+
+// The same for a Block shape, which buildSection scales its material colour by 0.92 (truncation) before the pattern.
+TEST(PlotFarColor, BlockIsScaledPointNineTwo) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place(Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }), 0);
+    // A Block covers the 2x2x2 cells (plots.cpp:599): only cell (0,0,0) carries the part's own colour.
+    std::vector<FarCell> cells; FarFrame frame;
+    PlotFarSnapshot(*p, cells, frame);
+    const auto found = std::find_if(cells.begin(), cells.end(), [](const FarCell& c) { return c.key == (Int3{ 0, 0, 0 }); });
+    ASSERT_NE(found, cells.end());
+    const Color mc = GetBuildMaterial(0).color;
+    EXPECT_EQ(found->color.r, (unsigned char)(mc.r * 0.92f));
+    EXPECT_EQ(found->color.g, (unsigned char)(mc.g * 0.92f));
+    EXPECT_EQ(found->color.b, (unsigned char)(mc.b * 0.92f));
+    EXPECT_EQ(found->color.a, (unsigned char)PartPatternOf(Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }));
+}
+
+// (#3564) The probe helper's env writes: same names and platforms as llm.cpp's SetEnv/UnsetEnv.
+#include <stdlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+namespace {
+void SetEnv(const std::string& name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name.c_str(), value.c_str());
+#else
+    setenv(name.c_str(), value.c_str(), 1);
+#endif
+}
+void UnsetEnv(const std::string& name) {
+#ifdef _WIN32
+    _putenv((name + "=").c_str());
+#else
+    unsetenv(name.c_str());
+#endif
+}
+} // namespace
+
+// (#3564) PartsProbe_On() follows RAYLIBGAME_PARTS_PROBE alone: off when it is unset, on once set, off again once unset.
+TEST(PlotPartsProbe, GateFollowsEnv) {
+    const char* const kName = "RAYLIBGAME_PARTS_PROBE";
+    UnsetEnv(kName);
+    EXPECT_FALSE(PartsProbe_On());
+    SetEnv(kName, "1");
+    EXPECT_TRUE(PartsProbe_On());
+    UnsetEnv(kName);
+    EXPECT_FALSE(PartsProbe_On());
+}
+
+// (#3564 B) The section-to-tile map the per-section skip reads: a section's centre (plot metres through the plot's own
+// axes, added in double) lands in the far tile that holds it, negative centres floor, and an origin inside a tile moves
+// the section over into the next one.
+TEST(PlotFarSkip, SectionCentreMapsToItsTile) {
+    Plot p; p.origin = DVec3(0, 0, 0); p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 0, 0, 0 }) == (Int3{ 0, 0, 0 }))) << "centre 4, 4, 4 m";
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 32, 0, 0 }) == (Int3{ 2, 0, 0 }))) << "centre x = 32 * 8 + 4 = 260 m, 260 / 128 = 2.03";
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ -1, 0, 0 }) == (Int3{ -1, 0, 0 }))) << "centre -4 m floors to -1";
+    p.origin = DVec3(128.5, 0, 0);
+    EXPECT_TRUE((PlotSectionTile(p, Int3{ 0, 0, 0 }) == (Int3{ 1, 0, 0 }))) << "centre 132.5 m";
+}
+
+// (#3564 B) A section whose 8 m AABB reaches past a 128 m tile boundary registers the tile across it too: the centre alone
+// leaves the neighbour's sections (baked from this plot's quads) unskipped and unregistered. Same plot as the test above.
+TEST(PlotFarSkip, SectionStraddlingBoundaryRegistersBothTiles) {
+    PlotSet set; // createAt gives the plot an id and the origin the far cache keys by
+    Plot* q = set.createAt(1, Vector3{ 0.0f, 0.0f, 0.0f });
+    ASSERT_NE(q, nullptr);
+    ASSERT_GE(q->place({ PartType::Cube, { 252, 4, 4 }, 0, 0 }), 0); // one cell in section (15,0,0): the section is not empty
+    std::unordered_set<Int3> tiles;
+    q->farTiles(tiles);
+    EXPECT_TRUE(tiles.count(Int3{ 0, 0, 0 }) != 0) << "the section's centre 124 m still lands in tile (0,0,0)";
+    EXPECT_TRUE(tiles.count(Int3{ 1, 0, 0 }) != 0) << "its +x face at 128 m reaches into tile (1,0,0)";
+}
+
+// (#3564 B) farUpdate reads the set's plots through its own id -> Plot map: 2000 plots cost 0 byId scans per frame, where
+// the linear scan cost one per plot (~2000) - the O(plots^2) the parts-scale scenario pays.
+TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
+    Planetoid body("far-update-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet plots;
+    for (int i = 0; i < 2000; ++i) {
+        Plot* pl = plots.createAt((uint32_t)(i + 1), Vector3{ 1000.0f + 20.0f * i, 0.0f, 0.0f });
+        ASSERT_NE(pl, nullptr);
+        ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0); // a section of cells, so the plot registers tiles
+    }
+    const long before = Plot_Stats().byIdCalls;
+    plots.farUpdate(body, ctx);
+    EXPECT_EQ(Plot_Stats().byIdCalls, before);
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own

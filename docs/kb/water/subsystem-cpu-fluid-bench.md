@@ -4,15 +4,15 @@ title: "The CPU fluid bench harness: RunCpuBench, BenchScene, the headless flags
 kind: subsystem
 area: water
 topics: [fluids, benches, cpu-tick, testing]
-sources: [src/engine/fluid.cpp:RunCpuBench, src/engine/fluid.cpp:BenchScene, src/engine/fluid.cpp:PublishBenchScene, src/engine/fluid.cpp:publishBrick, src/engine/fluid.h:CpuBenchResult, src/space/main.cpp, "#747", "#3650", "#472"]
-paths: [src/engine/fluid.cpp, src/engine/fluid.h, src/space/main.cpp]
+sources: [src/engine/fluid.cpp:RunCpuBench, src/engine/fluid.cpp:BenchScene, src/engine/fluid.cpp:PublishBenchScene, src/engine/fluid.cpp:publishBrick, src/engine/fluid.h:CpuBenchResult, src/space/main.cpp, src/engine/fluidkernel.cpp:headNow, "#747", "#3650", "#472"]
+paths: [src/engine/fluid.cpp, src/engine/fluid.h, src/space/main.cpp, src/engine/fluidkernel.cpp]
 confidence: code-verified
 verified: 2026-12-13 98350d9f kb-water-cards-3893h
 status: draft
 ---
 **Fluid::RunCpuBench** (`bool lake, int ticks, int repeats, int bricks = 36`, fluid.cpp, declared in fluid.h) returns `Fluid::CpuBenchResult`: the ms list per tick (repeats concatenated), `awakeMean`, `lodSkippedMean` and `farSkippedMean` (#3757), `volumeStart` / `volumeEnd` in m^3, `massOk` (every repeat ended with its own start's water), and the slots / lod switches as the run saw them.
 
-**BenchScene(lake, bricks)** builds an n x n grid of 4 m bricks (n = ceil(sqrt(bricks))) on BenchGround, Classify's each brick, sets every brick ready and active, and wires nbr[0..3] between horizontal neighbours. Water rows z = 1..kbenchWaterTop are filled 255 on open cells: every column when lake = true, the west half (bi < n/2) when lake = false (the dam-break scene; the canal and river scenes are BenchCanalScene, run by the steady bench).
+**BenchScene(lake, bricks)** builds an n x n grid of 4 m bricks (n = ceil(sqrt(bricks))) on BenchGround, Classify's each brick, sets every brick ready and active, and wires nbr[0..3] between horizontal neighbours. Water rows z = 1..kbenchWaterTop are filled 255 on open cells: every column when lake = true, the west half (bi < n/2) when lake = false (the dam-break scene; the canal and river scenes are BenchCanalScene, run by the steady bench). The dam bench has no capped cells (flat BenchGround, no structures), so the pressure pass is inert there: a dam-scene A/B measures head cost and the wake flag only (`g.flags[slot] |= 1u` when a head moves past `p.wakeUnits` or its `kConfined` bit flips), never pressure movement.
 
 **Each tick** runs CpuTick(3) and prints the host sections and the kernel passes (kPassNames: pass0-fall, pass1-plan, pass2-apply, pass3-move).
 
