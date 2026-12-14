@@ -1510,6 +1510,15 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
     through a ceiling hole, a U-bend. Extra gates: no visible step at the seam, exact mass across it, identical
     hashes. Water simulated entirely as 3D cells with velocity everywhere is out of reach at planet scale on the CPU
     in lockstep.
+- **Shallow water holes and sawtooth shores (~21:30 CST, #4186; root cause `Z:\claude-media\notes\water\2026-12-13-water-surface-holes-root-cause.md`):**
+  - The whole-triangle 2 cm skin cull for simulated water is dropped. This replaces "one 2 cm skin for all simulated
+    water" (2026-12-09).
+  - PR #3456 (drape thin films on the terrain) is unparked in today's mesher; it no longer waits for the GPU surface
+    phase #3454.
+  - Draped films are drawn at their true thickness, with no floor; the shader's edge fade is fixed instead.
+  - Any water model draws shallow water as drawn terrain plus depth, never as its own bed plus depth.
+  - Every water-look PR needs a counted check on a named scene (wet cells the mesh fails to cover, shore sliver
+    metrics) besides same-scene, same-camera before/after captures. An eye verdict alone does not pass.
 
 ## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
 
