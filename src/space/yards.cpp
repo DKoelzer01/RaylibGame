@@ -112,11 +112,6 @@ YardPlan Yards_Plan(const YardSet& set, uint64_t seed) {
             add(PartType::Gate, e.x0, 0, e.z0, 0, mat);
         } else if (e.kind == "heap") { // a loose pile: tries around the spot, then the patch filled row-major
             const int spread = 2 + e.n / 2;
-            int fx = 0, fz = 0;
-            bool free = false;
-            for (int z = e.z0 - spread / 2; z <= e.z0 + spread / 2 && !free; ++z)
-                for (int x = e.x0 - spread / 2; x <= e.x0 + spread / 2; ++x)
-                    if (!occupied(x, 0, z)) { fx = x; fz = z; free = true; break; }
             for (int i = 0; i < e.n; ++i) {
                 int cx = e.x0 - spread / 2, cz = e.z0 - spread / 2;
                 for (int a = 0; a < 32; ++a) {
@@ -124,7 +119,13 @@ YardPlan Yards_Plan(const YardSet& set, uint64_t seed) {
                     cz = e.z0 - spread / 2 + (int)(YardsUnit(h) * spread);
                     if (!occupied(cx, 0, cz)) break;
                 }
-                if (occupied(cx, 0, cz)) { cx = fx; cz = fz; }
+                if (occupied(cx, 0, cz)) { // tries all hit taken cells: rescan row-major
+                    bool free = false;
+                    for (int z = e.z0 - spread / 2; z <= e.z0 + spread / 2 && !free; ++z)
+                        for (int x = e.x0 - spread / 2; x <= e.x0 + spread / 2; ++x)
+                            if (!occupied(x, 0, z)) { cx = x; cz = z; free = true; break; }
+                    if (!free) break; // patch full: stop, never fall back to (0, 0)
+                }
                 add(PartType::Cube, cx, 0, cz, 0, mat);
             }
         } else if (e.kind == "garden") {
@@ -195,5 +196,22 @@ TEST(Yards, HeapAndPathExpand) {
     }
     EXPECT_EQ(cubes, 5);
     EXPECT_EQ(slabs, 4);
+}
+TEST(Yards, HeapFillsWhenCrowded) {
+    // n=5 -> spread 4: tries cover x0-2..x0+1; the fallback the whole patch x0-2..x0+2.
+    // Slabs fill every cell but z0+2: every cube comes from the fallback and must land.
+    for (uint64_t seed : { 1ull, 7ull, 42ull }) {
+        const int x0 = 10, z0 = 10;
+        YardSet s;
+        s.name = "crowded";
+        for (int z = z0 - 2; z <= z0 + 2; ++z) // slabs first: they occupy the patch
+            for (int x = x0 - 2; x <= x0 + 2; ++x)
+                if (z != z0 + 2) s.entries.push_back({ "part", "slab", x, 0, z, 0, 0, 0, 0, "" });
+        s.entries.push_back({ "heap", "", x0, 0, z0, 0, 0, 5, 0, "" });
+        const YardPlan p = Yards_Plan(s, seed);
+        int cubes = 0;
+        for (const Part& pa : p.parts) if (pa.type == PartType::Cube) ++cubes;
+        EXPECT_EQ(cubes, 5) << "seed " << seed;
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
