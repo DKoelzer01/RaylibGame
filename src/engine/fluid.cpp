@@ -5262,7 +5262,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
         "FLUID_ADVECT_Q", "FLUID_CARRY", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_DAMP", "FLUID_NOADVECT",
         "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
-        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
+        "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_PRESSURE_OPEN", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
         "RAYLIBGAME_LOCKSTEP_SHARED_SKIPS",
         "RAYLIBGAME_SOAK", "RAYLIBGAME_STEADY_NET", "RAYLIBGAME_STEADY_SNAPSHOT",
@@ -5775,6 +5775,47 @@ TEST(FluidFallVec, LakeWithPourHashesTheSameOffAndOn) {
     // rig the persistent path hashes differently from the old path (a possible separate issue; the 120-tick test above passes).
     EXPECT_EQ(oldOn.second, oldOff.second) << "vec flag does not change the hash (old path)";
     EXPECT_EQ(perOn.second, perOff.second) << "vec flag does not change the hash (persistent path)";
+}
+
+// (#747) The open-water head shortcut conserves mass over the same lake-with-pour rig, and the water still crosses into
+// the dry bricks. A guard: it passes on the base too by design (precedent: FluidKernel.SolidCellFacePStaysZero).
+TEST(FluidFallVec, LakeWithPourConservesMassWithTheSkipOn) {
+    ReclassRig rig; // as the test above: the rig is alive while the slot table is cleared
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_FLUID_PRESSURE_OPEN", "1");
+#else
+    setenv("RAYLIBGAME_FLUID_PRESSURE_OPEN", "1", 1);
+#endif
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* bs[3];
+    for (int bi = 0; bi < 3; ++bi) {
+        auto up = std::make_unique<Brick>(); up->bi = bi;
+        ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+        if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+        bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+    }
+    bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+    for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+    sites.push_back(std::move(site));
+    long long total0 = 0;
+    for (int bi = 0; bi < 3; ++bi) for (int i = 0; i < B3; ++i) total0 += bs[bi]->fill[i];
+    for (int t = 0; t < 30; ++t) { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(3); }
+    long long total1 = 0;
+    for (int bi = 0; bi < 3; ++bi) for (int i = 0; i < B3; ++i) total1 += bs[bi]->fill[i];
+    long long wet = 0; // fill of the two dry bricks: the pour crossed into them
+    for (int bi = 1; bi < 3; ++bi) for (int i = 0; i < B3; ++i) wet += bs[bi]->fill[i];
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_FLUID_PRESSURE_OPEN", "0"); // unset: an empty one would read as =0 (off)
+#else
+    unsetenv("RAYLIBGAME_FLUID_PRESSURE_OPEN");
+#endif
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+    EXPECT_EQ(total1, total0) << "conservation with the open-water head skip on";
+    EXPECT_GT(wet, 0) << "water crossed into the dry bricks: not vacuous";
 }
 
 namespace {

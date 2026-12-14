@@ -38,6 +38,7 @@ constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 bool gFlagFixup = false; // (#747 cheap win 3) flag fix-up split; RAYLIBGAME_FLUID_FLAG_FIXUP=1 turns it on
 bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
+bool gPressOpen = false; // (#747) open-water head shortcut; RAYLIBGAME_FLUID_PRESSURE_OPEN=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -182,6 +183,30 @@ struct Pass {
             if (nFull && want > headPrev(gn, false) + p.wakeUnits) g.flags[slot] |= 1u << (1 + faceOf[k]);
         }
         return confined ? (h | kConfined) : h;
+    }
+    // (#747) A full cell whose column above holds no solid is open water: its head is just its depth, 255 per
+    // full cell up to the surface. INT32_MIN means "not open" (a solid above, or not a full cell): the caller
+    // runs headNow. A pure function of the sim state (g.a, g.pr, g.processed, g.nbr).
+    int32_t headOpen(int slot, int x, int y, int z, uint32_t c) const {
+        if ((FL(c) & SOLID) || F(c) == 0u || F(c) < CAP(c)) return INT32_MIN;
+        const uint32_t kind = KIND(c);
+        int32_t h = 255; // the cell's own surface, as headNow starts
+        int s = slot, zz = z, gi = slot * 4096 + x + 16 * y + 256 * z;
+        for (;;) {
+            bool proc = g.processed[s] != 0;
+            int ga = gi + 256;
+            if (zz == 15) {
+                int face;
+                ga = neighbour(s, x, y, 15, 0, 0, 1, proc, face);
+                if (ga < 0) return h; // open to the brick ceiling
+                cellPos(ga, s, x, y, zz);
+            }
+            const uint32_t a = inC[ga];
+            if (FL(a) & SOLID) return INT32_MIN; // a ceiling above: not open water
+            if (!sameWater(a, kind)) return h;   // air or another fluid: the surface ends here
+            if (F(a) < CAP(a)) return h + headPrev(ga, g.processed[s] != 0 && g.pr[ga] > 0); // a part-filled cell tops the column at its surface
+            h += 255; gi = ga; ++zz;
+        }
     }
     // Units a full cell gc pushes up into the cell over it this substep: half the excess of its head over that cell's
     // surface (from gc's bottom), at most that cell's room after what falls into it from above, and what gc keeps after its
@@ -792,7 +817,9 @@ struct Pass {
             // this one from below; the below cell's push only when its slot runs: a ring slot's heads are stale).
             int upOut = 0, upIn = 0;
             if (p.pressure) {
-                g.prN[gi] = headNow(slot, x, y, z, c);
+                const int32_t ho = gPressOpen ? headOpen(slot, x, y, z, c) : headNow(slot, x, y, z, c);
+                if (ho == INT32_MIN) g.prN[gi] = headNow(slot, x, y, z, c);
+                else g.prN[gi] = ho;
                 if (std::abs(headValue(g.prN[gi]) - headValue(g.pr[gi])) > p.wakeUnits || ((g.prN[gi] ^ g.pr[gi]) & kConfined) != 0) g.flags[slot] |= 1u; // a moving head keeps its brick awake
                 upOut = upMove(gi);
                 upIn = (gb >= 0 && pB) ? upMove(gb) : 0;
@@ -1036,6 +1063,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) default off: the old path is the reference
     gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
+    gPressOpen = EnvFlag("RAYLIBGAME_FLUID_PRESSURE_OPEN"); // per substep like gFallVec, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1058,6 +1086,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
         gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) read per group like gApplyFast
         gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per group like gApplyFast: Pass::fall reads it
+        gPressOpen = EnvFlag("RAYLIBGAME_FLUID_PRESSURE_OPEN"); // per substep like gFallVec, so tests can flip it
         PhaseBarrier bar(W);
 
         // Phase layout: begin at 0 (if !fullFirst && k0 == 0), substeps start at ph=1, 5 phases each.
@@ -2044,6 +2073,72 @@ TEST(FluidKernel, HeadNowReuseKeepsTheSimHash) {
     for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
     for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
     EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
+}
+
+// (#747) RAYLIBGAME_FLUID_PRESSURE_OPEN=0 (the default): the head shortcut is off, the sim hash is unchanged.
+TEST(FluidKernel, PressureOpenOffKeepsTheSimHash) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setEnv = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_PRESSURE_OPEN";
+    const std::string saved = getenv(name) ? getenv(name) : "0"; // the default is off
+    setEnv(name, "0");
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f; // Params defaults, pinned so the hash does not depend on the env
+    Grid g = DamBreak(2, true); // pool in brick 0 (x 0..7, z 1..11), solid floor per brick, no dam
+    for (int z = 8; z < 16; ++z) g.a[(size_t)1 * 4096 + Idx(12, 8, z)] = Cell(255); // falling column, brick 1
+    g.b = g.a;
+    RunSubsteps(g, p, 60);
+    setEnv(name, saved.c_str());
+    uint64_t h = 1469598103934665603ull; // the trace hash's basis, as fluid.cpp:2021
+    for (uint32_t c : g.a) h = (h ^ c) * 1099511628211ull;
+    for (int32_t v : g.pr) h = (h ^ (uint32_t)v) * 1099511628211ull;
+    EXPECT_EQ(h, 6802247196709212768ull) << "hash of g.a and g.pr after 60 substeps";
+}
+
+// (#747) RAYLIBGAME_FLUID_PRESSURE_OPEN=1 over the dam rig: the open-water head shortcut conserves mass, and the
+// water still crosses into brick 1.
+TEST(FluidKernel, PressureOpenDamRigConservesMass) {
+    // w64devkit has no POSIX setenv/unsetenv. Always a value: an empty one would read as =0 (off).
+    auto setEnv = [](const char* n, const char* v) {
+#ifdef _WIN32
+        _putenv_s(n, v);
+#else
+        setenv(n, v, 1);
+#endif
+    };
+    const char* name = "RAYLIBGAME_FLUID_PRESSURE_OPEN";
+    const std::string saved = getenv(name) ? getenv(name) : "0"; // the default is off
+    setEnv(name, "1");
+    Params p = WaterParams();
+    Grid g = DamBreak(3, true);
+    for (int y = 0; y < 16; ++y) for (int x = 0; x < 4; ++x) g.a[Idx(x, y, 12)] = Cell(0, kSolidFlag); // ceiling over the pool
+    g.b = g.a;
+    const uint64_t before = TotalFill(g);
+    RunSubsteps(g, p, 600);
+    setEnv(name, saved.c_str());
+    EXPECT_EQ(TotalFill(g), before);
+    uint64_t inBrick1 = 0;
+    for (size_t i = (size_t)1 * 4096; i < (size_t)2 * 4096; ++i) inBrick1 += g.a[i] & 255u;
+    EXPECT_GT(inBrick1, 0u);
+}
+
+// (#747) headOpen semantics: plain depth up the open column, the surface ending it, a solid above vetoing it.
+TEST(FluidKernel, PressureOpenHeadOpenSemantics) {
+    Params p = WaterParams();
+    Grid g = DamBreak(2, true);
+    const Pass ps{ g, p, 0, g.a.data(), g.b.data() };
+    EXPECT_EQ(ps.headOpen(0, 5, 8, 5, g.a[Idx(5, 8, 5)]), 1785); // 7 full rows z 5..11, air at z 12
+    EXPECT_EQ(ps.headOpen(0, 5, 8, 11, g.a[Idx(5, 8, 11)]), 255);
+    g.a[Idx(5, 8, 12)] = Cell(100); // a part-filled cell tops the column at its surface
+    EXPECT_EQ(ps.headOpen(0, 5, 8, 11, g.a[Idx(5, 8, 11)]), 355);
+    g.a[Idx(2, 8, 12)] = Cell(0, kSolidFlag); // a solid above: not open water
+    EXPECT_EQ(ps.headOpen(0, 2, 8, 11, g.a[Idx(2, 8, 11)]), INT32_MIN);
 }
 // (#747) The delta zero-fill moved into BeginTick's fan-out is bit-identical: after BeginTick every delta cell in
 // [0, slots * 4096) is zero, including slots the list does not name; then one tick (3 substeps) over a 4-brick
