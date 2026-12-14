@@ -281,11 +281,23 @@ static bool cursorCredited = false;
 static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
-    if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+    InvSlot left; // (#3500) what did not fit: dropped at the feet, not deleted
+    if (cursorStack.hasData()) {
+        if (inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited) < 0) left = cursorStack; // (#1446) one item, record and all
+    } else {
+        const double rem = inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+        if (rem > 0.0) { left = cursorStack; left.centi = (int64_t)llround(rem * 100.0); }
+    }
     --inventory.muted;
-    cursorStack = InvSlot{};
-    cursorCredited = false;
+    if (left.empty()) { cursorStack = InvSlot{}; cursorCredited = false; return; }
+    // (#3500) The rest drops as a pile at the feet (as DropCursor does, gameui.cpp:301-309); if it cannot drop (fly
+    // mode, no body) it stays on the cursor. Either way nothing was lost: clear overflowed so the game does not toast
+    // "Inventory full: some items were lost" (gameui.cpp:2631).
+    inventory.overflowed = false;
+    if (Combat_Drop(LocalSession(), left)) {
+        cursorStack = InvSlot{}; cursorCredited = false;
+        Audio_Play(Sfx::Pickup, 0.4f, 0.6f); // as DropCursor
+    } else cursorStack = left;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
 // back out until another goes in or the window closes. A click outside the window drops the held stack (right-click:
@@ -3179,6 +3191,37 @@ TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
     EXPECT_GE(inv.findInstance("tool_pickaxe", kRec2), 0);
     EXPECT_EQ(inv.count("stone"), 6);
     EXPECT_EQ(Combat_DroppedPiles(), 0);
+    Combat_Reset();
+}
+
+TEST_F(InventoryMoves, ReturnToAFullInventoryDropsTheRestAtTheFeet) { // (#3500)
+    Combat_Reset();
+    Planetoid body("unit-cursor-return", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    const int piles0 = Combat_DroppedPiles();
+    ++inventory.muted; inventory.addAmount("stone", 1e9); --inventory.muted; // every cell full (the off hand is never filled)
+    inventory.overflowed = false;
+    cursorStack = InvSlot{}; cursorStack.id = "dirt"; cursorStack.centi = 500; // a plain stack that cannot fit
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.count("dirt"), 0);
+    EXPECT_FALSE(inventory.overflowed) << "it was dropped, not lost: no toast (#3500)";
+    InvSlot rec; rec.id = "tool_pickaxe"; rec.centi = 100; rec.data = kRec; // one of a kind, its record and all
+    cursorStack = rec;
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 0);
+    std::vector<InvSlot> pile; // the feet's pile holds both (drops within 1 m merge; the take covers 10 m either way)
+    ASSERT_TRUE(Combat_TakePileNear("unit-cursor-return", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    bool dirt = false, pick = false;
+    for (const InvSlot& s : pile) {
+        if (s.id == "dirt") dirt = s.centi == 500;
+        if (s.id == "tool_pickaxe") pick = s.data == kRec && s.centi == 100;
+    }
+    EXPECT_TRUE(dirt); EXPECT_TRUE(pick);
+    EXPECT_EQ(Combat_DroppedPiles(), piles0);
+    player.nearest = nullptr;
     Combat_Reset();
 }
 
