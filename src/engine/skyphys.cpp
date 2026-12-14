@@ -173,8 +173,17 @@ void main()
         const std::string fs = "#version 430\n" + common + body;
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking
         if (!p) LOG_WARN("SkyPhys", "%s shader failed\n", name);
         return p;
+    }
+
+    void UnloadPrograms() { // (#3043) release the programs that did link when initialization fails
+        if (S.progT) glDeleteProgram(S.progT);
+        if (S.progM) glDeleteProgram(S.progM);
+        if (S.progS) glDeleteProgram(S.progS);
+        if (S.progH) glDeleteProgram(S.progH);
+        S.progT = S.progM = S.progS = S.progH = 0;
     }
 
     void MakeLut(Lut& l, int w, int h)
@@ -207,7 +216,7 @@ void main()
         S.progM = Program(common, kFsMultiScatter, "multi-scattering");
         S.progS = Program(common, kFsSkyView, "sky-view");
         S.progH = Program(common, kFsHaze, "haze");
-        if (!S.progT || !S.progM || !S.progS || !S.progH) return false;
+        if (!S.progT || !S.progM || !S.progS || !S.progH) { UnloadPrograms(); return false; }
         GLint prevFbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         MakeLut(S.trans, 256, 64);
