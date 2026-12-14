@@ -863,12 +863,16 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         s.target = 0;
         s.mem = FightMemory{}; s.move = MoveKind::Approach; s.heavy = false;
         Motor_Cancel(s.motor); // a wind-up broken off (the target gone or safe) never lands later
+        // (#3268) no target: search the place it last saw one, instead of resetting.
+        if (c.memory && s.tmem.has && in.now - s.tmem.lastSeenAt >= kTargetMemFresh) s.tmem = TargetMemory{}; // stale
+        if (c.memory && s.tmem.has && s.mood != Mood::Alert) { s.mood = Mood::Alert; s.timer = kTargetMemSearch; s.goal = s.tmem.lastSeen; }
         if (in.heardNoise && c.aggro != Aggro::Passive && !(c.sleepsByDay && in.daylight)) { s.mood = Mood::Alert; s.timer = 6.0f; s.goal = in.noiseAt; }
         if (s.mood == Mood::Alert && s.timer > 0.0f) {
             s.timer -= dt;
             o.mood = Mood::Alert; o.move = true; o.goal = s.goal; o.speed = 0.35f;
             return o;
         }
+        if (c.memory) s.tmem = TargetMemory{}; // gave up: the search (or a noise alert) expired
         s.mood = c.sleepsByDay && in.daylight ? Mood::Sleep : Mood::Idle;
         o.mood = s.mood;
         return o;
@@ -876,6 +880,12 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
     // Chase, and in reach the telegraphed attack: a wind-up, then the strike (which misses if the target stepped away).
     s.target = best->id;
     o.target = best->id;
+    if (c.memory) { // (#3268) remember where the target is
+        if (!s.tmem.has || s.tmem.id != best->id) s.tmem = TargetMemory{};
+        s.tmem.id = best->id; s.tmem.has = true;
+        if (best->seen) { s.tmem.lastSeen = best->pos; s.tmem.lastSeenAt = in.now; }
+        if (best->heard) s.tmem.lastHeardAt = in.now;
+    }
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
         s.mood = Mood::Attack;
@@ -3790,5 +3800,20 @@ TEST(Creatures, MemoryKeyParse) {
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 memory=1", c, &err)) << err;
     EXPECT_TRUE(c.memory);
+}
+#define CHECK EXPECT_TRUE
+#define REQUIRE ASSERT_TRUE
+TEST(Creatures, TargetMemorySearchThenGiveUp) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 memory=1", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    BrainState s;
+    BrainOut o = Step(s, c, 1.0, { Player(5.0) });
+    CHECK(s.tmem.has); CHECK(s.tmem.id == 7);
+    o = Step(s, c, 2.0, {}); // target gone: it searches the last seen place, not idle
+    CHECK(o.mood == Mood::Alert); CHECK(o.move);
+    for (double t = 2.0 + 1.0 / 60.0; t < 24.0; t += 1.0 / 60.0) o = Step(s, c, t, {});
+    CHECK(o.mood == Mood::Idle); // search timeout: gives up
+    CHECK(!s.tmem.has);
 }
 #endif
