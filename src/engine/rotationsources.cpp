@@ -66,7 +66,8 @@ bool windOverride = false;
 float windOverrideSpeed = 0.0f;
 
 void Rebuild(const Plot& plot, PlotSources& ps) {
-    const double probeRS0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeRS0 = probeOn ? GetTime() : 0.0;
     std::unordered_map<int, Source> old;
     for (Source& s : ps.sources) old[s.part] = std::move(s);
     ps.version = plot.version;
@@ -87,7 +88,7 @@ void Rebuild(const Plot& plot, PlotSources& ps) {
         s.up = plot.up;
         ps.sources.push_back(std::move(s));
     }
-    if (probeRS0 > 0.0) Profiler_Sample("probe:rotsrc rebuild", (GetTime() - probeRS0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:rotsrc rebuild", (GetTime() - probeRS0) * 1000.0); // (#3564)
 }
 
 int Sample(Planetoid& body, Source& s, bool near) {
