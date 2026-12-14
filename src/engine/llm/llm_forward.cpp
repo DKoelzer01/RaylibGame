@@ -655,14 +655,26 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
-                        const LlmAdapter* ad) {
+                        const LlmAdapter* ad, std::shared_ptr<const LlmKvPrefix> prefix) {
     out->clear();
     if (finished != nullptr) *finished = false;
-    if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+    const uint32_t cap = static_cast<uint32_t>(std::min(m.ctx, 4096u));
+    if (prompt.empty()) return false;
+    // with a prefix the run needs prefix->len + the remaining prompt + the generated tokens of absolute positions
+    if (prefix != nullptr) {
+        if (static_cast<size_t>(prefix->len) + prompt.size() + maxNew > static_cast<size_t>(cap)) return false;
+    } else if (prompt.size() > static_cast<size_t>(cap)) return false;
     if (trie.vocab > static_cast<int>(m.vocab)) return false;
 
     LlmKv kv;
-    Llm_KvInit(m, &kv);
+    if (prefix != nullptr) {
+        // own slab sized to the positions this run writes (remaining prompt + generated), as the scheduler does (llm_sched.cpp:252-255)
+        Llm_KvInitSized(m, &kv, static_cast<uint32_t>(prompt.size()) + maxNew);
+        kv.prefix = prefix;
+        kv.len = prefix->len;  // len is the ABSOLUTE position count; the prefix already owns its positions
+    } else {
+        Llm_KvInit(m, &kv);
+    }
 
     std::vector<float> logits;
     for (size_t i = 0; i < prompt.size(); ++i) {
