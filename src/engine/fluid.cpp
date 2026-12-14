@@ -294,14 +294,14 @@ struct Site {
     std::deque<Brick*> pending;     // waiting for classification
     struct Owed { int ci, cj, ck, units, kind; }; // displaced water (#3394) waiting for its bricks to be classified, by site cell
     std::vector<Owed> owed;
-    // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step at most,
+    // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step (Q20 fixed-point),
     // and the level (site cells, fractional) the fluid surface over it is held to.
-    struct Spring { int ci, cj, ck, kind; float perStep, head; float acc = 0.0f; int rel = -1; float scale = 1.0f; }; // acc: fill units owed (a slow source adds < 1 a step); rel: the released reach it feeds, scale: the river's flow arriving there (#656)
+    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int32_t acc = 0; int rel = -1; int32_t scaleQ = 1024; }; // acc: fill*256 owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
     std::vector<Spring> springs;
     // Released river reaches (#361): ground added into a river (a dam) turns its static source cells within `r` cells
     // (horizontally) of the edit into ordinary water. The upstream edge is fed by springs at the reach's discharge
     // (in `springs`), the downstream edge is a sink held at the generated level; beyond `r` the river stays generated.
-    struct Release { int ci, cj; float r; Vector3 centre, down; float natQ = 0.0f; int piece = -1; double sinkUnits = 0.0; float share = 1.0f; int upPiece = -1; int peakBlocked = 0; }; // natQ: the springs' m^3/s; piece: the river link below it; sinkUnits: taken in since the last measure; share: outflow / natQ (#656)
+    struct Release { int ci, cj; float r; Vector3 centre, down; int64_t natQm = 0; int piece = -1; double sinkUnits = 0.0; int32_t shareQ = 1024; int upPiece = -1; int peakBlocked = 0; }; // natQm: milli m^3/s (#4178); piece: the river link below it; sinkUnits: taken in since the last measure; shareQ: Q10 outflow / natQ (#656, #4178)
     std::vector<Release> releases;
 
     Vector3 cellCentre(int ci, int cj, int ck) const { return cellPoint(ci + 0.5f, cj + 0.5f, ck + 0.5f); }
@@ -896,21 +896,21 @@ void WalkOutlet(const Site& s, const Site::Spring& sp, Open&& open, Missing&& mi
 }
 
 void StepSpring(Site& s, Site::Spring& sp) {
-    sp.acc = std::min(sp.acc + sp.perStep * sp.scale, std::max(16.0f, sp.perStep * 30.0f)); // owed at most ~half a second's worth
-    if (sp.acc < 8.0f) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
+    sp.acc = std::min(sp.acc + (int32_t)((int64_t)sp.perStepQ * sp.scaleQ >> 22), std::max<int32_t>(4096, (int32_t)((int64_t)sp.perStepQ * 7680 >> 20))); // owed at most ~half a second's worth
+    if (sp.acc < 2048) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) {
             const float surface = ck + Height(b, i) / 255.0f;
-            const int add = (int)std::min({ sp.acc, (sp.head - surface) * 255.0f, (float)(Cap(b, i) - b->fill[i]) });
+            const int add = std::min({ sp.acc >> 8, (int)((sp.head - surface) * 255.0f), Cap(b, i) - b->fill[i] });
             if (add <= 0) return SpringReach() == 0; // at the head here (another outlet cell may be lower)
             TakeKind(b, i, (uint8_t)(sp.kind << kKindShift));
             b->fill[i] = (uint8_t)(b->fill[i] + add);
             GpuDelta(b, i, add);
             b->cpuDirty = true;
             ledgerUnits[kLedgerSpring] += add;
-            sp.acc -= (float)add;
+            sp.acc -= (int32_t)add * 256;
             Touch(b); ++dbgSrc;
-            return sp.acc < 1.0f;
+            return sp.acc < 256;
         },
         [&](int ci, int cj, int ck) { s.ensure(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B)); });
 }
@@ -919,7 +919,7 @@ void StepSpring(Site& s, Site::Spring& sp) {
 // Fluid::Update steps while one does, though every brick sleeps (#645: a dammed river's inflow stopped once the pool
 // behind the dam settled, so it never rose to the crest).
 bool SpringWants(const Site& s, const Site::Spring& sp) {
-    if (sp.scale <= 0.0f) return false; // its river is cut upstream (#656)
+    if (sp.scaleQ <= 0) return false; // its river is cut upstream (#656)
     bool wants = false;
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) { wants = sp.head - (ck + Height(b, i) / 255.0f) > 1.0f / 255.0f; return wants || SpringReach() == 0; },
@@ -1235,9 +1235,9 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
         }
     if (up.empty()) return;
     const float q = std::max(1.0f, std::min({ 0.25f * 2.0f * h.halfWidth, 40.0f, 2.0f * h.halfWidth * h.depth })); // m^3/s (#432)
-    s.releases.back().natQ = q; // what flows in when nothing blocks the river (#656: its outflow is measured against it)
+    s.releases.back().natQm = (int64_t)std::llround((double)q * 1000.0); // milli m^3/s (#4178)
     for (const Up& u : up)
-        { s.springs.push_back({ u.ci, u.cj, u.ck, 0, q / (float)up.size() * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps), u.head }); s.springs.back().rel = (int)s.releases.size() - 1; }
+        { const int64_t ps = (int64_t)std::llround((double)(q / (float)up.size() * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0); s.springs.push_back({ u.ci, u.cj, u.ck, 0, (int32_t)std::min<int64_t>(ps, INT32_MAX), u.head }); s.springs.back().rel = (int)s.releases.size() - 1; }
 }
 
 void ApplyCommand(const Command& c) {
@@ -1270,7 +1270,8 @@ void ApplyCommand(const Command& c) {
         int ci, cj, ck;
         s->cellOf(c.c, ci, cj, ck);
         const float fz = s->heightCells(c.c);
-        Site::Spring sp{ ci, cj, ck, std::clamp(c.fluid, 0, 7), c.r * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps), fz + c.head / WaterField::CellSize() };
+        const int64_t ps = (int64_t)std::llround((double)(c.r * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0);
+        Site::Spring sp{ ci, cj, ck, std::clamp(c.fluid, 0, 7), (int32_t)std::min<int64_t>(ps, INT32_MAX), fz + c.head / WaterField::CellSize() };
         bool replaced = false;
         for (Site::Spring& o : s->springs) if (!replaced && abs(o.ci - ci) <= 2 && abs(o.cj - cj) <= 2 && abs(o.ck - ck) <= 2) { o = sp; replaced = true; } // the same source again (a reload)
         if (!replaced) s->springs.push_back(sp);
@@ -4132,14 +4133,14 @@ float Fluid::ReleaseInflowScale() {
     float lo = -1.0f;
     for (auto& s : sites)
         for (const Site::Spring& sp : s->springs)
-            if (sp.rel >= 0) lo = lo < 0.0f ? sp.scale : std::min(lo, sp.scale);
+            if (sp.rel >= 0) lo = lo < 0.0f ? sp.scaleQ / 1024.0f : std::min(lo, sp.scaleQ / 1024.0f);
     return lo;
 }
 
 float Fluid::ReleasedNaturalFlow() {
     std::lock_guard<std::mutex> lock(simMx);
     float q = 0.0f;
-    for (auto& s : sites) for (const Site::Release& r : s->releases) q += r.natQ;
+    for (auto& s : sites) for (const Site::Release& r : s->releases) q += r.natQm / 1000.0f;
     return q;
 }
 
@@ -4414,7 +4415,7 @@ void UpdateRiverFlow() {
         for (auto& kv : s->bricks) anyPending = anyPending || !kv.second->ready;
         for (size_t ri = 0; ri < s->releases.size(); ++ri) {
             Site::Release& r = s->releases[ri];
-            if (r.piece < 0 || r.natQ <= 0.0f) continue;
+            if (r.piece < 0 || r.natQm <= 0) continue;
             const float q = simDt > 0.05f ? (float)(r.sinkUnits * WaterField::CellVolume() / 255.0 / simDt) : 0.0f; // m^3/s (no steps: nothing moved)
             const double units = r.sinkUnits;
             r.sinkUnits = 0.0;
@@ -4431,11 +4432,11 @@ void UpdateRiverFlow() {
             for (auto& kv : s->bricks) if (kv.second->blockRelease == (int)ri) blocked += kv.second->blocked;
             r.peakBlocked = std::max(r.peakBlocked, blocked);
             const bool open = (float)blocked * WaterField::CellVolume() <= std::max(2.0f * WaterField::CellVolume(), 0.5f) || blocked <= r.peakBlocked * 15 / 100;
-            if (open) r.share = 1.0f;
-            else r.share += (std::clamp(q / r.natQ, 0.0f, 1.5f) - r.share) * 0.3f; // smoothed: a few seconds of trend
+            if (open) r.shareQ = 1024;
+            else { const int64_t tq = std::clamp<int64_t>((int64_t)((double)q * 1024000.0 / (double)r.natQm), 0, 1536); r.shareQ += (int32_t)((tq - r.shareQ) * 3 / 10); } // smoothed: a few seconds of trend
             // Most of the inflow leaving: the river as generated (the springs' spread and the reach's side edges lose some).
-            if (r.share > 0.6f) net->clearReachFlow(r.piece);
-            else net->setReachFlow(r.piece, r.share / 0.6f);
+            if (r.shareQ > 614) net->clearReachFlow(r.piece);
+            else net->setReachFlow(r.piece, (r.shareQ / 1024.0f) / 0.6f);
             if (flowLog) {
                 int nb = 0, act = 0, std_ = 0, slept = 0, siteAct = 0, siteSlot = 0, notReady = 0;
                 float vol = 0.0f;
@@ -4447,16 +4448,16 @@ void UpdateRiverFlow() {
                 }
                 int sp = 0, want = 0; float sc = 1.0f;
                 for (const Site::Spring& g : s->springs)
-                    if (g.rel == (int)ri) { ++sp; want += SpringWants(*s, g) ? 1 : 0; sc = g.scale; }
+                    if (g.rel == (int)ri) { ++sp; want += SpringWants(*s, g) ? 1 : 0; sc = g.scaleQ / 1024.0f; }
                 printf("riverflow: t=%.0f rel %zu: q %.2f (wall %.2f, sim/wall %.2f) natQ %.2f share %.2f blocked %d flow(piece %d) %.2f flow(up %d) %.2f; sink bricks %d (active %d steady %d asleep %d); springs %d want %d scale %.2f; site %d: bricks %zu active %d slots %d unready %d water %.0f m3\n",
-                       now, ri, q, (float)(units * WaterField::CellVolume() / 255.0 / dt), simDt / dt, r.natQ, r.share, blocked, r.piece, net->flowOf(r.piece), r.upPiece, net->flowOf(r.upPiece), nb, act, std_, slept, sp, want, sc, s->index, s->bricks.size(), siteAct, siteSlot, notReady, vol);
+                       now, ri, q, (float)(units * WaterField::CellVolume() / 255.0 / dt), simDt / dt, r.natQm / 1000.0f, r.shareQ / 1024.0f, blocked, r.piece, net->flowOf(r.piece), r.upPiece, net->flowOf(r.upPiece), nb, act, std_, slept, sp, want, sc, s->index, s->bricks.size(), siteAct, siteSlot, notReady, vol);
             }
         }
         // A reach's springs bring what arrives from upstream: a cut further up the river feeds it less (#656).
         for (Site::Spring& sp : s->springs)
             if (sp.rel >= 0 && sp.rel < (int)s->releases.size()) {
                 const int up = s->releases[sp.rel].upPiece;
-                sp.scale = up >= 0 ? std::clamp(net->flowOf(up), 0.0f, 1.5f) : 1.0f;
+                sp.scaleQ = up >= 0 ? std::clamp((int32_t)std::lroundf(net->flowOf(up) * 1024.0f), 0, 1536) : 1024;
             }
         if (std::find(nets.begin(), nets.end(), std::make_pair(s->body, net)) == nets.end()) nets.push_back({ s->body, net });
     }
@@ -4998,10 +4999,10 @@ void Fluid::Save(FILE* f, uint64_t bodyId) {
         fprintf(f, "site %.4f %.4f %.4f %.6f %.6f %.6f %.6f %.6f %.6f %zu %zu", s->origin.x, s->origin.y, s->origin.z, s->e.x, s->e.y, s->e.z, s->u.x, s->u.y, s->u.z, (size_t)0, wet.size()); // 0: claimed ponds are gone (#360)
         fprintf(f, "\n");
         fprintf(f, "springs %zu\n", s->springs.size());
-        for (const Site::Spring& sp : s->springs) fprintf(f, "%d %d %d %d %.4f %.3f r %d\n", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStep, sp.head, sp.rel);
+        for (const Site::Spring& sp : s->springs) fprintf(f, "%d %d %d %d %.4f %.3f r %d\n", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStepQ / 1048576.0f, sp.head, sp.rel);
         fprintf(f, "releases %zu\n", s->releases.size()); // released river reaches (#361)
         for (const Site::Release& r : s->releases)
-            fprintf(f, "%d %d %.2f %.4f %.4f %.4f %.6f %.6f %.6f q %.3f %d %.4f u %d b %d\n", r.ci, r.cj, r.r, r.centre.x, r.centre.y, r.centre.z, r.down.x, r.down.y, r.down.z, r.natQ, r.piece, r.share, r.upPiece, r.peakBlocked);
+            fprintf(f, "%d %d %.2f %.4f %.4f %.4f %.6f %.6f %.6f q %.3f %d %.4f u %d b %d\n", r.ci, r.cj, r.r, r.centre.x, r.centre.y, r.centre.z, r.down.x, r.down.y, r.down.z, r.natQm / 1000.0f, r.piece, r.shareQ / 1024.0f, r.upPiece, r.peakBlocked);
         for (Brick* b : wet) {
             // Run-length fill (sources and solid cells as 0: they are re-derived on load).
             fprintf(f, "%d %d %d", b->bi, b->bj, b->bk);
@@ -5090,13 +5091,13 @@ std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
             ss.bricks.push_back(std::move(sb));
         }
         for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
-            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStep; q.head = p.head; q.acc = p.acc;
-            q.rel = p.rel; q.scale = p.scale;
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStepQ / 1048576.0f; q.head = p.head; q.acc = p.acc / 256.0f;
+            q.rel = p.rel; q.scale = p.scaleQ / 1024.0f;
             ss.springs.push_back(q);
         }
         for (const Site::Release& r : sp->releases) { Fluid::FluidSnapshot::Release q;
-            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQ;
-            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQm / 1000.0f;
+            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.shareQ / 1024.0f; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
             ss.releases.push_back(q);
         }
         snap->sites.push_back(std::move(ss));
@@ -5121,13 +5122,13 @@ void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
         for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
             Site::Spring q;
             q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
-            q.perStep = p.perStep; q.head = p.head; q.acc = p.acc; q.rel = p.rel; q.scale = p.scale;
+            q.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)p.perStep * 1048576.0), INT32_MAX); q.head = p.head; q.acc = (int32_t)std::lroundf(p.acc * 256.0f); q.rel = p.rel; q.scaleQ = std::clamp((int32_t)std::lroundf(p.scale * 1024.0f), 0, 1536);
             s->springs.push_back(q);
         }
         for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
             Site::Release q;
             q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down;
-            q.natQ = r.natQ; q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share;
+            q.natQm = (int64_t)std::llround((double)r.natQ * 1000.0); q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.shareQ = std::clamp((int32_t)std::lroundf(r.share * 1024.0f), 0, 1536);
             q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
             s->releases.push_back(q);
         }
@@ -5188,19 +5189,23 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
         if (fscanf(f, " springs %d", &ns) == 1)
             for (int j = 0; j < ns; ++j) {
                 Site::Spring sp{};
-                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &sp.perStep, &sp.head) == 6) {
+                { float tmp;
+                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &tmp, &sp.head) == 6) {
+                    sp.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)tmp * 1048576.0), INT32_MAX);
                     const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
                     if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
                     s->springs.push_back(sp);
-                }
+                } }
             }
         int nr = 0; // released river reaches (#361; older saves have none)
         if (fscanf(f, " releases %d", &nr) == 1)
             for (int j = 0; j < nr; ++j) {
                 Site::Release r{};
                 if (fscanf(f, " %d %d %f %f %f %f %f %f %f", &r.ci, &r.cj, &r.r, &r.centre.x, &r.centre.y, &r.centre.z, &r.down.x, &r.down.y, &r.down.z) == 9) {
-                    if (fscanf(f, " q %f %d %f", &r.natQ, &r.piece, &r.share) != 3) { r.natQ = 0.0f; r.piece = -1; r.share = 1.0f; } // #656 (older saves: none)
-                    else { const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
+                    float tmpQ, tmpShare;
+                    if (fscanf(f, " q %f %d %f", &tmpQ, &r.piece, &tmpShare) != 3) { r.natQm = 0; r.piece = -1; r.shareQ = 1024; } // #656 (older saves: none)
+                    else { r.natQm = (int64_t)std::llround((double)tmpQ * 1000.0); r.shareQ = (int32_t)std::lroundf(tmpShare * 1024.0f);
+                    const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
                     s->releases.push_back(r);
                 }
             }
@@ -7506,5 +7511,24 @@ TEST(FluidLockstepRiverCadence, CadenceCountsSimStepsNotWallSeconds) {
     EXPECT_EQ(riverCadenceFires, fires0 + 4);
     stepCount = steps0; riverCadenceFires = fires0; // restore the counters
     riverAnchored = anchored0; riverLastStep = lastStep0; // restore the anchor state
+}
+
+TEST(FluidReleaseFixedPoint, ReleaseAndSpringFieldsQuantiseAtTheBoundaries) {
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    s.releases.push_back(Site::Release{});
+    s.releases.back().natQm = 12345; s.releases.back().shareQ = 1280;
+    s.springs.push_back(Site::Spring{});
+    s.springs.back().scaleQ = 1280; s.springs.back().rel = 0;
+    sites.push_back(std::move(site));
+    EXPECT_NEAR(Fluid::ReleasedNaturalFlow(), 12.345f, 1e-3f);
+    EXPECT_NEAR(Fluid::ReleaseInflowScale(), 1.25f, 1e-3f);
+    Site& s2 = *sites.back();
+    s2.springs.back().scaleQ = 0;
+    EXPECT_FALSE(SpringWants(s2, s2.springs.back()));
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
 #endif
