@@ -1,7 +1,7 @@
 // Source check for the splat prototype shaders (#3834 step 2, resources/splat.vs and .fs): both stages must keep the
 // contract Splat (src/engine/splat.h) and the renderer rely on - GLSL 4.30, the Splats buffer on binding 21, the
 // billboard built from gl_VertexID/gl_InstanceID, and the additive Gaussian in the fragment stage. The C++ side loads
-// these files through HotShader (a later chunk), so nothing here touches GL: gtest runs from the repo root.
+// these files through HotShader , so nothing here touches GL: gtest runs from the repo root.
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <fstream>
@@ -23,6 +23,8 @@ TEST(SplatShaders, BothStagesFollowTheSplatContract) {
     EXPECT_NE(fs.find("#version 430"), std::string::npos);
     EXPECT_NE(vs.find("binding = 21"), std::string::npos) << "the Splats buffer must stay on binding 21";
     EXPECT_NE(vs.find("Splats"), std::string::npos);
+    EXPECT_NE(vs.find("uint words[]"), std::string::npos) << "32 bytes = 8 uints per splat; no 8-bit storage types in GL 4.3";
+    EXPECT_EQ(vs.find("int8_t"), std::string::npos) << "GL_EXT_shader_8bit_storage is not core";
     EXPECT_NE(vs.find("uView"), std::string::npos);
     EXPECT_NE(vs.find("uProj"), std::string::npos);
     EXPECT_NE(vs.find("uRenderOrigin"), std::string::npos);

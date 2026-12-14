@@ -7,6 +7,7 @@
 
 #include "external/glad.h"
 #include <rlgl.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -25,6 +26,7 @@ bool SplatRender_Enabled() { return EnvFlagOr("RAYLIBGAME_SPLATS", false); }
 
 bool SplatRender_Init() {
     if (!SplatRender_Enabled()) return false;
+    if (g_ready) return true;
     // The SSBO path needs 4.3; below that there is no cloud to draw.
     const GLCaps& caps = GL_Caps(); // GL_Caps() returns the cached struct by const reference
     if (caps.major < 4 || (caps.major == 4 && caps.minor < 3)) return false;

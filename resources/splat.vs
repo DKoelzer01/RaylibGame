@@ -1,43 +1,43 @@
 #version 430
 
-// Gaussian splat prototype (#3834 step 2, Splat in src/engine/splat.h): one instanced screen-facing quad per splat.
-// The C++ side uploads the Splat vector verbatim (32 bytes each: four floats of position and scale, the rotation
-// quaternion as int8_t scaled by 127, the colour and opacity as uint8_t). Binding 21 is free: 0-15 are the compute
-// passes' buffers, 20 is art.vs's Joints. Scalars only, each with its own offset: std430 would pad a vec3 member.
-layout(std430, binding = 21) readonly buffer Splats {
-    layout(offset = 0)  float px, py, pz;   // position, metres, relative to the render origin
-    layout(offset = 12) float sx, sy, sz;   // scale, metres (the Gaussian's sigma per axis)
-    layout(offset = 24) int8_t qw, qx, qy, qz; // rotation, normalised and round(c * 127)
-    layout(offset = 28) uint8_t r, g, b;    // base colour 0..255
-    layout(offset = 31) uint8_t opacity;    // alpha 0..255
-};
+// Gaussian splat prototype (#3834 step 2, Splat in src/engine/splat.h): one instanced quad per splat.
+// The C++ side uploads the Splat vector verbatim: 32 bytes = 8 uints per splat. Words 0-5 are the position and scale
+// floats, word 6 is the rotation quaternion (int8 w,x,y,z scaled by 127, w in the low byte), word 7 is r,g,b,opacity
+// (uint8, r in the low byte). GL 4.3 has no 8-bit storage types, so the bytes are unpacked by hand.
+// Binding 21 is free: 0-15 are the compute passes' buffers, 20 is art.vs's Joints.
+layout(std430, binding = 21) readonly buffer Splats { uint words[]; };
 
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec3 uRenderOrigin;   // the floating origin: subtracted so render space stays inside float range
 
 out vec2 vUV;    // the quad corner, -1..1, so the fragment stage's radius is in units of the splat's own scale
-out vec4 vColor; // premultiplied colour and opacity, 0..1
+out vec4 vColor; // colour and opacity, 0..1
+
+float f(int base, int k) { return uintBitsToFloat(words[base + k]); }
+float s8(uint w, int byteIdx) { return float(int(bitfieldExtract(w, byteIdx * 8, 8) << 24) >> 24); } // signed byte
 
 void main()
 {
     // No vertex attributes: the quad comes from the vertex id (GL_TRIANGLE_STRIP, 4 vertices).
     vec2 corner = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, float(gl_VertexID >> 1) * 2.0 - 1.0);
-    int i = gl_InstanceID;
-    vec4 q = vec4(float(Splats.qw[i]), float(Splats.qx[i]), float(Splats.qy[i]), float(Splats.qz[i])) / 127.0;
-    float x = 1.0 - 2.0 * (q.y * q.y + q.z * q.z), y = 2.0 * (q.x * q.y - q.w * q.z);
-    float z = 2.0 * (q.x * q.z + q.w * q.y), w = 2.0 * (q.x * q.w - q.y * q.z);
-    float v = 2.0 * (q.y * q.w + q.x * q.z), u = 2.0 * (q.z * q.w - q.x * q.y);
+    int base = gl_InstanceID * 8;
+    vec3 center = vec3(f(base, 0), f(base, 1), f(base, 2)) - uRenderOrigin;
+    vec2 scale = vec2(f(base, 3), f(base, 4));
+    uint qw8 = words[base + 6];
+    vec4 q = vec4(s8(qw8, 0), s8(qw8, 1), s8(qw8, 2), s8(qw8, 3)) / 127.0; // w, x, y, z
+    float ql = length(q);
+    q = ql > 0.0 ? q / ql : vec4(1.0, 0.0, 0.0, 0.0);
+    float w = q.x, x = q.y, y = q.z, z = q.w;
+    // Column-major rotation matrix of the unit quaternion.
     mat3 R = mat3(
-        1.0 - (y + u), x + v - (z + w), x - v + (z + w),
-        x - v - (z + w), 1.0 - (x + y), y + v - (u + w),
-        x + v + (z + w), y - v - (u + w), 1.0 - (u + z));
-    vec3 local = R * vec3(corner * vec2(Splats.sx[i], Splats.sy[i]), 0.0);
-    // Render-space billboard: the view matrix's right and up columns are the camera's axes in render space.
-    vec3 right = vec3(uView[0][0], uView[1][0], uView[2][0]);
-    vec3 up = vec3(uView[0][1], uView[1][1], uView[2][1]);
-    vec3 center = vec3(Splats.px[i], Splats.py[i], Splats.pz[i]) - uRenderOrigin;
-    gl_Position = uProj * uView * vec4(center + right * local.x + up * local.y, 1.0);
+        1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y),
+        2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x),
+        2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y));
+    // The quad lies in the splat's local XY plane, rotated into render space (prototype: no per-splat billboarding).
+    vec3 offset = R * vec3(corner * scale, 0.0);
+    gl_Position = uProj * uView * vec4(center + offset, 1.0);
     vUV = corner;
-    vColor = vec4(vec3(float(Splats.r[i]), float(Splats.g[i]), float(Splats.b[i])) / 255.0, float(Splats.opacity[i]) / 255.0);
+    uint cw = words[base + 7];
+    vColor = vec4(float(cw & 255u), float((cw >> 8) & 255u), float((cw >> 16) & 255u), float(cw >> 24)) / 255.0;
 }
