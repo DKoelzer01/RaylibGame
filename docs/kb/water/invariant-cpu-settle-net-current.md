@@ -24,8 +24,10 @@ a spreading sheet dilutes net current, so a flat puddle can fail the gate while 
 Since #674 the guard is `!lockstep` only - "steady is gpuMode-only" is wrong. A steady brick changes nothing on CPU
 beyond stats and the `SteadyAt` publish.
 
-A steady brick keeps ticking, but its readback and publish are thinned to once every `kSteadySampleTicks`, staggered by
-brick slot: code that assumes fresh per-tick cell data from a steady brick is wrong between samples. Steady bricks never
+A steady brick keeps ticking. Only the GPU readback sampler (fluid.cpp ~2497-2534) thins its readback to once every
+`kSteadySampleTicks`, staggered by brick slot: code that assumes fresh per-tick GPU cell data from a steady brick is wrong
+between samples. The CPU kernels never read `steady` (fluidkernel.cpp), so a CPU steady brick runs every substep and
+republishes every tick - no thinning on CPU. Steady bricks never
 accumulate an idle count, so idleness never makes one an LOD candidate.
 
 Not lockstep-gated either: the settle branch (settled -> inactive, faces and carry cleared, `zeroFaces`, colFlow
