@@ -2032,6 +2032,17 @@ TEST(NetProto, MicroOpsLeaveOthersAlone) {
     EXPECT_EQ(eb.partIndex, 17);
 }
 
+TEST(NetProto, MachineActionHandInRoundTrips) { // (#3770) action 19 is kMachineActHandIn in machineact.h; this file does not include it
+    MsgMachineAction handIn; handIn.body = 1; handIn.plot = 3; handIn.part = 2; handIn.action = 19; handIn.count = 0;
+    MsgMachineAction back;
+    EXPECT_TRUE(RoundTrip(handIn, back)) << "a milestone hand-in (action 19) reaches the server";
+    EXPECT_EQ(back.action, 19);
+    EXPECT_EQ(back.body, 1u);
+    EXPECT_EQ(back.plot, 3u);
+    EXPECT_EQ(back.part, 2);
+    EXPECT_TRUE(back.item.empty());
+}
+
 TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit till; till.body = 1; till.center = { 10.0, 60000.0, -2.0 }; till.radius = 0.6f; till.flags = 16; till.session = 2; till.seq = 1;
     MsgTerrainEdit tillBack;
@@ -2052,7 +2063,7 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_TRUE(RoundTrip(phial, fireBack)) << "a phial use (action 17) reaches the server";
     EXPECT_EQ(fireBack.action, 17);
     EXPECT_EQ(fireBack.item, "phial_fire");
-    MsgMachineAction hatch = fire; hatch.action = kNetMachineActionMax; hatch.item.clear(); hatch.count = 0; // the largest: a station hatch swung (18, #1275)
+    MsgMachineAction hatch = fire; hatch.action = 18; hatch.item.clear(); hatch.count = 0; // a station hatch swung (18, #1275)
     EXPECT_TRUE(RoundTrip(hatch, fireBack)) << "a hatch toggle (action 18) reaches the server";
     EXPECT_EQ(fireBack.action, 18);
     MsgMachineAction cache = fire; cache.action = 13; cache.count = 0;
