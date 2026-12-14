@@ -209,7 +209,7 @@ void Station_Save(FILE* f) {
         State(s, WorldTime(), r, v); // the state now: elements rebuilt from it at the load
         fprintf(f, "station %s %.4f %.4f %.4f %.6f %.6f %.6f %.4f %.4f %.4f %.2f\n", s.parentName.c_str(), r.x, r.y, r.z, v.x, v.y, v.z,
                 s.rotation.x, s.rotation.y, s.rotation.z, b->radius);
-        b->plots->save(f);
+        b->plots->save(f, b->netId);
         Factory::Save(f, b->id);
         fprintf(f, "station_id %llu\n", (unsigned long long)b->netId); // its own line: older builds skip it (#317)
     }

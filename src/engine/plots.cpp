@@ -1914,12 +1914,12 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
-void PlotSet::save(FILE* f) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
-    const int nc = Contraption_CountFor(*this); // (#3839 C1e) bodies registered on these plots
+    const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
     if (nc > 0) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
@@ -1958,7 +1958,7 @@ void PlotSet::save(FILE* f) const {
     }
     if (nc > 0) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
-        Contraption_SaveFor(*this, f);
+        Contraption_SaveFor(*this, f, bodyNetId);
     }
 }
 

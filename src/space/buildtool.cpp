@@ -1171,11 +1171,11 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Contraption c;
         bool registered = false;
         for (const Contraption& reg : Contraption_All())
-            if (reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
+            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
         if (registered) {
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");
-        } else if (Contraption_Assemble(*pp, machineAim.part, { 1 }, c)) {
+        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
             GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
         }
         return;
