@@ -1353,13 +1353,13 @@ int main(int argc, char** argv) {
             const std::string arg = argv[i];
             if (arg == "--model") {
                 if (i + 1 >= argc) { Usage(); return 2; }
-                modelPath = argv[++i]; i += 2;
+                modelPath = argv[i + 1]; i += 2;
             } else if (arg == "--data") {
                 if (i + 1 >= argc) { Usage(); return 2; }
-                dataPath = argv[++i]; i += 2;
+                dataPath = argv[i + 1]; i += 2;
             } else if (arg == "--out") {
                 if (i + 1 >= argc) { Usage(); return 2; }
-                outPath = argv[++i]; i += 2;
+                outPath = argv[i + 1]; i += 2;
             } else if (arg == "--rank") {
                 if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz) || sz == 0 || sz > 256) { Usage(); return 2; }
                 opt.rank = static_cast<uint32_t>(sz); i += 2;
