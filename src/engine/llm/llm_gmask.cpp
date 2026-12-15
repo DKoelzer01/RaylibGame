@@ -353,4 +353,44 @@ TEST_F(LlmGMask, TrieCachedRebuildsForOtherTokenizer) {
     EXPECT_EQ(r->eos, eosB);
 }
 
+TEST_F(LlmGMask, TrieCachedRebuildsWhenContentChangesInPlace) {
+    std::shared_ptr<const GTrie> p1 = GMask_TrieCached(t);
+    ASSERT_NE(p1.get(), nullptr);
+    GTrie before;
+    GMask_BuildTrie(t, &before);
+    // First type-1 token with non-empty raw.
+    size_t id = 0;
+    bool found = false;
+    for (size_t i = 0; i < t.types.size(); ++i) {
+        if (t.types[i] == 1 && !t.raw[i].empty()) { id = i; found = true; break; }
+    }
+    ASSERT_TRUE(found);
+    // Mutate the stored token string in place; same tokenizer address.
+    t.tokens[id] = t.tokens[id] + "X";
+    std::shared_ptr<const GTrie> p2 = GMask_TrieCached(t);
+    EXPECT_NE(p2.get(), p1.get());  // key changed: the cache slot was rebuilt
+    // p1 is still valid and unchanged.
+    EXPECT_EQ(p1->nodes.size(), before.nodes.size());
+    EXPECT_EQ(p1->vocab, before.vocab);
+    EXPECT_EQ(p1->eos, before.eos);
+    // p2 matches a fresh build of the mutated tokenizer.
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    EXPECT_EQ(p2->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(p2->vocab, fresh.vocab);
+    // Unchanged content: the cache returns the same object.
+    std::shared_ptr<const GTrie> p3 = GMask_TrieCached(t);
+    EXPECT_EQ(p3.get(), p2.get());
+    // Mutate one type in place: the token leaves the trie.
+    t.types[id] = 3;
+    std::shared_ptr<const GTrie> p4 = GMask_TrieCached(t);
+    EXPECT_NE(p4.get(), p3.get());
+    GTrie fresh2;
+    GMask_BuildTrie(t, &fresh2);
+    EXPECT_EQ(p4->nodes.size(), fresh2.nodes.size());
+    EXPECT_EQ(p4->vocab, fresh2.vocab);
+    // p2's content is unchanged by the later rebuild.
+    EXPECT_EQ(p2->vocab, fresh.vocab);
+}
+
 #endif  // RAYLIBGAME_UNIT_TESTS
