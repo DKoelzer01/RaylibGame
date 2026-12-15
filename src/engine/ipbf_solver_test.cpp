@@ -58,13 +58,14 @@ RestRead RestBox(SolverConfig c, int nx, int ny, int depth, float floorZ = 0.f, 
     Fill(s, 0, (float)nx, 0, (float)ny, floorZ, floorZ + depth);
     const int n0 = s.count();
     const float z0 = MeanZ(s) - floorZ;
-    for (int t = 0; t < 180; ++t) s.step();
+    const int sc = std::max(1, (int)std::lround(kDt / c.dt)); // (pass h) steps per 1/60 s: the same 3 s + 2 s at a smaller dt
+    for (int t = 0; t < 180 * sc; ++t) s.step();
     const float z1 = MeanZ(s) - floorZ;
     float vWin = 0;
     int over = 0;
-    for (int t = 0; t < 120; ++t) {
+    for (int t = 0; t < 120 * sc; ++t) {
         s.step();
-        if (t >= 60) {
+        if (t >= 60 * sc) {
             const float m = MaxSpeed(s);
             vWin = std::max(vWin, m);
             over += m >= 0.05f;
@@ -291,6 +292,31 @@ TEST(IpbfSolver, FloorJitterStudy) {
         c.wallEdges = v.edges;
         c.gradPoly6 = v.p6;
         Profile(v.what, c, v.nx, v.ny, v.depth);
+    }
+}
+
+// (pass h) Report only: the boundary fixes (matched ghost gradient + edge/corner terms) with the smooth clamp 0.02, and
+// the solver knobs on top, on 2x2x1, 4x4x1 and 4x4x3 against the original gates.
+TEST(IpbfSolver, WallFixSweep) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "clamp 0.02 (pass g)", [](SolverConfig& c) { c.clampSoft = 0.02f; } },
+        { "clamp 0.02 + matched + edges", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; } },
+        { "  + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.epsRel = 6.f; } },
+        { "  + epsRel 6 + XSPH 0.8", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.epsRel = 6.f; c.xsph = 0.8f; } },
+        { "  + XSPH 1.0", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; } },
+        { "  + dt 1/120 (2 steps per 1/60)", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; } },
+        { "  + dt 1/120 + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; c.epsRel = 6.f; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        char w[96];
+        const int dims[3][3] = { { 2, 2, 1 }, { 4, 4, 1 }, { 4, 4, 3 } };
+        for (const auto& d : dims) {
+            std::snprintf(w, sizeof w, "%dx%dx%d %s", d[0], d[1], d[2], k.what);
+            PrintRest(w, RestBox(c, d[0], d[1], d[2]));
+        }
     }
 }
 
