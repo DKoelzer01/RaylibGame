@@ -744,6 +744,7 @@ std::unordered_set<uint64_t> remoteWorking;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteWorkingByPlot;
 std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>> remoteAnvilsByPlot; // (#3913) a plot's anvil workpieces as the host sent them (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
+std::map<std::pair<uint64_t, uint32_t>, std::vector<uint8_t>> remoteWorkRatesByPlot; // (#4211) working parts' rate percents, parallel to remoteWorkingByPlot (viewMutex)
 FactoryStats stats;
 
 std::thread simThread;
@@ -3204,7 +3205,8 @@ void Factory::Sync(Scene& world) {
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
             if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
-                const double probeLayout0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+                const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+                const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
                 sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
@@ -3294,7 +3296,7 @@ void Factory::Sync(Scene& world) {
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
                 sentVersions[key] = pl->version;
-                if (probeLayout0 > 0.0) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
+                if (probeOn) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
                 const Vector3 o = body->toWorld({ (float)pl->origin.x, (float)pl->origin.y, (float)pl->origin.z });
@@ -4054,6 +4056,14 @@ std::vector<int> Factory::UnpoweredParts(uint64_t body, uint32_t plot) {
 }
 float Factory::WorkRate(uint64_t body, uint32_t plot, int part) {
     std::lock_guard<std::mutex> v(viewMutex);
+    if (remoteMode) { // (#4211) the host's rate for the plot's working machines
+        auto rit = remoteWorkRatesByPlot.find({ body, plot });
+        auto wit = remoteWorkingByPlot.find({ body, plot });
+        if (rit == remoteWorkRatesByPlot.end() || wit == remoteWorkingByPlot.end()) return 1.0f;
+        const auto& w = wit->second;
+        for (size_t i = 0; i < w.size() && i < rit->second.size(); ++i) if (w[i] == part) return rit->second[i] / 100.0f;
+        return 1.0f; // absent: full speed, as on the server
+    }
     auto it = workRateByPart.find(WorkingKey(body, plot, part));
     return it == workRateByPart.end() ? 1.0f : it->second / 100.0f; // (#1356) absent: full speed
 }
@@ -4061,7 +4071,7 @@ void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
-    remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear();
+    remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
@@ -4084,6 +4094,12 @@ void Factory::SetRemoteStalled(uint64_t body, uint32_t plot, const std::vector<i
     remoteStalledByPlot[{ body, plot }] = stalled;
     remoteUnpoweredByPlot[{ body, plot }] = unpowered;
 } // (#3914) the host's whole lists replace the plot's
+void Factory::SetRemoteWorkRates(uint64_t body, uint32_t plot, const std::vector<int>& working, const std::vector<uint8_t>& rates) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    std::vector<uint8_t> keep;
+    for (size_t i = 0; i < rates.size() && i < working.size(); ++i) keep.push_back(rates[i] > 100 ? 100 : rates[i]); // (#4211) a percent 0..100, parallel to working
+    remoteWorkRatesByPlot[{ body, plot }] = std::move(keep);
+}
 void (*Factory::CursorSink())(const std::string&, int, float, const std::string&, int64_t) { return cursorSink; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -6994,5 +7010,16 @@ TEST(FactoryView, ChestFreshnessReachesThePublishedView) {
     EXPECT_EQ(v.inFresh[0], 72000) << "the aged stack's ticks reach the view";
     EXPECT_EQ(v.inFresh[1], -1) << "an untracked stack stays -1";
     plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, AJoinedClientsWorkRateReadsTheRatesTheHostSent) { // (#4211, #1355)
+    Factory::SetRemote(true);
+    Factory::SetRemoteWorking(7, 2, { 3, 5, 8 });
+    Factory::SetRemoteWorkRates(7, 2, { 3, 5, 8 }, { 100, 50, 0 });
+    EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 3), 1.0f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 5), 0.5f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 8), 0.0f);
+    EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 9), 1.0f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 3, 3), 1.0f); // not working / another plot: full speed
+    Factory::SetRemoteWorking(7, 2, { 5 }); Factory::SetRemoteWorkRates(7, 2, { 5 }, { 25, 70 }); // extra rate dropped
+    EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 5), 0.25f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 3), 1.0f); // old rate gone
+    Factory::SetRemote(false);
 }
 #endif
