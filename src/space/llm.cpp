@@ -11,6 +11,7 @@
 #include "llm/llm_gmask.h"
 #include "llm/llm_sampler.h"
 #include "llm/llm_manifest.h"
+#include "llm/llm_pool.h"
 
 #include "llm/llm_adapter.h"
 #include "llm/llm_sha256.h"
@@ -163,6 +164,18 @@ std::string EngineAdapterClass(const std::string& path) {
 bool EnginePrefixEnabled() {
     const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
     return !(v && std::strcmp(v, "0") == 0);
+}
+
+// #3598: off only when RAYLIBGAME_LLM_ENGINE_POOL=="0"; read once per process.
+bool g_enginePoolSwitchRead = false;
+bool g_enginePoolAllowed = true;
+bool EnginePoolEnabled() {
+    if (!g_enginePoolSwitchRead) {
+        g_enginePoolSwitchRead = true;
+        const char* v = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
+        g_enginePoolAllowed = !(v && std::strcmp(v, "0") == 0);
+    }
+    return g_enginePoolAllowed;
 }
 
 // Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
@@ -322,6 +335,8 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
     const auto ait = em.adapters.find(req.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
+    const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<int32_t> all;
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
@@ -345,7 +360,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
             prefix = hit->second.second;
         } else {
             auto pre = std::make_shared<LlmKvPrefix>();
-            if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            if (!Llm_KvPrefixBuild(em.model, path, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
             prefix = pre;
             if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
         }
@@ -375,7 +390,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, path, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -651,6 +666,8 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
     const LlmAdapter* ad = nullptr;
     const auto ait = em.adapters.find(adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
+    const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<LlmChatMessage> sys;
     sys.push_back({"system", prefixText});
     std::vector<int32_t> ids;
@@ -661,7 +678,7 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
     const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, ids);
     if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
-    if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, ids, pre.get())) return;
+    if (!Llm_KvPrefixBuild(em.model, path, ad, ids, pre.get())) return;
     if (ids.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};
     while (em.prefixes.size() > 8) {   // evict the smallest insertion seq, same loop as LlmEngineRun
         auto oldest = em.prefixes.begin();
@@ -773,6 +790,8 @@ void UnsetEnv(const std::string& name) {
 }
 // Clear the process-wide engine-model cache between tests.
 void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); }
+// Re-read the engine-pool switch on the next request.
+void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
 // Poll up to 5 s for the warm-up thread to load the model; the flag is read under g_engineMu.
 bool WarmUpModelLoaded() {
     for (int i = 0; i < 500; ++i) {
@@ -1753,6 +1772,27 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
+}
+
+// The pooled run is bit-identical to the serial one (#3598).
+TEST(Llm, EngineRunSamePoolAndSerial) {
+    if (Llm_SharedPool() == nullptr) GTEST_SKIP() << "no pool here";
+    std::string err, lerr, serial, pooled;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    EnginePoolSwitchResetForTests();
+    ASSERT_TRUE(LlmEngineRun(r, &serial, &err)) << err;
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+    ASSERT_TRUE(LlmEngineRun(r, &pooled, &err)) << err;
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+    EXPECT_EQ(pooled, serial);
 }
 
 // The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
