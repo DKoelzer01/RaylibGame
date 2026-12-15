@@ -38,8 +38,8 @@ bool LoadReachField(ReachField& f, const char* path);
 
 // A: the reach at rest at the field's level (depth = level - bed where above the bed), the discharge in at i = 0.
 // (#4176 m) spongeCols > 0: a sponge of that many columns at the west (inflow) and east (outflow) edges (Config::spongeCols,
-// its rate and time constant the Config defaults); 0 (the default, scene D's bench) none.
-std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols = 0);
+// its rate and time constant the Config defaults unless given > 0); 0 (the default, scene D's bench) none.
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols = 0, int spongeRateE3 = 0, int spongeTauMs = 0);
 // C: raises the bed of columns i and i + 1, every row, to at least crestUm (keeps the water volume: setBedUm).
 void RaiseDam(Grid& g, int i, int32_t crestUm);
 // B: the 50 m reservoir (a 50 x 50 m basin 3 m deep in a 70 x 60 grid, sill and channels at 3 m) full to the sill,
