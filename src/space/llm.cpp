@@ -1692,4 +1692,47 @@ TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
+
+// A cold run builds the prefix entry inline; a warm call pre-builds it and is idempotent; a run reuses the warm
+// entry; the warm call is a no-op when RAYLIBGAME_LLM_PREFIX=0 (#3598).
+TEST(Llm, EngineWarmPrefixEntryReusedByRun) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    const std::string shared = "You are a trader of the skyport.";
+    LlmRequest r;
+    r.persona = shared + " Brann, western gate.";
+    r.sharedPrefix = shared;
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    // Cold: a fresh engine; the run builds the entry inline.
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyCold;
+    ASSERT_TRUE(LlmEngineRun(r, &replyCold, &err)) << err;
+    EXPECT_EQ(replyCold.empty(), false);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Warm: a fresh engine; the warm call builds the entry before any request; a second call adds nothing.
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmEngineWarmPrefix(shared);
+    LlmEngineWarmPrefix(shared);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // The run reuses the warm entry: the same reply as the cold build, still one entry.
+    std::string replyWarm;
+    ASSERT_TRUE(LlmEngineRun(r, &replyWarm, &err)) << err;
+    EXPECT_EQ(replyWarm, replyCold);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Off switch (RAYLIBGAME_LLM_PREFIX=0): the warm call does nothing.
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "0");
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmEngineWarmPrefix(shared);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 0u);
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
 #endif
