@@ -21,7 +21,7 @@ Every environment switch and scenario name that drives the S0 shallow-water (swe
   in `tests/scenarios/water_swe_debug.cpp` and `tests/scenarios/water_swe_debug_3d.cpp`.
 - `SWE_SCENE_DEBUG` - read by the profiling/dump branches in `src/engine/swe_scenes.cpp` and `src/engine/swe3d.cpp`
   (per-row profiles, per-pair means, per-column dumps; it also shortens some runs).
-- `SWE_PROTO_DIR` - the directory the scene dumps write their PNGs to (one frame every 0.5 s of sim plus a contact
+- `SWE_PROTO_DIR` - the directory the scene dumps write their PNGs to (periodic frames plus a contact
   sheet, under `<dir>/<scene>/`); read in `src/engine/swe_scenes.cpp` by the scene's frame writer, and described in
   the comment at the top of that file.
 - `SWE_SLOSH_T0_S`, `SWE_SLOSH_SCALE_MM` - read only in `DefineSlosh` in `tests/scenarios/water_swe_debug_3d.cpp`
@@ -36,7 +36,7 @@ Every environment switch and scenario name that drives the S0 shallow-water (swe
 Registered under `tests/scenarios/` with `SCENARIO`:
 
 - water/swe-debug-2d - `tests/scenarios/water_swe_debug.cpp`.
-- water/swe-bench-d - `tests/scenarios/water_swe_bench.cpp`: the headless perf bench on seed 42's river, scenes A-D.
+- water/swe-bench-d - `tests/scenarios/water_swe_bench.cpp`: the headless perf bench on the planet river, scenes A-D.
 - water/swe-bench-ipbf - `tests/scenarios/water_swe_bench_ipbf.cpp`.
 - water/swe-debug-e, water/swe-debug-f, water/swe-debug-g, water/swe-debug-h, water/swe-slosh-e, water/swe-slosh-f,
   water/swe-debug-e-ipbf - all in `tests/scenarios/water_swe_debug_3d.cpp`.

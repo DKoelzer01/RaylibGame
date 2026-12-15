@@ -2,6 +2,7 @@
 id: water.filemap-swe-seam
 title: Where the S0 shallow-water code lives: 2D solver, 3D cells, seam, scenes, debug view
 kind: filemap
+area: water
 status: draft
 confidence: code-verified
 paths: [src/engine/swe.h, src/engine/swe.cpp, src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/engine/swe_reach.cpp, src/engine/swe_scenes.h, src/engine/swe_scenes.cpp, src/engine/swedbg.h, src/engine/swedbg.cpp, src/engine/ipbf_solver.h]
@@ -10,15 +11,15 @@ sources: ["#4176", "#4339"]
 
 ## 2D solver (namespace swe) - src/engine/swe.{h,cpp}
 
-`Grid` (swe.h:118): fixed-point staggered C-grid; `Config`, `Ledger`, `StepProf` in swe.h. Step: `Grid::step`/`substep` (CFL split), passes `passVelocity`, `passMomentum`, `passOutflow`, `passTransfer`, `passColumns`, `applySources` (swe.cpp); tile sleep via `Grid::wake`/`buildProcessedList`/`forParts`; multi-grid driver `StepGrids`. 2D seam API: `Grid::exchangeSeamUm`, `Grid::addSeamMomentum`, `Grid::ledger().seam`. Unit tests at the end of swe.cpp: SweMath, SweLakeAtRest, SweMass, SweDamBreak, SweManning, SweWave, SweThreads, SweSleep.
+`Grid` (swe.h): fixed-point staggered C-grid; `Config`, `Ledger`, `StepProf` in swe.h. Step: `Grid::step`/`substep` (CFL split), passes `passVelocity`, `passMomentum`, `passOutflow`, `passTransfer`, `passColumns`, `applySources` (swe.cpp); tile sleep via `Grid::wake`/`buildProcessedList`/`forParts`; multi-grid driver `StepGrids`. 2D seam API: `Grid::exchangeSeamUm`, `Grid::addSeamMomentum`, `Grid::ledger().seam`. Unit tests at the end of swe.cpp: SweMath, SweLakeAtRest, SweMass, SweDamBreak, SweManning, SweWave, SweThreads, SweSleep.
 
 ## 3D cells - src/engine/swe3d.{h,cpp}
 
-`Cells` (swe3d.h:123): voxel cells with momentum; `Config3`, `PortDir`, `Cells::Port`, `Cells::External`. Passes `passHeads`, `passFaces`, `passImpulse`, `passLimit`, `passCells`, `applySources` (swe3d.cpp); row sleep `wakeRow`/`awakeRows`. Seam side: `Cells::addPort`, `setExternal`, `addExternal`, `portFace`, `externalNetUm`, `ledger().ports`. Tests: Swe3* and SweSeam.* at the end of swe3d.cpp.
+`Cells` (swe3d.h): voxel cells with momentum; `Config3`, `PortDir`, `Cells::Port`, `Cells::External`. Passes `passHeads`, `passFaces`, `passImpulse`, `passLimit`, `passCells`, `applySources` (swe3d.cpp); row sleep `wakeRow`/`awakeRows`. Seam side: `Cells::addPort`, `setExternal`, `addExternal`, `portFace`, `externalNetUm`, `ledger().ports`. Tests: Swe3* and SweSeam.* at the end of swe3d.cpp.
 
-## Seam - `Coupled` (swe3d.h:251; swe3d.cpp)
+## Seam - `Coupled` (swe3d.h; swe3d.cpp)
 
-`Grid&` + `Cells&` + box origin (ox, oy): box cell (i, j, *) sits over 2D column (ox+i, oy+j). `autoPorts(lateral, down)` joins the side and bottom faces to external columns; `step`/`substep` step both sides in lockstep; `seamErrorUm()` = 2D seam ledger + 3D port ledger (swe3d.h:262); `externalFor` maps a 2D column to its `External`.
+`Grid&` + `Cells&` + box origin (ox, oy): box cell (i, j, *) sits over 2D column (ox+i, oy+j). `autoPorts(lateral, down)` joins the side and bottom faces to external columns; `step`/`substep` step both sides in lockstep; `seamErrorUm()` = 2D seam ledger + 3D port ledger (swe3d.h); `externalFor` maps a 2D column to its `External`.
 
 ## Reach scenes A-D - src/engine/swe_reach.{h,cpp}
 
@@ -30,7 +31,7 @@ sources: ["#4176", "#4339"]
 
 ## Debug view - src/engine/swedbg.{h,cpp} (namespace swedbg)
 
-Switch RAYLIBGAME_SWE_DEBUG (`Active()`); the game-side entry is `swedbg::Draw3D` in `world.onDraw3D` (src/space/main.cpp:2061), a no-op when the switch is off - no gameplay code calls the solver. In: `Load(Grid*)`, `Load3D(Cells*, ox, oy)`, `LoadParticles(Ipbf::Solver*, ...)`; `Step`/`Track` smooth levels. Out: `BuildSurfaceQuads` (2D quads), `BuildCellView`/`CellView` (boxes: water, rock, bed, seam, dev2d, particles), `View()`; toggles `SetSeamOverlay`/`SetFallingSheet`/`SetDeviation`; helpers `BoxColumnLevelM`, `Place`, `WetCount`/`CellCount`/`DrawCount`. Tests SweDbg.* at the end of swedbg.cpp.
+Switch RAYLIBGAME_SWE_DEBUG (`Active()`); the game-side entry is `swedbg::Draw3D` in `world.onDraw3D` (src/space/main.cpp), a no-op when the switch is off - no gameplay code calls the solver. In: `Load(Grid*)`, `Load3D(Cells*, ox, oy)`, `LoadParticles(Ipbf::Solver*, ...)`; `Step`/`Track` smooth levels. Out: `BuildSurfaceQuads` (2D quads), `BuildCellView`/`CellView` (boxes: water, rock, bed, seam, dev2d, particles), `View()`; toggles `SetSeamOverlay`/`SetFallingSheet`/`SetDeviation`; helpers `BoxColumnLevelM`, `Place`, `WetCount`/`CellCount`/`DrawCount`. Tests SweDbg.* at the end of swedbg.cpp.
 
 ## IPBF and scenarios
 
