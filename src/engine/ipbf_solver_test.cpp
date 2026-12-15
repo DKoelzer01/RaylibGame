@@ -90,17 +90,30 @@ TEST(IpbfSolver, RestingBoxStudy) {
     PrintRest("4x4x3 wall density on", RestBox(SolverConfig{}, 4, 4, 3));
     PrintRest("4x4x3 wall density off", RestBox(noGhost, 4, 4, 3));
     PrintRest("2x2x1 floor = terrain SDF z - 0.75", RestBox(SolverConfig{}, 2, 2, 1, 0.75f));
-    for (int v = 0; v < 9; ++v) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "paper damping 0.1 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 0.1f; } },
+        { "paper damping 0.3 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "paper damping 3 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 3.f; } },
+        { "inertia term (eps |x - y|^2)", [](SolverConfig& c) { c.inertia = true; } },
+        { "omega 0.5 (paper x + dx/2)", [](SolverConfig& c) { c.omega = 0.5f; } },
+        { "omega 0.5, 3 iterations", [](SolverConfig& c) { c.omega = 0.5f; c.iterations = 3; } },
+        { "omega 0.5, epsRel 1", [](SolverConfig& c) { c.omega = 0.5f; c.epsRel = 1.f; } },
+        { "4 iterations", [](SolverConfig& c) { c.iterations = 4; } },
+        { "4 iterations + paper damping 0.3", [](SolverConfig& c) { c.iterations = 4; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "XSPH 0.8", [](SolverConfig& c) { c.xsph = 0.8f; } },
+        { "XSPH 1.0", [](SolverConfig& c) { c.xsph = 1.0f; } },
+        { "XSPH 0.8 + paper damping 0.3", [](SolverConfig& c) { c.xsph = 0.8f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "epsRel 6", [](SolverConfig& c) { c.epsRel = 6.f; } },
+    };
+    for (const K& k : ks) {
         SolverConfig c;
-        char what[64];
-        const float rel[4] = { 0.3f, 1.f, 3.f, 10.f };
-        if (v < 4) { c.paperDamp = true; c.dampStarRel = rel[v]; std::snprintf(what, sizeof what, "paper damping alpha* %.1f hRef", rel[v]); }
-        else if (v < 6) { c.paperDamp = true; c.dampStarRel = v == 4 ? 1.f : 10.f; c.xsph = 0.f;
-                          std::snprintf(what, sizeof what, "paper damping %.0f hRef, no XSPH", c.dampStarRel); }
-        else if (v == 6) { c.inertia = true; std::snprintf(what, sizeof what, "inertia term (eps |x - y|^2)"); }
-        else if (v == 7) { c.inertia = true; c.paperDamp = true; c.dampStarRel = 3.f; std::snprintf(what, sizeof what, "inertia + paper damping 3 hRef"); }
-        else { c.paperDamp = true; c.dampStarRel = 3.f; c.iterations = 3; std::snprintf(what, sizeof what, "paper damping 3 hRef, 3 iterations"); }
-        PrintRest(what, RestBox(c, 2, 2, 1));
+        k.set(c);
+        char w[96];
+        std::snprintf(w, sizeof w, "2x2x1 %s", k.what);
+        PrintRest(w, RestBox(c, 2, 2, 1));
+        std::snprintf(w, sizeof w, "4x4x3 %s", k.what);
+        PrintRest(w, RestBox(c, 4, 4, 3));
     }
 }
 
