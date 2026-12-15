@@ -319,6 +319,16 @@ bool LlmEngineLoad(std::string* err) {
     { std::ifstream bf(path); baseFilePresent = bf.good(); }
     const std::string installErr = WeightsInstallError(kReleaseBuild, WeightsBypass(), manifestPresent, base != nullptr, baseFilePresent);
     if (!installErr.empty()) { *err = installErr; return false; }
+    // #3213: the licence files ship with the weights; a release build refuses to load without them.
+    if (manifestPresent && kReleaseBuild && !WeightsBypass()) {
+        std::vector<std::string> missingLic;
+        if (!AiManifest_LicenceFilesPresent("models", &missingLic)) {
+            std::string joined;
+            for (size_t i = 0; i < missingLic.size(); ++i) { if (i) joined += ", "; joined += missingLic[i]; }
+            *err = "install error: licence files missing: " + joined;
+            return false;
+        }
+    }
     if (!Rbm_ReadFile(path.c_str(), &em.bytes, err)) return false;
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
@@ -707,7 +717,16 @@ bool Llm_WeightsStatus(std::string* out) {
     if (baseE != nullptr) { std::ifstream bf(std::string("models/") + baseE->path); baseFilePresent = bf.good(); }
     const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), true, baseE != nullptr, baseFilePresent);
     if (!ie.empty()) { *out = ie; return false; }
-    *out = "weights: models/" + first + ", manifest ok";
+    // #3213: licence files ship with the weights: release refuses without them, dev only warns on the line.
+    std::vector<std::string> missingLic;
+    std::string licSuffix;
+    if (!AiManifest_LicenceFilesPresent("models", &missingLic)) {
+        std::string joined;
+        for (size_t i = 0; i < missingLic.size(); ++i) { if (i) joined += ", "; joined += missingLic[i]; }
+        if (kReleaseBuild && !WeightsBypass()) { *out = "install error: licence files missing: " + joined; return false; }
+        licSuffix = " (warning: licence files missing: " + joined + ")";
+    }
+    *out = "weights: models/" + first + ", manifest ok" + licSuffix;
     return true;
 }
 
@@ -1068,7 +1087,7 @@ TEST(Llm, WeightsStatusNamesTheModel) {
     ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
 
     EXPECT_TRUE(Llm_WeightsStatus(&line));
-    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok");
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok (warning: licence files missing: LICENSE, NOTICE, PROVENANCE.txt)");
 
     ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + std::string(64, '0')));
     EXPECT_FALSE(Llm_WeightsStatus(&line));
@@ -1131,6 +1150,71 @@ TEST(Llm, WeightsInstallErrorTruthTable) {
     EXPECT_EQ(WeightsInstallError(true, false, false, false, true), "install error: models/manifest.txt missing or does not name a base file");
     EXPECT_EQ(WeightsInstallError(true, false, true, false, true), "install error: models/manifest.txt missing or does not name a base file");
     EXPECT_EQ(WeightsInstallError(true, false, true, true, false), "install error: base weights file named by the manifest is missing");
+}
+
+// #3213: licence files are checked on the manifest-ok line; dev builds keep loading and warn in the line.
+TEST(Llm, WeightsStatusLicenceWarning) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+            std::remove("models/LICENSE");
+            std::remove("models/NOTICE");
+            std::remove("models/PROVENANCE.txt");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream f("models/llm_engine_test.rbm", std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok (warning: licence files missing: LICENSE, NOTICE, PROVENANCE.txt)");
+}
+
+// #3213: with all three licence files present the manifest-ok line carries no warning.
+TEST(Llm, WeightsStatusLicenceAllPresent) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+            std::remove("models/LICENSE");
+            std::remove("models/NOTICE");
+            std::remove("models/PROVENANCE.txt");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream f("models/llm_engine_test.rbm", std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/LICENSE", "x"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/NOTICE", "x"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/PROVENANCE.txt", "x"));
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok");
 }
 
 // #3213: the bypass env must not change dev strings; the release path cannot be toggled at runtime.
