@@ -314,11 +314,11 @@ jobs:
         run: |
           echo "scenarios-extra.log started" > rc-extra.txt
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario "$EXTRA" --scenario-out "$RUN/scenarios/extra" \
+            --scenario "$EXTRA" --scenario-keep --scenario-out "$RUN/scenarios/extra" \
             > scenarios-extra.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-extra.log $rc" > rc-extra.txt
           grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
-          # recording (no --scenario-no-record) forces real rendering and writes sheet.png
+          # recording (no --scenario-no-record) forces real rendering and writes sheet.png; --scenario-keep keeps it on PASS
           miss=0; any=0
           IFS=',' read -ra entries <<< "$EXTRA"
           for e in "${entries[@]}"; do
@@ -328,8 +328,8 @@ jobs:
           if [ $any = 1 ] && ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
             echo "::error::extra scenarios (tag: or all) produced no result lines"; miss=1
           fi
-          # best effort: a PASS run deletes its capture dir, so sheets may be absent
-          media="//DEWEYSERVER/files/claude-media/raylib-captures/$(date -u +%F)/extra"
+          # --scenario-keep keeps a PASS run's capture; the runner is on deweyserver, so the share is local
+          media="/mnt/storage/files/claude-media/raylib-captures/$(date -u +%F)/extra"
           if mkdir -p "$media" 2>/dev/null; then
             find "$RUN/scenarios/extra" -name sheet.png | while read -r s; do
               rel="${s#"$RUN/scenarios/extra/"}"
