@@ -43,8 +43,9 @@
 // - Sources (pass n): a tile holding a running source is never D3 (its triggers and its neighbours' halos are vetoed,
 //   and a rectangle that would cover it is cut, below), so a source always pours into 2D outside the boxes. Pass l's
 //   bounding box took G's 30 m^3/s source in, and it poured into a full bottom cell under 5 m of water.
-// - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has not grown for
-//   TierConfig::regionHoldTicks (10 s); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
+// - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has been quiet for
+//   TierConfig::regionHoldTicks (10 s): not grown, and none of its tiles with a K1/K2/K3/G2 trigger or airborne water
+//   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
 //   bounding box shrank as soon as its edge tiles demoted, so tiles that only filled it followed a moving bore in and
 //   out within seconds (scene G: 7.12 s between two changes of one tile, against the 10 s flip-flop gate).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
@@ -111,8 +112,8 @@ struct TierConfig {
     int demoteVzMmS = 300;
     int demoteFreeboardUm = 1000000;
     int demoteDuMmS = 100;
-    // (pass n, Hybrid) a box keeps its rectangle until it has not grown for this long; then it shrinks to what its
-    // tiles still need. 10 s: the flip-flop gate's span, so a tile a box took in stays D3 at least that long
+    // (pass n, Hybrid) a box keeps its rectangle until it has been quiet this long (no growth, and no kinematic trigger,
+    // fall or airborne water in it); then it shrinks to what its tiles still need. 10 s: the flip-flop gate's span
     int regionHoldTicks = 400;
 };
 
@@ -220,7 +221,7 @@ private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
                   bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
-    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; };
+    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
     void rebuild(const std::vector<Rect>& n);
     void applySources();
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;

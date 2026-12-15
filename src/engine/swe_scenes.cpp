@@ -1005,6 +1005,11 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
     DumpPairs(*v);
     EXPECT_GT(out, 4.2) << "the flood reaches the upper storey";
     EXPECT_NEAR(upper, out, 0.01) << "inside settles at the outside level";
+    int pairs = 0;
+    for (size_t q = 0; q < v->stepN.size(); ++q) pairs += v->stepN[q] > 0 && 2 * v->stepN[q] >= v->stepTicks;
+    std::printf("[ swe auto G ] the building's box x %d..%d y %d..%d: %d seam pairs measured\n", v->ox, v->ox + v->c.nx() - 1,
+                v->oy, v->oy + v->c.ny() - 1, pairs);
+    EXPECT_GT(pairs, 0) << "the building's box meets 2D water (a seam to measure)";
     EXPECT_LT(MeanStepUm(*v), 10000) << "gate: under 1 cm, time-averaged, across the seams";
     EXPECT_LT(v->worstStepUm, 150000);
 }

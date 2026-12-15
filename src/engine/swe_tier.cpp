@@ -406,7 +406,13 @@ void Hybrid::evaluate() {
     for (int t : d.demote) is3[t] = 0;
     for (int t = 0; t < TX * TY; ++t)
         if (src[t]) is3[t] = 0;
-    // boxes that grew within the hold keep their rectangle (in tiles, inclusive)
+    // a kinematic trigger, a fall or airborne water inside a box keeps it active (a roof, G1, is geometry: it does not)
+    for (Box& b : boxes) {
+        for (int y = b.r.y0 / S; y <= (b.r.y1 - 1) / S; ++y)
+            for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x)
+                if (mask.why(y * TX + x) & (WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) b.grownAt = tickN;
+    }
+    // boxes active within the hold keep their rectangle (in tiles, inclusive)
     std::vector<Rect> held;
     for (const Box& b : boxes)
         if (tickN - b.grownAt < mask.config().regionHoldTicks)
