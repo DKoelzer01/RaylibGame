@@ -1,5 +1,6 @@
 #include "llm/llm_gmask.h"
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -54,19 +55,24 @@ void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out) {
     }
 }
 
-const GTrie* GMask_TrieCached(const LlmTokenizer& t) {
-    // FNV-1a 64 over every token's bytes: cheap identity check so a different tokenizer rebuilds.
+std::shared_ptr<const GTrie> GMask_TrieCached(const LlmTokenizer& t) {
+    // FNV-1a 64 over tokens, raw, types and eos: cheap identity check so changed content rebuilds.
     uint64_t h = 1469598103934665603ULL;
     for (const std::string& s : t.tokens)
         for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
-    struct Cache { const LlmTokenizer* src = nullptr; size_t count = 0; uint64_t hash = 0; GTrie trie; };
+    for (const std::string& s : t.raw)
+        for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
+    for (uint8_t ty : t.types) { h ^= ty; h *= 1099511628211ULL; }
+    for (int b = 0; b < 4; ++b) { h ^= static_cast<uint8_t>(static_cast<uint32_t>(t.eos) >> (8 * b)); h *= 1099511628211ULL; }
+    struct Cache { const LlmTokenizer* src = nullptr; size_t count = 0; uint64_t hash = 0; std::shared_ptr<const GTrie> trie; };
     static Cache cache;
     static std::mutex mtx;
     std::lock_guard<std::mutex> lock(mtx);
-    if (cache.src == &t && cache.count == t.tokens.size() && cache.hash == h) return &cache.trie;
-    cache.src = &t; cache.count = t.tokens.size(); cache.hash = h;
-    GMask_BuildTrie(t, &cache.trie);
-    return &cache.trie;
+    if (cache.src == &t && cache.count == t.tokens.size() && cache.hash == h) return cache.trie;
+    auto fresh = std::make_shared<GTrie>();
+    GMask_BuildTrie(t, fresh.get());
+    cache.src = &t; cache.count = t.tokens.size(); cache.hash = h; cache.trie = fresh;
+    return cache.trie;
 }
 
 // Compute allowed[id] for every token in the vocabulary given the current match position.
@@ -276,8 +282,8 @@ TEST_F(LlmGMask, ConsistencyOverVocab) {
 }
 
 TEST_F(LlmGMask, TrieCachedMatchesFreshBuild) {
-    const GTrie* p = GMask_TrieCached(t);
-    EXPECT_EQ(p, GMask_TrieCached(t));
+    std::shared_ptr<const GTrie> p = GMask_TrieCached(t);
+    EXPECT_EQ(p.get(), GMask_TrieCached(t).get());
 
     GTrie fresh;
     GMask_BuildTrie(t, &fresh);
@@ -340,7 +346,7 @@ TEST_F(LlmGMask, TrieCachedRebuildsForOtherTokenizer) {
     ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, eosB, -1, &tB, &err)) << err;
 
     size_t aVocab = static_cast<size_t>(GMask_TrieCached(t)->vocab);
-    const GTrie* r = GMask_TrieCached(tB);
+    std::shared_ptr<const GTrie> r = GMask_TrieCached(tB);
 
     EXPECT_EQ(r->vocab, static_cast<int>(tB.tokens.size()));
     EXPECT_NE(static_cast<size_t>(r->vocab), aVocab);
