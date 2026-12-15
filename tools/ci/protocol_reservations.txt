@@ -85,3 +85,4 @@ erosion 39 | staging         | #2526 | the pond biome share is applied inside th
 113 | wire-status-fx-4021 | #4021 | MsgDamage gains a trailing status byte (the StatusKind a creature hit brings to a joined player; #3907)
 116 | p3770-handin-host-authority | #3770 | MachineAction 19: a milestone hand-in at a lab, the host runs it on the requester's inventory and team (#3907)
 117 | p3971-tube-sim-build-2 | #1695 | BeltSnapshot decoder bound rises from Belt to Tube: a tube run crosses the wire (the encoder and the wire layout are unchanged)
+120 | mp-stall-cues-1355 | #1355 | MsgMachineStates carries each working part's work-rate percent (0..100), parallel to working (#4211 hum on clients)

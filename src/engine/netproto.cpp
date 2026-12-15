@@ -971,8 +971,8 @@ bool NetProto_Test() {
             MsgMachineView o = a, ob; o.view.outSlots = { { "", 0 }, { "weapon_sword", 1 } }; o.view.outData = { "", "h=steel;q=106" }; std::vector<uint8_t> so; // (#1446 2c)
             check(RoundTrip(o, ob, &so) && ob.view.outData.size() == 2 && ob.view.outData[0].empty() && ob.view.outData[1] == "h=steel;q=106" && ob.view.inData[1] == "head=bronze;w=4", "machine view: output data"); samples.push_back(so);
         }
-        MsgMachineStates sa{ 9, 2, { 3, 5, 8 } }, sb; std::vector<uint8_t> s12;
-        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8, "machine states"); samples.push_back(s12);
+        MsgMachineStates sa{ 9, 2, { 3, 5, 8 }, {}, { 3, 8 }, { 8 }, { 100, 50, 0 } }, sb; std::vector<uint8_t> s12;
+        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8 && sb.stalled.size() == 2 && sb.unpowered.size() == 1 && sb.rates.size() == 3 && sb.rates[1] == 50 && sb.rates[2] == 0, "machine states"); samples.push_back(s12);
         { // (#1735) belts
             MsgBeltSnapshot ba, bb; ba.body = 9; ba.plot = 2; ba.snap.epoch = 7; ba.snap.step = 12345;
             ConduitRun run; run.id = 4; run.kind = ConduitKind::Belt; run.material = "basic"; run.size = kBeltWidth; run.points = { { 0, 8, 2 }, { 40, 8, 2 }, { 40, 8, -6 } };
@@ -1392,6 +1392,9 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t na = std::min<size_t>(m.anvils.size(), 256); // (#3913) at most 256 anvils of one plot
     w.varu(na);
     for (size_t i = 0; i < na; ++i) { w.vari(m.anvils[i].first); w.str(m.anvils[i].second.substr(0, 64)); }
+    const size_t nr = std::min<size_t>(m.rates.size(), 4096); // (#4211) parallel to working
+    w.varu(nr);
+    for (size_t i = 0; i < nr; ++i) w.u8(m.rates[i]);
 }
 bool NetRead(NetReader& r, MsgMachineStates& m) {
     m.body = r.varu(); m.plot = r.u32();
@@ -1411,6 +1414,10 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     const uint64_t na = r.varu();
     if (na > 256) { r.ok = false; return false; }
     for (uint64_t i = 0; i < na && r.ok; ++i) { const int64_t p = r.vari(); std::string n = r.str(64); if (p < 0 || p > 1000000) { r.ok = false; break; } m.anvils.push_back({ (int32_t)p, std::move(n) }); }
+    m.rates.clear(); // (#4211)
+    const uint64_t nr = r.varu();
+    if (nr > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < nr && r.ok; ++i) m.rates.push_back(r.u8());
     return Done(r);
 }
 // (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
@@ -1884,6 +1891,16 @@ TEST(NetProto, MachineStatesStalledAndUnpoweredRoundTrip) {
     EXPECT_TRUE(RoundTrip(bare, bb));
     EXPECT_TRUE(bb.stalled.empty());
     EXPECT_TRUE(bb.unpowered.empty());
+}
+
+TEST(NetProto, MachineStatesRatesRoundTrip) {
+    MsgMachineStates a{ 9, 2, { 3, 5, 8 }, { { 7, "iron_bloom" } }, { 3, 8 }, { 8 }, { 100, 50, 0 } }, b; // working, anvils, stalled, unpowered, rates
+    EXPECT_TRUE(RoundTrip(a, b));
+    ASSERT_EQ(b.rates.size(), 3u);
+    EXPECT_EQ(b.rates[0], 100); EXPECT_EQ(b.rates[1], 50); EXPECT_EQ(b.rates[2], 0);
+    MsgMachineStates bare{ 9, 2, {}, {}, {}, {}, {} }, bb;
+    EXPECT_TRUE(RoundTrip(bare, bb));
+    EXPECT_TRUE(bb.rates.empty());
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {
