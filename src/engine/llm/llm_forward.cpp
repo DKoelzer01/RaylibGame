@@ -1955,6 +1955,52 @@ TEST_F(LlmForward, MaskedPrefixOverCapReturnsFalse) {
     EXPECT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 20, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, shared));
 }
 
+// The batched prompt prefill must give the same tokens, finished flag and decoded text as a token-by-token reference.
+TEST_F(LlmForward, MaskedPromptPrefillMatchesTokenLoop) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g, &err)) << err;
+    const std::vector<int32_t> prompt{259, 264, 10, 300};
+    const uint32_t maxNew = 4;  // the grammar needs 22 tokens: the run stops at maxNew, unfinished
+    LlmSampler samplerA; Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    std::vector<int32_t> outA;
+    bool finA = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, maxNew, tok, trie, g, &samplerA, &outA, &finA, nullptr)) << err;
+    EXPECT_EQ(outA.size(), 4u);
+    EXPECT_FALSE(finA);
+    // Reference: the old prompt loop, then the same sampling loop.
+    LlmSampler samplerB; Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    for (int32_t t : prompt) ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    std::vector<int32_t> outB;
+    bool finB = false;
+    std::vector<int> set;
+    Gram_Start(g, &set);
+    std::vector<uint8_t> allowed;
+    for (uint32_t i = 0; i < maxNew; ++i) {
+        GMask_Compute(g, trie, set, &allowed);
+        allowed.resize(logits.size(), 0);
+        const int32_t next = Samp_Pick(&samplerB, logits.data(), static_cast<int>(logits.size()), allowed.data());
+        ASSERT_GE(next, 0);
+        if (next == tok.eos) { finB = true; break; }
+        std::vector<int> nxt;
+        ASSERT_TRUE(GMask_Advance(g, tok, set, next, &nxt));
+        set.swap(nxt);
+        outB.push_back(next);
+        if (kv.len >= static_cast<uint32_t>(std::min(model.ctx, 4096u))) break;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, next, &logits, nullptr));
+    }
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+    EXPECT_EQ(Tok_Decode(tok, outA), Tok_Decode(tok, outB));
+}
+
 TEST_F(LlmForward, RowsMixedAdaptersIndependent) {
     std::vector<std::vector<float>> bufsA, bufsB;
     LlmAdapter adA = MakeFixedAdapter(model, 11, &bufsA);
