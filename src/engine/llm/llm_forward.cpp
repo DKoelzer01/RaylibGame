@@ -229,9 +229,10 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
     LlmKv tmp;
     Llm_KvInit(m, &tmp, q8);
     std::vector<float> logits;
-    for (int32_t tok : tokens) {
-        if (!Llm_ForwardToken(m, path, &tmp, tok, &logits, nullptr, ad)) return false;
-    }
+    // Batched prefill of the persona tokens: the same cache rows the per-token loop wrote, in one pass.
+    // The logits are discarded here (the prefix keeps only the cache rows); prefill computes them
+    // once for the last token instead of once per token.
+    if (!Llm_ForwardPrefill(m, path, &tmp, tokens, &logits, ad)) return false;
     const uint32_t n = tmp.len;
     const uint32_t kvDim = m.nKvHeads * m.headDim;
     if (tmp.q8) {
@@ -678,9 +679,10 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     }
 
     std::vector<float> logits;
-    for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, ad, nullptr, pool)) return false;
-    }
+    // Batched prefill of the whole prompt: bit-identical to the token-by-token loop it replaces
+    // (LlmForward.PrefillEqualsTokenByToken), starts at kv->len so a prefix's positions are kept, and
+    // runs the head matmul once for the last token's logits instead of once per prompt token.
+    if (!Llm_ForwardPrefill(m, path, &kv, prompt, &logits, ad, nullptr, pool)) return false;
 
     std::vector<int> set;
     Gram_Start(g, &set);
