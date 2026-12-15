@@ -10,17 +10,26 @@ namespace Ipbf {
 
 namespace {
 constexpr float kEps = 1e-3f; // m: how far outside a wall a pushed particle sits
+// The density kernel is spiky too, W = 15 / (pi h^6) (h - r)^3, consistent with KernelGradW: the local Newton step's
+// length is C / |grad C|, and poly6 densities with spiky gradients made every step far too short (the resting box
+// collapsed to half its height in 5 s whatever the knobs).
+float SpikyW(float r2) {
+    const float h = kRadius;
+    if (r2 >= h * h) return 0.f;
+    const float t = h - std::sqrt(r2);
+    return 15.f / (3.14159265358979323846f * std::pow(h, 6)) * t * t * t;
+}
 }
 
 Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
-    // The rest density the kernel gives a particle inside the cubic lattice of kSpacing (poly6 does not sum to rho0 at
+    // The rest density the kernel gives a particle inside the cubic lattice of kSpacing (the kernel does not sum to rho0 at
     // h = 2 spacings): C = 0 at the lattice a fluid is seeded on.
     double s = 0;
     for (int z = -2; z <= 2; ++z)
         for (int y = -2; y <= 2; ++y)
             for (int x = -2; x <= 2; ++x) {
                 const float r2 = (float)(x * x + y * y + z * z) * kSpacing * kSpacing;
-                s += KernelW(r2);
+                s += SpikyW(r2);
             }
     rhoRest_ = (float)(kMass * s);
     gradScale_ = kMass / rhoRest_;
@@ -92,11 +101,11 @@ void Solver::step() {
         grid_.Build(x_);
         // density, constraint and the gradient of the particle's own constraint
         forParts(n, [&](int i) {
-            float rho = kMass * KernelW(0.f);
+            float rho = kMass * SpikyW(0.f);
             Vec3 g{ 0, 0, 0 };
             grid_.ForEachNeighbour(i, [&](int, Vec3 d) {
                 const float r2 = dot(d, d);
-                rho += kMass * KernelW(r2);
+                rho += kMass * SpikyW(r2);
                 g = g - KernelGradW(d, r2);       // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
             });
             rho_[i] = rho;
