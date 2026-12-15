@@ -91,9 +91,9 @@ TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P) {
         const ColumnProbe& dn = uf > 0 ? b : a;
         const int64_t uu = uf > 0 ? ua : -ub;          // the upwind column's speed toward the face
         if (up.depthUm < cfg.wetUm || uu <= 0) return;
-        const int64_t db = up.surfUm() - dn.bedUm;
+        const int64_t db = up.surfUm() - dn.surfUm();      // the fall: to the water (or bed) below, over a ledge
         // G2: x = u sqrt(2 db / g) > throw dx  <=>  u^2 2 db 100 > 981 throw^2 dx^2 (u mm/s, db um, dx mm, throw o/oo)
-        if (db > cfg.fallDropUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
+        if (db > cfg.fallDropUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
             (__int128)uu * uu * 2 * db * 100 > (__int128)981 * cfg.throwPermilleDx * cfg.throwPermilleDx * cfg.cellMm * cfg.cellMm) {
             whyV[ta] |= WhyG2; whyV[tb] |= WhyG2;
         }

@@ -845,9 +845,20 @@ template <class F> std::unique_ptr<Scene> RunAuto(Hybrid& h, const char* name, d
     const int ticks = (int)std::lround(seconds * 40);
     std::unique_ptr<Scene> view;
     int reb = -1;
+    int seen = h.rebuilds();
     for (int t = 0; t < ticks; ++t) {
         perTick(t);
         h.tick();
+        if (h.rebuilds() != seen && seen < 12) {                 // the box's history: when, where, and why
+            uint8_t why = 0;
+            for (int q = 0; q < h.mask.tileCount(); ++q) why |= h.mask.why(q);
+            const Cells* c = h.cells();
+            std::printf("  %s %.2f s: box x %d..%d y %d..%d, D3 tiles %d, triggers G1 %d G2 %d K1 %d K2 %d K3 %d air %d\n",
+                        name, h.tickNo() / 40.0, h.boxX(), c ? h.boxX() + c->nx() - 1 : -1, h.boxY(),
+                        c ? h.boxY() + c->ny() - 1 : -1, h.mask.count(Tier::D3), !!(why & WhyG1), !!(why & WhyG2),
+                        !!(why & WhyK1), !!(why & WhyK2), !!(why & WhyK3), !!(why & WhyAir));
+            seen = h.rebuilds();
+        }
         if (t < stepFromS * 40) continue;
         if (!view) {
             if (!h.hasBox()) { ADD_FAILURE() << name << ": no box at the window's start"; return nullptr; }
