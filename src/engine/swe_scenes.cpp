@@ -966,7 +966,7 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
             bx += std::to_string(h->boxX(b)) + "," + std::to_string(h->boxY(b)) + "," + std::to_string(h->cells(b)->nx()) + ";";
         const bool changed = bx != lastBoxes;
         lastBoxes = bx;
-        if (std::getenv("SWE_SCENE_DEBUG") && (t % 400 == 0 || (changed && t > 200 * 40))) { // the boxes and triggers
+        if (std::getenv("SWE_SCENE_DEBUG") && (t % 400 == 0 || (changed && (t > 200 * 40 || std::getenv("SWE_G_FROM") && t >= std::atoi(std::getenv("SWE_G_FROM")) * 40)))) { // the boxes and triggers
             std::printf("  G %3d s:", t / 40);
             for (int b = 0; b < h->boxCount(); ++b)
                 std::printf(" [x %d..%d y %d..%d]", h->boxX(b), h->boxX(b) + h->cells(b)->nx() - 1, h->boxY(b),
