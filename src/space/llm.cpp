@@ -333,6 +333,7 @@ bool LlmEngineLoad(std::string* err) {
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
 bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     std::lock_guard<std::mutex> lock(g_engineMu);
+    g_lastEngineError.clear();  // a new run starts with no error; a failed run's cause is recorded by Llm_Pump (#3104)
     if (req.messages.empty()) { *err = "no messages"; return false; }
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
