@@ -1,0 +1,70 @@
+#pragma once
+// Implicit Position-Based Fluids (Diaz et al., SIGGRAPH Asia 2025), part 2: the solver (#4210, S0 head-to-head #4176).
+// Particles of kSpacing (0.25 m, 1/64 m^3 each) in a box of 1 m solid cells (the S0 3D box's geometry). Per step:
+//   v += g dt; x = y = x + v dt (the inertial guess: alpha = 0, the iterations start from y and drop the momentum term)
+//   `iterations` (2) relaxed Jacobi iterations: per particle one local Gauss-Newton step on the pressure energy
+//   E = 1/2 sum_j C_j^2 over itself and its neighbours (C_j = max(0, rho_j / rho_rest - 1): no tension at a free
+//   surface), dx = -omega H^-1 g with H = J^T J + lm tr(J^T J) / 3 I (the approximate Hessian: always invertible),
+//   then the solids push particles out;
+//   v = (x - x_old) / dt, but the last iteration's correction is damped out of v (lastDamp; the paper's last-iteration
+//   damping: the stiff kick of a 2-iteration solve must not become velocity, or the fluid never comes to rest).
+// Determinism: each particle reads the previous iterate only and writes its own slot (Jacobi); neighbour sums run in
+// Grid::ForEachNeighbour's fixed order; emission and removal are serial and stable. Hashes match on any thread count.
+// Mass: the particle count is exact; added() - removed() == count() always.
+#include "ipbf.h"
+
+#include <cstdint>
+#include <vector>
+
+class JobSystem;
+
+namespace Ipbf {
+
+struct Domain {
+    int nx = 1, ny = 1, nz = 1;         // in 1 m cells; the box spans [0, nx] x [0, ny] x [0, nz] m
+    std::vector<uint8_t> solid;         // nx * ny * nz, (k * ny + j) * nx + i; empty = none
+    float xMaxOpenAboveZ = 1e30f;       // the east face (x = nx) is open above this height: particles past it leave
+    bool isSolid(int i, int j, int k) const {
+        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return false;
+        return !solid.empty() && solid[((size_t)k * ny + j) * nx + i] != 0;
+    }
+};
+
+struct SolverConfig {
+    float dt = kDt;
+    int iterations = 2;
+    float omega = 0.5f;     // Jacobi relaxation
+    float lm = 0.1f;        // Hessian diagonal: lm * trace / 3
+    float lastDamp = 1.0f;  // share of the last iteration's correction kept out of the velocity
+    Vec3 gravity{ 0.f, 0.f, -9.81f };
+};
+
+class Solver {
+public:
+    explicit Solver(Domain d, SolverConfig c = {});
+    void setJobs(JobSystem* js) { jobs_ = js; }
+    void add(Vec3 p, Vec3 v);           // counted in added()
+    void step();                        // one dt
+    int count() const { return (int)x_.size(); }
+    int64_t added() const { return added_; }
+    int64_t removed() const { return removed_; }
+    const std::vector<Vec3>& positions() const { return x_; }
+    const std::vector<Vec3>& velocities() const { return v_; }
+    float restDensity() const { return rhoRest_; }
+    float density(int i) const { return i < (int)rho_.size() ? rho_[i] : 0.f; } // as of the last iteration
+    uint64_t hash() const;              // FNV-1a over count, positions and velocities (bit patterns)
+    const Domain& domain() const { return dom_; }
+private:
+    Vec3 project(Vec3 p) const;         // out of solids and closed faces
+    template <class F> void forParts(int n, F&& f);
+    Domain dom_;
+    SolverConfig cfg_;
+    JobSystem* jobs_ = nullptr;
+    Grid grid_;
+    std::vector<Vec3> x_, v_, x0_, xn_, gs_;
+    std::vector<float> rho_, c_;
+    float rhoRest_ = kRho0, gradScale_ = 1.f;
+    int64_t added_ = 0, removed_ = 0;
+};
+
+} // namespace Ipbf
