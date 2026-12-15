@@ -3,6 +3,7 @@
 #include "ptllm.h"
 #include "ptjson.h"
 #include "textsafe.h"
+#include "trader_prompt.h"
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
 #include "llm/llm_model.h"
@@ -586,15 +587,53 @@ bool Llm_WeightsPresent() {
 #endif
 }
 
+// #3598: pre-build the shared-prefix KV entry so the first request leading with the text hits the cache instead
+// of replaying it. Mirrors LlmEngineRun's cache path (same tokenization, key, build, 1024-token cap, 8-entry
+// eviction), keyed on the base model with no adapter. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
+// empty or under the floor, the build fails, or no model is loaded - the request then builds inline.
+// Serializes with requests on g_engineMu: call off the game thread.
+void LlmEngineWarmPrefix(const std::string& prefixText) {
+    std::lock_guard<std::mutex> lock(g_engineMu);
+    if (!EnginePrefixEnabled() || prefixText.empty()) return;
+    EngineModel& em = LlmEngineModel();
+    if (!em.loaded) return;
+    std::vector<LlmChatMessage> sys;
+    sys.push_back({"system", prefixText});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(em.tok, sys, false, &ids, nullptr)) return;
+    if (ids.size() < 3) return;
+    ids.resize(ids.size() - 2);   // strict prefix: drop the "<|im_end|>" and "\n" end tokens
+    if (ids.size() < 16) return;  // EngineSplitPrefix's 16-token floor
+    const uint64_t key = EnginePrefixKey(em.model, nullptr, ids);
+    if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
+    auto pre = std::make_shared<LlmKvPrefix>();
+    if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, nullptr, ids, pre.get())) return;
+    if (ids.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};
+    while (em.prefixes.size() > 8) {   // evict the smallest insertion seq, same loop as LlmEngineRun
+        auto oldest = em.prefixes.begin();
+        for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it)
+            if (it->second.first < oldest->second.first) oldest = it;
+        em.prefixes.erase(oldest);
+    }
+}
+
 // #3104: start loading the engine model on a detached thread so the first request does not pay it. Gated like
 // Llm_Submit's engine path; the load runs under g_engineMu, so a concurrent request waits for it and a second
 // warm-up is a cheap no-op. A failed load is logged; the first request then loads inline.
 void Llm_WarmUp() {
     if (!EngineBackendEnabled() || !Llm_WeightsPresent()) return;
+    // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
+    // (Trader_SharedPrefixText) so the first trade call does not replay it.
     std::thread([] {
-        std::lock_guard<std::mutex> lock(g_engineMu);
         std::string err;
-        if (!LlmEngineLoad(&err)) fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
+        {
+            std::lock_guard<std::mutex> lock(g_engineMu);
+            if (!LlmEngineLoad(&err)) {
+                fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
+                return;
+            }
+        }
+        LlmEngineWarmPrefix(Trader_SharedPrefixText());
     }).detach();
 }
 
