@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -18,6 +19,18 @@ struct TraderRecord {
         return nullptr;
     }
 };
+// One earlier exchange of a wire2 history (#3104): d = user turn, reply = assistant reply.
+struct TraderTurn { std::string d; std::string reply; };
+// An in-progress trade conversation (#3104): the wire2 history so far, completed player turns and
+// the current deal. round counts completed player turns, capped at 3 (the wire2 "round: r/3" max).
+struct Trader_Conversation {
+    std::vector<TraderTurn> history;
+    int round = 0;
+    std::string deal = "none";
+};
+// Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
+// oldest), then round = min(round + 1, 3).
+void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, const std::string& reply);
 // Parses the stock file: skip blank lines and lines starting with '#'. "trader <name>" exactly once,
 // name non-empty. "item <id> <price> <qty>" exactly 4 tokens, price 1..99999, qty 1..999,
 // no duplicate item id. false + *err (short reason) on any violation or unreadable file.
@@ -53,16 +66,34 @@ struct TraderReply {
     bool usedFallback = false;
     std::string reason;        // validator reason when the model reply was rejected
 };
-// One request. LlmRequest: persona "trader <name>", one {role "user", content playerLine}, maxTokens 128,
-// deadlineSec 2.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 2.0 s elapsed
+// One request. LlmRequest: persona = Trader_BuildSystem(Trader_PromptCtxFor(trader, round, deal))
+// (placeholder defaults); messages = history entries {user d, assistant reply} then
+// {user Trader_BuildTurn(ctx, playerLine)}. maxTokens 44,
+// grammar = AiGrammar_TradeText over Trader_BuildCtxJson (empty when either fails to build),
+// deadlineSec 4.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 4.0 s elapsed
 // (Llm_Cancel). Fallback = AiSchema_Load("trade_reply", ...).fallback, the literal
 // "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
 // flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
 // ctx = parsed Trader_BuildCtxJson(trader)) fails.
-TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine);
+// onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated display text, replace do not append;
+// the final reply or fallback text arrives as before.
+TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
+                                std::function<void(const std::string&)> onPartial = nullptr);
 
 // Request then apply: usedFallback -> return {false, "trader refused", 0, 0}, no state change; else
 // Trader_ApplyTrade on the reply text. *reply gets the TraderReply.
 TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems,
-                                  const std::string& playerLine, TraderReply* reply);
+                                  const std::string& playerLine, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial = nullptr);
+
+// Conversation overload (#3104): the request carries conv's history, round and deal; after a
+// non-fallback reply the exchange (sent sanitized turn d, model reply) is recorded in conv.
+// A fallback or refusal records nothing.
+TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
+                                  Trader_Conversation& conv, int64_t* playerCopper,
+                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial = nullptr);
+
+// The SPEECH line of a partial wire2 reply: text after the first '\n' up to the next '\n' or end; "" if no second line yet.
+std::string Trader_PartialSpeech(const std::string& partial);

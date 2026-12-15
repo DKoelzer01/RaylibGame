@@ -80,6 +80,7 @@
 #include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
+#include "llm.h"
 #include "hotbar.h"
 #include "itemicons.h"
 #include "spellicons.h"
@@ -608,6 +609,7 @@ int main(int argc, char** argv)
             else printf("--log-level: unknown level '%s' (trace, debug, info, warn, error, fatal, off)\n", argv[i + 1]);
         }
     Log_StartupChecks();
+    Llm_WarmUp(); // (#3104) start loading the engine model at startup so the first request does not pay it
     // --to-slide <in.png> <out.jpg> [width]: a screenshot made into a menu slide (#386): scaled to the width (1600 px), JPEG.
     if (argc >= 4 && std::string(argv[1]) == "--to-slide") {
         Image img = LoadImage(argv[2]);
@@ -11352,7 +11354,7 @@ int main(int argc, char** argv)
         const int simState = gameState == 2 && !paused ? 1 : gameState;
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
-        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
+        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; SceneTarget_ResetHistory(); if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } } // (#4223 B3) a spawn or teleport: the frames from the old place are not history
         GpuTimer_CpuMark("bench-logic");
         MainBudget_SetLoading(loading || gameState != 1); // (#2437) overruns count in play only (not loading screens, not menus)
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
@@ -14839,6 +14841,7 @@ int main(int argc, char** argv)
                 requestedLoad = false;
                 loading = realLoad; loadStart = GetTime(); // the loading screen until the terrain around you is in
                 entryLoad = loading; // (#2249) entering a world: its loading screen offers Cancel
+                SceneTarget_ResetHistory(); // (#4223 B3) entering a world (a load, a new world, a join): no history from before
                 if (fresh && realLoad) BeginSpawnPreload(); // a new or loaded world: the ring around the spawn first (#294)
             };
             auto toMenu = [&] {

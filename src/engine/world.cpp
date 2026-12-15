@@ -591,6 +591,36 @@ bool Planetoid::useFarSphere(const RenderContext& ctx) const {
     return Vector3Distance(position, ctx.cameraPos) / std::max(1.0f, lodSettings.zoom) > kFarSphereRadii * radius * scale;
 }
 
+// (#3564) Delta fold threshold: base cells / 64, clamped to [32, 1024]. Town plots fold at 32, mega plots at 1024.
+constexpr int kGrassCompactMin = 32, kGrassCompactMax = 1024;
+constexpr int kGrassIdleFoldMaxBase = 16384; // (#3564) cells: larger plots fold only past GrassCompactLimit (compact() copies the base)
+static int GrassCompactLimit(const GrassPlotState& st) {
+    const int n = st.cells.base ? (int)st.cells.base->size() : 0;
+    return std::max(kGrassCompactMin, std::min(kGrassCompactMax, n / 64));
+}
+static int gGrassCompacts = 0; // (#3564) in-apply folds run by SyncGrassBlockers
+
+static bool GrassSmallBase(const GrassPlotState& st) { return !st.cells.base || (int)st.cells.base->size() <= kGrassIdleFoldMaxBase; }
+
+static void GrassBuildBase(const Plot& pl, GrassPlotState& st) {
+    std::unordered_set<Int3> cellsSet, solidSet, fullSet;
+    for (const auto& kv : pl.cells) {
+        cellsSet.insert(kv.first);
+        if (PartBlocksSky(pl.parts[kv.second.part])) {
+            solidSet.insert(kv.first);
+            if (kv.second.shape.full) fullSet.insert(kv.first);
+        }
+        const Int3 c = kv.first;
+        st.radius = std::max(st.radius, sqrtf((float)(c.x * c.x + c.y * c.y + c.z * c.z)) * kCellSize + kCellSize);
+    }
+    st.cells.base = std::make_shared<const std::unordered_set<Int3>>(std::move(cellsSet));
+    st.solid.base = std::make_shared<const std::unordered_set<Int3>>(std::move(solidSet));
+    st.full.base = std::make_shared<const std::unordered_set<Int3>>(std::move(fullSet));
+    st.cells.delta.clear(); st.cells.nAdded = 0;
+    st.solid.delta.clear(); st.solid.nAdded = 0;
+    st.full.delta.clear(); st.full.nAdded = 0;
+}
+
 GrassBlockerStats& GrassBlocker_Stats() { static GrassBlockerStats s; return s; } // (#3564)
 
 // #830: when parts were placed or removed, the grass scatter gets the body's new part cells and the chunks under the
@@ -598,24 +628,48 @@ GrassBlockerStats& GrassBlocker_Stats() { static GrassBlockerStats s; return s; 
 static void SyncGrassBlockers(Planetoid& p) {
     bool changed = false;
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
-    if (!changed) return;
+    if (!changed) {
+        // (#3564) Idle frame: fold leftover deltas into the base. No publish: held snapshots are immutable.
+        bool pending = false;
+        for (const auto& kv : p.grassStates)
+            if (GrassSmallBase(kv.second) && (!kv.second.cells.delta.empty() || !kv.second.solid.delta.empty() || !kv.second.full.delta.empty())) { pending = true; break; }
+        if (!pending) return;
+        PROFILE_SCOPE("grass blockers");
+        for (auto& kv : p.grassStates)
+            if (GrassSmallBase(kv.second)) { kv.second.cells.compact(); kv.second.solid.compact(); kv.second.full.compact(); }
+        return;
+    }
     PROFILE_SCOPE("grass blockers");
-    ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) a whole-snapshot rebuild
+    // (#3564) apply: O(changed) per edit, not O(plot)
+    for (const auto& pl : p.plots->plots) {
+        if (pl->changedCells.empty()) continue;
+        GrassPlotState& st = p.grassStates[pl->id];
+        if (!st.cells.base && !st.solid.base && !st.full.base) GrassBuildBase(*pl, st); // first edit after a load
+        GrassBlocker_Stats().grassBlockerCells += (long)pl->changedCells.size(); // (#3564) cells applied, not the whole plot
+        for (const Int3 c : pl->changedCells) {
+            const auto it = pl->cells.find(c); // the CURRENT cells map and parts: O(1)
+            const bool present = it != pl->cells.end();
+            const bool blk = present && PartBlocksSky(pl->parts[it->second.part]);
+            st.cells.set(c, present); st.solid.set(c, blk); st.full.set(c, blk && it->second.shape.full);
+            if (present) st.radius = std::max(st.radius, sqrtf((float)(c.x * c.x + c.y * c.y + c.z * c.z)) * kCellSize + kCellSize);
+        }
+        // (#3564) at most one fold per plot per sync, after every changed cell is applied
+        if ((int)st.cells.delta.size() >= GrassCompactLimit(st)) { ++gGrassCompacts; st.cells.compact(); st.solid.compact(); st.full.compact(); }
+    }
+    // (#3564) publish: shared immutable bases, copied deltas
+    ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) one snapshot publish (the cells it applied are counted above)
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
-        if (pl->cells.empty()) continue;
+        auto it = p.grassStates.find(pl->id);
+        if (it != p.grassStates.end() && pl->changedCells.empty() && GrassSmallBase(it->second)
+            && (!it->second.cells.delta.empty() || !it->second.solid.delta.empty() || !it->second.full.delta.empty()))
+            { it->second.cells.compact(); it->second.solid.compact(); it->second.full.compact(); } // (#3564)
+        if (pl->cells.empty()) continue; // as the old loop did (line 603)
+        if (it == p.grassStates.end()) { GrassPlotState st; GrassBuildBase(*pl, st); it = p.grassStates.emplace(pl->id, std::move(st)).first; }
         GrassBlockPlot g;
         g.origin = pl->origin; g.east = pl->east; g.up = pl->up; g.north = pl->north;
-        for (const auto& kv : pl->cells) {
-            g.cells.insert(kv.first);
-            if (PartBlocksSky(pl->parts[kv.second.part])) {
-                g.solid.insert(kv.first); // (#908) roofs shade the ground
-                if (kv.second.shape.full) g.full.insert(kv.first);
-            }
-            const Int3 c = kv.first;
-            g.radius = std::max(g.radius, sqrtf((float)(c.x * c.x + c.y * c.y + c.z * c.z)) * kCellSize + kCellSize);
-        }
-        GrassBlocker_Stats().grassBlockerCells += (long)g.cells.size(); // (#3564) cells in the snapshot built
+        g.cells = it->second.cells; g.solid = it->second.solid; g.full = it->second.full; // (#908) solid: roofs shade the ground
+        g.radius = it->second.radius; // grow-only bound
         snap->push_back(std::move(g));
     }
     Grass_SetBlockers(static_cast<const DensityField*>(p.field.get()), snap);
@@ -680,7 +734,11 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
 void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
+    else if (plots) for (auto& pl : plots->plots) pl->changedCells.clear(); // (#3564) a body without foliage never syncs: drain the edits instead of piling them up
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeKids0 = probeOn ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
+    if (probeOn) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
     if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
     if (plots && ctx.partShader) {
@@ -693,7 +751,9 @@ void Planetoid::draw(const RenderContext& ctx) {
             rlEnableShader(ctx.partShader->id);
             ctx.bindSunLighting(*ctx.partShader);
         }
+        plots->farUpdate(*this, ctx); // (#3564 B) the far tile frame state, jobs and uploads, before the near draws read farSkipTiles
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
+        PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
     }
     if (drawList.empty() || !ctx.terrainMaterial) return;
@@ -816,7 +876,10 @@ void Planetoid::drawFoliage(const RenderContext& ctx) {
 void Planetoid::drawDepthOnly(const RenderContext& ctx) {
     if (!isActive) return;
     for (const auto& objPtr : children) objPtr->drawDepthOnly(ctx);
-    if (plots && ctx.depthMaterial) for (auto& pl : plots->plots) pl->drawDepth(*this, ctx, *ctx.depthMaterial); // parts cast shadows
+    if (plots && ctx.depthMaterial) {
+        for (auto& pl : plots->plots) pl->drawDepth(*this, ctx, *ctx.depthMaterial); // parts cast shadows
+        PlotSetFarDepth(*plots, *this, ctx); // (#3564 B) the far tiles cast in place of the sections they replaced
+    }
     if (drawList.empty() || !ctx.depthMaterial) return;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     ChunkBatch batch(*ctx.depthMaterial);
@@ -3724,6 +3787,132 @@ TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
     for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
     EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
+}
+
+// (#3564) The incremental snapshot equals the from-scratch one after edits, and a snapshot a worker holds
+// keeps its meaning after later edits and a second publish.
+TEST(GrassSync, IncrementalEqualsFromScratchAndHeldStaysUnchanged) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    auto pl = b->plots->createAt(1, Vector3{ 0.0f, 60000.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, 0, 0 }, 0, 0 }), 0);
+    SyncGrassBlockers(*b);
+    const auto snap0 = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get())); // held across the edits
+    const int glass = pl->place(Part{ PartType::Cube, Int3{ 1, 0, 0 }, 0, 3 }); // removed below
+    ASSERT_GE(glass, 0);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 2, 0, 0 }, 0, 0 }), 0);
+    ASSERT_TRUE(pl->remove(glass));
+    SyncGrassBlockers(*b);
+    EXPECT_TRUE(snap0->at(0).cells.count(Int3{ 0, 0, 0 })); // the held snapshot still says the cell is there
+    EXPECT_TRUE(snap0->at(0).solid.count(Int3{ 0, 0, 0 }));
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    GrassBlockers want; GrassBlockPlot g; // the from-scratch walk
+    for (const auto& kv : pl->cells) { g.cells.insert(kv.first);
+        if (PartBlocksSky(pl->parts[kv.second.part])) { g.solid.insert(kv.first); if (kv.second.shape.full) g.full.insert(kv.first); } }
+    want.push_back(std::move(g));
+    ASSERT_EQ(snap->size(), want.size());
+    for (int x = -1; x <= 3; ++x) { const Int3 c{ x, 0, 0 };
+        EXPECT_EQ(snap->at(0).cells.count(c), want.at(0).cells.count(c));
+        EXPECT_EQ(snap->at(0).solid.count(c), want.at(0).solid.count(c));
+        EXPECT_EQ(snap->at(0).full.count(c), want.at(0).full.count(c)); }
+}
+
+// (#3564) 100 one-cell edits in one sync leave the delta under the 32-entry floor (base 100: 100 / 64 < 32),
+// not all 100 (the old 4096 kept them); the folded base and the published set still hold every cell.
+TEST(GrassSync, EditedPlotCompactsPastItsLimit) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    auto pl = b->plots->createAt(1, Vector3{ 0.0f, 60000.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    for (int k = 0; k < 100; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k, 0, 0 }, 0, 0 }), 0);
+    SyncGrassBlockers(*b);
+    const auto& st = b->grassStates.at(1);
+    EXPECT_LT((int)st.cells.delta.size(), 32);
+    EXPECT_GT(st.cells.base->count(Int3{ 99, 0, 0 }), 0u);
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->size(), 1u);
+    for (int k = 0; k <= 100; ++k) EXPECT_EQ(snap->at(0).cells.count(Int3{ k, 0, 0 }), k < 100);
+}
+
+// (#3564) A plot whose base outgrew kGrassIdleFoldMaxBase cells: the idle frame and the publish keep its small delta
+// (compact() would copy the big base), and the published snapshot still counts the new cell.
+TEST(GrassSync, LargePlotKeepsASmallDeltaOnIdle) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    auto pl = b->plots->createAt(1, Vector3{ 0.0f, 60000.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, 0, 0 }, 0, 0 }), 0);
+    SyncGrassBlockers(*b);
+    const auto& st = b->grassStates.at(1);
+    const int N = kGrassIdleFoldMaxBase + 64;
+    for (int k = 1; k < N; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k % 256, 0, k / 256 }, 0, 0 }), 0); // k = 0 is the seed cell
+    SyncGrassBlockers(*b);
+    if ((int)st.cells.base->size() <= kGrassIdleFoldMaxBase && !st.cells.delta.empty())
+        SyncGrassBlockers(*b); // the cubes landed in the delta: the in-apply fold at GrassCompactLimit rebuilds the big base
+    ASSERT_TRUE(st.cells.base);
+    EXPECT_GT((int)st.cells.base->size(), kGrassIdleFoldMaxBase);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ N % 256, 0, N / 256 }, 0, 0 }), 0);
+    SyncGrassBlockers(*b);
+    SyncGrassBlockers(*b); // idle: the big base keeps its delta instead of being copied
+    EXPECT_EQ((int)st.cells.delta.size(), 1);
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->size(), 1u);
+    EXPECT_EQ(snap->at(0).cells.count(Int3{ N % 256, 0, N / 256 }), 1u);
+}
+
+// (#3564) A 5000-cell burst on one plot: the plot's delta is applied and folded at most once per sync, the
+// published snapshot holds every cell, and the per-plot fold counter moves by exactly one for the sync.
+TEST(GrassSync, BigBurstFoldsOncePerSync) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    auto pl = b->plots->createAt(1, Vector3{ 0.0f, 60000.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, 0, 0 }, 0, 0 }), 0);
+    SyncGrassBlockers(*b);
+    const auto& st = b->grassStates.at(1);
+    for (int k = 1; k <= 5000; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k % 256, 0, k / 256 }, 0, 0 }), 0);
+    const int c0 = gGrassCompacts;
+    SyncGrassBlockers(*b);
+    EXPECT_EQ(gGrassCompacts - c0, 1);
+    EXPECT_TRUE(st.cells.delta.empty());
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->size(), 1u);
+    EXPECT_EQ(snap->at(0).cells.count(Int3{ 136, 0, 19 }), 1u);
+}
+
+// (#3564) A town of small plots: after the burst sync the idle syncs fold every leftover delta into its base, so
+// no plot keeps a delta map (and its per-publish copy) alive between edits, and the published set still equals
+// a from-scratch read of the plots (base + delta).
+TEST(GrassSync, SmallPlotsCompactWhenIdleAndMatchFromScratch) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    const int N = 8;
+    for (int i = 0; i < N; ++i) {
+        auto pl = b->plots->createAt((uint32_t)(i + 1), Vector3{ (float)(32 * i), 60000.0f, 0.0f });
+        ASSERT_NE(pl, nullptr);
+        for (int k = 0; k < 3; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k, 0, 0 }, 0, 0 }), 0);
+    }
+    SyncGrassBlockers(*b); // the burst: every plot's delta applied and published
+    SyncGrassBlockers(*b); // idle: folds every leftover delta into its base
+    SyncGrassBlockers(*b); // idle again: nothing pending, returns at once
+    EXPECT_EQ(b->grassStates.size(), (size_t)N);
+    for (const auto& kv : b->grassStates)
+        EXPECT_TRUE(kv.second.cells.delta.empty() && kv.second.solid.delta.empty() && kv.second.full.delta.empty())
+            << "plot " << kv.first << " kept a delta map";
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->size(), (size_t)N); // publish order follows the plots' order
+    for (int i = 0; i < N; ++i)
+        for (int k = 0; k <= 3; ++k) {
+            const Int3 c{ k, 0, 0 };
+            EXPECT_EQ(snap->at(i).cells.count(c), k < 3);
+            EXPECT_EQ(snap->at(i).solid.count(c), k < 3);
+            EXPECT_EQ(snap->at(i).full.count(c), k < 3);
+        }
 }
 
 // (#3532) A chunk header with byte counts larger than the file is refused.

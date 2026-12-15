@@ -971,8 +971,8 @@ bool NetProto_Test() {
             MsgMachineView o = a, ob; o.view.outSlots = { { "", 0 }, { "weapon_sword", 1 } }; o.view.outData = { "", "h=steel;q=106" }; std::vector<uint8_t> so; // (#1446 2c)
             check(RoundTrip(o, ob, &so) && ob.view.outData.size() == 2 && ob.view.outData[0].empty() && ob.view.outData[1] == "h=steel;q=106" && ob.view.inData[1] == "head=bronze;w=4", "machine view: output data"); samples.push_back(so);
         }
-        MsgMachineStates sa{ 9, 2, { 3, 5, 8 } }, sb; std::vector<uint8_t> s12;
-        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8, "machine states"); samples.push_back(s12);
+        MsgMachineStates sa{ 9, 2, { 3, 5, 8 }, {}, { 3, 8 }, { 8 }, { 100, 50, 0 } }, sb; std::vector<uint8_t> s12;
+        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8 && sb.stalled.size() == 2 && sb.unpowered.size() == 1 && sb.rates.size() == 3 && sb.rates[1] == 50 && sb.rates[2] == 0, "machine states"); samples.push_back(s12);
         { // (#1735) belts
             MsgBeltSnapshot ba, bb; ba.body = 9; ba.plot = 2; ba.snap.epoch = 7; ba.snap.step = 12345;
             ConduitRun run; run.id = 4; run.kind = ConduitKind::Belt; run.material = "basic"; run.size = kBeltWidth; run.points = { { 0, 8, 2 }, { 40, 8, 2 }, { 40, 8, -6 } };
@@ -1392,6 +1392,9 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t na = std::min<size_t>(m.anvils.size(), 256); // (#3913) at most 256 anvils of one plot
     w.varu(na);
     for (size_t i = 0; i < na; ++i) { w.vari(m.anvils[i].first); w.str(m.anvils[i].second.substr(0, 64)); }
+    const size_t nr = std::min<size_t>(m.rates.size(), 4096); // (#4211) parallel to working
+    w.varu(nr);
+    for (size_t i = 0; i < nr; ++i) w.u8(m.rates[i]);
 }
 bool NetRead(NetReader& r, MsgMachineStates& m) {
     m.body = r.varu(); m.plot = r.u32();
@@ -1411,6 +1414,10 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     const uint64_t na = r.varu();
     if (na > 256) { r.ok = false; return false; }
     for (uint64_t i = 0; i < na && r.ok; ++i) { const int64_t p = r.vari(); std::string n = r.str(64); if (p < 0 || p > 1000000) { r.ok = false; break; } m.anvils.push_back({ (int32_t)p, std::move(n) }); }
+    m.rates.clear(); // (#4211)
+    const uint64_t nr = r.varu();
+    if (nr > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < nr && r.ok; ++i) m.rates.push_back(r.u8());
     return Done(r);
 }
 // (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
@@ -1467,7 +1474,7 @@ bool NetRead(NetReader& r, MsgBeltSnapshot& m) {
     for (uint64_t i = 0; i < n && r.ok; ++i) {
         ConduitRun run;
         run.id = (int)r.vari(); const uint8_t kind = r.u8(); run.material = r.str(64); run.size = (int)r.varu();
-        if (kind > (uint8_t)ConduitKind::Belt || run.size < 1 || run.size > 4) { r.ok = false; break; }
+        if (kind > (uint8_t)ConduitKind::Tube || run.size < 1 || run.size > 4) { r.ok = false; break; }
         run.kind = (ConduitKind)kind;
         const uint64_t np = r.varu();
         if (np > kMaxBeltPoints) { r.ok = false; break; }
@@ -1886,6 +1893,16 @@ TEST(NetProto, MachineStatesStalledAndUnpoweredRoundTrip) {
     EXPECT_TRUE(bb.unpowered.empty());
 }
 
+TEST(NetProto, MachineStatesRatesRoundTrip) {
+    MsgMachineStates a{ 9, 2, { 3, 5, 8 }, { { 7, "iron_bloom" } }, { 3, 8 }, { 8 }, { 100, 50, 0 } }, b; // working, anvils, stalled, unpowered, rates
+    EXPECT_TRUE(RoundTrip(a, b));
+    ASSERT_EQ(b.rates.size(), 3u);
+    EXPECT_EQ(b.rates[0], 100); EXPECT_EQ(b.rates[1], 50); EXPECT_EQ(b.rates[2], 0);
+    MsgMachineStates bare{ 9, 2, {}, {}, {}, {}, {} }, bb;
+    EXPECT_TRUE(RoundTrip(bare, bb));
+    EXPECT_TRUE(bb.rates.empty());
+}
+
 TEST(NetProto, UnknownIdsAreRejected) {
     EXPECT_EQ(NetPeek({}), NetMsg::Count);
     EXPECT_EQ(NetPeek({ (uint8_t)NetMsg::Count }), NetMsg::Count);
@@ -1967,6 +1984,27 @@ TEST(NetProto, ABeltRequestOutsideItsBoundsIsRefused) { // (#2054)
     EXPECT_FALSE(RoundTrip(q, back)) << "a belt goes into a plot there is";
     q.plot = 9; q.op = NetPartOp::NewPlot;
     EXPECT_FALSE(RoundTrip(q, back)) << "NewPlot is the server's";
+}
+
+TEST(NetProto, ATubeSnapshotRoundTrips) { // (#1695) a tube run crosses the belt snapshot wire
+    MsgBeltSnapshot a, b; a.body = 9; a.plot = 2; a.snap.epoch = 7; a.snap.step = 12345;
+    ConduitRun run; run.id = 4; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 8, 2 }, { 40, 8, 2 } };
+    BeltLine l = Belt_MakeLine(run, 8);
+    Belt_TryInsert(l, 3, 0);
+    a.snap.runs = { run }; a.snap.lines = { l }; a.names = { { 3, "stone" } };
+    EXPECT_TRUE(RoundTrip(a, b)) << "the decoder's bound covers the Tube kind";
+    ASSERT_EQ(b.snap.runs.size(), 1u);
+    EXPECT_TRUE(b.snap.runs[0].kind == ConduitKind::Tube);
+    EXPECT_EQ(b.snap.runs[0].material, "tube");
+    EXPECT_EQ(b.snap.runs[0].size, 2);
+    ASSERT_EQ(b.snap.lines.size(), 1u);
+    EXPECT_EQ(Belt_Checksum(b.snap.lines[0]), Belt_Checksum(l));
+    NetWriter w; Id(w, NetMsg::BeltSnapshot); w.varu(9); w.u32(2); w.u32(7); w.vari(12345); w.varu(1);
+    w.vari(4); w.u8((uint8_t)ConduitKind::Tube + 1); w.str("tube"); w.varu(2);
+    NetReader r(w.bytes.data() + 1, w.bytes.size() - 1);
+    MsgBeltSnapshot bad;
+    EXPECT_FALSE(NetRead(r, bad)) << "a kind byte above Tube is still refused";
 }
 
 // (#3405) Micro: bits of 1/16 cell, a request into a plot there is, a Stamp only as a request (the host expands it).

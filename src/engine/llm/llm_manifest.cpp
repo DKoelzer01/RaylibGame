@@ -97,7 +97,6 @@ bool AiManifest_Parse(const std::string& text, AiManifest& out, std::string& err
 
 bool AiManifest_Verify(const std::string& dir, const AiManifest& m, std::string& err) {
     for (const AiManifestEntry& e : m.entries) {
-        if (e.kind == "adapter") continue;   // adapters are not verified against the pack
         std::ifstream file(dir + "/" + e.path, std::ios::binary);
         if (!file) {
             err = "missing file: " + e.path;
@@ -241,5 +240,58 @@ TEST(LlmManifest, MissingFileFails) {
     ASSERT_TRUE(AiManifest_Parse("file gone.txt " + std::string(64, '0') + "\n", m, err)) << err;
     EXPECT_FALSE(AiManifest_Verify(cleanup.dir, m, err));
     EXPECT_EQ(err, "missing file: gone.txt");
+}
+
+TEST(LlmManifest, VerifyAcceptsAdapterGood) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_adapter_good";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    const char content[] = "adapter-bytes";
+    {
+        std::ofstream f(cleanup.dir + "/a.rba", std::ios::binary);
+        f.write(content, sizeof(content) - 1);
+    }
+    cleanup.files.push_back(cleanup.dir + "/a.rba");
+    const std::string hash = Llm_Sha256Hex(content, sizeof(content) - 1);
+    AiManifest m; std::string err;
+    ASSERT_TRUE(AiManifest_Parse("adapter a.rba " + hash + "\n", m, err)) << err;
+    EXPECT_TRUE(AiManifest_Verify(cleanup.dir, m, err)) << err;
+}
+
+TEST(LlmManifest, AdapterWrongHashFails) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_adapter_wrong";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    {
+        std::ofstream f(cleanup.dir + "/a.rba", std::ios::binary);
+        f.write("tampered", 8);
+    }
+    cleanup.files.push_back(cleanup.dir + "/a.rba");
+    AiManifest m; std::string err;
+    ASSERT_TRUE(AiManifest_Parse("adapter a.rba " + std::string(64, '0') + "\n", m, err)) << err;
+    EXPECT_FALSE(AiManifest_Verify(cleanup.dir, m, err));
+    EXPECT_EQ(err, "sha256 mismatch: a.rba");
+}
+
+TEST(LlmManifest, AdapterMissingFails) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_adapter_missing";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    AiManifest m; std::string err;
+    ASSERT_TRUE(AiManifest_Parse("adapter gone.rba " + std::string(64, '0') + "\n", m, err)) << err;
+    EXPECT_FALSE(AiManifest_Verify(cleanup.dir, m, err));
+    EXPECT_EQ(err, "missing file: gone.rba");
 }
 #endif // RAYLIBGAME_UNIT_TESTS

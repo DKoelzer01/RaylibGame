@@ -10,7 +10,7 @@ struct PlanHintsReply {
     bool usedFallback = true;
     std::string reason;      // Ai_ParsePlanText reason on parse failure; empty on gate-off or transport failure
 };
-// One request: persona "plan hints builder", one user message (Plan_BuildPrompt below), maxTokens 128,
+// One request: persona "plan hints builder", one user message (Plan_BuildPrompt in planhints.cpp), maxTokens 128,
 // deadlineSec = now (steady_clock seconds) + 2.0; Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback
 // fires or 2.0 s elapse, then Llm_Cancel(id) if not done, as Trader_RequestTrade. Fallback (empty hints,
 // usedFallback true) when: flag off; !done or status != LlmStatus::Ok; Ai_ParsePlanText fails. On success:

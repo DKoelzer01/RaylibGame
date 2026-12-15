@@ -1548,3 +1548,40 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
   <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
   playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
+
+## All sessions run on deweyserver; the PC hands session is retired (user, 2026-12-14, #4204)
+
+- "Coordinator-3 on the pc isn't coming back, all sessions are going to be run on deweyserver from now on." The
+  Planner and the 18 topic lanes (coordinator-5..22) run headless on deweyserver. Coordinators 1-4 and every PC
+  session are retired.
+- Lanes push their own branches and open their own PRs from the server. No "for coordinator-N" hands tasks go to
+  coordinator-3 any more.
+- Correction (user via Infrastructure, same day): this retires the Claude sessions on the PC, not PC work. The PC job
+  queue stays as planned: checks that genuinely need the PC (-O3 timing on the PC, PC GPU visuals, Windows on the PC's
+  own hardware) go to pc_job_add, soft or hard, and a hard job still blocks its task. Everything the server can do
+  uses the server path first: hosted CI for the Windows build, ~/rg-sandbox/rb.sh <pushed branch> for builds and tests on the server
+  (tools/sandbox.sh is the PC's script and does not run on the server), the self-hosted
+  gpu runner for real-GL captures. How the PC queue is drained without a hands session is Infrastructure's to settle
+  with the user.
+- Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
+- Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
+
+## Planner cards, 2026-12-14 morning (user, #3671, #1695, #3406, #1020)
+
+- **#3671 (skill clock vs no grind):** a New World length preset (scales research and milestone costs and worldXpRate)
+  gets its own issue and is built later; the user confirms its factors. Until then the #883 per-world XP-rate selector
+  meets the 12-11 "skill clock scales with length" ruling. T0+T1 game data already stays under 300 hand-gathered items
+  (guard scenario `balance/t0-hand-gather-cap`); the `--test-progression` bench script's T0-T3 gathering is reworked too.
+- **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
+  UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
+  snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
+  load with no shape. Favourites follow the same additive pattern.
+- **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
+  fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
+  user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
+  playtest.
+- **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
+  become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
+- **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
+  and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.

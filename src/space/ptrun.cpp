@@ -7,6 +7,7 @@
 
 #include "buildcommit.h"
 #include "ptpolicyllm.h"
+#include "survival.h"
 
 extern const char* kGameVersion; // "<branch> <commit>", generated at build time by cmake/game_version.cmake (#501)
 
@@ -28,6 +29,7 @@ bool gTipGiven = true;       // the tip for gAssistTask was already given
 std::vector<PtTask> gPrevTasks; // the tasks of the last observation, so a tier change can close the previous tier
 int gPrevTier = -1;            // the tier of the last observation; -1 before the first one
 std::chrono::steady_clock::time_point gStartWall; // when the run began, for the report's wall time
+int gDeathsAtBegin = 0; // survival.deaths when the action in flight began, so its turn can set died (#3099)
 
 // The action's words without its result: "gather tree 5", "insert campfire any_log 3".
 std::string PtRun_ActionText(const PtAction& a) {
@@ -184,6 +186,7 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
             ++gTurn;
             PtAct_Begin(gAct);
             gRunning = true;
+            gDeathsAtBegin = survival.deaths;
             return false;
         }
         PtRun_MilestoneStats(log.milestones, log.turns);
@@ -230,6 +233,7 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
     }
     t.tasksDone = PtRun_TasksDone(obs.tasks);
     t.taskProgress = PtRun_TaskProgress(obs.tasks);
+    t.died = survival.deaths > gDeathsAtBegin; // (#3099) stall rule 1 needs died set
     std::ostringstream inv;
     for (size_t i = 0; i < obs.inventory.size(); ++i) {
         if (i != 0) inv << ", ";

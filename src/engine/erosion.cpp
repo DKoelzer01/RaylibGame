@@ -753,7 +753,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     return h;
 }
 
-void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata) {
+void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata, const std::function<bool(const PlanetErosion::Pond&)>& pondKeep) {
     gBakeProgress.store(0.0f, std::memory_order_relaxed);
     struct BakingFlag { BakingFlag() { gBaking.store(true); ++gBakes; } ~BakingFlag() { gBaking.store(false); } } baking; // the loading screen tells a bake from a cache read (#505)
     paramsKey = ErosionParamsKey(p);
@@ -1076,6 +1076,11 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     if (fe > 0 && !BakeRiversOld()) routeFinal(T); // #547: drainage and channels on the final terrain
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
+    if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
+        std::vector<Pond> kept;
+        for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
+        pondList.swap(kept);
+    }
     computeHash();
     buildSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     {   // #605: where the time went (wall seconds; the faces' parts are summed over the faces = thread seconds)
@@ -2071,21 +2076,20 @@ TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
     PlanetErosion_ResetAbort();
 }
 
-// #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
-// ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
+// #2300: the biome pond share (#1990) is applied inside the bake (#2526) and then the bake is saved. The hash covers
+// the ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
 TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
     const float R = 3000.0f;
     const ErosionParams p;
     PlanetErosion b;
     // Bumpy land (noise ~170 m across, 80 m tall) whose small basins the refinement leaves closed, as ponds (5 of them);
     // the sea in the south gives the routing its outlets (with none it floods nothing).
-    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2);
-    ASSERT_TRUE(b.ready());
-    const size_t before = b.ponds().size();
-    ASSERT_GE(before, 2u) << "the test planet needs ponds to trim";
+    size_t seen = 0;
     int k = 0;
-    b.keepPonds([&k](const PlanetErosion::Pond&) { return (k++ & 1) == 0; });
-    ASSERT_LT(b.ponds().size(), before);
+    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2, StrataFn(), [&](const PlanetErosion::Pond&) { ++seen; return (k++ & 1) == 0; });
+    ASSERT_TRUE(b.ready());
+    ASSERT_GE(seen, 2u) << "the test planet needs ponds to trim";
+    ASSERT_LT(b.ponds().size(), seen);
     const std::string path = ::testing::TempDir() + "test-2300.erosion";
     ASSERT_TRUE(b.save(path));
     PlanetErosion c;

@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include "dvec3.h"
 #include "voxel.h"
@@ -30,11 +31,41 @@ extern bool foliageEnabled;  // draw foliage (bench: --no-foliage)
 
 void ScatterGrass(const DensityField& field, ChunkMeshData& out); // worker thread
 
+// (#3564) One blocker set with an incremental base: base is shared and never mutated (published snapshots keep
+// reading it), delta holds the edits since the base (1 = present, 0 = removed), nAdded counts live inserts.
+// count/empty/insert keep their std::unordered_set meaning: empty() never returns true while count() is true
+// somewhere; it may return false while the set is logically empty, which the readers gate on.
+struct GrassCellSet {
+    std::shared_ptr<const std::unordered_set<Int3>> base;
+    std::unordered_map<Int3, char> delta;
+    int nAdded = 0;
+    bool count(const Int3& c) const {
+        const auto it = delta.find(c);
+        if (it != delta.end()) return it->second != 0;
+        return base && base->count(c) != 0;
+    }
+    bool empty() const { return nAdded == 0 && (!base || base->empty()); }
+    void insert(const Int3& c) { delta[c] = 1; ++nAdded; }
+    void set(const Int3& c, bool present) {
+        const auto it = delta.find(c);
+        const bool was = it != delta.end() ? it->second != 0 : (base && base->count(c) != 0);
+        delta[c] = present ? 1 : 0;
+        if (present && !was) ++nAdded;
+        if (!present && was) --nAdded;
+    }
+    void compact() { // fold the delta into a fresh base object; the old base stays untouched
+        if (delta.empty()) return;
+        auto b = std::make_shared<std::unordered_set<Int3>>(base ? *base : std::unordered_set<Int3>());
+        for (const auto& kv : delta) { if (kv.second) b->insert(kv.first); else b->erase(kv.first); }
+        base = b; delta.clear(); nAdded = 0;
+    }
+};
+
 // #830: no grass in the cells of placed parts (a bed, a floor, a machine). A body's snapshot of its plots (frame and occupied
 // cells, plot space), swapped whole on the main thread when parts change and read by ScatterGrass on the workers.
-struct GrassBlockPlot { DVec3 origin{}; Vector3 east{}, up{}, north{}; float radius = 0.0f; std::unordered_set<Int3> cells;
-                        std::unordered_set<Int3> solid;  // (#908) solid: building blocks (not glass, not small parts): they shade the ground under them
-                        std::unordered_set<Int3> full; }; // (#1773) the solid cells a block fills whole: the water mesh stays out of them
+struct GrassBlockPlot { DVec3 origin{}; Vector3 east{}, up{}, north{}; float radius = 0.0f; GrassCellSet cells;
+                        GrassCellSet solid;  // (#908) solid: building blocks (not glass, not small parts): they shade the ground under them
+                        GrassCellSet full; }; // (#1773) the solid cells a block fills whole: the water mesh stays out of them
 using GrassBlockers = std::vector<GrassBlockPlot>;
 void Grass_SetBlockers(const DensityField* field, std::shared_ptr<const GrassBlockers> blockers);
 std::shared_ptr<const GrassBlockers> Grass_BlockersOf(const DensityField* field); // (#908) the chunk builder's sky probe reads it too

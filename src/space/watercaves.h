@@ -6,7 +6,7 @@
 //    times the share of its natural flow still in it: a diverted river goes quiet, #656);
 //  - simulated water (dug channels, pours, released reaches): its flow (Fluid::FlowAt) on an 8 m grid around the listener;
 //  - waterfalls: their own emitters at the pool (waterfalls.cpp), by the fall's power;
-//  - caves: drips from the ceiling underground, wind at the cave mouths near you, a deep rumble under volcanoes;
+//  - caves: drips from the ceiling underground, wind at the cave mouths near you, a deep rumble under volcanoes, a stream in the wet passages near you (#1357);
 //  (the sea's surf is the shore bed, soundscape.cpp; reverb by enclosure is Steam Audio's, #1294.)
 // Audio v2 only.
 
@@ -20,6 +20,8 @@ float WaterCaves_RiverLoudness(float halfWidth, float depth, float slope, float 
 float WaterCaves_FlowLoudness(float discharge);
 // Seconds to the next cave drip at this depth below the surface (m; deeper caves drip more, up to a point).
 float WaterCaves_DripInterval(float depth, float random01);
+// 0..1: a stream in a wet cave passage (#1357): its radius (m), wetness (0-1) and the listener's distance to it (m).
+float WaterCaves_StreamLoudness(float radius, float wetness, float dist);
 
 void WaterCaves_Update(Scene& world, float dt);   // once a frame (v2)
 void WaterCaves_Reset();                          // a new or unloaded world: drop the emitters
