@@ -945,7 +945,7 @@ TEST(IpbfSceneE, CostKnobsDynamics) {
     SceneEDyn("search 3 + xsph fused + lanes", f, &js4);
 }
 
-// (defaults) scene E 20 s on LegacyConfig: pass i's hash 436a04f9e0bd186d (the sorted runs, search 3 and the grid-walk XSPH must not
+// (defaults) scene E 21 s (HeadToHead's end state) on LegacyConfig: pass i's hash 436a04f9e0bd186d (the sorted runs, search 3 and the grid-walk XSPH must not
 // change it), equal on 4 and 8 threads.
 TEST(IpbfSceneE, HeadToHeadLegacy) {
     JobSystem js4(4), js8(8);
@@ -954,7 +954,7 @@ TEST(IpbfSceneE, HeadToHeadLegacy) {
     for (JobSystem* js : { &js4, &js8 }) {
         SceneE e(LegacyConfig());
         e.s.setJobs(js);
-        for (int t = 0; t < 20 * 60; ++t) e.step();
+        for (int t = 0; t < 21 * 60; ++t) e.step(); // HeadToHead's 20 s + its 60 timed steps
         EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count());
         h[r++] = e.s.hash();
     }
