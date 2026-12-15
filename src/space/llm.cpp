@@ -491,6 +491,13 @@ void Llm_Cancel(LlmRequestId id) {
     }
 }
 
+// Hold a streamed partial back after the last whitespace so a word split across partial
+// boundaries never reaches the player before TextSafe's fence can match it (#3104).
+static std::string FencePartial(const std::string& s) {
+    const size_t last = s.find_last_of(" \t\n");
+    return last == std::string::npos ? std::string() : s.substr(0, last + 1);
+}
+
 void Llm_Pump() {
     const double now = SteadyNowSec();
 
@@ -561,7 +568,7 @@ void Llm_Pump() {
 
         if (!done) {
             // Not done, not expired: keep it.
-            if (!partial.empty() && partial != it->lastPartial && it->onPartial) { const std::string f = TextSafe_FilterModelOutput(partial); it->lastPartial = f; partials.emplace_back(it->onPartial, f); }
+            if (it->onPartial) { const std::string cut = FencePartial(partial); if (!cut.empty() && cut != it->lastPartial) { const std::string f = TextSafe_FilterModelOutput(cut); it->lastPartial = f; partials.emplace_back(it->onPartial, f); } }
             ++it;
             continue;
         }
@@ -1263,6 +1270,15 @@ TEST(Llm, PartialNeverFiresAfterCancel) {
 
     EXPECT_FALSE(partialFired);
     EXPECT_FALSE(fired);
+}
+
+// #3104: a streamed partial is held after the last whitespace; the trailing incomplete word waits.
+TEST(Llm, PartialHoldsTrailingWord) {
+    EXPECT_EQ(FencePartial("offer calm\nTwo eggs"), "offer calm\nTwo ");
+    EXPECT_EQ(FencePartial("offer calm\nTwo eggs for"), "offer calm\nTwo eggs ");
+    EXPECT_EQ(FencePartial("offer calm\n"), "offer calm\n");
+    EXPECT_EQ(FencePartial("word"), "");
+    EXPECT_EQ(FencePartial(""), "");
 }
 
 // #3104: the warm-up thread loads the engine model in the background, so the gate plus the weights is enough.
