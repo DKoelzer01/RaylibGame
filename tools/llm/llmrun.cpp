@@ -13,6 +13,7 @@
 #include "llm/llm_pool.h"
 #include "llm/llm_sched.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_trainfit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +38,7 @@ void Usage() {
     // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
     // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
     std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
+    std::fprintf(stderr, "       llmrun train --model <model.rbm> --data <file.jsonl> --out <adapter.rba> [--rank N=8] [--epochs N=1] [--lr F=1e-4] [--seed N=1] [--max-examples N=0] [--max-seq N=0] [--scale F=0]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
@@ -488,6 +490,51 @@ int ServeBench(const std::string& path, uint32_t requests, uint32_t maxNew, uint
     }
     std::printf("servebench total_ms=%.1f tok=%u tok_s=%.2f\n", totalMs, totalTokens,
                 totalMs > 0.0 ? static_cast<double>(totalTokens) / (totalMs / 1000.0) : 0.0);
+    return 0;
+}
+
+// #3205: fit a LoRA adapter on a wire2 JSONL file and write the .rba bytes.
+int Train(const std::string& modelPath, const std::string& dataPath, const std::string& outPath, LlmTrainFitOptions opt) {
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile f;
+    if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTokenizer tok;
+    if (!Tok_Load(f, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmModel model;
+    if (!Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTrainFitReport rep;
+    std::vector<uint8_t> rba;
+    if (!LlmTrainFit(model, tok, dataPath, opt, &rep, &rba, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        std::fprintf(stderr, "llmrun: cannot write %s\n", outPath.c_str());
+        return 1;
+    }
+    out.write(reinterpret_cast<const char*>(rba.data()), static_cast<std::streamsize>(rba.size()));
+    out.close();
+    if (!out) {
+        std::fprintf(stderr, "llmrun: cannot write %s\n", outPath.c_str());
+        return 1;
+    }
+    std::printf("loaded %zu skippedBad %zu skippedLong %zu trained %zu firstLoss %.6f lastLoss %.6f -> %s (%zu bytes)\n",
+                rep.loaded, rep.skippedBad, rep.skippedLong, rep.trained, rep.firstLoss, rep.lastLoss, outPath.c_str(), rba.size());
     return 0;
 }
 
@@ -1289,6 +1336,57 @@ int main(int argc, char** argv) {
         }
         bool parseSpecial = (argc == 5 && std::strcmp(argv[4], "special") == 0);
         return Tokenize(argv[2], argv[3], parseSpecial);
+    }
+    if (cmd == "train") {
+        std::string modelPath, dataPath, outPath;
+        LlmTrainFitOptions opt;
+        auto parseF = [](const char* s, float* out) -> bool {
+            char* end = nullptr;
+            const float v = std::strtof(s, &end);
+            if (end == s || *end != '\0') return false;
+            *out = v;
+            return true;
+        };
+        size_t sz = 0;
+        int i = 2;
+        while (i < argc) {
+            const std::string arg = argv[i];
+            if (arg == "--model") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                modelPath = argv[++i]; i += 2;
+            } else if (arg == "--data") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                dataPath = argv[++i]; i += 2;
+            } else if (arg == "--out") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                outPath = argv[++i]; i += 2;
+            } else if (arg == "--rank") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz) || sz == 0 || sz > 256) { Usage(); return 2; }
+                opt.rank = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--epochs") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz) || sz == 0) { Usage(); return 2; }
+                opt.epochs = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--lr") {
+                if (i + 1 >= argc || !parseF(argv[i + 1], &opt.lr) || !(opt.lr > 0.0f)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--seed") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.seed = static_cast<uint64_t>(sz); i += 2;
+            } else if (arg == "--max-examples") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.maxExamples = sz; i += 2;
+            } else if (arg == "--max-seq") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.maxSeq = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--scale") {
+                if (i + 1 >= argc || !parseF(argv[i + 1], &opt.scale) || opt.scale < 0.0f) { Usage(); return 2; }
+                i += 2;
+            } else {
+                Usage(); return 2;
+            }
+        }
+        if (modelPath.empty() || dataPath.empty() || outPath.empty()) { Usage(); return 2; }
+        return Train(modelPath, dataPath, outPath, opt);
     }
     if (cmd == "selftest") {
         if (argc != 2) {
