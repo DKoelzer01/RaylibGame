@@ -1620,3 +1620,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   ("Local review override: <chunk>: <reason>"), so the Claude reviewer has to answer the flag in writing. Why: in the
   48 h before this ruling, 39 of 49 batches flagged "wrong" were applied anyway and 17 merged, some with real defects.
   False alarms, such as a line-wrap difference, cost one override sentence.
+
+## Hybrid water: automatic 2D/3D switching (user, 2026-12-15, #4176; design `Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md`)
+- **Blasts and edits switch first, then apply 4 ticks later:** an edit or explosion near water promotes its tiles to 3D
+  when the command arrives and applies 4 ticks (100 ms) later, using the lockstep input delay, so the new 3D water
+  settles out of sight.
+- **Coarse first seconds are acceptable:** in a griefer-scale event (such as a 20 m dam breach) the first ~3 s may use
+  coarse 0.5-1 m particles, with mass and timing exact. The sim keeps real time instead of falling behind.
+- **Floating budget split, 8 ms in total:** all water stays within 8 ms per tick at -O3 on the 4c/8t floor. Particles
+  get 8 ms minus the measured 2D cost of the tick, with a 4 ms floor. This replaces a fixed 5 ms particle share.
+- **Caves are layered 2D by default:** flooded and steady caves are 2D columns with layers under the roof. Only falling
+  or splashing water under a roof is promoted to 3D.
