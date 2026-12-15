@@ -1,7 +1,7 @@
 // water/swe-bench-d (#4176 scenes A-D): the S0 shallow-water kernel (swe.h) on seed 42's river. Finds a river near the
 // start as --test-dam does (a small river, half-width 3-12 m, 1.5 m+ deep; one in a valley preferred: run with
 // RAYLIBGAME_EROSION=1, which the scenario sets), samples 320 x 320 columns of 1 m along it from the planet field (bed:
-// the field's elevation; level: its generated river level where the river source covers the column) and builds
+// the field's elevation; level: the nearest river centreline's level, inside its channel only) and builds
 //   A the reach (swe_reach.h MakeSceneA: the discharge in at the upstream edge by Manning over the channel),
 //   B the 50 m reservoir at 2 m^3/s, C the reach with a dam 0.8 m over the level 80 m downstream of the middle,
 // then D: steps all three together for 10 s on 1, 4 and 8 threads (fresh each time) and reports ms per 25 ms tick
@@ -95,8 +95,11 @@ SCENARIO("water/swe-bench-d") {
                 const Vector3 d = off(off(dir, dn, i + 0.5f - kN * 0.5f), sd, j + 0.5f - kN * 0.5f);
                 const size_t k = (size_t)j * kN + i;
                 bed[k] = pf->elevation(d);
-                const PlanetField::WaterSource ws = pf->waterSourceAt(d);
-                lvl[k] = ws.kind == 1 && ws.level > bed[k] ? ws.level : -1e30;
+                // Pass d: the level of the river centreline nearest, inside its channel only (dist < halfWidth).
+                // waterSourceAt's levels off the channel (its bank fade, other sources) are no free surface: A popped
+                // 2.11 m in its first 2 s from them (pass c).
+                const RiverNetwork::Hit h = net->nearest(d, 64.0f);
+                lvl[k] = h.found && h.dist < h.halfWidth && h.level > bed[k] ? h.level : -1e30;
                 if (lvl[k] > -1e29) ++wet;
                 lo = std::min(lo, bed[k]);
             }

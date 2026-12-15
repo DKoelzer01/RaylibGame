@@ -645,6 +645,11 @@ TEST(SweScenes, F_RiverIntoCave) {
                 qSrc, Mm(MeanStepUm(*sc)), Mm(MeanStepUm(*sc, true)), Mm(sc->worstStepUm), (long long)sc->worstLedger);
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(tFull, 0) << "the cave fills";
+    // Pass d (#4176): a weir estimate for the 2 x 2 m sinkhole (critical flow over its 8 m rim at ~0.3 m of head,
+    // sqrt(g) (2/3 0.3)^1.5 8 = 2.2 m^3/s) says it swallows the whole 1 m^3/s river: ~100 s after the ~25-30 s the
+    // river takes to arrive. Pass 4's Laplacian slab mix (a 2.5 m^2/s viscosity) slowed it to 268 s; without any mix
+    // 197 s; the biharmonic mix 228 s. What remains is the model's bypass over the hole, not the damping.
+    EXPECT_LT(tFull, 240) << "the slab mix must not brake the river's turn into the hole";
     EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "then the river flows on";
     // Gate 1 cm: 1.6 mm (pass 4; was 13.8 mm, the 2D side above the box at both seams with a seiche of up to 27 cm
     // passing through: the box's slab ran an odd-even slosh of its own, which the sideways mix of slabs now damps).
