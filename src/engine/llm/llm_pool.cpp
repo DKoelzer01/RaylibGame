@@ -2,8 +2,10 @@
 
 #include "llm/llm_kernels.h"
 #include "llm/llm_quant.h"
+#include "utils/cputhreads.h"
 
 #include <algorithm>
+#include <mutex>
 #include <vector>
 
 #ifdef _WIN32
@@ -209,6 +211,31 @@ void Llm_MatVecPool(LlmPool* pool, const LlmMat& w, const float* x, float* y) {
         MatVecPoolCtx ctx{ &w, blocks.data(), y };
         pool->ParallelRows(w.rows, 16, MatVecPoolRowFn, &ctx);
     }
+}
+
+namespace {
+std::once_flag g_sharedPoolOnce;
+LlmPool* g_sharedPool = nullptr;
+int g_sharedPoolThreadOverride = 0;
+}
+
+void Llm_SharedPoolSetThreadsForTests(int totalThreads) { g_sharedPoolThreadOverride = totalThreads; }
+
+LlmPool* Llm_SharedPool() {
+    std::call_once(g_sharedPoolOnce, [] {
+        // Total threads INCLUDING the caller. CpuThreads() is the project-wide cap (#4052);
+        // minus 2 leaves cores for the render and main threads.
+        int threads = g_sharedPoolThreadOverride;
+        if (threads == 0) threads = CpuThreads() - 2;
+        threads = std::clamp(threads, 1, 6);
+        // Workers = threads - 1: 0 or 1 workers is not worth parallelising, nullptr keeps serial.
+        if (threads <= 2) return;
+        LlmPool* pool = new LlmPool();  // leaked: no Stop() at exit, see header comment
+        if (!pool->Start(threads)) { delete pool; return; }
+        pool->SetPriority(kLlmPrioLowest);
+        g_sharedPool = pool;
+    });
+    return g_sharedPool;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
