@@ -241,12 +241,24 @@ bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, cons
 
 // #3213: the release-build weights-manifest gate as a pure function: "" = the engine path may proceed
 // (dev builds and the bypass RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 always; on release builds without bypass
-// the manifest must be present, name a base file, and that file must exist). Not wired into any load path yet.
+// the manifest must be present, name a base file, and that file must exist).
 std::string WeightsInstallError(bool releaseBuild, bool bypass, bool manifestPresent, bool baseNamed, bool baseFilePresent) {
     if (!releaseBuild || bypass) return "";
     if (!manifestPresent || !baseNamed) return "install error: models/manifest.txt missing or does not name a base file";
     if (!baseFilePresent) return "install error: base weights file named by the manifest is missing";
     return "";
+}
+
+#ifdef RAYLIBGAME_RELEASE_BUILD
+constexpr bool kReleaseBuild = true;
+#else
+constexpr bool kReleaseBuild = false;
+#endif
+// Dev bypass, read once: RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1.
+bool WeightsBypass() {
+    const char* v = std::getenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
+    static const bool once = v != nullptr && std::strcmp(v, "1") == 0;
+    return once;
 }
 
 // Load the manifest's base file (else the first sorted models/*.rbm): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
@@ -257,8 +269,10 @@ bool LlmEngineLoad(std::string* err) {
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
     const AiManifestEntry* base = nullptr;   // #3213: the manifest's "base" line names the exact weights file
+    bool manifestPresent = false;
     {
         std::ifstream mf("models/manifest.txt");
+        manifestPresent = mf.good();
         if (mf) {
             const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
             AiManifest m;
@@ -301,6 +315,10 @@ bool LlmEngineLoad(std::string* err) {
         std::sort(names.begin(), names.end());
         path = "models/" + names.front();
     }
+    bool baseFilePresent = false;
+    { std::ifstream bf(path); baseFilePresent = bf.good(); }
+    const std::string installErr = WeightsInstallError(kReleaseBuild, WeightsBypass(), manifestPresent, base != nullptr, baseFilePresent);
+    if (!installErr.empty()) { *err = installErr; return false; }
     if (!Rbm_ReadFile(path.c_str(), &em.bytes, err)) return false;
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
@@ -671,7 +689,12 @@ bool Llm_WeightsStatus(std::string* out) {
     std::sort(names.begin(), names.end());
     const std::string first = names.front();
     std::ifstream mf("models/manifest.txt");
-    if (!mf) { *out = "weights: models/" + first + ", no manifest"; return true; }
+    if (!mf) {
+        const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), false, false, false);
+        if (!ie.empty()) { *out = ie; return false; }
+        *out = "weights: models/" + first + ", no manifest";
+        return true;
+    }
     const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
     AiManifest m;
     std::string err;
@@ -679,6 +702,11 @@ bool Llm_WeightsStatus(std::string* out) {
     AiManifest core;
     for (const AiManifestEntry& entry : m.entries) if (entry.kind != "adapter") core.entries.push_back(entry);
     if (!AiManifest_Verify("models", core, err)) { *out = "weights: " + err; return false; }
+    const AiManifestEntry* baseE = AiManifest_Base(m);
+    bool baseFilePresent = false;
+    if (baseE != nullptr) { std::ifstream bf(std::string("models/") + baseE->path); baseFilePresent = bf.good(); }
+    const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), true, baseE != nullptr, baseFilePresent);
+    if (!ie.empty()) { *out = ie; return false; }
     *out = "weights: models/" + first + ", manifest ok";
     return true;
 }
@@ -1103,6 +1131,37 @@ TEST(Llm, WeightsInstallErrorTruthTable) {
     EXPECT_EQ(WeightsInstallError(true, false, false, false, true), "install error: models/manifest.txt missing or does not name a base file");
     EXPECT_EQ(WeightsInstallError(true, false, true, false, true), "install error: models/manifest.txt missing or does not name a base file");
     EXPECT_EQ(WeightsInstallError(true, false, true, true, false), "install error: base weights file named by the manifest is missing");
+}
+
+// #3213: the bypass env must not change dev strings; the release path cannot be toggled at runtime.
+TEST(Llm, WeightsStatusBypassDevUnchanged) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1");
+#else
+    setenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1", 1);
+#endif
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=");
+#else
+    unsetenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
+#endif
 }
 
 // Runs before the Engine* tests because the engine-model cache is process-wide and the first engine test pins it.
