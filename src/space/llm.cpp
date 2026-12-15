@@ -638,14 +638,18 @@ bool Llm_WeightsStatus(std::string* out) {
 
 // #3598: pre-build the shared-prefix KV entry so the first request leading with the text hits the cache instead
 // of replaying it. Mirrors LlmEngineRun's cache path (same tokenization, key, build, 1024-token cap, 8-entry
-// eviction), keyed on the base model with no adapter. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
+// eviction), keyed on the base model and the adapterClass adapter (null when the class is empty or not loaded),
+// mirroring LlmEngineRun. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
 // empty or under the floor, the build fails, or no model is loaded - the request then builds inline.
 // Serializes with requests on g_engineMu: call off the game thread.
-void LlmEngineWarmPrefix(const std::string& prefixText) {
+void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapterClass) {
     std::lock_guard<std::mutex> lock(g_engineMu);
     if (!EnginePrefixEnabled() || prefixText.empty()) return;
     EngineModel& em = LlmEngineModel();
     if (!em.loaded) return;
+    const LlmAdapter* ad = nullptr;
+    const auto ait = em.adapters.find(adapterClass);
+    if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
     std::vector<LlmChatMessage> sys;
     sys.push_back({"system", prefixText});
     std::vector<int32_t> ids;
@@ -653,10 +657,10 @@ void LlmEngineWarmPrefix(const std::string& prefixText) {
     if (ids.size() < 3) return;
     ids.resize(ids.size() - 2);   // strict prefix: drop the "<|im_end|>" and "\n" end tokens
     if (ids.size() < 16) return;  // EngineSplitPrefix's 16-token floor
-    const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, nullptr, ids);
+    const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, ids);
     if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
-    if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, nullptr, ids, pre.get())) return;
+    if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, ids, pre.get())) return;
     if (ids.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};
     while (em.prefixes.size() > 8) {   // evict the smallest insertion seq, same loop as LlmEngineRun
         auto oldest = em.prefixes.begin();
@@ -685,7 +689,7 @@ void Llm_WarmUp() {
                 return;
             }
         }
-        LlmEngineWarmPrefix(Trader_SharedPrefixText());
+        LlmEngineWarmPrefix(Trader_SharedPrefixText(), "trader");
     }).detach();
 }
 
@@ -1867,6 +1871,47 @@ TEST(Llm, EngineWarmPrefixEntryReusedByRun) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     LlmEngineWarmPrefix(shared);
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 0u);
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// The warm entry is keyed on the request's adapter class, so a trader-class warm entry is hit by the first
+// trader request instead of rebuilt inline (#3598).
+TEST(Llm, WarmPrefixHitsWithAdapter) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    const std::string shared = "You are a trader of the skyport.";
+    LlmRequest r;
+    r.persona = shared + " Brann, western gate.";
+    r.sharedPrefix = shared;
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    // (1) Cold: the trader request builds the entry inline under the adapter's key.
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyCold;
+    ASSERT_TRUE(LlmEngineRun(r, &replyCold, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // (2) Warm: the trader-class warm call builds the same entry before any request.
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmEngineWarmPrefix(shared, "trader");
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // (3) The first trader request hits the warm entry: the same reply, still one entry.
+    std::string replyWarm;
+    ASSERT_TRUE(LlmEngineRun(r, &replyWarm, &err)) << err;
+    EXPECT_EQ(replyWarm, replyCold);
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // (4) Restore the environment and the tree.
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
