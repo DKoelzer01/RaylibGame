@@ -255,10 +255,13 @@ std::string Trader_SanitizePlayerLine(const std::string& line) {
 // One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
 // player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
 // the engine rejects grammar-less requests and the scripted fallback answers.
+// world (#3104): optional Scene threaded to Trader_PromptCtxFor so the [here] time/place come from
+// the world's global state; nullptr keeps the defaults.
 LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine,
                                const std::vector<TraderTurn>& history = {},
-                               int round = 0, const std::string& deal = "none") {
-    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal);
+                               int round = 0, const std::string& deal = "none",
+                               const Scene* world = nullptr) {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal, world);
     LlmRequest request;
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
@@ -741,6 +744,27 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt));
     EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
     EXPECT_NE(ra.persona, rb.persona);
+}
+
+TEST(TraderRequest, WorldSceneThreadsToPromptCtx) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    // Set the weather this test reads; reset at the end like TraderPromptCtx.FilledFromWorldHelpers.
+    Weather_CallRitual((int)WeatherKind::Rain, 30.0f);
+    Weather_Update(w, 25.0f);
+    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "Hello", {}, 0, "none", &w);
+    EXPECT_NE(r.persona.find("place: in the market, rain\n"), std::string::npos) << r.persona;
+    const std::string timeLine = "time: " + TraderHere_TimeText(WorldTime(), BodyDaySeconds(w)) + "\n";
+    EXPECT_NE(r.persona.find(timeLine), std::string::npos) << r.persona;
+    // Without a Scene: the old defaults.
+    const LlmRequest d = Trader_BuildRequest(MakeRec2(), "Hello");
+    EXPECT_NE(d.persona.find("place: the market\n"), std::string::npos) << d.persona;
+    EXPECT_NE(d.persona.find("time: day 1\n"), std::string::npos) << d.persona;
+    // sharedPrefix (fixed system text before "\n[you]\n") is identical with and without a Scene.
+    EXPECT_FALSE(r.sharedPrefix.empty());
+    EXPECT_EQ(r.sharedPrefix, d.sharedPrefix);
+    Weather_CallRitual(-1, 0.0f);
+    Weather_Force(-1);
+    Weather_Update(w, 25.0f);
 }
 
 TEST(TraderRequest, Wire2HistoryMessages) {
