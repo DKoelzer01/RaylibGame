@@ -12,7 +12,7 @@
 #   3. A new `gh project` command in tools/ (forbidden by CLAUDE.md: it burns the shared GraphQL budget): an error.
 #   4. renderOrigin (the drawing-only floating origin, Plan 11 #1412) used more in a file than tools/ci/render_origin_baseline.txt
 #      records, or in a new file: a warning (simulation reads body-local doubles). --render-origin-baseline rewrites it.
-#   5. Every scenario lands in exactly one of the two runner scenario steps (or carries a local-only tag): else an error.
+#   5. Every scenario lands in exactly one of the workflow's four `--scenario tag:...` lists (or carries a local-only tag): else an error.
 #   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
 #      two branches can't ship the same number for different wire formats.
 #   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
