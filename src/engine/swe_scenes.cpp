@@ -920,7 +920,7 @@ TEST(SweScenesAuto, E_WaterfallIntoPool) {
 // its own. The source's tile never promotes (it sits outside the boxes). Pass l (one bounding box, a study): the box took
 // in the source, which poured into a full bottom cell under metres of water, and the tiles that only filled the
 // bounding box followed it as it grew and shrank: 7.12 s between two changes of one tile. Gated: ledger 0,
-// the building's box covers the hand box at 300 s, the flood upstairs over 4.2 m.
+// the building's box covers the hand box at 300 s, the flood upstairs over 4.2 m, and (G seam pass) the flip-flop gate.
 TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     auto h = MakeAutoScene('G');
     int64_t first = -1, minGap = INT64_MAX;
@@ -1070,12 +1070,20 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     EXPECT_EQ(h->worstLedgerUm(), 0);
     EXPECT_TRUE(covered) << "the building's box covers the hand box once the flood is in the building";
     EXPECT_GT(upper, 4.2) << "the flood reaches the upper storey";
-    // Still a study (pass n), reported above, not gated: the flip-flop gate (10 s), the seam step (< 1 cm in the hand G)
-    // and inside at the outside level. Pass n numbers (sandbox -O1): over 0-240 s the shortest gap is 75.9 s (pass l: 7.12
-    // s), but after the source stops (200 s) its tile column may join a box again and tile (0, 0) changes twice within
-    // 3.77 s; and the building's box changes 23 times in 240-400 s: when a held box shrinks, the 2D-3D seam it leaves
-    // steps ~0.5 m (K1) within seconds and the box grows back (seam step 268.5 mm, worst still interval of 10 s or more).
-    if (minGap < 400) std::printf("[ swe auto G ] study: OVER the flip-flop gate (10 s)\n");
+    // Gate (G seam pass): no tile changes tier twice within 10 s, over the whole 400 s. Pass n: 3.77 s (tile (0, 0) after
+    // the source stopped) and the building's box changed 23 times in 240-400 s. With the probe's depth the column's
+    // volume (an underfilled cell no longer hides the water above it) and the conditional shrink (a box shrinks only if
+    // the columns it gives back stand within 1 cm of their neighbours; TierConfig::shrinkStepUm): 16.95 s, 13 changes.
+    EXPECT_GE(minGap, 400) << "flip-flop gate: 10 s between two tier changes of one tile";
+    // Still a study, reported above, not gated: the seam step (< 1 cm in the hand G) and inside at the outside level.
+    // G seam pass (sandbox -O1): worst still interval 350.9 mm (pass n 268.5). The step is not made by the demote
+    // (rebuild already gives a column its cells' total water) or the shrink (it now happens only at <= 10 mm): a box
+    // shrunk at a 1 cm step stands ~5 cm above the 2D side 18 s later and ~0.5 m 25 s later, K1 fires and it grows back.
+    // The 3D side gains water through its open lateral seam in deep water: a flat 5.2 m lake, 40 x 30, its east half a
+    // held box, a 5 cm bump on the 2D side's west edge: the box's mean level 5.215 -> 5.318 m and the 2D's 5.195 ->
+    // 5.092 m over 120 s (5.215 -> 5.241 with Config3::seamMomentum off), and the same lake all-3D (no seam) keeps a
+    // growing vertical motion (|vz| up to 6.2 m/s at 120 s). The next step is in the 3D cells' vertical dynamics in
+    // deep open water (swe3d), not in the tier switching. SWE_G_MAP=<s>,... prints the level map and a seam column.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {

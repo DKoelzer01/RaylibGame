@@ -333,9 +333,9 @@ ColumnProbe Hybrid::probe(int i, int j) const {
         if (k < kb) { hidden = true; continue; }
         // (#4176 G seam) the run is every water cell from the bed up to the first empty cell or rock, an underfilled
         // cell included: the depth is the run's volume per footprint (min(f, cap) per cell), as the 2D depth the
-        // column gets on demote. Pass n stopped at the first cell under `full` (cap less the suction limit), so under
-        // a 5 m flood one cell a few mm underfilled hid the water above it and the 3D column read up to metres low
-        // against its 2D neighbour: K1 at the seam, and a shrunk box grew back within seconds.
+        // column gets on demote. Pass n stopped at the first cell under `full` (cap less the suction limit): one cell
+        // a few mm underfilled hid the water above it from K1 and the demote tests (unit test
+        // SweHybrid.ProbeAndDemoteUseTheColumnVolume).
         if (runOpen) depth += std::min<int64_t>(f, cap);
         else if (f >= wet) hidden = true;            // water above a gap or a rock: not one run from the bed
         if (f < full && (k + 1 >= nz || cc.solid(ci, cj, k + 1) || cc.fillUm(ci, cj, k + 1) <= 0)) runOpen = false;

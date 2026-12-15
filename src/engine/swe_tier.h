@@ -50,8 +50,9 @@
 //   out within seconds (scene G: 7.12 s between two changes of one tile, against the 10 s flip-flop gate).
 // - Conditional shrink (G seam): a box whose hold ran out shrinks only if the columns it gives back would stand within
 //   TierConfig::shrinkStepUm (1 cm) of their neighbours; else it keeps its rectangle (checked again every tick). Pass n
-//   shrank regardless, the new seam stood ~0.5 m off, K1 fired and the box grew back (scene G: 23 box changes in
-//   240-400 s). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends the run).
+//   shrank regardless and the box grew back within seconds (scene G: 23 box changes in 240-400 s, 13 now; the
+//   flip-flop gate passes). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends
+//   the run), as the 2D depth a demoted column gets (its cells' total water).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
