@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <type_traits>
@@ -605,9 +606,10 @@ TEST(IpbfSolver, HashOneFourEight) {
 // kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
 constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
 // (pass k) and the sorted cell runs (search 1, now the default) on 1/4/8 threads.
+// (cost pass) and search 3 (slots + the spiky coefficient).
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4), js8(8);
-    for (int mode = 0; mode < 4; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list
+    for (int mode = 0; mode < 5; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list, 4 + coef
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
             Solver s(Tank(4, 2, 3));
             s.setSpeedKnobs(mode == 0, 0.f, 0);
@@ -860,16 +862,18 @@ TEST(IpbfTerrain, SlopedPoolContact) {
 // rise 1.07 m/s; trio 73.2%, jet 0.988, pool 1.551 m (still filling), rise 0.55 m/s.
 // At 30 s (outflow 20-30 s): defaults 97.8%, jet 0.974 (0.960-0.992), pool 1.404 m, rise 0.71 m/s; trio 96.8%, jet 0.970
 // (0.954-0.986), pool 1.569 m, rise 0.53 m/s; settled trio 94.0%, jet 0.974, pool 1.414 m, 609 settled.
-static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
+// (cost pass) tEnd / tFrom: the run's length and the outflow window's start, s; the particle ledger checked every step
+static double SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js, int tEnd = 30, int tFrom = 20) {
     SceneE e(c);
     e.s.setJobs(js);
     int64_t rem15 = 0;
-    for (int t = 0; t < 30 * 60; ++t) {
-        if (t == 20 * 60) rem15 = e.s.removed();
+    for (int t = 0; t < tEnd * 60; ++t) {
+        if (t == tFrom * 60) rem15 = e.s.removed();
         e.step();
+        if (e.s.added() - e.s.removed() != (int64_t)e.s.count()) { ADD_FAILURE() << what << ": particle ledger at step " << t; break; }
     }
     const double vol = kSpacing * kSpacing * kSpacing;
-    const double qOut = (e.s.removed() - rem15) * vol / 10.0;
+    const double qOut = (e.s.removed() - rem15) * vol / (double)(tEnd - tFrom);
     int nPool = 0;
     for (const Vec3& p : e.s.positions()) nPool += p.x >= 5.f && p.z < 4.f;
     const double pool = nPool * vol / 36.0;
@@ -883,10 +887,11 @@ static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
         const double r = -v.z / std::sqrt(2 * 9.81 * (10.25 - p.z));
         rLo = std::min(rLo, r); rHi = std::max(rHi, r); rSum += r; ++nJet;
     }
-    std::printf("[ ipbf scene E dyn ] %-28s: %d particles (%d settled); pool %.3f m; outflow 20-30 s %.3f m^3/s (%.1f%% of 3); jet %d "
+    std::printf("[ ipbf scene E dyn ] %-28s: %d particles (%d settled); pool %.3f m; outflow %d-%d s %.3f m^3/s (%.1f%% of 3); jet %d "
                 "particles, speed / free fall %.3f (%.3f .. %.3f); fastest fall %.2f m/s; fastest rise in the pool %.2f m/s; "
-                "hash %016llx\n", what, e.s.count(), e.s.settled(), pool, qOut, 100.0 * qOut / 3.0, nJet, nJet ? rSum / nJet : 0.0, rLo, rHi,
-                vMax, splash, (unsigned long long)e.s.hash());
+                "hash %016llx\n", what, e.s.count(), e.s.settled(), pool, tFrom, tEnd, qOut, 100.0 * qOut / 3.0, nJet,
+                nJet ? rSum / nJet : 0.0, rLo, rHi, vMax, splash, (unsigned long long)e.s.hash());
+    return qOut;
 }
 TEST(IpbfSceneE, DynamicsStudy) {
     JobSystem js4(4);
@@ -906,6 +911,26 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
     SolverConfig pd;
     pd.paperDamp = true; pd.dampStarRel = 0.3f;
     SceneEDyn("paper damping alone 0.3", pd, &js4);
+}
+
+// (cost pass) Report only (board 2519/2929, the blend-default check): scene E for 90 s, the outflow over 60-90 s against
+// the 3 m^3/s inflow (the check: within 2%), the defaults and the blend. CostKnobsDynamics: the cost knobs (search 3, the
+// XSPH list) against the defaults over 20-30 s.
+TEST(IpbfSceneE, BlendOutflow90s) {
+    JobSystem js4(4);
+    SolverConfig b;
+    b.blendRate = 1.f / 30;
+    const double qd = SceneEDyn("defaults, 90 s", SolverConfig{}, &js4, 90, 60);
+    const double qb = SceneEDyn("blend 0.1-0.4 1/30, 90 s", b, &js4, 90, 60);
+    std::printf("[ ipbf scene E dyn ] outflow 60-90 s against the 3 m^3/s inflow: defaults %+.2f%%, blend %+.2f%% (check: within 2%%)\n",
+                100.0 * (qd / 3.0 - 1.0), 100.0 * (qb / 3.0 - 1.0));
+}
+TEST(IpbfSceneE, CostKnobsDynamics) {
+    JobSystem js4(4);
+    SolverConfig l;
+    l.search = 3; l.xsphMode = 1;
+    SceneEDyn("defaults", SolverConfig{}, &js4);
+    SceneEDyn("search 3 + xsph list", l, &js4);
 }
 
 TEST(IpbfSceneE, HeadToHead) {
@@ -972,5 +997,103 @@ TEST(IpbfSceneE, HeadToHead) {
     rig->s.setJobs(nullptr);
     std::printf("[ ipbf scene E ] S0 (2D + 3D box) ms per 25 ms tick: 1 thread %.2f, 4 %.2f, 8 %.2f; per sim second "
                 "%.0f / %.0f / %.0f ms\n", s0[0], s0[1], s0[2], s0[0] * 40, s0[1] * 40, s0[2] * 40);
+}
+
+// ---- (cost pass, #4210 board 2929) the compact neighbour list, the folded XSPH and the 8-lane density sums ----
+
+// The cost knobs keep the solver thread-count independent (1/4/8 threads) and the particle count exact; one step of the XSPH list
+// from one state moves the positions exactly as the grid-walk XSPH does (XSPH changes velocities only).
+TEST(IpbfSolver, CostKnobsHashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    struct K { const char* what; int search, xsph; };
+    const K ks[] = { { "search 3 + xsph list", 3, 1 } };
+    uint64_t hk[1];
+    for (int q = 0; q < 1; ++q) {
+        uint64_t h[3];
+        int r = 0;
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
+            SolverConfig c;
+            c.search = ks[q].search; c.xsphMode = ks[q].xsph;
+            Solver s(Tank(4, 2, 3), c);
+            s.setJobs(js);
+            Fill(s, 0, 1.5f, 0, 2, 0, 2);
+            for (int t = 0; t < 120; ++t) s.step();
+            EXPECT_EQ(s.count(), 384);
+            EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+            h[r++] = s.hash();
+        }
+        std::printf("[ ipbf ] %-30s: dam break hash %016llx %016llx %016llx\n", ks[q].what, (unsigned long long)h[0],
+                    (unsigned long long)h[1], (unsigned long long)h[2]);
+        EXPECT_EQ(h[1], h[0]) << ks[q].what;
+        EXPECT_EQ(h[2], h[0]) << ks[q].what;
+        hk[q] = h[0];
+    }
+    EXPECT_NE(hk[0], kDamBreakBaseHash) << "the XSPH list has its own hash";
+    for (int xm = 1; xm <= 1; ++xm) {
+        Solver a(Tank(4, 2, 3));
+        a.setSearch(3, 0.f, false);
+        Fill(a, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 30; ++t) a.step();
+        Solver b = a;
+        b.setCostKnobs(xm);
+        a.step();
+        b.step();
+        ASSERT_EQ(a.count(), b.count());
+        EXPECT_EQ(std::memcmp(a.positions().data(), b.positions().data(), a.positions().size() * sizeof(Vec3)), 0) << "xsph " << xm;
+        double dv = 0, v2 = 0;
+        for (int i = 0; i < a.count(); ++i) {
+            const Vec3 e = a.velocities()[i] - b.velocities()[i];
+            dv += dot(e, e);
+            v2 += dot(a.velocities()[i], a.velocities()[i]);
+        }
+        std::printf("[ ipbf ] xsph mode %d against the grid walk after one step: rms velocity difference %.2e m/s (rms speed %.2e)\n",
+                    xm, std::sqrt(dv / a.count()), std::sqrt(v2 / a.count()));
+    }
+}
+
+// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 3 interleaved rounds of 10
+// steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
+// only (time it in a -O3 build). Search 1/2/3 end on one hash.
+TEST(IpbfBench, Cost32k) {
+    JobSystem js4(4);
+    struct V { const char* what; int search, xsph; };
+    const V vs[] = { { "base: sorted runs (search 1)", 1, 0 }, { "runs + slots (search 2)", 2, 0 },
+                     { "slots + coef (search 3)", 3, 0 }, { "s3 + xsph list (1)", 3, 1 } };
+    constexpr int nv = 4, steps = 10;
+    Solver warm = MakeBlob32k();
+    warm.setJobs(&js4);
+    for (int t = 0; t < 60; ++t) warm.step();
+    warm.setJobs(nullptr);
+    double best[nv], mb[nv];
+    StepProf bp[nv];
+    uint64_t hs[nv];
+    for (int v = 0; v < nv; ++v) best[v] = 1e30;
+    for (int round = 0; round < 3; ++round)
+        for (int v = 0; v < nv; ++v) {
+            Solver s = warm;
+            s.setSearch(vs[v].search, 0.f, false);
+            s.setCostKnobs(vs[v].xsph);
+            s.setJobs(&js4);
+            StepProf p;
+            s.setProf(&p);
+            for (int t = 0; t < steps; ++t) s.step();
+            s.setProf(nullptr);
+            s.setJobs(nullptr);
+            if (p.msTotal / p.steps < best[v]) { best[v] = p.msTotal / p.steps; bp[v] = p; }
+            hs[v] = s.hash();
+            mb[v] = s.workingSetBytes() / 1048576.0;
+            EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+        }
+    std::printf("[ ipbf cost32k ] %d particles, 4 threads\n", warm.count());
+    for (int v = 0; v < nv; ++v) {
+        const StepProf& p = bp[v];
+        const double k = 1.0 / p.steps;
+        std::printf("[ ipbf cost32k ] %-30s best %6.2f ms/step = %6.2f ms/tick; per step: guess %.2f build %.2f density %.2f "
+                    "newton %.2f velocity %.2f xsph %.2f compact %.2f; %.1f MB; hash %016llx\n", vs[v].what, best[v], 1.5 * best[v],
+                    p.msGuess * k, p.msBuild * k, p.msDensity * k, p.msNewton * k, p.msVelocity * k, p.msXsph * k,
+                    p.msCompact * k, mb[v], (unsigned long long)hs[v]);
+    }
+    EXPECT_EQ(hs[1], hs[0]);
+    EXPECT_EQ(hs[2], hs[0]) << "search 2/3 are bit-identical to search 1";
 }
 #endif // RAYLIBGAME_UNIT_TESTS

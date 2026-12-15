@@ -11,6 +11,9 @@ constexpr float kRadius = 0.5f;   // m, kernel radius = 2 * spacing
 constexpr float kRho0 = 1000.f;   // kg/m^3, rest density
 constexpr float kMass = kRho0 * kSpacing * kSpacing * kSpacing; // kg per particle
 constexpr float kDt = 1.f / 60.f; // s, sim timestep
+// the kernels' constants (folded at compile time; shared by ipbf.cpp and the lane walk in ipbf_lanes.cpp)
+constexpr float kPoly6Coef = 315.f / (64.f * 3.14159265358979323846f * (kRadius * kRadius * kRadius) * (kRadius * kRadius * kRadius) * (kRadius * kRadius * kRadius));
+constexpr float kSpikyCoef = -45.f / (3.14159265358979323846f * (kRadius * kRadius * kRadius) * (kRadius * kRadius * kRadius));
 
 struct Vec3 { float x, y, z; };
 inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -20,6 +23,9 @@ inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
 float KernelW(float r2);            // poly6 weight; r2 = squared distance in m^2
 Vec3 KernelGradW(Vec3 d, float r2); // spiky gradient (why: ipbf.cpp)
+// (cost pass, #4210) the spiky gradient's scalar: KernelGradW(d, r2) == d * KernelGradCoef(r2) bit for bit when
+// 0 < r2 < kRadius^2 ({0, 0, 0} otherwise), so a neighbour list can store the coefficient (4 B) instead of the vector
+float KernelGradCoef(float r2);
 
 // Uniform grid, cell size kRadius. Build: serial stable counting sort. ForEachNeighbour: 27-cell
 // stencil, fixed order (dz, dy, dx loops outer to inner, each -1..1 ascending), ascending index

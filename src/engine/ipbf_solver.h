@@ -118,7 +118,15 @@ struct SolverConfig {
     // them (O(n) memory). The same candidates in the same order with the same arithmetic: bit-identical to 0 (hashes
     // pinned). 2: runs, and the density pass keeps each particle's neighbour slots (4 B each) for Gauss-Newton (no second
     // candidate scan; still bit-identical). Ignored with skin > 0.
+    // (cost pass, #4210) 3: runs, and the density pass keeps each neighbour's slot (uint32) and its spiky gradient
+    // coefficient (KernelGradCoef, 4 B): Gauss-Newton forms grad W = d * coef with no sqrt or division (8 B per neighbour,
+    // half the pass g cache; still bit-identical to 0). With gradPoly6 it is search 2.
     int search = 1;
+    // (cost pass) the XSPH pass. 0: a grid build and stencil walk at the final positions (pinned hashes). With search 2/3
+    // (and no skin, sleep, settle or deep iterations; else 0): 1 the last density walk's list at the final positions (no
+    // grid build or candidate scan; a pair that came within kRadius in the last iteration is missed). Positions are
+    // bit-identical to 0; velocities are not (own hashes, thread-count independent: Jacobi, fixed list order).
+    int xsphMode = 0;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
     // reorder): a max over particles, so the trigger is thread-count independent. Own hashes (the skin's sum order).
@@ -144,6 +152,7 @@ public:
     // (pass g) the speed knobs only (nbrCache, skin, reorderEvery): the A/B bench switches them on a copied state
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
+    void setCostKnobs(int xsphMode) { cfg_.xsphMode = xsphMode; } // (cost pass)
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
@@ -202,7 +211,10 @@ private:
     std::vector<float> cS_, cpS_, rhoS_, calmW_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
-    std::vector<std::vector<int>> nbs_; // (pass k, search 2) per-part neighbour slots
+    std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
+    std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
+    std::vector<float> mrS_;                 // (cost pass, xsphMode 1) m / rho by slot
+    std::vector<Vec3> xF_;                   // (cost pass) final x by slot
     bool skinValid_ = false;
     int64_t skinBuilds_ = 0;
     std::vector<uint64_t> keys_;
