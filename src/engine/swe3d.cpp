@@ -609,9 +609,13 @@ void Cells::passLimit(int j) {
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)(((i128)T * pN[q][g]) / have);
     };
-    // Between two full, supported cells (enclosed or deep water): a conservative exchange of 1/16 of their velocity
-    // difference per substep. Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the
-    // face-mean forces; this damps it, and stands in for friction in pipes and tunnels.
+    // Between two full, supported cells (enclosed or deep water), and sideways between any two supported wet cells
+    // (slabs too): a conservative exchange of 1/16 of their velocity difference per substep, weighted by the smaller
+    // fill. Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the face-mean forces;
+    // this damps it, and stands in for friction in pipes and tunnels. Without it on slabs (pass 4, #4176) a steady
+    // 0.28 m river in a 3D-only channel ran a self-sustained odd-even slosh of 8 cm rms in its levels and 0.46 m/s in its
+    // velocities (Swe3Channel.SlabFlowSmooth), and scene F's seam stood 13.8 mm high. Vertically only full cells mix (a
+    // slab over falling water or air must not be dragged).
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c], lo = sideways ? 1 : cap - tension;
@@ -1079,7 +1083,7 @@ TEST(Swe3Friction, ManningDecay) {
 // Pass 4 (#4176 scene F): steady flow in a 3D-only channel of partly filled cells (a slab on a flat floor, no seam). A
 // source at the west end, a sink at the east end, 0.125 m^3/s per metre of width (scene F's river). The slab must run
 // smooth: no standing checkerboard in its levels (odd-even mode) and no slosh in time once steady. Reads the middle
-// row over 200-400 s: the time-mean odd-even level wiggle |f[i-1] - 2 f[i] + f[i+1]| / 4 and the time-rms of the levels.
+// row over 200-400 s: the odd-even level wiggle |f[i-1] - 2 f[i] + f[i+1]| / 4 and the time-rms of levels and velocities.
 TEST(Swe3Channel, SlabFlowSmooth) {
     const int nx = 40, ny = 8;
     Cells c(C3(nx, ny, 1));
@@ -1094,15 +1098,6 @@ TEST(Swe3Channel, SlabFlowSmooth) {
     int n = 0;
     for (int t = 0; t < 400 * 40; ++t) {
         c.step(25000);
-        if (std::getenv("SWE_SCENE_DEBUG") && t >= 300 * 40 && t < 300 * 40 + 200 && t % 4 == 0) {
-            std::printf("  t %.2f h:", c.timeUs() * 1e-6);
-            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.fillUm(i, j, 0) * 1e-3));
-            std::printf("\n  t %.2f u:", c.timeUs() * 1e-6);
-            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.velE9(i, j, 0, 0) * 1e-7));
-            std::printf("\n  t %.2f v:", c.timeUs() * 1e-6);
-            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.velE9(i, j, 0, 1) * 1e-7));
-            std::printf("\n");
-        }
         if (t < 200 * 40) continue;
         ++n;
         for (int i = i0; i < i1; ++i) {
@@ -1123,6 +1118,10 @@ TEST(Swe3Channel, SlabFlowSmooth) {
     std::printf("[ swe3 ] channel slab: depth %.4f m at x %d, %.4f at x %d, u %.3f m/s mid; level rms in time %.2f mm, "
                 "velocity rms %.3f m/s, odd-even wiggle %.2f mm instantaneous, %.2f mm in the time mean\n",
                 sum[i0] / n, i0, sum[i1 - 1] / n, i1 - 1, vsum[nx / 2] / n, rms * 1e3, vrms, wiggle * 1e3, meanWig * 1e3);
+    // before pass 4 (no sideways mix on slabs): level rms 86 mm, velocity rms 0.46 m/s, wiggle 31 mm / 3.4 mm
+    EXPECT_LT(rms, 0.002) << "a steady river does not slosh";
+    EXPECT_LT(vrms, 0.01);
+    EXPECT_LT(wiggle, 0.001) << "no odd-even mode in the slab's levels";
     if (std::getenv("SWE_SCENE_DEBUG"))
         for (int i = i0; i < i1; ++i)
             std::printf("  x %2d: h %.4f (rms %.2f mm) u %.3f\n", i, sum[i] / n,
