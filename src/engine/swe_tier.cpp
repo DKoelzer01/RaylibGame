@@ -78,7 +78,8 @@ TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P) {
 
     // ---- faces: K1, G2, K2 and the per-face demote conditions ----
     auto face = [&](const ColumnProbe& a, const ColumnProbe& b, int64_t ua, int64_t ub, int ta, int tb) {
-        const bool wa = a.depthUm >= cfg.wetUm, wb = b.depthUm >= cfg.wetUm, src = a.source || b.source;
+        const bool wa = a.depthUm >= cfg.wetUm, wb = b.depthUm >= cfg.wetUm, src = a.source || b.source ||
+                   a.surfUm() >= a.lidUm || b.surfUm() >= b.lidUm; // at its lid a column's level is a head (G1 sees it)
         if (wa && wb && !src) {
             const int64_t de = Abs64(a.surfUm() - b.surfUm());
             if (de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
