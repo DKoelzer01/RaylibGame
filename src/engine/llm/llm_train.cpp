@@ -399,14 +399,8 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     TrainRmsNormGrad(ph, layer.ffnNorm.data(), H, m.eps, dxf.data(), dx, nullptr);
 }
 
-#ifdef RAYLIBGAME_UNIT_TESTS
-// ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
-#include <gtest/gtest.h>
-#include "llm/llm_convert.h"
-#include "llm/llm_lora.h"
-
 // In-place transpose of Llm_Rope (llm_model.cpp:113-131): backward = forward rotation with s negated.
-static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
+[[maybe_unused]] static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
     const uint32_t half = headDim / 2;
     for (uint32_t i = 0; i < half; ++i) {
         const float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
@@ -423,11 +417,17 @@ static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, 
 }
 
 // Backward of Llm_Softmax (llm_model.cpp:133-146) for one row; dS is written, not accumulated.
-static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_t n) {
+[[maybe_unused]] static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_t n) {
     float dot = 0.0f;
     for (uint32_t i = 0; i < n; ++i) dot += p[i] * dP[i];
     for (uint32_t i = 0; i < n; ++i) dS[i] = p[i] * (dP[i] - dot);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
+#include <gtest/gtest.h>
+#include "llm/llm_convert.h"
+#include "llm/llm_lora.h"
 
 // Backward of one layer's attention half (forward lines 187-255); hRow is the raw residual row h at position t,
 // the attn-norm input the cache does not store.
