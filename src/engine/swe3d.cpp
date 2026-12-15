@@ -845,6 +845,11 @@ void Coupled::autoPorts(bool lateral, bool down) {
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     g.substep(dtUs);
+    substepBox(dtUs);
+}
+
+void Coupled::substepBox(int64_t dtUs) {
+    if (dtUs <= 0) return;
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;

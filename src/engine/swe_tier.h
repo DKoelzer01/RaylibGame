@@ -34,14 +34,22 @@
 //   water under a roof promotes.
 //
 // Hybrid (slice A's region on the voxel cells)
-// - A 2D grid over the whole domain, the rock as voxels (Terrain3), and at most one 3D box: the bounding rectangle of
-//   the D3 tiles, full height, joined by Coupled with lateral ports (its faces are the mask's boundary). Every tile
-//   inside the rectangle is D3 (decide's demotes inside it are vetoed, 2D tiles inside it promoted).
-// - When the rectangle changes the box is rebuilt: water of columns that leave goes to their 2D columns (sum of the
-//   fills, mass-weighted velocity onto the faces), the cells both boxes share are copied (fill and momentum), columns
-//   that enter are filled from their bed up with their 2D depth and velocity. Every move is one integer applied to
-//   both sides through Ledger::seam and Ledger3::ports: g.seam + c.ports == 0 holds across rebuilds, and the mass of
-//   2D + 3D never changes (a lake at rest round-trips bit-exact, unit test). Port velocities restart at 0.
+// - A 2D grid over the whole domain, the rock as voxels (Terrain3), and any number of 3D boxes (pass n; pass l had one,
+//   the bounding rectangle of all D3 tiles). The region: the 8-connected components of the D3 tiles, each component's
+//   bounding rectangle, and rectangles that overlap or touch (closer than one tile, diagonals included) merged until
+//   none do, so at least one tile of 2D columns lies between two boxes (a port always reaches a 2D column). Each box is
+//   full height, joined by Coupled with lateral ports (its faces are the mask's boundary). Every tile inside a box is
+//   D3 (decide's demotes inside it are vetoed, 2D tiles inside it promoted). Boxes are walked in (y0, x0) order.
+// - Sources (pass n): a tile holding a running source never promotes itself (its triggers and its neighbours' halos
+//   are vetoed), so a source sits outside the boxes; only when a box's rectangle covers it anyway (a component around
+//   it) is the source in 3D (at its column's bottom open cell), and its tile is then D3 as long as that box stands.
+// - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
+//   port velocities): water of columns that leave every box goes to their 2D columns (sum of the fills, mass-weighted
+//   velocity onto the faces), the cells a new box shares with old ones are copied (fill and momentum), columns that
+//   enter are filled from their bed up with their 2D depth and velocity. Every move is one integer applied to both
+//   sides through Ledger::seam and Ledger3::ports: g.seam + the boxes' ports (with those of boxes gone, kept in a
+//   retired ledger) == 0 holds across rebuilds, and the mass of 2D + 3D never changes (a lake at rest round-trips
+//   bit-exact, unit test). Port velocities of a rebuilt box restart at 0.
 // - The 2D bed of a column is the top of the rock run from the bottom; its lid the next rock above. Beds must be
 //   multiples of the cell size (cells are flat).
 
@@ -180,37 +188,40 @@ public:
     // reads
     Grid g;
     TierMask mask;
-    Cells* cells() { return c.get(); }
-    const Cells* cells() const { return c.get(); }
-    Coupled* coupled() { return s.get(); }
-    bool hasBox() const { return c != nullptr; }
-    int boxX() const { return ox; }
-    int boxY() const { return oy; }
+    int boxCount() const { return (int)boxes.size(); }
+    int boxAt(int i, int j) const;                       // the box holding column (i, j), -1: 2D
+    Cells* cells(int b = 0) { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
+    const Cells* cells(int b = 0) const { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
+    Coupled* coupled(int b = 0) { return b < (int)boxes.size() ? boxes[b].s.get() : nullptr; }
+    bool hasBox() const { return !boxes.empty(); }
+    int boxX(int b = 0) const { return b < (int)boxes.size() ? boxes[b].r.x0 : 0; }
+    int boxY(int b = 0) const { return b < (int)boxes.size() ? boxes[b].r.y0 : 0; }
     int64_t tickNo() const { return tickN; }
     int rebuilds() const { return nRebuild; }
     int64_t worstLedgerUm() const { return worstLedger; }   // worst |2D mass| + |3D mass| + |seam| error, per substep
     int64_t totalUm() const;
     int64_t massErrorUm() const;
     int64_t seamErrorUm() const;
-    uint64_t stateHash() const;                              // 2D, 3D, the mask and the box
+    uint64_t stateHash() const;                              // 2D, 3D, the mask and the boxes (one box: as pass l)
     ColumnProbe probe(int i, int j) const;
     int64_t bedUm(int i, int j) const { return bed2[(size_t)j * g.nx() + i]; }
     const Terrain3& terrain() const { return terr; }
 
 private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
-                  bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; } };
-    void rebuild(const Rect& n);
+                  bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
+                  bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
+    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; };
+    void rebuild(const std::vector<Rect>& n);
     void applySources();
+    std::vector<Rect> regionRects(std::vector<uint8_t>& is3) const;
+    Ledger3 ledgerSum() const;    // retired + every box's
     Config3 c3;
     Terrain3 terr;
     std::vector<int64_t> bed2;
-    std::unique_ptr<Cells> c;
-    std::unique_ptr<Coupled> s;
+    std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
-    Rect box;
-    int ox = 0, oy = 0;
-    Ledger3 parked;   // the 3D ledger while there is no box
+    Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
     struct Src { int i, j; int64_t rate; };
     std::vector<Src> srcs;
     struct Drop { int i0, j0, i1, j1; int32_t depth; int64_t apply; };

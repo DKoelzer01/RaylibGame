@@ -195,7 +195,7 @@ SCENARIO("water/swe-bench-d") {
     s.step("D: A, B and C on 1, 2, 4, 6 and 8 threads, in turn and at once", 600.0, [](ScenarioCtx& c) {
         c.waitingFor("400 ticks a thread count");
         if (B.phase >= 15) return true;
-        if (std::getenv("RAYLIBGAME_SWE_BENCH_SKIP_D")) { B.phase = -1; return true; } // (pass m) the pop rig alone
+        if (std::getenv("RAYLIBGAME_SWE_BENCH_SKIP_D")) { B.phase = -1; return true; } // (pass m) the pop rig alone; the verdict is then FAIL (report)
         const int threads = kThreads[B.phase % 5], mode = B.phase / 5;
         const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400, mode); // one run a frame (a few s each)
         B.ms[B.phase] = r.msPerTick;
@@ -215,7 +215,11 @@ SCENARIO("water/swe-bench-d") {
         c.eq("A: the spin-up settled (outflow within 2% of the inflow)", B.spin.settled ? 1.0 : 0.0, 1.0);
         c.lt(TextFormat("A: pop over 2 s after the spin-up, %d sponge columns, %d edge columns excluded (mm; gate 10)", kSponge, kEdge),
              B.pop * 1e-3, 10.0);
-        if (B.phase < 0) { c.note("D skipped (RAYLIBGAME_SWE_BENCH_SKIP_D)"); B = Bench{}; return true; }
+        if (B.phase < 0) { // (pass n) a skipped D is never a pass: its gates did not run
+            c.check("D: SKIPPED (RAYLIBGAME_SWE_BENCH_SKIP_D set): its mass, hash and timing gates did not run", false, "SKIPPED");
+            B = Bench{};
+            return true;
+        }
         c.eq("D: mass error, worst of A, B, C after 10 s (um)", (double)B.mass, 0.0);
         for (int k = 1; k < 15; ++k)
             c.eq(TextFormat("D: hash on %d threads (%s) equals 1 thread", kThreads[k % 5], swe::BenchDModeName(k / 5)),

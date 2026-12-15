@@ -303,7 +303,9 @@ void Solver::step() {
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
-            float u = std::clamp((cfg_.blendV1 - sp) / (cfg_.blendV1 - cfg_.blendV0), 0.f, 1.f);
+            // (pass n) blendV1 <= blendV0 (no ramp): a step at blendV0, never a divide by zero
+            const float span = cfg_.blendV1 - cfg_.blendV0;
+            float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
             u = u * u * (3.f - 2.f * u);
             calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
         }

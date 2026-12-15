@@ -23,13 +23,16 @@ bool SaveReachField(const ReachField& f, const char* path) {
     return std::fclose(fp) == 0 && ok;
 }
 
-bool LoadReachField(ReachField& f, const char* path) {
+bool LoadReachField(ReachField& out, const char* path) {
     FILE* fp = std::fopen(path, "rb");
     if (!fp) return false;
     int32_t hd[3] = {};
     double d[2] = {};
+    // (pass n) the header validated: the grid size, the column size (1 cm .. 100 m) and a finite discharge and slope
     bool ok = std::fread(hd, sizeof hd, 1, fp) == 1 && std::fread(d, sizeof d, 1, fp) == 1 && hd[0] > 0 && hd[1] > 0 &&
-              hd[0] <= 4096 && hd[1] <= 4096;
+              hd[0] <= 4096 && hd[1] <= 4096 && hd[2] >= 10 && hd[2] <= 100000 && std::isfinite(d[0]) && d[0] >= 0 &&
+              std::isfinite(d[1]) && d[1] > 0;
+    ReachField f;
     if (ok) {
         f.nx = hd[0]; f.ny = hd[1]; f.cellMm = hd[2]; f.qM3s = d[0]; f.slope = d[1];
         const size_t n = (size_t)f.nx * f.ny;
@@ -37,6 +40,7 @@ bool LoadReachField(ReachField& f, const char* path) {
         ok = std::fread(f.bedUm.data(), 4, n, fp) == n && std::fread(f.levelUm.data(), 4, n, fp) == n;
     }
     std::fclose(fp);
+    if (ok) out = std::move(f); // untouched on failure
     return ok;
 }
 
@@ -247,6 +251,7 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks) {
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
+#include <string>
 #include <cstdlib>
 
 namespace {
@@ -324,51 +329,41 @@ TEST(SweReach, A_SpongeMassExactThreads) {
     }
 }
 
-// (#4176 m) A's start-population rig on the analytic reach: spun up until the outflow is within 2% of the inflow, then
-// the largest surface change over 2 s of the inner columns (25 at each end left out), with and without the sponge.
-// A study, not a gate: the analytic valley narrows abruptly at x = nx / 2 (its meander and its cross-section's normal stop
-// there), and the film over the bank step at (159-160, 154) keeps moving 1-4 cm in 2 s however long it is spun up
-// (A_PopSeriesStudy: 30 windows, 2-44 mm, all at that step), with or without the sponge: interior, not the edges.
-TEST(SweReach, A_SpongeSpunUpPopStudy) {
-    const ReachField f = AnalyticReach(320, 320);
+// (#4176 m, n) The spin-up with the sponge settles (outflow within 2% of the inflow, sponge net within 2%), mass exact.
+// Pass m's A_SpongeSpunUpPopStudy ran this on 320 x 320 for up to 30 min of sim in the unit binary (minutes at -O1); the
+// pop measurements after the spin-up are studies now (A_FieldFilePopStudy / A_PopSeriesStudy with SWE_REACH_FILE=analytic
+// or a dumped field), and the pop gate itself is the scenario water/swe-bench-d's (the planet reach, under 10 mm).
+TEST(SweReach, A_SpongeSpinUpSettles) {
+    const ReachField f = AnalyticReach(192, 64);
     JobSystem js(3);
-    for (int sponge : { 10, 0 }) {
-        auto g = MakeSceneA(f, sponge);
-        g->setJobs(&js);
-        SpinUp su;
-        su.run(*g, su.maxTicks);
-        std::vector<int64_t> eta0 = Surfaces(*g);
-        for (int t = 0; t < 80; ++t) g->step(25000);
-        for (int j = 0; j < g->ny(); ++j)
-            for (int i = 0; i < g->nx(); ++i) if (i < 25 || i >= g->nx() - 25) eta0[(size_t)j * g->nx() + i] = INT64_MIN;
-        const int64_t pop = MaxSurfaceChangeUm(*g, eta0);
-        int wi = -1, wj = -1, n1 = 0;
-        for (int j = 0; j < g->ny(); ++j)
-            for (int i = 0; i < g->nx(); ++i) {
-                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
-                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
-                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
-                if (d > 10000) ++n1;
-                if (d == pop) { wi = i; wj = j; }
-            }
-        int pi, pj;
-        AnalyticPier(g->nx(), g->ny(), &pi, &pj);
-        if (wi >= 0)
-            std::printf("[ swe A spin-up ] sponge %d: worst at (%d, %d) depth %.3f m speed %.2f m/s (pier at %d, %d); %d columns over 1 cm\n",
-                        sponge, wi, wj, g->depthUm(wi, wj) * 1e-6, g->speedMmS(wi, wj) * 1e-3, pi, pj, n1);
-        std::printf("[ swe A spin-up ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop over 2 s %.2f mm\n",
-                    sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3);
-        EXPECT_EQ(g->massErrorUm(), 0);
-        EXPECT_TRUE(su.settled);
-    }
+    auto g = MakeSceneA(f, 10);
+    g->setJobs(&js);
+    SpinUp su;
+    su.maxTicks = 40 * 600; // 10 min of sim at most
+    su.run(*g, su.maxTicks);
+    std::printf("[ swe A spin-up ] 192 x 64, sponge 10: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f)\n",
+                su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s);
+    EXPECT_TRUE(su.settled);
+    EXPECT_EQ(g->massErrorUm(), 0);
 }
 
-// (#4176 m) The planet reach of water/swe-bench-d (written there with RAYLIBGAME_SWE_REACH_DUMP=<file>), read from
-// SWE_REACH_FILE: A's spin-up and inner pop with sponge 10 and 0, and where the worst column is. Skipped without the file.
-TEST(SweReach, A_FieldFilePopStudy) {
+// (#4176 m, n) The field the pop studies read: SWE_REACH_FILE names a file written by water/swe-bench-d
+// (RAYLIBGAME_SWE_REACH_DUMP=<file>), or "analytic" for the 320 x 320 analytic reach. Pass m on the analytic reach: the
+// inner pop after the spin-up stays 2-44 mm in every 2 s window, at the bank step x = 160 where AnalyticReach's
+// cross-section stops following its meander (nx / 2), with or without the sponge (10: 45 mm, 0: 28 mm): a fixture
+// artifact in the interior, not an edge effect. Unset: the studies skip (a 320 x 320 spin-up is minutes at -O1).
+static bool StudyField(ReachField& f) {
     const char* path = std::getenv("SWE_REACH_FILE");
+    if (!path) return false;
+    if (std::string(path) == "analytic") { f = AnalyticReach(320, 320); return true; }
+    return LoadReachField(f, path);
+}
+
+// (#4176 m) The planet reach of water/swe-bench-d (or the analytic one; SWE_REACH_FILE: see StudyField): A's spin-up and
+// inner pop with sponge 10 and 0 (SWE_SPONGES), and where the worst column is. Skipped without SWE_REACH_FILE.
+TEST(SweReach, A_FieldFilePopStudy) {
     ReachField f;
-    if (!path || !LoadReachField(f, path)) GTEST_SKIP() << "no SWE_REACH_FILE";
+    if (!StudyField(f)) GTEST_SKIP() << "a study: SWE_REACH_FILE=<file>|analytic (unset or unreadable)";
     const char* sp = std::getenv("SWE_SPONGES");
     std::vector<int> sponges;
     for (const char* c = sp ? sp : "10,0"; *c;) { sponges.push_back(std::atoi(c)); while (*c && *c != ',') ++c; if (*c) ++c; }
@@ -412,10 +407,10 @@ TEST(SweReach, A_FieldFilePopStudy) {
 }
 
 // (#4176 m) Is A's inner pop after the spin-up an edge effect or the interior's own unsteadiness? The 2 s change of the
-// inner columns in 30 successive 2 s windows after the spin-up (analytic reach, or SWE_REACH_FILE), with where it is.
+// inner columns in 30 successive 2 s windows after the spin-up (SWE_REACH_FILE: see StudyField), with where it is.
 TEST(SweReach, A_PopSeriesStudy) {
-    ReachField f = AnalyticReach(320, 320);
-    if (const char* path = std::getenv("SWE_REACH_FILE")) { if (!LoadReachField(f, path)) GTEST_SKIP() << "bad SWE_REACH_FILE"; }
+    ReachField f;
+    if (!StudyField(f)) GTEST_SKIP() << "a study: SWE_REACH_FILE=<file>|analytic (unset or unreadable)";
     const int sponge = std::getenv("SWE_SPONGES") ? std::atoi(std::getenv("SWE_SPONGES")) : 0;
     JobSystem js(3);
     auto g = MakeSceneA(f, sponge);
