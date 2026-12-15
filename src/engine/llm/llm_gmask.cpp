@@ -1,5 +1,7 @@
 #include "llm/llm_gmask.h"
 #include <algorithm>
+#include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -50,6 +52,21 @@ void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out) {
         // Push the id to the end node's ids.
         out->nodes[node].ids.push_back(static_cast<int32_t>(id));
     }
+}
+
+const GTrie* GMask_TrieCached(const LlmTokenizer& t) {
+    // FNV-1a 64 over every token's bytes: cheap identity check so a different tokenizer rebuilds.
+    uint64_t h = 1469598103934665603ULL;
+    for (const std::string& s : t.tokens)
+        for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
+    struct Cache { const LlmTokenizer* src = nullptr; size_t count = 0; uint64_t hash = 0; GTrie trie; };
+    static Cache cache;
+    static std::mutex mtx;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (cache.src == &t && cache.count == t.tokens.size() && cache.hash == h) return &cache.trie;
+    cache.src = &t; cache.count = t.tokens.size(); cache.hash = h;
+    GMask_BuildTrie(t, &cache.trie);
+    return &cache.trie;
 }
 
 // Compute allowed[id] for every token in the vocabulary given the current match position.
@@ -256,6 +273,78 @@ TEST_F(LlmGMask, ConsistencyOverVocab) {
         EXPECT_EQ(allowed[id] != 0, advanceOk)
             << "id " << id << " raw = " << t.raw[id];
     }
+}
+
+TEST_F(LlmGMask, TrieCachedMatchesFreshBuild) {
+    const GTrie* p = GMask_TrieCached(t);
+    EXPECT_EQ(p, GMask_TrieCached(t));
+
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    EXPECT_EQ(p->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(p->vocab, fresh.vocab);
+    EXPECT_EQ(p->eos, fresh.eos);
+
+    for (size_t id = 0; id < t.tokens.size(); ++id) {
+        if (t.types[id] != 1 && t.types[id] != 6) continue;
+        if (t.raw[id].empty()) continue;
+
+        // Walk in cached trie.
+        int nodeA = 0;
+        for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+            uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+            int child = -1;
+            for (const auto& kv : p->nodes[nodeA].kids) {
+                if (kv.first == byte) { child = kv.second; break; }
+            }
+            EXPECT_NE(child, -1) << "id " << id << " byte " << bi;
+            if (child < 0) break;
+            nodeA = child;
+        }
+        bool foundA = false;
+        for (int tid : p->nodes[nodeA].ids) { if (tid == static_cast<int32_t>(id)) { foundA = true; break; } }
+        EXPECT_TRUE(foundA) << "cached trie missing id " << id;
+
+        // Walk in fresh trie.
+        int nodeB = 0;
+        for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+            uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+            int child = -1;
+            for (const auto& kv : fresh.nodes[nodeB].kids) {
+                if (kv.first == byte) { child = kv.second; break; }
+            }
+            EXPECT_NE(child, -1) << "id " << id << " byte " << bi;
+            if (child < 0) break;
+            nodeB = child;
+        }
+        bool foundB = false;
+        for (int tid : fresh.nodes[nodeB].ids) { if (tid == static_cast<int32_t>(id)) { foundB = true; break; } }
+        EXPECT_TRUE(foundB) << "fresh trie missing id " << id;
+    }
+}
+
+TEST_F(LlmGMask, TrieCachedRebuildsForOtherTokenizer) {
+    std::vector<std::string> tb, mb;
+    std::vector<uint8_t> yb;
+    Tok_FixtureParts(&tb, &mb, &yb);
+    tb.resize(tb.size() - 2);
+    yb.resize(yb.size() - 2);
+    int32_t eosB = -1;
+    for (size_t i = 0; i < yb.size(); ++i) {
+        if (yb[i] == 3) { eosB = static_cast<int32_t>(i); break; }
+    }
+    ASSERT_GE(eosB, 0);
+
+    LlmTokenizer tB;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, eosB, -1, &tB, &err)) << err;
+
+    size_t aVocab = static_cast<size_t>(GMask_TrieCached(t)->vocab);
+    const GTrie* r = GMask_TrieCached(tB);
+
+    EXPECT_EQ(r->vocab, static_cast<int>(tB.tokens.size()));
+    EXPECT_NE(static_cast<size_t>(r->vocab), aVocab);
+    EXPECT_EQ(r->eos, eosB);
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS

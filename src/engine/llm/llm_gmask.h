@@ -14,6 +14,8 @@ struct GTrie {
 };
 // Trie over LlmTokenizer::raw of every token with type 1 (normal) or 6 (byte) and non-empty raw. Control, user-defined, unknown and unused tokens are not in it.
 void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out);
+// Cached trie for t: built once per identity (address + token count + FNV-1a hash of token strings) under a mutex; immutable, valid until the next call with a different tokenizer; do not mutate.
+const GTrie* GMask_TrieCached(const LlmTokenizer& t);
 // allowed[id] = 1 when the token's bytes keep the match alive from `set`; allowed[eos] = 1 only when the set is accepting. Size = trie.vocab.
 void GMask_Compute(const LlmGrammar& g, const GTrie& trie, const std::vector<int>& set, std::vector<uint8_t>* allowed);
 // Advance by one token's bytes (eos: leaves the set as it is and succeeds only when accepting). False when not allowed.
