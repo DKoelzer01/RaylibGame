@@ -133,7 +133,7 @@ through). Every other rule here applies. A local model knows less and guesses mo
     It edits a wrong part or rejects the plan (a new top-level envelope with what was wrong in Known; add `no-split`
     to Constraints when the pieces must land together), then queues each part with
     `delegate_request(..., parent=<parent>)`, named `<parent>-s1`, `-s2`, ... Parts don't count toward the lane's
-    queue cap (6 per lane, 10 in total); at most 4. Each part notifies on its own when done; its batch is collected, reviewed and applied like any
+    queue cap (6 per lane, 10 for a focus lane); at most 4. Each part notifies on its own when done; its batch is collected, reviewed and applied like any
     delegate's (one PR per part unless they share a branch by design).
   - **Review subagent model by batch (user, 2026-12-13):** step 3's review subagent is **Haiku** (`model: "haiku"`)
     when the batch is docs-only, test-only, or every chunk's `review` verdict is "ok" and every Haiku gate passed. It

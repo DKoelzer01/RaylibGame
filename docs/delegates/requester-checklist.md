@@ -26,9 +26,9 @@ inlined in delegate prompts; the delegate's rules are in docs/delegates/protocol
 - Investigate and split-by-file (user 2026-12-11, #3627): give chunks disjoint file sets wherever the
   work allows; chunks of one batch that share a file run one after another, independent ones side by side.
 - Size limits (user, 2026-12-08; #4510): the numbers live in `docs/rules/limits.json`, stated in protocol.md
-  rules 3 and 7; server-side, `delegate_request` refuses a budget over 3 jobs.
+  rules 3 and 7; server-side, `delegate_request` refuses a budget over 3 jobs (4-6 warn until 2026-12-22).
 - Quota: requesters pass `coordinator="<lane>"` to `delegate_request`. A lane aims to keep 2-3 delegates queued
-  ahead; the server caps it at 6 queued or running per lane and 10 in total, and the runner alternates between lanes.
+  ahead; the server caps it at 6 queued or running per lane, 10 for a focus (priority 1) lane, and the runner alternates between lanes.
 - Plain text only: write `&`, `<`, `>` as themselves, never as `&amp;` or `&lt;` (an escaped signature
   fails the job).
 - Pilot history (#3024): runs 5-7 held a large context on the shared model for hours while their jobs sat
