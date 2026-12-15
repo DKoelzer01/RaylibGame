@@ -1631,3 +1631,20 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   get 8 ms minus the measured 2D cost of the tick, with a 4 ms floor. This replaces a fixed 5 ms particle share.
 - **Caves are layered 2D by default:** flooded and steady caves are 2D columns with layers under the roof. Only falling
   or splashing water under a roof is promoted to 3D.
+
+## In-game LLM weights store (user, 2026-12-15, #3213)
+- **Location:** one versioned directory per model and quant on the share (`rbm-weights/<model>-<quant>/<version>/`),
+  never overwritten. The manifest names the version.
+- **Delivery:** the weight pack (~0.6-0.7 GB) ships in the build and its depots. There is no fetch-by-hash step.
+- **Manifest required:** a missing or mismatched manifest is a clear install error on release builds, with a
+  dev-machine bypass flag. The manifest names the exact base file.
+- **Licence:** ship the base model's Apache-2.0 LICENSE and NOTICE, plus a PROVENANCE.txt naming the base model and its
+  source, the quantization, and our adapters with what they were trained on.
+
+## RSI loop A: Basalt knob allowlist (user, 2026-12-15, #4220)
+- **Approved as drafted:** loop A may change the 19 Basalt start settings in
+  `Z:\claude-media\notes\tools\2026-12-15-rsi-basalt-allowlist.md`, within the listed ranges, on the PC's 5070 only.
+  Frozen: the model, its quantization, `--kv` (moved to A2), sampling and reasoning defaults, safety and serving
+  flags. Thread pinning is out (the start script stays out of scope).
+- **Guards:** a restart only in a free PC window. The config is snapshotted before every round and restored on any
+  failure. Production llm-small on the server is never touched.
