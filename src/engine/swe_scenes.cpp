@@ -1084,6 +1084,10 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // 5.092 m over 120 s (5.215 -> 5.241 with Config3::seamMomentum off), and the same lake all-3D (no seam) keeps a
     // growing vertical motion (|vz| up to 6.2 m/s at 120 s). The next step is in the 3D cells' vertical dynamics in
     // deep open water (swe3d), not in the tier switching. SWE_G_MAP=<s>,... prints the level map and a seam column.
+    // S0 vz pass (swe3d: a supported slab drains down through the whole face; Swe3Deep.LakeHoldsLevel): the all-3D lake
+    // now holds within 0.1 mm and |vz| 0.15 mm/s, but the seam pump stays (box 5.205 -> 5.326 m at 90 s, 2D -> 5.084 m;
+    // with seamMomentum off 5.274 m at 60 s): it is in the lateral port, not the vertical dynamics. Scene G: worst still
+    // interval 244.0 mm (instantaneous max 521.4), shortest gap 14.70 s, 8 box changes in 240-400 s.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {

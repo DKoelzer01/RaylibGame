@@ -31,7 +31,8 @@
 //   are exactly zero: a lake at rest, with caves, overhangs and capped tunnels, is an exact fixed point (unit test).
 // - Transfer per face: the donor is the side the flow comes from (the sign of the mass-weighted mean velocity plus the
 //   face force); its speed is the donor's own velocity plus the face force; T = speed * dt * min(f, cap) / cap (the
-//   donor's water fraction), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
+//   donor's water fraction; supported water moving down through its cell's floor rests on it, so there the whole face is
+//   wet: T = speed * dt), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
 //   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
