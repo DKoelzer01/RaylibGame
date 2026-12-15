@@ -127,3 +127,75 @@ SCENARIO("trader/talk-seam") {
         return true;
     });
 }
+
+// trader/talk-dev-fixture: the async Trader_TalkBegin/Pump seam against the dev backend with a fixture command
+// (the JSON wrapper PtJson_Content reads). Values match the SellTrade unit test in src/space/trader.cpp.
+SCENARIO("trader/talk-dev-fixture") {
+    s.tags = { "trader", "local" }; // PC-only, like llm/api-fake: the runner skips it.
+    s.needsWorld = false;
+    s.realTime = true;
+
+    static TraderRecord rec = [] {
+        TraderRecord r;
+        r.name = "Otto";
+        r.stock = { {"egg", 120, 32}, {"shears", 180, 4} };
+        return r;
+    }();
+    static int64_t copper = 5000;
+    static std::map<std::string, int64_t> items = { {"egg", 2} };
+
+    s.step("dev backend settles the trade", 60.0, [](ScenarioCtx& c) {
+        PtLlm_WriteFile("trader_talk_dev_fixture.json",
+            "{\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}");
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "type \"trader_talk_dev_fixture.json\"");
+        _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "");
+#else
+        setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
+        setenv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions", 1);
+        setenv("RAYLIBGAME_PLAYTEST_LLM_CMD", "cat \"trader_talk_dev_fixture.json\"", 1);
+        unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+#endif
+
+        static TraderTalk t;
+        static Trader_Conversation conv;
+        static bool started = false;
+        
+        if (!started) {
+            Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+            c.check("state waiting", (int)t.state == (int)TraderTalkState::Waiting);
+            c.check("busy", Trader_TalkBusy(t));
+            started = true;
+            return false;
+        }
+
+        static int guard = 0;
+        c.waitingForWall("dev backend reply");
+        Trader_TalkPump(t);
+        if (++guard > 500) { c.fail("dev backend never settled"); return true; }
+        if (Trader_TalkBusy(t)) return false;
+
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_TRADER_LLM", "");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "");
+        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
+#else
+        unsetenv("RAYLIBGAME_TRADER_LLM");
+        unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
+        unsetenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
+#endif
+
+        c.check("state done", (int)t.state == (int)TraderTalkState::Done);
+        c.check("not fallback", !t.reply.usedFallback);
+        c.check("reason empty", t.reply.reason.empty());
+        c.check("trade ok", t.trade.ok, t.trade.reason);
+        c.check("copper settled", copper == 4760);
+        c.check("egg count", items["egg"] == 4);
+        c.check("stock settled", rec.Find("egg") && rec.Find("egg")->stock == 30);
+        c.check("history size", conv.history.size() == 1u);
+        c.check("round count", conv.round == 1);
+        return true;
+    });
+}
