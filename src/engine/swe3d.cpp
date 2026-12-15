@@ -1094,6 +1094,15 @@ TEST(Swe3Channel, SlabFlowSmooth) {
     int n = 0;
     for (int t = 0; t < 400 * 40; ++t) {
         c.step(25000);
+        if (std::getenv("SWE_SCENE_DEBUG") && t >= 300 * 40 && t < 300 * 40 + 200 && t % 4 == 0) {
+            std::printf("  t %.2f h:", c.timeUs() * 1e-6);
+            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.fillUm(i, j, 0) * 1e-3));
+            std::printf("\n  t %.2f u:", c.timeUs() * 1e-6);
+            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.velE9(i, j, 0, 0) * 1e-7));
+            std::printf("\n  t %.2f v:", c.timeUs() * 1e-6);
+            for (int i = 0; i < nx; i += 1) std::printf(" %3d", (int)std::lround(c.velE9(i, j, 0, 1) * 1e-7));
+            std::printf("\n");
+        }
         if (t < 200 * 40) continue;
         ++n;
         for (int i = i0; i < i1; ++i) {
