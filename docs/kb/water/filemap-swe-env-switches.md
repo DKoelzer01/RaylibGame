@@ -1,6 +1,6 @@
 ---
 id: water.filemap-swe-env-switches
-title: S0 shallow water: env switches, scenes and how to run them (#4176)
+title: "S0 shallow water: env switches, scenes and how to run them (#4176)"
 kind: filemap
 area: water
 topics: [shallow-water, swe, env-switches, scenarios]

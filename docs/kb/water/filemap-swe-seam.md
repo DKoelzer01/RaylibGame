@@ -1,12 +1,15 @@
 ---
 id: water.filemap-swe-seam
-title: Where the S0 shallow-water code lives: 2D solver, 3D cells, seam, scenes, debug view
+title: "Where the S0 shallow-water code lives: 2D solver, 3D cells, seam, scenes, debug view"
 kind: filemap
 area: water
+topics: [shallow-water, swe, seam, scenes]
 status: draft
 confidence: code-verified
 paths: [src/engine/swe.h, src/engine/swe.cpp, src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/engine/swe_reach.cpp, src/engine/swe_scenes.h, src/engine/swe_scenes.cpp, src/engine/swedbg.h, src/engine/swedbg.cpp, src/engine/ipbf_solver.h]
 sources: ["#4176", "#4339"]
+supersedes: []
+verified: 2026-12-15 bd4200e2 s0-kb-cards-4176
 ---
 
 ## 2D solver (namespace swe) - src/engine/swe.{h,cpp}
