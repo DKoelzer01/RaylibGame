@@ -1043,6 +1043,7 @@ TEST(Llm, PartialStreamsFromEngineBackend) {
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
     std::string err;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    LlmEngineResetForTests();   // #4418: fresh load, not the pinned model
     SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
 
     bool fired = false;
@@ -1066,7 +1067,9 @@ TEST(Llm, PartialStreamsFromEngineBackend) {
 
     EXPECT_TRUE(fired);
     ASSERT_EQ(status, LlmStatus::Ok);
+    EXPECT_NE(text.find("scripted reply"), 0u) << text << " last engine error: " << Llm_LastEngineError();
     for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+    EXPECT_TRUE(g_pending.empty());
 }
 
 // onPartial fires only where the backend streams: a scripted reply has no partial, so the request is done
@@ -1174,6 +1177,7 @@ TEST(Llm, WarmUpThenRequestStillCompletes) {
     EXPECT_TRUE(fired);
     ASSERT_EQ(status, LlmStatus::Ok);
     EXPECT_FALSE(text.empty()) << text;
+    EXPECT_NE(text.find("scripted reply"), 0u) << text << " last engine error: " << Llm_LastEngineError();
     for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
 }
 
@@ -1769,6 +1773,39 @@ TEST(Llm, EngineWarmPrefixEntryReusedByRun) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     LlmEngineWarmPrefix(shared);
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 0u);
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A reload with different weight bytes must not serve the previous file's cached prefix KV (#4418).
+TEST(Llm, EnginePrefixNotReusedAcrossReweights) {
+#ifdef _WIN32
+    _mkdir("models");
+#else
+    mkdir("models", 0777);
+#endif
+    std::string err;
+    std::vector<uint8_t> a, b;
+    ASSERT_TRUE(Synth_Rbm(1, &a, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)a.data(), a.size())));
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    LlmRequest r = PrefixCacheRequest();
+    r.sharedPrefix = r.persona;   // ~52 tokens: over the 16 floor
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    ASSERT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    // Reload with new bytes; keep the prefix cache.
+    ASSERT_TRUE(Synth_Rbm(2, &b, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)b.data(), b.size())));
+    { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel().loaded = false; }
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);   // the second request built its own prefix
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
