@@ -264,7 +264,9 @@ public:
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);
     void setJobs(JobSystem* js) { g.setJobs(js); c.setJobs(js); }
-    void substep(int64_t dtUs);
+    void substep(int64_t dtUs);       // the grid's substep, then substepBox
+    // (#4176 n) the box's half of a substep, after the grid's (several boxes over one grid: Hybrid steps the grid once)
+    void substepBox(int64_t dtUs);
     int step(int64_t dtUs);           // substeps of equal length within both CFL limits
     int64_t totalUm() const { return g.totalUm() + c.totalUm(); }
     int64_t massErrorUm() const { return g.massErrorUm() + c.massErrorUm(); }

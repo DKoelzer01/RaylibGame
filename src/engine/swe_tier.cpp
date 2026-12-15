@@ -253,16 +253,22 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
         }
 }
 
-Hybrid::~Hybrid() { s.reset(); c.reset(); }
+Hybrid::~Hybrid() { boxes.clear(); }
 
 void Hybrid::setJobs(JobSystem* js) {
     jobs = js;
     g.setJobs(js);
-    if (c) c->setJobs(js);
+    for (Box& b : boxes) b.c->setJobs(js);
+}
+
+int Hybrid::boxAt(int i, int j) const {
+    for (size_t b = 0; b < boxes.size(); ++b)
+        if (boxes[b].r.in(i, j)) return (int)b;
+    return -1;
 }
 
 void Hybrid::setDepthUm(int i, int j, int32_t depthUm) {
-    if (!box.in(i, j)) g.setDepthUm(i, j, depthUm);
+    if (boxAt(i, j) < 0) g.setDepthUm(i, j, depthUm);
 }
 
 void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
@@ -276,10 +282,11 @@ void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
 
 void Hybrid::applySources() {
     for (const Src& q : srcs) {
-        if (box.in(q.i, q.j)) {
+        const int b = boxAt(q.i, q.j);
+        if (b >= 0) {
             g.setSourceMm3s(q.i, q.j, 0);
             const int kb = terr.groundK(q.i, q.j);
-            if (kb < terr.nz) c->setSourceMm3s(q.i - ox, q.j - oy, kb, q.rate);
+            if (kb < terr.nz) boxes[b].c->setSourceMm3s(q.i - boxes[b].r.x0, q.j - boxes[b].r.y0, kb, q.rate);
         } else {
             g.setSourceMm3s(q.i, q.j, q.rate);
         }
@@ -299,14 +306,15 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     p.bedUm = bed2[(size_t)j * g.nx() + i];
     p.lidUm = kl < terr.nz ? kl * cap : INT64_MAX;
     for (const Src& q : srcs) p.source |= q.i == i && q.j == j && q.rate > 0;
-    if (!box.in(i, j)) {
+    const int b = boxAt(i, j);
+    if (b < 0) {
         p.depthUm = g.depthUm(i, j);
         p.uMmS = g.velXMmS(i, j);
         p.vMmS = g.velYMmS(i, j);
         return p;
     }
-    const Cells& cc = *c;
-    const int ci = i - ox, cj = j - oy, nz = cc.nz();
+    const Cells& cc = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0, nz = cc.nz();
     const int64_t wet = mask.config().wetUm;
     const int64_t full = cap - cap * std::max(0, std::min(999, cc.config().tensionPermille)) / 1000;
     int64_t depth = 0, sumF = 0, px = 0, py = 0, vz = 0;
@@ -336,44 +344,147 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     return p;
 }
 
+// The region's rectangles in tiles (inclusive) from the D3 tiles: the held rectangles and the 8-connected components'
+// bounding rectangles, merged while two overlap or touch (a gap under one tile, diagonals included), in (y0, x0) order. Tile index order
+// throughout: deterministic.
+std::vector<Hybrid::Rect> Hybrid::regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const {
+    const int TX = mask.tilesX(), TY = mask.tilesY();
+    std::vector<Rect> r = std::move(held);
+    std::vector<uint8_t> seen(is3.size(), 0);
+    std::vector<int> stack;
+    for (int t0 = 0; t0 < TX * TY; ++t0) {
+        if (!is3[t0] || seen[t0]) continue;
+        Rect q{ t0 % TX, t0 / TX, t0 % TX, t0 / TX };
+        seen[t0] = 1;
+        stack.assign(1, t0);
+        while (!stack.empty()) {
+            const int t = stack.back();
+            stack.pop_back();
+            const int a = t % TX, b = t / TX;
+            q.x0 = std::min(q.x0, a); q.x1 = std::max(q.x1, a); q.y0 = std::min(q.y0, b); q.y1 = std::max(q.y1, b);
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di) {
+                    const int na = a + di, nb = b + dj;
+                    if (na < 0 || nb < 0 || na >= TX || nb >= TY) continue;
+                    const int u = nb * TX + na;
+                    if (is3[u] && !seen[u]) { seen[u] = 1; stack.push_back(u); }
+                }
+        }
+        r.push_back(q);
+    }
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t a = 0; a < r.size() && !merged; ++a)
+            for (size_t b = a + 1; b < r.size() && !merged; ++b) {
+                const Rect &p = r[a], &q = r[b];
+                if (p.x0 <= q.x1 + 1 && q.x0 <= p.x1 + 1 && p.y0 <= q.y1 + 1 && q.y0 <= p.y1 + 1) {
+                    r[a] = Rect{ std::min(p.x0, q.x0), std::min(p.y0, q.y0), std::max(p.x1, q.x1), std::max(p.y1, q.y1) };
+                    r.erase(r.begin() + (long)b);
+                    merged = true;
+                }
+            }
+    }
+    std::sort(r.begin(), r.end(), [](const Rect& p, const Rect& q) { return p.y0 != q.y0 ? p.y0 < q.y0 : p.x0 < q.x0; });
+    return r;
+}
+
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     std::vector<ColumnProbe> P((size_t)nx * ny);
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) P[(size_t)j * nx + i] = probe(i, j);
     TierDecision d = mask.decide(tickN, P);
-    // the region: one box, the bounding rectangle of the D3 tiles; demotes inside it are vetoed, D2 tiles inside it join
+    // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
+    // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
+    // back to 2D, a held rectangle is split there, and the region is recomputed
+    std::vector<uint8_t> src(TX * TY, 0);
+    for (const Src& q : srcs)
+        if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
     std::vector<uint8_t> is3(TX * TY, 0);
     for (int t = 0; t < TX * TY; ++t) is3[t] = mask.tier(t) == Tier::D3;
     for (int t : d.promote) is3[t] = 1;
     for (int t : d.demote) is3[t] = 0;
-    int a0 = TX, b0 = TY, a1 = -1, b1 = -1;
     for (int t = 0; t < TX * TY; ++t)
-        if (is3[t]) { a0 = std::min(a0, t % TX); a1 = std::max(a1, t % TX); b0 = std::min(b0, t / TX); b1 = std::max(b1, t / TX); }
-    auto inR = [&](int t) { return a1 >= 0 && t % TX >= a0 && t % TX <= a1 && t / TX >= b0 && t / TX <= b1; };
-    d.demote.erase(std::remove_if(d.demote.begin(), d.demote.end(), inR), d.demote.end());
-    for (int t = 0; t < TX * TY; ++t)
-        if (inR(t) && mask.tier(t) == Tier::D2 && !std::binary_search(d.promote.begin(), d.promote.end(), t))
-            d.promote.insert(std::lower_bound(d.promote.begin(), d.promote.end(), t), t);
+        if (src[t]) is3[t] = 0;
+    // a kinematic trigger, a fall or airborne water inside a box keeps it active (a roof, G1, is geometry: it does not)
+    for (Box& b : boxes) {
+        for (int y = b.r.y0 / S; y <= (b.r.y1 - 1) / S; ++y)
+            for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x)
+                if (mask.why(y * TX + x) & (WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) b.grownAt = tickN;
+    }
+    // boxes active within the hold keep their rectangle (in tiles, inclusive)
+    std::vector<Rect> held;
+    for (const Box& b : boxes)
+        if (tickN - b.grownAt < mask.config().regionHoldTicks)
+            held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
+    std::vector<Rect> tr;
+    for (;;) {
+        tr = regionRects(is3, held);
+        int sa = -1;
+        Rect cr;
+        for (const Rect& q : tr) {
+            for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
+                for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
+                    if (src[b * TX + a]) { sa = a; cr = q; }
+            if (sa >= 0) break;
+        }
+        if (sa < 0) break;
+        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
+        std::vector<Rect> split;
+        for (const Rect& q : held) {
+            if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
+            if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
+            if (q.x1 > sa) split.push_back(Rect{ sa + 1, q.y0, q.x1, q.y1 });
+        }
+        held = std::move(split);
+    }
+    auto inR = [&](int t) {
+        for (const Rect& q : tr)
+            if (t % TX >= q.x0 && t % TX <= q.x1 && t / TX >= q.y0 && t / TX <= q.y1) return true;
+        return false;
+    };
+    // the mask follows the region: every tile inside a box is D3 (decide's demotes there vetoed, 2D tiles joining),
+    // every tile outside 2D (decide's promotes of source tiles and of cut strips dropped, their D3 tiles demoted)
+    d.promote.clear();
+    d.demote.clear();
+    for (int t = 0; t < TX * TY; ++t) {
+        const bool want = inR(t), now = mask.tier(t) == Tier::D3;
+        if (want && !now) d.promote.push_back(t);
+        if (!want && now) d.demote.push_back(t);
+    }
     mask.commit(tickN, d);
-    Rect n;
-    if (a1 >= 0) n = Rect{ a0 * S, b0 * S, std::min(nx, (a1 + 1) * S), std::min(ny, (b1 + 1) * S) };
-    if (n.x0 != box.x0 || n.y0 != box.y0 || n.x1 != box.x1 || n.y1 != box.y1) rebuild(n);
+    std::vector<Rect> n;
+    for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
+    bool same = n.size() == boxes.size();
+    for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
+    if (!same) rebuild(n);
 }
 
-void Hybrid::rebuild(const Rect& n) {
-    const Rect o = box;
+void Hybrid::rebuild(const std::vector<Rect>& n) {
     const int nx = g.nx(), ny = g.ny();
     const int64_t cap = (int64_t)c3.cellMm * 1000;
-    s.reset();
-    std::unique_ptr<Cells> old = std::move(c);
-    // 1. columns that leave the box: all their water to the 2D column, velocity mass-weighted onto the faces
+    // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
+    std::vector<uint8_t> newKept(n.size(), 0);
+    std::vector<Box> kept, gone;
+    for (Box& b : boxes) {
+        bool keep = false;
+        for (size_t m = 0; m < n.size() && !keep; ++m)
+            if (n[m] == b.r) { keep = true; newKept[m] = 1; }
+        if (keep) kept.push_back(std::move(b));
+        else { b.s.reset(); gone.push_back(std::move(b)); }
+    }
+    boxes.clear();
+    auto inNew = [&](int i, int j) { for (const Rect& r : n) if (r.in(i, j)) return true; return false; };
+    auto inGone = [&](int i, int j) { for (const Box& b : gone) if (b.r.in(i, j)) return true; return false; };
+    // 1. columns that leave every box: all their water to the 2D column, velocity mass-weighted onto the faces
     std::vector<uint8_t> left((size_t)nx * ny, 0);
     std::vector<int64_t> lu((size_t)nx * ny, 0), lv((size_t)nx * ny, 0);
-    if (old)
+    for (Box& ob : gone) {
+        const Rect& o = ob.r;
+        Cells* old = ob.c.get();
         for (int j = o.y0; j < o.y1; ++j)
             for (int i = o.x0; i < o.x1; ++i) {
-                if (n.in(i, j)) continue;
+                if (inNew(i, j)) continue;
                 const int ci = i - o.x0, cj = j - o.y0;
                 int64_t sum = 0, px = 0, py = 0;
                 for (int k = 0; k < old->nz(); ++k) {
@@ -390,41 +501,45 @@ void Hybrid::rebuild(const Rect& n) {
                 lu[q] = sum > 0 ? px / sum : 0;
                 lv[q] = sum > 0 ? py / sum : 0;
             }
-    if (old) {
-        auto colU = [&](int i, int j, int axis) -> int64_t {   // E9 velocity of a column that is 2D after the rebuild
-            const size_t q = (size_t)j * nx + i;
-            if (left[q]) return axis == 0 ? lu[q] : lv[q];
-            return (int64_t)(axis == 0 ? g.velXMmS(i, j) : g.velYMmS(i, j)) * 1000000;
-        };
-        auto faceVel = [&](int axis, int ia, int ja, int ib, int jb, int fi, int fj) {
-            if (ib < 0 || jb < 0 || ib >= nx || jb >= ny || n.in(ib, jb)) { g.setFaceVelE9(axis, fi, fj, 0); return; }
-            const int64_t ha = g.depthUm(ia, ja), hb = g.depthUm(ib, jb);
-            const int64_t v = ha + hb > 0 ? (int64_t)(((__int128)colU(ia, ja, axis) * ha + (__int128)colU(ib, jb, axis) * hb) / (ha + hb)) : 0;
-            g.setFaceVelE9(axis, fi, fj, v);
-        };
-        for (int j = o.y0; j < o.y1; ++j)
-            for (int i = o.x0; i < o.x1; ++i) {
+    }
+    auto colU = [&](int i, int j, int axis) -> int64_t {   // E9 velocity of a column that is 2D after the rebuild
+        const size_t q = (size_t)j * nx + i;
+        if (left[q]) return axis == 0 ? lu[q] : lv[q];
+        return (int64_t)(axis == 0 ? g.velXMmS(i, j) : g.velYMmS(i, j)) * 1000000;
+    };
+    auto faceVel = [&](int axis, int ia, int ja, int ib, int jb, int fi, int fj) {
+        if (ib < 0 || jb < 0 || ib >= nx || jb >= ny || inNew(ib, jb)) { g.setFaceVelE9(axis, fi, fj, 0); return; }
+        const int64_t ha = g.depthUm(ia, ja), hb = g.depthUm(ib, jb);
+        const int64_t v = ha + hb > 0 ? (int64_t)(((__int128)colU(ia, ja, axis) * ha + (__int128)colU(ib, jb, axis) * hb) / (ha + hb)) : 0;
+        g.setFaceVelE9(axis, fi, fj, v);
+    };
+    for (const Box& ob : gone)
+        for (int j = ob.r.y0; j < ob.r.y1; ++j)
+            for (int i = ob.r.x0; i < ob.r.x1; ++i) {
                 if (!left[(size_t)j * nx + i]) continue;
                 faceVel(0, i, j, i - 1, j, i, j); faceVel(0, i, j, i + 1, j, i + 1, j);
                 faceVel(1, i, j, i, j - 1, i, j); faceVel(1, i, j, i, j + 1, i, j + 1);
             }
-    }
-    // 2. the new box: rock from the terrain, the shared cells and the ledger copied
-    if (!n.empty()) {
+    // 2. the new boxes: rock from the terrain, the cells shared with torn-down boxes copied; ledgers start at zero (the
+    // torn-down boxes' go to `retired`)
+    for (size_t m = 0; m < n.size(); ++m) {
+        if (newKept[m] || n[m].empty()) continue;
+        const Rect& r = n[m];
         Config3 k3 = c3;
-        k3.nx = n.x1 - n.x0; k3.ny = n.y1 - n.y0; k3.nz = terr.nz; k3.originZUm = 0;
+        k3.nx = r.x1 - r.x0; k3.ny = r.y1 - r.y0; k3.nz = terr.nz; k3.originZUm = 0;
         auto nc = std::make_unique<Cells>(k3);
         for (int k = 0; k < terr.nz; ++k)
             for (int j = 0; j < k3.ny; ++j)
                 for (int i = 0; i < k3.nx; ++i)
-                    if (terr.solid(n.x0 + i, n.y0 + j, k)) nc->setSolid(i, j, k, true);
-        if (old) nc->adoptState(*old, o.x0 - n.x0, o.y0 - n.y0);
-        else nc->setLedger(parked);
+                    if (terr.solid(r.x0 + i, r.y0 + j, k)) nc->setSolid(i, j, k, true);
+        for (const Box& ob : gone)
+            if (ob.r.x0 < r.x1 && r.x0 < ob.r.x1 && ob.r.y0 < r.y1 && r.y0 < ob.r.y1) nc->adoptState(*ob.c, ob.r.x0 - r.x0, ob.r.y0 - r.y0);
+        nc->setLedger(Ledger3{});
         // 3. columns that enter: their 2D depth into the cells from the bed up, their velocity with it
-        for (int j = n.y0; j < n.y1; ++j)
-            for (int i = n.x0; i < n.x1; ++i) {
-                if (o.in(i, j)) continue;
-                const int ci = i - n.x0, cj = j - n.y0;
+        for (int j = r.y0; j < r.y1; ++j)
+            for (int i = r.x0; i < r.x1; ++i) {
+                if (inGone(i, j)) continue;
+                const int ci = i - r.x0, cj = j - r.y0;
                 const int64_t h = g.depthUm(i, j);
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
                 int64_t rem = h;
@@ -443,17 +558,26 @@ void Hybrid::rebuild(const Rect& n) {
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
             }
-        c = std::move(nc);
-        c->setJobs(jobs);
-        s = std::make_unique<Coupled>(g, *c, n.x0, n.y0);
-        s->autoPorts(true, false);
-        s->setJobs(jobs);
-    } else if (old) {
-        parked = old->ledger();
+        Box nb;
+        nb.r = r;
+        // grown: not inside one torn-down box; a box that shrank keeps the time its predecessors last grew
+        nb.grownAt = tickN;
+        for (const Box& ob : gone)
+            if (r.x0 >= ob.r.x0 && r.y0 >= ob.r.y0 && r.x1 <= ob.r.x1 && r.y1 <= ob.r.y1) nb.grownAt = ob.grownAt;
+        nb.c = std::move(nc);
+        nb.c->setJobs(jobs);
+        nb.s = std::make_unique<Coupled>(g, *nb.c, r.x0, r.y0);
+        nb.s->autoPorts(true, false);
+        nb.s->setJobs(jobs);
+        boxes.push_back(std::move(nb));
     }
-    old.reset();
-    box = n;
-    ox = n.x0; oy = n.y0;
+    for (Box& ob : gone) {
+        const Ledger3& l = ob.c->ledger();
+        retired.edits += l.edits; retired.sourced += l.sourced; retired.sunk += l.sunk; retired.ports += l.ports;
+    }
+    gone.clear();
+    for (Box& b : kept) boxes.push_back(std::move(b));
+    std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
     ++nRebuild;
     applySources();
 }
@@ -465,10 +589,12 @@ void Hybrid::tick() {
         for (int j = d.j0; j <= d.j1; ++j)
             for (int i = d.i0; i <= d.i1; ++i) {
                 if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny()) continue;
-                if (box.in(i, j)) {
-                    const int ci = i - ox, cj = j - oy;
-                    for (int k = c->nz() - 1; k >= 0; --k)
-                        if (!c->solid(ci, cj, k)) { c->setFillUm(ci, cj, k, c->fillUm(ci, cj, k) + d.depth); break; }
+                const int b = boxAt(i, j);
+                if (b >= 0) {
+                    Cells& c = *boxes[b].c;
+                    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+                    for (int k = c.nz() - 1; k >= 0; --k)
+                        if (!c.solid(ci, cj, k)) { c.setFillUm(ci, cj, k, c.fillUm(ci, cj, k) + d.depth); break; }
                 } else {
                     g.setDepthUm(i, j, g.depthUm(i, j) + d.depth);
                 }
@@ -476,15 +602,17 @@ void Hybrid::tick() {
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
     auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
-    if (s) {
+    if (!boxes.empty()) {
         int64_t rem = 25000;
-        while (rem > 0) {                                      // as Coupled::step, checking the ledgers per substep
-            int64_t lim = std::min<int64_t>(g.config().maxSubstepUs, c->cflLimitUs());
+        while (rem > 0) {                                      // as Coupled::step over every box, checking the ledgers per substep
+            int64_t lim = g.config().maxSubstepUs;
+            for (const Box& b : boxes) lim = std::min<int64_t>(lim, b.c->cflLimitUs());
             int64_t s2 = g.maxWaveSpeedUmS();
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
-            s->substep(dt);
+            g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
+            for (Box& b : boxes) b.s->substepBox(dt);
             rem -= dt;
             check();
         }
@@ -497,21 +625,41 @@ void Hybrid::tick() {
     check();
 }
 
-int64_t Hybrid::totalUm() const { return g.totalUm() + (c ? c->totalUm() : 0); }
-
-int64_t Hybrid::massErrorUm() const {
-    const Ledger3& l = c ? c->ledger() : parked;
-    return g.massErrorUm() + (c ? c->totalUm() : 0) - (l.edits + l.sourced - l.sunk + l.ports);
+Ledger3 Hybrid::ledgerSum() const {
+    Ledger3 l = retired;
+    for (const Box& b : boxes) {
+        const Ledger3& x = b.c->ledger();
+        l.edits += x.edits; l.sourced += x.sourced; l.sunk += x.sunk; l.ports += x.ports;
+    }
+    return l;
 }
 
-int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + (c ? c->ledger() : parked).ports; }
+int64_t Hybrid::totalUm() const {
+    int64_t t = g.totalUm();
+    for (const Box& b : boxes) t += b.c->totalUm();
+    return t;
+}
+
+int64_t Hybrid::massErrorUm() const {
+    const Ledger3 l = ledgerSum();
+    int64_t t3 = 0;
+    for (const Box& b : boxes) t3 += b.c->totalUm();
+    return g.massErrorUm() + t3 - (l.edits + l.sourced - l.sunk + l.ports);
+}
+
+int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + ledgerSum().ports; }
 
 uint64_t Hybrid::stateHash() const {
+    // one box (or none) mixes as pass l did: its hashes are unchanged
+    auto rect = [](uint64_t x, const Rect& r) {
+        x = Mix(x, (uint64_t)(uint32_t)r.x0 | (uint64_t)(uint32_t)r.y0 << 32);
+        return Mix(x, (uint64_t)(uint32_t)r.x1 | (uint64_t)(uint32_t)r.y1 << 32);
+    };
     uint64_t x = Mix(0xcbf29ce484222325ull, g.stateHash());
-    x = Mix(x, c ? c->stateHash() : 0);
+    x = Mix(x, boxes.empty() ? 0 : boxes[0].c->stateHash());
     x = Mix(x, mask.hash());
-    x = Mix(x, (uint64_t)(uint32_t)box.x0 | (uint64_t)(uint32_t)box.y0 << 32);
-    x = Mix(x, (uint64_t)(uint32_t)box.x1 | (uint64_t)(uint32_t)box.y1 << 32);
+    x = rect(x, boxes.empty() ? Rect{} : boxes[0].r);
+    for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, boxes[b].c->stateHash()), boxes[b].r);
     return x;
 }
 
