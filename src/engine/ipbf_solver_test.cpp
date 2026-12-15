@@ -42,32 +42,66 @@ double MsPerStep(SceneE& e, JobSystem* js, int steps) {
     e.s.setJobs(nullptr);
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / steps;
 }
+
+struct RestRead { float vMax, rms, comp, creep; int n0, n; };
+// a block of water nx x ny x depth m seeded at rest on the lattice in a tank (depth + 1 m tall), 5 s; the floor at
+// floorZ (> 0: the tank's floor moved up as a terrain SDF z - floorZ, the box floor then beyond the kernel)
+RestRead RestBox(SolverConfig c, int nx, int ny, int depth, float floorZ = 0.f, StepProf* prof = nullptr) {
+    Domain d = Tank(nx, ny, depth + 1 + (int)std::ceil(floorZ));
+    if (floorZ > 0.f) d.sdf = [floorZ](Vec3 p, Vec3* n) { *n = Vec3{ 0, 0, 1 }; return p.z - floorZ; };
+    Solver s(d, c);
+    s.setProf(prof);
+    Fill(s, 0, (float)nx, 0, (float)ny, floorZ, floorZ + depth);
+    const int n0 = s.count();
+    const float z0 = MeanZ(s) - floorZ;
+    for (int t = 0; t < 180; ++t) s.step();
+    const float z1 = MeanZ(s) - floorZ;
+    for (int t = 0; t < 120; ++t) s.step();
+    const float z2 = MeanZ(s) - floorZ;
+    double v2 = 0;
+    for (const Vec3& v : s.velocities()) v2 += dot(v, v);
+    return { MaxSpeed(s), (float)std::sqrt(v2 / std::max(1, s.count())), (float)(1.0 - z2 / z0), z2 - z1, n0, s.count() };
+}
+void PrintRest(const char* what, const RestRead& r) {
+    std::printf("[ ipbf ] %-44s: %5d particles, at 5 s max speed %.4f rms %.4f m/s, compression %.1f%%, creep 3-5 s %+.4f m\n",
+                what, r.n0, r.vMax, r.rms, 100.0 * r.comp, r.creep);
+}
 } // namespace
 
 // A box of water seeded on the lattice comes to rest and stays there: no creep, no particle lost, no collapse.
-// Re-enabled in pass e (wall ghosts, the Hessian regulariser, XSPH; see the solver header). Pass d: 50% collapse.
-// "At rest" for 256 particles of 0.25 m: rms speed under 3 cm/s and none over 15 cm/s at 5 s (pass e reads about 2.6 / 6.6
-// cm/s: a residual jitter that 4 iterations or more damping only halve); the top layer settles into the one below (about
-// 10% off the mean height of a cubic lattice 4 layers deep), so the volume gate is 15%.
+// The ORIGINAL gates (Planner, board 2342/2346): at 5 s no particle faster than 5 cm/s, compression under 20%. Pass e
+// loosened them to rms 3 / max 15 cm/s and 15%; pass f restores them. See RestingBoxStudy for the measured numbers.
 TEST(IpbfSolver, RestingBoxAtRest) {
-    Solver s(Tank(2, 2, 3));
-    Fill(s, 0, 2, 0, 2, 0, 1);
-    const int n0 = s.count();
-    const float z0 = MeanZ(s);
-    for (int t = 0; t < 180; ++t) s.step();
-    const float vSettle = MaxSpeed(s), z1 = MeanZ(s);
-    for (int t = 0; t < 120; ++t) s.step();
-    const float vEnd = MaxSpeed(s), z2 = MeanZ(s);
-    double v2 = 0;
-    for (const Vec3& v : s.velocities()) v2 += dot(v, v);
-    const double rms = std::sqrt(v2 / std::max(1, s.count()));
-    std::printf("[ ipbf ] resting box (%d particles): max speed %.4f m/s at 3 s, %.4f at 5 s (rms %.4f); mean height %.4f -> %.4f -> "
-                "%.4f m (compression %.1f%%)\n", n0, vSettle, vEnd, rms, z0, z1, z2, 100.0 * (1.0 - z2 / z0));
-    EXPECT_EQ(s.count(), n0);
-    EXPECT_LT(rms, 0.03) << "at rest";
-    EXPECT_LT(vEnd, 0.15f) << "no particle shot";
-    EXPECT_LT(std::fabs(z2 - z1), 0.005f) << "no creep";
-    EXPECT_GT(z2, 0.85f * z0) << "it holds its volume (no collapse)";
+    const RestRead r = RestBox(SolverConfig{}, 2, 2, 1);
+    PrintRest("resting box 2x2x1 (defaults)", r);
+    EXPECT_EQ(r.n, r.n0);
+    EXPECT_LT(r.vMax, 0.05f) << "at rest: no particle over 5 cm/s";
+    EXPECT_LT(r.comp, 0.20f) << "it holds its volume (no collapse)";
+    EXPECT_LT(std::fabs(r.creep), 0.005f) << "no creep";
+}
+
+// (pass f) Report only. (1) Is the collapse a boundary-deficiency effect? A 4x4x3 m block has a far smaller share of
+// particles within a kernel radius of a wall than 2x2x1 m: with no wall density it should collapse much less if so.
+// (2) The terrain SDF floor against the tank floor. (3) The damping knobs against the original gates.
+TEST(IpbfSolver, RestingBoxStudy) {
+    SolverConfig noGhost; noGhost.wallGhosts = false;
+    PrintRest("2x2x1 wall density on", RestBox(SolverConfig{}, 2, 2, 1));
+    PrintRest("2x2x1 wall density off", RestBox(noGhost, 2, 2, 1));
+    PrintRest("4x4x3 wall density on", RestBox(SolverConfig{}, 4, 4, 3));
+    PrintRest("4x4x3 wall density off", RestBox(noGhost, 4, 4, 3));
+    PrintRest("2x2x1 floor = terrain SDF z - 0.75", RestBox(SolverConfig{}, 2, 2, 1, 0.75f));
+    for (int v = 0; v < 9; ++v) {
+        SolverConfig c;
+        char what[64];
+        const float rel[4] = { 0.3f, 1.f, 3.f, 10.f };
+        if (v < 4) { c.paperDamp = true; c.dampStarRel = rel[v]; std::snprintf(what, sizeof what, "paper damping alpha* %.1f hRef", rel[v]); }
+        else if (v < 6) { c.paperDamp = true; c.dampStarRel = v == 4 ? 1.f : 10.f; c.xsph = 0.f;
+                          std::snprintf(what, sizeof what, "paper damping %.0f hRef, no XSPH", c.dampStarRel); }
+        else if (v == 6) { c.inertia = true; std::snprintf(what, sizeof what, "inertia term (eps |x - y|^2)"); }
+        else if (v == 7) { c.inertia = true; c.paperDamp = true; c.dampStarRel = 3.f; std::snprintf(what, sizeof what, "inertia + paper damping 3 hRef"); }
+        else { c.paperDamp = true; c.dampStarRel = 3.f; c.iterations = 3; std::snprintf(what, sizeof what, "paper damping 3 hRef, 3 iterations"); }
+        PrintRest(what, RestBox(c, 2, 2, 1));
+    }
 }
 
 // Tuning read (prints only): the resting box with the pass e fixes switched off one at a time.
@@ -80,14 +114,28 @@ TEST(IpbfSolver, KnobSweep) {
         if (v == 3) { c.xsph = 0.0f; what = "no XSPH"; }
         if (v == 4) { c.lastDamp = 1.0f; what = "lastDamp 1 (pass d)"; }
         if (v == 5) { c.iterations = 4; what = "4 iterations"; }
-        Solver s(Tank(2, 2, 3), c);
-        Fill(s, 0, 2, 0, 2, 0, 1);
-        const float z0 = MeanZ(s);
-        for (int t = 0; t < 300; ++t) s.step();
-        double v2 = 0;
-        for (const Vec3& u : s.velocities()) v2 += dot(u, u);
-        std::printf("[ ipbf ] knobs %-30s: max speed %.4f rms %.4f m/s at 5 s, compression %.1f%%\n", what, MaxSpeed(s),
-                    std::sqrt(v2 / std::max(1, s.count())), 100.0 * (1.0 - MeanZ(s) / z0));
+        PrintRest(what, RestBox(c, 2, 2, 1));
+    }
+}
+
+// (pass f) Cost per SIM SECOND and per particle-step, by phase, at a resting block (4x4x3 m) on 1 and 4 threads.
+TEST(IpbfSolver, RestingBlockCost) {
+    JobSystem js4(4);
+    for (JobSystem* js : { (JobSystem*)nullptr, &js4 }) {
+        Domain d = Tank(4, 4, 4);
+        Solver s(d);
+        Fill(s, 0, 4, 0, 4, 0, 3);
+        s.setJobs(js);
+        for (int t = 0; t < 30; ++t) s.step();
+        StepProf p;
+        s.setProf(&p);
+        for (int t = 0; t < 60; ++t) s.step();
+        const double ps = (double)p.particleSteps;
+        std::printf("[ ipbf cost ] resting block %d particles, %d threads: %.1f ms per sim second (%.2f ms/step), %.2f us per "
+                    "particle-step; %.1f neighbours/particle; per step ms: guess %.3f build %.3f density %.3f newton %.3f "
+                    "velocity %.3f xsph %.3f compact %.3f\n", s.count(), js ? 4 : 1, p.msTotal / p.steps * 60, p.msTotal / p.steps,
+                    p.msTotal * 1000 / ps, p.neighbours / ps, p.msGuess / p.steps, p.msBuild / p.steps, p.msDensity / p.steps,
+                    p.msNewton / p.steps, p.msVelocity / p.steps, p.msXsph / p.steps, p.msCompact / p.steps);
     }
 }
 
@@ -129,7 +177,19 @@ TEST(IpbfSceneE, HeadToHead) {
     e.s.setJobs(nullptr);
     const int64_t rem0 = e.s.removed();
     SceneE e4 = e, e8 = e;
-    const double ms1 = MsPerStep(e, nullptr, 60), ms4 = MsPerStep(e4, &js4, 60), ms8 = MsPerStep(e8, &js8, 60);
+    const double ms1 = MsPerStep(e, nullptr, 60), ms8 = MsPerStep(e8, &js8, 60);
+    StepProf p4;
+    e4.s.setProf(&p4);
+    const double ms4 = MsPerStep(e4, &js4, 60);
+    e4.s.setProf(nullptr);
+    {
+        const double ps = (double)p4.particleSteps;
+        std::printf("[ ipbf cost ] scene E 4 threads: %.1f ms per sim second, %.2f us per particle-step, %.1f neighbours/particle;"
+                    " per step ms: guess %.3f build %.3f density %.3f newton %.3f velocity %.3f xsph %.3f compact %.3f\n",
+                    p4.msTotal / p4.steps * 60, p4.msTotal * 1000 / ps, p4.neighbours / ps, p4.msGuess / p4.steps,
+                    p4.msBuild / p4.steps, p4.msDensity / p4.steps, p4.msNewton / p4.steps, p4.msVelocity / p4.steps,
+                    p4.msXsph / p4.steps, p4.msCompact / p4.steps);
+    }
     const double qOut = (e.s.removed() - rem0) * (double)(kSpacing * kSpacing * kSpacing);
     // the pool's level: particle volume over x 5..8 below 4 m, per its 36 m^2
     int nPool = 0;

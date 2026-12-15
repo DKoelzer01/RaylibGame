@@ -17,6 +17,7 @@
 #include "ipbf.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 class JobSystem;
@@ -27,6 +28,14 @@ struct Domain {
     int nx = 1, ny = 1, nz = 1;         // in 1 m cells; the box spans [0, nx] x [0, ny] x [0, nz] m
     std::vector<uint8_t> solid;         // nx * ny * nz, (k * ny + j) * nx + i; empty = none
     float xMaxOpenAboveZ = 1e30f;       // the east face (x = nx) is open above this height: particles past it leave
+    // (pass f) A terrain surface as a signed-distance callback: returns the distance from p to the surface (> 0 on the
+    // fluid side, < 0 inside the ground) and writes the unit outward normal (the SDF's gradient) to *n. The real terrain
+    // plugs in here (a heightfield: d ~ (z - h(x, y)) / sqrt(1 + |grad h|^2)). Particles are pushed out to d = kEps,
+    // and a particle within kRadius of the surface gets the density of the frozen lattice behind it (the same table
+    // as the box walls) with its gradient along n: without it a particle by the ground misses part of its kernel sum
+    // and packs into it. Empty: no terrain (the box walls and solid cells only). The SDF is assumed locally planar
+    // over a kernel radius (one surface); creases add the nearest surface only.
+    std::function<float(Vec3 p, Vec3* n)> sdf;
     bool isSolid(int i, int j, int k) const {
         if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return false;
         return !solid.empty() && solid[((size_t)k * ny + j) * nx + i] != 0;
@@ -50,13 +59,30 @@ struct SolverConfig {
     bool wallGhosts = true;
     bool gradPoly6 = false; // (pass e) the constraint gradient from poly6, the kernel the density uses (false: spiky; poly6
                             // packed the resting box 15-18% against 9-11% with spiky) // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
+    // (pass f) the paper's artificial damping (Diaz 2025 eq. 16-18): the last iteration also takes a step x* with a
+    // stiffer momentum term (compliance alpha*: H* = H + kStar I, g* = g + kStar (x - y)); the final speed is brought
+    // toward |x* - x_t| / dt where the stiff solve injected more energy than the soft one. kStar = dampStarRel * the bulk
+    // trace hRef (the paper's alpha* m / dt^2 in our normalised energy); beta in kernel radii (paper: 60).
+    bool paperDamp = false;
+    float dampStarRel = 1.0f;
+    float dampBeta = 60.f;
     Vec3 gravity{ 0.f, 0.f, -9.81f };
+};
+
+// (pass f) Per-phase wall time of Solver::step, summed over steps (setProf). Serial phases: grid build, the x0/y copies,
+// compaction. Parallel (forParts): the inertial guess, density, Gauss-Newton, velocity, XSPH.
+struct StepProf {
+    int steps = 0;
+    double msGuess = 0, msBuild = 0, msDensity = 0, msNewton = 0, msVelocity = 0, msXsph = 0, msCompact = 0, msTotal = 0;
+    int64_t particleSteps = 0;  // sum of count() over steps
+    int64_t neighbours = 0;     // neighbour visits in the density pass (first iteration), summed over particles and steps
 };
 
 class Solver {
 public:
     explicit Solver(Domain d, SolverConfig c = {});
     void setJobs(JobSystem* js) { jobs_ = js; }
+    void setProf(StepProf* p) { prof_ = p; }
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
@@ -80,9 +106,11 @@ private:
     Domain dom_;
     SolverConfig cfg_;
     JobSystem* jobs_ = nullptr;
+    StepProf* prof_ = nullptr;
     Grid grid_;
-    std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_;
+    std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_, xs_;
     std::vector<float> rho_, c_;
+    std::vector<int> nbr_;
     float rhoRest_ = kRho0, gradScale_ = 1.f, hRef_ = 0.f;
     static constexpr int kWallTab = 256;
     float wallG_[kWallTab + 1] = {};    // ghost density at distance d = kRadius * k / kWallTab from a plane

@@ -50,6 +50,7 @@ private:
     std::vector<Vec3> pos_;
     std::vector<int> offs_;   // [cells+1]; cell c's range in sorted_ is [offs_[c], offs_[c+1])
     std::vector<int> sorted_; // particle indices grouped by cell, ascending within a cell
+    std::vector<int> cellOf_, cursor_; // Build's scratch (pass f: kept, not allocated per build)
     int ox_ = 0, oy_ = 0, oz_ = 0; // origin cell = floor(min / kRadius) per axis
     int nx_ = 0, ny_ = 0, nz_ = 0; // dimensions in cells
 };

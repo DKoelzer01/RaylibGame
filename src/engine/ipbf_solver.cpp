@@ -3,6 +3,7 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -16,7 +17,8 @@ constexpr float kEps = 1e-3f; // m: how far outside a wall a pushed particle sit
 Vec3 GradPoly6(Vec3 d, float r2) {
     const float h2 = kRadius * kRadius;
     if (r2 >= h2) return { 0.f, 0.f, 0.f };
-    const float k = 315.f / (64.f * 3.14159265358979323846f * std::pow(kRadius, 9));
+    constexpr float h3 = kRadius * kRadius * kRadius;
+    constexpr float k = 315.f / (64.f * 3.14159265358979323846f * h3 * h3 * h3);
     const float t = h2 - r2;
     return d * (-6.f * k * t * t);
 }
@@ -86,6 +88,18 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
     if (j == dom_.ny - 1 || dom_.isSolid(i, j + 1, k)) plane(1.f - fy, 1, -1.f);
     if (k == 0 || dom_.isSolid(i, j, k - 1)) plane(fz, 2, 1.f);
     if (k == dom_.nz - 1 || dom_.isSolid(i, j, k + 1)) plane(1.f - fz, 2, -1.f);
+    if (dom_.sdf) { // (pass f) the terrain surface: the same frozen lattice, along the SDF's normal
+        Vec3 n{ 0, 0, 1 };
+        float d = dom_.sdf(p, &n);
+        if (d < kRadius) {
+            d = std::max(d, 0.f);
+            const float u = d / kRadius * kWallTab;
+            const int t = std::min((int)u, kWallTab - 1);
+            const float f = u - t;
+            rho += wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
+            *grad = *grad + n * ((wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius));
+        }
+    }
     return rho;
 }
 
@@ -114,6 +128,11 @@ Vec3 Solver::project(Vec3 p) const {
     p.y = std::min(std::max(p.y, kEps), Y - kEps);
     p.z = std::min(std::max(p.z, kEps), Z - kEps);
     if (p.x > X - kEps && p.z < dom_.xMaxOpenAboveZ) p.x = X - kEps;
+    if (dom_.sdf) { // (pass f) out of the terrain along its normal
+        Vec3 nn{ 0, 0, 1 };
+        const float d = dom_.sdf(p, &nn);
+        if (d < kEps) p = p + nn * (kEps - d);
+    }
     const int i = (int)std::floor(p.x), j = (int)std::floor(p.y), k = (int)std::floor(p.z);
     if (!dom_.isSolid(i, j, k)) return p;
     // out by the shortest way into an open neighbour cell (fixed order of the candidates: -x +x -y +y -z +z)
@@ -139,37 +158,57 @@ Vec3 Solver::project(Vec3 p) const {
 }
 
 void Solver::step() {
+    using Clock = std::chrono::steady_clock;
+    auto t = Clock::now();
+    const auto t0 = t;
+    auto lap = [&](double StepProf::*f) {
+        if (!prof_) return;
+        const auto u = Clock::now();
+        prof_->*f += std::chrono::duration<double, std::milli>(u - t).count();
+        t = u;
+    };
     const int n = count();
     const float dt = cfg_.dt;
     x0_ = x_;
-    // the inertial guess
-    for (int i = 0; i < n; ++i) {
+    // the inertial guess (pass f: per particle, in parts)
+    forParts(n, [&](int i) {
         v_[i] = v_[i] + cfg_.gravity * dt;
         x_[i] = project(x_[i] + v_[i] * dt);
-    }
+    });
     y_ = x_;
     rho_.assign(n, 0.f);
     c_.assign(n, 0.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
     xn_.resize(n);
+    const bool damp = cfg_.paperDamp;
+    if (damp) xs_.resize(n);
+    if (prof_) nbr_.assign(n, 0);
+    lap(&StepProf::msGuess);
     for (int it = 0; it < cfg_.iterations; ++it) {
+        const bool last = it == cfg_.iterations - 1;
         grid_.Build(x_);
+        lap(&StepProf::msBuild);
         // density, constraint and the gradient of the particle's own constraint
+        const bool countNbr = prof_ && it == 0;
         forParts(n, [&](int i) {
             float rho = kMass * KernelW(0.f);
             Vec3 g{ 0, 0, 0 };
+            int nb = 0;
             grid_.ForEachNeighbour(i, [&](int, Vec3 d) {
                 const float r2 = dot(d, d);
                 rho += kMass * KernelW(r2);
                 g = g - gradW(d, r2);             // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
+                ++nb;
             });
+            if (countNbr) nbr_[i] = nb;
             Vec3 gw;
             rho += wallDensity(x_[i], &gw);
             rho_[i] = rho;
             c_[i] = std::max(0.f, rho / rhoRest_ - 1.f);
             gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
         });
-        // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i])
+        lap(&StepProf::msDensity);
+        // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
         forParts(n, [&](int i) {
             float H[6] = { 0, 0, 0, 0, 0, 0 }; // xx yy zz xy xz yz
             Vec3 g{ 0, 0, 0 };
@@ -183,31 +222,55 @@ void Solver::step() {
                 if (c_[j] <= 0.f) return;
                 row(gradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
             });
-            if (cfg_.inertia) g = g + (x_[i] - y_[i]) * (cfg_.epsRel * hRef_ / 3.f);
-            if (g.x == 0.f && g.y == 0.f && g.z == 0.f) { xn_[i] = x_[i]; return; }
-            const float tr = H[0] + H[1] + H[2], dl = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
-            const float a = H[0] + dl, b = H[1] + dl, c = H[2] + dl, xy = H[3], xz = H[4], yz = H[5];
-            // inverse of the symmetric 3x3 by cofactors
-            const float A = b * c - yz * yz, B = xz * yz - xy * c, C = xy * yz - b * xz;
-            const float det = a * A + xy * B + xz * C;
-            if (!(std::fabs(det) > 0.f)) { xn_[i] = x_[i]; return; }
-            const float D = a * c - xz * xz, E = xy * xz - a * yz, F = a * b - xy * xy, inv = 1.f / det;
-            const Vec3 dx{ (A * g.x + B * g.y + C * g.z) * inv, (B * g.x + D * g.y + E * g.z) * inv,
-                           (C * g.x + E * g.y + F * g.z) * inv };
-            Vec3 step = dx * cfg_.omega;
-            const float len2 = dot(step, step);
-            if (len2 > cfg_.maxStep * cfg_.maxStep) step = step * (cfg_.maxStep / std::sqrt(len2));
-            xn_[i] = project(x_[i] - step);
+            const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
+            // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
+            auto solve = [&](Vec3 gg, float dl) -> Vec3 {
+                if (gg.x == 0.f && gg.y == 0.f && gg.z == 0.f) return { 0, 0, 0 };
+                const float a = H[0] + dl, b = H[1] + dl, c = H[2] + dl, xy = H[3], xz = H[4], yz = H[5];
+                const float A = b * c - yz * yz, B = xz * yz - xy * c, C = xy * yz - b * xz;
+                const float det = a * A + xy * B + xz * C;
+                if (!(std::fabs(det) > 0.f)) return { 0, 0, 0 };
+                const float D = a * c - xz * xz, E = xy * xz - a * yz, F = a * b - xy * xy, inv = 1.f / det;
+                Vec3 st = Vec3{ (A * gg.x + B * gg.y + C * gg.z) * inv, (B * gg.x + D * gg.y + E * gg.z) * inv,
+                                (C * gg.x + E * gg.y + F * gg.z) * inv } * cfg_.omega;
+                const float len2 = dot(st, st);
+                if (len2 > cfg_.maxStep * cfg_.maxStep) st = st * (cfg_.maxStep / std::sqrt(len2));
+                return st;
+            };
+            Vec3 gm = g;
+            if (cfg_.inertia) gm = gm + (x_[i] - y_[i]) * (cfg_.epsRel * hRef_ / 3.f);
+            const Vec3 st = solve(gm, dl0);
+            xn_[i] = (st.x == 0.f && st.y == 0.f && st.z == 0.f) ? x_[i] : project(x_[i] - st);
+            if (damp && last) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
+                const float kStar = cfg_.dampStarRel * hRef_;
+                const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
+                xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
+            }
         });
+        lap(&StepProf::msNewton);
         x_.swap(xn_); // xn_ now holds the iterate before this one
     }
     // velocities; the last iteration's correction is damped out of them
     const float inv = 1.f / dt;
-    for (int i = 0; i < n; ++i)
-        v_[i] = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
+    forParts(n, [&](int i) {
+        Vec3 v = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
+        if (damp) { // Diaz 2025 eq. 16-18
+            const Vec3 e = xs_[i] - x_[i];
+            const float dist = std::sqrt(dot(e, e)), lim = cfg_.dampBeta * kRadius;
+            const Vec3 vs = (xs_[i] - x0_[i]) * inv;
+            const float v2 = dot(v, v), vs2 = dot(vs, vs);
+            if (dist < lim && vs2 < v2 && v2 > 0.f) {
+                const float d = 1.f - dist / lim;
+                v = v * std::sqrt(std::max(0.f, 1.f - d * (v2 - vs2) / v2));
+            }
+        }
+        v_[i] = v;
+    });
+    lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
     if (cfg_.xsph > 0.f && n > 0) {
         grid_.Build(x_);
+        lap(&StepProf::msBuild);
         vn_.resize(n);
         forParts(n, [&](int i) {
             Vec3 dv{ 0, 0, 0 };
@@ -218,6 +281,7 @@ void Solver::step() {
             vn_[i] = v_[i] + dv * cfg_.xsph;
         });
         v_.swap(vn_);
+        lap(&StepProf::msXsph);
     }
     // the open east face: particles past it leave (stable compaction)
     int w = 0;
@@ -227,6 +291,13 @@ void Solver::step() {
         ++w;
     }
     x_.resize(w); v_.resize(w); rho_.resize(w);
+    lap(&StepProf::msCompact);
+    if (prof_) {
+        ++prof_->steps;
+        prof_->particleSteps += n;
+        for (int i = 0; i < n; ++i) prof_->neighbours += nbr_[i];
+        prof_->msTotal += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    }
 }
 
 Domain SceneE::Make() {
