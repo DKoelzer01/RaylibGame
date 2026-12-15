@@ -239,25 +239,51 @@ bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, cons
     return true;
 }
 
-// Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
+// #3213: the release-build weights-manifest gate as a pure function: "" = the engine path may proceed
+// (dev builds and the bypass RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 always; on release builds without bypass
+// the manifest must be present, name a base file, and that file must exist).
+std::string WeightsInstallError(bool releaseBuild, bool bypass, bool manifestPresent, bool baseNamed, bool baseFilePresent) {
+    if (!releaseBuild || bypass) return "";
+    if (!manifestPresent || !baseNamed) return "install error: models/manifest.txt missing or does not name a base file";
+    if (!baseFilePresent) return "install error: base weights file named by the manifest is missing";
+    return "";
+}
+
+#ifdef RAYLIBGAME_RELEASE_BUILD
+constexpr bool kReleaseBuild = true;
+#else
+constexpr bool kReleaseBuild = false;
+#endif
+// Dev bypass, read once: RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1.
+bool WeightsBypass() {
+    const char* v = std::getenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
+    static const bool once = v != nullptr && std::strcmp(v, "1") == 0;
+    return once;
+}
+
+// Load the manifest's base file (else the first sorted models/*.rbm): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
     if (em.loaded) return true;
     std::vector<AiManifestEntry> adapterEntries;   // "adapter" lines are loaded per class below, never verified here
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
+    const AiManifestEntry* base = nullptr;   // #3213: the manifest's "base" line names the exact weights file
+    bool manifestPresent = false;
     {
         std::ifstream mf("models/manifest.txt");
+        manifestPresent = mf.good();
         if (mf) {
             const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
             AiManifest m;
             if (!AiManifest_Parse(text, m, *err)) return false;
-            AiManifest core;   // only the file/schema entries go to AiManifest_Verify
+            AiManifest core;   // file/schema/base entries go to AiManifest_Verify
             for (const AiManifestEntry& entry : m.entries) {
                 if (entry.kind == "adapter") adapterEntries.push_back(entry);
                 else core.entries.push_back(entry);
             }
             if (!AiManifest_Verify("models", core, *err)) return false;
+            base = AiManifest_Base(m);
         }
     }
     std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like Llm_WeightsPresent (lines 240-259): FindFirstFileA("models/*.rbm", &fd) + FindNextFileA loop under _WIN32, opendir("models") + readdir otherwise
@@ -281,9 +307,28 @@ bool LlmEngineLoad(std::string* err) {
         closedir(d);
     }
 #endif
-    if (names.empty()) { *err = "no .rbm in models"; return false; }
-    std::sort(names.begin(), names.end());
-    const std::string path = "models/" + names.front();
+    std::string path;
+    if (base != nullptr) {
+        path = "models/" + base->path;   // the manifest names the exact base file; its hash was verified above
+    } else {
+        if (names.empty()) { *err = "no .rbm in models"; return false; }
+        std::sort(names.begin(), names.end());
+        path = "models/" + names.front();
+    }
+    bool baseFilePresent = false;
+    { std::ifstream bf(path); baseFilePresent = bf.good(); }
+    const std::string installErr = WeightsInstallError(kReleaseBuild, WeightsBypass(), manifestPresent, base != nullptr, baseFilePresent);
+    if (!installErr.empty()) { *err = installErr; return false; }
+    // #3213: the licence files ship with the weights; a release build refuses to load without them.
+    if (manifestPresent && kReleaseBuild && !WeightsBypass()) {
+        std::vector<std::string> missingLic;
+        if (!AiManifest_LicenceFilesPresent("models", &missingLic)) {
+            std::string joined;
+            for (size_t i = 0; i < missingLic.size(); ++i) { if (i) joined += ", "; joined += missingLic[i]; }
+            *err = "install error: licence files missing: " + joined;
+            return false;
+        }
+    }
     if (!Rbm_ReadFile(path.c_str(), &em.bytes, err)) return false;
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
@@ -654,7 +699,12 @@ bool Llm_WeightsStatus(std::string* out) {
     std::sort(names.begin(), names.end());
     const std::string first = names.front();
     std::ifstream mf("models/manifest.txt");
-    if (!mf) { *out = "weights: models/" + first + ", no manifest"; return true; }
+    if (!mf) {
+        const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), false, false, false);
+        if (!ie.empty()) { *out = ie; return false; }
+        *out = "weights: models/" + first + ", no manifest";
+        return true;
+    }
     const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
     AiManifest m;
     std::string err;
@@ -662,7 +712,21 @@ bool Llm_WeightsStatus(std::string* out) {
     AiManifest core;
     for (const AiManifestEntry& entry : m.entries) if (entry.kind != "adapter") core.entries.push_back(entry);
     if (!AiManifest_Verify("models", core, err)) { *out = "weights: " + err; return false; }
-    *out = "weights: models/" + first + ", manifest ok";
+    const AiManifestEntry* baseE = AiManifest_Base(m);
+    bool baseFilePresent = false;
+    if (baseE != nullptr) { std::ifstream bf(std::string("models/") + baseE->path); baseFilePresent = bf.good(); }
+    const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), true, baseE != nullptr, baseFilePresent);
+    if (!ie.empty()) { *out = ie; return false; }
+    // #3213: licence files ship with the weights: release refuses without them, dev only warns on the line.
+    std::vector<std::string> missingLic;
+    std::string licSuffix;
+    if (!AiManifest_LicenceFilesPresent("models", &missingLic)) {
+        std::string joined;
+        for (size_t i = 0; i < missingLic.size(); ++i) { if (i) joined += ", "; joined += missingLic[i]; }
+        if (kReleaseBuild && !WeightsBypass()) { *out = "install error: licence files missing: " + joined; return false; }
+        licSuffix = " (warning: licence files missing: " + joined + ")";
+    }
+    *out = "weights: models/" + first + ", manifest ok" + licSuffix;
     return true;
 }
 
@@ -1023,7 +1087,7 @@ TEST(Llm, WeightsStatusNamesTheModel) {
     ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
 
     EXPECT_TRUE(Llm_WeightsStatus(&line));
-    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok");
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok (warning: licence files missing: LICENSE, NOTICE, PROVENANCE.txt)");
 
     ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + std::string(64, '0')));
     EXPECT_FALSE(Llm_WeightsStatus(&line));
@@ -1043,6 +1107,144 @@ TEST(Llm, WeightsStatusNoneWhenEmpty) {
     _rmdir("models");
 #else
     rmdir("models");
+#endif
+}
+
+// #3213: the manifest's "base" entry names the base file: the loader reads that file, not the first sorted .rbm.
+TEST(Llm, EngineLoadUsesBaseEntry) {
+    struct Cleanup { ~Cleanup() {
+        std::remove("models/zzz.rbm"); std::remove("models/aaa.rbm"); std::remove("models/manifest.txt");
+#ifdef _WIN32
+        _rmdir("models");
+#else
+        rmdir("models");
+#endif
+    } } cleanup;
+    LlmEngineResetForTests();
+#ifdef _WIN32
+    _mkdir("models");
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> zzz, aaa;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &zzz, &err)) << err;
+    ASSERT_TRUE(Synth_Rbm(2, &aaa, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/zzz.rbm", std::string((const char*)zzz.data(), zzz.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/aaa.rbm", std::string((const char*)aaa.data(), aaa.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "base zzz.rbm " + Llm_Sha256Hex(zzz.data(), zzz.size())));
+    std::string lerr;
+    EXPECT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_EQ(LlmEngineModel().weightsHash, Rbm_Fnv1a64(zzz.data(), zzz.size()));
+    LlmEngineResetForTests();
+}
+
+// #3213: the release-gate truth table; the macro itself cannot be toggled at runtime.
+TEST(Llm, WeightsInstallErrorTruthTable) {
+    EXPECT_EQ(WeightsInstallError(false, false, false, false, false), "");
+    EXPECT_EQ(WeightsInstallError(false, true, false, false, false), "");   // dev: bypass irrelevant
+    EXPECT_EQ(WeightsInstallError(false, false, true, true, false), "");    // dev: unchanged
+    EXPECT_EQ(WeightsInstallError(true, true, false, false, false), "");    // bypass on release
+    EXPECT_EQ(WeightsInstallError(true, true, true, true, false), "");
+    EXPECT_EQ(WeightsInstallError(true, false, true, true, true), "");
+    EXPECT_EQ(WeightsInstallError(true, false, false, false, true), "install error: models/manifest.txt missing or does not name a base file");
+    EXPECT_EQ(WeightsInstallError(true, false, true, false, true), "install error: models/manifest.txt missing or does not name a base file");
+    EXPECT_EQ(WeightsInstallError(true, false, true, true, false), "install error: base weights file named by the manifest is missing");
+}
+
+// #3213: licence files are checked on the manifest-ok line; dev builds keep loading and warn in the line.
+TEST(Llm, WeightsStatusLicenceWarning) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+            std::remove("models/LICENSE");
+            std::remove("models/NOTICE");
+            std::remove("models/PROVENANCE.txt");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream f("models/llm_engine_test.rbm", std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok (warning: licence files missing: LICENSE, NOTICE, PROVENANCE.txt)");
+}
+
+// #3213: with all three licence files present the manifest-ok line carries no warning.
+TEST(Llm, WeightsStatusLicenceAllPresent) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+            std::remove("models/LICENSE");
+            std::remove("models/NOTICE");
+            std::remove("models/PROVENANCE.txt");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream f("models/llm_engine_test.rbm", std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/LICENSE", "x"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/NOTICE", "x"));
+    ASSERT_TRUE(PtLlm_WriteFile("models/PROVENANCE.txt", "x"));
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok");
+}
+
+// #3213: the bypass env must not change dev strings; the release path cannot be toggled at runtime.
+TEST(Llm, WeightsStatusBypassDevUnchanged) {
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1");
+#else
+    setenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1", 1);
+#endif
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=");
+#else
+    unsetenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
 #endif
 }
 
