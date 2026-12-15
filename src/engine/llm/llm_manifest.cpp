@@ -138,9 +138,17 @@ namespace {
 // Removes the written files and dir when a test leaves it, however it ends.
 struct DiskCleanup {
     std::vector<std::string> files;
+    std::vector<std::string> dirs;
     std::string dir;
     ~DiskCleanup() {
         for (const std::string& f : files) std::remove(f.c_str());
+        for (const std::string& d : dirs) {
+#ifdef _WIN32
+            _rmdir(d.c_str());
+#else
+            rmdir(d.c_str());
+#endif
+        }
         if (!dir.empty()) {
 #ifdef _WIN32
             _rmdir(dir.c_str());
@@ -411,8 +419,12 @@ TEST(LlmManifest, LicenceDirectoryDoesNotCount) {
 #else
     mkdir(cleanup.dir.c_str(), 0755);
 #endif
+#ifdef _WIN32
+    _mkdir((cleanup.dir + "/NOTICE").c_str());
+#else
     mkdir((cleanup.dir + "/NOTICE").c_str(), 0755);
-    cleanup.files.push_back(cleanup.dir + "/NOTICE");
+#endif
+    cleanup.dirs.push_back(cleanup.dir + "/NOTICE");
     { std::ofstream f(cleanup.dir + "/LICENSE", std::ios::binary); }
     cleanup.files.push_back(cleanup.dir + "/LICENSE");
     { std::ofstream f(cleanup.dir + "/PROVENANCE.txt", std::ios::binary); }
