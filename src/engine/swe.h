@@ -37,7 +37,8 @@
 // Determinism and threads
 // - A substep is five passes (face velocity, face momentum, column outflow sum, face transfer, column update). Each
 //   pass reads only what earlier passes wrote and writes disjoint data, so the parts can run on any thread in any
-//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them.
+//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them: one
+//   job per thread, pulling chunks of the tile list (pass e; see forParts).
 //
 // Sleep (per tile of tileSize x tileSize columns)
 // - A tile is *active* after a substep in which any of its columns changed depth, any face it owns carries a discharge,
@@ -84,6 +85,7 @@ struct Config {
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
+    bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
 };
@@ -98,12 +100,29 @@ struct Ledger {
     int64_t seam = 0;       // net in from 3D cells through the seam (swe3d.h Coupled; equal and opposite there)
 };
 
+// (#4176 e) Optional timing of a grid's stepping, for the thread-scaling study (Grid::setProf; nullptr = off, one branch
+// a pass). Per pass k (0 velocity, 1 momentum, 2 outflow, 3 transfer, 4 columns), summed over substeps, nanoseconds:
+// wall from the pass's start to its return; busy = the parts' own run times summed over threads; maxPart the longest
+// part; startLag the time until the first part started (the helper jobs' submits); join from the last part's end to
+// the return (the barrier's wake-up). Waiting at the barrier = wall * threads - busy.
+struct StepProf {
+    int64_t steps = 0, substeps = 0, forkJoins = 0, partsRun = 0, tilesProc = 0, threadsUsed = 0;
+    int64_t wallNs[5] = {}, busyNs[5] = {}, maxPartNs[5] = {}, startLagNs[5] = {}, joinNs[5] = {};
+    int64_t buildNs = 0;     // buildProcessedList
+    int64_t ledgerNs = 0;    // the tileLeft ledger loop + applySources
+    int64_t cflNs = 0;       // step(): the CFL speed scans
+    int64_t stepNs = 0;      // whole step() calls
+    void add(const StepProf& o);
+};
+
 class Grid {
 public:
     explicit Grid(const Config& cfg);
 
     // Threads: parts run on this pool (and the calling thread). nullptr = all on the calling thread. Same results.
     void setJobs(JobSystem* js) { jobs = js; }
+    void setFixedParts(bool on) { cfg.fixedParts = on; } // (pass e) bench A/B: see Config::fixedParts
+    void setProf(StepProf* p) { prof = p; } // (#4176 e) timing (see StepProf); the state is the same with or without
 
     // ---- Set-up and edits (each wakes the tiles it touches) ----
     void setBedUm(int i, int j, int32_t bedUm);       // keeps the column's depth (volume), so its surface moves
@@ -160,7 +179,7 @@ private:
     int tileOf(int i, int j) const { return (j / cfg.tileSize) * tilesX + i / cfg.tileSize; }
     void wake(int i, int j);
     void buildProcessedList();
-    template <class F> void forParts(F&& perTile);
+    template <class F> void forParts(int pass, F&& perTile);
     void passVelocity(int t);
     void passMomentum(int t);
     void passOutflow(int t);
@@ -170,6 +189,8 @@ private:
 
     Config cfg;
     JobSystem* jobs = nullptr;
+    StepProf* prof = nullptr;
+    std::vector<int64_t> partT;         // prof: per part start, end, thread
     int tilesX = 0, tilesY = 0;
     std::vector<int32_t> b, h;
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
@@ -190,6 +211,10 @@ private:
     __int128 kPress = 0, kT = 0;
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
+
+// (#4176 e) Steps independent grids by dtUs at once on one pool: each grid's step() is a part, and its own passes nest
+// inside (ParallelParts is safe to call from a pool job). The states are the same as stepping them one after another.
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js);
 
 // Integer helpers (exposed for the tests)
 uint64_t ISqrt(uint64_t x);             // floor(sqrt(x))

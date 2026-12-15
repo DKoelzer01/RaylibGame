@@ -537,6 +537,22 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     for (int j = 0; j < 12; ++j)
         for (int i = 3; i < 8; ++i)
             for (int k = 0; k < 14; ++k) fallMax = std::max(fallMax, -sc->c.velE9(i, j, k, 2) * 1e-9);
+    // Pass d (#4176): the jet is not braked in the air. The lowest airborne cell of each falling column (unsupported, at
+    // least 1 cm of water) against free fall from the lip (10 m) to its centre: 12.32 m/s at the 2.5 m centre against
+    // 12.13 (12.37 from the brink surface, ~0.13 m higher). fallMax reads cell centres, so its ceiling is that cell's
+    // free fall, not sqrt(2 g 9 m) at the pool surface; it was 12.32 with and without pass 4's sideways mix.
+    double ffLo = 1e9, ffHi = 0;
+    for (int j = 0; j < 12; ++j)
+        for (int i = 3; i < 8; ++i)
+            for (int k = 0; k < 9; ++k)
+                if (!sc->c.supported(i, j, k) && sc->c.fillUm(i, j, k) >= 10000) {
+                    const double r = -sc->c.velE9(i, j, k, 2) * 1e-9 / std::sqrt(2 * 9.81 * (10.0 - (k + 0.5)));
+                    ffLo = std::min(ffLo, r); ffHi = std::max(ffHi, r);
+                    break;
+                }
+    std::printf("[ swe scene E ] lowest airborne cells: speed / free fall from the lip %.3f .. %.3f\n", ffLo, ffHi);
+    EXPECT_GT(ffLo, 0.95) << "the jet falls freely: nothing brakes it in the air";
+    EXPECT_LT(ffHi, 1.06);
     double qSrc = (sc->g.ledger().sourced - src0) * 1e-6 / 30, qOut = (sc->g.ledger().leftEdges - out0) * 1e-6 / 30;
     std::printf("[ swe scene E ] %.0f s: fall speed max %.2f m/s (sqrt(2 g 9 m) %.2f), pool outflow %.3f of %.3f m^3/s "
                 "(last 30 s), box volume change %.3f m^3, seam step %.1f mm time-averaged over 210-240 s (top-cell "
@@ -629,6 +645,11 @@ TEST(SweScenes, F_RiverIntoCave) {
                 qSrc, Mm(MeanStepUm(*sc)), Mm(MeanStepUm(*sc, true)), Mm(sc->worstStepUm), (long long)sc->worstLedger);
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(tFull, 0) << "the cave fills";
+    // Pass d (#4176): a weir estimate for the 2 x 2 m sinkhole (critical flow over its 8 m rim at ~0.3 m of head,
+    // sqrt(g) (2/3 0.3)^1.5 8 = 2.2 m^3/s) says it swallows the whole 1 m^3/s river: ~100 s after the ~25-30 s the
+    // river takes to arrive. Pass 4's Laplacian slab mix (a 2.5 m^2/s viscosity) slowed it to 268 s; without any mix
+    // 197 s; the biharmonic mix 228 s. What remains is the model's bypass over the hole, not the damping.
+    EXPECT_LT(tFull, 240) << "the slab mix must not brake the river's turn into the hole";
     EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "then the river flows on";
     // Gate 1 cm: 1.6 mm (pass 4; was 13.8 mm, the 2D side above the box at both seams with a seiche of up to 27 cm
     // passing through: the box's slab ran an odd-even slosh of its own, which the sideways mix of slabs now damps).
@@ -691,8 +712,10 @@ TEST(SweScenes, H_UBendBetweenPools) {
     Frames fr(sc->name);
     const double vol = sc->s.totalUm() * 1e-6;                    // m^3 (1 m columns)
     RunScene(*sc, 300, 240, [](int) {}, &fr);
-    // expected: 2D pools (30 x 8) + open box columns (4 x 8) to L; tunnel cells (6 x 8) full (slot overfill ignored)
-    const double L = (vol - 48.0) / (30 * 8 + 4 * 8) + 0.0;
+    // expected: 2D pools (30 x 8) + open box columns (4 x 8) to L; tunnel cells (6 x 8) full plus their slot overfill:
+    // a capped cell holds (H - ceiling) / slotK over its cap, here (L - 1 m) / 50 = 30 mm each, 1.44 m^3 in all. Pass d
+    // (#4176): ignoring it read the pools 5.3 mm low (2.4947 against 2.5000); the water is in the tunnel, not stranded.
+    const double K = sc->c.config().slotK, L = (vol - 48.0 + 48.0 / K) / (30 * 8 + 4 * 8 + 48.0 / K);
     double w = sc->g.surfaceUm(5, 4) * 1e-6, e = sc->g.surfaceUm(34, 4) * 1e-6;
     if (std::getenv("SWE_SCENE_DEBUG")) {
         for (int i = 11; i < 15; ++i) std::printf(" 2D%d %.4f", i, sc->g.surfaceUm(i, 4) * 1e-6);
@@ -708,7 +731,7 @@ TEST(SweScenes, H_UBendBetweenPools) {
     DumpPairs(*sc);
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_NEAR(w, e, 0.01);
-    EXPECT_NEAR(w, L, 0.02);
+    EXPECT_NEAR(w, L, 0.001) << "the pools hold the volume less the tunnel's slot overfill: nothing stranded";
     EXPECT_LT(MeanStepUm(*sc), 10000) << "gate: under 1 cm, time-averaged, across the seams";
     EXPECT_LT(sc->worstStepUm, 150000) << "the instantaneous step (the slosh) stays bounded";
 }

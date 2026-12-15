@@ -11,6 +11,7 @@
 #include <raylib.h>
 
 namespace swe { class Grid; class Cells; }
+namespace Ipbf { class Solver; }
 class Scene;
 
 namespace swedbg {
@@ -27,6 +28,7 @@ struct CellView {
     std::vector<Box> bed;     // one per 2D column outside the box: a column from the lowest bed - 0.5 m to its bed
     std::vector<Box> seam;    // one per port (the seam overlay), a 5 cm slab on its face
     std::vector<Box> dev2d;   // deviation mode: one per wet 2D column outside the box, bed to surface, coloured by DevCol
+    std::vector<Box> particles; // (pass e, #4210) IPBF particles (LoadParticles): a 0.2 m cube each
     int wetCells = 0, portsIn = 0, portsOut = 0;
 };
 
@@ -68,6 +70,11 @@ void Track(int64_t dtUs); // the means alone (cheap; a scenario fast-forwarding 
 // grid-local -> planet-local placement (the scenario's body frame): local x, y across the grid, z along up; out may be
 // null. Draw3D maps it to render space through the planet (Planetoid::localModel).
 void Place(Vector3 origin, Vector3 up, Matrix* out);
+// (pass e, #4210) IPBF particles drawn in a box's place: particle metres from the corner of 2D column (ox, oy), z from
+// floorZ m on the 2D height datum; a 0.2 m cube each, blue at rest to white at 12 m/s. nullptr clears. Drawn with the
+// grid (Load) and, usually, no 3D box (Load3D(nullptr)) for a side-by-side with the S0 cells' view of the same scene.
+void LoadParticles(const Ipbf::Solver* s, int ox, int oy, float floorZ);
+void BuildParticleBoxes(const Ipbf::Solver& s, int ox, int oy, float dx, float floorZ, std::vector<Box>* out);
 int WetCount();  // 2D quads the last Step built
 int CellCount(); // 3D water boxes the last Step built
 const CellView& View(); // what the last Step built

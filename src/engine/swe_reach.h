@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace swe {
@@ -45,6 +46,24 @@ void AnalyticPier(int nx, int ny, int* pi, int* pj);
 double AnalyticCentreM(int nx, int ny, double xM);
 
 // The largest |surface - eta0| over the wet columns, um (eta0: the surfaces at the start, j * nx + i).
+// (#4176 e) Scene D's bench, shared by SweReach.D_* and the scenario water/swe-bench-d: A on f, B (2 m^3/s) and C (A with
+// a dam 0.8 m over the level at column damI) stepped together for `ticks` 25 ms ticks on `threads` threads in all: the
+// calling thread and threads - 1 pool workers (1: no pool). prof[g] holds each grid's timing (StepProf).
+struct BenchD {
+    double msPerTick = 0;
+    uint64_t hash = 0;
+    int64_t massErr = 0;       // worst |massErrorUm| of the three
+    int awakeA = 0, awakeC = 0;
+    StepProf prof[3];
+};
+// mode 0: pass d (fixed parts, grids one after another); 1: chunked parts, grids one after another; 2: chunked parts,
+// the three grids at once (StepGrids).
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, int mode = 2);
+const char* BenchDModeName(int mode);
+// The breakdown of one RunBenchD as text lines (per tick: substeps, fork-joins, per-pass wall / busy / barrier wait,
+// parts and tiles per part, the serial share).
+std::string BenchDReport(const BenchD& r, int threads, int ticks);
+
 int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0);
 std::vector<int64_t> Surfaces(const Grid& g);
 

@@ -1,0 +1,823 @@
+// IPBF solver tests (#4210) and the first S0 head-to-head (#4176): scene E's box (the waterfall into a pool) as
+// particles of 0.25 m against the S0 3D cells. Built only into the unit tests.
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "ipbf_solver.h"
+#include "ipbf_terrain.h"
+#include "jobsystem.h"
+#include "swe_scenes.h"
+#include "unit_helpers.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <memory>
+
+namespace {
+using namespace Ipbf;
+
+// a lattice of kSpacing filling [x0, x1) x [y0, y1) x [z0, z1) at rest
+void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1) {
+    for (float z = z0 + kSpacing / 2; z < z1; z += kSpacing)
+        for (float y = y0 + kSpacing / 2; y < y1; y += kSpacing)
+            for (float x = x0 + kSpacing / 2; x < x1; x += kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+}
+
+Domain Tank(int nx, int ny, int nz) { Domain d; d.nx = nx; d.ny = ny; d.nz = nz; return d; }
+
+float MaxSpeed(const Solver& s) {
+    float m = 0;
+    for (const Vec3& v : s.velocities()) m = std::max(m, std::sqrt(dot(v, v)));
+    return m;
+}
+float MeanZ(const Solver& s) {
+    double z = 0;
+    for (const Vec3& p : s.positions()) z += p.z;
+    return s.count() ? (float)(z / s.count()) : 0.f;
+}
+
+double MsPerStep(SceneE& e, JobSystem* js, int steps) {
+    e.s.setJobs(js);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int q = 0; q < steps; ++q) e.step();
+    e.s.setJobs(nullptr);
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / steps;
+}
+
+// (pass g) also: the max over the last 1 s of the per-step max speed, the steps of the last 1 s over 5 cm/s, and the
+// height of the fastest particle at 5 s over the block's depth (1 = the free surface)
+struct RestRead { float vMax, rms, comp, creep; int n0, n; float vWin = 0; int over = 0; float zFast = 0; };
+// a block of water nx x ny x depth m seeded at rest on the lattice in a tank (depth + 1 m tall), 5 s; the floor at
+// floorZ (> 0: the tank's floor moved up as a terrain SDF z - floorZ, the box floor then beyond the kernel)
+RestRead RestBox(SolverConfig c, int nx, int ny, int depth, float floorZ = 0.f, StepProf* prof = nullptr) {
+    Domain d = Tank(nx, ny, depth + 1 + (int)std::ceil(floorZ));
+    if (floorZ > 0.f) d.sdf = [floorZ](Vec3 p, Vec3* n) { *n = Vec3{ 0, 0, 1 }; return p.z - floorZ; };
+    Solver s(d, c);
+    s.setProf(prof);
+    Fill(s, 0, (float)nx, 0, (float)ny, floorZ, floorZ + depth);
+    const int n0 = s.count();
+    const float z0 = MeanZ(s) - floorZ;
+    const int sc = std::max(1, (int)std::lround(kDt / c.dt)); // (pass h) steps per 1/60 s: the same 3 s + 2 s at a smaller dt
+    for (int t = 0; t < 180 * sc; ++t) s.step();
+    const float z1 = MeanZ(s) - floorZ;
+    float vWin = 0;
+    int over = 0;
+    for (int t = 0; t < 120 * sc; ++t) {
+        s.step();
+        if (t >= 60 * sc) {
+            const float m = MaxSpeed(s);
+            vWin = std::max(vWin, m);
+            over += m >= 0.05f;
+        }
+    }
+    const float z2 = MeanZ(s) - floorZ;
+    double v2 = 0;
+    int fast = 0;
+    for (int i = 0; i < s.count(); ++i) {
+        v2 += dot(s.velocities()[i], s.velocities()[i]);
+        if (dot(s.velocities()[i], s.velocities()[i]) > dot(s.velocities()[fast], s.velocities()[fast])) fast = i;
+    }
+    const float zf = s.count() ? (s.positions()[fast].z - floorZ) / (float)depth : 0.f;
+    return { MaxSpeed(s), (float)std::sqrt(v2 / std::max(1, s.count())), (float)(1.0 - z2 / z0), z2 - z1, n0, s.count(),
+             vWin, over, zf };
+}
+void PrintRest(const char* what, const RestRead& r) {
+    std::printf("[ ipbf ] %-44s: %5d particles, at 5 s max speed %.4f rms %.4f m/s, compression %.1f%%, creep 3-5 s %+.4f m; "
+                "4-5 s: max %.4f, %d/60 steps over 5 cm/s; fastest at z/depth %.2f\n",
+                what, r.n0, r.vMax, r.rms, 100.0 * r.comp, r.creep, r.vWin, r.over, r.zFast);
+}
+} // namespace
+
+// A box of water seeded on the lattice comes to rest and stays there: no creep, no particle lost, no collapse.
+// The ORIGINAL gates (Planner, board 2342/2346/2427): at 5 s no particle faster than 5 cm/s, compression under 20%, on
+// 2x2x1 AND 4x4x3. History: pass f failed them on defaults (2x2x1 7.0 cm/s, 4x4x3 14.8); pass g's smooth clamp passed
+// 2x2x1 only (4x4x3 17.3 cm/s, by the floor). (pass h) Re-enabled with the resting preset below: the boundary fixes
+// (the wall's constraint gradient with the fluid's spiky kernel, the edge/corner ghost terms) plus the solver knobs.
+// Measured (sandbox -O1): 2x2x1 max 1.2 cm/s, compression 14.3%; 4x4x3 max 2.2 cm/s (2.6 over 4-5 s, 0 of 60 steps over
+// 5 cm/s), 10.9%. The defaults are NOT this preset (XSPH 1.0 and the stiffer regulariser change scene E: a Planner call).
+// (pass i) clampSoft 0.02, wallGradMatch and wallEdges are the defaults now (Planner board 2445); the preset adds the
+// damping trio (ApplyDampingTrio).
+static SolverConfig RestingPreset() {
+    SolverConfig c;
+    ApplyDampingTrio(c);
+    return c;
+}
+TEST(IpbfSolver, RestingBoxAtRest) {
+    const int dims[2][3] = { { 2, 2, 1 }, { 4, 4, 3 } };
+    for (const auto& d : dims) {
+        const RestRead r = RestBox(RestingPreset(), d[0], d[1], d[2]);
+        char w[64];
+        std::snprintf(w, sizeof w, "resting box %dx%dx%d (pass h preset)", d[0], d[1], d[2]);
+        PrintRest(w, r);
+        EXPECT_EQ(r.n, r.n0);
+        EXPECT_LT(r.vMax, 0.05f) << w << ": at rest, no particle over 5 cm/s";
+        EXPECT_LT(r.comp, 0.20f) << w << ": it holds its volume (no collapse)";
+        EXPECT_LT(std::fabs(r.creep), 0.005f) << w << ": no creep";
+    }
+}
+
+// (pass f) Report only. (1) Is the collapse a boundary-deficiency effect? A 4x4x3 m block has a far smaller share of
+// particles within a kernel radius of a wall than 2x2x1 m: with no wall density it should collapse much less if so.
+// (2) The terrain SDF floor against the tank floor. (3) The damping knobs against the original gates.
+TEST(IpbfSolver, RestingBoxStudy) {
+    SolverConfig noGhost; noGhost.wallGhosts = false;
+    PrintRest("2x2x1 wall density on", RestBox(SolverConfig{}, 2, 2, 1));
+    PrintRest("2x2x1 wall density off", RestBox(noGhost, 2, 2, 1));
+    PrintRest("4x4x3 wall density on", RestBox(SolverConfig{}, 4, 4, 3));
+    PrintRest("4x4x3 wall density off", RestBox(noGhost, 4, 4, 3));
+    PrintRest("2x2x1 floor = terrain SDF z - 0.75", RestBox(SolverConfig{}, 2, 2, 1, 0.75f));
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "paper damping 0.1 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 0.1f; } },
+        { "paper damping 0.3 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "paper damping 3 hRef", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 3.f; } },
+        { "inertia term (eps |x - y|^2)", [](SolverConfig& c) { c.inertia = true; } },
+        { "omega 0.5 (paper x + dx/2)", [](SolverConfig& c) { c.omega = 0.5f; } },
+        { "omega 0.5, 3 iterations", [](SolverConfig& c) { c.omega = 0.5f; c.iterations = 3; } },
+        { "omega 0.5, epsRel 1", [](SolverConfig& c) { c.omega = 0.5f; c.epsRel = 1.f; } },
+        { "4 iterations", [](SolverConfig& c) { c.iterations = 4; } },
+        { "4 iterations + paper damping 0.3", [](SolverConfig& c) { c.iterations = 4; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "XSPH 0.8", [](SolverConfig& c) { c.xsph = 0.8f; } },
+        { "XSPH 1.0", [](SolverConfig& c) { c.xsph = 1.0f; } },
+        { "XSPH 0.8 + paper damping 0.3", [](SolverConfig& c) { c.xsph = 0.8f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "epsRel 6", [](SolverConfig& c) { c.epsRel = 6.f; } },
+        { "smooth clamp 0.005", [](SolverConfig& c) { c.clampSoft = 0.005f; } },
+        { "smooth clamp 0.02", [](SolverConfig& c) { c.clampSoft = 0.02f; } },
+        { "smooth clamp 0.05", [](SolverConfig& c) { c.clampSoft = 0.05f; } },
+        { "smooth clamp 0.02 + XSPH 1.0", [](SolverConfig& c) { c.clampSoft = 0.02f; c.xsph = 1.0f; } },
+        { "smooth clamp 0.05 + XSPH 1.0", [](SolverConfig& c) { c.clampSoft = 0.05f; c.xsph = 1.0f; } },
+        { "smooth clamp 0.02 + paper damping 0.3", [](SolverConfig& c) { c.clampSoft = 0.02f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "smooth clamp 0.05 + XSPH 0.8 + damping 0.3", [](SolverConfig& c) { c.clampSoft = 0.05f; c.xsph = 0.8f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "dt 25 ms (one step per tick)", [](SolverConfig& c) { c.dt = 0.025f; } },
+        { "dt 25 ms + smooth clamp 0.05", [](SolverConfig& c) { c.dt = 0.025f; c.clampSoft = 0.05f; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        char w[96];
+        std::snprintf(w, sizeof w, "2x2x1 %s", k.what);
+        PrintRest(w, RestBox(c, 2, 2, 1));
+        std::snprintf(w, sizeof w, "4x4x3 %s", k.what);
+        PrintRest(w, RestBox(c, 4, 4, 3));
+    }
+}
+
+// (pass h, Planner board 2427 ruling 1, test (a)) Report only. The 4x4x3 floor jitter: (1) the boundary density of one
+// plane against the distance, both models (the pass e lattice table and the continuous volume), and the sawtooth
+// measure (the largest jump of d rho / d d between neighbouring samples); (2) a probe particle of the seeded 4x4x3
+// lattice moved 0..1 spacing laterally and vertically with the rest frozen: its total density (fluid + walls);
+// (3) the speed against height: per 0.25 m layer, the max and rms speed over the last 1 s, its mean density, and where
+// the fastest particle of each step sits (layer, and by a side wall or not); the mean vz of the bottom layers over the
+// last 4 steps (an in-phase sign flip = a 2-step mode).
+namespace {
+void Profile(const char* what, SolverConfig c, int nx, int ny, int depth) {
+    Solver s(Tank(nx, ny, depth + 1), c);
+    Fill(s, 0, (float)nx, 0, (float)ny, 0, (float)depth);
+    const int L = depth * 4 + 2;
+    std::vector<float> vmax(L, 0.f), rho(L, 0.f);
+    std::vector<double> v2(L, 0.0);
+    std::vector<int> cnt(L, 0), fastLayer(L, 0), rcnt(L, 0);
+    int fastWall = 0, fastCorner = 0;
+    double vz[4][3] = {};
+    for (int t = 0; t < 300; ++t) {
+        s.step();
+        if (t < 240) continue;
+        int fast = 0;
+        float fv = -1.f;
+        for (int i = 0; i < s.count(); ++i) {
+            const Vec3 p = s.positions()[i], v = s.velocities()[i];
+            const int l = std::clamp((int)(p.z / kSpacing), 0, L - 1);
+            const float sp = std::sqrt(dot(v, v));
+            vmax[l] = std::max(vmax[l], sp);
+            v2[l] += sp * sp;
+            ++cnt[l];
+            if (t == 299) { rho[l] += s.density(i) / s.restDensity(); ++rcnt[l]; }
+            if (t >= 296 && l < 3) vz[t - 296][l] += v.z;
+            if (sp > fv) { fv = sp; fast = i; }
+        }
+        const Vec3 p = s.positions()[fast];
+        ++fastLayer[std::clamp((int)(p.z / kSpacing), 0, L - 1)];
+        const float wx = std::min(p.x, nx - p.x), wy = std::min(p.y, ny - p.y);
+        fastWall += std::min(wx, wy) < kRadius;
+        fastCorner += std::max(wx, wy) < kRadius;
+    }
+    const RestRead r = RestBox(c, nx, ny, depth);
+    PrintRest(what, r);
+    std::printf("[ ipbf jitter ] %s: fastest of each of the last 60 steps: %d within a kernel radius of a side wall, %d of two "
+                "(a vertical edge)\n", what, fastWall, fastCorner);
+    for (int l = 0; l < L; ++l) {
+        if (!cnt[l]) continue;
+        std::printf("[ ipbf jitter ]   layer %2d (z %.2f-%.2f m): max %.4f rms %.4f m/s, rho/rhoRest %.4f, fastest %2d/60\n", l,
+                    l * kSpacing, (l + 1) * kSpacing, vmax[l], std::sqrt(v2[l] / cnt[l]), rcnt[l] ? rho[l] / rcnt[l] : 0.f,
+                    fastLayer[l]);
+    }
+    for (int t = 0; t < 4; ++t)
+        std::printf("[ ipbf jitter ]   step -%d: mean vz layers 0/1/2 %+.4f %+.4f %+.4f m/s\n", 3 - t, vz[t][0] / (nx * ny * 16),
+                    vz[t][1] / (nx * ny * 16), vz[t][2] / (nx * ny * 16));
+}
+// the total density (self + lattice neighbours + walls) of a probe at q, the seeded nx x ny x depth lattice frozen
+float ProbeRho(const Solver& s, int nx, int ny, int depth, Vec3 q, Vec3 home) {
+    float rho = kMass * KernelW(0.f);
+    for (float z = kSpacing / 2; z < depth; z += kSpacing)
+        for (float y = kSpacing / 2; y < ny; y += kSpacing)
+            for (float x = kSpacing / 2; x < nx; x += kSpacing) {
+                const Vec3 d = Vec3{ x, y, z } - q, e = Vec3{ x, y, z } - home;
+                if (dot(e, e) < 1e-8f) continue;
+                rho += kMass * KernelW(dot(d, d));
+            }
+    Vec3 g;
+    return (rho + s.wallDensityAt(q, &g)) / s.restDensity();
+}
+} // namespace
+
+TEST(IpbfSolver, FloorJitterStudy) {
+    SolverConfig c1;
+    c1.wallModel = 1;
+    const Solver st(Tank(4, 4, 4)), sa(Tank(4, 4, 4), c1);
+    float jt = 0, ja = 0, gPrevT = 0, gPrevA = 0;
+    for (int q = 0; q <= 256; ++q) { // d over 0..kRadius in 2 mm steps (the table's bins)
+        const float d = kRadius * q / 256.f + 1e-5f;
+        float gt, ga;
+        st.wallRhoAt(d, &gt);
+        sa.wallRhoAt(d, &ga);
+        if (q) { jt = std::max(jt, std::fabs(gt - gPrevT)); ja = std::max(ja, std::fabs(ga - gPrevA)); }
+        gPrevT = gt; gPrevA = ga;
+    }
+    for (int q = 0; q <= 8; ++q) {
+        const float d = kSpacing * q / 8.f;
+        float gt, ga;
+        const float rt = st.wallRhoAt(d, &gt), ra = sa.wallRhoAt(d, &ga);
+        std::printf("[ ipbf wall ] d %.4f m (%.3f s): table rho/rhoRest %.4f d/dd %+8.2f /m; continuous %.4f %+8.2f /m\n", d,
+                    d / kSpacing, rt / st.restDensity(), gt / st.restDensity(), ra / sa.restDensity(), ga / sa.restDensity());
+    }
+    std::printf("[ ipbf wall ] the largest jump of d rho/dd between 2 mm samples: table %.4f, continuous %.4f (x 1/rhoRest /m)\n",
+                jt / st.restDensity(), ja / sa.restDensity());
+    // the probe: a floor particle by no side wall (2.125, 2.125, 0.125) and one in the floor-wall edge (0.125, 2.125, 0.125)
+    for (int m = 0; m < 2; ++m) {
+        const Solver& s = m ? sa : st;
+        for (const Vec3 home : { Vec3{ 2.125f, 2.125f, 0.125f }, Vec3{ 0.125f, 2.125f, 0.125f }, Vec3{ 2.125f, 2.125f, 0.375f } }) {
+            std::printf("[ ipbf probe ] %s, home (%.3f %.3f %.3f): rho/rhoRest moved laterally (y) / up (z) by 0, 1/8 .. 1 s:",
+                        m ? "continuous" : "table", home.x, home.y, home.z);
+            for (int q = 0; q <= 8; ++q) std::printf(" %.3f", ProbeRho(s, 4, 4, 3, home + Vec3{ 0, kSpacing * q / 8.f, 0 }, home));
+            std::printf(" /");
+            for (int q = -4; q <= 8; ++q) std::printf(" %.3f", ProbeRho(s, 4, 4, 3, home + Vec3{ 0, 0, kSpacing * q / 16.f }, home));
+            std::printf("\n");
+        }
+    }
+    // the constraint gradient (z) of a floor particle of the frozen lattice at its seed: fluid (spiky) + wall, / rhoRest
+    for (int m = 0; m < 2; ++m) {
+        SolverConfig c;
+        c.wallGradMatch = m == 1;
+        const Solver s(Tank(4, 4, 4), c);
+        const Vec3 home{ 2.125f, 2.125f, 0.125f };
+        Vec3 g{ 0, 0, 0 }, gw;
+        for (float z = kSpacing / 2; z < 3.f; z += kSpacing)
+            for (float y = kSpacing / 2; y < 4.f; y += kSpacing)
+                for (float x = kSpacing / 2; x < 4.f; x += kSpacing) {
+                    const Vec3 d = Vec3{ x, y, z } - home;
+                    if (dot(d, d) < 1e-8f) continue;
+                    g = g - KernelGradW(d, dot(d, d)) * kMass;
+                }
+        s.wallDensityAt(home, &gw);
+        std::printf("[ ipbf probe ] floor particle at its seed, wall gradient %s: d rho/dz fluid %+.3f wall %+.3f total %+.3f /m "
+                    "(x 1/rhoRest; 0 = no net push at rest)\n", m ? "matched (spiky ghosts)" : "poly6 (pass e)",
+                    g.z / s.restDensity(), gw.z / s.restDensity(), (g.z + gw.z) / s.restDensity());
+    }
+    struct V { const char* what; int nx, ny, depth; int model; float cs; bool match, edges; bool p6; };
+    const V vs[] = { { "4x4x3 table, clamp 0.02", 4, 4, 3, 0, 0.02f, false, false, false },
+                     { "4x4x3 table matched, clamp 0.02", 4, 4, 3, 0, 0.02f, true, false, false },
+                     { "4x4x3 table matched+edges, clamp 0.02", 4, 4, 3, 0, 0.02f, true, true, false },
+                     { "4x4x1 table matched+edges, clamp 0.02", 4, 4, 1, 0, 0.02f, true, true, false },
+                     { "2x2x1 table matched+edges, clamp 0.02", 2, 2, 1, 0, 0.02f, true, true, false },
+                     { "4x4x3 continuous matched, clamp 0.02", 4, 4, 3, 1, 0.02f, true, false, false },
+                     { "4x4x3 table matched+edges, hard clamp", 4, 4, 3, 0, 0.f, true, true, false },
+                     { "4x4x3 table gradPoly6+edges, clamp 0.02", 4, 4, 3, 0, 0.02f, false, true, true } };
+    for (const V& v : vs) {
+        SolverConfig c;
+        c.wallModel = v.model;
+        c.clampSoft = v.cs;
+        c.wallGradMatch = v.match;
+        c.wallEdges = v.edges;
+        c.gradPoly6 = v.p6;
+        Profile(v.what, c, v.nx, v.ny, v.depth);
+    }
+}
+
+// (pass h) Report only: the boundary fixes (matched ghost gradient + edge/corner terms) with the smooth clamp 0.02, and
+// the solver knobs on top, on 2x2x1, 4x4x1 and 4x4x3 against the original gates.
+TEST(IpbfSolver, WallFixSweep) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "clamp 0.02 (pass g)", [](SolverConfig& c) { c.clampSoft = 0.02f; } },
+        { "clamp 0.02 + matched + edges", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; } },
+        { "  + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.epsRel = 6.f; } },
+        { "  + epsRel 6 + XSPH 0.8", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.epsRel = 6.f; c.xsph = 0.8f; } },
+        { "  + XSPH 1.0", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; } },
+        { "  + dt 1/120 (2 steps per 1/60)", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; } },
+        { "  + XSPH 1.0 + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; c.epsRel = 6.f; } },
+        { "  + XSPH 1.0 + epsRel 6 + paper damping 0.3", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "  + dt 1/120 + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; c.epsRel = 6.f; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        char w[96];
+        const int dims[3][3] = { { 2, 2, 1 }, { 4, 4, 1 }, { 4, 4, 3 } };
+        for (const auto& d : dims) {
+            std::snprintf(w, sizeof w, "%dx%dx%d %s", d[0], d[1], d[2], k.what);
+            PrintRest(w, RestBox(c, d[0], d[1], d[2]));
+        }
+    }
+}
+
+// (pass i) Report only: the jitter fixes WITHOUT the damping trio (Planner board 2445 item 2: the root cause is the
+// 2-iteration Jacobi under hydrostatic load) against the trio, on 2x2x1 and 4x4x3, with the cost per step (1 thread).
+static void JitterVariant(const char* what, const SolverConfig& c) {
+    const int dims[2][3] = { { 2, 2, 1 }, { 4, 4, 3 } };
+    for (const auto& d : dims) {
+        StepProf p;
+        const RestRead r = RestBox(c, d[0], d[1], d[2], 0.f, &p);
+        char w[96];
+        std::snprintf(w, sizeof w, "%dx%dx%d %s", d[0], d[1], d[2], what);
+        PrintRest(w, r);
+        std::printf("[ ipbf cost ] %-44s: %.3f ms/step (1 thread), %.3f us per particle-step\n", w, p.msTotal / p.steps,
+                    p.msTotal * 1000 / (double)p.particleSteps);
+    }
+}
+// Measured (sandbox -O1, 4x4x3 max speed at 5 s / 4-5 s window / compression / ms per step 1 thread; 2x2x1 max):
+//   defaults (2 iterations)            16.5 / 18.0 cm/s, 60/60 over, 8.6%, 17.8 ms; 2x2x1 2.7 (7/60 over)
+//   + trio                              2.2 /  2.6 cm/s,  0/60 over, 10.9%, 16.5 ms; 2x2x1 1.2
+//   warm start 1 (the full correction)  diverges: 115 m/s (the correction is in v already, so it is applied twice)
+//   deep +2 iterations (C > 0.02)      17.7 / 21.0 cm/s, 7.5%, 30.7 ms; deep +4: 47.7 / 75 cm/s, 43.0 ms (worse: loaded
+//                                      particles move against neighbours that hold)
+//   4 iterations (all)                  7.8 /  9.9 cm/s, 60/60 over, 7.1%, 29.9 ms; 2x2x1 3.1 (11/60 over)
+//   sleep (3 cm/s, 30 steps)           17.3 cm/s (2336 of 3072 asleep: the awake ones keep jittering), 21.4 ms; 2x2x1 0.0
+// So more iterations alone do not settle it: the stiff kick becomes velocity at any iteration count.
+// Run 2 (43fc3e7b):
+//   warm start 2 (support only)        41.8 / 65.8 cm/s, compression -0.1% (it lifts); 2x2x1 2.3 (4/60 over, -22.8%)
+//   settled trio (0.3 m/s, 30 steps)   54.2 / 60.4 cm/s, 1198 of 3072 settled at 5 s (switching the trio per particle
+//                                      kicks the boundary between settled and not); 2x2x1 2.8 (39/60 over), 23.6 ms
+//   settled trio + warm start 2         1.2 / 45.8 cm/s (42/60 over), creep -6 cm; 2x2x1 0.09 cm/s, 0.1%: not stable
+//   4 iterations + warm start 2        14.3 / 46.1 cm/s, creep -18.5 cm, 26.5 ms
+// None passes 4x4x3 without the (global) trio.
+TEST(IpbfSolver, JitterFixStudy) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "pass i defaults", [](SolverConfig&) {} },
+        { "warm start 2 (support only)", [](SolverConfig& c) { c.warmStart = 2; } },
+        { "settled trio (0.3 m/s, 30 steps)", [](SolverConfig& c) { c.settleSteps = 30; } },
+        { "settled trio + warm start 2", [](SolverConfig& c) { c.settleSteps = 30; c.warmStart = 2; } },
+        { "4 iterations + warm start 2", [](SolverConfig& c) { c.iterations = 4; c.warmStart = 2; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        JitterVariant(k.what, c);
+    }
+    SolverConfig c;
+    c.settleSteps = 30;
+    Solver s(Tank(4, 4, 4), c);
+    Fill(s, 0, 4, 0, 4, 0, 3);
+    for (int t = 0; t < 300; ++t) s.step();
+    std::printf("[ ipbf ] 4x4x3 settled trio: %d of %d settled at 5 s, max speed %.4f\n", s.settled(), s.count(), MaxSpeed(s));
+}
+
+// (pass i) The jitter knobs stay thread-count independent (Jacobi per particle; the carried state follows the reorder and
+// the compaction): the dam break with all of them and the Morton reorder, 1 and 4 threads.
+TEST(IpbfSolver, JitterFixHashOneFour) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js) {
+        SolverConfig c;
+        c.warmStart = 2;
+        c.deepIters = 2;
+        c.sleepSteps = 10;
+        c.reorderEvery = 10;
+        Solver s(Tank(4, 2, 3), c);
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 120; ++t) s.step();
+        EXPECT_EQ(s.count(), 384);
+        return s.hash();
+    };
+    const uint64_t h1 = run(nullptr), h4 = run(&js4);
+    std::printf("[ ipbf ] jitter knobs dam break hash 1 thread %016llx, 4 %016llx\n", (unsigned long long)h1, (unsigned long long)h4);
+    EXPECT_EQ(h4, h1);
+    JobSystem js8(8);
+    auto runSettle = [](JobSystem* js) { // the settled trio alone (no reorder): the would-be default
+        SolverConfig c;
+        c.settleSteps = 30;
+        Solver s(Tank(4, 2, 3), c);
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 120; ++t) s.step();
+        return s.hash();
+    };
+    const uint64_t s1 = runSettle(nullptr), s4 = runSettle(&js4), s8 = runSettle(&js8);
+    std::printf("[ ipbf ] settled trio dam break hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)s1,
+                (unsigned long long)s4, (unsigned long long)s8);
+    EXPECT_EQ(s4, s1);
+    EXPECT_EQ(s8, s1);
+}
+
+// (pass h, ruling 2) Where the IPBF contact p95 columns are: the pool of SlopedPoolContact at rest 3 s, per 0.25 m column
+// the lowest particle's SDF distance (> 0: above the bed, a float); the columns at or over the p95, by x (1 m bins), by
+// a side wall (y < 0.5 or > 11.5 m), and by the bed height modulo a spacing (the seeded lattice against the bed). Both
+// boundary models. In metres.
+TEST(IpbfTerrain, ContactTailWhere) {
+    JobSystem js4(4);
+    Heightfield hf;
+    hf.nx = 9; hf.ny = 13; hf.cell = 1.f;
+    for (int j = 0; j < 13; ++j)
+        for (int i = 0; i < 9; ++i) hf.h.push_back(i >= 3 ? 0.12f * (i - 3) + 0.02f * j : 0.02f * j);
+    Domain d = SceneE::Make();
+    d.sdf = MakeHeightfieldSdf(hf);
+    const char* names[4] = { "table (pass g)", "table + buried-face skip", "table + skip + matched + edges",
+                             "continuous + skip + matched + edges" };
+    for (int model = 0; model < 4; ++model) {
+        SolverConfig c;
+        c.wallModel = model == 3 ? 1 : 0;
+        c.wallBuriedSkip = model >= 1;
+        c.wallGradMatch = c.wallEdges = model >= 2;
+        Solver s(d, c);
+        s.setJobs(&js4);
+        Vec3 n;
+        for (float z = kSpacing / 2; z < 1.f; z += kSpacing)
+            for (float y = kSpacing / 2; y < 12.f; y += kSpacing)
+                for (float x = 3.f + kSpacing / 2; x < 8.f; x += kSpacing)
+                    if (d.sdf({ x, y, z }, &n) >= 0.5f * kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+        for (int t = 0; t < 180; ++t) s.step();
+        struct Col { float d, z; int count; };
+        std::map<std::pair<int, int>, Col> low;
+        for (const Vec3& p : s.positions()) {
+            if (p.x < 3.f || p.x >= 8.f || p.z >= 3.f) continue;
+            const float dd = d.sdf(p, &n);
+            const auto key = std::make_pair((int)std::floor(p.x / kSpacing), (int)std::floor(p.y / kSpacing));
+            auto it = low.find(key);
+            if (it == low.end()) low.emplace(key, Col{ dd, p.z, 1 });
+            else { if (dd < it->second.d) { it->second.d = dd; it->second.z = p.z; } ++it->second.count; }
+        }
+        std::vector<float> all;
+        for (const auto& kv : low) all.push_back(kv.second.d);
+        const ContactGapStats g = GapStats(all, kSpacing);
+        int byX[5] = {}, nX[5] = {}, side = 0, nSide = 0, byFrac[4] = {}, nFrac[4] = {}, shallow = 0;
+        for (const auto& kv : low) {
+            const float cx = (kv.first.first + 0.5f) * kSpacing, cy = (kv.first.second + 0.5f) * kSpacing;
+            const int xb = std::clamp((int)(cx - 3.f), 0, 4);
+            const bool sd = cy < 0.5f || cy > 11.5f;
+            const float h = hf.height(cx, cy);
+            const int fb = std::clamp((int)(std::fmod(h, kSpacing) / kSpacing * 4.f), 0, 3);
+            const bool tail = kv.second.d >= g.p95;
+            ++nX[xb]; nSide += sd; ++nFrac[fb];
+            if (tail) { ++byX[xb]; side += sd; ++byFrac[fb]; shallow += kv.second.count <= 2; }
+        }
+        std::printf("[ ipbf tail ] %s: %d columns, lowest particle above the bed: median %.3f m p95 %.3f m max %.3f m "
+                    "(%.2f / %.2f spacings), over 1 spacing %.1f%%\n", names[model], g.columns, g.median,
+                    g.p95, g.max, g.median / kSpacing, g.p95 / kSpacing, 100.f * g.overOne);
+        std::printf("[ ipbf tail ]   tail columns (>= p95) by x 3-4..7-8 m: %d/%d %d/%d %d/%d %d/%d %d/%d; by a side wall %d/%d; "
+                    "by bed height mod s in quarters: %d/%d %d/%d %d/%d %d/%d; tail columns with <= 2 particles (shoreline) %d\n",
+                    byX[0], nX[0], byX[1], nX[1], byX[2], nX[2], byX[3], nX[3], byX[4], nX[4], side, nSide, byFrac[0], nFrac[0],
+                    byFrac[1], nFrac[1], byFrac[2], nFrac[2], byFrac[3], nFrac[3], shallow);
+    }
+}
+
+// Tuning read (prints only): the resting box with the pass e fixes switched off one at a time.
+TEST(IpbfSolver, KnobSweep) {
+    for (int v = 0; v < 6; ++v) {
+        SolverConfig c;
+        const char* what = "pass e defaults";
+        if (v == 1) { c.wallGhosts = false; what = "no wall ghosts"; }
+        if (v == 2) { c.epsRel = 0.0f; c.maxStep = 1e9f; what = "no regulariser, no step clamp"; }
+        if (v == 3) { c.xsph = 0.0f; what = "no XSPH"; }
+        if (v == 4) { c.lastDamp = 1.0f; what = "lastDamp 1 (pass d)"; }
+        if (v == 5) { c.iterations = 4; what = "4 iterations"; }
+        PrintRest(what, RestBox(c, 2, 2, 1));
+    }
+}
+
+// (pass f) Cost per SIM SECOND and per particle-step, by phase, at a resting block (4x4x3 m) on 1 and 4 threads.
+TEST(IpbfSolver, RestingBlockCost) {
+    JobSystem js4(4);
+    for (JobSystem* js : { (JobSystem*)nullptr, &js4 }) {
+        Domain d = Tank(4, 4, 4);
+        Solver s(d);
+        Fill(s, 0, 4, 0, 4, 0, 3);
+        s.setJobs(js);
+        for (int t = 0; t < 30; ++t) s.step();
+        StepProf p;
+        s.setProf(&p);
+        for (int t = 0; t < 60; ++t) s.step();
+        const double ps = (double)p.particleSteps;
+        std::printf("[ ipbf cost ] resting block %d particles, %d threads: %.1f ms per sim second (%.2f ms/step), %.2f us per "
+                    "particle-step; %.1f neighbours/particle; per step ms: guess %.3f build %.3f density %.3f newton %.3f "
+                    "velocity %.3f xsph %.3f compact %.3f\n", s.count(), js ? 4 : 1, p.msTotal / p.steps * 60, p.msTotal / p.steps,
+                    p.msTotal * 1000 / ps, p.neighbours / ps, p.msGuess / p.steps, p.msBuild / p.steps, p.msDensity / p.steps,
+                    p.msNewton / p.steps, p.msVelocity / p.steps, p.msXsph / p.steps, p.msCompact / p.steps);
+    }
+}
+
+// added - removed == count, every step, with inflow and outflow (scene E's box for 5 s).
+TEST(IpbfSolver, ParticleCountConserved) {
+    SceneE e;
+    for (int t = 0; t < 300; ++t) {
+        e.step();
+        ASSERT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "step " << t;
+    }
+    EXPECT_GT(e.s.added(), 3840 + 900);
+}
+
+TEST(IpbfSolver, HashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    auto run = [](JobSystem* js) {
+        Solver s(Tank(4, 2, 3));
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);     // a dam break
+        for (int t = 0; t < 120; ++t) s.step();
+        return s.hash();
+    };
+    const uint64_t h1 = run(nullptr), h4 = run(&js4), h8 = run(&js8);
+    std::printf("[ ipbf ] dam break hash after 2 s: 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)h1,
+                (unsigned long long)h4, (unsigned long long)h8);
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(h8, h1);
+}
+
+// (pass g) The neighbour cache (Gauss-Newton reads the density pass's list) must not change results: the dam break's hash
+// is pinned (HashOneFourEight's 1-thread line), with the cache on and off.
+// (pass i) RE-PINNED f3ff92e3c7a0a393 (pass f base 1ee1f2ed) -> 54aef0bb85546a65: wallGradMatch, wallEdges and clampSoft 0.02
+// became the defaults (Planner board 2445: bug fixes of the boundary gradient, the edge double count and the free-surface
+// kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
+constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
+TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
+    JobSystem js4(4);
+    for (bool cache : { true, false })
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4 }) {
+            Solver s(Tank(4, 2, 3));
+            s.setSpeedKnobs(cache, 0.f, 0);
+            s.setJobs(js);
+            Fill(s, 0, 1.5f, 0, 2, 0, 2);
+            for (int t = 0; t < 120; ++t) s.step();
+            EXPECT_EQ(s.hash(), kDamBreakBaseHash) << "cache " << cache << " threads " << (js ? 4 : 1);
+        }
+}
+
+// (pass g) The skin list and the Morton reorder change the sum order (so not the base hash) but stay independent of the
+// thread count; the reorder keeps the particle count and the set of positions.
+TEST(IpbfSolver, SkinAndReorderHashOneFour) {
+    JobSystem js4(4);
+    for (int v = 0; v < 3; ++v) {
+        const float skin = v == 1 ? 0.f : 0.1f;
+        const int every = v == 0 ? 0 : 10;
+        auto run = [&](JobSystem* js) {
+            Solver s(Tank(4, 2, 3));
+            s.setSpeedKnobs(true, skin, every);
+            s.setJobs(js);
+            Fill(s, 0, 1.5f, 0, 2, 0, 2);
+            for (int t = 0; t < 120; ++t) s.step();
+            EXPECT_EQ(s.count(), 384);
+            return s.hash();
+        };
+        const uint64_t h1 = run(nullptr), h4 = run(&js4);
+        std::printf("[ ipbf ] skin %.2f reorder every %d: dam break hash 1 thread %016llx, 4 %016llx\n", skin, every,
+                    (unsigned long long)h1, (unsigned long long)h4);
+        EXPECT_EQ(h4, h1);
+    }
+}
+
+// (pass g) A/B of the speed knobs on one binary under one load: scene E warmed up 10 s, then each variant runs 60 steps
+// from a copy of that state on 4 threads, the variants interleaved over 3 rounds (load drift hits all alike). Prints
+// the best and the median ms per step per variant and its phase split. Report only.
+TEST(IpbfBench, SpeedKnobsAB) {
+    JobSystem js4(4);
+    SceneE warm;
+    warm.s.setJobs(&js4);
+    for (int t = 0; t < 600; ++t) warm.step();
+    warm.s.setJobs(nullptr);
+    struct V { const char* what; bool cache; float skin; int every; std::vector<double> ms; StepProf last; };
+    std::vector<V> vs = { { "base (no cache, no skin, no reorder)", false, 0.f, 0, {}, {} },
+                          { "nbrCache", true, 0.f, 0, {}, {} },
+                          { "nbrCache + reorder 10", true, 0.f, 10, {}, {} },
+                          { "nbrCache + skin 0.05", true, 0.05f, 0, {}, {} },
+                          { "nbrCache + skin 0.1", true, 0.1f, 0, {}, {} },
+                          { "nbrCache + skin 0.05 + reorder 10", true, 0.05f, 10, {}, {} },
+                          { "reorder 10 only", false, 0.f, 10, {}, {} } };
+    for (int round = 0; round < 3; ++round)
+        for (V& v : vs) {
+            SceneE e = warm;
+            e.s.setSpeedKnobs(v.cache, v.skin, v.every);
+            e.s.setJobs(&js4);
+            StepProf p;
+            e.s.setProf(&p);
+            for (int t = 0; t < 60; ++t) e.step();
+            e.s.setProf(nullptr);
+            e.s.setJobs(nullptr);
+            v.ms.push_back(p.msTotal / p.steps);
+            v.last = p;
+        }
+    for (V& v : vs) {
+        std::sort(v.ms.begin(), v.ms.end());
+        const StepProf& p = v.last;
+        const double k = 1.0 / p.steps;
+        std::printf("[ ipbf AB ] %-36s %d particles: best %.2f median %.2f ms/step (4 thr), %.2f us/particle-step; per step: "
+                    "reorder %.2f build %.2f density %.2f newton %.2f xsph %.2f\n", v.what, warm.s.count(), v.ms[0], v.ms[1],
+                    v.ms[0] * 1000.0 * p.steps / p.particleSteps, p.msReorder * k, p.msBuild * k, p.msDensity * k,
+                    p.msNewton * k, p.msXsph * k);
+    }
+}
+
+// (pass g) Terrain contact (User ruling 12-15: gap median <= 0.5 spacing, p95 <= 1 spacing, particles and S0 cells
+// alike). Scene E's box with a sloped pool bed: h = 0.12 (x - 3) + 0.02 y over the pool (x >= 3), a 1 m heightfield
+// plugged in as Domain::sdf. IPBF: the pool seeded above the bed, (a) 3 s at rest, (b) 10 s with the river falling in;
+// per 0.25 m column of the pool (x 3..8, z < 3) the lowest particle's SDF distance. "centre" is that distance, "face" is
+// it minus half a spacing (the particle's volume reaches s/2 below its centre). S0: the same bed as solid cells (a cell
+// is rock when its centre is under the bed), filled to 1 m; per wet column the bottom of its lowest wet cell minus the
+// bed height at the column's centre (signed: < 0 = the water cell reaches into the true ground). Report only for now.
+namespace {
+Heightfield SlopedPoolBed() {
+    Heightfield hf;
+    hf.nx = 9; hf.ny = 13; hf.cell = 1.f;
+    for (int j = 0; j < 13; ++j)
+        for (int i = 0; i < 9; ++i) hf.h.push_back(i >= 3 ? 0.12f * (i - 3) + 0.02f * j : 0.02f * j);
+    return hf;
+}
+void PrintGap(const char* what, const ContactGapStats& g, float spacing, float shift) {
+    std::printf("[ ipbf contact ] %-40s %4d columns: median %.3f p95 %.3f max %.3f spacings; over 1 spacing %.1f%%\n", what,
+                g.columns, (g.median - shift) / spacing, (g.p95 - shift) / spacing, (g.max - shift) / spacing, 100.f * g.overOne);
+}
+} // namespace
+
+TEST(IpbfTerrain, SlopedPoolContact) {
+    JobSystem js4(4);
+    const Heightfield hf = SlopedPoolBed();
+    Domain d = SceneE::Make();
+    d.sdf = MakeHeightfieldSdf(hf);
+    for (int phase = 0; phase < 2; ++phase) {
+        Solver s(d);
+        s.setJobs(&js4);
+        Vec3 n;
+        for (float z = kSpacing / 2; z < 1.f; z += kSpacing)
+            for (float y = kSpacing / 2; y < 12.f; y += kSpacing)
+                for (float x = 3.f + kSpacing / 2; x < 8.f; x += kSpacing)
+                    if (d.sdf({ x, y, z }, &n) >= 0.5f * kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+        double acc = 0;
+        int slot = 0;
+        const int steps = phase == 0 ? 180 : 600;
+        for (int t = 0; t < steps; ++t) {
+            if (phase == 1) { // scene E's river (SceneE::step)
+                acc += 3.0 * kDt / (kSpacing * kSpacing * kSpacing);
+                while (acc >= 1.0) {
+                    acc -= 1.0;
+                    s.add({ kSpacing / 2, (slot + 0.5f) * kSpacing, 10.f + kSpacing / 2 }, { 1.f, 0, 0 });
+                    slot = (slot + 1) % 48;
+                }
+            }
+            s.step();
+        }
+        const ContactGapStats g = ContactGap(s.positions(), d.sdf, kSpacing, 3.f, 8.f, 3.f, kSpacing);
+        char w[96];
+        std::snprintf(w, sizeof w, "IPBF %s, centre", phase == 0 ? "pool at rest 3 s" : "river on, 10 s");
+        PrintGap(w, g, kSpacing, 0.f);
+        std::snprintf(w, sizeof w, "IPBF %s, face", phase == 0 ? "pool at rest 3 s" : "river on, 10 s");
+        PrintGap(w, g, kSpacing, 0.5f * kSpacing);
+        EXPECT_GT(g.columns, 600);
+    }
+    // the S0 cells on the same bed
+    swe::Config3 c3;
+    c3.nx = 8; c3.ny = 12; c3.nz = 14; c3.cellMm = 1000;
+    swe::Cells c(c3);
+    for (int k = 0; k < 14; ++k)
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 8; ++i)
+                if ((i < 3 && k < 10) || k + 0.5f < hf.height(i + 0.5f, j + 0.5f)) c.setSolid(i, j, k, true);
+    c.fillToLevelUm(1000000);
+    std::vector<float> gaps, absGaps;
+    for (int j = 0; j < 12; ++j)
+        for (int i = 3; i < 8; ++i)
+            for (int k = 0; k < 14; ++k) {
+                if (c.solid(i, j, k) || c.fillUm(i, j, k) <= 0) continue;
+                const float gp = (float)k - hf.height(i + 0.5f, j + 0.5f);
+                gaps.push_back(gp);
+                absGaps.push_back(std::fabs(gp));
+                break;
+            }
+    const ContactGapStats ga = GapStats(absGaps, 1.f), gs = GapStats(gaps, 1.f);
+    std::printf("[ ipbf contact ] S0 cells (1 m) %d wet columns: |gap| median %.3f p95 %.3f max %.3f m (= cell spacings; "
+                "%.2f / %.2f / %.2f particle spacings); signed min %.3f max %.3f m\n", ga.columns, ga.median, ga.p95, ga.max,
+                ga.median / kSpacing, ga.p95 / kSpacing, ga.max / kSpacing, gaps.empty() ? 0.f : *std::min_element(gaps.begin(), gaps.end()), gs.max);
+    EXPECT_GT(ga.columns, 30); // 38 of the 60 pool columns are wet at a 1 m level (the bed reaches 0.84 m)
+}
+
+// The head-to-head on scene E. IPBF: 20 s to a steady fall, then 1 s on each of 1, 4 and 8 threads from the same state
+// (hashes equal), the fall speed of the jet just above the pool against free fall from the river's surface, the
+// outflow against the inflow, the particle count. S0: the coupled scene E (2D + 3D box) for 20 s, then 1 s timed on 1,
+// 4 and 8 threads. Times per simulated second (IPBF steps at 1/60 s, S0 ticks at 25 ms).
+// (pass i) Report only (Planner board 2445 item 1b): scene E's dynamics per config, 30 s on 4 threads. The jet 0.5-1.5 m
+// above the pool against free fall from the river's surface (gate 0.95-1.06), the outflow over 20-30 s against the 3 m^3/s
+// inflow (gate within 2%), the pool level. At 20 s (outflow over 15-20 s): defaults 93.3%, jet 0.973, pool 1.399 m, fastest
+// rise 1.07 m/s; trio 73.2%, jet 0.988, pool 1.551 m (still filling), rise 0.55 m/s.
+// At 30 s (outflow 20-30 s): defaults 97.8%, jet 0.974 (0.960-0.992), pool 1.404 m, rise 0.71 m/s; trio 96.8%, jet 0.970
+// (0.954-0.986), pool 1.569 m, rise 0.53 m/s; settled trio 94.0%, jet 0.974, pool 1.414 m, 609 settled.
+static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
+    SceneE e(c);
+    e.s.setJobs(js);
+    int64_t rem15 = 0;
+    for (int t = 0; t < 30 * 60; ++t) {
+        if (t == 20 * 60) rem15 = e.s.removed();
+        e.step();
+    }
+    const double vol = kSpacing * kSpacing * kSpacing;
+    const double qOut = (e.s.removed() - rem15) * vol / 10.0;
+    int nPool = 0;
+    for (const Vec3& p : e.s.positions()) nPool += p.x >= 5.f && p.z < 4.f;
+    const double pool = nPool * vol / 36.0;
+    double rSum = 0, rLo = 1e9, rHi = 0, vMax = 0, splash = 0;
+    int nJet = 0;
+    for (int i = 0; i < e.s.count(); ++i) {
+        const Vec3 p = e.s.positions()[i], v = e.s.velocities()[i];
+        vMax = std::max(vMax, (double)-v.z);
+        if (p.x >= 3.f && p.z < pool + 0.5 && v.z > 0.f) splash = std::max(splash, (double)v.z); // the rebound off the plunge
+        if (p.x < 3.f || p.z < pool + 0.5 || p.z > pool + 1.5) continue;
+        const double r = -v.z / std::sqrt(2 * 9.81 * (10.25 - p.z));
+        rLo = std::min(rLo, r); rHi = std::max(rHi, r); rSum += r; ++nJet;
+    }
+    std::printf("[ ipbf scene E dyn ] %-28s: %d particles (%d settled); pool %.3f m; outflow 20-30 s %.3f m^3/s (%.1f%% of 3); jet %d "
+                "particles, speed / free fall %.3f (%.3f .. %.3f); fastest fall %.2f m/s; fastest rise in the pool %.2f m/s; "
+                "hash %016llx\n", what, e.s.count(), e.s.settled(), pool, qOut, 100.0 * qOut / 3.0, nJet, nJet ? rSum / nJet : 0.0, rLo, rHi,
+                vMax, splash, (unsigned long long)e.s.hash());
+}
+TEST(IpbfSceneE, DynamicsStudy) {
+    JobSystem js4(4);
+    SolverConfig trio;
+    ApplyDampingTrio(trio);
+    SolverConfig settle;
+    settle.settleSteps = 30;
+    SceneEDyn("pass i defaults", SolverConfig{}, &js4);
+    SceneEDyn("defaults + trio", trio, &js4);
+    SceneEDyn("settled trio", settle, &js4);
+}
+
+TEST(IpbfSceneE, HeadToHead) {
+    JobSystem js4(4), js8(8);
+    SceneE e;
+    e.s.setJobs(&js4);
+    for (int t = 0; t < 20 * 60; ++t) e.step();
+    e.s.setJobs(nullptr);
+    const int64_t rem0 = e.s.removed();
+    SceneE e4 = e, e8 = e;
+    const double ms1 = MsPerStep(e, nullptr, 60), ms8 = MsPerStep(e8, &js8, 60);
+    StepProf p4;
+    e4.s.setProf(&p4);
+    const double ms4 = MsPerStep(e4, &js4, 60);
+    e4.s.setProf(nullptr);
+    {
+        const double ps = (double)p4.particleSteps;
+        std::printf("[ ipbf cost ] scene E 4 threads: %.1f ms per sim second, %.2f us per particle-step, %.1f neighbours/particle;"
+                    " per step ms: guess %.3f build %.3f density %.3f newton %.3f velocity %.3f xsph %.3f compact %.3f\n",
+                    p4.msTotal / p4.steps * 60, p4.msTotal * 1000 / ps, p4.neighbours / ps, p4.msGuess / p4.steps,
+                    p4.msBuild / p4.steps, p4.msDensity / p4.steps, p4.msNewton / p4.steps, p4.msVelocity / p4.steps,
+                    p4.msXsph / p4.steps, p4.msCompact / p4.steps);
+    }
+    const double qOut = (e.s.removed() - rem0) * (double)(kSpacing * kSpacing * kSpacing);
+    // the pool's level: particle volume over x 5..8 below 4 m, per its 36 m^2
+    int nPool = 0;
+    for (const Vec3& p : e.s.positions()) nPool += p.x >= 5.f && p.z < 4.f;
+    const double pool = nPool * (double)(kSpacing * kSpacing * kSpacing) / 36.0;
+    // the jet 0.5..1.5 m above the pool: speed against free fall from the river's surface (10.25 m)
+    double rLo = 1e9, rHi = 0, rSum = 0, vMax = 0;
+    int nJet = 0;
+    for (int i = 0; i < e.s.count(); ++i) {
+        const Vec3 p = e.s.positions()[i], v = e.s.velocities()[i];
+        vMax = std::max(vMax, (double)-v.z);
+        if (p.x < 3.f || p.z < pool + 0.5 || p.z > pool + 1.5) continue;
+        const double r = -v.z / std::sqrt(2 * 9.81 * (10.25 - p.z));
+        rLo = std::min(rLo, r); rHi = std::max(rHi, r); rSum += r; ++nJet;
+    }
+    std::printf("[ ipbf scene E ] %d particles (added %lld, removed %lld); pool %.3f m; outflow %.3f of 3.000 m^3/s over "
+                "the last 1 s; jet 0.5-1.5 m above the pool: %d particles, speed / free fall %.3f mean (%.3f .. %.3f), "
+                "fastest %.2f m/s\n", e.s.count(), (long long)e.s.added(), (long long)e.s.removed(), pool, qOut, nJet,
+                nJet ? rSum / nJet : 0.0, rLo, rHi, vMax);
+    std::printf("[ ipbf scene E ] ms per 1/60 s step (unit-test build): 1 thread %.2f, 4 %.2f, 8 %.2f; per sim second "
+                "%.0f / %.0f / %.0f ms; hashes %016llx %016llx %016llx\n", ms1, ms4, ms8, ms1 * 60, ms4 * 60, ms8 * 60,
+                (unsigned long long)e.s.hash(), (unsigned long long)e4.s.hash(), (unsigned long long)e8.s.hash());
+    EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "mass: the particle count is exact";
+    EXPECT_EQ(e4.s.hash(), e.s.hash());
+    EXPECT_EQ(e8.s.hash(), e.s.hash());
+    EXPECT_GT(nJet, 0) << "a jet falls";
+
+    // S0 on the same scene
+    auto rig = swe::MakeScene('E');
+    rig->s.setJobs(&js4);
+    for (int t = 0; t < 20 * 40; ++t) rig->s.step(25000);
+    double s0[3];
+    JobSystem* pools[3] = { nullptr, &js4, &js8 };
+    for (int q = 0; q < 3; ++q) {
+        rig->s.setJobs(pools[q]);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int t = 0; t < 40; ++t) rig->s.step(25000);
+        s0[q] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40;
+    }
+    rig->s.setJobs(nullptr);
+    std::printf("[ ipbf scene E ] S0 (2D + 3D box) ms per 25 ms tick: 1 thread %.2f, 4 %.2f, 8 %.2f; per sim second "
+                "%.0f / %.0f / %.0f ms\n", s0[0], s0[1], s0[2], s0[0] * 40, s0[1] * 40, s0[2] * 40);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

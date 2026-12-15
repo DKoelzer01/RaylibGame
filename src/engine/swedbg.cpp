@@ -1,6 +1,7 @@
 #include "swedbg.h"
 #include "swe.h"
 #include "swe3d.h"
+#include "ipbf_solver.h"
 #include "envflag.h"
 #include "scene.h" // Scene, Material waterMaterial (the debug quads reuse the water shader)
 #include "worldtypes.h" // Planetoid::localModel (grid placement -> render space)
@@ -25,6 +26,9 @@ static bool g_hasPlace = false;
 static ViewOpts g_opts;
 static LevelMeans g_means;
 static int g_draws = 0;
+static const Ipbf::Solver* g_ipbf = nullptr; // (pass e) LoadParticles
+static int g_pox = 0, g_poy = 0;
+static float g_pz = 0.f;
 
 bool Active() { return EnvFlag("RAYLIBGAME_SWE_DEBUG"); }
 
@@ -220,7 +224,7 @@ void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, cons
 
 void Load(const swe::Grid* grid) {
     g_grid = grid;
-    if (!grid) { g_quads = SurfaceQuads{}; g_view = CellView{}; g_cells = nullptr; }
+    if (!grid) { g_quads = SurfaceQuads{}; g_view = CellView{}; g_cells = nullptr; g_ipbf = nullptr; }
 }
 
 void Load3D(const swe::Cells* cells, int ox, int oy) { g_cells = cells; g_ox = ox; g_oy = oy; }
@@ -229,11 +233,30 @@ void Track(int64_t dtUs) {
     if (g_grid && g_opts.deviation) TrackLevels(*g_grid, g_cells, dtUs, g_opts.devTauS, &g_means);
 }
 
+void LoadParticles(const Ipbf::Solver* s, int ox, int oy, float floorZ) { g_ipbf = s; g_pox = ox; g_poy = oy; g_pz = floorZ; }
+
+void BuildParticleBoxes(const Ipbf::Solver& s, int ox, int oy, float dx, float floorZ, std::vector<Box>* out) {
+    out->clear();
+    const auto& x = s.positions();
+    const auto& v = s.velocities();
+    out->reserve(x.size());
+    const float r = 0.1f;
+    for (size_t k = 0; k < x.size(); ++k) {
+        const float sp = std::sqrt(v[k].x * v[k].x + v[k].y * v[k].y + v[k].z * v[k].z);
+        const float t = std::min(1.f, sp / 12.f);
+        const Color col{ (unsigned char)(40 + 215 * t), (unsigned char)(110 + 145 * t), 255, 255 };
+        const float px = ox * dx + x[k].x, py = oy * dx + x[k].y, pz = floorZ + x[k].z;
+        out->push_back(Box{ px - r, py - r, pz - r, px + r, py + r, pz + r, col });
+    }
+}
+
 void Step(int64_t dtUs) {
     if (!g_grid) return;
     Track(dtUs);
     BuildSurfaceQuads(*g_grid, &g_quads);
     BuildCellView(*g_grid, g_cells, g_ox, g_oy, g_opts, &g_means, &g_view);
+    if (g_ipbf) BuildParticleBoxes(*g_ipbf, g_pox, g_poy, g_grid->config().cellMm * 1e-3f, g_pz, &g_view.particles);
+    else g_view.particles.clear();
 }
 
 void Place(Vector3 origin, Vector3 up, Matrix* out) {
@@ -286,6 +309,7 @@ void Draw3D(Scene& world) {
     rlMultMatrixf(MatrixToFloat(model));
     DrawBoxes(g_view.bed, false);
     DrawBoxes(g_view.rock, true);
+    DrawBoxes(g_view.particles, false); // (pass e) IPBF particles, opaque
     rlDisableBackfaceCulling();
     DrawBoxes(g_view.dev2d, false);
     for (const Box& b : g_view.water) // the denser water first, writing depth

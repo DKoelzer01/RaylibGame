@@ -1,8 +1,12 @@
 // (#4176) S0 scenes A-D: see swe_reach.h.
 #include "swe_reach.h"
 
+#include "jobsystem.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace swe {
 
@@ -120,6 +124,70 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
     return worst;
 }
 
+const char* BenchDModeName(int mode) {
+    return mode == 0 ? "pass d parts, grids in turn" : mode == 1 ? "chunked parts, grids in turn" : "chunked parts, grids at once";
+}
+
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, int mode) {
+    BenchD r;
+    std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>((unsigned)(threads - 1)) : nullptr;
+    auto a = MakeSceneA(f);
+    auto b = MakeSceneB(2.0);
+    auto c = MakeSceneA(f);
+    const int dj = f.ny / 2;
+    RaiseDam(*c, damI, (int32_t)std::min<int64_t>(INT32_MAX, c->surfaceUm(damI, dj) + 800000));
+    Grid* g[3] = { a.get(), b.get(), c.get() };
+    for (int k = 0; k < 3; ++k) { g[k]->setJobs(js.get()); g[k]->setProf(&r.prof[k]); g[k]->setFixedParts(mode == 0); }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int t = 0; t < ticks; ++t) {
+        if (mode == 2) StepGrids(g, 3, 25000, js.get());
+        else for (Grid* x : g) x->step(25000);
+    }
+    r.msPerTick = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / std::max(1, ticks);
+    r.hash = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
+    for (Grid* x : g) r.massErr = std::max<int64_t>(r.massErr, std::llabs(x->massErrorUm()));
+    r.awakeA = a->awakeTiles();
+    r.awakeC = c->awakeTiles();
+    return r;
+}
+
+std::string BenchDReport(const BenchD& r, int threads, int ticks) {
+    static const char* kPass[5] = { "velocity", "momentum", "outflow", "transfer", "columns" };
+    const double T = std::max(1, ticks), tickUs = r.msPerTick * 1000.0;
+    std::string out;
+    char line[512];
+    auto put = [&](const char* fmt, auto... v) { std::snprintf(line, sizeof line, fmt, v...); out += line; out += '\n'; };
+    StepProf all;
+    for (const StepProf& p : r.prof) all.add(p);
+    put("[benchD] %d thread(s): %.3f ms/tick; substeps/tick A %.2f B %.2f C %.2f; fork-joins/tick %.1f; tiles/substep A %.0f B %.0f C %.0f",
+        threads, r.msPerTick, r.prof[0].substeps / T, r.prof[1].substeps / T, r.prof[2].substeps / T, all.forkJoins / T,
+        r.prof[0].substeps ? (double)r.prof[0].tilesProc / r.prof[0].substeps : 0.0,
+        r.prof[1].substeps ? (double)r.prof[1].tilesProc / r.prof[1].substeps : 0.0,
+        r.prof[2].substeps ? (double)r.prof[2].tilesProc / r.prof[2].substeps : 0.0);
+    for (int g = 0; g < 3; ++g) {
+        const StepProf& p = r.prof[g];
+        const double passes = std::max<int64_t>(1, p.substeps * 5);
+        put("[benchD]   grid %c: step %.1f us/tick (%.0f%% of the tick); parts/pass %.1f, tiles/part %.1f, threads used/pass %.2f",
+            "ABC"[g], p.stepNs / 1e3 / T, 100.0 * p.stepNs / 1e3 / T / tickUs, p.partsRun / passes,
+            p.partsRun ? (double)p.tilesProc * 5 / p.partsRun : 0.0, p.threadsUsed / passes);
+    }
+    double wallSum = 0, busySum = 0;
+    for (int k = 0; k < 5; ++k) {
+        const double w = all.wallNs[k] / 1e3 / T, bz = all.busyNs[k] / 1e3 / T;
+        wallSum += w; busySum += bz;
+        put("[benchD]   pass %-8s wall %7.1f us/tick  busy %7.1f  longest part %6.1f  start lag %5.1f  join %5.1f  barrier wait %7.1f thread-us (%.0f%%)",
+            kPass[k], w, bz, all.maxPartNs[k] / 1e3 / T, all.startLagNs[k] / 1e3 / T, all.joinNs[k] / 1e3 / T,
+            w * threads - bz, w > 0 ? 100.0 * (w * threads - bz) / (w * threads) : 0.0);
+    }
+    const double build = all.buildNs / 1e3 / T, led = all.ledgerNs / 1e3 / T, cfl = all.cflNs / 1e3 / T;
+    const double other = tickUs - wallSum - build - led - cfl;
+    put("[benchD]   passes %.1f us (%.0f%%), busy %.1f thread-us (parallel efficiency %.0f%%); serial: build %.1f us (%.1f%%), "
+        "ledger+sources %.1f (%.1f%%), cfl %.1f (%.1f%%), other %.1f (%.1f%%)",
+        wallSum, 100.0 * wallSum / tickUs, busySum, wallSum > 0 ? 100.0 * busySum / (wallSum * threads) : 0.0, build,
+        100.0 * build / tickUs, led, 100.0 * led / tickUs, cfl, 100.0 * cfl / tickUs, other, 100.0 * other / tickUs);
+    return out;
+}
+
 } // namespace swe
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -132,9 +200,11 @@ namespace {
 using namespace swe;
 constexpr double kPi = 3.14159265358979323846;
 
-// The pop gate (S0: under 1 cm in the first 2 s), started from the field's level. The edge columns (25 at each end) are
-// left out: the river starts at rest, so the discharge piles up at the sources (0.48 m in 2 s) and the rating curve draws
-// the east end down, and both waves travel (u + sqrt(g h)) * 2 s ~ 12 m in. With 10 columns out: 13.0 mm (pass c).
+// The pop gate (S0: under 1 cm in the first 2 s) from the field's level. The 25 edge columns at each end are left out:
+// the reach starts at rest (u = 0) while both boundaries run at full rate from tick 1: the west source piles q into the
+// Wall-bounded column 0 (it cannot drain east until the 1 mm/m surface gradient has built a velocity, spin-up ~2 min),
+// and the east Manning rating curve (swe.cpp edgeQ) leaves at the normal-flow rate before any flow has arrived. The
+// waves travel sqrt(g h) ~ 4.4 m/s in 2 m water: ~9 m in 2 s. A_EdgePopByDistance measures the bands (10 out: 13.0 mm).
 TEST(SweReach, A_NoPopFirstTwoSeconds) {
     const ReachField f = AnalyticReach(320, 320);
     auto g = MakeSceneA(f);
@@ -148,6 +218,37 @@ TEST(SweReach, A_NoPopFirstTwoSeconds) {
                 f.qM3s, pop * 1e-3, popAll * 1e-3);
     EXPECT_LT(pop, 10000) << "gate: pop under 1 cm in the first 2 s";
     EXPECT_EQ(g->massErrorUm(), 0);
+}
+
+// (#4176) Why the edge columns pop, measured: signed surface change from eta0 (um) by distance from the nearest x edge.
+TEST(SweReach, A_EdgePopByDistance) {
+    const ReachField f = AnalyticReach(320, 320);
+    auto g = MakeSceneA(f);
+    const std::vector<int64_t> eta0 = Surfaces(*g);
+    const int nx = g->nx(), ny = g->ny(), kD = 26;
+    struct Band { int64_t v = 0; int tick = 0, col = -1; };
+    Band rise[kD][2], fall[kD][2]; // [dist][0 west, 1 east], um, signed
+    for (int t = 1; t <= 80; ++t) {
+        g->step(25000);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const int dist = std::min(i, nx - 1 - i);
+                if (dist >= kD || g->depthUm(i, j) <= 0 || eta0[(size_t)j * nx + i] == INT64_MIN) continue;
+                const int64_t d = g->surfaceUm(i, j) - eta0[(size_t)j * nx + i];
+                const int s = i < nx / 2 ? 0 : 1;
+                if (d > rise[dist][s].v) rise[dist][s] = { d, t, j * nx + i };
+                if (d < fall[dist][s].v) fall[dist][s] = { d, t, j * nx + i };
+            }
+    }
+    for (int dist : { 0, 5, 10, 25 })
+        for (int s = 0; s < 2; ++s) {
+            const Band& R = rise[dist][s], &F = fall[dist][s];
+            std::printf("[ swe A edge ] dist %d %s: rise %+.2f mm tick %d col (%d, %d), fall %+.2f mm tick %d col (%d, %d)\n",
+                        dist, s ? "east" : "west", R.v * 1e-3, R.tick, R.col % nx, R.col / nx,
+                        F.v * 1e-3, F.tick, F.col % nx, F.col / nx);
+        }
+    EXPECT_GT(rise[0][0].v, 0) << "west edge rises: the source piles into column 0";
+    EXPECT_LT(fall[0][1].v, 0) << "east edge falls: the rating curve drains it from tick 1";
 }
 
 // Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier
@@ -226,27 +327,28 @@ TEST(SweReach, C_DamTravelTime) {
 // D: A (320 x 320), B (2 m^3/s) and C together on 1, 4 and 8 threads: identical hashes; ms per tick printed (the gate,
 // 8 ms at -O3, is measured by the game-side bench, scenario water/swe-bench-d).
 TEST(SweReach, D_AllThreeHashesAndTiming) {
-    JobSystem js4(4), js8(8);
+    // (#4176 e) threads in all (caller + pool workers) for the three modes (RunBenchD), interleaved 3 times so that a
+    // busy machine's noise falls on all of them alike; the best of 3 is reported, with the breakdown of the last round.
+    const ReachField f = AnalyticReach(320, 320);
+    const int ticks = 200, kT[5] = { 1, 2, 4, 6, 8 };
     uint64_t ref = 0;
-    const int threads[3] = { 1, 4, 8 };
-    JobSystem* pools[3] = { nullptr, &js4, &js8 };
-    for (int p = 0; p < 3; ++p) {
-        JobSystem* js = pools[p];
-        auto a = MakeSceneA(AnalyticReach(320, 320));
-        auto b = MakeSceneB(2.0);
-        auto c = MakeSceneA(AnalyticReach(320, 320));
-        RaiseDam(*c, 240, c->surfaceUm(240, 160) + 800000);
-        for (Grid* g : { a.get(), b.get(), c.get() }) g->setJobs(js);
-        const int ticks = 10 * 40;
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int t = 0; t < ticks; ++t) { a->step(25000); b->step(25000); c->step(25000); }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / ticks;
-        const uint64_t h = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
-        std::printf("[ swe D ] %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n", threads[p], ms,
-                    (unsigned long long)h);
-        EXPECT_EQ(a->massErrorUm() | b->massErrorUm() | c->massErrorUm(), 0);
-        if (!js) ref = h; else EXPECT_EQ(h, ref);
-    }
+    double best[3][5];
+    for (auto& r : best) for (double& x : r) x = 1e30;
+    for (int rep = 0; rep < 3; ++rep)
+        for (int t = 0; t < 5; ++t)
+            for (int mode : { 0, 1, 2 }) {
+                const BenchD r = RunBenchD(f, 240, kT[t], ticks, mode);
+                best[mode][t] = std::min(best[mode][t], r.msPerTick);
+                if (rep == 2)
+                    std::printf("[ swe D ] %s, %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s",
+                                BenchDModeName(mode), kT[t], r.msPerTick, (unsigned long long)r.hash, BenchDReport(r, kT[t], ticks).c_str());
+                EXPECT_EQ(r.massErr, 0);
+                if (rep == 0 && t == 0 && mode == 0) ref = r.hash; else EXPECT_EQ(r.hash, ref) << kT[t] << " " << mode;
+            }
+    for (int mode = 0; mode < 3; ++mode)
+        std::printf("[ swe D ] best of 3, %-30s: 1 / 2 / 4 / 6 / 8 threads %.2f / %.2f / %.2f / %.2f / %.2f ms (x%.2f at 4, x%.2f at 8)\n",
+                    BenchDModeName(mode), best[mode][0], best[mode][1], best[mode][2], best[mode][3], best[mode][4],
+                    best[mode][0] / best[mode][2], best[mode][0] / best[mode][4]);
 }
 
 } // namespace

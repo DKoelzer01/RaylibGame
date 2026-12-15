@@ -5,7 +5,9 @@ float KernelW(float r2) {
     // poly6: 315/(64 pi h^9) (h^2 - r^2)^3 for r^2 < h^2, else 0.
     const float h2 = kRadius * kRadius;
     if (r2 >= h2) return 0.f;
-    const float kPoly6 = 315.f / (64.f * 3.14159265358979323846f * std::pow(kRadius, 9));
+    // (pass f) folded at compile time (was std::pow(kRadius, 9) per call)
+    constexpr float h3 = kRadius * kRadius * kRadius;
+    constexpr float kPoly6 = 315.f / (64.f * 3.14159265358979323846f * h3 * h3 * h3);
     const float t = h2 - r2;
     return kPoly6 * t * t * t;
 }
@@ -16,11 +18,14 @@ Vec3 KernelGradW(Vec3 d, float r2) {
     const float h = kRadius;
     if (r2 <= 0.f || r2 >= h * h) return {0.f, 0.f, 0.f}; // spiky is singular at r = 0: zero
     const float r = std::sqrt(r2);
-    const float coeff = -45.f / (3.14159265358979323846f * std::pow(h, 6)) * (h - r) * (h - r) / r;
+    constexpr float h3 = kRadius * kRadius * kRadius;
+    constexpr float kSpiky = -45.f / (3.14159265358979323846f * h3 * h3); // (pass f) folded (was std::pow(h, 6) per call)
+    const float coeff = kSpiky * (h - r) * (h - r) / r;
     return d * coeff;
 }
 
-void Grid::Build(const std::vector<Vec3>& pos) {
+void Grid::Build(const std::vector<Vec3>& pos, float cell) {
+    cell_ = cell;
     pos_ = pos;
     const int n = (int)pos.size();
     offs_.clear(); sorted_.clear();
@@ -31,23 +36,25 @@ void Grid::Build(const std::vector<Vec3>& pos) {
         if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y;
         if (p.z < minz) minz = p.z; if (p.z > maxz) maxz = p.z;
     }
-    ox_ = (int)std::floor(minx / kRadius); oy_ = (int)std::floor(miny / kRadius); oz_ = (int)std::floor(minz / kRadius);
-    nx_ = (int)std::floor(maxx / kRadius) - ox_ + 1;
-    ny_ = (int)std::floor(maxy / kRadius) - oy_ + 1;
-    nz_ = (int)std::floor(maxz / kRadius) - oz_ + 1;
+    ox_ = (int)std::floor(minx / cell); oy_ = (int)std::floor(miny / cell); oz_ = (int)std::floor(minz / cell);
+    nx_ = (int)std::floor(maxx / cell) - ox_ + 1;
+    ny_ = (int)std::floor(maxy / cell) - oy_ + 1;
+    nz_ = (int)std::floor(maxz / cell) - oz_ + 1;
     const int cells = nx_ * ny_ * nz_;
-    std::vector<int> cellOf(n);
+    std::vector<int>& cellOf = cellOf_; // (pass f) scratch kept across builds: no allocation per build
+    cellOf.resize(n);
     offs_.assign(cells + 1, 0);
     for (int i = 0; i < n; ++i) {
-        const int c = ((int)std::floor(pos[i].z / kRadius) - oz_) * ny_ * nx_
-                    + ((int)std::floor(pos[i].y / kRadius) - oy_) * nx_
-                    + ((int)std::floor(pos[i].x / kRadius) - ox_);
+        const int c = ((int)std::floor(pos[i].z / cell) - oz_) * ny_ * nx_
+                    + ((int)std::floor(pos[i].y / cell) - oy_) * nx_
+                    + ((int)std::floor(pos[i].x / cell) - ox_);
         cellOf[i] = c;
         ++offs_[c + 1];
     }
     for (int c = 1; c <= cells; ++c) offs_[c] += offs_[c - 1];
     sorted_.resize(n);
-    std::vector<int> cursor(offs_.begin(), offs_.begin() + cells);
+    std::vector<int>& cursor = cursor_;
+    cursor.assign(offs_.begin(), offs_.begin() + cells);
     for (int i = 0; i < n; ++i) sorted_[cursor[cellOf[i]]++] = i; // stable: indices ascend within a cell
 }
 
