@@ -7,7 +7,7 @@
 // runs = the default): scene E from one 20 s state and the 32k blob (MakeBlob32k) 1 s after its drop, 60 profiled steps
 // each, with the allocated working set (MB) and the skin list's builds per step.
 // (cost pass, #4210 board 2929) also search 3 (slots + the spiky coefficient), XSPH folded into the last Gauss-Newton walk
-// (xsphMode 2); ipbf_solver_test.cpp IpbfBench.Cost32k is the unit-test twin.
+// (xsphMode 2) and the AVX2 8-lane density sums (laneSum 1); ipbf_solver_test.cpp IpbfBench.Cost32k is the unit-test twin.
 #include "scenario.h"
 #include "ipbf_solver.h"
 #include "jobsystem.h"
@@ -15,12 +15,12 @@
 #include <cstdio>
 
 namespace {
-// (cost pass, #4210) xsph: SolverConfig::xsphMode
-struct Variant { const char* what; int search; float skin; bool reuse; int xsph = 0; };
+// (cost pass, #4210) xsph: SolverConfig::xsphMode; lanes: SolverConfig::laneSum
+struct Variant { const char* what; int search; float skin; bool reuse; int xsph = 0, lanes = 0; };
 const Variant kVariants[] = { { "cache", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
                               { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false },
                               { "runs + slot list", 2, 0.f, false }, { "slots + coef", 3, 0.f, false },
-                              { "s3 + xsph fused", 3, 0.f, false, 2 } };
+                              { "s3 + xsph fused", 3, 0.f, false, 2, 0 }, { "s3 + fused + AVX2", 3, 0.f, false, 2, 1 } };
 void ReportVariant(const char* scene, const Variant& v, const Ipbf::StepProf& p, const Ipbf::Solver& s, int64_t builds) {
     const double k = 1.0 / p.steps;
     std::printf("[ipbfBench] %s %-16s: %d live, %d solved, 4 threads: %.3f ms/step, %.3f us per particle-step, %.1f MB "
@@ -58,7 +58,7 @@ SCENARIO("water/swe-bench-ipbf") {
             for (const Variant& v : kVariants) {
                 SceneE e = warm;
                 e.s.setSearch(v.search, v.skin, v.reuse);
-                e.s.setCostKnobs(v.xsph);
+                e.s.setCostKnobs(v.xsph, v.lanes);
                 e.s.setJobs(&js);
                 StepProf p;
                 e.s.setProf(&p);
@@ -78,7 +78,7 @@ SCENARIO("water/swe-bench-ipbf") {
             for (const Variant& v : kVariants) {
                 Solver s = warm;
                 s.setSearch(v.search, v.skin, v.reuse);
-                s.setCostKnobs(v.xsph);
+                s.setCostKnobs(v.xsph, v.lanes);
                 s.setJobs(&js);
                 StepProf p;
                 s.setProf(&p);

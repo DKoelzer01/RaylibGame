@@ -1,5 +1,6 @@
 #include "ipbf_solver.h"
 
+#include "ipbf_lanes.h"
 #include "ipbf_order.h"
 #include "jobsystem.h"
 
@@ -332,9 +333,10 @@ void Solver::step() {
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
     const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search >= 2, cache = cfg_.nbrCache && !runs;
-    // (cost pass) search 3: the slots keep the spiky gradient's coefficient;
+    // (cost pass) search 3: the slots keep the spiky gradient's coefficient; laneSum: the density walk's 8-lane sums;
     // xsphMode 1/2: XSPH reads the last density walk's list (the conditions in SolverConfig)
     const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
+    const bool lanes = runs && cfg_.laneSum > 0 && !cfg_.gradPoly6, laneAvx = lanes && cfg_.laneSum == 1 && LanesAvx2Supported();
     const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
@@ -396,6 +398,11 @@ void Solver::step() {
         const bool extra = it >= cfg_.iterations; // (pass i) only the loaded particles move
         if (!useSkin) {
             grid_.Build(x_);
+            if (lanes) { // (cost pass) the sorted positions as SoA for the lane walk, padded so a run's last 8 can load
+                sx_.assign(n + 8, 0.f); sy_.assign(n + 8, 0.f); sz_.assign(n + 8, 0.f);
+                const Vec3* spp = grid_.spos();
+                forParts(n, [&](int k) { sx_[k] = spp[k].x; sy_[k] = spp[k].y; sz_[k] = spp[k].z; });
+            }
             lap(&StepProf::msBuild);
         } else if (it > 0) skinCheck(false);
         const bool lastIt = it == iters - 1, fuse = xm == 2 && lastIt;
@@ -411,6 +418,7 @@ void Solver::step() {
             std::vector<float>* nc = coefList ? &nbc_[p] : nullptr;
             if (ns) ns->clear();
             if (nc) nc->clear();
+            size_t cur = 0; // (cost pass) the lane walk writes the list in place (no zero-fill per particle)
             for (int t = a; t < e; ++t) {
                 const int i = runs ? so[t] : t; // (pass k) runs: the particles in cell order
                 float rho = kMass * KernelW(0.f);
@@ -418,7 +426,29 @@ void Solver::step() {
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
                 if (ns) nbgOff_[t] = (int)ns->size();
-                if (runs) {
+                if (runs && lanes) { // (cost pass) the 8-lane sums (ipbf_lanes.h), AVX2 or its scalar twin
+                    const Vec3 xi = sp[t];
+                    int rr[18], nr = 0, tot = 0;
+                    grid_.ForEachRun(xi, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; tot += k1 - k0; });
+                    uint32_t* ok = nullptr;
+                    float* oc = nullptr;
+                    if (ns) {
+                        if (ns->size() < cur + tot) ns->resize(std::max(cur + tot, 2 * ns->size()));
+                        ok = ns->data() + cur;
+                        nbgOff_[t] = (int)cur;
+                    }
+                    if (nc) {
+                        if (nc->size() < cur + tot) nc->resize(std::max(cur + tot, 2 * nc->size()));
+                        oc = nc->data() + cur;
+                    }
+                    const LaneSums ls = laneAvx ? DensityLanesAvx2(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc)
+                                                : DensityLanesScalar(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc);
+                    rho = rho + ls.rho;
+                    g = ls.g;
+                    nb = ls.count;
+                    cur += nb;
+                    if (ns) nbgCnt_[t] = nb;
+                } else if (runs) {
                     const Vec3 xi = sp[t];
                     grid_.ForEachRun(xi, [&](int k0, int k1) {
                         for (int k = k0; k < k1; ++k) {
@@ -463,6 +493,8 @@ void Solver::step() {
                 if (runs) { cS_[t] = c_[i]; cpS_[t] = cp_[i]; }
                 if (fuse) { mrS_[t] = kMass / std::max(rho, 1e-3f * rhoRest_); dispS_[t] = sp[t] - x0_[i]; }
             }
+            if (lanes && ns) ns->resize(cur);
+            if (lanes && nc) nc->resize(cur);
         });
         lap(&StepProf::msDensity);
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
@@ -752,7 +784,7 @@ size_t Solver::workingSetBytes() const {
     for (const auto& c : nbg_) v(c);
     for (const auto& c : nbs_) v(c);
     for (const auto& c : nbc_) v(c);
-    v(mrS_); v(dispS_); v(xsD_); v(xF_);
+    v(sx_); v(sy_); v(sz_); v(mrS_); v(dispS_); v(xsD_); v(xF_);
     return b;
 }
 

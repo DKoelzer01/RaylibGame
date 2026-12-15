@@ -129,6 +129,11 @@ struct SolverConfig {
     // (x - x_old) / dt, so the last correction is not in them. Positions are bit-identical to 0; velocities are not (own
     // hashes, thread-count independent: Jacobi, fixed list order).
     int xsphMode = 0;
+    // (cost pass) the density walk's sums (runs only, spiky only). 0: one sequential sum per particle (pinned hashes);
+    // 1: 8 lanes in a fixed order (slot k of a run goes to lane (k - run start) % 8; lanes reduced (l0+l4 + l2+l6) +
+    // (l1+l5 + l3+l7)), with AVX2 when the CPU has it; 2: the same lanes in scalar code (the AVX2 path's twin, bit-equal).
+    // Own hashes, thread-count independent and CPU independent.
+    int laneSum = 0;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
     // reorder): a max over particles, so the trigger is thread-count independent. Own hashes (the skin's sum order).
@@ -154,7 +159,7 @@ public:
     // (pass g) the speed knobs only (nbrCache, skin, reorderEvery): the A/B bench switches them on a copied state
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
-    void setCostKnobs(int xsphMode) { cfg_.xsphMode = xsphMode; } // (cost pass)
+    void setCostKnobs(int xsphMode, int laneSum) { cfg_.xsphMode = xsphMode; cfg_.laneSum = laneSum; } // (cost pass)
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
@@ -215,6 +220,7 @@ private:
     std::vector<uint8_t> partFlag_;
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
     std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
+    std::vector<float> sx_, sy_, sz_;        // (cost pass, laneSum) the sorted positions as SoA, padded by 8
     std::vector<float> mrS_;                 // (cost pass, xsphMode 2) m / rho by slot
     std::vector<Vec3> dispS_, xsD_, xF_;     // (cost pass) the iterate's displacement by slot; XSPH's dv per particle; final x by slot
     bool skinValid_ = false;
