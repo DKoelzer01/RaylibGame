@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace {
@@ -133,8 +134,122 @@ void Define(ScenarioDef& s, char id) {
         return true;
     });
 }
+// water/swe-slosh-e, -f (#4176 pass c): the seam's slosh, close up. Fast-forwards the scene (no frames: whole seconds
+// of sim per frame) to t0 (default 600 s, inside F's 560-960 s window; SWE_SLOSH_T0_S overrides), then records 12 s at
+// 0.25 s of sim a frame (48 frames) from a side camera at the seam, the levels coloured by their deviation from a 30 s
+// running mean (blue low, red high, saturated at 2 cm; SWE_SLOSH_SCALE_MM overrides) and falling cells as sheets.
+// Reports, over the last 40 s before t0 and the 12 s window, the time-rms of the levels on both sides of each seam
+// (row ny/2) and the mean step across it. E is the control (its pool seam).
+constexpr int kSloshFrames = 48, kSloshTicksPerFrame = 10; // 0.25 s a frame, 12 s
+struct Slosh {
+    double t0 = 600, scaleM = 0.02;
+    int ffTicks = 0;
+    int frame = 0;
+    // [seam 0 west, 1 east][0 the 2D column outside, 1 the box column inside]: sums of level and level^2, and step
+    double sum[2][2] = {}, sq[2][2] = {}, step[2] = {};
+    int n = 0;
+} L;
+
+void SampleSeams(const swe::SceneRig& sc) {
+    const int j = sc.c.ny() / 2;
+    const int out[2] = { sc.ox - 1, sc.ox + sc.c.nx() }, in[2] = { 0, sc.c.nx() - 1 };
+    for (int e = 0; e < 2; ++e) {
+        const double a = sc.g.depthUm(out[e], j) > 0 ? sc.g.surfaceUm(out[e], j) * 1e-6 : std::nan("");
+        const double b = swedbg::BoxColumnLevelM(sc.c, in[e], j);
+        if (std::isnan(a) || std::isnan(b)) continue;
+        L.sum[e][0] += a; L.sq[e][0] += a * a; L.sum[e][1] += b; L.sq[e][1] += b * b; L.step[e] += b - a;
+    }
+    ++L.n;
+}
+
+void DefineSlosh(ScenarioDef& s, char id) {
+    s.tags = { "water", "visual" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "1", "--frames", std::to_string(kSloshFrames) };
+    s.timeout = 420.0;
+    s.needsRender = true;
+    s.env = { { "RAYLIBGAME_SWE_DEBUG", "1" } };
+    s.step("place the S0 scene", 30.0, [id](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        S = State{};
+        L = Slosh{};
+        if (const char* v = std::getenv("SWE_SLOSH_T0_S")) L.t0 = std::max(0.0, atof(v));
+        if (const char* v = std::getenv("SWE_SLOSH_SCALE_MM")) L.scaleM = std::max(0.1, atof(v)) * 1e-3;
+        S.sc = swe::MakeScene(id);
+        if (!S.sc) { c.fail("no such scene"); return true; }
+        S.feet = c.body->toLocalD(player.position).toFloat();
+        S.up = Vector3Normalize(S.feet);
+        L.ffTicks = (int)std::lround(L.t0 * 40);
+        swedbg::Load(&S.sc->g);
+        swedbg::Load3D(&S.sc->c, S.sc->ox, S.sc->oy);
+        swedbg::SetSeamOverlay(true);
+        swedbg::SetFallingSheet(true);
+        swedbg::SetDeviation(true, (float)L.scaleM, 30.0f);
+        swedbg::Place(Vector3Add(S.feet, Vector3Scale(S.up, 3.0f)), S.up, &S.place);
+        c.note(TextFormat("slosh %s: fast-forward to %.0f s, then %d frames of %.2f s; deviation saturates at %.0f mm",
+                          S.sc->name.c_str(), L.t0, kSloshFrames, kSloshTicksPerFrame / 40.0, L.scaleM * 1e3));
+        return true;
+    });
+    auto advance = [id](int ticks) {
+        swe::SceneRig& sc = *S.sc;
+        for (int q = 0; q < ticks; ++q, ++S.tick) {
+            swe::SceneEvents(sc, id, S.tick);
+            sc.s.step(25000);
+            S.worstLedger = std::max<int64_t>(S.worstLedger, std::llabs(sc.g.massErrorUm()) + std::llabs(sc.c.massErrorUm()));
+            S.worstSeam = std::max<int64_t>(S.worstSeam, std::llabs(sc.s.seamErrorUm()));
+            if (S.tick >= L.ffTicks - 120 * 40) swedbg::Track(25000); // the running mean: the last 120 s (4 time constants)
+            if (S.tick >= L.ffTicks - 40 * 40) SampleSeams(sc);
+        }
+    };
+    auto aim = [id](ScenarioCtx& c) { // a side camera from the south (-y), at the water's height, a few metres out
+        swe::SceneRig& sc = *S.sc;
+        const float dx = sc.g.config().cellMm * 1e-3f;
+        const float x = id == 'E' ? (sc.ox + sc.c.nx() - 2) * dx : (sc.ox + sc.c.nx() * 0.5f) * dx; // E: pool seam; F: both
+        const float z = id == 'E' ? 2.5f : 3.6f;
+        const float back = id == 'E' ? 13.0f : 12.0f;
+        const Vector3 eye{ x, -back, z + 2.5f }, at{ x, sc.c.ny() * dx * 0.5f, z };
+        c.camera(Vector3Transform(eye, S.place), Vector3Transform(at, S.place), S.up);
+    };
+    s.step("fast-forward to t0", 300.0, [advance, aim](ScenarioCtx& c) {
+        aim(c);
+        c.waitingFor("the sim to reach t0");
+        advance(std::min(2000, L.ffTicks - S.tick));
+        if (S.tick < L.ffTicks) return false;
+        swedbg::Step(0);
+        c.cue();
+        return true;
+    });
+    s.step("record the slosh", 300.0, [advance, aim](ScenarioCtx& c) {
+        aim(c);
+        c.waitingFor("the 12 s window");
+        advance(kSloshTicksPerFrame);
+        swedbg::Step(0);
+        return ++L.frame >= kSloshFrames + 2; // two spare: the recorder starts a frame after the cue
+    });
+    s.step("report", 10.0, [](ScenarioCtx& c) {
+        swe::SceneRig& sc = *S.sc;
+        const char* side[2] = { "west", "east" };
+        for (int e = 0; e < 2 && L.n > 0; ++e) {
+            double rms[2];
+            for (int q = 0; q < 2; ++q) { const double m = L.sum[e][q] / L.n; rms[q] = std::sqrt(std::max(0.0, L.sq[e][q] / L.n - m * m)); }
+            c.note(TextFormat("%s %s seam, row %d, %.0f-%.0f s (%d samples): 2D level %.4f m rms %.2f mm, box level %.4f m "
+                              "rms %.2f mm, mean step (box - 2D) %+.2f mm", sc.name.c_str(), side[e], sc.c.ny() / 2,
+                              L.t0 - 40, sc.g.timeUs() * 1e-6, L.n, L.sum[e][0] / L.n, rms[0] * 1e3, L.sum[e][1] / L.n,
+                              rms[1] * 1e3, L.step[e] / L.n * 1e3));
+        }
+        c.check("RAYLIBGAME_SWE_DEBUG is on", swedbg::Active());
+        c.eq("mass error, 2D + 3D, worst over every tick (um)", (double)S.worstLedger, 0.0);
+        c.eq("seam ledger 2D seam + 3D ports, worst over every tick (um)", (double)S.worstSeam, 0.0);
+        c.gt("2D columns coloured by deviation", (double)swedbg::View().dev2d.size(), 0.0);
+        c.gt("seam samples", (double)L.n, 0.0);
+        return true;
+    });
+}
 } // namespace
 
+SCENARIO("water/swe-slosh-e") { DefineSlosh(s, 'E'); }
+SCENARIO("water/swe-slosh-f") { DefineSlosh(s, 'F'); }
 SCENARIO("water/swe-debug-e") { Define(s, 'E'); }
 SCENARIO("water/swe-debug-f") { Define(s, 'F'); }
 SCENARIO("water/swe-debug-g") { Define(s, 'G'); }
