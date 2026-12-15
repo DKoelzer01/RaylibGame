@@ -720,6 +720,20 @@ TEST(TraderRequest, Wire2DefaultRequest) {
     EXPECT_EQ(r2.persona, Trader_BuildSystem(Trader_PromptCtxFor(rec, 2, "sell egg 1 120")));
 }
 
+TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
+    const TraderRecord a = MakeRec2();
+    TraderRecord b = MakeRec2();
+    b.name = "Zed";
+    const LlmRequest ra = Trader_BuildRequest(a, "Hello");
+    const LlmRequest rb = Trader_BuildRequest(b, "Hi", {}, 2, "sell egg 1 120");
+    const size_t youAt = ra.persona.find("\n[you]\n");
+    ASSERT_NE(youAt, std::string::npos);
+    EXPECT_FALSE(ra.sharedPrefix.empty());
+    EXPECT_EQ(ra.sharedPrefix, ra.persona.substr(0, youAt));
+    EXPECT_EQ(ra.sharedPrefix, rb.sharedPrefix);
+    EXPECT_NE(ra.persona, rb.persona);
+}
+
 TEST(TraderRequest, Wire2HistoryMessages) {
     const std::vector<TraderTurn> history = {
         {"round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb",
