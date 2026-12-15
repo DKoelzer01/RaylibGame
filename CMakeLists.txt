@@ -24,6 +24,29 @@ endif()
 # normal/dev builds, where the manifest stays optional. Only the shipping build turns this ON.
 # A release test build also needs RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 in the environment: the synthetic-weights tests create no manifest or licence files.
 option(RAYLIBGAME_RELEASE_BUILD "Shipping build: weights manifest required (#3213)" OFF)
+# (#3213) Versioned weights pack ships in the build. OFF changes nothing: the option and the cache path below
+# are inert until a build turns RAYLIBGAME_BUNDLE_LLM_PACK ON.
+option(RAYLIBGAME_BUNDLE_LLM_PACK "Copy the rbm-weights pack into models/ next to game.exe at build time" OFF)
+set(RAYLIBGAME_LLM_PACK_DIR "" CACHE PATH "Weights pack dir rbm-weights/<model>-<quant>/<version>/ (RAYLIBGAME_BUNDLE_LLM_PACK only)")
+if(RAYLIBGAME_BUNDLE_LLM_PACK)
+    if(NOT IS_DIRECTORY "${RAYLIBGAME_LLM_PACK_DIR}")
+        message(FATAL_ERROR "RAYLIBGAME_BUNDLE_LLM_PACK: RAYLIBGAME_LLM_PACK_DIR (${RAYLIBGAME_LLM_PACK_DIR}) is not a directory: point it at the rbm-weights/<model>-<quant>/<version>/ pack")
+    endif()
+    set(LLM_PACK_MISSING "")
+    foreach(f manifest.txt LICENSE NOTICE PROVENANCE.txt)
+        if(NOT EXISTS "${RAYLIBGAME_LLM_PACK_DIR}/${f}")
+            list(APPEND LLM_PACK_MISSING "${f}")
+        endif()
+    endforeach()
+    file(GLOB LLM_PACK_RBM LIST_DIRECTORIES OFF "${RAYLIBGAME_LLM_PACK_DIR}/*.rbm")
+    if(NOT LLM_PACK_RBM)
+        list(APPEND LLM_PACK_MISSING "a base weights file (*.rbm)")
+    endif()
+    if(LLM_PACK_MISSING)
+        string(REPLACE ";" ", " LLM_PACK_MISSING "${LLM_PACK_MISSING}")
+        message(FATAL_ERROR "RAYLIBGAME_BUNDLE_LLM_PACK: ${RAYLIBGAME_LLM_PACK_DIR} is missing: ${LLM_PACK_MISSING}")
+    endif()
+endif()
 
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)
 set(RAYLIB_PATH "C:/raylib/raylib" CACHE PATH "raylib source tree containing src/libraylib.a (USE_SYSTEM_RAYLIB only)")
@@ -250,6 +273,12 @@ function(add_game target dir)
     if(ENABLE_STEAM) # (#323) steam_api64.dll next to the exe
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${STEAM_API_DLL}" "${GAME_OUTPUT_DIR}/steam_api64.dll" VERBATIM)
+    endif()
+    if(RAYLIBGAME_BUNDLE_LLM_PACK) # (#3213) pack next to the exe under models/; no install() rules in the repo, so post-build copy
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${GAME_OUTPUT_DIR}/models"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${RAYLIBGAME_LLM_PACK_DIR}" "${GAME_OUTPUT_DIR}/models"
+            VERBATIM)
     endif()
     # Assets load relative to the working directory: put the exe at the repo root.
     set_target_properties(${target} PROPERTIES
