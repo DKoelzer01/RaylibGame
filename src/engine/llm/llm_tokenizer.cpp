@@ -388,6 +388,133 @@ bool Tok_Load(const RbmFile& f, LlmTokenizer* out, std::string* err) {
 #include <algorithm>
 #include <set>
 
+// ---- Golden chunk 1: string + int-array scanners ----
+
+static bool GoldenParseString(const std::string& s, size_t* pos, std::string* out) {
+    if (*pos >= s.size() || s[*pos] != '"') return false;
+    ++(*pos); // skip opening quote
+    while (*pos < s.size()) {
+        char c = s[*pos];
+        if (c == '"') {
+            ++(*pos); // skip closing quote
+            return true;
+        }
+        if (c == '\\') {
+            ++(*pos);
+            if (*pos >= s.size()) return false;
+            char esc = s[*pos];
+            switch (esc) {
+                case '"':  out->push_back('"');  ++(*pos); continue;
+                case '\\': out->push_back('\\'); ++(*pos); continue;
+                case '/':  out->push_back('/');  ++(*pos); continue;
+                case 'b':  out->push_back('\b'); ++(*pos); continue;
+                case 'f':  out->push_back('\f'); ++(*pos); continue;
+                case 'n':  out->push_back('\n'); ++(*pos); continue;
+                case 'r':  out->push_back('\r'); ++(*pos); continue;
+                case 't':  out->push_back('\t'); ++(*pos); continue;
+                case 'u': {
+                    // Parse 4 hex digits
+                    ++(*pos); // skip 'u'
+                    if (*pos + 4 > s.size()) return false;
+                    auto hexDigit = [](char h) -> int {
+                        if (h >= '0' && h <= '9') return h - '0';
+                        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+                        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+                        return -1;
+                    };
+                    uint32_t cp = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        int d = hexDigit(s[*pos]);
+                        if (d < 0) return false;
+                        cp = (cp << 4) | (uint32_t)d;
+                        ++(*pos);
+                    }
+                    // Check for high surrogate
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        // Expect \u followed by 4 hex digits for low surrogate
+                        if (*pos + 6 > s.size() || s[*pos] != '\\' || s[*pos + 1] != 'u') {
+                            // Lone high surrogate
+                            Tok_AppendUtf8(out, 0xFFFD);
+                            continue;
+                        }
+                        *pos += 2; // skip \u
+                        uint32_t lo = 0;
+                        bool badLo = false;
+                        for (int i = 0; i < 4; ++i) {
+                            int d = hexDigit(s[*pos]);
+                            if (d < 0) { badLo = true; break; }
+                            lo = (lo << 4) | (uint32_t)d;
+                            ++(*pos);
+                        }
+                        if (badLo || lo < 0xDC00 || lo > 0xDFFF) {
+                            // Invalid low surrogate — lone high surrogate
+                            Tok_AppendUtf8(out, 0xFFFD);
+                            continue;
+                        }
+                        // Combine surrogate pair into one code point
+                        uint32_t combined = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        Tok_AppendUtf8(out, combined);
+                        continue;
+                    }
+                    // Lone low surrogate or normal code point
+                    if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        Tok_AppendUtf8(out, 0xFFFD);
+                    } else {
+                        Tok_AppendUtf8(out, cp);
+                    }
+                    continue;
+                }
+                default:
+                    return false; // bad escape
+            }
+        }
+        out->push_back(c);
+        ++(*pos);
+    }
+    return false; // unterminated string
+}
+
+static bool GoldenParseIntArray(const std::string& s, size_t* pos, std::vector<int32_t>* out) {
+    auto skipWs = [&]() {
+        while (*pos < s.size() && (s[*pos] == ' ' || s[*pos] == '\t' || s[*pos] == '\n' || s[*pos] == '\r'))
+            ++(*pos);
+    };
+    auto parseDigit = [&](int32_t* val) -> bool {
+        size_t start = *pos;
+        bool neg = false;
+        if (*pos < s.size() && s[*pos] == '-') { neg = true; ++(*pos); }
+        if (*pos >= s.size() || s[*pos] < '0' || s[*pos] > '9') { *pos = start; return false; }
+        int32_t v = 0;
+        while (*pos < s.size() && s[*pos] >= '0' && s[*pos] <= '9') {
+            v = v * 10 + (s[*pos] - '0');
+            ++(*pos);
+        }
+        *val = neg ? -v : v;
+        return true;
+    };
+
+    size_t saved = *pos;
+    skipWs();
+    if (*pos >= s.size() || s[*pos] != '[') { *pos = saved; return false; }
+    ++(*pos);
+    skipWs();
+    int32_t val;
+    if (!parseDigit(&val)) { *pos = saved; return false; }
+    out->push_back(val);
+    skipWs();
+    while (*pos < s.size() && s[*pos] == ',') {
+        ++(*pos);
+        skipWs();
+        if (!parseDigit(&val)) { *pos = saved; return false; }
+        out->push_back(val);
+        skipWs();
+    }
+    if (*pos >= s.size() || s[*pos] != ']') { *pos = saved; return false; }
+    ++(*pos);
+    skipWs();
+    return true;
+}
+
 TEST(TokHelpers, ByteMap) {
     EXPECT_EQ(Tok_ByteToCp(32), 0x120u);
     EXPECT_EQ(Tok_ByteToCp(0), 256u);
@@ -584,5 +711,64 @@ TEST(TokLoad, SmolmPreAccepted) {
     err.clear();
     EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "xyz", -1, 508, -1, &t, &err));
     EXPECT_EQ(err, "unknown pre-tokeniser");
+}
+
+TEST(TokGolden, ScannerHandlesEscapes) {
+    // String with escaped quote and newline
+    {
+        size_t pos = 0;
+        std::string js = "\"a\\\"\\nb\"";
+        std::string out;
+        EXPECT_TRUE(GoldenParseString(js, &pos, &out));
+        EXPECT_EQ(out, std::string("a\"\nb"));
+        EXPECT_EQ(pos, js.size());
+    }
+    // Raw UTF-8 é passes through
+    {
+        size_t pos = 0;
+        std::string js = "\"\xC3\xA9\"";
+        std::string out;
+        EXPECT_TRUE(GoldenParseString(js, &pos, &out));
+        EXPECT_EQ(out, std::string("\xC3\xA9"));
+    }
+    // Surrogate pair \uD83D\uDE00 → U+1F600
+    {
+        size_t pos = 0;
+        std::string js = "\"\\uD83D\\uDE00\"";
+        std::string out;
+        EXPECT_TRUE(GoldenParseString(js, &pos, &out));
+        EXPECT_EQ(out, std::string("\xF0\x9F\x98\x80"));
+    }
+    // Lone high surrogate \ud83d → replacement character
+    {
+        size_t pos = 0;
+        std::string js = "\"\\ud83d\"";
+        std::string out;
+        EXPECT_TRUE(GoldenParseString(js, &pos, &out));
+        EXPECT_EQ(out, std::string("\xEF\xBF\xBD"));
+    }
+    // Unterminated string
+    {
+        size_t pos = 0;
+        std::string js = "\"abc";
+        std::string out;
+        EXPECT_FALSE(GoldenParseString(js, &pos, &out));
+    }
+    // Int array [1, 22,-3]
+    {
+        size_t pos = 0;
+        std::string js = "[1, 22,-3]";
+        std::vector<int32_t> out;
+        EXPECT_TRUE(GoldenParseIntArray(js, &pos, &out));
+        EXPECT_EQ(out, (std::vector<int32_t>{1, 22, -3}));
+        EXPECT_EQ(pos, js.size());
+    }
+    // Malformed int array [1, x]
+    {
+        size_t pos = 0;
+        std::string js = "[1, x]";
+        std::vector<int32_t> out;
+        EXPECT_FALSE(GoldenParseIntArray(js, &pos, &out));
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
