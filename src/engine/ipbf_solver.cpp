@@ -64,6 +64,27 @@ Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
     }
 }
 
+// The density a plane at distance d (< kRadius) adds and its derivative d rho / d d.
+float Solver::wallRho(float d, float* dRho) const {
+    d = std::max(d, 0.f);
+    if (cfg_.wallModel == 1) {
+        // (pass h) the continuous boundary volume (Koschier & Bender 2017 style, for a plane): rhoRest times the share of
+        // the poly6 kernel's integral that lies behind the plane, Phi(u) = 315/256 int_u^1 (1 - s^2)^4 ds with u = d / h
+        // (the kernel's integral over a slab at height z is pi k / 4 (h^2 - z^2)^4). A polynomial in d: C^3 at d = h,
+        // no table, no bins, no lateral lattice; dPhi/dd = -315/256 (1 - u^2)^4 / h.
+        const float u = std::min(d * (1.f / kRadius), 1.f), u2 = u * u;
+        const float prim = u * (1.f + u2 * (-4.f / 3.f + u2 * (6.f / 5.f + u2 * (-4.f / 7.f + u2 * (1.f / 9.f)))));
+        const float w = 1.f - u2, w2 = w * w;
+        *dRho = -rhoRest_ * (315.f / 256.f) * (w2 * w2) * (1.f / kRadius);
+        return rhoRest_ * (315.f / 256.f) * (128.f / 315.f - prim);
+    }
+    const float u = d / kRadius * kWallTab;
+    const int t = std::min((int)u, kWallTab - 1);
+    const float f = u - t;
+    *dRho = (wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius);
+    return wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
+}
+
 float Solver::wallDensity(Vec3 p, Vec3* grad) const {
     *grad = Vec3{ 0, 0, 0 };
     if (!cfg_.wallGhosts) return 0.f;
@@ -73,12 +94,9 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
     // a plane at distance d with the fluid on the side of unit normal n (axis a, sign sg)
     auto plane = [&](float d, int a, float sg) {
         if (!(d < kRadius)) return;
-        d = std::max(d, 0.f);
-        const float u = d / kRadius * kWallTab;
-        const int t = std::min((int)u, kWallTab - 1);
-        const float f = u - t;
-        rho += wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
-        const float dg = (wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius) * sg; // d rho / d p along the axis
+        float dr = 0.f;
+        rho += wallRho(d, &dr);
+        const float dg = dr * sg; // d rho / d p along the axis
         if (a == 0) grad->x += dg; else if (a == 1) grad->y += dg; else grad->z += dg;
     };
     const float fx = p.x - i, fy = p.y - j, fz = p.z - k;
@@ -93,12 +111,9 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
         Vec3 n{ 0, 0, 1 };
         float d = dom_.sdf(p, &n);
         if (d < kRadius) {
-            d = std::max(d, 0.f);
-            const float u = d / kRadius * kWallTab;
-            const int t = std::min((int)u, kWallTab - 1);
-            const float f = u - t;
-            rho += wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
-            *grad = *grad + n * ((wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius));
+            float dr = 0.f;
+            rho += wallRho(d, &dr);
+            *grad = *grad + n * dr;
         }
     }
     return rho;

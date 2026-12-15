@@ -71,6 +71,10 @@ struct SolverConfig {
     // x = 2 clampSoft, then x - clampSoft (C and dC/dx continuous). 0: the hard clamp max(0, x), whose on/off switch at
     // the free surface kicks surface particles step to step (the resting-box max-speed residual, pass f)
     float clampSoft = 0.f;
+    // (pass h) the boundary density model: 0 the frozen lattice table (pass e: ghost layers behind the plane, laterally
+    // aligned with the particle, linearly interpolated in kWallTab bins); 1 the continuous boundary volume of a
+    // half-space (an analytic, smooth function of the distance only, Koschier & Bender 2017 style; wallRho)
+    int wallModel = 0;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -117,6 +121,12 @@ private:
     // neighbours make up rho0: a box 4 layers deep has every particle within a kernel radius of the floor or the
     // surface, and it lost about half its height (pass d).
     float wallDensity(Vec3 p, Vec3* grad) const;
+    float wallRho(float d, float* dRho) const;
+public:
+    // (pass h) diagnostics (tests): the wall density at p and its gradient; the plane model at distance d
+    float wallDensityAt(Vec3 p, Vec3* grad) const { return wallDensity(p, grad); }
+    float wallRhoAt(float d, float* dRho) const { return wallRho(d, dRho); }
+private:
     template <class F> void forParts(int n, F&& f);
     template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
     int partCount(int n) const;

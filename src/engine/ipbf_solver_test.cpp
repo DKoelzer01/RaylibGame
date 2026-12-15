@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 
 namespace {
@@ -149,6 +150,182 @@ TEST(IpbfSolver, RestingBoxStudy) {
         PrintRest(w, RestBox(c, 2, 2, 1));
         std::snprintf(w, sizeof w, "4x4x3 %s", k.what);
         PrintRest(w, RestBox(c, 4, 4, 3));
+    }
+}
+
+// (pass h, Planner board 2427 ruling 1, test (a)) Report only. The 4x4x3 floor jitter: (1) the boundary density of one
+// plane against the distance, both models (the pass e lattice table and the continuous volume), and the sawtooth
+// measure (the largest jump of d rho / d d between neighbouring samples); (2) a probe particle of the seeded 4x4x3
+// lattice moved 0..1 spacing laterally and vertically with the rest frozen: its total density (fluid + walls);
+// (3) the speed against height: per 0.25 m layer, the max and rms speed over the last 1 s, its mean density, and where
+// the fastest particle of each step sits (layer, and by a side wall or not); the mean vz of the bottom layers over the
+// last 4 steps (an in-phase sign flip = a 2-step mode).
+namespace {
+void Profile(const char* what, SolverConfig c, int nx, int ny, int depth) {
+    Solver s(Tank(nx, ny, depth + 1), c);
+    Fill(s, 0, (float)nx, 0, (float)ny, 0, (float)depth);
+    const int L = depth * 4 + 2;
+    std::vector<float> vmax(L, 0.f), rho(L, 0.f);
+    std::vector<double> v2(L, 0.0);
+    std::vector<int> cnt(L, 0), fastLayer(L, 0), rcnt(L, 0);
+    int fastWall = 0, fastCorner = 0;
+    double vz[4][3] = {};
+    for (int t = 0; t < 300; ++t) {
+        s.step();
+        if (t < 240) continue;
+        int fast = 0;
+        float fv = -1.f;
+        for (int i = 0; i < s.count(); ++i) {
+            const Vec3 p = s.positions()[i], v = s.velocities()[i];
+            const int l = std::clamp((int)(p.z / kSpacing), 0, L - 1);
+            const float sp = std::sqrt(dot(v, v));
+            vmax[l] = std::max(vmax[l], sp);
+            v2[l] += sp * sp;
+            ++cnt[l];
+            if (t == 299) { rho[l] += s.density(i) / s.restDensity(); ++rcnt[l]; }
+            if (t >= 296 && l < 3) vz[t - 296][l] += v.z;
+            if (sp > fv) { fv = sp; fast = i; }
+        }
+        const Vec3 p = s.positions()[fast];
+        ++fastLayer[std::clamp((int)(p.z / kSpacing), 0, L - 1)];
+        const float wx = std::min(p.x, nx - p.x), wy = std::min(p.y, ny - p.y);
+        fastWall += std::min(wx, wy) < kRadius;
+        fastCorner += std::max(wx, wy) < kRadius;
+    }
+    const RestRead r = RestBox(c, nx, ny, depth);
+    PrintRest(what, r);
+    std::printf("[ ipbf jitter ] %s: fastest of each of the last 60 steps: %d within a kernel radius of a side wall, %d of two "
+                "(a vertical edge)\n", what, fastWall, fastCorner);
+    for (int l = 0; l < L; ++l) {
+        if (!cnt[l]) continue;
+        std::printf("[ ipbf jitter ]   layer %2d (z %.2f-%.2f m): max %.4f rms %.4f m/s, rho/rhoRest %.4f, fastest %2d/60\n", l,
+                    l * kSpacing, (l + 1) * kSpacing, vmax[l], std::sqrt(v2[l] / cnt[l]), rcnt[l] ? rho[l] / rcnt[l] : 0.f,
+                    fastLayer[l]);
+    }
+    for (int t = 0; t < 4; ++t)
+        std::printf("[ ipbf jitter ]   step -%d: mean vz layers 0/1/2 %+.4f %+.4f %+.4f m/s\n", 3 - t, vz[t][0] / (nx * ny * 16),
+                    vz[t][1] / (nx * ny * 16), vz[t][2] / (nx * ny * 16));
+}
+// the total density (self + lattice neighbours + walls) of a probe at q, the seeded nx x ny x depth lattice frozen
+float ProbeRho(const Solver& s, int nx, int ny, int depth, Vec3 q, Vec3 home) {
+    float rho = kMass * KernelW(0.f);
+    for (float z = kSpacing / 2; z < depth; z += kSpacing)
+        for (float y = kSpacing / 2; y < ny; y += kSpacing)
+            for (float x = kSpacing / 2; x < nx; x += kSpacing) {
+                const Vec3 d = Vec3{ x, y, z } - q, e = Vec3{ x, y, z } - home;
+                if (dot(e, e) < 1e-8f) continue;
+                rho += kMass * KernelW(dot(d, d));
+            }
+    Vec3 g;
+    return (rho + s.wallDensityAt(q, &g)) / s.restDensity();
+}
+} // namespace
+
+TEST(IpbfSolver, FloorJitterStudy) {
+    SolverConfig c1;
+    c1.wallModel = 1;
+    const Solver st(Tank(4, 4, 4)), sa(Tank(4, 4, 4), c1);
+    float jt = 0, ja = 0, gPrevT = 0, gPrevA = 0;
+    for (int q = 0; q <= 256; ++q) { // d over 0..kRadius in 2 mm steps (the table's bins)
+        const float d = kRadius * q / 256.f + 1e-5f;
+        float gt, ga;
+        st.wallRhoAt(d, &gt);
+        sa.wallRhoAt(d, &ga);
+        if (q) { jt = std::max(jt, std::fabs(gt - gPrevT)); ja = std::max(ja, std::fabs(ga - gPrevA)); }
+        gPrevT = gt; gPrevA = ga;
+    }
+    for (int q = 0; q <= 8; ++q) {
+        const float d = kSpacing * q / 8.f;
+        float gt, ga;
+        const float rt = st.wallRhoAt(d, &gt), ra = sa.wallRhoAt(d, &ga);
+        std::printf("[ ipbf wall ] d %.4f m (%.3f s): table rho/rhoRest %.4f d/dd %+8.2f /m; continuous %.4f %+8.2f /m\n", d,
+                    d / kSpacing, rt / st.restDensity(), gt / st.restDensity(), ra / sa.restDensity(), ga / sa.restDensity());
+    }
+    std::printf("[ ipbf wall ] the largest jump of d rho/dd between 2 mm samples: table %.4f, continuous %.4f (x 1/rhoRest /m)\n",
+                jt / st.restDensity(), ja / sa.restDensity());
+    // the probe: a floor particle by no side wall (2.125, 2.125, 0.125) and one in the floor-wall edge (0.125, 2.125, 0.125)
+    for (int m = 0; m < 2; ++m) {
+        const Solver& s = m ? sa : st;
+        for (const Vec3 home : { Vec3{ 2.125f, 2.125f, 0.125f }, Vec3{ 0.125f, 2.125f, 0.125f }, Vec3{ 2.125f, 2.125f, 0.375f } }) {
+            std::printf("[ ipbf probe ] %s, home (%.3f %.3f %.3f): rho/rhoRest moved laterally (y) / up (z) by 0, 1/8 .. 1 s:",
+                        m ? "continuous" : "table", home.x, home.y, home.z);
+            for (int q = 0; q <= 8; ++q) std::printf(" %.3f", ProbeRho(s, 4, 4, 3, home + Vec3{ 0, kSpacing * q / 8.f, 0 }, home));
+            std::printf(" /");
+            for (int q = -4; q <= 8; ++q) std::printf(" %.3f", ProbeRho(s, 4, 4, 3, home + Vec3{ 0, 0, kSpacing * q / 16.f }, home));
+            std::printf("\n");
+        }
+    }
+    struct V { const char* what; int nx, ny, depth; int model; float cs; int it; };
+    const V vs[] = { { "4x4x3 table, clamp 0.02", 4, 4, 3, 0, 0.02f, 2 },
+                     { "4x4x3 continuous, clamp 0.02", 4, 4, 3, 1, 0.02f, 2 },
+                     { "2x2x3 table, clamp 0.02", 2, 2, 3, 0, 0.02f, 2 },
+                     { "4x4x1 table, clamp 0.02", 4, 4, 1, 0, 0.02f, 2 },
+                     { "2x2x1 continuous, clamp 0.02", 2, 2, 1, 1, 0.02f, 2 },
+                     { "4x4x3 table, clamp 0.02, 3 iterations", 4, 4, 3, 0, 0.02f, 3 },
+                     { "4x4x3 continuous, defaults (hard clamp)", 4, 4, 3, 1, 0.f, 2 } };
+    for (const V& v : vs) {
+        SolverConfig c;
+        c.wallModel = v.model;
+        c.clampSoft = v.cs;
+        c.iterations = v.it;
+        Profile(v.what, c, v.nx, v.ny, v.depth);
+    }
+}
+
+// (pass h, ruling 2) Where the IPBF contact p95 columns are: the pool of SlopedPoolContact at rest 3 s, per 0.25 m column
+// the lowest particle's SDF distance (> 0: above the bed, a float); the columns at or over the p95, by x (1 m bins), by
+// a side wall (y < 0.5 or > 11.5 m), and by the bed height modulo a spacing (the seeded lattice against the bed). Both
+// boundary models. In metres.
+TEST(IpbfTerrain, ContactTailWhere) {
+    JobSystem js4(4);
+    Heightfield hf;
+    hf.nx = 9; hf.ny = 13; hf.cell = 1.f;
+    for (int j = 0; j < 13; ++j)
+        for (int i = 0; i < 9; ++i) hf.h.push_back(i >= 3 ? 0.12f * (i - 3) + 0.02f * j : 0.02f * j);
+    Domain d = SceneE::Make();
+    d.sdf = MakeHeightfieldSdf(hf);
+    for (int model = 0; model < 2; ++model) {
+        SolverConfig c;
+        c.wallModel = model;
+        Solver s(d, c);
+        s.setJobs(&js4);
+        Vec3 n;
+        for (float z = kSpacing / 2; z < 1.f; z += kSpacing)
+            for (float y = kSpacing / 2; y < 12.f; y += kSpacing)
+                for (float x = 3.f + kSpacing / 2; x < 8.f; x += kSpacing)
+                    if (d.sdf({ x, y, z }, &n) >= 0.5f * kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+        for (int t = 0; t < 180; ++t) s.step();
+        struct Col { float d, z; int count; };
+        std::map<std::pair<int, int>, Col> low;
+        for (const Vec3& p : s.positions()) {
+            if (p.x < 3.f || p.x >= 8.f || p.z >= 3.f) continue;
+            const float dd = d.sdf(p, &n);
+            const auto key = std::make_pair((int)std::floor(p.x / kSpacing), (int)std::floor(p.y / kSpacing));
+            auto it = low.find(key);
+            if (it == low.end()) low.emplace(key, Col{ dd, p.z, 1 });
+            else { if (dd < it->second.d) { it->second.d = dd; it->second.z = p.z; } ++it->second.count; }
+        }
+        std::vector<float> all;
+        for (const auto& kv : low) all.push_back(kv.second.d);
+        const ContactGapStats g = GapStats(all, kSpacing);
+        int byX[5] = {}, nX[5] = {}, side = 0, nSide = 0, byFrac[4] = {}, nFrac[4] = {}, shallow = 0;
+        for (const auto& kv : low) {
+            const float cx = (kv.first.first + 0.5f) * kSpacing, cy = (kv.first.second + 0.5f) * kSpacing;
+            const int xb = std::clamp((int)(cx - 3.f), 0, 4);
+            const bool sd = cy < 0.5f || cy > 11.5f;
+            const float h = hf.height(cx, cy);
+            const int fb = std::clamp((int)(std::fmod(h, kSpacing) / kSpacing * 4.f), 0, 3);
+            const bool tail = kv.second.d >= g.p95;
+            ++nX[xb]; nSide += sd; ++nFrac[fb];
+            if (tail) { ++byX[xb]; side += sd; ++byFrac[fb]; shallow += kv.second.count <= 2; }
+        }
+        std::printf("[ ipbf tail ] %s: %d columns, lowest particle above the bed: median %.3f m p95 %.3f m max %.3f m "
+                    "(%.2f / %.2f spacings), over 1 spacing %.1f%%\n", model ? "continuous" : "table", g.columns, g.median,
+                    g.p95, g.max, g.median / kSpacing, g.p95 / kSpacing, 100.f * g.overOne);
+        std::printf("[ ipbf tail ]   tail columns (>= p95) by x 3-4..7-8 m: %d/%d %d/%d %d/%d %d/%d %d/%d; by a side wall %d/%d; "
+                    "by bed height mod s in quarters: %d/%d %d/%d %d/%d %d/%d; tail columns with <= 2 particles (shoreline) %d\n",
+                    byX[0], nX[0], byX[1], nX[1], byX[2], nX[2], byX[3], nX[3], byX[4], nX[4], side, nSide, byFrac[0], nFrac[0],
+                    byFrac[1], nFrac[1], byFrac[2], nFrac[2], byFrac[3], nFrac[3], shallow);
     }
 }
 
