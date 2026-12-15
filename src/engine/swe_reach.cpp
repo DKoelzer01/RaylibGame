@@ -379,6 +379,7 @@ TEST(SweReach, A_FieldFilePopStudy) {
         auto g = MakeSceneA(f, sponge, rate, tau);
         g->setJobs(&js);
         SpinUp su;
+        if (const char* m = std::getenv("SWE_SPIN_MIN")) su.minTicks = std::atoi(m) * 40; // seconds
         su.run(*g, su.maxTicks);
         std::vector<int64_t> eta0 = Surfaces(*g);
         // the 2 s change by distance from the nearest x edge: worst in bands
