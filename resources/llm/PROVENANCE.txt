@@ -1,0 +1,28 @@
+PROVENANCE - in-game LLM weights pack
+This file ships beside LICENSE and NOTICE (the Apache License 2.0 upstream
+text, verbatim) in the weights pack.
+
+Base model
+  model: Qwen3-0.6B
+  publisher: Alibaba Cloud / Qwen team
+  source: https://huggingface.co/Qwen/Qwen3-0.6B
+  license: Apache License 2.0
+
+Quantization
+  The base weights are taken as a llama.cpp-quantised GGUF and converted to
+  the game's .rbm format by tools/llm/rbmconvert.cpp (Rbm_ConvertGguf,
+  src/engine/llm/llm_convert.cpp). The .rbm is what the game loads; the
+  GGUF is only the offline conversion input.
+  Exact GGUF quantisation variant used for this pack:
+  TBD (owner: coordinator-6)
+
+LoRA adapters
+  Our own LoRA adapters, trained on our own generated game data. The trader
+  adapter was trained on the trader dataset full-20261209-wire2 produced by
+  datagen (see docs/kb card
+  infrastructure.filemap-trader-dataset-wire-order and issue #3211).
+  Adapter files are built with rbmconvert --lora in.gguf --base base.rbm
+  out.rba (tools/llm/rbmconvert.cpp).
+
+Pack version
+  version: <set by the pack build>
