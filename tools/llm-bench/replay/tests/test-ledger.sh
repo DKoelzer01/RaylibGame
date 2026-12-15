@@ -39,12 +39,12 @@ else
 fi
 
 # 2. fail-append-verdict: verdict "keep-hold" -> rc 1, exact stderr, no ledger
-dir="$tmp/d2"; mkdir -p "$dir"
+dir="$tmp/d2"  # deliberately not created: a bad row must not create it
 printf '%s\n' "$(row 1 "$TS" "h1" "keep-hold" "ok" 100 1 true)" >"$tmp/r2.json"
 out="$tmp/out2"; err="$tmp/err2"
 bash "$LEDGER" append "$dir" "$tmp/r2.json" >"$out" 2>"$err"; rc=$?
 cases=$((cases + 1))
-if [ "$rc" -eq 1 ] && [ "$(cat "$err")" = 'append: bad field verdict: must be "keep" or "rollback"' ] && [ ! -f "$dir/ledger.jsonl" ]; then
+if [ "$rc" -eq 1 ] && [ "$(cat "$err")" = 'append: bad field verdict: must be "keep" or "rollback"' ] && [ ! -s "$out" ] && [ ! -e "$dir" ]; then
   echo "ok fail-append-verdict"
 else
   echo "FAIL fail-append-verdict: rc=$rc, stderr='$(cat "$err")'"
@@ -76,7 +76,7 @@ printf '%s\n' "$(row 1 "$TS" "h1" "keep" "$reason" 100 1 true)" >"$tmp/r4.json"
 out="$tmp/out4"; err="$tmp/err4"
 bash "$LEDGER" append "$dir" "$tmp/r4.json" >"$out" 2>"$err"; rc=$?
 cases=$((cases + 1))
-if [ "$rc" -eq 1 ] && [ "$(cat "$err")" = 'append: bad field reason: control character' ] && [ ! -f "$dir/ledger.jsonl" ]; then
+if [ "$rc" -eq 1 ] && [ "$(cat "$err")" = 'append: bad field reason: control character' ] && [ ! -s "$out" ] && [ ! -f "$dir/ledger.jsonl" ]; then
   echo "ok fail-append-control"
 else
   echo "FAIL fail-append-control: rc=$rc, stderr='$(cat "$err")'"

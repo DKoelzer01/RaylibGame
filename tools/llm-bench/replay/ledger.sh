@@ -26,12 +26,6 @@ cmd_append() {
     usage
   fi
   
-  # create state directory if missing
-  mkdir -p "$state_dir" 2>/dev/null || {
-    echo "append: bad row file: cannot read" >&2
-    exit 1
-  }
-  
   # check row file readable
   if [ ! -r "$row_file" ]; then
     echo "append: bad row file: cannot read" >&2
@@ -103,6 +97,12 @@ cmd_append() {
     exit 1
   }
   
+  # create state directory only now that the row is valid
+  mkdir -p "$state_dir" 2>/dev/null || {
+    echo "append: bad state dir: cannot create" >&2
+    exit 1
+  }
+
   # append to ledger
   printf '%s\n' "$line" >> "$state_dir/ledger.jsonl"
   exit 0
