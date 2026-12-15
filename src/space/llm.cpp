@@ -50,6 +50,10 @@
 
 // --- internal state -------------------------------------------------------------------
 
+// Dev-bypass cache is overridable for tests (#3213); the setter must have the same global linkage as its header declaration, so it lives outside the anonymous namespace below.
+int g_weightsBypassOverride = -1; // test-only: -1 = follow the cached env read, 0 = force off, 1 = force on
+void LlmWeightsBypassForTests(int mode) { g_weightsBypassOverride = mode; }
+
 namespace {
 
 // The dev backend's per-request state: the detached thread owns it, Llm_Pump only reads it once done.
@@ -254,8 +258,9 @@ constexpr bool kReleaseBuild = true;
 #else
 constexpr bool kReleaseBuild = false;
 #endif
-// Dev bypass, read once: RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1.
+// Dev bypass: RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1, read once; the cached value is overridable for tests (#3213).
 bool WeightsBypass() {
+    if (g_weightsBypassOverride >= 0) return g_weightsBypassOverride == 1;
     const char* v = std::getenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
     static const bool once = v != nullptr && std::strcmp(v, "1") == 0;
     return once;
@@ -1234,18 +1239,23 @@ TEST(Llm, WeightsStatusBypassDevUnchanged) {
     std::string err, line;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
 
-#ifdef _WIN32
-    _putenv_s("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1");
-#else
-    setenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST", "1", 1);
-#endif
+    LlmWeightsBypassForTests(1);
     EXPECT_TRUE(Llm_WeightsStatus(&line));
     EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
-#ifdef _WIN32
-    _putenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=");
-#else
-    unsetenv("RAYLIBGAME_LLM_ALLOW_NO_MANIFEST");
-#endif
+    LlmWeightsBypassForTests(0);
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
+    LlmWeightsBypassForTests(-1); // restore: follow the env var again
+}
+
+// #3213: the override flips the pure release gate without needing a release build.
+TEST(Llm, WeightsBypassOverrideFlipsReleaseGate) {
+    LlmWeightsBypassForTests(1);
+    EXPECT_EQ(WeightsInstallError(true, WeightsBypass(), false, false, false), "");
+    LlmWeightsBypassForTests(0);
+    EXPECT_EQ(WeightsInstallError(true, WeightsBypass(), false, false, false),
+              "install error: models/manifest.txt missing or does not name a base file");
+    LlmWeightsBypassForTests(-1); // restore: follow the env var again
 }
 
 // Runs before the Engine* tests because the engine-model cache is process-wide and the first engine test pins it.
