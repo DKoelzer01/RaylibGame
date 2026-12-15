@@ -1,0 +1,53 @@
+#ifndef SWE_REACH_H
+#define SWE_REACH_H
+
+// (#4176) S0 scenes A-D: open water on a river reach (2D shallow water alone, swe.h).
+//   A  a reach (320 x 320 columns of 1 m in the issue), its bed and starting level from a sampled height field, the
+//      river's discharge in at the west edge (spread over the wet edge columns by h^(5/3), as normal flow carries it),
+//      out over a Manning rating curve at the east edge; north and south walls (the valley sides stand above the level).
+//   B  a 50 m reservoir with a throughflow (0, 0.5, 2, 10 m^3/s): in by a channel from the west, out over a sill east.
+//   C  A with a dam raised across it: the downstream travel time of the change.
+//   D  all three stepped together (the bench: ms per tick at 1, 4 and 8 threads, identical hashes).
+// The field comes from the caller: the game's planet field (scenario water/swe-bench-d, seed 42) or AnalyticReach (the
+// unit tests: a meandering valley with a pier). The river runs along +x; bed and level are on a local datum (the
+// caller subtracts its own offset: int32 micrometres hold +-2147 m).
+
+#include "swe.h"
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace swe {
+
+struct ReachField {
+    int nx = 0, ny = 0, cellMm = 1000;
+    std::vector<int32_t> bedUm;   // nx * ny, j * nx + i
+    std::vector<int32_t> levelUm; // the generated water surface; kDryLevel where the column holds no water
+    double qM3s = 0;              // the river's discharge
+    double slope = 0.001;         // its energy slope (the east edge's rating curve)
+    static constexpr int32_t kDryLevel = INT32_MIN;
+};
+
+// A: the reach at rest at the field's level (depth = level - bed where above the bed), the discharge in at i = 0.
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f);
+// C: raises the bed of columns i and i + 1, every row, to at least crestUm (keeps the water volume: setBedUm).
+void RaiseDam(Grid& g, int i, int32_t crestUm);
+// B: the 50 m reservoir (a 50 x 50 m basin 3 m deep in a 70 x 60 grid, sill and channels at 3 m) full to the sill,
+// qM3s in at the west.
+std::unique_ptr<Grid> MakeSceneB(double qM3s);
+// A meandering valley for the tests: a 12 m wide, 2 m deep channel winding along x (amplitude ny / 8, wavelength nx / 2,
+// fall 1 mm/m), banks rising 0.3 m/m, full to its banks; a 2 x 2 m pier at mid-channel where the river runs straight
+// (x = nx * 3 / 8). Discharge from Manning over the channel (n = 0.03).
+ReachField AnalyticReach(int nx, int ny);
+// Where AnalyticReach put its pier (column of its west-south corner) and the channel's centre line y(x), m.
+void AnalyticPier(int nx, int ny, int* pi, int* pj);
+double AnalyticCentreM(int nx, int ny, double xM);
+
+// The largest |surface - eta0| over the wet columns, um (eta0: the surfaces at the start, j * nx + i).
+int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0);
+std::vector<int64_t> Surfaces(const Grid& g);
+
+} // namespace swe
+
+#endif
