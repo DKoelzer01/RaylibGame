@@ -17,6 +17,7 @@ constexpr int64_t kE9 = 1000000000;   // 1e-9 m/s per m/s
 constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their transfer away from zero (else a film or a
                                      // droplet whose transfer is under half a micrometre never moves)
 constexpr int kFullMixShift = 4;     // full supported neighbours exchange 1/16 of their velocity difference per substep
+constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
@@ -616,13 +617,36 @@ void Cells::passLimit(int j) {
     // 0.28 m river in a 3D-only channel ran a self-sustained odd-even slosh of 8 cm rms in its levels and 0.46 m/s in its
     // velocities (Swe3Channel.SlabFlowSmooth), and scene F's seam stood 13.8 mm high. Vertically only full cells mix (a
     // slab over falling water or air must not be dragged).
-    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways) {
+    //
+    // Pass d (#4176): the sideways mix of slabs (not both full) is biharmonic, not the Laplacian above. The Laplacian
+    // (1/16 per substep at 1 m cells and 25 ms substeps: a viscosity of 2.5 m^2/s) damped smooth velocity gradients
+    // too, and so the real flow: scene F's chamber filled at 268 s (197 s without it; a weir estimate for the 2 x 2 m
+    // sinkhole, 0.3 m of head over its 8 m rim, gives 2.2 m^3/s of capacity, so it should swallow the whole 1 m^3/s
+    // river) because the approach flow could not turn into the hole. The biharmonic flux b -> c, k (3 (vb - vc) -
+    // (va - vd)) with a, d the cells behind b and ahead of c, is zero on any linear (and quadratic) velocity profile and
+    // damps the odd-even mode at the same rate (8 k = 2/16 per face). A missing a or d (wall, rock, dry, unsupported)
+    // is extrapolated linearly (va = 2 vb - vc); with both missing there is no odd-even mode to damp.
+    // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
+    const size_t sx = 1, sy = (size_t)nx;
+    auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
+    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
-        const int64_t fb = f[b], fc = f[c], lo = sideways ? 1 : cap - tension;
-        if (fb < lo || fc < lo) return;
+        const int64_t fb = f[b], fc = f[c], full = cap - tension;
+        if (fb >= full && fc >= full) {
+            const int64_t w = std::min(fb, fc);
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+            return;
+        }
+        if (!sideways || fb < 1 || fc < 1) return;
+        const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+        if (!ha && !hd) return;
         const int64_t w = std::min(fb, fc);
-        for (int q = 0; q < 3; ++q)
-            m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+        for (int q = 0; q < 3; ++q) {
+            const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
+            const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+            m[q] += (int64_t)(((i128)(3 * (vb - vc) - (va - vd)) * w) / (1 << kSlabMixShift));
+        }
     };
     int64_t m[3];
     for (int k = 0; k < nz; ++k) {
@@ -630,7 +654,7 @@ void Cells::passLimit(int j) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
             limit(tx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
-            mix(m, b, c, true);
+            mix(m, b, c, true, i > 1 ? b - sx : SIZE_MAX, i + 1 < nx ? c + sx : SIZE_MAX);
             for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
         }
         for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
@@ -638,7 +662,7 @@ void Cells::passLimit(int j) {
                 size_t fi = fyi(i, jj, k);
                 size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
                 limit(ty[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
-                mix(m, b, c, true);
+                mix(m, b, c, true, jj > 1 ? b - sy : SIZE_MAX, jj + 1 < ny ? c + sy : SIZE_MAX);
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
     }
@@ -647,7 +671,7 @@ void Cells::passLimit(int j) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
             limit(tz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
-            mix(m, b, c, false);
+            mix(m, b, c, false, SIZE_MAX, SIZE_MAX);
             for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
         }
 }
