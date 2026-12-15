@@ -200,9 +200,11 @@ namespace {
 using namespace swe;
 constexpr double kPi = 3.14159265358979323846;
 
-// The pop gate (S0: under 1 cm in the first 2 s), started from the field's level. The edge columns (25 at each end) are
-// left out: the river starts at rest, so the discharge piles up at the sources (0.48 m in 2 s) and the rating curve draws
-// the east end down, and both waves travel (u + sqrt(g h)) * 2 s ~ 12 m in. With 10 columns out: 13.0 mm (pass c).
+// The pop gate (S0: under 1 cm in the first 2 s) from the field's level. The 25 edge columns at each end are left out:
+// the reach starts at rest (u = 0) while both boundaries run at full rate from tick 1: the west source piles q into the
+// Wall-bounded column 0 (it cannot drain east until the 1 mm/m surface gradient has built a velocity, spin-up ~2 min),
+// and the east Manning rating curve (swe.cpp edgeQ) leaves at the normal-flow rate before any flow has arrived. The
+// waves travel sqrt(g h) ~ 4.4 m/s in 2 m water: ~9 m in 2 s. A_EdgePopByDistance measures the bands (10 out: 13.0 mm).
 TEST(SweReach, A_NoPopFirstTwoSeconds) {
     const ReachField f = AnalyticReach(320, 320);
     auto g = MakeSceneA(f);
@@ -216,6 +218,37 @@ TEST(SweReach, A_NoPopFirstTwoSeconds) {
                 f.qM3s, pop * 1e-3, popAll * 1e-3);
     EXPECT_LT(pop, 10000) << "gate: pop under 1 cm in the first 2 s";
     EXPECT_EQ(g->massErrorUm(), 0);
+}
+
+// (#4176) Why the edge columns pop, measured: signed surface change from eta0 (um) by distance from the nearest x edge.
+TEST(SweReach, A_EdgePopByDistance) {
+    const ReachField f = AnalyticReach(320, 320);
+    auto g = MakeSceneA(f);
+    const std::vector<int64_t> eta0 = Surfaces(*g);
+    const int nx = g->nx(), ny = g->ny(), kD = 26;
+    struct Band { int64_t v = 0; int tick = 0, col = -1; };
+    Band rise[kD][2], fall[kD][2]; // [dist][0 west, 1 east], um, signed
+    for (int t = 1; t <= 80; ++t) {
+        g->step(25000);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const int dist = std::min(i, nx - 1 - i);
+                if (dist >= kD || g->depthUm(i, j) <= 0 || eta0[(size_t)j * nx + i] == INT64_MIN) continue;
+                const int64_t d = g->surfaceUm(i, j) - eta0[(size_t)j * nx + i];
+                const int s = i < nx / 2 ? 0 : 1;
+                if (d > rise[dist][s].v) rise[dist][s] = { d, t, j * nx + i };
+                if (d < fall[dist][s].v) fall[dist][s] = { d, t, j * nx + i };
+            }
+    }
+    for (int dist : { 0, 5, 10, 25 })
+        for (int s = 0; s < 2; ++s) {
+            const Band& R = rise[dist][s], &F = fall[dist][s];
+            std::printf("[ swe A edge ] dist %d %s: rise %+.2f mm tick %d col (%d, %d), fall %+.2f mm tick %d col (%d, %d)\n",
+                        dist, s ? "east" : "west", R.v * 1e-3, R.tick, R.col % nx, R.col / nx,
+                        F.v * 1e-3, F.tick, F.col % nx, F.col / nx);
+        }
+    EXPECT_GT(rise[0][0].v, 0) << "west edge rises: the source piles into column 0";
+    EXPECT_LT(fall[0][1].v, 0) << "east edge falls: the rating curve drains it from tick 1";
 }
 
 // Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier
