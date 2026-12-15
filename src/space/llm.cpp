@@ -1540,6 +1540,35 @@ TEST(Llm, EngineRunUsesAdapterClass) {
     LlmEngineResetForTests();
 }
 
+// The real trade grammar also runs through the adapter class; the synthetic greedy model never emits
+// eos inside it within the ctx-128 budget, so the run ends in "generation did not finish" (#3104 follow-up).
+TEST(Llm, EngineRunUsesTradeGrammarWithAdapter) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    EXPECT_FALSE(gtext.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = gtext;
+    r.maxTokens = 94;
+    r.adapterClass = "trader";
+    std::string text;
+    EXPECT_FALSE(LlmEngineRun(r, &text, &err));
+    EXPECT_EQ(err, "generation did not finish") << err;
+    EXPECT_EQ(LlmEngineModel().adapters.count("trader"), 1u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
 // An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
 // is right, so only Llm_AdapterLoad rejects it and the base still answers (#3104).
 TEST(Llm, EngineAdapterBaseHashMismatchSkipped) {
