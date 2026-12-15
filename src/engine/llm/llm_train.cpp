@@ -405,6 +405,30 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 #include "llm/llm_convert.h"
 #include "llm/llm_lora.h"
 
+// In-place transpose of Llm_Rope (llm_model.cpp:113-131): backward = forward rotation with s negated.
+static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
+    const uint32_t half = headDim / 2;
+    for (uint32_t i = 0; i < half; ++i) {
+        const float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
+        const float theta = (float)pos * freq;
+        const float c = cosf(theta);
+        const float s = sinf(theta);
+        const uint32_t i0 = interleaved ? 2 * i : i;
+        const uint32_t i1 = interleaved ? 2 * i + 1 : i + half;
+        const float y0 = v[i0];
+        const float y1 = v[i1];
+        v[i0] = y0 * c + y1 * s;
+        v[i1] = -y0 * s + y1 * c;
+    }
+}
+
+// Backward of Llm_Softmax (llm_model.cpp:133-146) for one row; dS is written, not accumulated.
+static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_t n) {
+    float dot = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) dot += p[i] * dP[i];
+    for (uint32_t i = 0; i < n; ++i) dS[i] = p[i] * (dP[i] - dot);
+}
+
 TEST(LlmTrain, CrossEntropyMatchesHand) {
     const float lg[4] = {1.0f, 3.0f, 0.5f, 2.0f};
     // In double: shift by the max, sum the exponentials, then log-sum-exp minus the target logit.
@@ -778,5 +802,56 @@ TEST(LlmTrain, FfnHalfFiniteDiff) {
                 << "gb6[" << o << "," << i << "]";
         }
     }
+}
+
+TEST(LlmTrain, RopeGradFiniteDiff) {
+    const uint32_t D = 4;
+    const uint32_t pos = 3;
+    const float base = 10000.0f;
+    const float x[4] = {0.5f, -1.0f, 0.25f, 2.0f};
+    const float dy[4] = {0.3f, -0.7f, 0.5f, 1.0f};
+    // loss(xx) = sum_i dy[i] * y[i], with y a float copy of xx rotated by Llm_Rope; in double.
+    auto loss = [&](const float* xx, bool interleaved) {
+        float y[4];
+        for (uint32_t i = 0; i < D; ++i) y[i] = xx[i];
+        Llm_Rope(y, D, pos, base, interleaved);
+        double acc = 0.0;
+        for (uint32_t i = 0; i < D; ++i) acc += static_cast<double>(dy[i]) * static_cast<double>(y[i]);
+        return acc;
+    };
+    for (bool il : {false, true}) {
+        // Analytic: rotate the gradient dy, NOT x (the transpose of the forward rotation).
+        float g[4];
+        for (uint32_t i = 0; i < D; ++i) g[i] = dy[i];
+        TrainRopeGrad(g, D, pos, base, il);
+        for (uint32_t j = 0; j < D; ++j) {
+            // Richardson central difference, same scheme as the FfnHalfFiniteDiff gb loop.
+            float xp[4], xm[4];
+            for (uint32_t i = 0; i < D; ++i) { xp[i] = x[i]; xm[i] = x[i]; }
+            xp[j] = x[j] + 2e-3f;
+            xm[j] = x[j] - 2e-3f;
+            const double fd1 = (loss(xp, il) - loss(xm, il)) / (2.0 * 2e-3);
+            for (uint32_t i = 0; i < D; ++i) { xp[i] = x[i]; xm[i] = x[i]; }
+            xp[j] = x[j] + 1e-3f;
+            xm[j] = x[j] - 1e-3f;
+            const double fd2 = (loss(xp, il) - loss(xm, il)) / (2.0 * 1e-3);
+            const double fdR = (4.0 * fd2 - fd1) / 3.0;
+            EXPECT_NEAR(g[j], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "il " << il << " j " << j << " analytic " << g[j] << " fd1 " << fd1 << " fd2 " << fd2;
+        }
+    }
+}
+
+TEST(LlmTrain, SoftmaxGradHand) {
+    const float p[3] = {0.5f, 0.25f, 0.25f};
+    const float dP[3] = {1.0f, -1.0f, 0.5f};
+    float dS[3];
+    TrainSoftmaxGrad(p, dP, dS, 3);
+    // dot = 0.5*1.0 + 0.25*(-1.0) + 0.25*0.5 = 0.375, so dS[i] = p[i] * (dP[i] - dot).
+    EXPECT_FLOAT_EQ(dS[0], 0.3125f);
+    EXPECT_FLOAT_EQ(dS[1], -0.34375f);
+    EXPECT_FLOAT_EQ(dS[2], 0.03125f);
+    // Softmax gradients sum to zero.
+    EXPECT_NEAR(dS[0] + dS[1] + dS[2], 0.0f, 1e-7f);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
