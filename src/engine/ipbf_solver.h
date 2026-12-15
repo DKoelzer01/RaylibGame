@@ -39,7 +39,8 @@ struct SolverConfig {
     float epsRel = 0.1f;    // (pass e) Hessian regulariser: + epsRel * the bulk lattice's trace of J^T J (PBF's relaxation
                             // epsilon: Newton's C / |grad C| has no bound where the gradient cancels)
     float maxStep = 0.5f * kSpacing; // (pass e) the longest move of one iteration, m
-    bool wallGhosts = true; // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
+    bool wallGhosts = true;
+    bool gradPoly6 = true;  // (pass e) the constraint gradient from poly6, the kernel the density uses (false: spiky) // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
     Vec3 gravity{ 0.f, 0.f, -9.81f };
 };
 
@@ -66,6 +67,7 @@ private:
     // surface, and it lost about half its height (pass d).
     float wallDensity(Vec3 p, Vec3* grad) const;
     template <class F> void forParts(int n, F&& f);
+    Vec3 gradW(Vec3 d, float r2) const;
     Domain dom_;
     SolverConfig cfg_;
     JobSystem* jobs_ = nullptr;

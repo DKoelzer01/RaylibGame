@@ -10,7 +10,19 @@ namespace Ipbf {
 
 namespace {
 constexpr float kEps = 1e-3f; // m: how far outside a wall a pushed particle sits
+
+// (pass e) d W_poly6(|d|) / d d: the exact gradient of the density the constraint uses (Newton needs the true gradient
+// of its energy; the spiky one points the same way but with other magnitudes, so the iteration's fixed point is not C = 0).
+Vec3 GradPoly6(Vec3 d, float r2) {
+    const float h2 = kRadius * kRadius;
+    if (r2 >= h2) return { 0.f, 0.f, 0.f };
+    const float k = 315.f / (64.f * 3.14159265358979323846f * std::pow(kRadius, 9));
+    const float t = h2 - r2;
+    return d * (-6.f * k * t * t);
 }
+} // namespace
+
+Vec3 Solver::gradW(Vec3 d, float r2) const { return cfg_.gradPoly6 ? GradPoly6(d, r2) : KernelGradW(d, r2); }
 
 Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
     // The rest density the kernel gives a particle inside the cubic lattice of kSpacing (poly6 does not sum to rho0 at
@@ -30,7 +42,7 @@ Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
         for (int y = -2; y <= 2; ++y)
             for (int x = -2; x <= 2; ++x) {
                 const Vec3 d{ x * kSpacing, y * kSpacing, z * kSpacing };
-                const Vec3 g = KernelGradW(d, dot(d, d)) * gradScale_;
+                const Vec3 g = gradW(d, dot(d, d)) * gradScale_;
                 tr += dot(g, g);
             }
     hRef_ = (float)tr;
@@ -148,7 +160,7 @@ void Solver::step() {
             grid_.ForEachNeighbour(i, [&](int, Vec3 d) {
                 const float r2 = dot(d, d);
                 rho += kMass * KernelW(r2);
-                g = g - KernelGradW(d, r2);       // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
+                g = g - gradW(d, r2);             // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
             });
             Vec3 gw;
             rho += wallDensity(x_[i], &gw);
@@ -168,7 +180,7 @@ void Solver::step() {
             if (c_[i] > 0.f) row(gs_[i], c_[i]);
             grid_.ForEachNeighbour(i, [&](int j, Vec3 d) {
                 if (c_[j] <= 0.f) return;
-                row(KernelGradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
+                row(gradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
             });
             if (g.x == 0.f && g.y == 0.f && g.z == 0.f) { xn_[i] = x_[i]; return; }
             const float tr = H[0] + H[1] + H[2], dl = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
