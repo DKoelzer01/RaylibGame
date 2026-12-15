@@ -1595,3 +1595,6 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   staging, never force-pushes, and the lane reviews each pass before `ready`.
 - Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
   bench, then the -O3 timing.
+- **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
+  the hybrid's 3D half. It's a head-to-head with the S0 3D cells on scenes E-H under the same gates, and the Opus worker
+  exception covers the `ipbf*` files.
