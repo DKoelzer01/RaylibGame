@@ -35,6 +35,18 @@ TEST(SplatShaders, BothStagesFollowTheSplatContract) {
     EXPECT_NE(fs.find("fragColor"), std::string::npos);
 }
 
+TEST(SplatShaders, VertexShaderReadsTheSortedIndex) {
+    const std::string vs = ReadFile("resources/splat.vs");
+    EXPECT_FALSE(vs.empty()) << "resources/splat.vs not readable from the repo root";
+    EXPECT_NE(vs.find("binding = 23"), std::string::npos) << "the sorted index buffer must stay on binding 23";
+    EXPECT_NE(vs.find("Sorted"), std::string::npos);
+    EXPECT_NE(vs.find("idx[gl_InstanceID]"), std::string::npos) << "the draw order comes from the sorted index";
+    EXPECT_NE(vs.find("binding = 21"), std::string::npos) << "the Splats buffer must stay on binding 21";
+    EXPECT_NE(vs.find("Splats"), std::string::npos);
+    EXPECT_NE(vs.find("gl_InstanceID"), std::string::npos);
+    EXPECT_NE(vs.find("gl_VertexID"), std::string::npos) << "the quad comes from the vertex id, no attributes";
+}
+
 TEST(SplatShaders, SortShadersFollowTheContract) {
     const std::string keys = ReadFile("resources/compute/splat_keys.comp");
     const std::string sort = ReadFile("resources/compute/splat_sort.comp");
