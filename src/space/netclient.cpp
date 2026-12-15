@@ -133,20 +133,33 @@ namespace {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
     }
+    // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
+    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name) {
+        if (outcome & 1) return "Parried! The " + name + " staggers";
+        if (outcome & 2) return "You dodge the " + name;
+        if (outcome & 4) return "You block the " + name;
+        return "";
+    }
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
         Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
         if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
             if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
-        if (dm.hitFx != 1) return; // silent as the host for 2 and 3; never a toast (ruling 2026-12-12)
         const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
         if (ai < 0) return;
         const auto sp = Animals_SpeciesOf(ai);
         if (sp.second.empty()) return;
-        const CreatureSpec* cs = Creature_Spec(sp.first);
-        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
         DVec3 at{};
         if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
+        if (dm.hitFx != 1) { // (#4021) turned-aside reads by caption too, as the host's (animals.cpp:2359-2361); never a toast
+            if (dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee) { // melee kinds (animals.cpp:2333); a thrown shot's caption names the shot, which MsgDamage cannot carry
+                const std::string line = HitTurnedCaption(dm.outcome, sp.second);
+                if (!line.empty()) Subtitles_Event(line, true, &at, Audio_GetListener());
+            }
+            return;
+        }
+        const CreatureSpec* cs = Creature_Spec(sp.first);
+        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
         Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
     }
     // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
@@ -1347,6 +1360,13 @@ TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
     EXPECT_FALSE(sv.status.any());
     NetClient_ApplyHitStatus(sv, 6); // past Shock: a malformed byte applies nothing
     EXPECT_FALSE(sv.status.any());
+}
+
+TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
+    EXPECT_EQ(HitTurnedCaption(1, "boar"), "Parried! The boar staggers");
+    EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
+    EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
+    EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
 }
 #endif
 
