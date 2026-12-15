@@ -333,7 +333,6 @@ bool LlmEngineLoad(std::string* err) {
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
 bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     std::lock_guard<std::mutex> lock(g_engineMu);
-    g_lastEngineError.clear();  // a new run starts with no error; a failed run's cause is recorded by Llm_Pump (#3104)
     if (req.messages.empty()) { *err = "no messages"; return false; }
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
@@ -456,6 +455,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         std::shared_ptr<DevState> st = e.devState;
         LlmRequest reqCopy = req;
         reqCopy.onPartial = nullptr; // the pump delivers partials from the pending entry; the engine thread never calls back
+        g_lastEngineError.clear();  // main thread only: Llm_Pump writes it and Llm_LastEngineError reads it on the main thread; the worker must not touch it (#3104)
         std::thread([st, reqCopy] {
             std::string text, err;
             const double t0 = SteadyNowSec();
