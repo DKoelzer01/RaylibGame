@@ -945,6 +945,10 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
         for (int q = 0; q < h->mask.tileCount(); ++q) {
             const uint8_t w = (uint8_t)h->mask.tier(q);
             if (w != prev[q]) {
+                if (std::getenv("SWE_SCENE_DEBUG") && (int64_t)t - last[q] < 400)
+                    std::printf("  G flip %.2f s: tile %d,%d -> %s after %.2f s, why %02x, boxes %d\n", t / 40.0,
+                                q % h->mask.tilesX(), q / h->mask.tilesX(), w ? "3D" : "2D", (t - last[q]) / 40.0,
+                                h->mask.why(q), h->boxCount());
                 if ((int64_t)t - last[q] < minGap) { minGap = (int64_t)t - last[q]; gapTile = q; }
                 last[q] = t; prev[q] = w;
             }
