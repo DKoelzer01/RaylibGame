@@ -11,6 +11,7 @@
 #include "llm/llm_gmask.h"
 #include "llm/llm_sampler.h"
 #include "llm/llm_manifest.h"
+#include "llm/llm_pool.h"
 
 #include "llm/llm_adapter.h"
 #include "llm/llm_sha256.h"
@@ -148,6 +149,8 @@ struct EngineModel {
     uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+// #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
+bool g_lastEngineRunUsedPool = false;
 // Serializes every access to the process-wide EngineModel: LlmEngineRun, the warm-up thread's LlmEngineLoad, LlmEngineResetForTests.
 static std::mutex g_engineMu;
 
@@ -163,6 +166,21 @@ std::string EngineAdapterClass(const std::string& path) {
 bool EnginePrefixEnabled() {
     const char* v = getenv("RAYLIBGAME_LLM_PREFIX");
     return !(v && std::strcmp(v, "0") == 0);
+}
+
+// #3598: engine pool is OPT-IN: on only when RAYLIBGAME_LLM_ENGINE_POOL=="1"; read once per process.
+// The pooled path runs kLlmPathTwin, approximate vs serial kLlmPathRef (LLM_TWIN_ERR ~1.6%, hidden-state
+// error 2.7%), so replies and near-tie grammar-masked choices may change; opt-in stays until the PC
+// measurement (decbench threads 1 vs 8 + quality check on real trader replies) approves a default flip.
+bool g_enginePoolSwitchRead = false;
+bool g_enginePoolAllowed = false;
+bool EnginePoolEnabled() {
+    if (!g_enginePoolSwitchRead) {
+        g_enginePoolSwitchRead = true;
+        const char* v = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
+        g_enginePoolAllowed = (v && std::strcmp(v, "1") == 0);
+    }
+    return g_enginePoolAllowed;
 }
 
 // Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
@@ -322,6 +340,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
     const auto ait = em.adapters.find(req.adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
+    const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
+    g_lastEngineRunUsedPool = (pool != nullptr);
     std::vector<int32_t> all;
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
@@ -345,7 +366,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
             prefix = hit->second.second;
         } else {
             auto pre = std::make_shared<LlmKvPrefix>();
-            if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            if (!Llm_KvPrefixBuild(em.model, path, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
             prefix = pre;
             if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
         }
@@ -359,8 +380,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
-    GTrie trie;
-    GMask_BuildTrie(em.tok, &trie);
+    // #3598: the tokenizer trie is cached (GMask_TrieCached keys on the tokenizer identity) and reused
+    // for the whole generation, instead of rebuilt from the whole vocabulary on every request.
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(em.tok);
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
@@ -374,7 +396,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, path, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -650,6 +672,8 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
     const LlmAdapter* ad = nullptr;
     const auto ait = em.adapters.find(adapterClass);
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
+    LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
+    const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     std::vector<LlmChatMessage> sys;
     sys.push_back({"system", prefixText});
     std::vector<int32_t> ids;
@@ -660,7 +684,7 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
     const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, ids);
     if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
-    if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, ad, ids, pre.get())) return;
+    if (!Llm_KvPrefixBuild(em.model, path, ad, ids, pre.get())) return;
     if (ids.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};
     while (em.prefixes.size() > 8) {   // evict the smallest insertion seq, same loop as LlmEngineRun
         auto oldest = em.prefixes.begin();
@@ -771,7 +795,11 @@ void UnsetEnv(const std::string& name) {
 #endif
 }
 // Clear the process-wide engine-model cache between tests.
-void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); }
+void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+// Re-read the engine-pool switch on the next request.
+void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
+// #3598: true when the last LlmEngineRun used the shared pool.
+bool LlmEngineLastRunUsedPool() { return g_lastEngineRunUsedPool; }
 // Poll up to 5 s for the warm-up thread to load the model; the flag is read under g_engineMu.
 bool WarmUpModelLoaded() {
     for (int i = 0; i < 500; ++i) {
@@ -783,6 +811,21 @@ bool WarmUpModelLoaded() {
     return false;
 }
 } // namespace
+
+// #3598: the pool is opt-in, so an unset or any value other than "1" leaves every run on the serial path.
+TEST(Llm, EnginePoolSwitchDefaultsOffUnlessOne) {
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), false);
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), true);
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), false);
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+}
 
 TEST(Llm, DevBackendRoundTrip) {
     ASSERT_TRUE(PtLlm_WriteFile("llm_test_fixture.json",
@@ -1752,6 +1795,42 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
+}
+
+// The opt-in pooled path is deterministic run to run and only used when RAYLIBGAME_LLM_ENGINE_POOL=1 (#3598).
+// Twin is approximate vs serial Ref, so this compares pooled runs with each other, never with a serial reply.
+TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
+    if (Llm_SharedPool() == nullptr) GTEST_SKIP() << "no pool here";
+    std::string err, lerr;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    // Opt-in on: the run uses the shared pool.
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
+    EnginePoolSwitchResetForTests();
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    EXPECT_TRUE(LlmEngineLastRunUsedPool());
+    // Reset clears the cached prefix, so the second run rebuilds it; the pooled path must give the same reply.
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_TRUE(LlmEngineLastRunUsedPool());
+    // Opt-in off: the serial Ref path runs and the accessor says no pool. Twin is approximate vs Ref,
+    // so replyC is only checked to succeed, never compared with the pooled replies.
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyC;
+    ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
+    EXPECT_EQ(replyC.empty(), false);
+    EXPECT_FALSE(LlmEngineLastRunUsedPool());
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+    EXPECT_EQ(replyB, replyA);
 }
 
 // The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
