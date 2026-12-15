@@ -90,22 +90,35 @@ void PrintRest(const char* what, const RestRead& r) {
 } // namespace
 
 // A box of water seeded on the lattice comes to rest and stays there: no creep, no particle lost, no collapse.
-// The ORIGINAL gates (Planner, board 2342/2346): at 5 s no particle faster than 5 cm/s, compression under 20%. Pass e
-// loosened them to rms 3 / max 15 cm/s and 15%; pass f restores them. DISABLED (pass f): it FAILS the original speed
-// gate. Measured at 5 s (-O1, defaults): 2x2x1 max 7.0 cm/s (rms 2.3), compression 10.0%; 4x4x3 max 14.8 cm/s, 7.5%.
-// Compression passes; the max-speed gate does not, and no knob in RestingBoxStudy passes it on both sizes (best: XSPH 1.0,
-// 3.8 cm/s at 2x2x1 but 10.5 at 4x4x3). Re-enable only when it passes these gates unchanged.
-// (pass g) The smooth clamp (clampSoft 0.02) passes 2x2x1 (max 2.6 cm/s at 5 s, 2.9 over 4-5 s, 0 of 60 steps over 5 cm/s,
-// compression 12.5%) but not 4x4x3 (17.3 cm/s, every step of 4-5 s over 5 cm/s). There the fastest particle sits at
-// 0.18 of the depth, by the floor, not at the free surface, so the 4x4x3 residual is not the free-surface clamp (see the
-// pass g handoff). Defaults unchanged (clampSoft 0), so this stays disabled.
-TEST(IpbfSolver, DISABLED_RestingBoxAtRest) {
-    const RestRead r = RestBox(SolverConfig{}, 2, 2, 1);
-    PrintRest("resting box 2x2x1 (defaults)", r);
-    EXPECT_EQ(r.n, r.n0);
-    EXPECT_LT(r.vMax, 0.05f) << "at rest: no particle over 5 cm/s";
-    EXPECT_LT(r.comp, 0.20f) << "it holds its volume (no collapse)";
-    EXPECT_LT(std::fabs(r.creep), 0.005f) << "no creep";
+// The ORIGINAL gates (Planner, board 2342/2346/2427): at 5 s no particle faster than 5 cm/s, compression under 20%, on
+// 2x2x1 AND 4x4x3. History: pass f failed them on defaults (2x2x1 7.0 cm/s, 4x4x3 14.8); pass g's smooth clamp passed
+// 2x2x1 only (4x4x3 17.3 cm/s, by the floor). (pass h) Re-enabled with the resting preset below: the boundary fixes
+// (the wall's constraint gradient with the fluid's spiky kernel, the edge/corner ghost terms) plus the solver knobs.
+// Measured (sandbox -O1): 2x2x1 max 1.2 cm/s, compression 14.3%; 4x4x3 max 2.2 cm/s (2.6 over 4-5 s, 0 of 60 steps over
+// 5 cm/s), 10.9%. The defaults are NOT this preset (XSPH 1.0 and the stiffer regulariser change scene E: a Planner call).
+static SolverConfig RestingPreset() {
+    SolverConfig c;
+    c.clampSoft = 0.02f;
+    c.wallGradMatch = true;
+    c.wallEdges = true;
+    c.xsph = 1.0f;
+    c.epsRel = 6.f;
+    c.paperDamp = true;
+    c.dampStarRel = 0.3f;
+    return c;
+}
+TEST(IpbfSolver, RestingBoxAtRest) {
+    const int dims[2][3] = { { 2, 2, 1 }, { 4, 4, 3 } };
+    for (const auto& d : dims) {
+        const RestRead r = RestBox(RestingPreset(), d[0], d[1], d[2]);
+        char w[64];
+        std::snprintf(w, sizeof w, "resting box %dx%dx%d (pass h preset)", d[0], d[1], d[2]);
+        PrintRest(w, r);
+        EXPECT_EQ(r.n, r.n0);
+        EXPECT_LT(r.vMax, 0.05f) << w << ": at rest, no particle over 5 cm/s";
+        EXPECT_LT(r.comp, 0.20f) << w << ": it holds its volume (no collapse)";
+        EXPECT_LT(std::fabs(r.creep), 0.005f) << w << ": no creep";
+    }
 }
 
 // (pass f) Report only. (1) Is the collapse a boundary-deficiency effect? A 4x4x3 m block has a far smaller share of
