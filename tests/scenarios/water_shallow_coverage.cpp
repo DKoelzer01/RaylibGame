@@ -3,7 +3,9 @@
 // (0.5 m^3/s for 3 s) spreads as a thin film over it. On staging today this FAILS two ways: the film is lifted ~5 cm over its
 // ground share (WaterField::kFilmLift, waterfield.cpp:21), and the 2 cm skin cull (kSkin, voxel.cpp:4311) deletes the thin
 // triangles where the sheet meets the pad, so the drawn mesh neither covers every wet cell nor keeps a shore. It PASSES once
-// the cull is dropped and films are draped at true thickness. Counted over the settled mesh (measured numbers beside the
+// the cull is dropped and films are draped at true thickness. The scenario sets RAYLIBGAME_WATER_FILM_DRAPE=1 in s.env
+// (#4186 step B): the counted gates run with the drape on, films at true thickness - no kFilmLift, no FilmMinFill cut.
+// Counted over the settled mesh (measured numbers beside the
 // limits): every wet cell (fill >= 5/255, kFilmMin) is covered by a drawn triangle (misses = 0); no water triangle over the
 // pad is tilted over 45 degrees from up (steep < 3%: the sheet's tapering rim is the sloped shore); the p98 film-band vertex
 // (fill between kFilmMin and 2 cm) stands < 4 cm over the pad's top; over 100 triangles reach the pad.
@@ -51,7 +53,7 @@ SCENARIO("water/shallow-coverage") {
     s.tags = { "fluid", "water", "build" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_WATER_FILM_DRAPE", "1" } };
     s.timeout = 120.0;
     s.step("build the pad", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

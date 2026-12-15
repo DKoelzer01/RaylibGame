@@ -265,7 +265,7 @@ void Build(ScenarioDef& s, bool axis) {
     s.timeout = 300.0;
     s.expectNoClip = true;
     s.args = { "--grass-dist", "1" }; // the savanna's grass hides a film: it fades out beyond 1 m of the eye
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_WATER_FILM_DRAPE", "0" } }; // (#4186) the drape is the default now; this scenario's film rule (isolated cells under 0.5 cm are not water, line 259) is the lifted legacy's.
     s.step("find a gentle slope at the site", 60.0, [axis](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle() || !c.field) return false;
