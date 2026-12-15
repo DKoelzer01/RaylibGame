@@ -255,10 +255,13 @@ std::string Trader_SanitizePlayerLine(const std::string& line) {
 // One trade ask's LlmRequest (#3104): persona from the prompt builder, wire2 history then the
 // player turn as the user messages. A failed ctx or grammar build leaves the grammar empty:
 // the engine rejects grammar-less requests and the scripted fallback answers.
+// world (#3104): optional Scene threaded to Trader_PromptCtxFor so the [here] time/place come from
+// the world's global state; nullptr keeps the defaults.
 LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& playerLine,
                                const std::vector<TraderTurn>& history = {},
-                               int round = 0, const std::string& deal = "none") {
-    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal);
+                               int round = 0, const std::string& deal = "none",
+                               const Scene* world = nullptr) {
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal, world);
     LlmRequest request;
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
