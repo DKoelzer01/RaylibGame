@@ -35,12 +35,6 @@ if ! echo "$round" | grep -qE '^[1-9][0-9]*$'; then
   exit 1
 fi
 
-# Validate current.json is a JSON object.
-if ! jq -e 'type=="object"' "$current" >/dev/null 2>&1; then
-  echo "invalid current config: $current" >&2
-  exit 1
-fi
-
 # Validate every allowlist line.  Each line must be an object with:
 #   knob  - string with no control characters (code points 0x00-0x1f, 0x7f)
 #   type  - one of int, float, bool, string
@@ -70,6 +64,12 @@ while IFS= read -r line; do
     exit 1
   fi
 done < "$allowlist"
+
+# Validate current.json is a JSON object.
+if ! jq -e 'type=="object"' "$current" >/dev/null 2>&1; then
+  echo "invalid current config: $current" >&2
+  exit 1
+fi
 
 mkdir -p "$state_dir"
 
