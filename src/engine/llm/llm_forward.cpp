@@ -1068,6 +1068,71 @@ TEST_F(LlmForward, MaskedMaxNewStopsUnfinished) {
     EXPECT_FALSE(finished);
 }
 
+// A cancel flag stops generation at three points: before the call (prefill cancelled, out empty), after the prefill
+// but before any decode (same as no-cancel when flag is cleared), and mid-decode via onToken hook (out has tokens
+// emitted before cancel was set). The cancel parameter is checked at Llm_GenerateMasked entry and in the decode loop.
+TEST_F(LlmForward, GenerateMaskedCancelStopsPrefill) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+
+    // Check 1: cancel set before the call stops the prefill
+    {
+        std::atomic<bool> c(true);
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, nullptr, &c));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(finished);
+    }
+
+    // Check 2: cleared flag equals the no-cancel run
+    {
+        std::atomic<bool> c(false);
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, nullptr, &c));
+        
+        // Reference run without cancel parameter
+        std::vector<int32_t> outRef;
+        bool finishedRef = false;
+        LlmSampler samplerRef;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerRef, &outRef, &finishedRef, nullptr)) << err;
+        
+        EXPECT_EQ(out, outRef);
+        EXPECT_EQ(finished, finishedRef);
+    }
+
+    // Check 3: mid-decode cancel from onToken
+    {
+        LlmGrammar g2;
+        ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g2, &err)) << err;
+        
+        std::atomic<bool> c2(false);
+        uint32_t seen = 0;
+        const std::function<void(uint32_t)> onTok = [&](uint32_t) { 
+            if (++seen == 2) c2.store(true); 
+        };
+        
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g2, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, &onTok, &c2));
+        EXPECT_FALSE(finished);
+        EXPECT_EQ(out.size(), 2u);
+        EXPECT_GE(seen, 2u);
+    }
+}
+
 TEST_F(LlmForward, MaskedDfaSameAsNfa) {
     std::string err;
     LlmTokenizer tok;
