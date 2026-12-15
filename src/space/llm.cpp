@@ -802,8 +802,6 @@ void UnsetEnv(const std::string& name) {
     unsetenv(name.c_str());
 #endif
 }
-// Clear the process-wide engine-model cache between tests.
-void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 // Re-read the engine-pool switch on the next request.
 void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
 // #3598: true when the last LlmEngineRun used the shared pool.
@@ -819,6 +817,9 @@ bool WarmUpModelLoaded() {
     return false;
 }
 } // namespace
+
+// Clear the process-wide engine-model cache between tests.
+void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 
 // #3598: the pool is opt-in, so an unset or any value other than "1" leaves every run on the serial path.
 TEST(Llm, EnginePoolSwitchDefaultsOffUnlessOne) {

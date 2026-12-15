@@ -29,3 +29,4 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
 bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
 bool Llm_WeightsStatus(std::string* out); // #3213: one-line status of the base weights; true when the base model is usable; never loads or caches the model
 const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)
+void LlmEngineResetForTests(); // test-only: clears the process-wide engine-model cache; call off the game thread
