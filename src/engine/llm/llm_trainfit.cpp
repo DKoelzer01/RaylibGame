@@ -231,32 +231,4 @@ TEST(LlmTrainFit, RejectsMissingFile) {
     EXPECT_FALSE(err.empty());
 }
 
-struct StepTestFixture {
-    std::vector<uint8_t> rbm;
-    RbmFile file;
-    LlmModel model;
-    LlmTrainState st;
-    std::string err;
-    bool ok = false;
-
-    void Init() {
-        if (!Synth_Rbm(7, &rbm, &err)) return;
-        if (!Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) return;
-        if (!Llm_ModelLoad(file, &model, &err)) return;
-        if (!Llm_TrainInit(model, 2, 123, &st)) { err = "train init failed"; return; }
-        // B must be nonzero: with B = 0 the first step's gradient on A is exactly zero.
-        uint64_t x = 12345;
-        for (uint32_t l = 0; l < model.nLayers; ++l) {
-            for (uint32_t s = 0; s < 7; ++s) {
-                LlmTrainMat& mat = st.layers[l][s];
-                for (size_t i = 0; i < mat.b.size(); ++i) {
-                    x = x * 6364136223846793005ULL + 1442695040888963407ULL;
-                    mat.b[i] = 0.05f * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
-                }
-            }
-        }
-        ok = true;
-    }
-};
-
 #endif  // RAYLIBGAME_UNIT_TESTS
