@@ -14,7 +14,8 @@
       "reviewer"
     ],
     "budget_warn_until": "2026-12-22",
-    "_budget_grace": "until budget_warn_until, budgets over budget_cap up to jobs.waiting_per_batch_cap are accepted with a warning; after it, refused"
+    "budget_warn_max": 6,
+    "_budget_grace": "until budget_warn_until, budgets over budget_cap up to budget_warn_max are accepted with a warning; after it, refused"
   },
   "chunk": {
     "spec_chars_target": 2500,
