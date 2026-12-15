@@ -596,6 +596,46 @@ bool Llm_WeightsPresent() {
 #endif
 }
 
+// #3213: one line describing the base weights under models/, without loading: the first sorted ".rbm" and
+// whether models/manifest.txt parsed and verified (adapters excluded from Verify, as in LlmEngineLoad).
+bool Llm_WeightsStatus(std::string* out) {
+    std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like LlmEngineLoad (lines 245-265)
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd; // FindFirstFileA writes the first match here; it must not be null
+    const HANDLE h = FindFirstFileA("models/*.rbm", &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            names.push_back(fd.cFileName);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR* d = opendir("models");
+    if (d) {
+        struct dirent* e;
+        while ((e = readdir(d)) != nullptr) {
+            const size_t n = std::strlen(e->d_name);
+            if (n >= 4 && std::strcmp(e->d_name + (n - 4), ".rbm") == 0) names.push_back(e->d_name);
+        }
+        closedir(d);
+    }
+#endif
+    if (names.empty()) { *out = "weights: none found in models/"; return false; }
+    std::sort(names.begin(), names.end());
+    const std::string first = names.front();
+    std::ifstream mf("models/manifest.txt");
+    if (!mf) { *out = "weights: models/" + first + ", no manifest"; return true; }
+    const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+    AiManifest m;
+    std::string err;
+    if (!AiManifest_Parse(text, m, err)) { *out = "weights: " + err; return false; }
+    AiManifest core;
+    for (const AiManifestEntry& entry : m.entries) if (entry.kind != "adapter") core.entries.push_back(entry);
+    if (!AiManifest_Verify("models", core, err)) { *out = "weights: " + err; return false; }
+    *out = "weights: models/" + first + ", manifest ok";
+    return true;
+}
+
 // #3598: pre-build the shared-prefix KV entry so the first request leading with the text hits the cache instead
 // of replaying it. Mirrors LlmEngineRun's cache path (same tokenization, key, build, 1024-token cap, 8-entry
 // eviction), keyed on the base model with no adapter. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
@@ -634,6 +674,9 @@ void Llm_WarmUp() {
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
     // (Trader_SharedPrefixText) so the first trade call does not replay it.
     std::thread([] {
+        std::string status;
+        Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
+        fprintf(stderr, "[llm] %s\n", status.c_str());
         std::string err;
         {
             std::lock_guard<std::mutex> lock(g_engineMu);
@@ -895,6 +938,57 @@ bool EngineTradeRun(std::string* err) {
     return !text.empty();
 }
 } // namespace
+
+TEST(Llm, WeightsStatusNamesTheModel) {
+    // Scope guard: remove the manifest and synthetic weights first, before any ASSERT.
+    struct Cleanup {
+        ~Cleanup() {
+            std::remove("models/manifest.txt");
+            std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+            _rmdir("models");
+#else
+            rmdir("models");
+#endif
+        }
+    } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
+
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream f("models/llm_engine_test.rbm", std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + Llm_Sha256Hex(bytes.data(), bytes.size())));
+
+    EXPECT_TRUE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, manifest ok");
+
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "file llm_engine_test.rbm " + std::string(64, '0')));
+    EXPECT_FALSE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: sha256 mismatch: llm_engine_test.rbm");
+}
+
+TEST(Llm, WeightsStatusNoneWhenEmpty) {
+#ifdef _WIN32
+    _mkdir("models"); // already there: fine, only a missing folder has to be created
+#else
+    mkdir("models", 0777);
+#endif
+    std::string line;
+    EXPECT_FALSE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "weights: none found in models/");
+#ifdef _WIN32
+    _rmdir("models");
+#else
+    rmdir("models");
+#endif
+}
 
 // Runs before the Engine* tests because the engine-model cache is process-wide and the first engine test pins it.
 TEST(Llm, ManifestMismatchTurnsModelOff) {
