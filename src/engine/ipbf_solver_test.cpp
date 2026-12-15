@@ -354,6 +354,13 @@ static void JitterVariant(const char* what, const SolverConfig& c) {
 //   4 iterations (all)                  7.8 /  9.9 cm/s, 60/60 over, 7.1%, 29.9 ms; 2x2x1 3.1 (11/60 over)
 //   sleep (3 cm/s, 30 steps)           17.3 cm/s (2336 of 3072 asleep: the awake ones keep jittering), 21.4 ms; 2x2x1 0.0
 // So more iterations alone do not settle it: the stiff kick becomes velocity at any iteration count.
+// Run 2 (43fc3e7b):
+//   warm start 2 (support only)        41.8 / 65.8 cm/s, compression -0.1% (it lifts); 2x2x1 2.3 (4/60 over, -22.8%)
+//   settled trio (0.3 m/s, 30 steps)   54.2 / 60.4 cm/s, 1198 of 3072 settled at 5 s (switching the trio per particle
+//                                      kicks the boundary between settled and not); 2x2x1 2.8 (39/60 over), 23.6 ms
+//   settled trio + warm start 2         1.2 / 45.8 cm/s (42/60 over), creep -6 cm; 2x2x1 0.09 cm/s, 0.1%: not stable
+//   4 iterations + warm start 2        14.3 / 46.1 cm/s, creep -18.5 cm, 26.5 ms
+// None passes 4x4x3 without the (global) trio.
 TEST(IpbfSolver, JitterFixStudy) {
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -536,8 +543,11 @@ TEST(IpbfSolver, HashOneFourEight) {
 }
 
 // (pass g) The neighbour cache (Gauss-Newton reads the density pass's list) must not change results: the dam break's hash
-// is pinned from the BASE commit 1ee1f2ed (pass f, HashOneFourEight's 1-thread line), with the cache on and off.
-constexpr uint64_t kDamBreakBaseHash = 0xf3ff92e3c7a0a393ull;
+// is pinned (HashOneFourEight's 1-thread line), with the cache on and off.
+// (pass i) RE-PINNED f3ff92e3c7a0a393 (pass f base 1ee1f2ed) -> 54aef0bb85546a65: wallGradMatch, wallEdges and clampSoft 0.02
+// became the defaults (Planner board 2445: bug fixes of the boundary gradient, the edge double count and the free-surface
+// kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
+constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4);
     for (bool cache : { true, false })
@@ -705,6 +715,8 @@ TEST(IpbfTerrain, SlopedPoolContact) {
 // above the pool against free fall from the river's surface (gate 0.95-1.06), the outflow over 20-30 s against the 3 m^3/s
 // inflow (gate within 2%), the pool level. At 20 s (outflow over 15-20 s): defaults 93.3%, jet 0.973, pool 1.399 m, fastest
 // rise 1.07 m/s; trio 73.2%, jet 0.988, pool 1.551 m (still filling), rise 0.55 m/s.
+// At 30 s (outflow 20-30 s): defaults 97.8%, jet 0.974 (0.960-0.992), pool 1.404 m, rise 0.71 m/s; trio 96.8%, jet 0.970
+// (0.954-0.986), pool 1.569 m, rise 0.53 m/s; settled trio 94.0%, jet 0.974, pool 1.414 m, 609 settled.
 static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
     SceneE e(c);
     e.s.setJobs(js);
