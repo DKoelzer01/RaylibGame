@@ -139,6 +139,7 @@ struct EngineAdapter { bool loaded = false; std::vector<uint8_t> bytes; RbmFile 
 struct EngineModel {
     bool loaded = false;
     std::vector<uint8_t> bytes;
+    uint64_t weightsHash = 0;   // fnv1a64 of em.bytes: base-weights content identity for prefix keys (#4418)
     RbmFile file;
     LlmTokenizer tok;
     LlmModel model;
@@ -165,8 +166,10 @@ bool EnginePrefixEnabled() {
 }
 
 // Mirrors the Llm_KvPrefixBuild key mix (llm_forward.cpp:264-291) so a prefix is never reused for another
-// model or adapter: same fields, same native-order byte images, same order, same seed.
-uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vector<int32_t>& tokens) {
+// model or adapter: same fields, same native-order byte images, same order, same seed. It additionally mixes the
+// base weights' content identity (weightsHash), so a prefix is never reused after a reload with different bytes;
+// the Llm_KvPrefixBuild key mix in llm_forward.cpp is NOT changed.
+uint64_t EnginePrefixKey(const LlmModel& m, uint64_t weightsHash, const LlmAdapter* ad, const std::vector<int32_t>& tokens) {
     std::vector<uint8_t> buf;
     const uint64_t modelId = m.id;
     const uint64_t baseHash = ad ? ad->baseHash : 0ull;
@@ -182,6 +185,7 @@ uint64_t EnginePrefixKey(const LlmModel& m, const LlmAdapter* ad, const std::vec
         buf.insert(buf.end(), b, b + nBytes);
     };
     append(&modelId, sizeof(modelId));
+    append(&weightsHash, sizeof(weightsHash));
     append(&baseHash, sizeof(baseHash));
     append(&rank, sizeof(rank));
     append(&adId, sizeof(adId));
@@ -303,6 +307,7 @@ bool LlmEngineLoad(std::string* err) {
         ea.loaded = true;
         em.adapters[cls] = std::move(ea);
     }
+    em.weightsHash = Rbm_Fnv1a64(em.bytes.data(), em.bytes.size());
     em.loaded = true;
     return true;
 }
@@ -334,7 +339,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
         if (!split) split = EngineSplitPrefix(em.tok, req.persona, req.persona, all, &prefixTokens, &ids);
     }
     if (split) {
-        const uint64_t key = EnginePrefixKey(em.model, ad, prefixTokens);
+        const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, prefixTokens);
         const auto hit = em.prefixes.find(key);
         if (hit != em.prefixes.end()) {
             prefix = hit->second.second;
@@ -608,7 +613,7 @@ void LlmEngineWarmPrefix(const std::string& prefixText) {
     if (ids.size() < 3) return;
     ids.resize(ids.size() - 2);   // strict prefix: drop the "<|im_end|>" and "\n" end tokens
     if (ids.size() < 16) return;  // EngineSplitPrefix's 16-token floor
-    const uint64_t key = EnginePrefixKey(em.model, nullptr, ids);
+    const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, nullptr, ids);
     if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
     if (!Llm_KvPrefixBuild(em.model, kLlmPathRef, nullptr, ids, pre.get())) return;
