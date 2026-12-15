@@ -71,12 +71,12 @@ void Define(ScenarioDef& s, char id) {
     });
     s.step("run the scene", 120.0, [id](ScenarioCtx& c) {
         swe::SceneRig& sc = *S.sc;
-        // camera: from the south-west and above, at the grid's middle (grid-local x, y across, z up)
+        // camera: from the south-west and above, at the box's middle (grid-local x, y across, z up)
         const float dx = sc.g.config().cellMm * 1e-3f;
-        const float w = sc.g.nx() * dx, h = sc.g.ny() * dx, top = (sc.c.floorUm(sc.c.nz()) * 1e-6f);
-        const float D = std::max(w, h) * 0.75f + 8.0f;
-        const Vector3 mid{ w * 0.5f, h * 0.5f, top * 0.35f };
-        const Vector3 eye{ mid.x - 0.25f * D, mid.y - D, mid.z + 0.6f * D };
+        const float bw = sc.c.nx() * dx, bh = sc.c.ny() * dx, top = sc.c.floorUm(sc.c.nz()) * 1e-6f;
+        const float D = std::max(14.0f, std::max({ bw, bh, top - sc.c.floorUm(0) * 1e-6f }) * 1.6f + 6.0f);
+        const Vector3 mid{ sc.ox * dx + bw * 0.5f, sc.oy * dx + bh * 0.5f, top * 0.4f };
+        const Vector3 eye{ mid.x - 0.3f * D, mid.y - D, mid.z + 0.5f * D };
         c.camera(Vector3Transform(eye, S.place), Vector3Transform(mid, S.place), S.up);
         c.waitingFor("the scene's sim time");
         for (int q = 0; q < S.perFrame && S.tick < S.ticks; ++q, ++S.tick) {
