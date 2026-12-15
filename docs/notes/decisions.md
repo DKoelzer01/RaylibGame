@@ -1584,3 +1584,67 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
   and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
+
+## S0 water hybrid: focus and a dedicated Opus worker (user, 2026-12-15, #4176)
+
+- Speed S0 up; up to about 2x the Water lane's recent spend is approved.
+- The Water lane works on S0 only until it passes or fails its gates. It finishes its open PRs, then pauses lockstep,
+  cut-loose (#215), perf (#697) and lake-spill (#2526) work.
+- One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
+  (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
+  staging, never force-pushes, and the lane reviews each pass before `ready`.
+- Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
+  bench, then the -O3 timing.
+- **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
+  the hybrid's 3D half. It's a head-to-head with the S0 3D cells on scenes E-H under the same gates, and the Opus worker
+  exception covers the `ipbf*` files.
+- **Particles (IPBF or similar) are a serious candidate for the 3D half (user, 2026-12-15, #4210):** the world isn't a
+  fixed voxel grid, and grid-cell water meets the terrain badly. Cube or octahedron water floating near the terrain and
+  never meshing with it was part of the user's "visual issues". So the 3D half is judged on how its water meets the
+  real terrain surface as well as on speed, and IPBF or a similar meshless method gets real optimisation work, not
+  just a pass/fail bench. Consequences:
+  - Boundaries come from the real terrain surface (an SDF or mesh density term), not from 1 m solid cells.
+  - The fluid surface is rendered as a mesh that sits on the terrain (screen-space or a reconstructed surface), with
+    captures beside the S0 3D cells.
+  - The cost target is reached by optimisation: coarser or adaptive spacing, particles only where the 3D detail shows,
+    -O3 and SIMD, all on the CPU. A GPU sim path is out under "Water: CPU only, lockstep" (12-12) and would need a new ruling. The 2D shallow-water half stays.
+- **Particle budget: 32k live particles (user, 2026-12-15, #4210):** up to 32,000 particles active at once, inside the
+  water's 8 ms per tick gate at -O3 on the 4c/8t minimum machine, together with the 2D half. The user asked for adaptive
+  interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
+  interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
+  store and neighbour iteration.
+
+## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
+- **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
+  review marked "wrong", unless it is called with override=<reason>. The reason is logged, and the PR body states it
+  ("Local review override: <chunk>: <reason>"), so the Claude reviewer has to answer the flag in writing. Why: in the
+  48 h before this ruling, 39 of 49 batches flagged "wrong" were applied anyway and 17 merged, some with real defects.
+  False alarms, such as a line-wrap difference, cost one override sentence.
+
+## Hybrid water: automatic 2D/3D switching (user, 2026-12-15, #4176; design `Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md`)
+- **Blasts and edits switch first, then apply 4 ticks later:** an edit or explosion near water promotes its tiles to 3D
+  when the command arrives and applies 4 ticks (100 ms) later, using the lockstep input delay, so the new 3D water
+  settles out of sight.
+- **Coarse first seconds are acceptable:** in a griefer-scale event (such as a 20 m dam breach) the first ~3 s may use
+  coarse 0.5-1 m particles, with mass and timing exact. The sim keeps real time instead of falling behind.
+- **Floating budget split, 8 ms in total:** all water stays within 8 ms per tick at -O3 on the 4c/8t floor. Particles
+  get 8 ms minus the measured 2D cost of the tick, with a 4 ms floor. This replaces a fixed 5 ms particle share.
+- **Caves are layered 2D by default:** flooded and steady caves are 2D columns with layers under the roof. Only falling
+  or splashing water under a roof is promoted to 3D.
+
+## In-game LLM weights store (user, 2026-12-15, #3213)
+- **Location:** one versioned directory per model and quant on the share (`rbm-weights/<model>-<quant>/<version>/`),
+  never overwritten. The manifest names the version.
+- **Delivery:** the weight pack (~0.6-0.7 GB) ships in the build and its depots. There is no fetch-by-hash step.
+- **Manifest required:** a missing or mismatched manifest is a clear install error on release builds, with a
+  dev-machine bypass flag. The manifest names the exact base file.
+- **Licence:** ship the base model's Apache-2.0 LICENSE and NOTICE, plus a PROVENANCE.txt naming the base model and its
+  source, the quantization, and our adapters with what they were trained on.
+
+## RSI loop A: Basalt knob allowlist (user, 2026-12-15, #4220)
+- **Approved as drafted:** loop A may change the 19 Basalt start settings in
+  `Z:\claude-media\notes\tools\2026-12-15-rsi-basalt-allowlist.md`, within the listed ranges, on the PC's 5070 only.
+  Frozen: the model, its quantization, `--kv` (moved to A2), sampling and reasoning defaults, safety and serving
+  flags. Thread pinning is out (the start script stays out of scope).
+- **Guards:** a restart only in a free PC window. The config is snapshotted before every round and restored on any
+  failure. Production llm-small on the server is never touched.

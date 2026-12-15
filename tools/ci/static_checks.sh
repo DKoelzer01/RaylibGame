@@ -36,8 +36,10 @@
 #  17. The slot.sh queue heartbeat's own tests (tools/slot.tests.sh, #4012): a throwaway repo (mktemp + git init)
 #      exercises the 60+ s stale-head drop and the 5-field compatibility; every FAIL is an error. Always runs (~15 s):
 #      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
+#  18. docs/kb card front matter of cards added or changed against BASE (#3893): closing `---`, required fields, no
+#      unquoted ": " in `title:`/`id:` values: an error; existing cards are not scanned.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16 and 17). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17 and 18). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -199,9 +201,10 @@ if [ -f "$RO_BASE" ]; then
     fi
 fi
 
-# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's two
-#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios), not both - unless it carries a local-only tag
-#    (rendering, timing and looks belong on the PC). A new tag in neither list would silently never run there: an error.
+# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's four
+#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios, the pose twins, worldgen), not more than one -
+#    unless it carries a local-only tag (rendering, timing and looks belong on the PC). A new tag in no list would
+#    silently never run there: an error.
 LOCAL_ONLY_TAGS="perf visual fx light local" # local: needs the PC's real-time rates (fluid tests the runner can't keep up with, #1447)
 WF=.github/workflows/selfhosted.yml
 part1=$(grep -o -- '--scenario tag:[a-z0-9_,:-]*' "$WF" | sed -n 1p | sed 's/--scenario //; s/tag://g; s/,/ /g')
@@ -480,6 +483,39 @@ if [ "$st_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**slot tests (check 17):** $(printf '%s\n' "$st_out" | grep -c '^ok') ok, $(printf '%s\n' "$st_out" | grep -c '^FAIL') failed"
+
+# ---- 18. (#3893) docs/kb card front matter of cards changed against BASE (diff-scoped: existing cards predate the rules) ----
+if [ -n "$BASE" ]; then
+    kb_fields="id title kind area topics sources paths confidence supersedes verified status"
+    kb_scanned=0
+    while IFS= read -r kb_f; do
+        case "$kb_f" in */README.md|*/INDEX.md) continue ;; esac
+        [ -f "$kb_f" ] || continue # deleted against BASE
+        [ "$(head -n1 "$kb_f")" = "---" ] || continue
+        kb_scanned=$((kb_scanned + 1))
+        kb_end=$(awk 'NR > 1 && $0 == "---" { print NR; exit }' "$kb_f")
+        if [ -z "$kb_end" ]; then
+            echo "::error file=$kb_f::static check 18: $kb_f: front matter has no closing ---"
+            errors=$((errors + 1)); continue
+        fi
+        kb_fm=$(sed -n "2,$((kb_end - 1))p" "$kb_f")
+        for kb_field in $kb_fields; do
+            if ! printf '%s\n' "$kb_fm" | grep -q "^$kb_field:"; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is missing '$kb_field:'"
+                errors=$((errors + 1))
+            fi
+        done
+        while IFS= read -r kb_line; do
+            kb_val=${kb_line#*: }
+            case "$kb_val" in
+                '"'*) continue ;; # quoted: fine
+                *": "*) echo "::error file=$kb_f::static check 18: $kb_f: unquoted $kb_line (a title/id value with ': ' must be quoted)"
+                        errors=$((errors + 1)) ;;
+            esac
+        done < <(printf '%s\n' "$kb_fm" | grep -E '^(title|id):')
+    done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
+    sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

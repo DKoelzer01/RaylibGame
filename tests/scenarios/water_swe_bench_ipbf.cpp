@@ -38,7 +38,7 @@ double Report(const char* what, const Ipbf::StepProf& p, int count) {
 }
 
 SCENARIO("water/swe-bench-ipbf") {
-    s.tags = { "water", "bench" };
+    s.tags = { "water", "perf" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 600.0;
     s.step("IPBF scene E and a resting block on 4 threads", 560.0, [](ScenarioCtx& c) {
