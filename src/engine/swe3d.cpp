@@ -640,7 +640,12 @@ void Cells::passLimit(int j) {
         }
         if (!sideways || fb < 1 || fc < 1) return;
         const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
-        if (!ha && !hd) return;
+        if (!ha || !hd) {
+            const int64_t w = std::min(fb, fc);
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+            return;
+        }
         const int64_t w = std::min(fb, fc);
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
