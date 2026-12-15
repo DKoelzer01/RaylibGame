@@ -394,33 +394,51 @@ void Hybrid::evaluate() {
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) P[(size_t)j * nx + i] = probe(i, j);
     TierDecision d = mask.decide(tickN, P);
-    // (pass n) a tile holding a running source never promotes itself, nor seeds a component: the source sits outside
-    // the boxes unless a box's rectangle covers its tile anyway
+    // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
+    // rectangle that would cover it is cut along the source tile's column or row (whichever drops fewer D3 tiles; the
+    // column on a tie): the D3 tiles of that strip inside the rectangle go back to 2D, and the region is recomputed
     std::vector<uint8_t> src(TX * TY, 0);
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
-    d.promote.erase(std::remove_if(d.promote.begin(), d.promote.end(), [&](int t) { return src[t] != 0; }), d.promote.end());
     std::vector<uint8_t> is3(TX * TY, 0);
     for (int t = 0; t < TX * TY; ++t) is3[t] = mask.tier(t) == Tier::D3;
     for (int t : d.promote) is3[t] = 1;
     for (int t : d.demote) is3[t] = 0;
     for (int t = 0; t < TX * TY; ++t)
         if (src[t]) is3[t] = 0;
-    const std::vector<Rect> tr = regionRects(is3);
+    std::vector<Rect> tr;
+    for (;;) {
+        tr = regionRects(is3);
+        int cut = -1;
+        const Rect* cr = nullptr;
+        for (const Rect& q : tr) {
+            for (int b = q.y0; b <= q.y1 && cut < 0; ++b)
+                for (int a = q.x0; a <= q.x1 && cut < 0; ++a)
+                    if (src[b * TX + a]) { cut = b * TX + a; cr = &q; }
+            if (cut >= 0) break;
+        }
+        if (cut < 0) break;
+        const int sa = cut % TX, sb = cut / TX;
+        int inCol = 0, inRow = 0;
+        for (int b = cr->y0; b <= cr->y1; ++b) inCol += is3[b * TX + sa];
+        for (int a = cr->x0; a <= cr->x1; ++a) inRow += is3[sb * TX + a];
+        if (inCol <= inRow) { for (int b = cr->y0; b <= cr->y1; ++b) is3[b * TX + sa] = 0; }
+        else { for (int a = cr->x0; a <= cr->x1; ++a) is3[sb * TX + a] = 0; }
+    }
     auto inR = [&](int t) {
         for (const Rect& q : tr)
             if (t % TX >= q.x0 && t % TX <= q.x1 && t / TX >= q.y0 && t / TX <= q.y1) return true;
         return false;
     };
-    // demotes inside a box are vetoed, D2 tiles inside one join it
-    d.demote.erase(std::remove_if(d.demote.begin(), d.demote.end(), inR), d.demote.end());
-    for (int t = 0; t < TX * TY; ++t)
-        if (inR(t) && mask.tier(t) == Tier::D2 && !std::binary_search(d.promote.begin(), d.promote.end(), t))
-            d.promote.insert(std::lower_bound(d.promote.begin(), d.promote.end(), t), t);
-    // a source tile that was D3 and is no longer covered goes back to 2D with its box
-    for (int t = 0; t < TX * TY; ++t)
-        if (src[t] && mask.tier(t) == Tier::D3 && !inR(t) && !std::binary_search(d.demote.begin(), d.demote.end(), t))
-            d.demote.insert(std::lower_bound(d.demote.begin(), d.demote.end(), t), t);
+    // the mask follows the region: every tile inside a box is D3 (decide's demotes there vetoed, 2D tiles joining),
+    // every tile outside 2D (decide's promotes of source tiles and of cut strips dropped, their D3 tiles demoted)
+    d.promote.clear();
+    d.demote.clear();
+    for (int t = 0; t < TX * TY; ++t) {
+        const bool want = inR(t), now = mask.tier(t) == Tier::D3;
+        if (want && !now) d.promote.push_back(t);
+        if (!want && now) d.demote.push_back(t);
+    }
     mask.commit(tickN, d);
     std::vector<Rect> n;
     for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });

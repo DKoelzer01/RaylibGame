@@ -956,7 +956,13 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
                       h->boxY(b) + h->cells(b)->ny() >= 20;
         }
         if (t > 240 * 40) { outSum += outsideMean(); upSum += AutoLevel(*h, 18, 16) * 1e-6; ++nAvg; }
-        if (std::getenv("SWE_SCENE_DEBUG") && t % 400 == 0) {          // the boxes and the triggered tiles every 10 s
+        static std::string lastBoxes;
+        std::string bx;
+        for (int b = 0; b < h->boxCount(); ++b)
+            bx += std::to_string(h->boxX(b)) + "," + std::to_string(h->boxY(b)) + "," + std::to_string(h->cells(b)->nx()) + ";";
+        const bool changed = bx != lastBoxes;
+        lastBoxes = bx;
+        if (std::getenv("SWE_SCENE_DEBUG") && (t % 400 == 0 || (changed && t > 200 * 40))) { // the boxes and triggers
             std::printf("  G %3d s:", t / 40);
             for (int b = 0; b < h->boxCount(); ++b)
                 std::printf(" [x %d..%d y %d..%d]", h->boxX(b), h->boxX(b) + h->cells(b)->nx() - 1, h->boxY(b),
@@ -964,7 +970,20 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
             std::printf(" |");
             for (int q = 0; q < h->mask.tileCount(); ++q)
                 if (h->mask.why(q)) std::printf(" %d,%d:%02x", q % h->mask.tilesX(), q / h->mask.tilesX(), h->mask.why(q));
-            std::printf("\n");
+            // the steepest face of wet columns, not at a lid or a source (K1's test), over 0.5 m deep
+            int64_t worst = 0; int wi = -1, wj = -1, wd = 0;
+            for (int j = 0; j < 30; ++j)
+                for (int i = 0; i < 40; ++i)
+                    for (int dir = 0; dir < 2; ++dir) {
+                        const int i2 = i + (dir == 0), j2 = j + (dir == 1);
+                        if (i2 >= 40 || j2 >= 30) continue;
+                        const ColumnProbe a = h->probe(i, j), b2 = h->probe(i2, j2);
+                        if (a.depthUm < 10000 || b2.depthUm < 10000 || a.source || b2.source || a.surfUm() >= a.lidUm ||
+                            b2.surfUm() >= b2.lidUm || std::max(a.depthUm, b2.depthUm) < 500000) continue;
+                        const int64_t de = std::llabs(a.surfUm() - b2.surfUm());
+                        if (de > worst) { worst = de; wi = i; wj = j; wd = dir; }
+                    }
+            std::printf(" | steepest %.3f m at (%d, %d) %s\n", worst * 1e-6, wi, wj, wd ? "north" : "east");
         }
     }, 20, 15);
     PrintAuto(*h, "G", first);
