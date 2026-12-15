@@ -1074,6 +1074,23 @@ TEST(TokGolden, ParserSkipsUnknownKeysAndEmptyIds) {
     }
 }
 
+TEST(TokGolden, SkipValueRejectsDeepNesting) {
+    // 100 nesting levels under an unknown top-level key: GoldenSkipValue must reject depth > 64
+    std::string js = std::string("{\"model\":\"m\",\"extra\":") + std::string(100, '[') + std::string(100, ']') + "}";
+    GoldenFile g;
+    EXPECT_FALSE(GoldenParse(js, &g));
+}
+
+TEST(TokGolden, SkipValueAcceptsShallowUnknownKey) {
+    // A shallow unknown key is still accepted; known fields are read as in ParserHandlesInlineSample
+    GoldenFile g;
+    ASSERT_TRUE(GoldenParse(R"({"model":"m","extra":[[[1],[2]],{"a":[true,null]}],"entries":[{"text":"hi","ids":[7]}]})", &g));
+    EXPECT_EQ(g.model, std::string("m"));
+    ASSERT_EQ(g.entries.size(), 1u);
+    EXPECT_EQ(g.entries[0].first, std::string("hi"));
+    EXPECT_EQ(g.entries[0].second, (std::vector<int32_t>{7}));
+}
+
 // ---- Golden chunk 3: the PC-generated corpus (tests/golden/tokenizer_qwen3.json) ----
 
 TEST(TokGolden, File) {
