@@ -64,7 +64,7 @@ bool FeetOn(ScenarioCtx& c, Vector3& feetLocal) {
     if (!Host_PlayerLocal(c.world, S.cl.welcome.session, bodyNet, local)) return false;
     Planetoid* b = Planetoid::findNet(bodyNet);
     if (!b) return false;
-    S.body = bodyNet;
+    S.body = b->id; // Factory keys bodies by Planetoid::id, not netId (#3912)
     feetLocal = b->toLocalD(local).toFloat();
     return true;
 }
