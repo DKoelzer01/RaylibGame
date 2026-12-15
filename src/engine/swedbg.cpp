@@ -419,7 +419,7 @@ TEST(SweDbg, PlaceMapsLocalAxes) {
     EXPECT_FLOAT_EQ(o.x, 10); EXPECT_FLOAT_EQ(o.y, 20); EXPECT_FLOAT_EQ(o.z, 30); // the origin is the translation
     EXPECT_FLOAT_EQ(z.x, 10); EXPECT_FLOAT_EQ(z.y, 22); EXPECT_FLOAT_EQ(z.z, 30); // local z runs along up
     EXPECT_FLOAT_EQ(x.x, 9);  EXPECT_FLOAT_EQ(x.y, 20); EXPECT_FLOAT_EQ(x.z, 30); // right = (0,0,1) x up = -x
-    EXPECT_FLOAT_EQ(y.x, 10); EXPECT_FLOAT_EQ(y.y, 20); EXPECT_FLOAT_EQ(y.z, 29); // fwd = up x right = -z
+    EXPECT_FLOAT_EQ(y.x, 10); EXPECT_FLOAT_EQ(y.y, 20); EXPECT_FLOAT_EQ(y.z, 31); // fwd = up x right = +z
 }
 
 TEST(SweDbg, CellViewSceneH) {
