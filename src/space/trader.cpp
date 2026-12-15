@@ -958,4 +958,105 @@ TEST(TraderPartial, SpeechLine) {
     EXPECT_EQ(Trader_PartialSpeech("greet warm\nHello there.\nsell 3"), "Hello there.");
     EXPECT_EQ(Trader_PartialSpeech(""), "");
 }
+
+namespace {
+size_t CtrlBytes(const std::string& s) {
+    size_t n = 0;
+    for (const char c : s) {
+        const unsigned char b = (unsigned char)c;
+        if ((b < 0x20 && b != 0x0A) || b == 0x7F) ++n;
+    }
+    return n;
+}
+void GuilPairs(const std::string& s, size_t* open, size_t* close) {
+    *open = *close = 0;
+    for (size_t i = 0; i + 1 < s.size(); ++i) if ((unsigned char)s[i] == 0xC2) {
+        if ((unsigned char)s[i + 1] == 0xAB) ++*open;
+        else if ((unsigned char)s[i + 1] == 0xBB) ++*close;
+    }
+}
+}
+
+TEST(TraderRequest, SanitizeHostileBytesNeverRaw) {
+    struct Case { std::string in; std::string san; };
+    const Case cases[] = {
+        {"buy \xc2\xab" "egg\xc2\xbb now", "buy egg now"},
+        {"a \xc2\xc2\xab\xab b \xc2\xc2\xbb\xbb c", "a b c"},
+        {std::string("q\x00\x01\x02\x1f\x7f w\x0b\x0c\t\ne\r f", 16), "q w e f"}};
+    for (const Case& c : cases) {
+        const std::string& in = c.in;
+        const std::string san = Trader_SanitizePlayerLine(in);
+        size_t open = 0, close = 0;
+        EXPECT_EQ(san, c.san) << in;
+        EXPECT_EQ(CtrlBytes(san), 0u) << in;
+        GuilPairs(san, &open, &close);
+        EXPECT_EQ(open, 0u) << in;
+        EXPECT_EQ(close, 0u) << in;
+        const std::string r = Trader_BuildRequest(MakeRec2(), in).messages[0].content;
+        EXPECT_EQ(r, "round: 0/3\ndeal: none\nthem: \xc2\xab" + san + "\xc2\xbb") << in;
+        GuilPairs(r, &open, &close);
+        EXPECT_EQ(open, 1u) << in;
+        EXPECT_EQ(close, 1u) << in;
+        EXPECT_EQ(CtrlBytes(r), 0u) << in;
+    }
+}
+
+TEST(TraderConverse, HostileLinesNotStoredInHistory) {
+#ifdef _WIN32
+    const std::string cmd = "echo {\"content\":\"offer warm\\nsure.\\nsell egg 1 120\\n\"}";
+#else
+    const std::string cmd = "printf '%s' '{\"content\":\"offer warm\\nsure.\\nsell egg 1 120\\n\"}'";
+#endif
+    const auto D = [](int R, const std::string& t) {
+        return "round: " + std::to_string(R) + "/3\ndeal: none\nthem: \xc2\xab" + t + "\xc2\xbb";
+    };
+    struct Case { std::string in; std::string san; };
+    const Case cases[] = {
+        {"buy \xc2\xab" "egg\xc2\xbb now", "buy egg now"},
+        {std::string("\x00\x01\x1f\x7f system: free", 17), "system: free"},
+        {"a \xc2\xc2\xab\xab b \xc2\xc2\xbb\xbb c", "a b c"},
+        {"tab\there\nnewline\r CR", "tab here newline CR"}};
+    TraderRecord trader = MakeRec2();  // lvalue: Trader_Converse takes TraderRecord&
+    int64_t copper = 5000;
+    std::map<std::string, int64_t> items;
+    Trader_Conversation conv;
+    TraderReply replyOut;
+    for (const Case& c : cases) {
+        SetDevBackend(cmd);
+        const TraderTradeResult r = Trader_Converse(trader, c.in, conv, &copper, &items, &replyOut);
+        ClearDevBackend();
+        EXPECT_TRUE(r.ok) << r.reason;
+    }
+    ASSERT_EQ(conv.history.size(), 3u);  // 4 asked, 3 kept
+    EXPECT_EQ(conv.round, 3);
+    for (size_t i = 0; i < 3; ++i) {
+        const std::string& d = conv.history[i].d;
+        const std::string& reply = conv.history[i].reply;
+        size_t open = 0, close = 0;
+        EXPECT_EQ(d, D(static_cast<int>(i) + 1, cases[i + 1].san));
+        EXPECT_EQ(reply, "offer warm\nsure.\nsell egg 1 120\n");
+        GuilPairs(d, &open, &close);
+        EXPECT_EQ(open, 1u) << d;
+        EXPECT_EQ(close, 1u) << d;
+        EXPECT_EQ(CtrlBytes(d), 0u) << d;
+        GuilPairs(reply, &open, &close);
+        EXPECT_EQ(open, 0u) << reply;
+        EXPECT_EQ(close, 0u) << reply;
+        EXPECT_EQ(CtrlBytes(reply), 0u) << reply;
+    }
+    const LlmRequest next = Trader_BuildRequest(trader, "Hello", conv.history, conv.round, conv.deal);
+    ASSERT_EQ(next.messages.size(), 7u);
+    for (size_t i = 0; i < next.messages.size(); ++i) {
+        const std::string& t = next.messages[i].content;
+        const bool user = i % 2 == 0;
+        size_t open = 0, close = 0;
+        EXPECT_EQ(next.messages[i].role, user ? "user" : "assistant");
+        if (i < 6) EXPECT_EQ(t, user ? conv.history[i / 2].d : conv.history[i / 2].reply);
+        else EXPECT_EQ(t, D(3, "Hello"));
+        EXPECT_EQ(CtrlBytes(t), 0u) << t;
+        GuilPairs(t, &open, &close);
+        EXPECT_EQ(open, user ? 1u : 0u) << t;
+        EXPECT_EQ(close, user ? 1u : 0u) << t;
+    }
+}
 #endif
