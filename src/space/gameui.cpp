@@ -1229,6 +1229,13 @@ static void DrawCrafting() {
         if (ImGui::Button(creative ? "x20" : TextFormat("All (%d)", most))) queueN(creative ? 20 : most);
         planTip(most);
         ImGui::EndDisabled();
+        if (Composed_Is(r.output)) { // (#1723 s3) the page of a composed output offers the assembly window
+            if (ImGui::SmallButton("Assemble")) {
+                assemblyWinOpen = true; assemblyRecipe = selectedRecipe; assemblyWin.cls = r.output;
+                assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
+            }
+            { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); recipeTest.assembleBtn = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
+        }
         if (!can) {
             if (!plan1.machineOnly.empty()) { // (#928) what a machine must make first: hand crafting can't
                 std::string names;
@@ -1259,6 +1266,17 @@ static void DrawCrafting() {
       recipeTest.pageMin = ImGui::GetWindowPos();
       recipeTest.pageMax = ImVec2(recipeTest.pageMin.x + ImGui::GetWindowWidth(), recipeTest.pageMin.y + recipePageH);
       ImGui::EndPopup();
+    }
+    // (#1723 s3) the assembly window beside its cell: the page's anchor math, then s2's module draws it.
+    if (assemblyWinOpen) {
+        const ImVec2 dsz = ImGui::GetIO().DisplaySize;
+        const float m = 8.0f, w = ImGui::GetFontSize() * 24.0f; // (an estimate: the flip test only)
+        const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
+        float x = assemblyAnchorMax.x + m;
+        if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
+        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
     ImGui::BeginChild("craftqueue", ImVec2(0.0f, 0.0f), true);
@@ -2762,6 +2780,7 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
 }
