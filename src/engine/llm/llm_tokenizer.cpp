@@ -518,8 +518,10 @@ static bool GoldenParseIntArray(const std::string& s, size_t* pos, std::vector<i
     return true;
 }
 
+// Max JSON nesting depth to prevent unbounded recursion.
+static constexpr int kGoldenSkipMaxDepth = 64;
 // Skip one JSON value of any type (unknown keys must not fail the parse).
-static bool GoldenSkipValue(const std::string& s, size_t* pos) {
+static bool GoldenSkipValue(const std::string& s, size_t* pos, int depth = 0) {
     auto ws = [&]() {
         while (*pos < s.size() && (s[*pos] == ' ' || s[*pos] == '\t' || s[*pos] == '\n' || s[*pos] == '\r'))
             ++(*pos);
@@ -529,10 +531,11 @@ static bool GoldenSkipValue(const std::string& s, size_t* pos) {
     char c = s[*pos];
     if (c == '"') { std::string d; return GoldenParseString(s, pos, &d); }
     if (c == '[') {
+        if (depth > kGoldenSkipMaxDepth) return false;
         ++(*pos); ws();
         if (*pos < s.size() && s[*pos] == ']') { ++(*pos); return true; }
         while (true) {
-            if (!GoldenSkipValue(s, pos)) return false;
+            if (!GoldenSkipValue(s, pos, depth + 1)) return false;
             ws();
             if (*pos >= s.size()) return false;
             if (s[*pos] == ',') { ++(*pos); continue; }
@@ -541,6 +544,7 @@ static bool GoldenSkipValue(const std::string& s, size_t* pos) {
         }
     }
     if (c == '{') {
+        if (depth > kGoldenSkipMaxDepth) return false;
         ++(*pos); ws();
         if (*pos < s.size() && s[*pos] == '}') { ++(*pos); return true; }
         while (true) {
@@ -549,7 +553,7 @@ static bool GoldenSkipValue(const std::string& s, size_t* pos) {
             ws();
             if (*pos >= s.size() || s[*pos] != ':') return false;
             ++(*pos);
-            if (!GoldenSkipValue(s, pos)) return false;
+            if (!GoldenSkipValue(s, pos, depth + 1)) return false;
             ws();
             if (*pos >= s.size()) return false;
             if (s[*pos] == ',') { ++(*pos); continue; }
