@@ -376,6 +376,45 @@ TEST(LlmTrain, StepLossMatchesMaskedCE) {
     EXPECT_NE(fx.st.layers[0][6].b, st2.layers[0][6].b);
 }
 
+TEST(LlmTrain, StepMaskedPositionExcluded) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    const std::vector<int32_t> tokens = {3, 17, 42, 9};   // T = 4
+
+    // Case A: full mask, N = 3 (t = 0,1,2; t+1 < T).
+    LlmTrainState stA = fx.st;
+    double lossA = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stA, tokens, {1, 1, 1, 1}, 0.02f, &lossA));
+    ASSERT_TRUE(std::isfinite(lossA));
+
+    // Case B: mask {0,1,1,1} excludes interior position 0, so N = 2.
+    // Expected loss from a fresh forward on an untouched copy of the state:
+    // (CE(logits[1], tokens[2]) + CE(logits[2], tokens[3])) / 2.
+    LlmTrainState stB = fx.st;
+    LlmKv kvB{};
+    LlmTrainCache cacheB;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, stB, &kvB, tokens, &cacheB));
+    double expectedB = 0.0;
+    expectedB += Llm_TrainCrossEntropy(cacheB.logits.data() + 1 * fx.model.vocab, fx.model.vocab, tokens[2]);
+    expectedB += Llm_TrainCrossEntropy(cacheB.logits.data() + 2 * fx.model.vocab, fx.model.vocab, tokens[3]);
+    expectedB /= 2.0;
+    double lossB = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stB, tokens, {0, 1, 1, 1}, 0.02f, &lossB));
+    EXPECT_NEAR(lossB, expectedB, 1e-6);
+    EXPECT_GT(std::fabs(lossB - lossA), 1e-4);
+
+    // Case C: mask {0,0,0,1} leaves no position with t+1 < T, so N = 0:
+    // lossOut is 0.0 and st.t is unchanged.
+    LlmTrainState stC = fx.st;
+    const uint64_t tBefore = stC.t;
+    double lossC = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stC, tokens, {0, 0, 0, 1}, 0.02f, &lossC));
+    EXPECT_EQ(lossC, 0.0);
+    EXPECT_EQ(stC.t, tBefore);
+}
+
 TEST(LlmTrain, StepRejectsBadInput) {
     StepTestFixture fx;
     fx.Init();
