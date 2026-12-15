@@ -36,6 +36,7 @@ struct SolverConfig {
     float omega = 0.5f;     // Jacobi relaxation
     float lm = 0.1f;        // Hessian diagonal: lm * trace / 3
     float lastDamp = 1.0f;  // share of the last iteration's correction kept out of the velocity
+    bool wallGhosts = true; // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
     Vec3 gravity{ 0.f, 0.f, -9.81f };
 };
 
@@ -56,6 +57,11 @@ public:
     const Domain& domain() const { return dom_; }
 private:
     Vec3 project(Vec3 p) const;         // out of solids and closed faces
+    // (pass e) The density the closed planes near p add (the frozen lattice behind each), and its gradient d rho / d p.
+    // Without it a particle by a wall or the floor misses up to half its neighbourhood, so it packs until its own
+    // neighbours make up rho0: a box 4 layers deep has every particle within a kernel radius of the floor or the
+    // surface, and it lost about half its height (pass d).
+    float wallDensity(Vec3 p, Vec3* grad) const;
     template <class F> void forParts(int n, F&& f);
     Domain dom_;
     SolverConfig cfg_;
@@ -64,6 +70,8 @@ private:
     std::vector<Vec3> x_, v_, x0_, xn_, gs_;
     std::vector<float> rho_, c_;
     float rhoRest_ = kRho0, gradScale_ = 1.f;
+    static constexpr int kWallTab = 256;
+    float wallG_[kWallTab + 1] = {};    // ghost density at distance d = kRadius * k / kWallTab from a plane
     int64_t added_ = 0, removed_ = 0;
 };
 

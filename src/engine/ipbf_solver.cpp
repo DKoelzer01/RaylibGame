@@ -24,6 +24,47 @@ Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
             }
     rhoRest_ = (float)(kMass * s);
     gradScale_ = kMass / rhoRest_;
+    // (pass e) the frozen lattice behind a plane: a particle at distance d from it, the ghost layers at d + s/2 + m s,
+    // laterally aligned with it (as the real lattice is), so a particle of a lattice seeded against a wall sums rhoRest.
+    for (int t = 0; t <= kWallTab; ++t) {
+        const double d = (double)kRadius * t / kWallTab;
+        double g = 0;
+        for (int m = 0; m < 3; ++m)
+            for (int b = -2; b <= 2; ++b)
+                for (int a = -2; a <= 2; ++a) {
+                    const double z = d + kSpacing * (0.5 + m);
+                    g += KernelW((float)((a * a + b * b) * (double)kSpacing * kSpacing + z * z));
+                }
+        wallG_[t] = (float)(kMass * g);
+    }
+}
+
+float Solver::wallDensity(Vec3 p, Vec3* grad) const {
+    *grad = Vec3{ 0, 0, 0 };
+    if (!cfg_.wallGhosts) return 0.f;
+    const int i = std::clamp((int)std::floor(p.x), 0, dom_.nx - 1), j = std::clamp((int)std::floor(p.y), 0, dom_.ny - 1),
+              k = std::clamp((int)std::floor(p.z), 0, dom_.nz - 1);
+    float rho = 0.f;
+    // a plane at distance d with the fluid on the side of unit normal n (axis a, sign sg)
+    auto plane = [&](float d, int a, float sg) {
+        if (!(d < kRadius)) return;
+        d = std::max(d, 0.f);
+        const float u = d / kRadius * kWallTab;
+        const int t = std::min((int)u, kWallTab - 1);
+        const float f = u - t;
+        rho += wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
+        const float dg = (wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius) * sg; // d rho / d p along the axis
+        if (a == 0) grad->x += dg; else if (a == 1) grad->y += dg; else grad->z += dg;
+    };
+    const float fx = p.x - i, fy = p.y - j, fz = p.z - k;
+    const bool eastClosed = p.z < dom_.xMaxOpenAboveZ;
+    if (i == 0 || dom_.isSolid(i - 1, j, k)) plane(fx, 0, 1.f);
+    if ((i == dom_.nx - 1 && eastClosed) || dom_.isSolid(i + 1, j, k)) plane(1.f - fx, 0, -1.f);
+    if (j == 0 || dom_.isSolid(i, j - 1, k)) plane(fy, 1, 1.f);
+    if (j == dom_.ny - 1 || dom_.isSolid(i, j + 1, k)) plane(1.f - fy, 1, -1.f);
+    if (k == 0 || dom_.isSolid(i, j, k - 1)) plane(fz, 2, 1.f);
+    if (k == dom_.nz - 1 || dom_.isSolid(i, j, k + 1)) plane(1.f - fz, 2, -1.f);
+    return rho;
 }
 
 void Solver::add(Vec3 p, Vec3 v) {
@@ -99,9 +140,11 @@ void Solver::step() {
                 rho += kMass * KernelW(r2);
                 g = g - KernelGradW(d, r2);       // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
             });
+            Vec3 gw;
+            rho += wallDensity(x_[i], &gw);
             rho_[i] = rho;
             c_[i] = std::max(0.f, rho / rhoRest_ - 1.f);
-            gs_[i] = g * gradScale_;
+            gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
         });
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i])
         forParts(n, [&](int i) {
