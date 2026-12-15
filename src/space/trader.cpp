@@ -1247,6 +1247,7 @@ TEST(TraderTalk, DeadlineOverrideFailsPendingTalk) {
 }
 
 TEST(TraderTalk, EngineFailureReasonSurfaced) {
+    LlmEngineResetForTests(); // #3104: fresh engine state; do not leak it into later tests
     char saved[1024];
     ASSERT_NE(getcwd(saved, sizeof(saved)), nullptr);
     struct Restore {
@@ -1260,6 +1261,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
             UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
             UnsetEnvVar("RAYLIBGAME_LLM_ENGINE_BACKEND");
             UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+            LlmEngineResetForTests();
         }
     } restore{saved};
 #ifdef _WIN32
