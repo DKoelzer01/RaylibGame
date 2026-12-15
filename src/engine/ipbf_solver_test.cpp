@@ -91,6 +91,21 @@ TEST(IpbfSolver, RestingBoxAtRest) {
     EXPECT_GT(z2, 0.8f * z0) << "it holds its volume (no collapse)";
 }
 
+// Tuning read (prints only): the resting box under the solver's knobs.
+TEST(IpbfSolver, KnobSweep) {
+    for (int it : { 2, 4 })
+        for (float om : { 0.5f, 1.0f })
+            for (float ld : { 0.0f, 0.5f, 1.0f }) {
+                SolverConfig c; c.iterations = it; c.omega = om; c.lastDamp = ld;
+                Solver s(Tank(2, 2, 3), c);
+                Fill(s, 0, 2, 0, 2, 0, 1);
+                const float z0 = MeanZ(s);
+                for (int t = 0; t < 300; ++t) s.step();
+                std::printf("[ ipbf ] knobs it %d omega %.1f lastDamp %.1f: max speed %.4f m/s at 5 s, compression %.1f%%\n",
+                            it, om, ld, MaxSpeed(s), 100.0 * (1.0 - MeanZ(s) / z0));
+            }
+}
+
 // added - removed == count, every step, with inflow and outflow (scene E's box for 5 s).
 TEST(IpbfSolver, ParticleCountConserved) {
     SceneE e;
