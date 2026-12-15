@@ -519,7 +519,7 @@ jobs:
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
           p1=(--scenario tag:fluid,tag:frames,tag:factory)
-          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net)
+          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,tag:trader-llm)
           # (#3432) The runner's RAYLIBGAME_CI_SCENARIO_PARTS (default 2, 1..8) sets how many processes run at once. 2: the
           # two lists above. More: both lists expanded to names (the skip list and RAYLIBGAME_SCENARIO_PICTURES applied by
           # the listing) and dealt round-robin, so fluid's long scenarios spread over every part.
