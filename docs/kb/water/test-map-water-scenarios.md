@@ -4,8 +4,8 @@ title: What the water/* scenarios check (rivers, digs, shore, drawing)
 kind: test-map
 area: water
 topics: [tests, scenarios, rivers, digs, shore, water-mesh]
-sources: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp, tools/ci/nogl_exclude.txt, tools/ci/known_failures.txt]
-paths: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp]
+sources: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp, tests/scenarios/water_shallow_coverage.cpp, tools/ci/nogl_exclude.txt, tools/ci/known_failures.txt]
+paths: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp, tests/scenarios/water_shallow_coverage.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 fa7f157d water-session
@@ -37,3 +37,11 @@ Sandbox scenarios (tags `fluid`, `water`, `build`; `--day`):
   runner.
 - `water/film-on-tiles`: a 4 x 4 m pad of cubes under an 8 s pour. Asserts > 20 samples inside the film, 0 of them
   drawn less than 5 mm over the tiles' top. In `nogl_exclude.txt`: runner only.
+- `water/shallow-coverage`: the counted gate every water-look PR must pass (#4186; decisions.md 2026-12-13): a 5 x 5 m
+  stone-brick pad under a 1.5 m^3 pour, settled 12 s. Counts the water mesh (WaterTriangleProbe, last batch) against the
+  simulation (WaterField::CellFill): 0 wet cells (fill >= WaterField::FilmMinFill(), the thinnest drawn film) whose XZ no
+  triangle covers, per miss fill / bed / clearance noted (cap 20); < 3% of the pad's water triangles tilted over 45
+  degrees from up; p98 of the film-band vertices' height over the drawn terrain (band: fill FilmMinFill()..2 cm in fill
+  units via WaterField::CellSize()) < 4 cm. The lift and the cull it polices: kFilmLift (waterfield.cpp, films drawn
+  ~5 cm over their ground share until draped, #3420/#649) and kSkin (voxel.cpp, the 2 cm whole-triangle cull); draped
+  films draw at true thickness under RAYLIBGAME_WATER_FILM_DRAPE (WaterField::FilmDrapeOn, #3420).
