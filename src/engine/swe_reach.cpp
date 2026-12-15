@@ -1,0 +1,253 @@
+// (#4176) S0 scenes A-D: see swe_reach.h.
+#include "swe_reach.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace swe {
+
+static constexpr double kPi = 3.14159265358979323846;
+
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f) {
+    Config c;
+    c.nx = f.nx; c.ny = f.ny; c.cellMm = f.cellMm;
+    c.edge[East] = Edge::ManningOutflow;
+    c.edgeSlopeE6[East] = std::max(1, (int)std::lround(f.slope * 1e6));
+    auto g = std::make_unique<Grid>(c);
+    for (int j = 0; j < f.ny; ++j)
+        for (int i = 0; i < f.nx; ++i) {
+            const size_t k = (size_t)j * f.nx + i;
+            g->setBedUm(i, j, f.bedUm[k]);
+            if (f.levelUm[k] != ReachField::kDryLevel && f.levelUm[k] > f.bedUm[k]) g->setDepthUm(i, j, f.levelUm[k] - f.bedUm[k]);
+        }
+    // the discharge over the wet west-edge columns by h^(5/3) (normal flow), the remainder on the deepest
+    std::vector<double> w(f.ny, 0.0);
+    double sw = 0;
+    int deepest = -1;
+    for (int j = 0; j < f.ny; ++j) {
+        const double h = g->depthUm(0, j) * 1e-6;
+        if (h <= 0) continue;
+        w[j] = std::pow(h, 5.0 / 3.0); sw += w[j];
+        if (deepest < 0 || g->depthUm(0, j) > g->depthUm(0, deepest)) deepest = j;
+    }
+    const int64_t q = (int64_t)std::llround(f.qM3s * 1e9);
+    if (deepest >= 0 && q > 0) {
+        int64_t given = 0;
+        for (int j = 0; j < f.ny; ++j) {
+            if (w[j] <= 0 || j == deepest) continue;
+            const int64_t r = (int64_t)std::floor(q * (w[j] / sw));
+            if (r > 0) { g->setSourceMm3s(0, j, r); given += r; }
+        }
+        g->setSourceMm3s(0, deepest, q - given);
+    }
+    return g;
+}
+
+void RaiseDam(Grid& g, int i, int32_t crestUm) {
+    for (int ii = i; ii <= i + 1 && ii < g.nx(); ++ii)
+        for (int j = 0; j < g.ny(); ++j)
+            if (g.bedUm(ii, j) < crestUm) g.setBedUm(ii, j, crestUm);
+}
+
+std::unique_ptr<Grid> MakeSceneB(double qM3s) {
+    Config c;
+    c.nx = 70; c.ny = 60; c.cellMm = 1000;
+    c.edge[East] = Edge::ManningOutflow;
+    c.edgeSlopeE6[East] = 1000;
+    auto g = std::make_unique<Grid>(c);
+    for (int j = 0; j < 60; ++j)
+        for (int i = 0; i < 70; ++i) {
+            const bool basin = i >= 10 && i < 60 && j >= 5 && j < 55, channel = j >= 28 && j < 32;
+            g->setBedUm(i, j, basin ? 0 : channel ? 3000000 : 6000000);
+        }
+    g->fillToLevelUm(3000000); // full to the sill
+    const int64_t q = (int64_t)std::llround(qM3s * 1e9);
+    for (int j = 28; j < 32; ++j) g->setSourceMm3s(0, j, j < 31 ? q / 4 : q - 3 * (q / 4));
+    return g;
+}
+
+double AnalyticCentreM(int nx, int ny, double x) {
+    const double A = ny / 8.0, L = nx / 4.0;
+    return ny * 0.5 + (x < nx * 0.5 ? A * std::sin(2 * kPi * x / L) : 0.0); // two meanders, then straight
+}
+
+void AnalyticPier(int nx, int ny, int* pi, int* pj) { *pi = nx * 5 / 8; *pj = ny / 2 - 1; }
+
+ReachField AnalyticReach(int nx, int ny) {
+    ReachField f;
+    f.nx = nx; f.ny = ny; f.slope = 0.001;
+    f.bedUm.assign((size_t)nx * ny, 0);
+    f.levelUm.assign((size_t)nx * ny, ReachField::kDryLevel);
+    const double hw = 6.0, depth = 2.0, n = 0.03, A = ny / 8.0, L = nx / 4.0;
+    int pi, pj;
+    AnalyticPier(nx, ny, &pi, &pj);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const double x = i + 0.5, y = j + 0.5, top = 5.0 + f.slope * (nx - x);
+            const double dydx = x < nx * 0.5 ? A * 2 * kPi / L * std::cos(2 * kPi * x / L) : 0.0;
+            const double d = std::fabs(y - AnalyticCentreM(nx, ny, x)) / std::sqrt(1 + dydx * dydx);
+            double bed = d < hw ? top - depth * (1 - (d / hw) * (d / hw)) : top + 0.3 * (d - hw);
+            if (i >= pi && i < pi + 2 && j >= pj && j < pj + 2) bed = top + 3.0; // the pier
+            const size_t k = (size_t)j * nx + i;
+            f.bedUm[k] = (int32_t)std::lround(bed * 1e6);
+            if (bed < top) f.levelUm[k] = (int32_t)std::lround(top * 1e6);
+        }
+    // Manning over the parabolic section, 1 cm strips: q = sum h^(5/3) sqrt(S) / n dy
+    double q = 0;
+    for (double y = -hw + 0.005; y < hw; y += 0.01) {
+        const double h = depth * (1 - (y / hw) * (y / hw));
+        q += std::pow(h, 5.0 / 3.0) * std::sqrt(f.slope) / n * 0.01;
+    }
+    f.qM3s = q;
+    return f;
+}
+
+std::vector<int64_t> Surfaces(const Grid& g) {
+    std::vector<int64_t> s((size_t)g.nx() * g.ny());
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) s[(size_t)j * g.nx() + i] = g.depthUm(i, j) > 0 ? g.surfaceUm(i, j) : INT64_MIN;
+    return s;
+}
+
+int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
+    int64_t worst = 0;
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            const int64_t e0 = eta0[(size_t)j * g.nx() + i];
+            if (e0 == INT64_MIN || g.depthUm(i, j) <= 0) continue;
+            worst = std::max<int64_t>(worst, std::llabs(g.surfaceUm(i, j) - e0));
+        }
+    return worst;
+}
+
+} // namespace swe
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "jobsystem.h"
+#include <gtest/gtest.h>
+#include <chrono>
+#include <cstdio>
+
+namespace {
+using namespace swe;
+constexpr double kPi = 3.14159265358979323846;
+
+// The pop gate (S0: under 1 cm in the first 2 s), started from the field's level. The edge columns (25 at each end) are
+// left out: the river starts at rest, so the discharge piles up at the sources (0.48 m in 2 s) and the rating curve draws
+// the east end down, and both waves travel (u + sqrt(g h)) * 2 s ~ 12 m in. With 10 columns out: 13.0 mm (pass c).
+TEST(SweReach, A_NoPopFirstTwoSeconds) {
+    const ReachField f = AnalyticReach(320, 320);
+    auto g = MakeSceneA(f);
+    const std::vector<int64_t> eta0 = Surfaces(*g);
+    for (int t = 0; t < 80; ++t) g->step(25000);
+    std::vector<int64_t> inner = eta0;
+    for (int j = 0; j < g->ny(); ++j)
+        for (int i = 0; i < g->nx(); ++i) if (i < 25 || i >= g->nx() - 25) inner[(size_t)j * g->nx() + i] = INT64_MIN;
+    const int64_t pop = MaxSurfaceChangeUm(*g, inner), popAll = MaxSurfaceChangeUm(*g, eta0);
+    std::printf("[ swe A ] analytic reach 320 x 320, q %.2f m^3/s: pop in 2 s %.2f mm inside, %.2f mm with the edge columns\n",
+                f.qM3s, pop * 1e-3, popAll * 1e-3);
+    EXPECT_LT(pop, 10000) << "gate: pop under 1 cm in the first 2 s";
+    EXPECT_EQ(g->massErrorUm(), 0);
+}
+
+// Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier
+// the flow stops or turns back (an eddy: the slowest x-velocity in the 4 m behind it under a quarter of the free stream).
+TEST(SweReach, A_CurrentsFollowBendsEddyBehindPier) {
+    const int nx = 192, ny = 64;
+    auto g = MakeSceneA(AnalyticReach(nx, ny));
+    for (int t = 0; t < 400 * 40; ++t) g->step(25000);
+    EXPECT_EQ(g->massErrorUm(), 0);
+    const double L = nx / 4.0, A = ny / 8.0;
+    double worstDeg = 0;
+    for (double x : { L / 2, L, 1.5 * L }) { // the crossings, where the channel runs steepest across x
+        const int i = (int)x, j = (int)AnalyticCentreM(nx, ny, i + 0.5);
+        const double want = std::atan(A * 2 * kPi / L * std::cos(2 * kPi * (i + 0.5) / L)) * 180 / kPi;
+        const double got = std::atan2((double)g->velYMmS(i, j), (double)g->velXMmS(i, j)) * 180 / kPi;
+        std::printf("[ swe A ] crossing x %d: flow %.1f deg at %.2f m/s, channel %.1f deg\n", i, got, g->speedMmS(i, j) * 1e-3, want);
+        worstDeg = std::max(worstDeg, std::fabs(got - want));
+    }
+    EXPECT_LT(worstDeg, 15.0) << "currents follow the bends";
+    int pi, pj;
+    AnalyticPier(nx, ny, &pi, &pj);
+    const double free = g->velXMmS(pi - 8, pj) * 1e-3;
+    double minU = 1e9;
+    for (int i = pi + 2; i < pi + 6; ++i)
+        for (int j = pj; j < pj + 2; ++j) minU = std::min(minU, g->velXMmS(i, j) * 1e-3);
+    double side = g->velXMmS(pi + 3, pj - 3) * 1e-3;
+    std::printf("[ swe A ] pier: free stream %.3f m/s, slowest behind it %.3f m/s, beside it %.3f m/s\n", free, minU, side);
+    EXPECT_GT(free, 0.3);
+    EXPECT_LT(minU, 0.25 * free) << "an eddy (or dead water) behind the pier";
+}
+
+// B: the reservoir passes what it is given once steady; at 0 it stays at rest to the bit. 0.5 m^3/s fills its 2500 m^2
+// for a long time (out 0.39 after 2400 s, pass c): reported, only checked to be on its way.
+TEST(SweReach, B_ReservoirThroughflow) {
+    for (double q : { 0.0, 0.5, 2.0, 10.0 }) {
+        auto g = MakeSceneB(q);
+        const uint64_t h0 = g->stateHash();
+        const int secs = q == 0 ? 400 : q < 1 ? 1200 : 2400;
+        int64_t outAt = 0;
+        for (int t = 0; t < secs * 40; ++t) {
+            g->step(25000);
+            if (t + 1 == (secs - 300) * 40) outAt = g->ledger().leftEdges;
+        }
+        const double qOut = (g->ledger().leftEdges - outAt) * 1e-6 / 300.0;
+        std::printf("[ swe B ] reservoir q %.1f m^3/s: out %.3f m^3/s over the last 300 s, level %.4f m (sill 3 m)\n", q, qOut,
+                    g->surfaceUm(35, 30) * 1e-6);
+        EXPECT_EQ(g->massErrorUm(), 0);
+        if (q == 0) { EXPECT_EQ(g->stateHash(), h0) << "a full reservoir with no throughflow stays at rest"; continue; }
+        if (q < 1) EXPECT_GT(qOut, 0.3 * q) << "filling toward its throughflow";
+        else EXPECT_NEAR(qOut, q, 0.05 * q) << "steady throughflow";
+    }
+}
+
+// C: a dam (0.8 m over the level) raised across the settled reach, downstream of the pier: when the probe 30 m below it
+// first differs by 1 cm from the same reach without the dam.
+TEST(SweReach, C_DamTravelTime) {
+    const int nx = 192, ny = 64;
+    auto a = MakeSceneA(AnalyticReach(nx, ny));
+    for (int t = 0; t < 300 * 40; ++t) a->step(25000);
+    Grid c = *a;
+    const int di = nx * 3 / 4, pj = ny / 2, probe = di + 30;
+    RaiseDam(c, di, (int32_t)(a->surfaceUm(di, pj) + 800000));
+    double tArrive = -1;
+    for (int t = 0; t < 120 * 40 && tArrive < 0; ++t) {
+        a->step(25000); c.step(25000);
+        if (std::llabs(c.surfaceUm(probe, pj) - a->surfaceUm(probe, pj)) > 10000) tArrive = (t + 1) / 40.0;
+    }
+    const double h = a->depthUm(probe, pj) * 1e-6, u = a->velXMmS(probe, pj) * 1e-3;
+    std::printf("[ swe C ] dam at x %d: the change reaches x %d after %.2f s (30 m / (u + sqrt(g h)) = %.2f s, h %.2f m, u %.2f)\n",
+                di, probe, tArrive, 30.0 / (u + std::sqrt(9.81 * h)), h, u);
+    EXPECT_GT(tArrive, 0) << "the dam's drawdown reaches downstream";
+    EXPECT_NEAR(tArrive, 30.0 / (u + std::sqrt(9.81 * h)), 0.5 * 30.0 / (u + std::sqrt(9.81 * h)));
+    EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// D: A (320 x 320), B (2 m^3/s) and C together on 1, 4 and 8 threads: identical hashes; ms per tick printed (the gate,
+// 8 ms at -O3, is measured by the game-side bench, scenario water/swe-bench-d).
+TEST(SweReach, D_AllThreeHashesAndTiming) {
+    JobSystem js4(4), js8(8);
+    uint64_t ref = 0;
+    const int threads[3] = { 1, 4, 8 };
+    JobSystem* pools[3] = { nullptr, &js4, &js8 };
+    for (int p = 0; p < 3; ++p) {
+        JobSystem* js = pools[p];
+        auto a = MakeSceneA(AnalyticReach(320, 320));
+        auto b = MakeSceneB(2.0);
+        auto c = MakeSceneA(AnalyticReach(320, 320));
+        RaiseDam(*c, 240, c->surfaceUm(240, 160) + 800000);
+        for (Grid* g : { a.get(), b.get(), c.get() }) g->setJobs(js);
+        const int ticks = 10 * 40;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int t = 0; t < ticks; ++t) { a->step(25000); b->step(25000); c->step(25000); }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / ticks;
+        const uint64_t h = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
+        std::printf("[ swe D ] %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n", threads[p], ms,
+                    (unsigned long long)h);
+        EXPECT_EQ(a->massErrorUm() | b->massErrorUm() | c->massErrorUm(), 0);
+        if (!js) ref = h; else EXPECT_EQ(h, ref);
+    }
+}
+
+} // namespace
+#endif

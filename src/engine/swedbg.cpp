@@ -22,7 +22,9 @@ static Matrix g_place{}; // grid-local -> planet-local (Place)
 static Matrix g_rot{};   // its rotation alone (Draw3D anchors the translation through the planet, in double)
 static Vector3 g_origin{};
 static bool g_hasPlace = false;
-static bool g_seam = true;
+static ViewOpts g_opts;
+static LevelMeans g_means;
+static int g_draws = 0;
 
 bool Active() { return EnvFlag("RAYLIBGAME_SWE_DEBUG"); }
 
@@ -101,8 +103,49 @@ Color BedCol(double above) { // bed height above the lowest bed, m: dark brown t
 constexpr int64_t kBlockedBedUm = 50000000; // 2D columns under the box are blocked out (BlockOut: bed 100 m): not drawn
 } // namespace
 
+Color DevCol(double devM, double scaleM) {
+    const double t = std::clamp(scaleM > 0 ? devM / scaleM : 0.0, -1.0, 1.0);
+    const Color mid{ 235, 235, 235, 215 }, lo{ 20, 60, 255, 215 }, hi{ 255, 30, 20, 215 };
+    const Color e = t < 0 ? lo : hi;
+    const double a = std::fabs(t);
+    return Color{ Lerp8(mid.r, e.r, a), Lerp8(mid.g, e.g, a), Lerp8(mid.b, e.b, a), mid.a };
+}
+
+double BoxColumnLevelM(const swe::Cells& c, int i, int j) {
+    for (int k = c.nz() - 1; k >= 0; --k)
+        if (!c.solid(i, j, k) && c.fillUm(i, j, k) > 0 && c.supported(i, j, k))
+            return (c.floorUm(k) + std::min<int64_t>(c.fillUm(i, j, k), c.capUm())) * 1e-6;
+    return std::nan("");
+}
+
+void TrackLevels(const swe::Grid& g, const swe::Cells* c, int64_t dtUs, float tauS, LevelMeans* m) {
+    const size_t n2 = (size_t)g.nx() * g.ny(), n3 = c ? (size_t)c->nx() * c->ny() : 0;
+    if (m->col2d.size() != n2) m->col2d.assign(n2, std::nan(""));
+    if (m->col3d.size() != n3) m->col3d.assign(n3, std::nan(""));
+    const double a = std::clamp(tauS > 0 ? dtUs * 1e-6 / tauS : 1.0, 0.0, 1.0);
+    auto fold = [a](double& mean, double x) {
+        if (std::isnan(x)) return;               // dry now: the mean waits
+        mean = std::isnan(mean) ? x : mean + (x - mean) * a;
+    };
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i)
+            fold(m->col2d[(size_t)j * g.nx() + i], g.depthUm(i, j) > 0 ? g.surfaceUm(i, j) * 1e-6 : std::nan(""));
+    for (int j = 0; c && j < c->ny(); ++j)
+        for (int i = 0; i < c->nx(); ++i) fold(m->col3d[(size_t)j * c->nx() + i], BoxColumnLevelM(*c, i, j));
+    m->seconds += dtUs * 1e-6;
+}
+
 void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, bool seam, CellView* out) {
-    out->water.clear(); out->rock.clear(); out->bed.clear(); out->seam.clear();
+    ViewOpts o;
+    o.seam = seam;
+    BuildCellView(g, c, ox, oy, o, nullptr, out);
+}
+
+void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, const ViewOpts& opts, const LevelMeans* means,
+                   CellView* out) {
+    const bool seam = opts.seam;
+    const bool dev = opts.deviation && means && means->col2d.size() == (size_t)g.nx() * g.ny();
+    out->water.clear(); out->rock.clear(); out->bed.clear(); out->seam.clear(); out->dev2d.clear();
     out->wetCells = out->portsIn = out->portsOut = 0;
     const float dx = g.config().cellMm * 1e-3f;
     auto inBox = [&](int i, int j) { return c && i >= ox && j >= oy && i < ox + c->nx() && j < oy + c->ny(); };
@@ -117,8 +160,14 @@ void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, bool
             if (inBox(i, j) || g.bedUm(i, j) >= kBlockedBedUm) continue;
             const float bz = g.bedUm(i, j) * 1e-6f;
             out->bed.push_back(Box{ i * dx, j * dx, bottom, (i + 1) * dx, (j + 1) * dx, bz, BedCol(bz - minBed * 1e-6) });
+            const double mean = dev ? means->col2d[(size_t)j * g.nx() + i] : 0;
+            if (dev && g.depthUm(i, j) > 0 && !std::isnan(mean)) {
+                const double lvl = g.surfaceUm(i, j) * 1e-6;
+                out->dev2d.push_back(Box{ i * dx, j * dx, bz, (i + 1) * dx, (j + 1) * dx, (float)lvl, DevCol(lvl - mean, opts.devScaleM) });
+            }
         }
     if (!c) return;
+    const bool dev3 = dev && means->col3d.size() == (size_t)c->nx() * c->ny();
     const float cap = (float)c->capUm();
     for (int k = 0; k < c->nz(); ++k)
         for (int j = 0; j < c->ny(); ++j)
@@ -130,9 +179,21 @@ void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, bool
                 double v2 = 0;
                 for (int a = 0; a < 3; ++a) { const double v = c->velE9(i, j, k, a) * 1e-9; v2 += v * v; }
                 const bool falling = !c->supported(i, j, k);
-                const float h = std::max(0.002f, std::min(1.0f, f / cap) * dx); // at least 2 mm: a film stays visible
-                const float zb = falling ? z0 + dx - h : z0;                     // falling water hangs from the roof
-                out->water.push_back(Box{ x0, y0, zb, x0 + dx, y0 + dx, zb + h, WaterCol(std::sqrt(v2), falling) });
+                const float frac = std::min(1.0f, f / cap);
+                Color col = WaterCol(std::sqrt(v2), falling);
+                if (falling && opts.fallingSheet) { // the whole cell, alpha by fill: a jet reads as one sheet
+                    col.a = (unsigned char)std::lround(40 + 200 * std::sqrt(frac));
+                    out->water.push_back(Box{ x0, y0, z0, x0 + dx, y0 + dx, z0 + dx, col });
+                    ++out->wetCells;
+                    continue;
+                }
+                const float h = std::max(0.002f, frac * dx);  // at least 2 mm: a film stays visible
+                const float zb = falling ? z0 + dx - h : z0;  // falling water hangs from the roof
+                if (!falling && dev3) {
+                    const double mean = means->col3d[(size_t)j * c->nx() + i], lvl = BoxColumnLevelM(*c, i, j);
+                    if (!std::isnan(mean) && !std::isnan(lvl)) col = DevCol(lvl - mean, opts.devScaleM);
+                }
+                out->water.push_back(Box{ x0, y0, zb, x0 + dx, y0 + dx, zb + h, col });
                 ++out->wetCells;
             }
     if (!seam) return;
@@ -164,11 +225,15 @@ void Load(const swe::Grid* grid) {
 
 void Load3D(const swe::Cells* cells, int ox, int oy) { g_cells = cells; g_ox = ox; g_oy = oy; }
 
+void Track(int64_t dtUs) {
+    if (g_grid && g_opts.deviation) TrackLevels(*g_grid, g_cells, dtUs, g_opts.devTauS, &g_means);
+}
+
 void Step(int64_t dtUs) {
     if (!g_grid) return;
+    Track(dtUs);
     BuildSurfaceQuads(*g_grid, &g_quads);
-    BuildCellView(*g_grid, g_cells, g_ox, g_oy, g_seam, &g_view);
-    (void)dtUs; // the rebuild is stateless
+    BuildCellView(*g_grid, g_cells, g_ox, g_oy, g_opts, &g_means, &g_view);
 }
 
 void Place(Vector3 origin, Vector3 up, Matrix* out) {
@@ -191,10 +256,16 @@ void Place(Vector3 origin, Vector3 up, Matrix* out) {
 }
 
 int WetCount() { return g_quads.wet; }
+int DrawCount() { return g_draws; }
 int CellCount() { return g_view.wetCells; }
 const CellView& View() { return g_view; }
 
-void SetSeamOverlay(bool on) { g_seam = on; }
+void SetSeamOverlay(bool on) { g_opts.seam = on; }
+void SetFallingSheet(bool on) { g_opts.fallingSheet = on; }
+void SetDeviation(bool on, float scaleM, float tauS) {
+    if (on && !g_opts.deviation) g_means = LevelMeans{};
+    g_opts.deviation = on; g_opts.devScaleM = scaleM; g_opts.devTauS = tauS;
+}
 
 static void DrawBoxes(const std::vector<Box>& v, bool wires) {
     for (const Box& b : v) {
@@ -208,6 +279,7 @@ void Draw3D(Scene& world) {
     if (!Active() || !g_grid || !g_hasPlace) return; // no-op when the debug view is off
     Planetoid* body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     if (!body) return;
+    ++g_draws;
     // grid-local -> planet-local (rotation; the origin is the anchor) -> render space, the anchor placed in double
     const Matrix model = MatrixMultiply(g_rot, body->localModel(DVec3(g_origin), world.renderOrigin));
     rlPushMatrix();
@@ -215,7 +287,15 @@ void Draw3D(Scene& world) {
     DrawBoxes(g_view.bed, false);
     DrawBoxes(g_view.rock, true);
     rlDisableBackfaceCulling();
-    DrawBoxes(g_view.water, false);
+    DrawBoxes(g_view.dev2d, false);
+    for (const Box& b : g_view.water) // the denser water first, writing depth
+        if (b.col.a >= 190) DrawCube(Vector3{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f }, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask(); // thin falling sheets: blended, never hiding what is behind them
+    for (const Box& b : g_view.water)
+        if (b.col.a < 190) DrawCube(Vector3{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f }, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
     for (const Box& b : g_view.seam) { // active ports filled, idle ones (alpha 50) as faint wires
         const Vector3 c{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f };
         if (b.col.a > 60) DrawCube(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
@@ -224,7 +304,7 @@ void Draw3D(Scene& world) {
     rlPopMatrix();
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
-    if (g_quads.pos.empty()) return;
+    if (g_quads.pos.empty() || g_opts.deviation) return; // deviation mode: the 2D columns are the dev2d boxes
     Shader& ws = world.waterMaterial.shader; // scene.h:74 Material waterMaterial{}
     if (!ws.id) return; // shader not loaded (headless)
     Mesh m{};
@@ -455,6 +535,79 @@ TEST(SweDbg, CellViewSceneH) {
     swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, true, &v);
     EXPECT_GT(v.portsIn, 0);
     EXPECT_GT(v.portsOut, 0);
+}
+
+// pass c: a falling cell spans its whole cell, its alpha rising with its fill; off, the old roof-hung slab
+TEST(SweDbg, FallingSheetFullHeight) {
+    auto sc = swe::MakeScene('H');
+    ASSERT_TRUE(sc);
+    swe::Cells& c = sc->c;
+    // a fresh box: nothing supported yet, so every wet cell counts as falling. A thin and a thick one, the same column.
+    c.setFillUm(8, 0, 4, 100000);  // 10%
+    c.setFillUm(8, 0, 5, 900000);  // 90%
+    swedbg::ViewOpts o;
+    swedbg::CellView v;
+    swedbg::BuildCellView(sc->g, &c, sc->ox, sc->oy, o, nullptr, &v);
+    const swedbg::Box* thin = nullptr; const swedbg::Box* thick = nullptr;
+    const float x = (float)(sc->ox + 8);
+    for (const swedbg::Box& b : v.water)
+        if (b.x0 == x && b.y0 == 0.0f) { if (b.z0 == 4.0f) thin = &b; if (b.z0 == 5.0f) thick = &b; }
+    ASSERT_TRUE(thin && thick);
+    EXPECT_FLOAT_EQ(thin->z1, 5.0f);  // the whole cell
+    EXPECT_FLOAT_EQ(thick->z1, 6.0f);
+    EXPECT_LT(thin->col.a, thick->col.a);
+    EXPECT_GE(thin->col.a, 40);
+    o.fallingSheet = false;           // the old view: hung from the roof, fill * dx high
+    swedbg::BuildCellView(sc->g, &c, sc->ox, sc->oy, o, nullptr, &v);
+    thin = nullptr;
+    for (const swedbg::Box& b : v.water)
+        if (b.x0 == x && b.y0 == 0.0f && b.z1 == 5.0f) thin = &b;
+    ASSERT_TRUE(thin);
+    EXPECT_NEAR(thin->z0, 4.9f, 1e-5f);
+}
+
+// pass c: the deviation colouring: a column above its running mean turns red, below it blue, on it near white
+TEST(SweDbg, DeviationColours) {
+    const Color z = swedbg::DevCol(0, 0.02), hi = swedbg::DevCol(0.05, 0.02), lo = swedbg::DevCol(-0.01, 0.02);
+    EXPECT_EQ(z.r, z.b);
+    EXPECT_EQ(hi.r, 255); EXPECT_LT(hi.b, 40);     // saturated red
+    EXPECT_GT(lo.b, lo.r); EXPECT_GT(lo.r, 20);    // half-way to blue
+    auto sc = swe::MakeScene('H');
+    ASSERT_TRUE(sc);
+    sc->s.step(25000);                             // the box's supported flags
+    swedbg::LevelMeans m;
+    for (int t = 0; t < 10; ++t) swedbg::TrackLevels(sc->g, &sc->c, 25000, 30.0f, &m);
+    ASSERT_EQ(m.col2d.size(), 320u);
+    ASSERT_EQ(m.col3d.size(), 80u);
+    EXPECT_NEAR(m.seconds, 0.25, 1e-9);
+    EXPECT_NEAR(m.col2d[4 * 40 + 5], sc->g.surfaceUm(5, 4) * 1e-6, 1e-12);
+    EXPECT_NEAR(m.col3d[0], swedbg::BoxColumnLevelM(sc->c, 0, 0), 1e-12);
+    EXPECT_TRUE(std::isnan(m.col2d[0 * 40 + 20]));  // under the box: never wet in 2D
+    // raise one 2D column 3 cm and lower box column (9, 0)'s top cell 1 cm (its mean stays: no Track since)
+    sc->g.setDepthUm(5, 4, sc->g.depthUm(5, 4) + 30000);
+    int kTop = -1;
+    for (int k = sc->c.nz() - 1; k >= 0 && kTop < 0; --k)
+        if (!sc->c.solid(9, 0, k) && sc->c.fillUm(9, 0, k) > 0 && sc->c.supported(9, 0, k)) kTop = k;
+    ASSERT_GE(kTop, 0);
+    sc->c.setFillUm(9, 0, kTop, sc->c.fillUm(9, 0, kTop) - 10000);
+    swedbg::ViewOpts o;
+    o.deviation = true;
+    swedbg::CellView v;
+    swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, o, &m, &v);
+    EXPECT_EQ(v.dev2d.size(), 240u);               // every wet 2D column outside the box
+    bool red = false, white = false, blue = false;
+    for (const swedbg::Box& b : v.dev2d) {
+        if (b.x0 == 5.0f && b.y0 == 4.0f) { red = b.col.r == 255 && b.col.b < 40; EXPECT_NEAR(b.z1, sc->g.surfaceUm(5, 4) * 1e-6, 1e-5); }
+        if (b.x0 == 6.0f && b.y0 == 4.0f) white = b.col.r == b.col.b;
+    }
+    for (const swedbg::Box& b : v.water)
+        if (b.x0 == (float)(sc->ox + 9) && b.y0 == 0.0f && b.z0 == (float)kTop) blue = b.col.b > b.col.r;
+    EXPECT_TRUE(red);
+    EXPECT_TRUE(white);
+    EXPECT_TRUE(blue);
+    o.deviation = false;                           // off: no dev2d boxes
+    swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, o, &m, &v);
+    EXPECT_TRUE(v.dev2d.empty());
 }
 
 TEST(SweDbg, MakeSceneLetters) {
