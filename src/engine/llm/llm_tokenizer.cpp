@@ -985,4 +985,36 @@ TEST(TokGolden, ParserHandlesInlineSample) {
     GoldenFile g2;
     EXPECT_FALSE(GoldenParse("{", &g2));
 }
+
+// ---- Golden chunk 3: the PC-generated corpus (tests/golden/tokenizer_qwen3.json) ----
+
+TEST(TokGolden, File) {
+    GoldenFile g;
+    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    EXPECT_FALSE(g.entries.empty());
+    for (size_t i = 0; i < g.entries.size(); ++i)
+        for (int32_t id : g.entries[i].second) EXPECT_GE(id, 0) << "entry " << i;
+}
+
+TEST(TokGolden, EncodeMatches) {
+    GoldenFile g;
+    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
+    if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
+        GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
+    std::vector<uint8_t> u8(g.types.begin(), g.types.end());
+    LlmTokenizer t; std::string err;
+    ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
+    for (size_t i = 0; i < g.entries.size(); ++i) {
+        std::vector<int32_t> ids;
+        Tok_Encode(t, g.entries[i].first, false, &ids);
+        if (ids != g.entries[i].second) {
+            size_t k = 0;
+            while (k < ids.size() && k < g.entries[i].second.size() && ids[k] == g.entries[i].second[k]) ++k;
+            ADD_FAILURE() << "entry " << i << " text=" << g.entries[i].first << ": first difference at "
+                          << k << " (expected " << g.entries[i].second.size() << " ids, got " << ids.size() << ")";
+            break;   // report only the first differing entry
+        }
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
