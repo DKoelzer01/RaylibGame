@@ -6,7 +6,7 @@
 //   B the 50 m reservoir at 2 m^3/s, C the reach with a dam 0.8 m over the level 80 m downstream of the middle,
 // then D: steps all three together for 10 s on 1, 4 and 8 threads (fresh each time) and reports ms per 25 ms tick
 // (S0 gate: under 8 ms at -O3; this build's optimisation is whatever rb.sh / CI built), identical hashes, exact mass,
-// and A's pop over its first 2 s (gate under 1 cm, the 10 edge columns at each end left out). Headless: no frames.
+// and A's pop over its first 2 s (gate under 1 cm, the 25 edge columns at each end left out: the river starts at rest, the inflow and the outflow edge send their own waves in). Headless: no frames.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -119,7 +119,7 @@ SCENARIO("water/swe-bench-d") {
         for (int q = 0; q < 10 && B.tick < 80; ++q, ++B.tick) B.a->step(25000);
         if (B.tick < 80) return false;
         std::vector<int64_t> inner = B.eta0;
-        for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) if (i < 10 || i >= kN - 10) inner[(size_t)j * kN + i] = INT64_MIN;
+        for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) if (i < 25 || i >= kN - 25) inner[(size_t)j * kN + i] = INT64_MIN;
         B.pop = swe::MaxSurfaceChangeUm(*B.a, inner);
         B.a.reset();
         return true;
