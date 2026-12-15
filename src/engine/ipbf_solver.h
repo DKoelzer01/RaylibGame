@@ -85,12 +85,21 @@ struct SolverConfig {
     bool wallBuriedSkip = false; // (pass h) with an SDF: a box or solid-cell face whose nearest point is in the ground adds nothing
     // (pass i) the resting jitter's root cause is the 2-iteration Jacobi solve under hydrostatic load (pass h). Fixes, all
     // off by default, per-particle and Jacobi (thread-count independent):
-    bool warmStart = false; // the iterate starts at the inertial guess plus the particle's last-step correction (x_final - y)
+    // the iterate starts at the inertial guess plus the particle's last-step correction (x_final - y): 1 all of it (diverges:
+    // the correction is already in the velocity, so it is applied twice), 2 its component against gravity only, capped at
+    // the gravity step |g| dt^2 (the support of a resting particle)
+    int warmStart = 0;
     int deepIters = 0;      // extra iterations for the loaded particles: those whose last-step density rho / rhoRest - 1 >
     float deepC = 0.02f;    // deepC (the others hold their iterate in the extra iterations; everyone's density is updated)
     int sleepSteps = 0;     // > 0: a particle slower than sleepV for sleepSteps steps sleeps (no gravity, no move, v = 0;
     float sleepV = 0.03f;   // it still adds density); it wakes when a neighbour is faster than wakeV (plan 2.8)
     float wakeV = 0.25f;
+    // (pass i) the damping trio on settled water only (Planner board 2445 item 1b fallback): a particle that, with all its
+    // neighbours, has been slower than settleV for settleSteps steps takes XSPH settleXsph, the regulariser settleEpsRel and
+    // the paper's damping with settleDampStar; the others keep xsph / epsRel / paperDamp. 0: off
+    int settleSteps = 0;
+    float settleV = 0.3f;
+    float settleXsph = 1.0f, settleEpsRel = 6.f, settleDampStar = 0.3f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -121,6 +130,7 @@ public:
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
     int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0)
+    int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
     int64_t added() const { return added_; }
     int64_t removed() const { return removed_; }
     const std::vector<Vec3>& positions() const { return x_; }
@@ -159,8 +169,8 @@ private:
     // (pass i) per-particle state carried across steps (reordered and compacted with x_): the last correction, the
     // sleep counter; per-step flags: loaded (extra iterations), asleep
     std::vector<Vec3> corr_;
-    std::vector<uint16_t> sleep_, sleepN_;
-    std::vector<uint8_t> deep_, asleep_;
+    std::vector<uint16_t> sleep_, sleepN_, calm_, calmN_;
+    std::vector<uint8_t> deep_, asleep_, settled_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
     std::vector<std::vector<int>> cand_;

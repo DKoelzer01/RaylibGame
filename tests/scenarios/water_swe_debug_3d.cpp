@@ -283,8 +283,9 @@ void DefineIpbfE(ScenarioDef& s) {
             Ipbf::SolverConfig cfg;
             const char* trio = std::getenv("RAYLIBGAME_IPBF_TRIO");
             if (trio && trio[0] == '1') Ipbf::ApplyDampingTrio(cfg);
+            if (trio && trio[0] == 's') cfg.settleSteps = 30; // the trio on settled water only
             P.e = std::make_unique<Ipbf::SceneE>(cfg);
-            c.note(TextFormat("IPBF config: %s", trio && trio[0] == '1' ? "damping trio" : "defaults"));
+            c.note(TextFormat("IPBF config: %s", trio && trio[0] == '1' ? "damping trio" : trio && trio[0] == 's' ? "settled trio" : "defaults"));
         }
         P.js = std::make_unique<JobSystem>(3);
         P.e->s.setJobs(P.js.get());

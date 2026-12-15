@@ -257,9 +257,11 @@ void Solver::step() {
     };
     // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
     // (pass i) the carried per-particle state, padded for the particles added since the last step
-    const bool warm = cfg_.warmStart, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0;
+    const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
+               settleOn = cfg_.settleSteps > 0;
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
     if (sleepOn) sleep_.resize(x_.size(), 0);
+    if (settleOn) calm_.resize(x_.size(), 0);
     if (deepOn) rho_.resize(x_.size(), 0.f);
     perm_.clear();
     if (cfg_.reorderEvery > 0 && stepNo_ % cfg_.reorderEvery == 0 && count() > 1) {
@@ -269,6 +271,7 @@ void Solver::step() {
         ApplyPerm(rho_, perm_, tmpF_);
         if (warm) ApplyPerm(corr_, perm_, tmpV_);
         if (sleepOn) ApplyPerm(sleep_, perm_, sleepN_);
+        if (settleOn) ApplyPerm(calm_, perm_, calmN_);
     }
     ++stepNo_;
     lap(&StepProf::msReorder);
@@ -285,6 +288,11 @@ void Solver::step() {
         for (int i = 0; i < n; ++i) asleep_[i] = sleep_[i] >= cfg_.sleepSteps;
     }
     auto isAsleep = [&](int i) { return sleepOn && asleep_[i]; };
+    if (settleOn) {
+        settled_.assign(n, 0);
+        for (int i = 0; i < n; ++i) settled_[i] = calm_[i] >= cfg_.settleSteps;
+    }
+    auto isSettled = [&](int i) { return settleOn && settled_[i]; };
     // the inertial guess (pass f: per particle, in parts)
     forParts(n, [&](int i) {
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
@@ -292,16 +300,22 @@ void Solver::step() {
         x_[i] = project(x_[i] + v_[i] * dt);
     });
     y_ = x_;
-    if (warm) // (pass i) the warm start: the iterate begins where the last step's solve moved the particle off its guess
+    if (warm) { // (pass i) the warm start: the iterate begins where the last step's solve moved the particle off its guess
+        const float g2 = dot(cfg_.gravity, cfg_.gravity), gl = std::sqrt(g2);
+        const Vec3 up = gl > 0.f ? cfg_.gravity * (-1.f / gl) : Vec3{ 0, 0, 1 };
         forParts(n, [&](int i) {
-            if (!isAsleep(i)) x_[i] = project(y_[i] + corr_[i]);
+            if (isAsleep(i)) return;
+            Vec3 c = corr_[i];
+            if (cfg_.warmStart == 2) c = up * std::clamp(dot(c, up), 0.f, gl * dt * dt);
+            x_[i] = project(y_[i] + c);
         });
+    }
     rho_.assign(n, 0.f);
     c_.assign(n, 0.f);
     cp_.assign(n, 1.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
     xn_.resize(n);
-    const bool damp = cfg_.paperDamp;
+    const bool damp = cfg_.paperDamp || settleOn;
     if (damp) xs_.resize(n);
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
@@ -406,7 +420,8 @@ void Solver::step() {
                     row(gradW(d, dot(d, d)) * -gradScale_ * cp_[j], c_[j]); // grad_xi C_j = C' (m / rho) grad_xi W
                 });
             }
-            const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
+            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : cfg_.epsRel;
+            const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + epsRel * hRef_ / 3.f + 1e-12f;
             // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
             auto solve = [&](Vec3 gg, float dl) -> Vec3 {
                 if (gg.x == 0.f && gg.y == 0.f && gg.z == 0.f) return { 0, 0, 0 };
@@ -422,11 +437,13 @@ void Solver::step() {
                 return st;
             };
             Vec3 gm = g;
-            if (cfg_.inertia) gm = gm + (x_[i] - y_[i]) * (cfg_.epsRel * hRef_ / 3.f);
+            if (cfg_.inertia) gm = gm + (x_[i] - y_[i]) * (epsRel * hRef_ / 3.f);
             const Vec3 st = solve(gm, dl0);
             xn_[i] = (st.x == 0.f && st.y == 0.f && st.z == 0.f) ? x_[i] : project(x_[i] - st);
-            if (damp && last) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
-                const float kStar = cfg_.dampStarRel * hRef_;
+            const bool dampI = cfg_.paperDamp || isSettled(i);
+            if (damp && last && !dampI) xs_[i] = xn_[i]; // no damping: x* = x
+            if (damp && last && dampI) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
+                const float kStar = (isSettled(i) && !cfg_.paperDamp ? cfg_.settleDampStar : cfg_.dampStarRel) * hRef_;
                 const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
                 xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
             }
@@ -458,7 +475,7 @@ void Solver::step() {
     });
     lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
-    if (cfg_.xsph > 0.f && n > 0) {
+    if ((cfg_.xsph > 0.f || settleOn) && n > 0) {
         if (!useSkin) {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
@@ -471,15 +488,27 @@ void Solver::step() {
                     const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
                     dv = dv + (v_[j] - v_[i]) * w;
                 });
-                vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * cfg_.xsph;
+                vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * (isSettled(i) ? cfg_.settleXsph : cfg_.xsph);
             }
         });
         v_.swap(vn_);
         lap(&StepProf::msXsph);
     }
     // (pass i) the sleep counters (Jacobi: reads sleep_ and v_, writes sleepN_): a neighbour faster than wakeV wakes
+    if (settleOn && n > 0) { // (pass i) the settle counters, the same way with settleV
+        const float cv2 = cfg_.settleV * cfg_.settleV;
+        calmN_.resize(n);
+        forRanges(n, [&](int p, int a, int e) {
+            for (int i = a; i < e; ++i) {
+                bool calm = dot(v_[i], v_[i]) < cv2;
+                forNbrs(p, i, [&](int j, Vec3) { calm = calm && dot(v_[j], v_[j]) < cv2; });
+                calmN_[i] = calm ? (uint16_t)std::min(calm_[i] + 1, 65535) : (uint16_t)0;
+            }
+        });
+        calm_.swap(calmN_);
+    }
     if (sleepOn && n > 0) {
-        if (!useSkin && !(cfg_.xsph > 0.f)) grid_.Build(x_);
+        if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) grid_.Build(x_);
         sleepN_.resize(n);
         const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
         forRanges(n, [&](int p, int a, int e) {
@@ -501,12 +530,14 @@ void Solver::step() {
             x_[w] = x_[i]; v_[w] = v_[i]; rho_[w] = rho_[i];
             if (warm) corr_[w] = corr_[i];
             if (sleepOn) sleep_[w] = sleep_[i];
+            if (settleOn) calm_[w] = calm_[i];
         }
         ++w;
     }
     x_.resize(w); v_.resize(w); rho_.resize(w);
     if (warm) corr_.resize(w);
     if (sleepOn) sleep_.resize(w);
+    if (settleOn) calm_.resize(w);
     lap(&StepProf::msCompact);
     if (prof_) {
         ++prof_->steps;
@@ -531,6 +562,13 @@ int Solver::sleeping() const {
     int k = 0;
     if (cfg_.sleepSteps > 0)
         for (uint16_t c : sleep_) k += c >= cfg_.sleepSteps;
+    return k;
+}
+
+int Solver::settled() const {
+    int k = 0;
+    if (cfg_.settleSteps > 0)
+        for (uint16_t c : calm_) k += c >= cfg_.settleSteps;
     return k;
 }
 
