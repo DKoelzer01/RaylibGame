@@ -75,6 +75,12 @@ struct SolverConfig {
     // aligned with the particle, linearly interpolated in kWallTab bins); 1 the continuous boundary volume of a
     // half-space (an analytic, smooth function of the distance only, Koschier & Bender 2017 style; wallRho)
     int wallModel = 0;
+    // (pass h) the wall's constraint gradient with the kernel gradient the fluid's neighbours use (spiky unless gradPoly6):
+    // false = the poly6 derivative of the wall density (pass e), so at a floor the wall and the fluid push with different
+    // kernels and a lattice particle there has a net gradient although its density is rhoRest
+    bool wallGradMatch = false;
+    bool wallEdges = false;      // (pass h) take the doubly counted ghosts of an edge (two planes) out, the corner's back in
+    bool wallBuriedSkip = false; // (pass h) with an SDF: a box or solid-cell face whose nearest point is in the ground adds nothing
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -152,7 +158,8 @@ private:
     int64_t stepNo_ = 0;
     float rhoRest_ = kRho0, gradScale_ = 1.f, hRef_ = 0.f;
     static constexpr int kWallTab = 256;
-    float wallG_[kWallTab + 1] = {};    // ghost density at distance d = kRadius * k / kWallTab from a plane
+    float wallG_[kWallTab + 1] = {};
+    float wallGs_[kWallTab + 1] = {};   // (pass h) the ghosts' constraint gradient along the normal (the fluid's kernel)    // ghost density at distance d = kRadius * k / kWallTab from a plane
     int64_t added_ = 0, removed_ = 0;
 };
 

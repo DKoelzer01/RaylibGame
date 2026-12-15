@@ -255,19 +255,41 @@ TEST(IpbfSolver, FloorJitterStudy) {
             std::printf("\n");
         }
     }
-    struct V { const char* what; int nx, ny, depth; int model; float cs; int it; };
-    const V vs[] = { { "4x4x3 table, clamp 0.02", 4, 4, 3, 0, 0.02f, 2 },
-                     { "4x4x3 continuous, clamp 0.02", 4, 4, 3, 1, 0.02f, 2 },
-                     { "2x2x3 table, clamp 0.02", 2, 2, 3, 0, 0.02f, 2 },
-                     { "4x4x1 table, clamp 0.02", 4, 4, 1, 0, 0.02f, 2 },
-                     { "2x2x1 continuous, clamp 0.02", 2, 2, 1, 1, 0.02f, 2 },
-                     { "4x4x3 table, clamp 0.02, 3 iterations", 4, 4, 3, 0, 0.02f, 3 },
-                     { "4x4x3 continuous, defaults (hard clamp)", 4, 4, 3, 1, 0.f, 2 } };
+    // the constraint gradient (z) of a floor particle of the frozen lattice at its seed: fluid (spiky) + wall, / rhoRest
+    for (int m = 0; m < 2; ++m) {
+        SolverConfig c;
+        c.wallGradMatch = m == 1;
+        const Solver s(Tank(4, 4, 4), c);
+        const Vec3 home{ 2.125f, 2.125f, 0.125f };
+        Vec3 g{ 0, 0, 0 }, gw;
+        for (float z = kSpacing / 2; z < 3.f; z += kSpacing)
+            for (float y = kSpacing / 2; y < 4.f; y += kSpacing)
+                for (float x = kSpacing / 2; x < 4.f; x += kSpacing) {
+                    const Vec3 d = Vec3{ x, y, z } - home;
+                    if (dot(d, d) < 1e-8f) continue;
+                    g = g - KernelGradW(d, dot(d, d)) * kMass;
+                }
+        s.wallDensityAt(home, &gw);
+        std::printf("[ ipbf probe ] floor particle at its seed, wall gradient %s: d rho/dz fluid %+.3f wall %+.3f total %+.3f /m "
+                    "(x 1/rhoRest; 0 = no net push at rest)\n", m ? "matched (spiky ghosts)" : "poly6 (pass e)",
+                    g.z / s.restDensity(), gw.z / s.restDensity(), (g.z + gw.z) / s.restDensity());
+    }
+    struct V { const char* what; int nx, ny, depth; int model; float cs; bool match, edges; bool p6; };
+    const V vs[] = { { "4x4x3 table, clamp 0.02", 4, 4, 3, 0, 0.02f, false, false, false },
+                     { "4x4x3 table matched, clamp 0.02", 4, 4, 3, 0, 0.02f, true, false, false },
+                     { "4x4x3 table matched+edges, clamp 0.02", 4, 4, 3, 0, 0.02f, true, true, false },
+                     { "4x4x1 table matched+edges, clamp 0.02", 4, 4, 1, 0, 0.02f, true, true, false },
+                     { "2x2x1 table matched+edges, clamp 0.02", 2, 2, 1, 0, 0.02f, true, true, false },
+                     { "4x4x3 continuous matched, clamp 0.02", 4, 4, 3, 1, 0.02f, true, false, false },
+                     { "4x4x3 table matched+edges, hard clamp", 4, 4, 3, 0, 0.f, true, true, false },
+                     { "4x4x3 table gradPoly6+edges, clamp 0.02", 4, 4, 3, 0, 0.02f, false, true, true } };
     for (const V& v : vs) {
         SolverConfig c;
         c.wallModel = v.model;
         c.clampSoft = v.cs;
-        c.iterations = v.it;
+        c.wallGradMatch = v.match;
+        c.wallEdges = v.edges;
+        c.gradPoly6 = v.p6;
         Profile(v.what, c, v.nx, v.ny, v.depth);
     }
 }
@@ -284,9 +306,13 @@ TEST(IpbfTerrain, ContactTailWhere) {
         for (int i = 0; i < 9; ++i) hf.h.push_back(i >= 3 ? 0.12f * (i - 3) + 0.02f * j : 0.02f * j);
     Domain d = SceneE::Make();
     d.sdf = MakeHeightfieldSdf(hf);
-    for (int model = 0; model < 2; ++model) {
+    const char* names[4] = { "table (pass g)", "table + buried-face skip", "table + skip + matched + edges",
+                             "continuous + skip + matched + edges" };
+    for (int model = 0; model < 4; ++model) {
         SolverConfig c;
-        c.wallModel = model;
+        c.wallModel = model == 3 ? 1 : 0;
+        c.wallBuriedSkip = model >= 1;
+        c.wallGradMatch = c.wallEdges = model >= 2;
         Solver s(d, c);
         s.setJobs(&js4);
         Vec3 n;
@@ -320,7 +346,7 @@ TEST(IpbfTerrain, ContactTailWhere) {
             if (tail) { ++byX[xb]; side += sd; ++byFrac[fb]; shallow += kv.second.count <= 2; }
         }
         std::printf("[ ipbf tail ] %s: %d columns, lowest particle above the bed: median %.3f m p95 %.3f m max %.3f m "
-                    "(%.2f / %.2f spacings), over 1 spacing %.1f%%\n", model ? "continuous" : "table", g.columns, g.median,
+                    "(%.2f / %.2f spacings), over 1 spacing %.1f%%\n", names[model], g.columns, g.median,
                     g.p95, g.max, g.median / kSpacing, g.p95 / kSpacing, 100.f * g.overOne);
         std::printf("[ ipbf tail ]   tail columns (>= p95) by x 3-4..7-8 m: %d/%d %d/%d %d/%d %d/%d %d/%d; by a side wall %d/%d; "
                     "by bed height mod s in quarters: %d/%d %d/%d %d/%d %d/%d; tail columns with <= 2 particles (shoreline) %d\n",

@@ -61,6 +61,17 @@ Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
                     g += KernelW((float)((a * a + b * b) * (double)kSpacing * kSpacing + z * z));
                 }
         wallG_[t] = (float)(kMass * g);
+        // (pass h) the same ghosts' constraint gradient along the plane's normal with the kernel gradient the fluid uses
+        // (spiky by default): d rho / d d as Gauss-Newton sees the fluid's own neighbours
+        double gs = 0;
+        for (int m = 0; m < 3; ++m)
+            for (int b = -2; b <= 2; ++b)
+                for (int a = -2; a <= 2; ++a) {
+                    const float z = (float)(d + kSpacing * (0.5 + m));
+                    const Vec3 dv{ a * kSpacing, b * kSpacing, -z };
+                    gs -= gradW(dv, dot(dv, dv)).z; // grad_xi W(xi - ghost) . n = -gradW(ghost - xi) . n
+                }
+        wallGs_[t] = (float)(kMass * gs);
     }
 }
 
@@ -76,12 +87,18 @@ float Solver::wallRho(float d, float* dRho) const {
         const float prim = u * (1.f + u2 * (-4.f / 3.f + u2 * (6.f / 5.f + u2 * (-4.f / 7.f + u2 * (1.f / 9.f)))));
         const float w = 1.f - u2, w2 = w * w;
         *dRho = -rhoRest_ * (315.f / 256.f) * (w2 * w2) * (1.f / kRadius);
+        if (cfg_.wallGradMatch && !cfg_.gradPoly6) { // the spiky kernel's integral over the plane at d: 30 / h^6 (h (h-d)^4 / 4 - (h-d)^5 / 5)
+            const float e = kRadius - std::min(d, kRadius), e4 = e * e * e * e;
+            constexpr float h6 = kRadius * kRadius * kRadius * kRadius * kRadius * kRadius;
+            *dRho = -rhoRest_ * (30.f / h6) * (kRadius * e4 * 0.25f - e4 * e * 0.2f);
+        }
         return rhoRest_ * (315.f / 256.f) * (128.f / 315.f - prim);
     }
     const float u = d / kRadius * kWallTab;
     const int t = std::min((int)u, kWallTab - 1);
     const float f = u - t;
-    *dRho = (wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius);
+    if (cfg_.wallGradMatch) *dRho = wallGs_[t] + (wallGs_[t + 1] - wallGs_[t]) * f;
+    else *dRho = (wallG_[t + 1] - wallG_[t]) * (kWallTab / kRadius);
     return wallG_[t] + (wallG_[t + 1] - wallG_[t]) * f;
 }
 
@@ -92,8 +109,19 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
               k = std::clamp((int)std::floor(p.z), 0, dom_.nz - 1);
     float rho = 0.f;
     // a plane at distance d with the fluid on the side of unit normal n (axis a, sign sg)
+    // (pass h) the planes found, for the edge and corner terms
+    int np = 0, pa[6];
+    float pd[6], ps[6];
     auto plane = [&](float d, int a, float sg) {
         if (!(d < kRadius)) return;
+        if (cfg_.wallBuriedSkip && dom_.sdf) { // a box face under the terrain surface is not a boundary of the fluid
+            Vec3 foot = p, nn;
+            const float c = sg > 0.f ? (a == 0 ? (float)i : a == 1 ? (float)j : (float)k)
+                                     : (a == 0 ? (float)i + 1 : a == 1 ? (float)j + 1 : (float)k + 1);
+            if (a == 0) foot.x = c; else if (a == 1) foot.y = c; else foot.z = c;
+            if (dom_.sdf(foot, &nn) < 0.f) return;
+        }
+        pa[np] = a; pd[np] = std::max(d, 0.f); ps[np] = sg; ++np;
         float dr = 0.f;
         rho += wallRho(d, &dr);
         const float dg = dr * sg; // d rho / d p along the axis
@@ -107,6 +135,42 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
     if (j == dom_.ny - 1 || dom_.isSolid(i, j + 1, k)) plane(1.f - fy, 1, -1.f);
     if (k == 0 || dom_.isSolid(i, j, k - 1)) plane(fz, 2, 1.f);
     if (k == dom_.nz - 1 || dom_.isSolid(i, j, k + 1)) plane(1.f - fz, 2, -1.f);
+    if (cfg_.wallEdges && np >= 2) {
+        // (pass h) two planes on different axes both add the ghosts of the quadrant behind both (an edge): take that
+        // quadrant's ghosts out once; three planes (a corner) take each quadrant out, so the octant goes back in once
+        // (inclusion-exclusion over the planes' ghost lattices, so a lattice seeded into an edge or corner sums rhoRest)
+        auto ghosts = [&](int q0, int q1, int q2, float sign) {
+            const int qs[3] = { q0, q1, q2 };
+            const int nq = q2 >= 0 ? 3 : 2;
+            int free = 3; // the axis no plane of the set has: the ghosts are laterally aligned with p along it
+            bool used[3] = { false, false, false };
+            for (int r = 0; r < nq; ++r) used[pa[qs[r]]] = true;
+            for (int ax = 0; ax < 3; ++ax) if (!used[ax]) free = ax;
+            const int mMax = 1, cMin = free < 3 ? -2 : 0, cMax = free < 3 ? 2 : 0;
+            for (int m0 = 0; m0 <= mMax; ++m0)
+                for (int m1 = 0; m1 <= mMax; ++m1)
+                    for (int m2 = 0; m2 <= (nq == 3 ? mMax : 0); ++m2)
+                        for (int cc = cMin; cc <= cMax; ++cc) {
+                            float off[3] = { 0, 0, 0 };
+                            const int ms[3] = { m0, m1, m2 };
+                            for (int r = 0; r < nq; ++r)
+                                off[pa[qs[r]]] = -ps[qs[r]] * (pd[qs[r]] + kSpacing * (0.5f + ms[r]));
+                            if (free < 3) off[free] = cc * kSpacing;
+                            const Vec3 dv{ off[0], off[1], off[2] };
+                            const float r2 = dot(dv, dv);
+                            if (r2 >= kRadius * kRadius) continue;
+                            rho += sign * kMass * KernelW(r2);
+                            *grad = *grad - gradW(dv, r2) * (sign * kMass);
+                        }
+        };
+        for (int a = 0; a < np; ++a)
+            for (int b = a + 1; b < np; ++b)
+                if (pa[a] != pa[b]) ghosts(a, b, -1, -1.f);
+        for (int a = 0; a < np; ++a)
+            for (int b = a + 1; b < np; ++b)
+                for (int c = b + 1; c < np; ++c)
+                    if (pa[a] != pa[b] && pa[a] != pa[c] && pa[b] != pa[c]) ghosts(a, b, c, 1.f);
+    }
     if (dom_.sdf) { // (pass f) the terrain surface: the same frozen lattice, along the SDF's normal
         Vec3 n{ 0, 0, 1 };
         float d = dom_.sdf(p, &n);
