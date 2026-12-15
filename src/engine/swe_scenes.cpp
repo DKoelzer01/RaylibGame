@@ -19,6 +19,122 @@
 // footprint showing its top water; below it the side view of the box's middle row) plus contact.png (16 frames).
 // Scenes A-D (seed 42's reach from the planet field) need the game's terrain and belong in a game-side bench; the
 // harness here takes any Grid/Cells pair.
+
+#include "swe_scenes.h"
+
+#include <algorithm>
+
+namespace swe {
+namespace {
+Config Cfg2(int nx, int ny) {
+    Config c;
+    c.nx = nx; c.ny = ny; c.cellMm = 1000;
+    return c;
+}
+Config3 Cfg3(int nx, int ny, int nz) {
+    Config3 c;
+    c.nx = nx; c.ny = ny; c.nz = nz; c.cellMm = 1000;
+    return c;
+}
+void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
+    for (int j = oy; j < oy + ny; ++j)
+        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+}
+} // namespace
+
+static std::unique_ptr<SceneRig> MakeSceneE() {
+    Config c2 = Cfg2(60, 12);
+    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
+    auto sc = std::make_unique<SceneRig>("E-waterfall", c2, Cfg3(8, 12, 14), 20, 0, 240);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 60; ++i) sc->g.setBedUm(i, j, i < 20 ? 10000000 : i >= 54 ? 1000000 : 0); // a sill holds the pool
+    BlockOut(sc->g, 20, 0, 8, 12);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 10; ++k) sc->c.setSolid(i, j, k, true);
+    sc->s.autoPorts(true, false);
+    sc->g.fillToLevelUm(1400000);                                // the pool up to its sill's normal flow depth
+    for (int j = 0; j < 12; ++j) sc->g.setSourceMm3s(0, j, 250000000); // 3 m^3/s over the river's width
+    return sc;
+}
+
+static std::unique_ptr<SceneRig> MakeSceneF() {
+    Config c2 = Cfg2(70, 8);
+    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
+    auto sc = std::make_unique<SceneRig>("F-river-into-cave", c2, Cfg3(10, 8, 6), 25, 0, 960);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 70; ++i) sc->g.setBedUm(i, j, 3000000);
+    BlockOut(sc->g, 25, 0, 10, 8);
+    Cells& c = sc->c;
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 3; ++k) {
+                bool chamber = i >= 1 && i <= 8 && j >= 1 && j <= 6 && k <= 1;
+                bool hole = (i == 2 || i == 3) && (j == 3 || j == 4) && k == 2;
+                if (!chamber && !hole) c.setSolid(i, j, k, true);
+            }
+    sc->s.autoPorts(true, false);
+    for (int j = 0; j < 8; ++j) sc->g.setSourceMm3s(0, j, 125000000); // 1 m^3/s
+    return sc;
+}
+
+static std::unique_ptr<SceneRig> MakeSceneG() {
+    auto sc = std::make_unique<SceneRig>("G-two-storey-flood", Cfg2(40, 30), Cfg3(10, 10, 8), 15, 10, 400);
+    BlockOut(sc->g, 15, 10, 10, 10);
+    Cells& c = sc->c;
+    for (int k = 0; k < 8; ++k)
+        for (int j = 0; j < 10; ++j)
+            for (int i = 0; i < 10; ++i) {
+                bool wall = i == 0 || i == 9 || j == 0 || j == 9;
+                bool door = i == 0 && (j == 4 || j == 5) && k <= 1;
+                bool window = i == 9 && (j == 3 || j == 6) && (k == 4 || k == 5);
+                bool slab = k == 3 && !((i == 6 || i == 7) && (j == 6 || j == 7));
+                if ((wall && !door && !window) || slab || k == 7) c.setSolid(i, j, k, true);
+            }
+    sc->s.autoPorts(true, false);
+    for (int j = 13; j < 18; ++j) sc->g.setSourceMm3s(1, j, 6000000000ll); // 30 m^3/s at the west edge
+    return sc;
+}
+
+static std::unique_ptr<SceneRig> MakeSceneH() {
+    auto sc = std::make_unique<SceneRig>("H-u-bend", Cfg2(40, 8), Cfg3(10, 8, 6), 15, 0, 300);
+    BlockOut(sc->g, 15, 0, 10, 8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 2; i < 8; ++i)
+            for (int k = 1; k < 6; ++k) sc->c.setSolid(i, j, k, true);
+    sc->s.autoPorts(true, false);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 40; ++i) {
+            if (i >= 15 && i < 25) continue;
+            sc->g.setDepthUm(i, j, i < 15 ? 4000000 : 1000000);
+        }
+    for (int j = 0; j < 8; ++j)                                  // the box: open columns at the pools' levels, tunnel full
+        for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 6; ++k) {
+                if (sc->c.solid(i, j, k)) continue;
+                int64_t lvl = i < 2 ? 4000000 : 1000000, z = sc->c.floorUm(k);
+                sc->c.setFillUm(i, j, k, (int32_t)std::clamp<int64_t>(lvl - z, 0, sc->c.capUm()));
+            }
+    return sc;
+}
+
+std::unique_ptr<SceneRig> MakeScene(char id) {
+    switch (id) {
+    case 'E': return MakeSceneE();
+    case 'F': return MakeSceneF();
+    case 'G': return MakeSceneG();
+    case 'H': return MakeSceneH();
+    default: return nullptr;
+    }
+}
+
+void SceneEvents(SceneRig& sc, char id, int tick) {
+    if (id == 'G' && tick == 200 * 40)
+        for (int j = 13; j < 18; ++j) sc.g.setSourceMm3s(1, j, 0); // stop at ~5.2 m and let it settle
+}
+
+} // namespace swe
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "swe3d.h"
 #include "jobsystem.h"
@@ -137,13 +253,14 @@ constexpr uint32_t kRock = 0x4a3a2c, kAir = 0xd8e4ec;
 
 // ---- The scene harness ----
 struct Scene {
-    std::string name;
-    Grid g;
-    Cells c;
-    Coupled s;
+    std::unique_ptr<SceneRig> rig; // the set-up (swe_scenes.h, shared with the game's debug view)
+    std::string& name;
+    Grid& g;
+    Cells& c;
+    Coupled& s;
     int ox, oy;
-    Scene(const char* n, const Config& c2, const Config3& c3, int ox_, int oy_)
-        : name(n), g(c2), c(c3), s(g, c, ox_, oy_), ox(ox_), oy(oy_) {}
+    explicit Scene(std::unique_ptr<SceneRig> r)
+        : rig(std::move(r)), name(rig->name), g(rig->g), c(rig->c), s(rig->s), ox(rig->ox), oy(rig->oy) {}
     // metrics over the run
     int64_t worstLedger = 0;
     int64_t worstStepUm = 0;     // the instantaneous seam step, worst over the measured window (slosh included)
@@ -396,20 +513,6 @@ template <class F> void RunScene(Scene& sc, double seconds, double stepFromS, F&
     if (fr) fr->contact();
 }
 
-Config Cfg2(int nx, int ny) {
-    Config c;
-    c.nx = nx; c.ny = ny; c.cellMm = 1000;
-    return c;
-}
-Config3 Cfg3(int nx, int ny, int nz) {
-    Config3 c;
-    c.nx = nx; c.ny = ny; c.nz = nz; c.cellMm = 1000;
-    return c;
-}
-void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
-    for (int j = oy; j < oy + ny; ++j)
-        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
-}
 double Sec(const Scene& sc) { return sc.g.timeUs() * 1e-6; }
 double Mm(int64_t um) { return um * 1e-3; }
 
@@ -417,21 +520,7 @@ double Mm(int64_t um) { return um * 1e-3; }
 // 2D: an upper river (bed 10 m, x 0..19) and a plunge pool (bed 0, x 28..53, held by a 1 m sill at x 54..59 with a
 // Manning outflow east), 12 m wide. The box
 // (x 20..27, 14 m tall) holds the cliff: rock below 10 m for its first 3 columns, then a 10 m drop to the floor.
-std::unique_ptr<Scene> SceneE() {
-    Config c2 = Cfg2(60, 12);
-    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
-    auto sc = std::make_unique<Scene>("E-waterfall", c2, Cfg3(8, 12, 14), 20, 0);
-    for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 60; ++i) sc->g.setBedUm(i, j, i < 20 ? 10000000 : i >= 54 ? 1000000 : 0); // a sill holds the pool
-    BlockOut(sc->g, 20, 0, 8, 12);
-    for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 3; ++i)
-            for (int k = 0; k < 10; ++k) sc->c.setSolid(i, j, k, true);
-    sc->s.autoPorts(true, false);
-    sc->g.fillToLevelUm(1400000);                                // the pool up to its sill's normal flow depth
-    for (int j = 0; j < 12; ++j) sc->g.setSourceMm3s(0, j, 250000000); // 3 m^3/s over the river's width
-    return sc;
-}
+std::unique_ptr<Scene> SceneE() { return std::make_unique<Scene>(MakeScene('E')); }
 
 TEST(SweScenes, E_WaterfallIntoPool) {
     auto sc = SceneE();
@@ -482,25 +571,7 @@ TEST(SweScenes, E_WaterfallIntoPool) {
 // sinkhole at x 27-28 over a sealed chamber (layers 0-1 of x 26..33, rock between the chamber and the bed above it).
 // The river pours in, fills the chamber, then flows on over the full sinkhole (outflow and step
 // averaged over 560-960 s: the 70 m flat channel keeps a seiche of ~80 s period that a 40 s window does not average out).
-std::unique_ptr<Scene> SceneF() {
-    Config c2 = Cfg2(70, 8);
-    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
-    auto sc = std::make_unique<Scene>("F-river-into-cave", c2, Cfg3(10, 8, 6), 25, 0);
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 70; ++i) sc->g.setBedUm(i, j, 3000000);
-    BlockOut(sc->g, 25, 0, 10, 8);
-    Cells& c = sc->c;
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 10; ++i)
-            for (int k = 0; k < 3; ++k) {
-                bool chamber = i >= 1 && i <= 8 && j >= 1 && j <= 6 && k <= 1;
-                bool hole = (i == 2 || i == 3) && (j == 3 || j == 4) && k == 2;
-                if (!chamber && !hole) c.setSolid(i, j, k, true);
-            }
-    sc->s.autoPorts(true, false);
-    for (int j = 0; j < 8; ++j) sc->g.setSourceMm3s(0, j, 125000000); // 1 m^3/s
-    return sc;
-}
+std::unique_ptr<Scene> SceneF() { return std::make_unique<Scene>(MakeScene('F')); }
 
 TEST(SweScenes, F_RiverIntoCave) {
     auto sc = SceneF();
@@ -569,23 +640,7 @@ TEST(SweScenes, F_RiverIntoCave) {
 // 2D: a 40 x 30 floodplain (bed 0) with a source raising it; the box (x 15..24, y 10..19, 8 tall) is a building:
 // outer walls (rock) with a 2 m door on the west at ground level and 1 m windows on the east at 4-5 m; a floor slab
 // at layer 3 with a 2 x 2 stairwell; roof at layer 7. The flood rises to ~5.5 m; inside it must meet the outside level.
-std::unique_ptr<Scene> SceneG() {
-    auto sc = std::make_unique<Scene>("G-two-storey-flood", Cfg2(40, 30), Cfg3(10, 10, 8), 15, 10);
-    BlockOut(sc->g, 15, 10, 10, 10);
-    Cells& c = sc->c;
-    for (int k = 0; k < 8; ++k)
-        for (int j = 0; j < 10; ++j)
-            for (int i = 0; i < 10; ++i) {
-                bool wall = i == 0 || i == 9 || j == 0 || j == 9;
-                bool door = i == 0 && (j == 4 || j == 5) && k <= 1;
-                bool window = i == 9 && (j == 3 || j == 6) && (k == 4 || k == 5);
-                bool slab = k == 3 && !((i == 6 || i == 7) && (j == 6 || j == 7));
-                if ((wall && !door && !window) || slab || k == 7) c.setSolid(i, j, k, true);
-            }
-    sc->s.autoPorts(true, false);
-    for (int j = 13; j < 18; ++j) sc->g.setSourceMm3s(1, j, 6000000000ll); // 30 m^3/s at the west edge
-    return sc;
-}
+std::unique_ptr<Scene> SceneG() { return std::make_unique<Scene>(MakeScene('G')); }
 
 TEST(SweScenes, G_TwoStoreyFlood) {
     auto sc = SceneG();
@@ -604,7 +659,7 @@ TEST(SweScenes, G_TwoStoreyFlood) {
     double outSum = 0, upSum = 0;
     int nAvg = 0;
     RunScene(*sc, 400, 240, [&](int t) {
-        if (t == 200 * 40) for (int j = 13; j < 18; ++j) sc->g.setSourceMm3s(1, j, 0);        // stop at ~5.2 m and let it settle
+        SceneEvents(*sc->rig, 'G', t);                                // stops the flood at 200 s (~5.2 m) to settle
         if (t > 240 * 40) { outSum += outsideMean(); upSum += BoxVolumeLevel(sc->c, 3, 6) * 1e-6; ++nAvg; }
         if (dbg && t >= 200 * 40 && t % 80 == 0)
             std::printf("  G %5.1f s: out(5,5) %.4f mean %.4f door2D %.4f win2D %.4f | ground %.4f up %.4f win3D %.4f "
@@ -629,27 +684,7 @@ TEST(SweScenes, G_TwoStoreyFlood) {
 // ---- H: a U-bend between two pools ----
 // 2D: 40 x 8, bed 0; west pool (x < 15) at 4 m, east pool (x > 24) at 1 m. The box (x 15..24, 6 tall) is a rock
 // wall above a 1 m tunnel (layer 0) for x 17..22: the pools meet through the tunnel. Final level from the volume.
-std::unique_ptr<Scene> SceneH() {
-    auto sc = std::make_unique<Scene>("H-u-bend", Cfg2(40, 8), Cfg3(10, 8, 6), 15, 0);
-    BlockOut(sc->g, 15, 0, 10, 8);
-    for (int j = 0; j < 8; ++j)
-        for (int i = 2; i < 8; ++i)
-            for (int k = 1; k < 6; ++k) sc->c.setSolid(i, j, k, true);
-    sc->s.autoPorts(true, false);
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 40; ++i) {
-            if (i >= 15 && i < 25) continue;
-            sc->g.setDepthUm(i, j, i < 15 ? 4000000 : 1000000);
-        }
-    for (int j = 0; j < 8; ++j)                                  // the box: open columns at the pools' levels, tunnel full
-        for (int i = 0; i < 10; ++i)
-            for (int k = 0; k < 6; ++k) {
-                if (sc->c.solid(i, j, k)) continue;
-                int64_t lvl = i < 2 ? 4000000 : 1000000, z = sc->c.floorUm(k);
-                sc->c.setFillUm(i, j, k, (int32_t)std::clamp<int64_t>(lvl - z, 0, sc->c.capUm()));
-            }
-    return sc;
-}
+std::unique_ptr<Scene> SceneH() { return std::make_unique<Scene>(MakeScene('H')); }
 
 TEST(SweScenes, H_UBendBetweenPools) {
     auto sc = SceneH();
