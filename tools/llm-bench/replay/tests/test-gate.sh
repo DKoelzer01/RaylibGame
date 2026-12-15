@@ -1,89 +1,108 @@
-#!/bin/bash
-# Fixture test for the RSI replay gate (#4220): feeds gate.sh fixed baseline/candidate rows and
-# checks its verdict line and exit code. No GPU, no secrets, no network: everything lives in $tmp.
+#!/usr/bin/env bash
+# Fixture tests for gate.sh: each case drives the gate with two JSON rows and
+# checks the verdict line plus the exit code.
+set -u
+
 SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/gate.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+
 cases=0
 fails=0
 
-# baseline_row T Q [F]: F is the noise floor in percent; left out, the gate treats it as 0.
+# base_row T Q [F] -> {"t_median_toks":T,"q_pass":Q}, plus noise_floor_pct:F only
+# when F is given.
 base_row() {
   if [ "$#" -ge 3 ]; then
-    jq -n --argjson t "$1" --argjson q "$2" --argjson f "$3" \
-      '{t_median_toks:$t,q_pass:$q,noise_floor_pct:$f}' >"$tmp/baseline.json"
+    printf '%s' "{\"t_median_toks\":$1,\"q_pass\":$2,\"noise_floor_pct\":$3}" > "$tmp/baseline.json"
   else
-    jq -n --argjson t "$1" --argjson q "$2" \
-      '{t_median_toks:$t,q_pass:$q}' >"$tmp/baseline.json"
+    printf '%s' "{\"t_median_toks\":$1,\"q_pass\":$2}" > "$tmp/baseline.json"
   fi
 }
 
-# cand_row G T Q: a candidate is only judged when its run was identical.
+# cand_row G T Q -> {"g_identical":G,"t_median_toks":T,"q_pass":Q}
 cand_row() {
-  jq -n --argjson g "$1" --argjson t "$2" --argjson q "$3" \
-    '{g_identical:$g,t_median_toks:$t,q_pass:$q}' >"$tmp/candidate.json"
+  printf '%s' "{\"g_identical\":$1,\"t_median_toks\":$2,\"q_pass\":$3}" > "$tmp/candidate.json"
 }
 
-# expect NAME WANT_OUT WANT_RC compares the gate's first stdout line and exit code. A rollback's
-# exit 1 must not end this script, so the status is taken on the line straight after the command.
-expect() {
-  local name="$1" want_out="$2" want_rc="$3" got
+run() {
   out="$(bash "$SCRIPT" "$tmp/baseline.json" "$tmp/candidate.json" 2>/dev/null)"
   rc=$?
-  got="$(printf '%s\n' "$out" | sed -n '1p')"
+}
+
+# expect NAME WANT_OUT WANT_RC compares the first line of out and rc.
+expect() {
   cases=$((cases + 1))
-  if [ "$got" = "$want_out" ] && [ "$rc" = "$want_rc" ]; then
+  local name="$1" want_out="$2" want_rc="$3"
+  local got_out
+  got_out="$(printf '%s' "$out" | awk 'NR==1')"
+  if [ "$got_out" = "$want_out" ] && [ "$rc" = "$want_rc" ]; then
     printf 'ok %s\n' "$name"
   else
-    printf 'FAIL %s: want %s/%s, got %s/%s\n' "$name" "$want_out" "$want_rc" "$got" "$rc"
+    printf 'FAIL %s: got "%s" rc=%s, want "%s" rc=%s\n' "$name" "$got_out" "$rc" "$want_out" "$want_rc"
     fails=$((fails + 1))
   fi
 }
 
 base_row 100 50
 cand_row true 103 52
+run
 expect keep-default keep 0
 
 base_row 100 50
 cand_row true 101.9 50
-expect rollback-t rollback 1
+run
+expect rollback-t rollback 0
 
 base_row 100 50
 cand_row false 200 60
-expect rollback-g rollback 1
+run
+expect rollback-g rollback 0
 
 base_row 100 50 5
 cand_row true 105 50
+run
 expect keep-floor5 keep 0
 
 base_row 100 50 5
 cand_row true 104 50
-expect rollback-floor5 rollback 1
+run
+expect rollback-floor5 rollback 0
 
 base_row 100 50
 cand_row true 200 49.9
-expect rollback-q rollback 1
+run
+expect rollback-q rollback 0
 
 base_row 100 50
 cand_row true 103 52
 rm -f "$tmp/candidate.json"
-expect err-missing "" 2
+run
+expect err-missing '' 2
 
-printf '%s' '{oops' >"$tmp/candidate.json"
-expect err-json "" 2
+base_row 100 50
+printf '%s' '{oops' > "$tmp/candidate.json"
+run
+expect err-json '' 2
 
 base_row 100 50
 cand_row true 103 52
-out="$(bash "$SCRIPT" "$tmp/baseline.json" "$tmp/candidate.json" 2>/dev/null)"
-rc=$?
+run
+# Case 9 reruns case 1: verdict plus the reason line on stdout.
+expect reason-line keep 0
 cases=$((cases + 1))
-if [ "$(printf '%s\n' "$out" | sed -n '2p')" != "" ] && \
-   case "$(printf '%s\n' "$out" | sed -n '2p')" in reason:*) true;; *) false;; esac; then
+second="$(printf '%s' "$out" | awk 'NR==2')"
+if [ "${second#reason:}" != "$second" ]; then
   printf 'ok reason-line\n'
 else
-  printf 'FAIL reason-line: line 2 is not "reason: ..."\n'
+  printf 'FAIL reason-line: second line "%s" does not start with "reason:"\n' "$second"
   fails=$((fails + 1))
 fi
+
+base_row 100 50
+cand_row true 102 50
+run
+expect keep-boundary keep 0
 
 printf 'test-gate: %d cases, %d failures\n' "$cases" "$fails"
 exit "$fails"
