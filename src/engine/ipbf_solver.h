@@ -104,7 +104,8 @@ struct SolverConfig {
     // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
     // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
     // w settleDampStar). Per particle and Jacobi: thread-count independent. 0: off
-    float blendRate = 0.f;
+    // DEFAULT 1/30 (board 3012): the trio blend is on; blendRate 0 turns it off for the A/B.
+    float blendRate = 1.f / 30.f;
     float blendV0 = 0.1f, blendV1 = 0.4f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
@@ -129,12 +130,14 @@ struct SolverConfig {
     // last Gauss-Newton walk: the same list at the last iterate, relative velocities from the iterate's displacement
     // (x - x_old) / dt, so the last correction is not in them. Positions are bit-identical to 0; velocities are not (own
     // hashes, thread-count independent: Jacobi, fixed list order).
-    int xsphMode = 0;
+    // DEFAULT 1 (user ruling, board 3012; #4210); 2 stays off (its resting margin is thin); 0 for the A/B.
+    int xsphMode = 1;
     // (cost pass) the density walk's sums (runs only, spiky only). 0: one sequential sum per particle (pinned hashes);
     // 1: 8 lanes in a fixed order (slot k of a run goes to lane (k - run start) % 8; lanes reduced (l0+l4 + l2+l6) +
     // (l1+l5 + l3+l7)), with AVX2 when the CPU has it; 2: the same lanes in scalar code (the AVX2 path's twin, bit-equal).
     // Own hashes, thread-count independent and CPU independent.
-    int laneSum = 0;
+    // DEFAULT 1 (board 3012): AVX2 without FMA contraction, fixed reduction tree; 0 / 2 for the A/B (2 = the scalar twin).
+    int laneSum = 1;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
     // reorder): a max over particles, so the trigger is thread-count independent. Own hashes (the skin's sum order).
