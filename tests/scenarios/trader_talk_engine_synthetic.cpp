@@ -131,6 +131,31 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
 
+    s.step("engine settled", 30.0, [&](ScenarioCtx& c) {
+        const bool failed = (int)t.state == (int)TraderTalkState::Failed;
+        const bool done = (int)t.state == (int)TraderTalkState::Done;
+        c.check("settled -> Done or Failed", done || failed, "state=" + std::to_string((int)t.state));
+        const std::string eng = Llm_LastEngineError();
+        if (failed) {
+            c.check("failed -> engine error set", !eng.empty(), "engine error empty");
+            c.check("failed -> reason names engine error", t.reply.reason.find("(engine: " + eng + ")") != std::string::npos, "reason=\"" + t.reply.reason + "\" engine=\"" + eng + "\"");
+            c.check("failed -> copper 5000", copper == 5000, "copper=" + std::to_string(copper));
+            c.check("failed -> egg 2", items["egg"] == 2, "egg=" + std::to_string(items["egg"]));
+            c.check("failed -> egg stock 32", rec.Find("egg") && rec.Find("egg")->stock == 32, rec.Find("egg") ? "stock=" + std::to_string(rec.Find("egg")->stock) : "no egg entry");
+            c.check("failed -> history empty", conv.history.empty(), "history=" + std::to_string(conv.history.size()));
+            c.check("failed -> round 0", conv.round == 0, "round=" + std::to_string(conv.round));
+        }
+        if (done) {
+            c.check("done -> engine error empty", eng.empty(), "engine=\"" + eng + "\"");
+            c.check("done -> no fallback", !t.reply.usedFallback, "usedFallback=true");
+            c.check("done -> history size 1", conv.history.size() == 1, "history=" + std::to_string(conv.history.size()));
+            c.check("done -> round 1", conv.round == 1, "round=" + std::to_string(conv.round));
+        }
+        for (size_t i = 1; i < partials.size(); ++i)
+            c.check("partial chain extends", partials[i].size() >= partials[i - 1].size() && partials[i].compare(0, partials[i - 1].size(), partials[i - 1]) == 0, "i=" + std::to_string(i) + " prev=" + std::to_string(partials[i - 1].size()) + " cur=" + std::to_string(partials[i].size()));
+        return true;
+    });
+
     s.step("cleanup", 30.0, [&](ScenarioCtx& c) {
         for (int i = 0; i < 4; ++i) {
 #ifdef _WIN32
