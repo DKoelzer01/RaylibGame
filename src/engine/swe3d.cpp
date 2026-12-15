@@ -618,7 +618,7 @@ void Cells::passLimit(int j) {
     // slab over falling water or air must not be dragged).
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
-        const int64_t fb = f[b], fc = f[c], lo = sideways ? 1 : cap - tension;
+        const int64_t fb = f[b], fc = f[c], lo = cap - tension; (void)sideways; // BEFORE pass 4 (capture only, do not merge)
         if (fb < lo || fc < lo) return;
         const int64_t w = std::min(fb, fc);
         for (int q = 0; q < 3; ++q)
