@@ -22,6 +22,7 @@ endif()
 
 # (#3213) Shipping build: the weights manifest is required (llm.cpp's WeightsInstallError gate). Off in
 # normal/dev builds, where the manifest stays optional. Only the shipping build turns this ON.
+# A release test build also needs RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 in the environment: the synthetic-weights tests create no manifest or licence files.
 option(RAYLIBGAME_RELEASE_BUILD "Shipping build: weights manifest required (#3213)" OFF)
 
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)
@@ -327,8 +328,8 @@ if(RAYLIBGAME_UNIT_TESTS)
 endif()
 
 if(RAYLIBGAME_RELEASE_BUILD)
-    # llm.cpp is compiled twice: into game_objs (the game exe) and, with RAYLIBGAME_UNIT_TESTS, again into
-    # game_tests. Both must see the same RAYLIBGAME_RELEASE_BUILD value so tests match the shipping build.
+    # llm.cpp is compiled once into game_objs and once into game_tests (with RAYLIBGAME_UNIT_TESTS);
+    # RAYLIBGAME_RELEASE_BUILD is applied to both so tests match the shipping build.
     target_compile_definitions(game_objs PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
     target_compile_definitions(game PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
     if(RAYLIBGAME_UNIT_TESTS)
