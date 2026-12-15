@@ -147,6 +147,7 @@ void Solver::step() {
         v_[i] = v_[i] + cfg_.gravity * dt;
         x_[i] = project(x_[i] + v_[i] * dt);
     }
+    y_ = x_;
     rho_.assign(n, 0.f);
     c_.assign(n, 0.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
@@ -182,6 +183,7 @@ void Solver::step() {
                 if (c_[j] <= 0.f) return;
                 row(gradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
             });
+            if (cfg_.inertia) g = g + (x_[i] - y_[i]) * (cfg_.epsRel * hRef_ / 3.f);
             if (g.x == 0.f && g.y == 0.f && g.z == 0.f) { xn_[i] = x_[i]; return; }
             const float tr = H[0] + H[1] + H[2], dl = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
             const float a = H[0] + dl, b = H[1] + dl, c = H[2] + dl, xy = H[3], xz = H[4], yz = H[5];
