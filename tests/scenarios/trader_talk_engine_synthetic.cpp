@@ -1,0 +1,159 @@
+// trader/talk-engine-synthetic: the engine backend answers a trader talk on a synthetic weights pack, so the scenario
+// proves the engine path (model load + sample) is live without shipping any weights.
+#include "scenario.h"
+#include "trader.h"
+#include "ptllm.h"
+#include "llm.h"
+#include "llm/llm_convert.h"
+#include <string>
+#include <map>
+#include <vector>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <fstream>
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>  // FindFirstFileA for the models/ scan; after raylib's headers via scenario.h
+#else
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <unistd.h>  // rmdir; POSIX setenv/unsetenv for the env restore
+#include <dirent.h>
+#endif
+
+static bool g_modelsCreated = false;
+static const char* const kEnvNames[4] = { "RAYLIBGAME_LLM_ENGINE_BACKEND", "RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_LLM_SCRIPTED_FILE" };
+
+// The fixture: models/trader_synth_engine.rbm out of Synth_Gguf(1), the context_length raised to 2048 tokens (the
+// synthetic 128 is too small for the fenced trader turn plus generated tokens), then converted to .rbm.
+// Only a clean checkout runs: another .rbm under models/ would be the pack the engine loads instead.
+static bool WriteEngineFixture(std::string* err) {
+#ifdef _WIN32
+    if (_mkdir("models") == 0) g_modelsCreated = true; // already there: fine, only a missing folder has to be created
+#else
+    if (mkdir("models", 0777) == 0) g_modelsCreated = true;
+#endif
+    std::vector<std::string> names;  // every "*.rbm" under "models", scanned like LlmEngineLoad
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd; // FindFirstFileA writes the first match here; it must not be null
+    const HANDLE h = FindFirstFileA("models/*.rbm", &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            names.push_back(fd.cFileName);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR* d = opendir("models");
+    if (d) {
+        struct dirent* e;
+        while ((e = readdir(d)) != nullptr) {
+            const size_t n = std::strlen(e->d_name);
+            if (n >= 4 && std::strcmp(e->d_name + (n - 4), ".rbm") == 0) names.push_back(e->d_name);
+        }
+        closedir(d);
+    }
+#endif
+    for (const std::string& n : names) {
+        if (n != "trader_synth_engine.rbm") {
+            *err = "clean checkout required: another .rbm in models/; refusing to run";
+            return false;
+        }
+    }
+    {
+        std::ifstream mf("models/manifest.txt");
+        if (mf) {
+            *err = "clean checkout required: models/manifest.txt present; refusing to run";
+            return false;
+        }
+    }
+    std::remove("models/trader_synth_engine.rbm"); // our own leftover from an earlier run: rebuild it
+    std::vector<uint8_t> gguf = Synth_Gguf(1);
+    const std::string key = "qwen3.context_length";
+    size_t pos = std::string::npos;
+    for (size_t i = 0; i + key.size() <= gguf.size(); ++i) {
+        if (std::memcmp(gguf.data() + i, key.data(), key.size()) == 0) { pos = i; break; }
+    }
+    if (pos == std::string::npos) { *err = "qwen3.context_length kv not found in the synthetic GGUF"; return false; }
+    uint8_t* v = gguf.data() + pos + key.size();
+    auto rd32 = [](const uint8_t* p) {
+        return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    };
+    if (rd32(v) != 4 || rd32(v + 4) != 128) { *err = "qwen3.context_length kv is not the expected u32 128"; return false; }
+    const uint32_t kEngineFixtureContextLength = 2048; // tokens
+    for (int i = 0; i < 4; ++i) v[4 + i] = static_cast<uint8_t>((kEngineFixtureContextLength >> (8 * i)) & 0xFF);
+    std::vector<uint8_t> bytes;
+    if (!Rbm_ConvertGguf(gguf.data(), gguf.size(), &bytes, err)) return false;
+    if (!PtLlm_WriteFile("models/trader_synth_engine.rbm", std::string((const char*)bytes.data(), bytes.size()))) {
+        *err = "cannot write models/trader_synth_engine.rbm";
+        return false;
+    }
+    return true;
+}
+
+SCENARIO("trader/talk-engine-synthetic") {
+    s.tags = { "trader", "trader-llm" }; // trader-llm: the trader-LLM runner lane, like trader/talk-seam (#3104).
+    s.needsWorld = false;
+    s.realTime = true;
+
+    // Values from the SellTrade unit test and its MakeRecord (src/space/trader.cpp:524-586).
+    // static: the SCENARIO build function returns before the steps run, so shared state must outlive it.
+    static TraderRecord rec;
+    rec.name = "Otto";
+    rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+    static int64_t copper = 5000;
+    static std::map<std::string, int64_t> items = { { "egg", 2 } };
+    static TraderTalk t;
+    static Trader_Conversation conv;
+    static std::vector<std::string> partials;
+    static std::string envSaved[4];
+    static bool envHad[4] = { false, false, false, false };
+
+    s.step("engine setup", 60.0, [&](ScenarioCtx& c) {
+        for (int i = 0; i < 4; ++i) {
+            const char* v = getenv(kEnvNames[i]);
+            envHad[i] = v != nullptr;
+            envSaved[i] = v ? v : "";
+        }
+        std::string err;
+        if (!WriteEngineFixture(&err)) c.fail(err);
+        c.check("weights present", Llm_WeightsPresent());
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+        _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "");
+        _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "");
+#else
+        setenv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1", 1);
+        setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
+        unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
+        unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+#endif
+        Trader_TalkSetDeadlineForTests(60.0); // slow frames outlive 4.0 s; step limit 60 s
+        Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+        c.check("engine -> Waiting", (int)t.state == (int)TraderTalkState::Waiting);
+        c.check("engine -> busy", Trader_TalkBusy(t));
+        return true;
+    });
+
+    s.step("cleanup", 30.0, [&](ScenarioCtx& c) {
+        for (int i = 0; i < 4; ++i) {
+#ifdef _WIN32
+            if (envHad[i]) _putenv_s(kEnvNames[i], envSaved[i].c_str());
+            else _putenv_s(kEnvNames[i], "");
+#else
+            if (envHad[i]) setenv(kEnvNames[i], envSaved[i].c_str(), 1);
+            else unsetenv(kEnvNames[i]);
+#endif
+        }
+        Trader_TalkSetDeadlineForTests(4.0);
+        std::remove("models/trader_synth_engine.rbm");
+#ifdef _WIN32
+        if (g_modelsCreated) _rmdir("models");
+#else
+        if (g_modelsCreated) rmdir("models");
+#endif
+        return true;
+    });
+}
