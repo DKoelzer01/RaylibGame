@@ -644,7 +644,7 @@ void Cells::passLimit(int j) {
         const int64_t w = std::min(fb, fc);
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
-            const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+            const int64_t va = ha ? pN[q][a] / f[a] : vb, vd = hd ? pN[q][d] / f[d] : vc;
             m[q] += (int64_t)(((i128)(3 * (vb - vc) - (va - vd)) * w) / (1 << kSlabMixShift));
         }
     };
