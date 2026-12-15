@@ -252,6 +252,12 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     const TraderPromptCtx ctx = Trader_PromptCtxFor(trader, round, deal);
     LlmRequest request;
     request.persona = Trader_BuildSystem(ctx);
+    // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
+    // per-trader section marker "\n[you]\n" - i.e. the trader_system.txt text, identical for every
+    // trader and every call. The engine KV prefix cache keys on it (LlmEngineRun in llm.cpp);
+    // empty when the marker is missing, and llm.cpp then falls back to the whole-persona split.
+    const size_t youAt = request.persona.find("\n[you]\n");
+    if (youAt != std::string::npos) request.sharedPrefix = request.persona.substr(0, youAt);
     for (const TraderTurn& t : history) {
         request.messages.push_back({"user", t.d});
         request.messages.push_back({"assistant", t.reply});
