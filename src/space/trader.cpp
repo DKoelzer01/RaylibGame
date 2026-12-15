@@ -419,6 +419,9 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
         if (t.state == TraderTalkState::Idle) return;
         if (result.status != LlmStatus::Ok) {
             Trader_TalkFallback(t);
+            // The engine's own error stays visible next to the refusal reason; "" when none.
+            const char* eng = Llm_LastEngineError();
+            if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
             t.state = TraderTalkState::Failed;
             return;
         }
@@ -427,6 +430,9 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
             // Same refusal as Trader_Converse: nothing may move, but the validator's reason stays.
             // A rejected reply whose reason came back empty gets one, so the caller can log why.
             if (t.reply.reason.empty()) t.reply.reason = "invalid reply";
+            // The engine's own error stays visible next to the refusal reason; "" when none.
+            const char* eng = Llm_LastEngineError();
+            if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
             t.trade = { false, "trader refused", 0, 0 };
             t.state = TraderTalkState::Failed;
             return;
@@ -468,8 +474,10 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #ifdef _WIN32
 // _putenv_s / _putenv are the native MSVC names; setenv/unsetenv come from <stdlib.h> on POSIX.
 #include <stdlib.h>
+#include <direct.h> // _mkdir
 #else
 #include <unistd.h>
+#include <sys/stat.h> // mkdir
 #endif
 
 TEST(TraderStock, LoadsDataFile) {
@@ -1236,6 +1244,44 @@ TEST(TraderTalk, DeadlineOverrideFailsPendingTalk) {
     EXPECT_TRUE(t.reply.usedFallback);
     EXPECT_EQ(t.reply.text, F);
     EXPECT_EQ(t.trade.reason, "trader refused");
+}
+
+TEST(TraderTalk, EngineFailureReasonSurfaced) {
+    char saved[1024];
+    ASSERT_NE(getcwd(saved, sizeof(saved)), nullptr);
+    struct Restore {
+        const char* s;
+        ~Restore() {
+#ifdef _WIN32
+            _chdir(s);
+#else
+            chdir(s);
+#endif
+            UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+            UnsetEnvVar("RAYLIBGAME_LLM_ENGINE_BACKEND");
+            UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        }
+    } restore{saved};
+#ifdef _WIN32
+    ASSERT_EQ(_chdir(UnitTest::ScratchDir().c_str()), 0);
+    _mkdir("models");
+#else
+    ASSERT_EQ(chdir(UnitTest::ScratchDir().c_str()), 0);
+    ASSERT_EQ(mkdir("models", 0777), 0);
+#endif
+    { std::ofstream f("models/test.rbm"); ASSERT_TRUE(f.good()); f << "not a model\n"; }
+    { std::ofstream f("engine_scripted.txt"); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", "engine_scripted.txt");
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "Hello", nullptr, &copper, &items);
+    for (int i = 0; i < 2000 && Trader_TalkBusy(t); ++i) Trader_TalkPump(t);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
+    EXPECT_NE(t.reply.reason.find("engine:"), std::string::npos) << t.reply.reason;
 }
 
 namespace {
