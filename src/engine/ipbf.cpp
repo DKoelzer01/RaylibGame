@@ -24,7 +24,8 @@ Vec3 KernelGradW(Vec3 d, float r2) {
     return d * coeff;
 }
 
-void Grid::Build(const std::vector<Vec3>& pos) {
+void Grid::Build(const std::vector<Vec3>& pos, float cell) {
+    cell_ = cell;
     pos_ = pos;
     const int n = (int)pos.size();
     offs_.clear(); sorted_.clear();
@@ -35,18 +36,18 @@ void Grid::Build(const std::vector<Vec3>& pos) {
         if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y;
         if (p.z < minz) minz = p.z; if (p.z > maxz) maxz = p.z;
     }
-    ox_ = (int)std::floor(minx / kRadius); oy_ = (int)std::floor(miny / kRadius); oz_ = (int)std::floor(minz / kRadius);
-    nx_ = (int)std::floor(maxx / kRadius) - ox_ + 1;
-    ny_ = (int)std::floor(maxy / kRadius) - oy_ + 1;
-    nz_ = (int)std::floor(maxz / kRadius) - oz_ + 1;
+    ox_ = (int)std::floor(minx / cell); oy_ = (int)std::floor(miny / cell); oz_ = (int)std::floor(minz / cell);
+    nx_ = (int)std::floor(maxx / cell) - ox_ + 1;
+    ny_ = (int)std::floor(maxy / cell) - oy_ + 1;
+    nz_ = (int)std::floor(maxz / cell) - oz_ + 1;
     const int cells = nx_ * ny_ * nz_;
     std::vector<int>& cellOf = cellOf_; // (pass f) scratch kept across builds: no allocation per build
     cellOf.resize(n);
     offs_.assign(cells + 1, 0);
     for (int i = 0; i < n; ++i) {
-        const int c = ((int)std::floor(pos[i].z / kRadius) - oz_) * ny_ * nx_
-                    + ((int)std::floor(pos[i].y / kRadius) - oy_) * nx_
-                    + ((int)std::floor(pos[i].x / kRadius) - ox_);
+        const int c = ((int)std::floor(pos[i].z / cell) - oz_) * ny_ * nx_
+                    + ((int)std::floor(pos[i].y / cell) - oy_) * nx_
+                    + ((int)std::floor(pos[i].x / cell) - ox_);
         cellOf[i] = c;
         ++offs_[c + 1];
     }

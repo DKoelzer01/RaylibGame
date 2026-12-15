@@ -26,12 +26,15 @@ Vec3 KernelGradW(Vec3 d, float r2); // spiky gradient (why: ipbf.cpp)
 // within a cell: neighbour sums identical on any thread count.
 class Grid {
 public:
-    void Build(const std::vector<Vec3>& pos);
+    // cell: the cell size and the neighbour radius (pass g: > kRadius for the skin list of Solver; kRadius = the
+    // kernel's neighbours, bit-identical to before)
+    void Build(const std::vector<Vec3>& pos, float cell = kRadius);
     template <class F>
     void ForEachNeighbour(int i, F&& f) const {
         const Vec3 p = pos_[i];
-        const int cx = (int)std::floor(p.x / kRadius) - ox_, cy = (int)std::floor(p.y / kRadius) - oy_,
-                  cz = (int)std::floor(p.z / kRadius) - oz_;
+        const int cx = (int)std::floor(p.x / cell_) - ox_, cy = (int)std::floor(p.y / cell_) - oy_,
+                  cz = (int)std::floor(p.z / cell_) - oz_;
+        const float r2max = cell_ * cell_;
         for (int dz = -1; dz <= 1; ++dz)
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx) {
@@ -42,7 +45,7 @@ public:
                         const int j = sorted_[k];
                         if (j == i) continue;
                         const Vec3 d = pos_[j] - p;
-                        if (dot(d, d) <= kRadius * kRadius) f(j, d);
+                        if (dot(d, d) <= r2max) f(j, d);
                     }
                 }
     }
@@ -51,6 +54,7 @@ private:
     std::vector<int> offs_;   // [cells+1]; cell c's range in sorted_ is [offs_[c], offs_[c+1])
     std::vector<int> sorted_; // particle indices grouped by cell, ascending within a cell
     std::vector<int> cellOf_, cursor_; // Build's scratch (pass f: kept, not allocated per build)
+    float cell_ = kRadius;
     int ox_ = 0, oy_ = 0, oz_ = 0; // origin cell = floor(min / kRadius) per axis
     int nx_ = 0, ny_ = 0, nz_ = 0; // dimensions in cells
 };

@@ -67,13 +67,25 @@ struct SolverConfig {
     float dampStarRel = 1.0f;
     float dampBeta = 60.f;
     Vec3 gravity{ 0.f, 0.f, -9.81f };
+    // (pass g) the free-surface clamp, smoothed: with x = rho / rhoRest - 1, C = 0 for x <= 0, x^2 / (4 clampSoft) up to
+    // x = 2 clampSoft, then x - clampSoft (C and dC/dx continuous). 0: the hard clamp max(0, x), whose on/off switch at
+    // the free surface kicks surface particles step to step (the resting-box max-speed residual, pass f)
+    float clampSoft = 0.f;
+    // (pass g) speed knobs, measured A/B in IpbfBench.AB:
+    bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
+                            // instead of walking the grid again (same values in the same order: bit-identical results)
+    float skin = 0.f;       // > 0: one candidate list per step from the inertial guess (cell kRadius + skin), filtered to
+                            // r <= kRadius in each iteration and the XSPH pass (Verlet-style; no per-iteration grid
+                            // build). Changes the sum order, so results differ from skin 0 (still thread-count independent)
+    int reorderEvery = 0;   // > 0: every N steps sort the particles by (Morton key of their cell, index) for locality;
+                            // lastPerm() gives the permutation (perm[new] = old)
 };
 
 // (pass f) Per-phase wall time of Solver::step, summed over steps (setProf). Serial phases: grid build, the x0/y copies,
 // compaction. Parallel (forParts): the inertial guess, density, Gauss-Newton, velocity, XSPH.
 struct StepProf {
     int steps = 0;
-    double msGuess = 0, msBuild = 0, msDensity = 0, msNewton = 0, msVelocity = 0, msXsph = 0, msCompact = 0, msTotal = 0;
+    double msReorder = 0, msGuess = 0, msBuild = 0, msDensity = 0, msNewton = 0, msVelocity = 0, msXsph = 0, msCompact = 0, msTotal = 0;
     int64_t particleSteps = 0;  // sum of count() over steps
     int64_t neighbours = 0;     // neighbour visits in the density pass (first iteration), summed over particles and steps
 };
@@ -83,6 +95,8 @@ public:
     explicit Solver(Domain d, SolverConfig c = {});
     void setJobs(JobSystem* js) { jobs_ = js; }
     void setProf(StepProf* p) { prof_ = p; }
+    // (pass g) the speed knobs only (nbrCache, skin, reorderEvery): the A/B bench switches them on a copied state
+    void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
@@ -94,6 +108,8 @@ public:
     float density(int i) const { return i < (int)rho_.size() ? rho_[i] : 0.f; } // as of the last iteration
     uint64_t hash() const;              // FNV-1a over count, positions and velocities (bit patterns)
     const Domain& domain() const { return dom_; }
+    // (pass g) the reorder of the last step (empty when it did not reorder): positions()[k] was particle perm[k] before
+    const std::vector<int>& lastPerm() const { return perm_; }
 private:
     Vec3 project(Vec3 p) const;         // out of solids and closed faces
     // (pass e) The density the closed planes near p add (the frozen lattice behind each), and its gradient d rho / d p.
@@ -102,6 +118,8 @@ private:
     // surface, and it lost about half its height (pass d).
     float wallDensity(Vec3 p, Vec3* grad) const;
     template <class F> void forParts(int n, F&& f);
+    template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
+    int partCount(int n) const;
     Vec3 gradW(Vec3 d, float r2) const;
     Domain dom_;
     SolverConfig cfg_;
@@ -109,8 +127,19 @@ private:
     StepProf* prof_ = nullptr;
     Grid grid_;
     std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_, xs_;
-    std::vector<float> rho_, c_;
+    std::vector<float> rho_, c_, cp_; // cp_: dC/dx (1 with the hard clamp where C > 0)
     std::vector<int> nbr_;
+    // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
+    struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
+    std::vector<std::vector<int>> cand_;
+    std::vector<std::vector<NbG>> nbg_;
+    std::vector<int> candOff_, candCnt_, nbgOff_, nbgCnt_;
+    Grid gridSkin_;
+    std::vector<int> perm_;
+    std::vector<uint64_t> keys_;
+    std::vector<Vec3> tmpV_;
+    std::vector<float> tmpF_;
+    int64_t stepNo_ = 0;
     float rhoRest_ = kRho0, gradScale_ = 1.f, hRef_ = 0.f;
     static constexpr int kWallTab = 256;
     float wallG_[kWallTab + 1] = {};    // ghost density at distance d = kRadius * k / kWallTab from a plane

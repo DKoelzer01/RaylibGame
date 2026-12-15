@@ -1,5 +1,6 @@
 #include "ipbf_solver.h"
 
+#include "ipbf_order.h"
 #include "jobsystem.h"
 
 #include <algorithm>
@@ -109,17 +110,25 @@ void Solver::add(Vec3 p, Vec3 v) {
     ++added_;
 }
 
-template <class F> void Solver::forParts(int n, F&& f) {
+int Solver::partCount(int n) const { return jobs_ ? std::max(1, std::min(n, (int)jobs_->threadCount() * 4 + 4)) : 1; }
+
+template <class F> void Solver::forRanges(int n, F&& f) {
     if (n <= 0) return;
-    const int parts = jobs_ ? std::min(n, (int)jobs_->threadCount() * 4 + 4) : 1;
+    const int parts = partCount(n);
     if (parts <= 1) {
-        for (int i = 0; i < n; ++i) f(i);
+        f(0, 0, n);
         return;
     }
     ParallelParts(*jobs_, parts, [&](int p) {
         const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
-        for (int i = a; i < e; ++i) f(i);
+        f(p, a, e);
     }, 0.0f, JobTag::Fluid);
+}
+
+template <class F> void Solver::forParts(int n, F&& f) {
+    forRanges(n, [&](int, int a, int e) {
+        for (int i = a; i < e; ++i) f(i);
+    });
 }
 
 Vec3 Solver::project(Vec3 p) const {
@@ -167,6 +176,16 @@ void Solver::step() {
         prof_->*f += std::chrono::duration<double, std::milli>(u - t).count();
         t = u;
     };
+    // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
+    perm_.clear();
+    if (cfg_.reorderEvery > 0 && stepNo_ % cfg_.reorderEvery == 0 && count() > 1) {
+        MortonOrder(x_, perm_, keys_);
+        ApplyPerm(x_, perm_, tmpV_);
+        ApplyPerm(v_, perm_, tmpV_);
+        ApplyPerm(rho_, perm_, tmpF_);
+    }
+    ++stepNo_;
+    lap(&StepProf::msReorder);
     const int n = count();
     const float dt = cfg_.dt;
     x0_ = x_;
@@ -178,38 +197,89 @@ void Solver::step() {
     y_ = x_;
     rho_.assign(n, 0.f);
     c_.assign(n, 0.f);
+    cp_.assign(n, 1.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
     xn_.resize(n);
     const bool damp = cfg_.paperDamp;
     if (damp) xs_.resize(n);
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
+    const bool useSkin = cfg_.skin > 0.f, cache = cfg_.nbrCache;
+    const float h2 = kRadius * kRadius;
+    const int parts = n > 0 ? partCount(n) : 1;
+    if ((int)cand_.size() < parts) cand_.resize(parts);
+    if ((int)nbg_.size() < parts) nbg_.resize(parts);
+    if (cache) { nbgOff_.resize(n); nbgCnt_.resize(n); }
+    if (useSkin) { // (pass g, A3) the step's candidate list, from the inertial guess
+        candOff_.resize(n);
+        candCnt_.resize(n);
+        gridSkin_.Build(x_, kRadius + cfg_.skin);
+        forRanges(n, [&](int p, int a, int e) {
+            std::vector<int>& b = cand_[p];
+            b.clear();
+            for (int i = a; i < e; ++i) {
+                candOff_[i] = (int)b.size();
+                gridSkin_.ForEachNeighbour(i, [&](int j, Vec3) { b.push_back(j); });
+                candCnt_[i] = (int)b.size() - candOff_[i];
+            }
+        });
+        lap(&StepProf::msBuild);
+    }
+    // the kernel neighbours of i in x_ (r <= kRadius), in a fixed order: the grid's, or the candidate list's (skin)
+    auto forNbrs = [&](int p, int i, auto&& f) {
+        if (!useSkin) { grid_.ForEachNeighbour(i, f); return; }
+        const int* c = cand_[p].data() + candOff_[i];
+        const Vec3 xi = x_[i];
+        for (int k = 0, m = candCnt_[i]; k < m; ++k) {
+            const int j = c[k];
+            const Vec3 d = x_[j] - xi;
+            if (dot(d, d) <= h2) f(j, d);
+        }
+    };
     for (int it = 0; it < cfg_.iterations; ++it) {
         const bool last = it == cfg_.iterations - 1;
-        grid_.Build(x_);
-        lap(&StepProf::msBuild);
+        if (!useSkin) {
+            grid_.Build(x_);
+            lap(&StepProf::msBuild);
+        }
         // density, constraint and the gradient of the particle's own constraint
         const bool countNbr = prof_ && it == 0;
-        forParts(n, [&](int i) {
-            float rho = kMass * KernelW(0.f);
-            Vec3 g{ 0, 0, 0 };
-            int nb = 0;
-            grid_.ForEachNeighbour(i, [&](int, Vec3 d) {
-                const float r2 = dot(d, d);
-                rho += kMass * KernelW(r2);
-                g = g - gradW(d, r2);             // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
-                ++nb;
-            });
-            if (countNbr) nbr_[i] = nb;
-            Vec3 gw;
-            rho += wallDensity(x_[i], &gw);
-            rho_[i] = rho;
-            c_[i] = std::max(0.f, rho / rhoRest_ - 1.f);
-            gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
+        forRanges(n, [&](int p, int a, int e) {
+            std::vector<NbG>& ng = nbg_[p];
+            if (cache) ng.clear();
+            for (int i = a; i < e; ++i) {
+                float rho = kMass * KernelW(0.f);
+                Vec3 g{ 0, 0, 0 };
+                int nb = 0;
+                if (cache) nbgOff_[i] = (int)ng.size();
+                forNbrs(p, i, [&](int j, Vec3 d) {
+                    const float r2 = dot(d, d);
+                    rho += kMass * KernelW(r2);
+                    const Vec3 gw = gradW(d, r2);
+                    g = g - gw;                       // grad_xi W(|xi - xj|) = -KernelGradW(xj - xi)
+                    if (cache) ng.push_back({ j, gw });
+                    ++nb;
+                });
+                if (cache) nbgCnt_[i] = (int)ng.size() - nbgOff_[i];
+                if (countNbr) nbr_[i] = nb;
+                Vec3 gw;
+                rho += wallDensity(x_[i], &gw);
+                rho_[i] = rho;
+                const float xc = rho / rhoRest_ - 1.f, sc = cfg_.clampSoft;
+                if (sc > 0.f) { // (pass g) the smooth clamp
+                    if (xc <= 0.f) { c_[i] = 0.f; cp_[i] = 0.f; }
+                    else if (xc < 2.f * sc) { c_[i] = xc * xc / (4.f * sc); cp_[i] = xc / (2.f * sc); }
+                    else { c_[i] = xc - sc; cp_[i] = 1.f; }
+                } else {
+                    c_[i] = std::max(0.f, xc);
+                }
+                gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
+            }
         });
         lap(&StepProf::msDensity);
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
-        forParts(n, [&](int i) {
+        forRanges(n, [&](int p, int a, int e) {
+          for (int i = a; i < e; ++i) {
             float H[6] = { 0, 0, 0, 0, 0, 0 }; // xx yy zz xy xz yz
             Vec3 g{ 0, 0, 0 };
             auto row = [&](Vec3 a, float c) {
@@ -217,11 +287,17 @@ void Solver::step() {
                 H[3] += a.x * a.y; H[4] += a.x * a.z; H[5] += a.y * a.z;
                 g = g + a * c;
             };
-            if (c_[i] > 0.f) row(gs_[i], c_[i]);
-            grid_.ForEachNeighbour(i, [&](int j, Vec3 d) {
-                if (c_[j] <= 0.f) return;
-                row(gradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
-            });
+            if (c_[i] > 0.f) row(gs_[i] * cp_[i], c_[i]); // cp_ 1 with the hard clamp: exact
+            if (cache) { // (pass g) the density pass's list: the same neighbours, order and gradients
+                const NbG* q = nbg_[p].data() + nbgOff_[i];
+                for (int k = 0, m = nbgCnt_[i]; k < m; ++k)
+                    if (c_[q[k].j] > 0.f) row(q[k].g * -gradScale_ * cp_[q[k].j], c_[q[k].j]);
+            } else {
+                forNbrs(p, i, [&](int j, Vec3 d) {
+                    if (c_[j] <= 0.f) return;
+                    row(gradW(d, dot(d, d)) * -gradScale_ * cp_[j], c_[j]); // grad_xi C_j = C' (m / rho) grad_xi W
+                });
+            }
             const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
             // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
             auto solve = [&](Vec3 gg, float dl) -> Vec3 {
@@ -246,6 +322,7 @@ void Solver::step() {
                 const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
                 xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
             }
+          }
         });
         lap(&StepProf::msNewton);
         x_.swap(xn_); // xn_ now holds the iterate before this one
@@ -269,16 +346,20 @@ void Solver::step() {
     lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
     if (cfg_.xsph > 0.f && n > 0) {
-        grid_.Build(x_);
-        lap(&StepProf::msBuild);
+        if (!useSkin) {
+            grid_.Build(x_);
+            lap(&StepProf::msBuild);
+        }
         vn_.resize(n);
-        forParts(n, [&](int i) {
-            Vec3 dv{ 0, 0, 0 };
-            grid_.ForEachNeighbour(i, [&](int j, Vec3 d) {
-                const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
-                dv = dv + (v_[j] - v_[i]) * w;
-            });
-            vn_[i] = v_[i] + dv * cfg_.xsph;
+        forRanges(n, [&](int p, int a, int e) {
+            for (int i = a; i < e; ++i) {
+                Vec3 dv{ 0, 0, 0 };
+                forNbrs(p, i, [&](int j, Vec3 d) {
+                    const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
+                    dv = dv + (v_[j] - v_[i]) * w;
+                });
+                vn_[i] = v_[i] + dv * cfg_.xsph;
+            }
         });
         v_.swap(vn_);
         lap(&StepProf::msXsph);
