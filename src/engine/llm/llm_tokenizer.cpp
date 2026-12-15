@@ -575,8 +575,7 @@ struct GoldenFile {
     std::vector<int32_t> types;
 };
 
-static bool GoldenParse(const std::string& js, GoldenFile* out) {
-    size_t pos = 0;
+static bool GoldenParseBody(const std::string& js, size_t& pos, GoldenFile* out) {
     auto skipWs = [&]() {
         while (pos < js.size() && (js[pos] == ' ' || js[pos] == '\t' || js[pos] == '\n' || js[pos] == '\r'))
             ++pos;
@@ -730,12 +729,24 @@ static bool GoldenParse(const std::string& js, GoldenFile* out) {
     return true;
 }
 
-static bool GoldenLoad(GoldenFile* g) {
+// Parse a golden document; on failure *badPos (if given) gets the offset where parsing stopped.
+static bool GoldenParse(const std::string& js, GoldenFile* out, size_t* badPos = nullptr) {
+    size_t pos = 0;
+    bool ok = GoldenParseBody(js, pos, out);
+    if (!ok && badPos) *badPos = pos;
+    return ok;
+}
+
+static bool GoldenLoad(GoldenFile* g, std::string* err) {
     std::ifstream ifs("tests/golden/tokenizer_qwen3.json", std::ios::binary);
-    if (!ifs.is_open()) return false;
+    if (!ifs.is_open()) return false;   // missing: callers skip
     std::ostringstream ss;
     ss << ifs.rdbuf();
-    return GoldenParse(ss.str(), g);
+    size_t bad = 0;
+    if (GoldenParse(ss.str(), g, &bad)) return true;
+    *err = "tests/golden/tokenizer_qwen3.json exists but fails to parse (first bad offset " +
+           std::to_string(bad) + ")";
+    return true;
 }
 
 TEST(TokHelpers, ByteMap) {
@@ -1016,6 +1027,17 @@ TEST(TokGolden, ParserHandlesInlineSample) {
     EXPECT_FALSE(GoldenParse("{", &g2));
 }
 
+TEST(TokGolden, ParserRejectsMalformed) {
+    GoldenFile g;
+    EXPECT_FALSE(GoldenParse("{", &g));
+    EXPECT_FALSE(GoldenParse(R"({"model":"m",})", &g));
+    EXPECT_FALSE(GoldenParse(R"({"model":"m","entries":[{"text":"x","ids":[1]},]})", &g));
+    EXPECT_FALSE(GoldenParse(R"({"model":"m","entries":[{"text":"x","ids":[1]}],"tokens":["a",]})", &g));
+    size_t bad = 12345;
+    EXPECT_FALSE(GoldenParse(R"({"model":"m",})", &g, &bad));
+    EXPECT_LT(bad, 15u);
+}
+
 TEST(TokGolden, ParserSkipsUnknownKeysAndEmptyIds) {
     // GoldenParseIntArray accepts "[]" as an empty vector
     {
@@ -1052,7 +1074,9 @@ TEST(TokGolden, ParserSkipsUnknownKeysAndEmptyIds) {
 
 TEST(TokGolden, File) {
     GoldenFile g;
-    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    std::string err;
+    if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    ASSERT_TRUE(err.empty()) << err;
     EXPECT_FALSE(g.entries.empty());
     for (size_t i = 0; i < g.entries.size(); ++i)
         for (int32_t id : g.entries[i].second) EXPECT_GE(id, 0) << "entry " << i;
@@ -1060,12 +1084,14 @@ TEST(TokGolden, File) {
 
 TEST(TokGolden, EncodeMatches) {
     GoldenFile g;
-    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    std::string err;
+    if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    ASSERT_TRUE(err.empty()) << err;
     if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
     if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
         GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
     std::vector<uint8_t> u8(g.types.begin(), g.types.end());
-    LlmTokenizer t; std::string err;
+    LlmTokenizer t;
     ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
     for (size_t i = 0; i < g.entries.size(); ++i) {
         std::vector<int32_t> ids;
@@ -1082,12 +1108,14 @@ TEST(TokGolden, EncodeMatches) {
 
 TEST(TokGolden, DecodeRoundTrip) {
     GoldenFile g;
-    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    std::string err;
+    if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    ASSERT_TRUE(err.empty()) << err;
     if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
     if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
         GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
     std::vector<uint8_t> u8(g.types.begin(), g.types.end());
-    LlmTokenizer t; std::string err;
+    LlmTokenizer t;
     ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
     for (size_t i = 0; i < g.entries.size(); ++i)
         EXPECT_EQ(Tok_Decode(t, g.entries[i].second), g.entries[i].first) << "entry " << i;
