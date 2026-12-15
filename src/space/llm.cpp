@@ -455,6 +455,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         std::shared_ptr<DevState> st = e.devState;
         LlmRequest reqCopy = req;
         reqCopy.onPartial = nullptr; // the pump delivers partials from the pending entry; the engine thread never calls back
+        g_lastEngineError.clear();  // main thread only: Llm_Pump writes it and Llm_LastEngineError reads it on the main thread; the worker must not touch it (#3104)
         std::thread([st, reqCopy] {
             std::string text, err;
             const double t0 = SteadyNowSec();
