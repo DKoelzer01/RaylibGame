@@ -306,6 +306,8 @@ TEST(IpbfSolver, WallFixSweep) {
         { "  + epsRel 6 + XSPH 0.8", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.epsRel = 6.f; c.xsph = 0.8f; } },
         { "  + XSPH 1.0", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; } },
         { "  + dt 1/120 (2 steps per 1/60)", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; } },
+        { "  + XSPH 1.0 + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; c.epsRel = 6.f; } },
+        { "  + XSPH 1.0 + epsRel 6 + paper damping 0.3", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.xsph = 1.f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; } },
         { "  + dt 1/120 + epsRel 6", [](SolverConfig& c) { c.clampSoft = 0.02f; c.wallGradMatch = c.wallEdges = true; c.dt = 1.f / 120.f; c.epsRel = 6.f; } },
     };
     for (const K& k : ks) {
