@@ -149,6 +149,8 @@ struct EngineModel {
     uint64_t prefixSeq = 0;
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
+// #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
+bool g_lastEngineRunUsedPool = false;
 // Serializes every access to the process-wide EngineModel: LlmEngineRun, the warm-up thread's LlmEngineLoad, LlmEngineResetForTests.
 static std::mutex g_engineMu;
 
@@ -166,14 +168,17 @@ bool EnginePrefixEnabled() {
     return !(v && std::strcmp(v, "0") == 0);
 }
 
-// #3598: off only when RAYLIBGAME_LLM_ENGINE_POOL=="0"; read once per process.
+// #3598: engine pool is OPT-IN: on only when RAYLIBGAME_LLM_ENGINE_POOL=="1"; read once per process.
+// The pooled path runs kLlmPathTwin, approximate vs serial kLlmPathRef (LLM_TWIN_ERR ~1.6%, hidden-state
+// error 2.7%), so replies and near-tie grammar-masked choices may change; opt-in stays until the PC
+// measurement (decbench threads 1 vs 8 + quality check on real trader replies) approves a default flip.
 bool g_enginePoolSwitchRead = false;
-bool g_enginePoolAllowed = true;
+bool g_enginePoolAllowed = false;
 bool EnginePoolEnabled() {
     if (!g_enginePoolSwitchRead) {
         g_enginePoolSwitchRead = true;
         const char* v = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
-        g_enginePoolAllowed = !(v && std::strcmp(v, "0") == 0);
+        g_enginePoolAllowed = (v && std::strcmp(v, "1") == 0);
     }
     return g_enginePoolAllowed;
 }
@@ -337,6 +342,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     if (ait != em.adapters.end() && ait->second.loaded) ad = &ait->second.ad;
     LlmPool* pool = EnginePoolEnabled() ? Llm_SharedPool() : nullptr;
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
+    g_lastEngineRunUsedPool = (pool != nullptr);
     std::vector<int32_t> all;
     if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
@@ -374,8 +380,8 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
-    // #3598: the cached trie (key hashes tokens, raw, types, eos) is built once per request instead of
-    // per whole-vocab build; held for the whole generation.
+    // #3598: the tokenizer trie is cached (GMask_TrieCached keys on the tokenizer identity) and reused
+    // for the whole generation, instead of rebuilt from the whole vocabulary on every request.
     std::shared_ptr<const GTrie> trie = GMask_TrieCached(em.tok);
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
@@ -789,9 +795,11 @@ void UnsetEnv(const std::string& name) {
 #endif
 }
 // Clear the process-wide engine-model cache between tests.
-void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); }
+void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 // Re-read the engine-pool switch on the next request.
 void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
+// #3598: true when the last LlmEngineRun used the shared pool.
+bool LlmEngineLastRunUsedPool() { return g_lastEngineRunUsedPool; }
 // Poll up to 5 s for the warm-up thread to load the model; the flag is read under g_engineMu.
 bool WarmUpModelLoaded() {
     for (int i = 0; i < 500; ++i) {
@@ -803,6 +811,21 @@ bool WarmUpModelLoaded() {
     return false;
 }
 } // namespace
+
+// #3598: the pool is opt-in, so an unset or any value other than "1" leaves every run on the serial path.
+TEST(Llm, EnginePoolSwitchDefaultsOffUnlessOne) {
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), false);
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), true);
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    EnginePoolSwitchResetForTests();
+    EXPECT_EQ(EnginePoolEnabled(), false);
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
+}
 
 TEST(Llm, DevBackendRoundTrip) {
     ASSERT_TRUE(PtLlm_WriteFile("llm_test_fixture.json",
