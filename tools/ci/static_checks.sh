@@ -38,8 +38,11 @@
 #      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
 #  18. docs/kb card front matter of cards added or changed against BASE (#3893): closing `---`, required fields, no
 #      unquoted ": " in `title:`/`id:` values: an error; existing cards are not scanned.
+#  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
+#      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
+#      sentence the check no longer finds is a warning. Always runs (well under a second).
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17 and 18). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18 and 19). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -515,6 +518,14 @@ if [ -n "$BASE" ]; then
         done < <(printf '%s\n' "$kb_fm" | grep -E '^(title|id):')
     done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
     sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
+fi
+
+# 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
+if [ -f docs/rules/limits.json ]; then
+    rn_out=$(bash tools/ci/check_rule_numbers.sh . 2>&1); rn_rc=$?
+    printf '%s\n' "$rn_out" | grep -E '^::(error|warning)' || true
+    [ "$rn_rc" -ne 0 ] && errors=$((errors + 1))
+    sum ""; sum "**Rule numbers (check 19):** $(printf '%s\n' "$rn_out" | tail -1)"
 fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi

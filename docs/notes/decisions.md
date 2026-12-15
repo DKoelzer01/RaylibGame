@@ -1665,3 +1665,12 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 
   The Planner may also turn lanes on or off and change their priorities. Everything else goes into one daily
   decision list kept by the Planner.
+
+## IPBF defaults and the 3D vertical-stability fix (user, 2026-12-15, #4210, #4176)
+- **IPBF defaults:** the compact neighbour list, `xsphMode 1`, `laneSum 1` (AVX2) and the per-particle trio blend
+  become the defaults (#4533; 32k at about 11.75 ms per step on the server). Folded XSPH stays off: its resting
+  margin is too thin.
+- **Cross-machine hashes are a must, not a gate:** the AVX2 path builds with no FMA contraction and a fixed reduction
+  order, and the PC and server hashes are compared once the PC is back. A difference is a bug, fixed before any
+  multiplayer use of IPBF.
+- **Next:** the swe3d vertical-stability fix (deep open 3D columns drift), before the scene G seam.
