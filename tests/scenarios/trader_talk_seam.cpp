@@ -126,3 +126,74 @@ SCENARIO("trader/talk-seam") {
         return true;
     });
 }
+
+SCENARIO("trader/talk-dev-fixture") {
+    s.tags = { "trader", "local" }; // PC-only, like llm/api-fake: the runner skips it.
+    s.needsWorld = false;
+    s.realTime = true;
+
+    // Values from the SellTrade unit test (src/space/trader.cpp:524-586).
+    // static: the SCENARIO build function returns before the steps run, so shared state must outlive it.
+    static TraderRecord rec;
+    rec.name = "Otto";
+    rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+    static int64_t copper = 5000;
+    static std::map<std::string, int64_t> items = { { "egg", 2 } };
+
+    static TraderTalk t;
+    static Trader_Conversation conv;
+
+    s.step("dev backend settles the trade", 60.0, [&](ScenarioCtx& c) {
+        static int phase = 0;
+
+        if (phase == 0) {
+            // Step 1-2: write fixture, set env.
+            PtLlm_WriteFile("trader_talk_dev_fixture.json", "{\"content\":\"offer warm\nTwo eggs for you.\nsell egg 2 120\n\"}");
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
+            _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+            _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "type \"trader_talk_dev_fixture.json\"");
+            unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+#else
+            setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
+            setenv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions", 1);
+            setenv("RAYLIBGAME_PLAYTEST_LLM_CMD", "cat \"trader_talk_dev_fixture.json\"", 1);
+            unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+#endif
+            // Step 3: begin the talk, verify it started.
+            Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+            c.check("dev backend -> Waiting", (int)t.state == (int)TraderTalkState::Waiting);
+            c.check("dev backend -> busy", Trader_TalkBusy(t));
+            phase = 1;
+            return false;
+        }
+
+        // Step 4: pump until settled.
+        static int guard = 0;
+        c.waitingForWall("dev backend reply");
+        Trader_TalkPump(t);
+        if (++guard > 500) c.fail("dev backend never settled");
+        if (Trader_TalkBusy(t)) return false;
+
+        // Step 5: settled — clean up env and verify trade results.
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_TRADER_LLM", "");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "");
+        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
+#else
+        unsetenv("RAYLIBGAME_TRADER_LLM");
+        unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
+        unsetenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
+#endif
+        c.check("dev backend -> Done", (int)t.state == (int)TraderTalkState::Done);
+        c.check("dev backend -> not fallback", !t.reply.usedFallback);
+        c.check("dev backend -> no reason", t.reply.reason.empty());
+        c.check("dev backend -> trade ok", t.trade.ok, t.trade.reason);
+        c.check("dev backend -> copper 4760", copper == 4760);
+        c.check("dev backend -> egg 4", items["egg"] == 4);
+        c.check("dev backend -> egg stock 30", rec.Find("egg")->stock == 30);
+        c.check("dev backend -> history 1", conv.history.size() == 1u);
+        c.check("dev backend -> round 1", conv.round == 1);
+        return true;
+    });
+}
