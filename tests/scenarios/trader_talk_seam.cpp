@@ -161,6 +161,7 @@ SCENARIO("trader/talk-dev-fixture") {
             unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
 #endif
             // Step 3: begin the talk, verify it started.
+            Trader_TalkSetDeadlineForTests(60.0); // slow frames outlive 4.0 s; step limit 60 s
             Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
             c.check("dev backend -> Waiting", (int)t.state == (int)TraderTalkState::Waiting);
             c.check("dev backend -> busy", Trader_TalkBusy(t));

@@ -374,6 +374,10 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
     return Trader_ApplyTrade(trader, playerCopper, playerItems, got.text);
 }
 
+// Wall deadline (s) for Trader_TalkBegin: 4.0 in production; tests/scenarios override it.
+static double gTraderTalkDeadlineSec = 4.0;
+void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
+
 static void Trader_TalkFallback(TraderTalk& t) {
     t.reply = { Trader_FallbackText(), true, "" };
     t.trade = { false, "trader refused", 0, 0 };
@@ -384,7 +388,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
                       std::map<std::string, int64_t>* items, const Scene* world) {
     if (t.state != TraderTalkState::Idle) return;
     const auto t0 = std::chrono::steady_clock::now();
-    const double deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 4.0;
+    const double deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + gTraderTalkDeadlineSec;
     t = TraderTalk{};  // clear only after begin's own reads: a previous Failed trade reason would be dropped
     t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
     if (!Trader_LlmEnabled()) {
@@ -1170,6 +1174,27 @@ TEST(TraderTalk, CancelResetsToIdle) {
     EXPECT_EQ((int)t.state, (int)TraderTalkState::Idle);
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(TraderTalk, DeadlineOverrideFailsPendingTalk) {
+#ifdef _WIN32
+    SetDevBackend("ping -n 4 127.0.0.1 >nul");  // ~3 s: outlives the ~0 s override
+#else
+    SetDevBackend("sleep 2");
+#endif
+    Trader_TalkSetDeadlineForTests(0.0);
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "Hello", nullptr, &copper, &items);
+    for (int i = 0; i < 100 && Trader_TalkBusy(t); ++i) Trader_TalkPump(t);
+    Trader_TalkSetDeadlineForTests(4.0);  // restore default
+    ClearDevBackend();
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_EQ(t.reply.text, F);
+    EXPECT_EQ(t.trade.reason, "trader refused");
 }
 
 namespace {
