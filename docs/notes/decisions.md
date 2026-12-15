@@ -1607,7 +1607,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   - The fluid surface is rendered as a mesh that sits on the terrain (screen-space or a reconstructed surface), with
     captures beside the S0 3D cells.
   - The cost target is reached by optimisation: coarser or adaptive spacing, particles only where the 3D detail shows,
-    -O3 and SIMD, and a GPU path if the CPU can't meet the gate. The 2D shallow-water half stays.
+    -O3 and SIMD, all on the CPU. A GPU sim path is out under "Water: CPU only, lockstep" (12-12) and would need a new ruling. The 2D shallow-water half stays.
 - **Particle budget: 32k live particles (user, 2026-12-15, #4210):** up to 32,000 particles active at once, inside the
   water's 8 ms per tick gate at -O3 on the 4c/8t minimum machine, together with the 2D half. The user asked for adaptive
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
