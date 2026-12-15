@@ -938,7 +938,9 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
                 if (h->boxAt(i, j) < 0) { sum += h->g.surfaceUm(i, j); ++n; }
         return n ? sum * 1e-6 / n : 0.0;
     };
-    auto v = RunAuto(*h, "G-auto", 400, 240, [&](int t) {
+    const double runS = std::getenv("SWE_G_RUN") ? std::atof(std::getenv("SWE_G_RUN")) : 400;      // debug: longer
+    const double fromS = std::getenv("SWE_G_WINDOW") ? std::atof(std::getenv("SWE_G_WINDOW")) : 240; // debug: no window
+    auto v = RunAuto(*h, "G-auto", runS, fromS, [&](int t) {
         if (first < 0 && h->hasBox()) first = t;
         AutoSceneEvents(*h, 'G', t);
         maxBoxes = std::max(maxBoxes, h->boxCount());
