@@ -612,9 +612,9 @@ void Cells::passLimit(int j) {
     // Between two full, supported cells (enclosed or deep water): a conservative exchange of 1/16 of their velocity
     // difference per substep. Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the
     // face-mean forces; this damps it, and stands in for friction in pipes and tunnels.
-    auto mix = [&](int64_t* m, size_t b, size_t c) {
+    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
-        const int64_t fb = f[b], fc = f[c], lo = cap - tension;
+        const int64_t fb = f[b], fc = f[c], lo = sideways ? 1 : cap - tension;
         if (fb < lo || fc < lo) return;
         const int64_t w = std::min(fb, fc);
         for (int q = 0; q < 3; ++q)
@@ -626,7 +626,7 @@ void Cells::passLimit(int j) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
             limit(tx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
-            mix(m, b, c);
+            mix(m, b, c, true);
             for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
         }
         for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
@@ -634,7 +634,7 @@ void Cells::passLimit(int j) {
                 size_t fi = fyi(i, jj, k);
                 size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
                 limit(ty[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
-                mix(m, b, c);
+                mix(m, b, c, true);
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
     }
@@ -643,7 +643,7 @@ void Cells::passLimit(int j) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
             limit(tz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
-            mix(m, b, c);
+            mix(m, b, c, false);
             for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
         }
 }
