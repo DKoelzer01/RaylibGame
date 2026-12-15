@@ -114,6 +114,17 @@ bool AiManifest_Verify(const std::string& dir, const AiManifest& m, std::string&
     return true;
 }
 
+bool AiManifest_LicenceFilesPresent(const std::string& dir, std::vector<std::string>* missing) {
+    const char* names[] = { "LICENSE", "NOTICE", "PROVENANCE.txt" };
+    std::vector<std::string> miss;
+    for (const char* name : names) {
+        std::ifstream f(dir + "/" + name, std::ios::binary);
+        if (!f) miss.push_back(name);
+    }
+    if (missing) *missing = miss;
+    return miss.empty();
+}
+
 const AiManifestEntry* AiManifest_Base(const AiManifest& m) { for (const AiManifestEntry& e : m.entries) if (e.kind == "base") return &e; return nullptr; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -318,5 +329,41 @@ TEST(LlmManifest, AdapterMissingFails) {
     ASSERT_TRUE(AiManifest_Parse("adapter gone.rba " + std::string(64, '0') + "\n", m, err)) << err;
     EXPECT_FALSE(AiManifest_Verify(cleanup.dir, m, err));
     EXPECT_EQ(err, "missing file: gone.rba");
+}
+
+TEST(LlmManifest, LicenceAllPresent) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_lic_all";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    { std::ofstream f(cleanup.dir + "/LICENSE", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/LICENSE");
+    { std::ofstream f(cleanup.dir + "/NOTICE", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/NOTICE");
+    { std::ofstream f(cleanup.dir + "/PROVENANCE.txt", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/PROVENANCE.txt");
+    std::vector<std::string> miss;
+    EXPECT_TRUE(AiManifest_LicenceFilesPresent(cleanup.dir, &miss));
+    EXPECT_TRUE(miss.empty());
+}
+
+TEST(LlmManifest, LicenceMissingListed) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_lic_missing";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    { std::ofstream f(cleanup.dir + "/LICENSE", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/LICENSE");
+    std::vector<std::string> miss;
+    EXPECT_FALSE(AiManifest_LicenceFilesPresent(cleanup.dir, &miss));
+    ASSERT_EQ(miss.size(), 2u);
+    EXPECT_EQ(miss[0], "NOTICE");
+    EXPECT_EQ(miss[1], "PROVENANCE.txt");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
