@@ -359,8 +359,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
-    GTrie trie;
-    GMask_BuildTrie(em.tok, &trie);
+    // #3598: the cached trie (key hashes tokens, raw, types, eos) is built once per request instead of
+    // per whole-vocab build; held for the whole generation.
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(em.tok);
     LlmSampler sampler;
     Samp_Seed(&sampler, 0);
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
@@ -374,7 +375,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
