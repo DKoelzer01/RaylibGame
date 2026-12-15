@@ -746,6 +746,27 @@ TEST(TraderRequest, SharedPrefixIsFixedSystemText) {
     EXPECT_NE(ra.persona, rb.persona);
 }
 
+TEST(TraderRequest, WorldSceneThreadsToPromptCtx) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    // Set the weather this test reads; reset at the end like TraderPromptCtx.FilledFromWorldHelpers.
+    Weather_CallRitual((int)WeatherKind::Rain, 30.0f);
+    Weather_Update(w, 25.0f);
+    const LlmRequest r = Trader_BuildRequest(MakeRec2(), "Hello", {}, 0, "none", &w);
+    EXPECT_NE(r.persona.find("place: in the market, rain\n"), std::string::npos) << r.persona;
+    const std::string timeLine = "time: " + TraderHere_TimeText(WorldTime(), BodyDaySeconds(w)) + "\n";
+    EXPECT_NE(r.persona.find(timeLine), std::string::npos) << r.persona;
+    // Without a Scene: the old defaults.
+    const LlmRequest d = Trader_BuildRequest(MakeRec2(), "Hello");
+    EXPECT_NE(d.persona.find("place: the market\n"), std::string::npos) << d.persona;
+    EXPECT_NE(d.persona.find("time: day 1\n"), std::string::npos) << d.persona;
+    // sharedPrefix (fixed system text before "\n[you]\n") is identical with and without a Scene.
+    EXPECT_FALSE(r.sharedPrefix.empty());
+    EXPECT_EQ(r.sharedPrefix, d.sharedPrefix);
+    Weather_CallRitual(-1, 0.0f);
+    Weather_Force(-1);
+    Weather_Update(w, 25.0f);
+}
+
 TEST(TraderRequest, Wire2HistoryMessages) {
     const std::vector<TraderTurn> history = {
         {"round: 0/3\ndeal: none\nthem: \xc2\xabHello\xc2\xbb",
