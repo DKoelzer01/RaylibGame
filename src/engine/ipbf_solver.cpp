@@ -184,6 +184,7 @@ float Solver::wallDensity(Vec3 p, Vec3* grad) const {
 }
 
 void Solver::add(Vec3 p, Vec3 v) {
+    skinValid_ = false; // (pass k) the skin list's indices
     x_.push_back(p);
     v_.push_back(v);
     ++added_;
@@ -258,7 +259,8 @@ void Solver::step() {
     // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
     // (pass i) the carried per-particle state, padded for the particles added since the last step
     const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
-               settleOn = cfg_.settleSteps > 0;
+               settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f;
+    if (blendOn) calmW_.resize(x_.size(), 0.f);
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
@@ -272,6 +274,8 @@ void Solver::step() {
         if (warm) ApplyPerm(corr_, perm_, tmpV_);
         if (sleepOn) ApplyPerm(sleep_, perm_, sleepN_);
         if (settleOn) ApplyPerm(calm_, perm_, calmN_);
+        if (blendOn) ApplyPerm(calmW_, perm_, tmpF_);
+        skinValid_ = false;
     }
     ++stepNo_;
     lap(&StepProf::msReorder);
@@ -294,7 +298,15 @@ void Solver::step() {
     }
     auto isSettled = [&](int i) { return settleOn && settled_[i]; };
     // the inertial guess (pass f: per particle, in parts)
+    // (pass k) the calm weight from the speed at the end of the last step, ramped by at most blendRate
+    auto calmW = [&](int i) { return blendOn ? calmW_[i] : 0.f; };
     forParts(n, [&](int i) {
+        if (blendOn) {
+            const float sp = std::sqrt(dot(v_[i], v_[i]));
+            float u = std::clamp((cfg_.blendV1 - sp) / (cfg_.blendV1 - cfg_.blendV0), 0.f, 1.f);
+            u = u * u * (3.f - 2.f * u);
+            calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
+        }
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
         v_[i] = v_[i] + cfg_.gravity * dt;
         x_[i] = project(x_[i] + v_[i] * dt);
@@ -315,17 +327,19 @@ void Solver::step() {
     cp_.assign(n, 1.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
     xn_.resize(n);
-    const bool damp = cfg_.paperDamp || settleOn;
+    const bool damp = cfg_.paperDamp || settleOn || blendOn;
     if (damp) xs_.resize(n);
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
-    const bool useSkin = cfg_.skin > 0.f, cache = cfg_.nbrCache;
+    const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search == 2, cache = cfg_.nbrCache && !runs;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
     if ((int)nbg_.size() < parts) nbg_.resize(parts);
-    if (cache) { nbgOff_.resize(n); nbgCnt_.resize(n); }
-    if (useSkin) { // (pass g, A3) the step's candidate list, from the inertial guess
+    if (cache || slotList) { nbgOff_.resize(n); nbgCnt_.resize(n); }
+    if (slotList && (int)nbs_.size() < parts) nbs_.resize(parts);
+    // (pass g, A3) the candidate list (cell kRadius + skin); (pass k) with skinReuse kept until a particle moved > skin / 2
+    auto skinBuild = [&]() {
         candOff_.resize(n);
         candCnt_.resize(n);
         gridSkin_.Build(x_, kRadius + cfg_.skin);
@@ -338,8 +352,28 @@ void Solver::step() {
                 candCnt_[i] = (int)b.size() - candOff_[i];
             }
         });
+        xBuild_ = x_;
+        skinValid_ = true;
+        ++skinBuilds_;
+    };
+    auto skinCheck = [&](bool start) {
+        if (!useSkin || (!start && !cfg_.skinReuse)) return; // without reuse: one list per step (pass g)
+        bool stale = !cfg_.skinReuse || !skinValid_ || (int)xBuild_.size() != n;
+        if (!stale) {
+            const float lim2 = 0.25f * cfg_.skin * cfg_.skin;
+            partFlag_.assign(parts, 0);
+            forRanges(n, [&](int p, int a, int e) {
+                for (int i = a; i < e; ++i) {
+                    const Vec3 d = x_[i] - xBuild_[i];
+                    if (dot(d, d) > lim2) { partFlag_[p] = 1; break; }
+                }
+            });
+            for (int p = 0; p < parts; ++p) stale = stale || partFlag_[p];
+        }
+        if (stale) skinBuild();
         lap(&StepProf::msBuild);
-    }
+    };
+    skinCheck(true);
     // the kernel neighbours of i in x_ (r <= kRadius), in a fixed order: the grid's, or the candidate list's (skin)
     auto forNbrs = [&](int p, int i, auto&& f) {
         if (!useSkin) { grid_.ForEachNeighbour(i, f); return; }
@@ -357,18 +391,40 @@ void Solver::step() {
         if (!useSkin) {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
-        }
+        } else if (it > 0) skinCheck(false);
         // density, constraint and the gradient of the particle's own constraint
         const bool countNbr = prof_ && it == 0;
+        if (runs) { cS_.resize(n); cpS_.resize(n); }
+        const int* so = grid_.sorted().data();
+        const Vec3* sp = grid_.spos();
         forRanges(n, [&](int p, int a, int e) {
             std::vector<NbG>& ng = nbg_[p];
             if (cache) ng.clear();
-            for (int i = a; i < e; ++i) {
+            std::vector<int>* ns = slotList ? &nbs_[p] : nullptr;
+            if (ns) ns->clear();
+            for (int t = a; t < e; ++t) {
+                const int i = runs ? so[t] : t; // (pass k) runs: the particles in cell order
                 float rho = kMass * KernelW(0.f);
                 Vec3 g{ 0, 0, 0 };
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
-                forNbrs(p, i, [&](int j, Vec3 d) {
+                if (ns) nbgOff_[t] = (int)ns->size();
+                if (runs) {
+                    const Vec3 xi = sp[t];
+                    grid_.ForEachRun(xi, [&](int k0, int k1) {
+                        for (int k = k0; k < k1; ++k) {
+                            if (k == t) continue;
+                            const Vec3 d = sp[k] - xi;
+                            const float r2 = dot(d, d);
+                            if (!(r2 <= h2)) continue;
+                            rho += kMass * KernelW(r2);
+                            g = g - gradW(d, r2);
+                            if (ns) ns->push_back(k);
+                            ++nb;
+                        }
+                    });
+                    if (ns) nbgCnt_[t] = (int)ns->size() - nbgOff_[t];
+                } else forNbrs(p, i, [&](int j, Vec3 d) {
                     const float r2 = dot(d, d);
                     rho += kMass * KernelW(r2);
                     const Vec3 gw = gradW(d, r2);
@@ -390,12 +446,14 @@ void Solver::step() {
                     c_[i] = std::max(0.f, xc);
                 }
                 gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
+                if (runs) { cS_[t] = c_[i]; cpS_[t] = cp_[i]; }
             }
         });
         lap(&StepProf::msDensity);
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
         forRanges(n, [&](int p, int a, int e) {
-          for (int i = a; i < e; ++i) {
+          for (int t = a; t < e; ++t) {
+            const int i = runs ? so[t] : t;
             const bool hold = isAsleep(i) || (extra && !deep_[i]);
             const bool last = it == (deepOn && deep_[i] ? iters : cfg_.iterations) - 1; // the particle's own last iteration
             if (hold) {
@@ -410,7 +468,30 @@ void Solver::step() {
                 g = g + a * c;
             };
             if (c_[i] > 0.f) row(gs_[i] * cp_[i], c_[i]); // cp_ 1 with the hard clamp: exact
-            if (cache) { // (pass g) the density pass's list: the same neighbours, order and gradients
+            if (slotList) { // (pass k) the density pass's slots (4 B each): no candidate scan, W' recomputed
+                const Vec3 xi = sp[t];
+                const int* q = nbs_[p].data() + nbgOff_[t];
+                for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                    const int k = q[m];
+                    const float cj = cS_[k];
+                    if (!(cj > 0.f)) continue;
+                    const Vec3 d = sp[k] - xi;
+                    row(gradW(d, dot(d, d)) * -gradScale_ * cpS_[k], cj);
+                }
+            } else if (runs) { // (pass k) the same candidates, order and arithmetic as the cache; W' recomputed
+                const Vec3 xi = sp[t];
+                grid_.ForEachRun(xi, [&](int k0, int k1) {
+                    for (int k = k0; k < k1; ++k) {
+                        if (k == t) continue;
+                        const float cj = cS_[k];
+                        if (!(cj > 0.f)) continue;
+                        const Vec3 d = sp[k] - xi;
+                        const float r2 = dot(d, d);
+                        if (!(r2 <= h2)) continue;
+                        row(gradW(d, r2) * -gradScale_ * cpS_[k], cj);
+                    }
+                });
+            } else if (cache) { // (pass g) the density pass's list: the same neighbours, order and gradients
                 const NbG* q = nbg_[p].data() + nbgOff_[i];
                 for (int k = 0, m = nbgCnt_[i]; k < m; ++k)
                     if (c_[q[k].j] > 0.f) row(q[k].g * -gradScale_ * cp_[q[k].j], c_[q[k].j]);
@@ -420,7 +501,8 @@ void Solver::step() {
                     row(gradW(d, dot(d, d)) * -gradScale_ * cp_[j], c_[j]); // grad_xi C_j = C' (m / rho) grad_xi W
                 });
             }
-            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : cfg_.epsRel;
+            const float wc = calmW(i);
+            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : wc > 0.f ? cfg_.epsRel + wc * (cfg_.settleEpsRel - cfg_.epsRel) : cfg_.epsRel;
             const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + epsRel * hRef_ / 3.f + 1e-12f;
             // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
             auto solve = [&](Vec3 gg, float dl) -> Vec3 {
@@ -440,10 +522,11 @@ void Solver::step() {
             if (cfg_.inertia) gm = gm + (x_[i] - y_[i]) * (epsRel * hRef_ / 3.f);
             const Vec3 st = solve(gm, dl0);
             xn_[i] = (st.x == 0.f && st.y == 0.f && st.z == 0.f) ? x_[i] : project(x_[i] - st);
-            const bool dampI = cfg_.paperDamp || isSettled(i);
+            const bool dampI = cfg_.paperDamp || isSettled(i) || wc > 0.f;
             if (damp && last && !dampI) xs_[i] = xn_[i]; // no damping: x* = x
             if (damp && last && dampI) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
-                const float kStar = (isSettled(i) && !cfg_.paperDamp ? cfg_.settleDampStar : cfg_.dampStarRel) * hRef_;
+                const float kStar = (cfg_.paperDamp ? cfg_.dampStarRel : isSettled(i) ? cfg_.settleDampStar
+                                     : wc * cfg_.settleDampStar) * hRef_;
                 const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
                 xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
             }
@@ -475,20 +558,48 @@ void Solver::step() {
     });
     lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
-    if ((cfg_.xsph > 0.f || settleOn) && n > 0) {
+    if ((cfg_.xsph > 0.f || settleOn || blendOn) && n > 0) {
         if (!useSkin) {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
-        }
+        } else skinCheck(false);
         vn_.resize(n);
-        forRanges(n, [&](int p, int a, int e) {
+        auto coef = [&](int i) {
+            if (isSettled(i)) return cfg_.settleXsph;
+            const float wc = calmW(i);
+            return wc > 0.f ? cfg_.xsph + wc * (cfg_.settleXsph - cfg_.xsph) : cfg_.xsph;
+        };
+        if (runs) { // (pass k) v and rho gathered in cell order; the same sum order as the grid walk
+            const int* so = grid_.sorted().data();
+            const Vec3* sp = grid_.spos();
+            vS_.resize(n); rhoS_.resize(n);
+            forParts(n, [&](int k) { vS_[k] = v_[so[k]]; rhoS_[k] = std::max(rho_[so[k]], 1e-3f * rhoRest_); });
+            forRanges(n, [&](int, int a, int e) {
+                for (int t = a; t < e; ++t) {
+                    const int i = so[t];
+                    const Vec3 xi = sp[t], vi = vS_[t];
+                    Vec3 dv{ 0, 0, 0 };
+                    grid_.ForEachRun(xi, [&](int k0, int k1) {
+                        for (int k = k0; k < k1; ++k) {
+                            if (k == t) continue;
+                            const Vec3 d = sp[k] - xi;
+                            const float r2 = dot(d, d);
+                            if (!(r2 <= h2)) continue;
+                            const float w = KernelW(r2) * kMass / rhoS_[k];
+                            dv = dv + (vS_[k] - vi) * w;
+                        }
+                    });
+                    vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * coef(i);
+                }
+            });
+        } else forRanges(n, [&](int p, int a, int e) {
             for (int i = a; i < e; ++i) {
                 Vec3 dv{ 0, 0, 0 };
                 forNbrs(p, i, [&](int j, Vec3 d) {
                     const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
                     dv = dv + (v_[j] - v_[i]) * w;
                 });
-                vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * (isSettled(i) ? cfg_.settleXsph : cfg_.xsph);
+                vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * coef(i);
             }
         });
         v_.swap(vn_);
@@ -531,6 +642,7 @@ void Solver::step() {
             if (warm) corr_[w] = corr_[i];
             if (sleepOn) sleep_[w] = sleep_[i];
             if (settleOn) calm_[w] = calm_[i];
+            if (blendOn) calmW_[w] = calmW_[i];
         }
         ++w;
     }
@@ -538,6 +650,8 @@ void Solver::step() {
     if (warm) corr_.resize(w);
     if (sleepOn) sleep_.resize(w);
     if (settleOn) calm_.resize(w);
+    if (blendOn) calmW_.resize(w);
+    if (w != n) skinValid_ = false;
     lap(&StepProf::msCompact);
     if (prof_) {
         ++prof_->steps;
@@ -556,6 +670,28 @@ Domain SceneE::Make() {
             for (int i = 0; i < 3; ++i) d.solid[((size_t)k * 12 + j) * 8 + i] = 1;
     d.xMaxOpenAboveZ = 1.0f;
     return d;
+}
+
+size_t Solver::workingSetBytes() const {
+    size_t b = grid_.bytes() + gridSkin_.bytes();
+    auto v = [&](const auto& a) { b += a.capacity() * sizeof(a[0]); };
+    v(x_); v(v_); v(x0_); v(xn_); v(gs_); v(vn_); v(y_); v(xs_); v(rho_); v(c_); v(cp_); v(nbr_); v(corr_);
+    v(sleep_); v(sleepN_); v(calm_); v(calmN_); v(deep_); v(asleep_); v(settled_); v(candOff_); v(candCnt_); v(nbgOff_);
+    v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(vS_); v(xBuild_);
+    for (const auto& c : cand_) v(c);
+    for (const auto& c : nbg_) v(c);
+    for (const auto& c : nbs_) v(c);
+    return b;
+}
+
+Solver MakeBlob32k(SolverConfig c) {
+    Domain d;
+    d.nx = 20; d.ny = 20; d.nz = 10;
+    Solver s(d, c);
+    for (float z = 1.f + kSpacing / 2; z < 6.f; z += kSpacing)
+        for (float y = 5.f + kSpacing / 2; y < 15.f; y += kSpacing)
+            for (float x = 5.f + kSpacing / 2; x < 15.f; x += kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+    return s;
 }
 
 int Solver::sleeping() const {

@@ -8,11 +8,13 @@
 #include "unit_helpers.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <type_traits>
 
 namespace {
 using namespace Ipbf;
@@ -383,6 +385,60 @@ TEST(IpbfSolver, JitterFixStudy) {
     std::printf("[ ipbf ] 4x4x3 settled trio: %d of %d settled at 5 s, max speed %.4f\n", s.settled(), s.count(), MaxSpeed(s));
 }
 
+// (pass k) The last jitter try: (a) the trio phased in by a per-particle calm weight (blendRate), (b) the paper's damping
+// alone on the defaults. Report only; the 1/4/8 hash of the blend is checked below.
+TEST(IpbfSolver, JitterPassKStudy) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "blend 0.1-0.4 m/s, ramp 1/30", [](SolverConfig& c) { c.blendRate = 1.f / 30; } },
+        { "blend 0.05-0.25 m/s, ramp 1/60", [](SolverConfig& c) { c.blendRate = 1.f / 60; c.blendV0 = 0.05f; c.blendV1 = 0.25f; } },
+        { "blend 0.2-0.6 m/s, ramp 1/10", [](SolverConfig& c) { c.blendRate = 0.1f; c.blendV0 = 0.2f; c.blendV1 = 0.6f; } },
+        { "paper damping alone (alpha* 0.3)", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 0.3f; } },
+        { "paper damping alone (alpha* 1.0)", [](SolverConfig& c) { c.paperDamp = true; c.dampStarRel = 1.0f; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        JitterVariant(k.what, c);
+    }
+}
+// (pass k) The blend (0.1-0.4 m/s, ramp 1/30) on the defaults passes the ORIGINAL resting gates (sandbox -O1 of 21a97a5a:
+// 2x2x1 2.35 cm/s, 14.2%, creep -4.0 mm; 4x4x3 2.41 cm/s (2.6 over 4-5 s, 0 of 60 steps over), 11.0%, creep -3.9 mm).
+// Scene E with it (30 s): outflow 20-30 s 94.7%, jet 0.969, pool 1.461 m, fastest rise 1.17 m/s. Not the default (a Planner
+// call: it moves the pinned hashes). Paper damping alone fails: 4x4x3 14.7 cm/s (alpha* 0.3), 15.7 (1.0).
+TEST(IpbfSolver, RestingBoxAtRestBlend) {
+    SolverConfig c;
+    c.blendRate = 1.f / 30;
+    for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
+        const RestRead r = RestBox(c, d[0], d[1], d[2]);
+        char w[64];
+        std::snprintf(w, sizeof w, "resting box %dx%dx%d (blend)", d[0], d[1], d[2]);
+        PrintRest(w, r);
+        EXPECT_EQ(r.n, r.n0);
+        EXPECT_LT(r.vMax, 0.05f) << w;
+        EXPECT_LT(r.comp, 0.20f) << w;
+        EXPECT_LT(std::fabs(r.creep), 0.005f) << w;
+    }
+}
+TEST(IpbfSolver, BlendHashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    auto run = [](JobSystem* js) {
+        SolverConfig c;
+        c.blendRate = 1.f / 30;
+        c.reorderEvery = 10;
+        Solver s(Tank(4, 2, 3), c);
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 120; ++t) s.step();
+        return s.hash();
+    };
+    const uint64_t h1 = run(nullptr), h4 = run(&js4), h8 = run(&js8);
+    std::printf("[ ipbf ] blend dam break hash %016llx %016llx %016llx\n", (unsigned long long)h1, (unsigned long long)h4,
+                (unsigned long long)h8);
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(h8, h1);
+}
+
 // (pass i) The jitter knobs stay thread-count independent (Jacobi per particle; the carried state follows the reorder and
 // the compaction): the dam break with all of them and the Morton reorder, 1 and 4 threads.
 TEST(IpbfSolver, JitterFixHashOneFour) {
@@ -548,17 +604,103 @@ TEST(IpbfSolver, HashOneFourEight) {
 // became the defaults (Planner board 2445: bug fixes of the boundary gradient, the edge double count and the free-surface
 // kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
 constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
+// (pass k) and the sorted cell runs (search 1, now the default) on 1/4/8 threads.
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
-    JobSystem js4(4);
-    for (bool cache : { true, false })
-        for (JobSystem* js : { (JobSystem*)nullptr, &js4 }) {
+    JobSystem js4(4), js8(8);
+    for (int mode = 0; mode < 4; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
             Solver s(Tank(4, 2, 3));
-            s.setSpeedKnobs(cache, 0.f, 0);
+            s.setSpeedKnobs(mode == 0, 0.f, 0);
+            s.setSearch(mode >= 2 ? mode - 1 : 0, 0.f, false);
             s.setJobs(js);
             Fill(s, 0, 1.5f, 0, 2, 0, 2);
             for (int t = 0; t < 120; ++t) s.step();
-            EXPECT_EQ(s.hash(), kDamBreakBaseHash) << "cache " << cache << " threads " << (js ? 4 : 1);
+            EXPECT_EQ(s.hash(), kDamBreakBaseHash) << "mode " << mode << " threads " << (js ? js->threadCount() : 1);
         }
+}
+
+// (pass k) the Verlet skin kept across steps: its own hash, equal on 1/4/8 threads; the list builds per step printed
+TEST(IpbfSolver, SkinReuseHashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    for (float skin : { 0.10f, 0.15f }) {
+        uint64_t h[3];
+        int64_t builds = 0;
+        int q = 0;
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
+            Solver s(Tank(4, 2, 3));
+            s.setSearch(0, skin, true);
+            s.setJobs(js);
+            Fill(s, 0, 1.5f, 0, 2, 0, 2);
+            for (int t = 0; t < 120; ++t) s.step();
+            h[q++] = s.hash();
+            builds = s.skinBuilds();
+        }
+        std::printf("[ ipbf ] skin %.2f reuse: dam break hash %016llx %016llx %016llx; %lld list builds in 120 steps\n", skin,
+                    (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], (long long)builds);
+        EXPECT_EQ(h[1], h[0]);
+        EXPECT_EQ(h[2], h[0]);
+    }
+}
+
+// (pass k) The search variants' cost: ms per step on 4 threads (best of 3 interleaved rounds from one copied state),
+// the allocated working set, the skin list's builds per step, live and solved particles. Scene E at 10 s (about 6k) and
+// the 32k blob 1 s after its drop. Report only (the -O3 numbers come from water/swe-bench-ipbf on the PC).
+TEST(IpbfBench, SearchVariants) {
+    JobSystem js4(4);
+    struct V { const char* what; int search; float skin; bool reuse; };
+    const V vs[] = { { "cache (pass i default)", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
+                     { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs (pass k default)", 1, 0.f, false },
+                     { "runs + slot list", 2, 0.f, false } };
+    auto bench = [&](const char* scene, auto& warm, auto stepOf, int steps) {
+        double best[5] = { 1e30, 1e30, 1e30, 1e30, 1e30 };
+        StepProf last[5];
+        double mb[5] = {};
+        double builds[5] = {};
+        int live = 0, solved = 0;
+        for (int round = 0; round < 3; ++round)
+            for (int v = 0; v < 5; ++v) {
+                auto e = warm;
+                Solver& s = stepOf(e);
+                s.setSearch(vs[v].search, vs[v].skin, vs[v].reuse);
+                s.setJobs(&js4);
+                StepProf p;
+                s.setProf(&p);
+                const int64_t b0 = s.skinBuilds();
+                for (int t = 0; t < steps; ++t) {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(e)>, SceneE>) e.step(); else s.step();
+                }
+                s.setProf(nullptr);
+                s.setJobs(nullptr);
+                best[v] = std::min(best[v], p.msTotal / p.steps);
+                last[v] = p;
+                mb[v] = s.workingSetBytes() / 1048576.0;
+                builds[v] = (double)(s.skinBuilds() - b0) / steps;
+                live = s.count();
+                solved = s.count() - s.sleeping();
+            }
+        for (int v = 0; v < 5; ++v) {
+            const StepProf& p = last[v];
+            const double k = 1.0 / p.steps;
+            std::printf("[ ipbf search ] %-6s %-30s %d live / %d solved: best %.2f ms/step (4 thr), %.3f us/particle-step, "
+                        "%.1f MB (%.0f B/particle), skin builds/step %.2f; per step: build %.2f density %.2f newton %.2f "
+                        "xsph %.2f\n", scene, vs[v].what, live, solved, best[v], best[v] * 1000.0 / live, mb[v],
+                        mb[v] * 1048576.0 / live, builds[v], p.msBuild * k, p.msDensity * k, p.msNewton * k, p.msXsph * k);
+        }
+    };
+    {
+        SceneE warm;
+        warm.s.setJobs(&js4);
+        for (int t = 0; t < 600; ++t) warm.step();
+        warm.s.setJobs(nullptr);
+        bench("E", warm, [](SceneE& e) -> Solver& { return e.s; }, 30);
+    }
+    {
+        Solver warm = MakeBlob32k();
+        warm.setJobs(&js4);
+        for (int t = 0; t < 60; ++t) warm.step();
+        warm.setJobs(nullptr);
+        bench("32k", warm, [](Solver& s) -> Solver& { return s; }, 10);
+    }
 }
 
 // (pass g) The skin list and the Morton reorder change the sum order (so not the base hash) but stay independent of the
@@ -604,6 +746,7 @@ TEST(IpbfBench, SpeedKnobsAB) {
     for (int round = 0; round < 3; ++round)
         for (V& v : vs) {
             SceneE e = warm;
+            e.s.setSearch(0, v.skin, false); // (pass k) these are the pass g variants of the grid walk
             e.s.setSpeedKnobs(v.cache, v.skin, v.every);
             e.s.setJobs(&js4);
             StepProf p;
@@ -755,6 +898,15 @@ TEST(IpbfSceneE, DynamicsStudy) {
     SceneEDyn("defaults + trio", trio, &js4);
     SceneEDyn("settled trio", settle, &js4);
 }
+TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
+    JobSystem js4(4);
+    SolverConfig b;
+    b.blendRate = 1.f / 30;
+    SceneEDyn("blend 0.1-0.4, 1/30", b, &js4);
+    SolverConfig pd;
+    pd.paperDamp = true; pd.dampStarRel = 0.3f;
+    SceneEDyn("paper damping alone 0.3", pd, &js4);
+}
 
 TEST(IpbfSceneE, HeadToHead) {
     JobSystem js4(4), js8(8);
@@ -802,6 +954,7 @@ TEST(IpbfSceneE, HeadToHead) {
     EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "mass: the particle count is exact";
     EXPECT_EQ(e4.s.hash(), e.s.hash());
     EXPECT_EQ(e8.s.hash(), e.s.hash());
+    EXPECT_EQ(e.s.hash(), 0x436a04f9e0bd186dull) << "(pass k) pinned: pass i's hash, the sorted runs must not change it";
     EXPECT_GT(nJet, 0) << "a jet falls";
 
     // S0 on the same scene
