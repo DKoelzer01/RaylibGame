@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 // ---- helpers ----
@@ -529,10 +530,11 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 // per layer over all positions; the attn half's dx becomes layer l-1's dIn, and l = 0's dIn (w.r.t. the
 // embeddings) is dropped. Only LoRA slot grads are accumulated; the caller pre-sizes
 // grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when any layer carries
-// qNorm/kNorm (TrainAttnSeqBackward has no backward path for those, so every layer is checked up front).
-// N == 0 returns true with grads untouched.
+// qNorm/kNorm (TrainAttnSeqBackward has no backward path for those, so every layer is checked up front), or when
+// the model has no layers, or a masked position's next token lies outside [0, vocab): a negative target wraps
+// to a huge uint32_t, so negatives are rejected too. N == 0 returns true with grads untouched.
 bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads) {
-    if (grads == nullptr || !c.ok || tokens.empty() || tokens.size() != c.T || mask.size() != tokens.size()) return false;
+    if (grads == nullptr || !c.ok || m.nLayers == 0 || tokens.empty() || tokens.size() != c.T || mask.size() != tokens.size()) return false;
     const uint32_t T = static_cast<uint32_t>(tokens.size());
     const uint32_t H = m.hidden;
     const uint32_t V = m.vocab;
@@ -544,6 +546,10 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
         if (mask[t] != 0 && t + 1 < T) ++N;
     }
     if (N == 0) return true;
+
+    for (uint32_t t = 0; t + 1 < T; ++t) {
+        if (mask[t] != 0 && static_cast<uint32_t>(tokens[t + 1]) >= V) return false;
+    }
 
     // Head backward, one position at a time: dxh zeroed then accumulated by TrainMatVecGradT, and the outNorm
     // backward accumulates into the dIn row (the gradient w.r.t. the last layer's output hOut[t]).
@@ -1532,6 +1538,178 @@ TEST(LlmTrain, AttnSeqFiniteDiff) {
             if (fabs(fdR) < 1e-6 && fabs(grads.layers[0][slot].gb[k]) < 1e-6) continue;  // both negligible: no fd direction to check
             EXPECT_NEAR(grads.layers[0][slot].gb[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
                 << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k] << " fdR " << fdR;
+        }
+    }
+}
+
+TEST(LlmTrain, BackwardRejectsBadMask) {
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));   // kv ignored: the function does (void)kv
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    auto refill = [&]() {
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                for (size_t i = 0; i < grads.layers[l][s].ga.size(); ++i) grads.layers[l][s].ga[i] = 7.0f;
+                for (size_t i = 0; i < grads.layers[l][s].gb.size(); ++i) grads.layers[l][s].gb[i] = 7.0f;
+            }
+        }
+    };
+    auto untouched = [&]() {
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                for (size_t i = 0; i < grads.layers[l][s].ga.size(); ++i) EXPECT_EQ(grads.layers[l][s].ga[i], 7.0f);
+                for (size_t i = 0; i < grads.layers[l][s].gb.size(); ++i) EXPECT_EQ(grads.layers[l][s].gb[i], 7.0f);
+            }
+        }
+    };
+
+    // 1. All positions masked: the documented N == 0 success path.
+    {
+        const std::vector<uint8_t> mask = {1, 1, 1};
+        ASSERT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+    }
+
+    // 2. Wrong mask length: the first guard refuses before any grads write.
+    {
+        refill();
+        const std::vector<uint8_t> mask = {1, 1};
+        EXPECT_FALSE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+        untouched();
+    }
+
+    // 3. Nothing masked: N == 0 returns true with grads untouched.
+    {
+        refill();
+        const std::vector<uint8_t> mask = {0, 0, 0};
+        EXPECT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+        untouched();
+    }
+
+    // 4. A masked position whose next token is one past vocab: the range guard refuses before any grads write.
+    {
+        refill();
+        const std::vector<int32_t> tokens2 = {3, 17, static_cast<int32_t>(model.vocab)};
+        const std::vector<uint8_t> mask = {1, 1, 1};
+        EXPECT_FALSE(Llm_TrainBackward(model, st, tokens2, cache, mask, &grads));
+        untouched();
+    }
+}
+
+TEST(LlmTrain, BackwardFiniteDiffEndToEnd) {
+    // Same synthetic model and trainer as the other finite-diff tests: rank 2, seed 123.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st)) << err;
+
+    // LCG over one stream: x = x*6364136223846793005 + 1442695040888963407, then AMP * int32(x>>33) / 2^31.
+    uint64_t x = 12345;
+    auto draw = [&x](float amp) -> float {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        return amp * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+    };
+    // Every B starts at zero, which would hide the adapter entirely: fill all of them, AMP 0.005.
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            for (size_t i = 0; i < st.layers[l][s].b.size(); ++i) st.layers[l][s].b[i] = draw(0.005f);
+        }
+    }
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const std::vector<uint8_t> mask = {1, 1, 1};
+
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));  // kv ignored
+
+    // Loss in double, straight from the cache logits: mean cross-entropy at t=0 (target 17) and t=1 (target 42).
+    auto lossFn = [&]() -> double {
+        double s = 0;
+        for (uint32_t t = 0; t < 2; ++t) {
+            const float* lg = cache.logits.data() + static_cast<size_t>(t) * model.vocab;
+            const int32_t target = (t == 0) ? 17 : 42;
+            double mx = -std::numeric_limits<double>::infinity();
+            for (uint32_t v = 0; v < model.vocab; ++v) mx = std::max(mx, static_cast<double>(lg[v]));
+            double sum = 0;
+            for (uint32_t v = 0; v < model.vocab; ++v) sum += std::exp(lg[v] - mx);
+            s += (mx + std::log(sum)) - static_cast<double>(lg[target]);
+        }
+        return s / 2.0;
+    };
+
+    // Grads sized for every layer and slot.
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    ASSERT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+
+    // Central finite difference, h = 2e-3, over every layer, slot, ga/gb, and k in {0, size/2, size-1}.
+    const float h = 2e-3f;
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            // ga
+            {
+                auto& ga = grads.layers[l][s].ga;
+                for (size_t k : {size_t(0), ga.size() / 2, ga.size() - 1}) {
+                    const float sv = st.layers[l][s].a[k];
+                    st.layers[l][s].a[k] = sv + h;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double lp = lossFn();
+                    st.layers[l][s].a[k] = sv - h;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double lm = lossFn();
+                    st.layers[l][s].a[k] = sv;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double fd = (lp - lm) / (2.0 * 2e-3);
+                    EXPECT_NEAR(ga[k], fd, 1e-2 * (1.0 + fabs(fd)))
+                        << "l=" << l << " s=" << s << " ga[" << k << "] analytic " << ga[k] << " fd " << fd;
+                }
+            }
+            // gb
+            {
+                auto& gb = grads.layers[l][s].gb;
+                for (size_t k : {size_t(0), gb.size() / 2, gb.size() - 1}) {
+                    const float sv = st.layers[l][s].b[k];
+                    st.layers[l][s].b[k] = sv + h;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double lp = lossFn();
+                    st.layers[l][s].b[k] = sv - h;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double lm = lossFn();
+                    st.layers[l][s].b[k] = sv;
+                    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+                    const double fd = (lp - lm) / (2.0 * 2e-3);
+                    EXPECT_NEAR(gb[k], fd, 1e-2 * (1.0 + fabs(fd)))
+                        << "l=" << l << " s=" << s << " gb[" << k << "] analytic " << gb[k] << " fd " << fd;
+                }
+            }
         }
     }
 }
