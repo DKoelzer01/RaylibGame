@@ -12,9 +12,10 @@ namespace swe {
 
 static constexpr double kPi = 3.14159265358979323846;
 
-std::unique_ptr<Grid> MakeSceneA(const ReachField& f) {
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols) {
     Config c;
     c.nx = f.nx; c.ny = f.ny; c.cellMm = f.cellMm;
+    c.spongeCols[West] = c.spongeCols[East] = std::max(0, spongeCols);
     c.edge[East] = Edge::ManningOutflow;
     c.edgeSlopeE6[East] = std::max(1, (int)std::lround(f.slope * 1e6));
     auto g = std::make_unique<Grid>(c);
@@ -122,6 +123,24 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
             worst = std::max<int64_t>(worst, std::llabs(g.surfaceUm(i, j) - e0));
         }
     return worst;
+}
+
+bool SpinUp::run(Grid& g, int budget) {
+    auto in = [&] { return g.ledger().sourced + g.ledger().spongeIn; };
+    auto out = [&] { return g.ledger().leftEdges + g.ledger().spongeOut; };
+    for (int q = 0; q < budget && !settled && ticks < maxTicks; ++q) {
+        if (ticks % windowTicks == 0) { in0 = in(); out0 = out(); sp0 = g.ledger().spongeIn - g.ledger().spongeOut; }
+        g.step(25000);
+        ++ticks;
+        if (ticks % windowTicks != 0) continue;
+        ++windows;
+        const int64_t vi = in() - in0, vo = out() - out0;
+        const double m3 = (double)g.config().cellMm * g.config().cellMm * 1e-12, secs = windowTicks * 0.025;
+        inM3s = vi * m3 / secs; outM3s = vo * m3 / secs;
+        spongeNetM3s = (g.ledger().spongeIn - g.ledger().spongeOut - sp0) * m3 / secs;
+        if (ticks >= minTicks && vi > 0 && std::llabs(vo - vi) * 1000 <= (int64_t)tolPermille * vi) settled = true;
+    }
+    return settled || ticks >= maxTicks;
 }
 
 const char* BenchDModeName(int mode) {
@@ -249,6 +268,52 @@ TEST(SweReach, A_EdgePopByDistance) {
         }
     EXPECT_GT(rise[0][0].v, 0) << "west edge rises: the source piles into column 0";
     EXPECT_LT(fall[0][1].v, 0) << "east edge falls: the rating curve drains it from tick 1";
+}
+
+// (#4176 m) The sponge (Config::spongeCols, 10 columns at the west and east edges of A): mass exact with its terms in
+// the ledger, and the same state and hash on 1, 4 and 8 threads.
+TEST(SweReach, A_SpongeMassExactThreads) {
+    const ReachField f = AnalyticReach(192, 64);
+    uint64_t ref = 0;
+    for (int threads : { 1, 4, 8 }) {
+        std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>(threads - 1) : nullptr;
+        auto g = MakeSceneA(f, 10);
+        g->setJobs(js.get());
+        for (int t = 0; t < 1200; ++t) g->step(25000);
+        EXPECT_EQ(g->massErrorUm(), 0) << threads;
+        EXPECT_GT(g->ledger().spongeIn, 0) << "the sponge acted";
+        EXPECT_GT(g->ledger().spongeOut, 0) << "the sponge acted";
+        if (threads == 1) ref = g->stateHash(); else EXPECT_EQ(g->stateHash(), ref) << threads;
+        if (threads == 1)
+            std::printf("[ swe A sponge ] 192 x 64, 30 s: sponge in %.3f out %.3f m^3, hash %016llx\n", g->ledger().spongeIn * 1e-6,
+                        g->ledger().spongeOut * 1e-6, (unsigned long long)ref);
+    }
+}
+
+// (#4176 m) A's start-population rig on the analytic reach: spun up until the outflow is within 2% of the inflow, then
+// the largest surface change over 2 s of the inner columns (25 at each end left out), with and without the sponge.
+// The gate (under 1 cm) is on the sponge run; the run without is reported.
+TEST(SweReach, A_SpongeSpunUpPop) {
+    const ReachField f = AnalyticReach(320, 320);
+    JobSystem js(3);
+    for (int sponge : { 10, 0 }) {
+        auto g = MakeSceneA(f, sponge);
+        g->setJobs(&js);
+        SpinUp su;
+        su.run(*g, su.maxTicks);
+        std::vector<int64_t> eta0 = Surfaces(*g);
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) if (i < 25 || i >= g->nx() - 25) eta0[(size_t)j * g->nx() + i] = INT64_MIN;
+        const int64_t pop = MaxSurfaceChangeUm(*g, eta0);
+        std::printf("[ swe A spin-up ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop over 2 s %.2f mm\n",
+                    sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3);
+        EXPECT_EQ(g->massErrorUm(), 0);
+        if (sponge > 0) {
+            EXPECT_TRUE(su.settled);
+            EXPECT_LT(pop, 10000) << "gate: inner pop under 1 cm over 2 s after the spin-up";
+        }
+    }
 }
 
 // Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier

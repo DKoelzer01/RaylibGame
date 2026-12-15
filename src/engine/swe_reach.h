@@ -31,7 +31,9 @@ struct ReachField {
 };
 
 // A: the reach at rest at the field's level (depth = level - bed where above the bed), the discharge in at i = 0.
-std::unique_ptr<Grid> MakeSceneA(const ReachField& f);
+// (#4176 m) spongeCols > 0: a sponge of that many columns at the west (inflow) and east (outflow) edges (Config::spongeCols,
+// its rate and time constant the Config defaults); 0 (the default, scene D's bench) none.
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols = 0);
 // C: raises the bed of columns i and i + 1, every row, to at least crestUm (keeps the water volume: setBedUm).
 void RaiseDam(Grid& g, int i, int32_t crestUm);
 // B: the 50 m reservoir (a 50 x 50 m basin 3 m deep in a 70 x 60 grid, sill and channels at 3 m) full to the sill,
@@ -65,6 +67,19 @@ const char* BenchDModeName(int mode);
 std::string BenchDReport(const BenchD& r, int threads, int ticks);
 
 int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0);
+
+// (#4176 m) A's spin-up before its pop is measured: steps a grid in 25 ms ticks until, over a window, what left it
+// (Ledger::leftEdges + spongeOut) is within tolPermille of what came in (sourced + spongeIn), at least minTicks and at
+// most maxTicks. Integer test, so where it stops is deterministic. run() steps up to `budget` ticks (a scenario frame's
+// share) and returns true once settled or out of ticks (settled says which).
+struct SpinUp {
+    int windowTicks = 400, minTicks = 2400, maxTicks = 72000, tolPermille = 20; // 10 s windows, 60 s .. 30 min, 2%
+    int ticks = 0, windows = 0;
+    bool settled = false;
+    int64_t in0 = 0, out0 = 0, sp0 = 0;
+    double inM3s = 0, outM3s = 0, spongeNetM3s = 0; // the last window's rates (sponge: in - out)
+    bool run(Grid& g, int budget);
+};
 std::vector<int64_t> Surfaces(const Grid& g);
 
 } // namespace swe
