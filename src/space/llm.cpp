@@ -239,6 +239,16 @@ bool EngineSplitPrefix(const LlmTokenizer& tok, const std::string& persona, cons
     return true;
 }
 
+// #3213: the release-build weights-manifest gate as a pure function: "" = the engine path may proceed
+// (dev builds and the bypass RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 always; on release builds without bypass
+// the manifest must be present, name a base file, and that file must exist). Not wired into any load path yet.
+std::string WeightsInstallError(bool releaseBuild, bool bypass, bool manifestPresent, bool baseNamed, bool baseFilePresent) {
+    if (!releaseBuild || bypass) return "";
+    if (!manifestPresent || !baseNamed) return "install error: models/manifest.txt missing or does not name a base file";
+    if (!baseFilePresent) return "install error: base weights file named by the manifest is missing";
+    return "";
+}
+
 // Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
@@ -1044,6 +1054,19 @@ TEST(Llm, WeightsStatusNoneWhenEmpty) {
 #else
     rmdir("models");
 #endif
+}
+
+// #3213: the release-gate truth table; the macro itself cannot be toggled at runtime.
+TEST(Llm, WeightsInstallErrorTruthTable) {
+    EXPECT_EQ(WeightsInstallError(false, false, false, false, false), "");
+    EXPECT_EQ(WeightsInstallError(false, true, false, false, false), "");   // dev: bypass irrelevant
+    EXPECT_EQ(WeightsInstallError(false, false, true, true, false), "");    // dev: unchanged
+    EXPECT_EQ(WeightsInstallError(true, true, false, false, false), "");    // bypass on release
+    EXPECT_EQ(WeightsInstallError(true, true, true, true, false), "");
+    EXPECT_EQ(WeightsInstallError(true, false, true, true, true), "");
+    EXPECT_EQ(WeightsInstallError(true, false, false, false, true), "install error: models/manifest.txt missing or does not name a base file");
+    EXPECT_EQ(WeightsInstallError(true, false, true, false, true), "install error: models/manifest.txt missing or does not name a base file");
+    EXPECT_EQ(WeightsInstallError(true, false, true, true, false), "install error: base weights file named by the manifest is missing");
 }
 
 // Runs before the Engine* tests because the engine-model cache is process-wide and the first engine test pins it.
