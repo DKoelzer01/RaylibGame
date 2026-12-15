@@ -1,0 +1,33 @@
+#version 430
+layout(local_size_x = 256) in;
+layout(std430, binding = 22) readonly buffer Keys { uint keys[]; };
+layout(std430, binding = 23) buffer Idx { uint idx[]; };
+layout(std430, binding = 24) buffer Scratch { uint scr[]; };
+uniform int uPass;    // 0 histogram, 1 scan, 2 scatter
+uniform int uDigit;   // 0..3
+uniform uint uCount;  // n
+uniform uint uSrcBase;
+uniform uint uDstBase;
+void main() {
+    if (uPass == 1) { // scan; dispatched as ONE workgroup
+        shared uint sdata[256];
+        int t = int(gl_LocalInvocationID.x);
+        sdata[t] = scr[t];
+        memoryBarrierShared();
+        barrier();
+        uint sum = 0u;
+        for (int k = 0; k < t; ++k) sum += sdata[k];
+        scr[256 + t] = sum;
+        scr[t] = 0u; // zeroing scr[0..255] readies the next digit's histogram
+        return;
+    }
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uCount) return;
+    uint digit = (keys[i] >> uint(uDigit * 8)) & 0xFFu;
+    if (uPass == 0) {
+        atomicAdd(scr[digit], 1u);
+        return;
+    }
+    uint slot = atomicAdd(scr[256 + digit], 1u);
+    idx[uDstBase + slot] = idx[uSrcBase + i]; // ties may land in any order; the caller only needs non-decreasing keys
+}
