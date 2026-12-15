@@ -111,13 +111,12 @@ TEST(IpbfSolver, KnobSweep) {
 
 // (pass e) Tuning read (prints only): ghosts on, the regulariser and the relaxation.
 TEST(IpbfSolver, RegSweep) {
-    for (int gp : { 0, 1 })
-    for (int in : { 0, 1 })
-    for (float ld : { 0.0f, 1.0f })
-    for (float eps : { 0.3f, 1.0f, 3.0f })
+    const int gp = 0, in = 0;
+    const float ld = 0.0f;
+    for (float xs : { 0.3f, 0.5f, 0.8f })
+    for (float eps : { 2.0f, 3.0f, 5.0f })
         for (int it : { 2, 4 })
-            for (float om : { 1.0f }) {
-                const float xs = 0.3f;
+            for (float om : { 0.7f, 1.0f }) {
                 SolverConfig c; c.iterations = it; c.omega = om; c.epsRel = eps; c.gradPoly6 = gp != 0; c.xsph = xs;
                 c.inertia = in != 0; c.lastDamp = ld;
                 Solver s(Tank(2, 2, 3), c);
@@ -130,8 +129,8 @@ TEST(IpbfSolver, RegSweep) {
                     rmax = std::max(rmax, s.density(i)); rmean += s.density(i);
                     v2 += dot(s.velocities()[i], s.velocities()[i]); zmax = std::max(zmax, s.positions()[i].z);
                 }
-                std::printf("[ ipbf ] reg poly6 %d inertia %d lastDamp %.0f eps %.1f it %d omega %.1f: speed max %.3f rms %.4f m/s at 5 s, compression %.1f%%, "
-                            "top %.2f m, density mean %.3f max %.3f of rest\n", gp, in, ld, eps, it, om, MaxSpeed(s), std::sqrt(v2 / s.count()),
+                std::printf("[ ipbf ] reg poly6 %d inertia %d lastDamp %.0f xsph %.1f eps %.1f it %d omega %.1f: speed max %.3f rms %.4f m/s at 5 s, compression %.1f%%, "
+                            "top %.2f m, density mean %.3f max %.3f of rest\n", gp, in, ld, xs, eps, it, om, MaxSpeed(s), std::sqrt(v2 / s.count()),
                             100.0 * (1.0 - MeanZ(s) / z0), zmax, rmean / s.count() / s.restDensity(), rmax / s.restDensity());
             }
 }
