@@ -118,7 +118,23 @@ struct SolverConfig {
     // them (O(n) memory). The same candidates in the same order with the same arithmetic: bit-identical to 0 (hashes
     // pinned). 2: runs, and the density pass keeps each particle's neighbour slots (4 B each) for Gauss-Newton (no second
     // candidate scan; still bit-identical). Ignored with skin > 0.
-    int search = 1;
+    // (cost pass, #4210) 3: runs, and the density pass keeps each neighbour's slot (uint32) and its spiky gradient
+    // coefficient (KernelGradCoef, 4 B): Gauss-Newton forms grad W = d * coef with no sqrt or division (8 B per neighbour,
+    // half the pass g cache; still bit-identical to 0). With gradPoly6 it is search 2. The default (server -O3, 32k blob,
+    // 4 threads: 37.7 -> 19.5 ms/step, Gauss-Newton 16.0 -> 3.1; 14.7 MB against search 1's 4.9 and the cache's 23).
+    int search = 3;
+    // (cost pass) the XSPH pass. 0: a grid build and stencil walk at the final positions (pinned hashes). With search 2/3
+    // (and no skin, sleep, settle or deep iterations; else 0): 1 the last density walk's list at the final positions (no
+    // grid build or candidate scan; a pair that came within kRadius in the last iteration is missed); 2 folded into the
+    // last Gauss-Newton walk: the same list at the last iterate, relative velocities from the iterate's displacement
+    // (x - x_old) / dt, so the last correction is not in them. Positions are bit-identical to 0; velocities are not (own
+    // hashes, thread-count independent: Jacobi, fixed list order).
+    int xsphMode = 0;
+    // (cost pass) the density walk's sums (runs only, spiky only). 0: one sequential sum per particle (pinned hashes);
+    // 1: 8 lanes in a fixed order (slot k of a run goes to lane (k - run start) % 8; lanes reduced (l0+l4 + l2+l6) +
+    // (l1+l5 + l3+l7)), with AVX2 when the CPU has it; 2: the same lanes in scalar code (the AVX2 path's twin, bit-equal).
+    // Own hashes, thread-count independent and CPU independent.
+    int laneSum = 0;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
     // reorder): a max over particles, so the trigger is thread-count independent. Own hashes (the skin's sum order).
@@ -144,6 +160,7 @@ public:
     // (pass g) the speed knobs only (nbrCache, skin, reorderEvery): the A/B bench switches them on a copied state
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
+    void setCostKnobs(int xsphMode, int laneSum) { cfg_.xsphMode = xsphMode; cfg_.laneSum = laneSum; } // (cost pass)
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
@@ -202,7 +219,11 @@ private:
     std::vector<float> cS_, cpS_, rhoS_, calmW_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
-    std::vector<std::vector<int>> nbs_; // (pass k, search 2) per-part neighbour slots
+    std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
+    std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
+    std::vector<float> sx_, sy_, sz_;        // (cost pass, laneSum) the sorted positions as SoA, padded by 8
+    std::vector<float> mrS_;                 // (cost pass, xsphMode 2) m / rho by slot
+    std::vector<Vec3> dispS_, xsD_, xF_;     // (cost pass) the iterate's displacement by slot; XSPH's dv per particle; final x by slot
     bool skinValid_ = false;
     int64_t skinBuilds_ = 0;
     std::vector<uint64_t> keys_;
