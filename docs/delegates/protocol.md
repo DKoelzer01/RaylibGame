@@ -73,48 +73,33 @@ server enforces the envelope cap, the quota and plain text only (never HTML enti
 docs/delegates/allowlist.md.
 
 ## 2. What the delegate does
-1. Read the cards: `kb_for_paths(files)` (read_first first), `kb_search` for the task, `kb_get` each one that applies.
+
+1. Read the cards: `kb_for_paths(files)` (read_first first), `kb_search` for the task, `kb_get` each that applies.
 2. Look the code up on the envelope's `base:` branch; never guess a name or value. On the runner, `repo/` is a
-   read-only copy of the base: Read and Grep it (the `code_*` lookups index staging, ladder and develop only, so on any
-   other base they show the wrong code). **Read only your own folder** (`repo/`, `docs/`, `out/`): never code_worker's
-   live work tree (`~/llm/bench/jobwork`), `~/mcp-stack/code`, other runs' folders or session transcripts; they hold
-   other jobs' changes, not the base. Without `repo/` (the PC launcher) and a non-indexed base, escalate and ask for
-   the code in the envelope rather than reading another tree. Do not read a plan or research document over about 8 KB: read the
-   sections the envelope names. (A reader with a checkout uses `git show <base>:path`.)
-3. Write the chunks (tools/llm-bench/worker-rules.md section 3), run `spec_lint` on each, fix what it finds.
-4. Save each chunk's final spec to `out/chunks/<chunk>.md` and queue the batch (code_worker).
-5. Write every fact it learned that the cards lacked or got wrong as card edits in a docs chunk of the same batch
-   (`docs/kb/<area>/<card>.md`, plus the `docs/kb/INDEX.md` line for a new card), queued with the code chunks (user,
-   2026-12-13). The batch's review subagent checks them with the code and they merge in the same PR. A run with no
-   batch (investigation, triage) proposes them with `kb_propose` instead, at most about 10 a run. Only facts that hold
-   on staging or develop (user, 2026-12-10, #3642): a fact true only on a feature branch stays in the report, marked
-   `branch <name>: re-propose after merge`, and is neither written nor proposed. Tool complaints (spec_lint, caps) are
-   not facts either: report them in "Not done / blocked".
-6. Report and exit as soon as the batch is queued (status `queued`); it does not wait for the jobs (#3024 pilot: runs 5-7
-   held a large context on the shared model for hours while their jobs sat in the queue). The reviewer collects the
-   batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its saved spec, or launches a new
-   delegate with a sharper envelope.
+   read-only copy of the base (the `code_*` lookups index staging, ladder and develop only). **Read only your own
+   folder** (`repo/`, `docs/`, `out/`): never code_worker's live work tree, other runs' folders or session
+   transcripts. Without `repo/` and a non-indexed base, ask for the code in the envelope (rule 2).
+3. Write the chunks (tools/llm-bench/worker-rules.md section 3, rules 1 and 7), run `spec_lint` on each, fix what it finds.
+4. Check rule 4: if the task needs over 3 chunks, write the split plan instead of queueing. Save each chunk's final
+   spec to `out/chunks/<chunk>.md` and queue the batch (code_worker, rule 3).
+5. Facts: rule 6.
+6. Report and exit as soon as the batch is queued (`status: queued`, rule 5); it does not wait for the jobs.
+   The reviewer collects the batch (`code_worker_batch`), reads every diff and resubmits a wrong chunk from its
+   saved spec, or launches a new delegate with a sharper envelope.
 
-### Split plans (user, 2026-12-13)
-After step 2, a **top-level** `build` delegate checks whether the task fits one batch. It splits when the work needs
-more than 3 chunks or more than 6 jobs, or holds several independent parts (separate behaviours, separate file sets
-that could merge on their own). It does **not** split when:
-- the envelope says `no-split` (in Constraints), or
-- it is itself a part (its prompt says "part of <parent>"; a part never splits again: if it still does not fit, it
-  reports `escalated`), or
-- the pieces must land together (one would break the build or a test without the other): that is one part, or an
-  escalation if it is still too big.
+### Split plans
 
-To split, write 2-4 parts to `out/split/1.md`, `out/split/2.md`, ... Each part is a full envelope (section 1: Task,
-base, issue, kind, Goal, Known, Constraints, Escalate when, reading cap, budget) plus:
+Write 2-4 parts to `out/split/1.md`, `out/split/2.md`, ... Each part is a full envelope (section 1) plus:
+
 ```
 ## Owns
 - <path>          (every file this part may change; no file in two parts)
 ```
-Order the parts so a later part that needs an earlier one's code says so in Known ("bases on part 1's result").
-Then write REPORT.md with `status: split`, one line per part under "Done" (`<n>: <task line> - owns <files>`),
-"New facts learned" as usual (proposed with `kb_propose`, since there is no batch), and stop. It writes no specs
-and queues no jobs. A part does only its own Goal and changes only its Owns files.
+
+Order the parts so a later part needing an earlier one's code says so in Known.
+Then write `out/REPORT.md` with `status: split`, one line per part under Done (`<n>: <task line> - owns <files>`),
+New facts as usual (`kb_propose`, no batch), and stop. A part does only its own Goal and changes only its Owns
+files; it never splits again - if it still does not fit, it escalates (rule 2).
 
 ## 3. The report (delegate -> coordinator)
 
@@ -126,31 +111,22 @@ What changed, branch or job ids, the tests that now pass (names), evidence.
 ## Jobs
 <job id> <chunk> <spec file> <spec_lint verdict>
 ## Not done / blocked
-What and why; what would unblock it.
+What and why; what would unblock it. Tool complaints (spec_lint, caps) go here.
 ## Escalations
 Questions only the coordinator or user can answer, each with the delegate's recommendation.
 ## New facts learned            (required; "none" is an answer)
 - <fact> -> chunk <chunk> (card <card id>) (no batch: kb_propose #<proposal id>; or: branch <name>: re-propose after merge)
-## Cards that misled me
-- <card id>: what was wrong (also corrected in the docs chunk, or proposed when there is no batch)
+- card <card id> wrong: <what was wrong> (also corrected in the docs chunk, or proposed when there is no batch)
 ```
 
-A report without "New facts learned" is incomplete. Card edits in a batch are checked by the batch's review subagent.
-For a run with no batch, the coordinator reviews its proposals (`kb_proposals`) with the report and closes each one
-(`kb_proposal_close`); accepted ones become cards in its next docs/kb PR.
-
-**No volatile values in cards (#3893):** a card names where a value lives (`kNetProtocol` in netproto.h, the save
-version, a tier bound, a known-failures line), never the value itself, and never "as of <date>" states of data
-files or issues. Such values go stale within one merge cycle; proposals that pin them are rejected or rewritten.
-
-**Review at 100, now a backstop (user, 2026-12-12, #3893; 2026-12-13):** most facts now arrive as card edits in their
-batch (step 5), so the queue holds only proposals from runs with no batch that their coordinator has not closed yet.
-If 100 are ever open, the Planner reviews all of them. It closes duplicates, dated states and stale facts itself, and gives the rest to the owning lanes as card-writing
-lane tasks (by area; one docs PR per lane), which verify session-claims, write the cards and close each proposal as
-merged or rejected. The server adds a `planner` lane task when the open count reaches 100.
+For a run with no batch, the coordinator reviews the proposals (`kb_proposals`) with the report and
+closes each one; accepted ones become cards in its next docs/kb PR. The
+Planner's 100-proposal backstop and the coordinator quota are in docs/delegates/requester-checklist.md.
 
 ## 4. Who may do what
+
 Delegates run as a `delegate-N` MCP identity: every read-only tool (lookups, `spec_lint`, the `kb_*` reads,
-`kb_propose`) and code_worker within a budget; the exact list, the budget and the launcher's flags are in
+`kb_propose`) and code_worker within a budget; the exact list, budget and launcher flags are in
 docs/delegates/allowlist.md (#2996). They do not push, merge, label PRs, close proposals or post outside the task.
-Anything else is an escalation.
+
+
