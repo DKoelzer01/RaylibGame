@@ -15,6 +15,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
@@ -948,7 +949,11 @@ namespace {
     bool recipePageOpen = false, recipePageShown = false, recipePageReopen = false;
     ImVec2 recipeAnchorMin{}, recipeAnchorMax{};
     float recipePageH = 0.0f;
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; } recipeTest; // (unit tests: where things were drawn)
+    bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
+    AssemblyWin assemblyWin;
+    int assemblyRecipe = -1; // (#1723 s3) the recipe the window was opened for
+    ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; int composedRecipe = -1; ImVec2 assembleBtn{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1089,10 +1094,22 @@ static void DrawCrafting() {
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
-        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) { selectedRecipe = (int)i; recipePageOpen = true; }
+        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
+            selectedRecipe = (int)i;
+            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+                recipePageOpen = false; assemblyWinOpen = true; assemblyRecipe = (int)i;
+                assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
+            } else { recipePageOpen = true; assemblyWinOpen = false; }
+        }
         const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
-        if (ImGui::IsItemVisible()) cellsDrawn.push_back({ p, qd, (int)i });
+        if (ImGui::IsItemVisible()) {
+            cellsDrawn.push_back({ p, qd, (int)i });
+            if (recipeTest.composedRecipe < 0 && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
+                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedRecipe = (int)i;
+            }
+        }
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
+        if (assemblyWinOpen && assemblyRecipe == (int)i) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
         if (shown == 1) { recipeTest.firstCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.firstRecipe = (int)i; }
         dl->AddRectFilled(p, qd, can ? IM_COL32(34, 40, 36, 230) : IM_COL32(30, 31, 34, 200), 4.0f);
         DrawItemIcon(dl, ImVec2(p.x + 4, p.y + 2), cell - 8, r.output, !can);
