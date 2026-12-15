@@ -12,10 +12,10 @@ headings below, so a script can check them.
 One rule per topic, decision first, **default** in bold; these rules are the only place the numbers live.
 
 1. Tests: every chunk names its tests (`TEST(Suite, Name)`, `SCENARIO("area/name")`) and `test_cmd`
-   selects only those (`--gtest_filter=Suite.Name*`). `must_fail_on_base=true` only for a bug fix
-   (tests use existing symbols; **default true**); **false** for a new feature (tests call symbols the
-   chunk adds; **default false**), and say so in the chunk. `tests_missing` means a named test is
-   absent from the diff: resubmit with exact names, never drop the test.
+   selects only those (`--gtest_filter=Suite.Name*`). must_fail_on_base: bug fix (tests use existing
+   symbols) = true; new feature (tests call symbols the chunk adds) = false, and say so in the chunk.
+   Unsure = false. `tests_missing` means a named test is absent from the diff: resubmit with exact
+   names, never drop the test.
 2. Escalate: **proceed by default**, noting doubt in the report. Stop with `status: escalated` only
    for: a user decision, a file outside Owns, a test that cannot be written, two failed jobs on one
    chunk, or a session-claim card contradicting the spec. Everything else is `partial` or `blocked`.
