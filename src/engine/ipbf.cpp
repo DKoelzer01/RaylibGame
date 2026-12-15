@@ -1,28 +1,7 @@
 #include "ipbf.h"
 namespace Ipbf {
 
-float KernelW(float r2) {
-    // poly6: 315/(64 pi h^9) (h^2 - r^2)^3 for r^2 < h^2, else 0.
-    const float h2 = kRadius * kRadius;
-    if (r2 >= h2) return 0.f;
-    // (pass f) folded at compile time (was std::pow(kRadius, 9) per call): kPoly6Coef (ipbf.h)
-    const float t = h2 - r2;
-    return kPoly6Coef * t * t * t;
-}
-
-float KernelGradCoef(float r2) {
-    // Spiky gradient -45/(pi h^6) (h - r)^2 d / r. Spiky, not poly6: it stays strong near r = 0
-    // (the poly6 gradient vanishes there), which the PBF pressure/impulse terms need (Diaz 2025).
-    const float h = kRadius;
-    const float r = std::sqrt(r2);
-    return kSpikyCoef * (h - r) * (h - r) / r; // (pass f) folded (was std::pow(h, 6) per call): kSpikyCoef (ipbf.h)
-}
-
-Vec3 KernelGradW(Vec3 d, float r2) {
-    const float h = kRadius;
-    if (r2 <= 0.f || r2 >= h * h) return {0.f, 0.f, 0.f}; // spiky is singular at r = 0: zero
-    return d * KernelGradCoef(r2);
-}
+// KernelW, KernelGradCoef, KernelGradW: inline in ipbf.h (cost pass: an out-of-line call per neighbour pair)
 
 void Grid::Build(const std::vector<Vec3>& pos, float cell) {
     cell_ = cell;

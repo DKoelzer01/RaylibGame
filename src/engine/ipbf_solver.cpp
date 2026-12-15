@@ -416,36 +416,56 @@ void Solver::step() {
             if (cache) ng.clear();
             std::vector<uint32_t>* ns = slotList ? &nbs_[p] : nullptr;
             std::vector<float>* nc = coefList ? &nbc_[p] : nullptr;
-            if (ns) ns->clear();
-            if (nc) nc->clear();
-            size_t cur = 0; // (cost pass) the lane walk writes the list in place (no zero-fill per particle)
+            // (cost pass) the list is written in place from a cursor into vectors that only grow (no push_back, no clear,
+            // no zero-fill per step), and the sums run in locals: a store through the list's float pointer could alias a
+            // captured accumulator and forced it through memory on every neighbour
+            size_t cur = 0;
+            auto grow = [&](auto* v, size_t need) { if (v->size() < need) v->resize(std::max(need, 2 * v->size())); };
             for (int t = a; t < e; ++t) {
                 const int i = runs ? so[t] : t; // (pass k) runs: the particles in cell order
                 float rho = kMass * KernelW(0.f);
                 Vec3 g{ 0, 0, 0 };
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
-                if (ns) nbgOff_[t] = (int)ns->size();
-                if (runs && lanes) { // (cost pass) the 8-lane sums (ipbf_lanes.h), AVX2 or its scalar twin
+                if (ns) nbgOff_[t] = (int)cur;
+                if (runs && (lanes || slotList)) {
                     const Vec3 xi = sp[t];
                     int rr[18], nr = 0, tot = 0;
                     grid_.ForEachRun(xi, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; tot += k1 - k0; });
                     uint32_t* ok = nullptr;
                     float* oc = nullptr;
-                    if (ns) {
-                        if (ns->size() < cur + tot) ns->resize(std::max(cur + tot, 2 * ns->size()));
-                        ok = ns->data() + cur;
-                        nbgOff_[t] = (int)cur;
+                    if (ns) { grow(ns, cur + tot); ok = ns->data() + cur; }
+                    if (nc) { grow(nc, cur + tot); oc = nc->data() + cur; }
+                    if (lanes) { // (cost pass) the 8-lane sums (ipbf_lanes.h), AVX2 or its scalar twin
+                        const LaneSums ls = laneAvx ? DensityLanesAvx2(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc)
+                                                    : DensityLanesScalar(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc);
+                        rho = rho + ls.rho;
+                        g = ls.g;
+                        nb = ls.count;
+                    } else { // (pass k, search 2/3) the sequential sums: the same order and arithmetic as search 1
+                        float rs = rho;
+                        Vec3 gg = g;
+                        int c = 0;
+                        for (int r = 0; r < nr; ++r)
+                            for (int k = rr[2 * r], k1 = rr[2 * r + 1]; k < k1; ++k) {
+                                if (k == t) continue;
+                                const Vec3 d = sp[k] - xi;
+                                const float r2 = dot(d, d);
+                                if (!(r2 <= h2)) continue;
+                                rs += kMass * KernelW(r2);
+                                if (oc) { // (cost pass) KernelGradW == d * KernelGradCoef inside (0, h^2); g - {0,0,0} == g
+                                    const bool gz = r2 <= 0.f || r2 >= h2;
+                                    const float cf = gz ? 0.f : KernelGradCoef(r2);
+                                    if (!gz) gg = gg - d * cf;
+                                    oc[c] = cf;
+                                } else gg = gg - gradW(d, r2);
+                                ok[c] = (uint32_t)k;
+                                ++c;
+                            }
+                        rho = rs;
+                        g = gg;
+                        nb = c;
                     }
-                    if (nc) {
-                        if (nc->size() < cur + tot) nc->resize(std::max(cur + tot, 2 * nc->size()));
-                        oc = nc->data() + cur;
-                    }
-                    const LaneSums ls = laneAvx ? DensityLanesAvx2(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc)
-                                                : DensityLanesScalar(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc);
-                    rho = rho + ls.rho;
-                    g = ls.g;
-                    nb = ls.count;
                     cur += nb;
                     if (ns) nbgCnt_[t] = nb;
                 } else if (runs) {
@@ -457,17 +477,10 @@ void Solver::step() {
                             const float r2 = dot(d, d);
                             if (!(r2 <= h2)) continue;
                             rho += kMass * KernelW(r2);
-                            if (nc) { // (cost pass) KernelGradW == d * KernelGradCoef inside (0, h^2); g - {0,0,0} == g
-                                const bool gz = r2 <= 0.f || r2 >= h2;
-                                const float cf = gz ? 0.f : KernelGradCoef(r2);
-                                if (!gz) g = g - d * cf;
-                                nc->push_back(cf);
-                            } else g = g - gradW(d, r2);
-                            if (ns) ns->push_back((uint32_t)k);
+                            g = g - gradW(d, r2);
                             ++nb;
                         }
                     });
-                    if (ns) nbgCnt_[t] = (int)ns->size() - nbgOff_[t];
                 } else forNbrs(p, i, [&](int j, Vec3 d) {
                     const float r2 = dot(d, d);
                     rho += kMass * KernelW(r2);
@@ -493,8 +506,6 @@ void Solver::step() {
                 if (runs) { cS_[t] = c_[i]; cpS_[t] = cp_[i]; }
                 if (fuse) { mrS_[t] = kMass / std::max(rho, 1e-3f * rhoRest_); dispS_[t] = sp[t] - x0_[i]; }
             }
-            if (lanes && ns) ns->resize(cur);
-            if (lanes && nc) nc->resize(cur);
         });
         lap(&StepProf::msDensity);
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
