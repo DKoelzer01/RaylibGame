@@ -1598,3 +1598,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
   the hybrid's 3D half. It's a head-to-head with the S0 3D cells on scenes E-H under the same gates, and the Opus worker
   exception covers the `ipbf*` files.
+- **Particles (IPBF or similar) are a serious candidate for the 3D half (user, 2026-12-15, #4210):** the world isn't a
+  fixed voxel grid, and grid-cell water meets the terrain badly. Cube or octahedron water floating near the terrain and
+  never meshing with it was part of the user's "visual issues". So the 3D half is judged on how its water meets the
+  real terrain surface as well as on speed, and IPBF or a similar meshless method gets real optimisation work, not
+  just a pass/fail bench. Consequences:
+  - Boundaries come from the real terrain surface (an SDF or mesh density term), not from 1 m solid cells.
+  - The fluid surface is rendered as a mesh that sits on the terrain (screen-space or a reconstructed surface), with
+    captures beside the S0 3D cells.
+  - The cost target is reached by optimisation: coarser or adaptive spacing, particles only where the 3D detail shows,
+    -O3 and SIMD, and a GPU path if the CPU can't meet the gate. The 2D shallow-water half stays.
