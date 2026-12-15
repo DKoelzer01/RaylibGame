@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace {
@@ -146,6 +147,9 @@ SCENARIO("water/swe-bench-d") {
         B.f.slope = std::clamp(hit.slope, 1e-4f, 0.01f); // the link's mean fall (its 200 m), held to a river's range
         // the discharge: Manning over a parabolic channel (mean depth 2/3 of the centre's), n 0.03
         B.f.qM3s = 2.0 * hit.halfWidth * std::pow(hit.depth * 2.0 / 3.0, 5.0 / 3.0) * std::sqrt(B.f.slope) / 0.03;
+        // (pass m) RAYLIBGAME_SWE_REACH_DUMP=<file>: the sampled field to a file, for SweReach.A_FieldFilePopStudy
+        if (const char* dump = std::getenv("RAYLIBGAME_SWE_REACH_DUMP"))
+            c.note(TextFormat("reach field %s %s", swe::SaveReachField(B.f, dump) ? "written to" : "NOT written to", dump));
         c.note(TextFormat("reach: river %.0f m from the start (%s), level %.2f m, half-width %.1f m, depth %.1f m, slope %.5f, "
                           "q %.2f m^3/s; %d of %d columns wet at the start; datum %.1f m", B.distM, valley ? "in a valley" : "perched: no valley river within 8 km",
                           hit.level, hit.halfWidth, hit.depth, hit.slope, B.f.qM3s, wet, kN * kN, B.datumM));
@@ -191,6 +195,7 @@ SCENARIO("water/swe-bench-d") {
     s.step("D: A, B and C on 1, 2, 4, 6 and 8 threads, in turn and at once", 600.0, [](ScenarioCtx& c) {
         c.waitingFor("400 ticks a thread count");
         if (B.phase >= 15) return true;
+        if (std::getenv("RAYLIBGAME_SWE_BENCH_SKIP_D")) { B.phase = -1; return true; } // (pass m) the pop rig alone
         const int threads = kThreads[B.phase % 5], mode = B.phase / 5;
         const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400, mode); // one run a frame (a few s each)
         B.ms[B.phase] = r.msPerTick;
@@ -210,6 +215,7 @@ SCENARIO("water/swe-bench-d") {
         c.eq("A: the spin-up settled (outflow within 2% of the inflow)", B.spin.settled ? 1.0 : 0.0, 1.0);
         c.lt(TextFormat("A: pop over 2 s after the spin-up, %d sponge columns, %d edge columns excluded (mm; gate 10)", kSponge, kEdge),
              B.pop * 1e-3, 10.0);
+        if (B.phase < 0) { c.note("D skipped (RAYLIBGAME_SWE_BENCH_SKIP_D)"); B = Bench{}; return true; }
         c.eq("D: mass error, worst of A, B, C after 10 s (um)", (double)B.mass, 0.0);
         for (int k = 1; k < 15; ++k)
             c.eq(TextFormat("D: hash on %d threads (%s) equals 1 thread", kThreads[k % 5], swe::BenchDModeName(k / 5)),

@@ -30,6 +30,12 @@ struct ReachField {
     static constexpr int32_t kDryLevel = INT32_MIN;
 };
 
+// (#4176 m) A field to a file and back (raw: nx, ny, cellMm, qM3s, slope, bed, level; this machine's byte order), so the
+// planet's reach (scenario water/swe-bench-d, RAYLIBGAME_SWE_REACH_DUMP) can be studied in a unit test
+// (SweReach.A_FieldFilePopStudy, SWE_REACH_FILE). False on any I/O error.
+bool SaveReachField(const ReachField& f, const char* path);
+bool LoadReachField(ReachField& f, const char* path);
+
 // A: the reach at rest at the field's level (depth = level - bed where above the bed), the discharge in at i = 0.
 // (#4176 m) spongeCols > 0: a sponge of that many columns at the west (inflow) and east (outflow) edges (Config::spongeCols,
 // its rate and time constant the Config defaults); 0 (the default, scene D's bench) none.

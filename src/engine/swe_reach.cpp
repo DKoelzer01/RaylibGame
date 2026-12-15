@@ -12,6 +12,34 @@ namespace swe {
 
 static constexpr double kPi = 3.14159265358979323846;
 
+bool SaveReachField(const ReachField& f, const char* path) {
+    FILE* fp = std::fopen(path, "wb");
+    if (!fp) return false;
+    const int32_t hd[3] = { f.nx, f.ny, f.cellMm };
+    const double d[2] = { f.qM3s, f.slope };
+    bool ok = std::fwrite(hd, sizeof hd, 1, fp) == 1 && std::fwrite(d, sizeof d, 1, fp) == 1 &&
+              std::fwrite(f.bedUm.data(), 4, f.bedUm.size(), fp) == f.bedUm.size() &&
+              std::fwrite(f.levelUm.data(), 4, f.levelUm.size(), fp) == f.levelUm.size();
+    return std::fclose(fp) == 0 && ok;
+}
+
+bool LoadReachField(ReachField& f, const char* path) {
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) return false;
+    int32_t hd[3] = {};
+    double d[2] = {};
+    bool ok = std::fread(hd, sizeof hd, 1, fp) == 1 && std::fread(d, sizeof d, 1, fp) == 1 && hd[0] > 0 && hd[1] > 0 &&
+              hd[0] <= 4096 && hd[1] <= 4096;
+    if (ok) {
+        f.nx = hd[0]; f.ny = hd[1]; f.cellMm = hd[2]; f.qM3s = d[0]; f.slope = d[1];
+        const size_t n = (size_t)f.nx * f.ny;
+        f.bedUm.resize(n); f.levelUm.resize(n);
+        ok = std::fread(f.bedUm.data(), 4, n, fp) == n && std::fread(f.levelUm.data(), 4, n, fp) == n;
+    }
+    std::fclose(fp);
+    return ok;
+}
+
 std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols) {
     Config c;
     c.nx = f.nx; c.ny = f.ny; c.cellMm = f.cellMm;
@@ -217,6 +245,7 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks) {
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 using namespace swe;
@@ -330,6 +359,50 @@ TEST(SweReach, A_SpongeSpunUpPop) {
             EXPECT_TRUE(su.settled);
             EXPECT_LT(pop, 10000) << "gate: inner pop under 1 cm over 2 s after the spin-up";
         }
+    }
+}
+
+// (#4176 m) The planet reach of water/swe-bench-d (written there with RAYLIBGAME_SWE_REACH_DUMP=<file>), read from
+// SWE_REACH_FILE: A's spin-up and inner pop with sponge 10 and 0, and where the worst column is. Skipped without the file.
+TEST(SweReach, A_FieldFilePopStudy) {
+    const char* path = std::getenv("SWE_REACH_FILE");
+    ReachField f;
+    if (!path || !LoadReachField(f, path)) GTEST_SKIP() << "no SWE_REACH_FILE";
+    const char* sp = std::getenv("SWE_SPONGES");
+    std::vector<int> sponges;
+    for (const char* c = sp ? sp : "10,0"; *c;) { sponges.push_back(std::atoi(c)); while (*c && *c != ',') ++c; if (*c) ++c; }
+    JobSystem js(3);
+    for (int sponge : sponges) {
+        auto g = MakeSceneA(f, sponge);
+        g->setJobs(&js);
+        SpinUp su;
+        su.run(*g, su.maxTicks);
+        std::vector<int64_t> eta0 = Surfaces(*g);
+        // the 2 s change by distance from the nearest x edge: worst in bands
+        int64_t worstBand[8] = {}; // dist 0-4, 5-9, 10-14, 15-24, 25-49, 50-99, 100+, all
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        int wi = -1, wj = -1, n1 = 0;
+        int64_t pop = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                const int dist = std::min(i, g->nx() - 1 - i);
+                const int b = dist < 5 ? 0 : dist < 10 ? 1 : dist < 15 ? 2 : dist < 25 ? 3 : dist < 50 ? 4 : dist < 100 ? 5 : 6;
+                worstBand[b] = std::max(worstBand[b], d);
+                if (dist < 25) continue;
+                if (d > 10000) ++n1;
+                if (d > pop) { pop = d; wi = i; wj = j; }
+            }
+        std::printf("[ swe A file ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop %.2f mm at (%d, %d) "
+                    "depth %.3f m speed %.2f m/s, %d over 1 cm; by edge distance 0-4 / 5-9 / 10-14 / 15-24 / 25-49 / 50-99 / 100+: "
+                    "%.1f / %.1f / %.1f / %.1f / %.1f / %.1f / %.1f mm; mass error %lld\n",
+                    sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3,
+                    wi, wj, wi >= 0 ? g->depthUm(wi, wj) * 1e-6 : 0.0, wi >= 0 ? g->speedMmS(wi, wj) * 1e-3 : 0.0, n1,
+                    worstBand[0] * 1e-3, worstBand[1] * 1e-3, worstBand[2] * 1e-3, worstBand[3] * 1e-3, worstBand[4] * 1e-3,
+                    worstBand[5] * 1e-3, worstBand[6] * 1e-3, (long long)g->massErrorUm());
+        EXPECT_EQ(g->massErrorUm(), 0);
     }
 }
 
