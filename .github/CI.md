@@ -21,7 +21,7 @@ machine, which only the PC has.
   an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
   (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
   #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
-  `origin/ladder` or an open PR into them reserves it for another issue. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
+  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
   skips them.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.

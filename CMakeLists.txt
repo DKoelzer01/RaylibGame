@@ -20,6 +20,11 @@ if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_definitions(RAYLIBGAME_O1_BUILD=1) # (#2433) results.json's stamp and timing metrics say "not valid: -O1"
 endif()
 
+# (#3213) Shipping build: the weights manifest is required (llm.cpp's WeightsInstallError gate). Off in
+# normal/dev builds, where the manifest stays optional. Only the shipping build turns this ON.
+# A release test build also needs RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 in the environment: the synthetic-weights tests create no manifest or licence files.
+option(RAYLIBGAME_RELEASE_BUILD "Shipping build: weights manifest required (#3213)" OFF)
+
 option(USE_SYSTEM_RAYLIB "Link a prebuilt raylib at RAYLIB_PATH instead of fetching raylib 5.5" OFF)
 set(RAYLIB_PATH "C:/raylib/raylib" CACHE PATH "raylib source tree containing src/libraylib.a (USE_SYSTEM_RAYLIB only)")
 option(ENABLE_TRACY "Build with the Tracy profiler client (connect with tracy-profiler v0.11.1)" OFF)
@@ -320,4 +325,14 @@ if(RAYLIBGAME_UNIT_TESTS)
     include(GoogleTest)
     # One CTest entry per test, found at build time; run from the repo root (resources/ and the data files).
     gtest_discover_tests(game_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 30)
+endif()
+
+if(RAYLIBGAME_RELEASE_BUILD)
+    # llm.cpp is compiled once into game_objs and once into game_tests (with RAYLIBGAME_UNIT_TESTS);
+    # RAYLIBGAME_RELEASE_BUILD is applied to both so tests match the shipping build.
+    target_compile_definitions(game_objs PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    target_compile_definitions(game PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    if(RAYLIBGAME_UNIT_TESTS)
+        target_compile_definitions(game_tests PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
+    endif()
 endif()
