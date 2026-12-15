@@ -1,6 +1,6 @@
 ---
 id: ui-ux.gotcha-act-enum-tail-pinned
-title: "The Act enum tail is pinned: insert a new action before MagicSight, never after Ability"
+title: "The Act enum tail is pinned: insert a new action before MagicSight; appending after Ability breaks the build"
 kind: gotcha
 area: ui-ux
 topics: [input, menus, bindings]
