@@ -156,6 +156,29 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
 
+    s.step("model off", 30.0, [&](ScenarioCtx& c) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_TRADER_LLM", "");
+#else
+        unsetenv("RAYLIBGAME_TRADER_LLM");
+#endif
+        static TraderRecord rec2;
+        rec2.name = "Otto";
+        rec2.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        static int64_t copper2 = 5000;
+        static std::map<std::string, int64_t> items2 = { { "egg", 2 } };
+        static TraderTalk t2;
+        Trader_TalkBegin(t2, rec2, "Hello", nullptr, &copper2, &items2);
+        c.check("model off -> immediate Done", (int)t2.state == (int)TraderTalkState::Done, "state=" + std::to_string((int)t2.state));
+        c.check("model off -> usedFallback", t2.reply.usedFallback, "usedFallback=false");
+        c.check("model off -> non-empty text", !t2.reply.text.empty(), "text=\"" + t2.reply.text + "\"");
+        c.check("model off -> copper unchanged", copper2 == 5000, "copper=" + std::to_string(copper2));
+        c.check("model off -> items unchanged", items2["egg"] == 2, "egg=" + std::to_string(items2["egg"]));
+        const TraderStockEntry* egg2 = rec2.Find("egg");
+        c.check("model off -> stock unchanged", egg2 && egg2->stock == 32, egg2 ? "stock=" + std::to_string(egg2->stock) : "no egg entry");
+        return true;
+    });
+
     s.step("cleanup", 30.0, [&](ScenarioCtx& c) {
         for (int i = 0; i < 4; ++i) {
 #ifdef _WIN32
