@@ -56,12 +56,18 @@ void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out) {
 }
 
 std::shared_ptr<const GTrie> GMask_TrieCached(const LlmTokenizer& t) {
-    // FNV-1a 64 over tokens, raw, types and eos: cheap identity check so changed content rebuilds.
+    // FNV-1a 64 over tokens, raw (each string's length mixed in before its bytes, so a
+    // different split of the same bytes is a different key), types and eos: cheap identity
+    // check so changed content rebuilds.
     uint64_t h = 1469598103934665603ULL;
-    for (const std::string& s : t.tokens)
+    for (const std::string& s : t.tokens) {
+        for (size_t li = 0; li < sizeof(size_t); ++li) { h ^= static_cast<uint8_t>(s.size() >> (8 * li)); h *= 1099511628211ULL; }
         for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
-    for (const std::string& s : t.raw)
+    }
+    for (const std::string& s : t.raw) {
+        for (size_t li = 0; li < sizeof(size_t); ++li) { h ^= static_cast<uint8_t>(s.size() >> (8 * li)); h *= 1099511628211ULL; }
         for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
+    }
     for (uint8_t ty : t.types) { h ^= ty; h *= 1099511628211ULL; }
     for (int b = 0; b < 4; ++b) { h ^= static_cast<uint8_t>(static_cast<uint32_t>(t.eos) >> (8 * b)); h *= 1099511628211ULL; }
     struct Cache { const LlmTokenizer* src = nullptr; size_t count = 0; uint64_t hash = 0; std::shared_ptr<const GTrie> trie; };
@@ -391,6 +397,31 @@ TEST_F(LlmGMask, TrieCachedRebuildsWhenContentChangesInPlace) {
     EXPECT_EQ(p4->vocab, fresh2.vocab);
     // p2's content is unchanged by the later rebuild.
     EXPECT_EQ(p2->vocab, fresh.vocab);
+}
+
+TEST_F(LlmGMask, TrieCachedKeyDistinguishesSplitBoundaries) {
+    std::vector<std::string> tb, mb;
+    std::vector<uint8_t> yb;
+    Tok_FixtureParts(&tb, &mb, &yb);
+    // Fixture ids 256/257 are "he"/"ll" (type 1). A splits "abc" as "ab"|"c", B as
+    // "a"|"bc": same count and bytes, only lengths differ.
+    tb[256] = "ab"; tb[257] = "c";
+    LlmTokenizer t;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, 508, -1, &t, &err)) << err;
+    std::shared_ptr<const GTrie> pA = GMask_TrieCached(t);
+    tb[256] = "a"; tb[257] = "bc";
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, 508, -1, &t, &err)) << err;
+    std::shared_ptr<const GTrie> pB = GMask_TrieCached(t);
+    ASSERT_NE(pB.get(), pA.get());  // same address, new content: must rebuild
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    ASSERT_EQ(pB->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(pB->vocab, fresh.vocab);
+    for (size_t i = 0; i < fresh.nodes.size(); ++i) {
+        EXPECT_EQ(pB->nodes[i].kids, fresh.nodes[i].kids);
+        EXPECT_EQ(pB->nodes[i].ids, fresh.nodes[i].ids);
+    }
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
