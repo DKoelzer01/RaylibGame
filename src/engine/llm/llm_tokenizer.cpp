@@ -387,6 +387,8 @@ bool Tok_Load(const RbmFile& f, LlmTokenizer* out, std::string* err) {
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <set>
+#include <fstream>
+#include <sstream>
 
 // ---- Golden chunk 1: string + int-array scanners ----
 
@@ -513,6 +515,197 @@ static bool GoldenParseIntArray(const std::string& s, size_t* pos, std::vector<i
     ++(*pos);
     skipWs();
     return true;
+}
+
+// ---- Golden chunk 2: document parser + loader ----
+
+struct GoldenFile {
+    std::string model, pre;
+    std::vector<std::pair<std::string, std::vector<int32_t>>> entries;
+    std::vector<std::string> tokens, merges;
+    std::vector<int32_t> types;
+};
+
+static bool GoldenParse(const std::string& js, GoldenFile* out) {
+    size_t pos = 0;
+    auto skipWs = [&]() {
+        while (pos < js.size() && (js[pos] == ' ' || js[pos] == '\t' || js[pos] == '\n' || js[pos] == '\r'))
+            ++pos;
+    };
+
+    auto parseValue = [&](GoldenFile* res) -> bool {
+        skipWs();
+        std::string k;
+        if (!GoldenParseString(js, &pos, &k)) return false;
+        skipWs();
+        if (pos >= js.size() || js[pos] != ':') return false;
+        ++pos;
+        skipWs();
+        if (pos >= js.size()) return false;
+
+        if (js[pos] == '"') {
+            std::string val;
+            if (!GoldenParseString(js, &pos, &val)) return false;
+            if (k == "model") res->model = std::move(val);
+            else if (k == "pre") res->pre = std::move(val);
+            // Unknown string key: value already parsed and discarded
+        } else if (js[pos] == '[') {
+            if (k == "entries") {
+                ++pos; // skip '['
+                skipWs();
+                if (pos >= js.size() || js[pos] == ']') {
+                    ++pos;
+                    return true;
+                }
+                while (true) {
+                    skipWs();
+                    if (pos >= js.size() || js[pos] != '{') return false;
+                    ++pos;
+
+                    std::string text;
+                    std::vector<int32_t> ids;
+                    bool hasText = false, hasIds = false;
+
+                    skipWs();
+                    if (pos >= js.size() || js[pos] == '}') {
+                        ++pos;
+                    } else {
+                        while (true) {
+                            skipWs();
+                            std::string innerKey;
+                            if (!GoldenParseString(js, &pos, &innerKey)) return false;
+                            skipWs();
+                            if (pos >= js.size() || js[pos] != ':') return false;
+                            ++pos;
+                            skipWs();
+                            if (innerKey == "text") {
+                                if (js[pos] != '"') return false;
+                                if (!GoldenParseString(js, &pos, &text)) return false;
+                                hasText = true;
+                            } else if (innerKey == "ids") {
+                                if (!GoldenParseIntArray(js, &pos, &ids)) return false;
+                                hasIds = true;
+                            } else {
+                                // skip unknown inner key
+                                if (js[pos] == '"') {
+                                    std::string dummy;
+                                    if (!GoldenParseString(js, &pos, &dummy)) return false;
+                                } else if (js[pos] == '[') {
+                                    std::vector<int32_t> dummy;
+                                    if (!GoldenParseIntArray(js, &pos, &dummy)) return false;
+                                } else {
+                                    return false;
+                                }
+                            }
+                            skipWs();
+                            if (pos >= js.size()) return false;
+                            if (js[pos] == ',') {
+                                ++pos;
+                                continue;
+                            }
+                            if (js[pos] == '}') {
+                                ++pos;
+                                break;
+                            }
+                            return false;
+                        }
+                    }
+                    if (!hasText || !hasIds) return false;
+                    res->entries.emplace_back(std::move(text), std::move(ids));
+
+                    skipWs();
+                    if (pos >= js.size()) return false;
+                    if (js[pos] == ',') {
+                        ++pos;
+                        continue;
+                    }
+                    if (js[pos] == ']') {
+                        ++pos;
+                        break;
+                    }
+                    return false;
+                }
+            } else if (k == "tokens" || k == "merges") {
+                ++pos; // skip '['
+                skipWs();
+                if (pos >= js.size() || js[pos] == ']') {
+                    ++pos;
+                    return true;
+                }
+                std::vector<std::string>* target = (k == "tokens") ? &res->tokens : &res->merges;
+                while (true) {
+                    skipWs();
+                    std::string val;
+                    if (!GoldenParseString(js, &pos, &val)) return false;
+                    target->push_back(std::move(val));
+                    skipWs();
+                    if (pos >= js.size()) return false;
+                    if (js[pos] == ',') {
+                        ++pos;
+                        continue;
+                    }
+                    if (js[pos] == ']') {
+                        ++pos;
+                        break;
+                    }
+                    return false;
+                }
+            } else if (k == "types") {
+                if (!GoldenParseIntArray(js, &pos, &res->types)) return false;
+            } else {
+                // Unknown key: skip the value
+                if (js[pos] == '"') {
+                    std::string dummy;
+                    if (!GoldenParseString(js, &pos, &dummy)) return false;
+                } else if (js[pos] == '[') {
+                    std::vector<int32_t> dummy;
+                    if (!GoldenParseIntArray(js, &pos, &dummy)) return false;
+                } else {
+                    return false;
+                }
+            }
+        } else {
+            // Unknown value type: return false per spec
+            return false;
+        }
+        return true;
+    };
+
+    skipWs();
+    if (pos >= js.size() || js[pos] != '{') return false;
+    ++pos;
+
+    GoldenFile tmp;
+    bool first = true;
+    while (true) {
+        skipWs();
+        if (pos >= js.size()) return false;
+        if (js[pos] == '}') {
+            ++pos;
+            break;
+        }
+        if (!first) {
+            if (js[pos] != ',') return false;
+            ++pos;
+        }
+        if (!parseValue(&tmp)) return false;
+        first = false;
+    }
+
+    // Ensure we consumed the entire input
+    skipWs();
+    if (pos != js.size()) return false;
+
+    if (out) *out = std::move(tmp);
+    return true;
+}
+
+static bool GoldenLoad(GoldenFile* g) {
+    std::ifstream ifs("tests/golden/tokenizer_qwen3.json", std::ios::binary);
+    if (!ifs.is_open()) return false;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return GoldenParse(ss.str(), g);
 }
 
 TEST(TokHelpers, ByteMap) {
@@ -770,5 +963,26 @@ TEST(TokGolden, ScannerHandlesEscapes) {
         std::vector<int32_t> out;
         EXPECT_FALSE(GoldenParseIntArray(js, &pos, &out));
     }
+}
+
+TEST(TokGolden, ParserHandlesInlineSample) {
+    // Parse inline JSON sample (each JSON backslash is "\\" in C++ source)
+    std::string js = "{\"model\":\"qwen3\",\"pre\":\"qwen2\",\"entries\":[{\"text\":\"say \\\"hi\\\"\\né\",\"ids\":[4,17]},{\"text\":\"😀\",\"ids\":[9]}],\"tokens\":[\"a\",\"b\"],\"merges\":[\"a b\"],\"types\":[1,1]}";
+    GoldenFile g;
+    ASSERT_TRUE(GoldenParse(js, &g));
+    EXPECT_EQ(g.model, "qwen3");
+    EXPECT_EQ(g.pre, "qwen2");
+    EXPECT_EQ(g.entries.size(), 2u);
+    EXPECT_EQ(g.entries[0].first, std::string("say \"hi\"\n\xC3\xA9"));
+    EXPECT_EQ(g.entries[0].second, (std::vector<int32_t>{4, 17}));
+    EXPECT_EQ(g.entries[1].first, std::string("\xF0\x9F\x98\x80"));
+    EXPECT_EQ(g.entries[1].second, (std::vector<int32_t>{9}));
+    EXPECT_EQ(g.tokens, (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(g.merges.size(), 1u);
+    EXPECT_EQ(g.types, (std::vector<int32_t>{1, 1}));
+
+    // Malformed input
+    GoldenFile g2;
+    EXPECT_FALSE(GoldenParse("{", &g2));
 }
 #endif // RAYLIBGAME_UNIT_TESTS
