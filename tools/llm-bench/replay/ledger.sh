@@ -191,7 +191,7 @@ cmd_summary() {
     rounds=$(jq -s 'length' "$ledger" 2>/dev/null) || rounds=0
     keeps=$(jq -s '[.[] | select(.verdict == "keep")] | length' "$ledger" 2>/dev/null) || keeps=0
     rollbacks=$(jq -s '[.[] | select(.verdict == "rollback")] | length' "$ledger" 2>/dev/null) || rollbacks=0
-    best=$(jq -s '[.[] | select(.verdict == "keep")] | sort_by(.t_median_toks) | if length == 0 then "-" else .[0].config_hash end' "$ledger" 2>/dev/null) || best="-"
+    best=$(jq -s -r '[.[] | select(.verdict == "keep")] | sort_by(.t_median_toks) | if length == 0 then "-" else .[0].config_hash end' "$ledger" 2>/dev/null) || best="-"
   fi
   
   echo "rounds=$rounds keeps=$keeps rollbacks=$rollbacks best=$best"
