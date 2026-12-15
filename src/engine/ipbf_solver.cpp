@@ -203,6 +203,20 @@ void Solver::step() {
     const float inv = 1.f / dt;
     for (int i = 0; i < n; ++i)
         v_[i] = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
+    // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
+    if (cfg_.xsph > 0.f && n > 0) {
+        grid_.Build(x_);
+        vn_.resize(n);
+        forParts(n, [&](int i) {
+            Vec3 dv{ 0, 0, 0 };
+            grid_.ForEachNeighbour(i, [&](int j, Vec3 d) {
+                const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
+                dv = dv + (v_[j] - v_[i]) * w;
+            });
+            vn_[i] = v_[i] + dv * cfg_.xsph;
+        });
+        v_.swap(vn_);
+    }
     // the open east face: particles past it leave (stable compaction)
     int w = 0;
     for (int i = 0; i < n; ++i) {

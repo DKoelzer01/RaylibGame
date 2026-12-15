@@ -112,21 +112,24 @@ TEST(IpbfSolver, KnobSweep) {
 // (pass e) Tuning read (prints only): ghosts on, the regulariser and the relaxation.
 TEST(IpbfSolver, RegSweep) {
     for (int gp : { 0, 1 })
-    for (float eps : { 0.3f, 1.0f, 3.0f })
+    for (float xs : { 0.0f, 0.1f, 0.3f, 0.6f })
         for (int it : { 2, 4 })
-            for (float om : { 0.5f, 1.0f })
-                for (float ld : { 1.0f }) {
-                    SolverConfig c; c.iterations = it; c.omega = om; c.lastDamp = ld; c.epsRel = eps; c.gradPoly6 = gp != 0;
-                    Solver s(Tank(2, 2, 3), c);
-                    Fill(s, 0, 2, 0, 2, 0, 1);
-                    const float z0 = MeanZ(s);
-                    for (int t = 0; t < 300; ++t) s.step();
-                    float rmax = 0, rmean = 0;
-                    for (int i = 0; i < s.count(); ++i) { rmax = std::max(rmax, s.density(i)); rmean += s.density(i); }
-                    std::printf("[ ipbf ] reg poly6 %d eps %.2f it %d omega %.1f lastDamp %.1f: max speed %.4f m/s at 5 s, compression %.1f%%, "
-                                "density mean %.3f max %.3f of rest\n", gp, eps, it, om, ld, MaxSpeed(s), 100.0 * (1.0 - MeanZ(s) / z0),
-                                rmean / s.count() / s.restDensity(), rmax / s.restDensity());
+            for (float om : { 0.5f, 1.0f }) {
+                SolverConfig c; c.iterations = it; c.omega = om; c.epsRel = 1.0f; c.gradPoly6 = gp != 0; c.xsph = xs;
+                Solver s(Tank(2, 2, 3), c);
+                Fill(s, 0, 2, 0, 2, 0, 1);
+                const float z0 = MeanZ(s);
+                for (int t = 0; t < 300; ++t) s.step();
+                float rmax = 0, rmean = 0, zmax = 0;
+                double v2 = 0;
+                for (int i = 0; i < s.count(); ++i) {
+                    rmax = std::max(rmax, s.density(i)); rmean += s.density(i);
+                    v2 += dot(s.velocities()[i], s.velocities()[i]); zmax = std::max(zmax, s.positions()[i].z);
                 }
+                std::printf("[ ipbf ] reg poly6 %d xsph %.1f it %d omega %.1f: speed max %.3f rms %.4f m/s at 5 s, compression %.1f%%, "
+                            "top %.2f m, density mean %.3f max %.3f of rest\n", gp, xs, it, om, MaxSpeed(s), std::sqrt(v2 / s.count()),
+                            100.0 * (1.0 - MeanZ(s) / z0), zmax, rmean / s.count() / s.restDensity(), rmax / s.restDensity());
+            }
 }
 
 // added - removed == count, every step, with inflow and outflow (scene E's box for 5 s).

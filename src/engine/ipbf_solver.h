@@ -39,6 +39,8 @@ struct SolverConfig {
     float epsRel = 0.1f;    // (pass e) Hessian regulariser: + epsRel * the bulk lattice's trace of J^T J (PBF's relaxation
                             // epsilon: Newton's C / |grad C| has no bound where the gradient cancels)
     float maxStep = 0.5f * kSpacing; // (pass e) the longest move of one iteration, m
+    float xsph = 0.3f;      // (pass e) the damping pass: v_i += xsph * sum_j (m / rho_j) (v_j - v_i) W_ij after the velocity
+                            // update (XSPH; it takes relative motion only, so a falling sheet keeps its speed)
     bool wallGhosts = true;
     bool gradPoly6 = true;  // (pass e) the constraint gradient from poly6, the kernel the density uses (false: spiky) // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
     Vec3 gravity{ 0.f, 0.f, -9.81f };
@@ -72,7 +74,7 @@ private:
     SolverConfig cfg_;
     JobSystem* jobs_ = nullptr;
     Grid grid_;
-    std::vector<Vec3> x_, v_, x0_, xn_, gs_;
+    std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_;
     std::vector<float> rho_, c_;
     float rhoRest_ = kRho0, gradScale_ = 1.f, hRef_ = 0.f;
     static constexpr int kWallTab = 256;
