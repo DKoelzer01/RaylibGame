@@ -16,6 +16,7 @@
 #include "llm/llm_sha256.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -58,6 +59,7 @@ struct DevState {
     std::string text, error;
     std::string partial; // guarded by m
     double ms = 0;
+    std::atomic<bool> cancel{false};  // set by Llm_Cancel or the pump deadline; the engine thread checks it per layer
 };
 
 struct PendingEntry {
@@ -306,7 +308,7 @@ bool LlmEngineLoad(std::string* err) {
 }
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
-bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr) {
+bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     std::lock_guard<std::mutex> lock(g_engineMu);
     if (req.messages.empty()) { *err = "no messages"; return false; }
     if (req.grammar.empty()) { *err = "no grammar"; return false; }
@@ -367,7 +369,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     std::function<void(uint32_t)> onTok;
     if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
     bool finished = false;
-    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr)) { *err = "generation failed"; return false; }
+    if (!Llm_GenerateMasked(em.model, kLlmPathRef, ids, maxNew, em.tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel)) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
     return true;
@@ -430,7 +432,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
             std::string text, err;
             const double t0 = SteadyNowSec();
             std::function<void(const std::string&)> sink = [st](const std::string& s) { std::lock_guard<std::mutex> lock(st->m); st->partial = s; };
-            const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink);
+            const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink, &st->cancel);
             std::lock_guard<std::mutex> lock(st->m);
             st->ok = ok;
             if (ok) st->text = std::move(text); else st->error = std::move(err);
@@ -451,6 +453,7 @@ void Llm_Cancel(LlmRequestId id) {
         if (e.dev) {
             // The detached thread never touches the entry: the pump drops the entry without calling back.
             e.cancelled = true;
+            if (e.engine && e.devState) e.devState->cancel.store(true);  // stop the detached engine thread promptly (#3598)
             continue;
         }
         g_pending.erase(
@@ -524,6 +527,7 @@ void Llm_Pump() {
             res.ms = 0.0;
             ready.emplace_back(it->cb, std::move(res));
             it->cancelled = true;
+            if (it->engine && it->devState) it->devState->cancel.store(true);  // the engine thread stops; the next pump erases the entry silently
             ++it;
             continue;
         }
