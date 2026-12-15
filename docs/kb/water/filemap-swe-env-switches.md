@@ -26,7 +26,7 @@ Every environment switch and scenario name that drives the S0 shallow-water (swe
   the comment at the top of that file.
 - `SWE_SLOSH_T0_S`, `SWE_SLOSH_SCALE_MM` - read only in `DefineSlosh` in `tests/scenarios/water_swe_debug_3d.cpp`
   (the slosh fast-forward start and the deviation overlay's saturation, in mm).
-- `RAYLIBGAME_IPBF_TRIO` - read in the swe-debug-e-ipbf scenario in `tests/scenarios/water_swe_debug_3d.cpp`, where
+- `RAYLIBGAME_IPBF_TRIO` - (0 = the pre-#4210 defaults for an A/B) read in the swe-debug-e-ipbf scenario in `tests/scenarios/water_swe_debug_3d.cpp`, where
   it picks the damping trio config for an A/B capture of scene E.
 - `RAYLIBGAME_EROSION` - set via `s.env` by scenario water/swe-bench-d in `tests/scenarios/water_swe_bench.cpp`; read
   by the erosion/river code that finds the bench's reach, not by any swe file.

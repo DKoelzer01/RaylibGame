@@ -284,8 +284,9 @@ void DefineIpbfE(ScenarioDef& s) {
             const char* trio = std::getenv("RAYLIBGAME_IPBF_TRIO");
             if (trio && trio[0] == '1') Ipbf::ApplyDampingTrio(cfg);
             if (trio && trio[0] == 's') cfg.settleSteps = 30; // the trio on settled water only
+            if (trio && trio[0] == '0') { cfg.xsphMode = 0; cfg.laneSum = 0; cfg.blendRate = 0.f; } // the pre-#4210 defaults, for an A/B
             P.e = std::make_unique<Ipbf::SceneE>(cfg);
-            c.note(TextFormat("IPBF config: %s", trio && trio[0] == '1' ? "damping trio" : trio && trio[0] == 's' ? "settled trio" : "defaults"));
+            c.note(TextFormat("IPBF config: %s", trio && trio[0] == '1' ? "damping trio" : trio && trio[0] == 's' ? "settled trio" : trio && trio[0] == '0' ? "legacy (no blend, XSPH grid walk, scalar sums)" : "defaults (XSPH list, AVX2 lanes, trio blend)"));
         }
         P.js = std::make_unique<JobSystem>(3);
         P.e->s.setJobs(P.js.get());
