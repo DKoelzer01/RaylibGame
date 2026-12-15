@@ -19,7 +19,7 @@
 //     K1 slope: |d eta| / dx > 0.5 on a face of wet columns, the deeper >= 0.5 m, on 3 consecutive ticks
 //     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
 //     K3 speed: a column at the 2D speed cap (20 m/s)
-//     E1 event: receiveEvent() at tick T promotes, in that tick's decide(), every tile within the AABB dilated by the
+//     E1 event: receiveEvent() at tick T promotes, in the first decide() at or after T, every tile within the AABB dilated by the
 //        radius plus one tile that is wet or within 2 columns of wet; the edit itself is applied at T + 4 (eventDelay)
 //        by the caller. Events are never queued or capped.
 //   G and K tiles are queued (persistent) in the order geometric, kinematic, tile index; at most 16 promote per tick.
