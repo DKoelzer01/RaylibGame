@@ -140,6 +140,43 @@ void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
     wake(i, j);
 }
 
+void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
+    if (deltaUm == 0) return;
+    size_t k = idx(i, j);
+    int64_t d = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)h[k] + deltaUm));
+    led.seam += d - h[k];
+    h[k] = (int32_t)d;
+    wake(i, j);
+    int t = tileOf(i, j);                          // as setDepthUm: keep the CFL cache at or above the truth
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
+    const size_t k = idx(i, j);
+    const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    if (d <= cfg.wetEpsUm) return;
+    // is the face toward neighbour (ni, nj) open: inside the grid (or an open edge) and below this column's surface
+    auto open = [&](int ni, int nj, Side side) {
+        if (ni < 0 || nj < 0 || ni >= cfg.nx || nj >= cfg.ny) return cfg.edge[side] != Edge::Wall;
+        return std::max(b[k], b[idx(ni, nj)]) < surf;
+    };
+    // A face's momentum control volume holds half of each column beside it, so M is shared between the open faces:
+    // both get M / (2 h), one open face takes all of it, M / h. (Raising the column's mean velocity by M / h, i.e.
+    // 2 M / h on a single open face, double-counted against the faces' upwind advection: at E's pool outflow the seam
+    // column sat 11 mm under its downstream neighbours, the pressure that held back the extra momentum, #4176.)
+    auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
+        if (mom == 0 || (!oLo && !oHi)) return;
+        const i128 n = mom, dd = (i128)d * (oLo && oHi ? 2 : 1); // rounded half away from zero (mirror symmetric)
+        int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
+        if (oLo) lo = std::max(-vmax, std::min(vmax, lo + du));
+        if (oHi) hi = std::max(-vmax, std::min(vmax, hi + du));
+    };
+    const size_t sx = (size_t)cfg.nx + 1;
+    push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
+    push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
+    wake(i, j);
+}
+
 // ---- Reads ----
 
 int32_t Grid::velXMmS(int i, int j) const {

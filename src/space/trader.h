@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -74,17 +75,25 @@ struct TraderReply {
 // "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
 // flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
 // ctx = parsed Trader_BuildCtxJson(trader)) fails.
-TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine);
+// onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated display text, replace do not append;
+// the final reply or fallback text arrives as before.
+TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
+                                std::function<void(const std::string&)> onPartial = nullptr);
 
 // Request then apply: usedFallback -> return {false, "trader refused", 0, 0}, no state change; else
 // Trader_ApplyTrade on the reply text. *reply gets the TraderReply.
 TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
                                   std::map<std::string, int64_t>* playerItems,
-                                  const std::string& playerLine, TraderReply* reply);
+                                  const std::string& playerLine, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial = nullptr);
 
 // Conversation overload (#3104): the request carries conv's history, round and deal; after a
 // non-fallback reply the exchange (sent sanitized turn d, model reply) is recorded in conv.
 // A fallback or refusal records nothing.
 TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
                                   Trader_Conversation& conv, int64_t* playerCopper,
-                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply);
+                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply,
+                                  std::function<void(const std::string&)> onPartial = nullptr);
+
+// The SPEECH line of a partial wire2 reply: text after the first '\n' up to the next '\n' or end; "" if no second line yet.
+std::string Trader_PartialSpeech(const std::string& partial);

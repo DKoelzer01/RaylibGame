@@ -9,6 +9,7 @@ enum class LlmStatus { Ok, Timeout, Failed, Off };
 struct LlmMessage { std::string role, content; }; // role "system" or "user"
 struct LlmRequest {
     std::string persona;              // system/persona text
+    std::string sharedPrefix;         // optional fixed text at the start of persona; the engine prefix cache keys on it, so personas differing only after it share one entry (#3104). Empty = old behaviour.
     std::vector<LlmMessage> messages; // conversation; last is the user turn
     int maxTokens = 256;
     std::string grammar;              // GBNF grammar; the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND) compiles it, the scripted backend ignores it
