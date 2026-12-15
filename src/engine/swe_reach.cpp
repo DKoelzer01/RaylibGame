@@ -406,6 +406,37 @@ TEST(SweReach, A_FieldFilePopStudy) {
     }
 }
 
+// (#4176 m) Is A's inner pop after the spin-up an edge effect or the interior's own unsteadiness? The 2 s change of the
+// inner columns in 30 successive 2 s windows after the spin-up (analytic reach, or SWE_REACH_FILE), with where it is.
+TEST(SweReach, A_PopSeriesStudy) {
+    ReachField f = AnalyticReach(320, 320);
+    if (const char* path = std::getenv("SWE_REACH_FILE")) { if (!LoadReachField(f, path)) GTEST_SKIP() << "bad SWE_REACH_FILE"; }
+    const int sponge = std::getenv("SWE_SPONGES") ? std::atoi(std::getenv("SWE_SPONGES")) : 0;
+    JobSystem js(3);
+    auto g = MakeSceneA(f, sponge);
+    g->setJobs(&js);
+    SpinUp su;
+    su.run(*g, su.maxTicks);
+    std::printf("[ swe A series ] sponge %d: %s after %.0f s\n", sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025);
+    for (int w = 0; w < 30; ++w) {
+        const std::vector<int64_t> eta0 = Surfaces(*g);
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        int wi = -1, wj = -1, n1 = 0;
+        int64_t pop = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 25; i < g->nx() - 25; ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                if (d > 10000) ++n1;
+                if (d > pop) { pop = d; wi = i; wj = j; }
+            }
+        std::printf("[ swe A series ] window %2d: %.2f mm at (%d, %d) depth %.3f speed %.2f bed %.3f, %d over 1 cm\n", w, pop * 1e-3, wi, wj,
+                    wi >= 0 ? g->depthUm(wi, wj) * 1e-6 : 0.0, wi >= 0 ? g->speedMmS(wi, wj) * 1e-3 : 0.0,
+                    wi >= 0 ? g->bedUm(wi, wj) * 1e-6 : 0.0, n1);
+    }
+}
+
 // Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier
 // the flow stops or turns back (an eddy: the slowest x-velocity in the 4 m behind it under a quarter of the free stream).
 TEST(SweReach, A_CurrentsFollowBendsEddyBehindPier) {
