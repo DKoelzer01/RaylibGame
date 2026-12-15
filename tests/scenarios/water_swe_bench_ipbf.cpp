@@ -19,7 +19,7 @@ namespace {
 struct Variant { const char* what; int search; float skin; bool reuse; int xsph = 0, lanes = 0; };
 const Variant kVariants[] = { { "cache", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
                               { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false },
-                              { "runs + slot list", 2, 0.f, false }, { "slots + coef", 3, 0.f, false },
+                              { "runs + slot list", 2, 0.f, false }, { "slots + coef (default)", 3, 0.f, false },
                               { "s3 + xsph fused", 3, 0.f, false, 2, 0 }, { "s3 + fused + AVX2", 3, 0.f, false, 2, 1 } };
 void ReportVariant(const char* scene, const Variant& v, const Ipbf::StepProf& p, const Ipbf::Solver& s, int64_t builds) {
     const double k = 1.0 / p.steps;
@@ -67,7 +67,7 @@ SCENARIO("water/swe-bench-ipbf") {
                 e.s.setProf(nullptr);
                 e.s.setJobs(nullptr);
                 ReportVariant("scene E", v, p, e.s, e.s.skinBuilds() - b0);
-                if (v.search == 1 && v.xsph == 0) { nE = e.s.count(); msE = Report("scene E", p, nE); }
+                if (v.search == 3 && v.xsph == 0 && v.lanes == 0) { nE = e.s.count(); msE = Report("scene E", p, nE); }
             }
         }
         {

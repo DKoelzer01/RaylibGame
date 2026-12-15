@@ -606,7 +606,7 @@ TEST(IpbfSolver, HashOneFourEight) {
 // became the defaults (Planner board 2445: bug fixes of the boundary gradient, the edge double count and the free-surface
 // kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
 constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
-// (pass k) and the sorted cell runs (search 1, now the default) on 1/4/8 threads.
+// (pass k) and the sorted cell runs (search 1, the pass k default) on 1/4/8 threads.
 // (cost pass) and search 3 (slots + the spiky coefficient).
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4), js8(8);
@@ -1183,14 +1183,19 @@ TEST(IpbfSolver, CostKnobsHashOneFourEight) {
 }
 
 // The original resting gates (RestingBoxAtRest / RestingBoxAtRestBlend) with the cost knobs on: the pass h preset and
-// the blend, each with search 3, XSPH folded into the last Gauss-Newton walk and the AVX2 lanes.
+// the blend, each with search 3 and the AVX2 lanes, XSPH folded into the last Gauss-Newton walk (xsphMode 2) or over the
+// list (xsphMode 1). Server -O3 (c83bb675), fused: 2x2x1 preset 4.2 cm/s at 5 s, 4x4x3 blend 3.9 (5.0 over 4-5 s, 5 of
+// 60 steps over 5 cm/s): it passes with less margin than the grid-walk XSPH (1.2 / 2.4 cm/s): the fused XSPH's relative
+// velocities lack the last correction, so it damps less.
 TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
     SolverConfig pre = RestingPreset(), bl;
     bl.blendRate = 1.f / 30;
     for (SolverConfig* c : { &pre, &bl }) { c->search = 3; c->xsphMode = 2; c->laneSum = 1; }
-    const char* names[2] = { "preset", "blend" };
-    const SolverConfig* cs[2] = { &pre, &bl };
-    for (int q = 0; q < 2; ++q)
+    SolverConfig preL = pre, blL = bl;
+    preL.xsphMode = blL.xsphMode = 1;
+    const char* names[4] = { "preset, fused", "blend, fused", "preset, list", "blend, list" };
+    const SolverConfig* cs[4] = { &pre, &bl, &preL, &blL };
+    for (int q = 0; q < 4; ++q)
         for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
             const RestRead r = RestBox(*cs[q], d[0], d[1], d[2]);
             char w[80];
@@ -1203,7 +1208,7 @@ TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
         }
 }
 
-// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 3 interleaved rounds of 10
+// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 5 interleaved rounds of 10
 // steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
 // only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
 TEST(IpbfBench, Cost32k) {
@@ -1212,8 +1217,9 @@ TEST(IpbfBench, Cost32k) {
     const V vs[] = { { "base: sorted runs (search 1)", 1, 0, 0 }, { "runs + slots (search 2)", 2, 0, 0 },
                      { "slots + coef (search 3)", 3, 0, 0 }, { "s3 + xsph list (1)", 3, 1, 0 },
                      { "s3 + xsph fused (2)", 3, 2, 0 }, { "s3 + lanes AVX2", 3, 0, 1 },
-                     { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 } };
-    constexpr int nv = 8, steps = 10;
+                     { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 },
+                     { "s3 + xsph list + lanes AVX2", 3, 1, 1 } };
+    constexpr int nv = 9, steps = 10, rounds = 5;
     Solver warm = MakeBlob32k();
     warm.setJobs(&js4);
     for (int t = 0; t < 60; ++t) warm.step();
@@ -1222,7 +1228,7 @@ TEST(IpbfBench, Cost32k) {
     StepProf bp[nv];
     uint64_t hs[nv];
     for (int v = 0; v < nv; ++v) best[v] = 1e30;
-    for (int round = 0; round < 3; ++round)
+    for (int round = 0; round < rounds; ++round)
         for (int v = 0; v < nv; ++v) {
             Solver s = warm;
             s.setSearch(vs[v].search, 0.f, false);

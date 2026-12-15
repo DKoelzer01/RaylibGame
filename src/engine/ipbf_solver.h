@@ -120,8 +120,9 @@ struct SolverConfig {
     // candidate scan; still bit-identical). Ignored with skin > 0.
     // (cost pass, #4210) 3: runs, and the density pass keeps each neighbour's slot (uint32) and its spiky gradient
     // coefficient (KernelGradCoef, 4 B): Gauss-Newton forms grad W = d * coef with no sqrt or division (8 B per neighbour,
-    // half the pass g cache; still bit-identical to 0). With gradPoly6 it is search 2.
-    int search = 1;
+    // half the pass g cache; still bit-identical to 0). With gradPoly6 it is search 2. The default (server -O3, 32k blob,
+    // 4 threads: 37.7 -> 19.5 ms/step, Gauss-Newton 16.0 -> 3.1; 14.7 MB against search 1's 4.9 and the cache's 23).
+    int search = 3;
     // (cost pass) the XSPH pass. 0: a grid build and stencil walk at the final positions (pinned hashes). With search 2/3
     // (and no skin, sleep, settle or deep iterations; else 0): 1 the last density walk's list at the final positions (no
     // grid build or candidate scan; a pair that came within kRadius in the last iteration is missed); 2 folded into the
