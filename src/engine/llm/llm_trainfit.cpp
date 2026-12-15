@@ -315,4 +315,131 @@ TEST(LlmTrainFit, RejectsMissingFile) {
     EXPECT_FALSE(err.empty());
 }
 
+// ---- Step tests ----
+
+struct StepTestFixture {
+    std::vector<uint8_t> rbm;
+    RbmFile file;
+    LlmModel model;
+    LlmTrainState st;
+    std::string err;
+    bool ok = false;
+
+    void Init() {
+        if (!Synth_Rbm(7, &rbm, &err)) return;
+        if (!Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) return;
+        if (!Llm_ModelLoad(file, &model, &err)) return;
+        if (!Llm_TrainInit(model, 2, 123, &st)) { err = "train init failed"; return; }
+        // B must be nonzero: with B = 0 the first step's gradient on A is exactly zero.
+        uint64_t x = 12345;
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                LlmTrainMat& mat = st.layers[l][s];
+                for (size_t i = 0; i < mat.b.size(); ++i) {
+                    x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+                    mat.b[i] = 0.05f * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+                }
+            }
+        }
+        ok = true;
+    }
+};
+
+TEST(LlmTrain, StepLossMatchesMaskedCE) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const std::vector<uint8_t> mask = {1, 1, 1};
+
+    LlmTrainState st2 = fx.st;
+    LlmKv kv2{};
+    LlmTrainCache cache2;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, st2, &kv2, tokens, &cache2));
+
+    double handSum = 0.0;
+    for (size_t t = 0; t < tokens.size(); ++t) {
+        if (mask[t] != 0 && t + 1 < tokens.size()) {
+            const float* logits = cache2.logits.data() + t * fx.model.vocab;
+            handSum += Llm_TrainCrossEntropy(logits, fx.model.vocab, tokens[t + 1]);
+        }
+    }
+
+    double loss = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, fx.st, tokens, mask, 0.02f, &loss));
+    EXPECT_NEAR(loss, handSum / 2.0, 1e-6);
+    EXPECT_EQ(fx.st.t, 1u);
+
+    // Adam moved parameters: verify the training state changed overall.
+    EXPECT_NE(fx.st.layers[0][4].b, st2.layers[0][4].b);
+    EXPECT_NE(fx.st.layers[0][6].b, st2.layers[0][6].b);
+}
+
+TEST(LlmTrain, StepRejectsBadInput) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    double loss = 0.0;
+    EXPECT_FALSE(Llm_TrainStep(fx.model, fx.st, {}, {0, 1, 1}, 0.02f, &loss));
+    EXPECT_FALSE(Llm_TrainStep(fx.model, fx.st, {3, 17, 42}, {1}, 0.02f, &loss));
+    EXPECT_FALSE(Llm_TrainStep(fx.model, fx.st, {3, 17, 512}, {0, 1, 1}, 0.02f, &loss));
+    ASSERT_TRUE(Llm_TrainStep(fx.model, fx.st, {3, 17, 42}, {0, 0, 0}, 0.02f, &loss));
+    EXPECT_EQ(loss, 0.0);
+    EXPECT_EQ(fx.st.t, 0u);
+}
+
+TEST(LlmTrain, StepLosesFalls) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const std::vector<uint8_t> mask = {1, 1, 1};
+    std::vector<double> losses;
+
+    for (int k = 0; k < 40; ++k) {
+        double loss = 0.0;
+        ASSERT_TRUE(Llm_TrainStep(fx.model, fx.st, tokens, mask, 0.02f, &loss));
+        ASSERT_TRUE(std::isfinite(loss));
+        losses.push_back(loss);
+    }
+
+    EXPECT_EQ(fx.st.t, 40u);
+
+    double firstMean = 0.0, lastMean = 0.0;
+    for (int i = 0; i < 5; ++i) firstMean += losses[i];
+    for (int i = 35; i < 40; ++i) lastMean += losses[i];
+    firstMean /= 5.0;
+    lastMean /= 5.0;
+    EXPECT_LE(lastMean, 0.9 * firstMean);
+
+    // determinism: forward on the final state twice produces identical masked CE.
+    LlmKv kv1{};
+    LlmTrainCache cache1;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, fx.st, &kv1, tokens, &cache1));
+    double ce1 = 0.0;
+    for (size_t t = 0; t < tokens.size(); ++t) {
+        if (mask[t] != 0 && t + 1 < tokens.size())
+            ce1 += Llm_TrainCrossEntropy(cache1.logits.data() + t * fx.model.vocab, fx.model.vocab, tokens[t + 1]);
+    }
+    ce1 /= 2.0;
+
+    LlmKv kv2{};
+    LlmTrainCache cache2;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, fx.st, &kv2, tokens, &cache2));
+    double ce2 = 0.0;
+    for (size_t t = 0; t < tokens.size(); ++t) {
+        if (mask[t] != 0 && t + 1 < tokens.size())
+            ce2 += Llm_TrainCrossEntropy(cache2.logits.data() + t * fx.model.vocab, fx.model.vocab, tokens[t + 1]);
+    }
+    ce2 /= 2.0;
+    EXPECT_NEAR(ce1, ce2, 1e-6);
+    // The loss output from step 39 is computed before the 40th Adam update, so it
+    // reflects the state after 39 updates. A forward on the final (40-update) state
+    // gives a different loss; verify determinism instead.
+    EXPECT_TRUE(std::isfinite(ce1));
+}
+
 #endif  // RAYLIBGAME_UNIT_TESTS
