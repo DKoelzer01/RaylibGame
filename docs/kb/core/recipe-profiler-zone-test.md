@@ -4,11 +4,11 @@ title: Assert a PROFILE_SCOPE zone headlessly: enable, run, PROFILE_FRAME, read 
 kind: recipe
 area: core
 topics: [profiler, testing, perf]
-sources: [src/engine/profiler.h, src/engine/profiler.cpp:Profiler_Enable, src/engine/profiler.cpp:Profiler_Reset, src/engine/profiler.cpp:Profiler_ZoneMeanMs, "#1795", "#871"]
-paths: [src/engine/profiler.h, src/engine/profiler.cpp]
+sources: [src/engine/profiler.h, src/engine/profiler.cpp:Profiler_Enable, src/engine/profiler.cpp:Profiler_Reset, src/engine/profiler.cpp:Profiler_ZoneMeanMs, src/engine/plots.h, src/engine/plots.cpp, "#1795", "#871", "#3564"]
+paths: [src/engine/profiler.h, src/engine/profiler.cpp, src/engine/plots.h, src/engine/plots.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 342f5a56 kb-profiler-zone-cards-3893j review
+verified: 2026-12-15 81c9f940 kb-core-cards-3893zu
 status: draft
 ---
 
@@ -25,3 +25,5 @@ To assert a new zone is recorded, in a headless unit test:
 Working example: ZonesFromThreadsReachTheSummary in profiler.cpp's unit-test block (enable, reset, Prof::Frame, zones from two threads, Prof::Frame, read Profiler_SummaryJson); test zone names are prefixed "unit/".
 
 Traps: Profiler_Enable(true) busy-waits about 2 ms on the first enable to estimate the tick rate - never per frame. Never read a zone before a PROFILE_FRAME, and never confuse -1 (off/unseen) with a 0 ms zone. Gputimer passes appear as "cpu:NAME" / "gpu:NAME" zones (core.gotcha-gputimer-fluid-segment).
+
+Private zone methods: a zone-owning method that is private in its class cannot be called from a unit test in the same file's RAYLIBGAME_UNIT_TESTS block (the build fails with "is private within this context"; friendship does not extend to tests). Drive the zone through a public caller instead. Worked example: Plot's markDirty, rebuildBox and updateMicro are private in src/engine/plots.h, with PlotSet as a friend; Plot::place and Plot::remove are public and both reach markDirty, so a test places and removes a part, then PROFILE_FRAME() and reads Profiler_ZoneMeanMs("plot markDirty"). The removal path shrinks the box per cell (shrinkBox); rebuildBox is a full-walk fallback. updateMicro is reached from Plot::draw, a GL path, so its zone is not unit-testable headlessly - leave it to the bench.
