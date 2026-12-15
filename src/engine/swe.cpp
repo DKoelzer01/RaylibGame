@@ -4,6 +4,7 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -282,51 +283,62 @@ void Grid::buildProcessedList() {
         }
 }
 
+// (#4176 e) One job per thread (the pool's workers and the caller), each pulling chunks of the tile list from a shared
+// counter until it is empty. Pass d made threads * 4 + 4 fixed parts, each a job submitted under the pool's mutex: 36
+// submits a pass on 8 threads, and the fixed split by tile count left the threads with the wet tiles behind (the longest
+// part was 2.4x the mean in the momentum pass). Which thread runs a tile changes nothing: each tile writes its own data.
+// A pass of fewer than kSerialTiles tiles runs on the calling thread: its fork-join cost more than it saved.
 template <class F> void Grid::forParts(int pass, F&& perTile) {
-    int n = (int)proc.size();
+    constexpr int kSerialTiles = 4;
+    const int n = (int)proc.size();
     if (n == 0) return;
-    int parts = 1;
-    if (jobs) parts = std::min(n, (int)jobs->threadCount() * 4 + 4);
-    if (!prof) {
-        if (parts <= 1) {
-            for (int t : proc) perTile(t);
-            return;
-        }
-        ParallelParts(*jobs, parts, [&](int p) {
-            int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
-            for (int k = a; k < e; ++k) perTile(proc[k]);
-        }, 0.0f, JobTag::Fluid);
-        return;
-    }
-    // (#4176 e) the same, timed
-    const int64_t t0 = NowNs();
-    if (parts <= 1) {
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    const int64_t t0 = prof ? NowNs() : 0;
+    if (threads <= 1 || n < kSerialTiles) {
         for (int t : proc) perTile(t);
-        const int64_t w = NowNs() - t0;
-        prof->wallNs[pass] += w; prof->busyNs[pass] += w; prof->maxPartNs[pass] += w;
-        prof->partsRun += 1; prof->threadsUsed += 1;
+        if (prof) {
+            const int64_t w = NowNs() - t0;
+            prof->wallNs[pass] += w; prof->busyNs[pass] += w; prof->maxPartNs[pass] += w;
+            prof->partsRun += 1; prof->threadsUsed += 1;
+        }
         return;
     }
-    partT.assign((size_t)parts * 3, 0);
-    ParallelParts(*jobs, parts, [&](int p) {
-        const int64_t s0 = NowNs();
-        int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
-        for (int k = a; k < e; ++k) perTile(proc[k]);
-        partT[(size_t)p * 3] = s0 - t0;
-        partT[(size_t)p * 3 + 1] = NowNs() - t0;
-        partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
+    const int jobsN = std::min(threads, n);
+    const int chunk = std::max(1, n / (threads * 4)); // about 4 grabs a thread: small enough to even out the wet tiles
+    std::atomic<int> next{ 0 };
+    if (prof) partT.assign((size_t)jobsN * 3, 0);
+    ParallelParts(*jobs, jobsN, [&](int p) {
+        const int64_t s0 = prof ? NowNs() : 0;
+        for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
+            const int e = std::min(n, a + chunk);
+            for (int k = a; k < e; ++k) perTile(proc[k]);
+        }
+        if (prof) {
+            partT[(size_t)p * 3] = s0 - t0;
+            partT[(size_t)p * 3 + 1] = NowNs() - t0;
+            partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
+        }
     }, 0.0f, JobTag::Fluid);
+    if (!prof) return;
     const int64_t w = NowNs() - t0;
     int64_t busy = 0, mx = 0, first = INT64_MAX, last = 0;
     std::vector<int64_t> tids;
-    for (int p = 0; p < parts; ++p) {
+    for (int p = 0; p < jobsN; ++p) {
         const int64_t s0 = partT[(size_t)p * 3], e0 = partT[(size_t)p * 3 + 1];
         busy += e0 - s0; mx = std::max(mx, e0 - s0); first = std::min(first, s0); last = std::max(last, e0);
         if (std::find(tids.begin(), tids.end(), partT[(size_t)p * 3 + 2]) == tids.end()) tids.push_back(partT[(size_t)p * 3 + 2]);
     }
     prof->wallNs[pass] += w; prof->busyNs[pass] += busy; prof->maxPartNs[pass] += mx;
     prof->startLagNs[pass] += first; prof->joinNs[pass] += w - last;
-    prof->forkJoins += 1; prof->partsRun += parts; prof->threadsUsed += (int64_t)tids.size();
+    prof->forkJoins += 1; prof->partsRun += jobsN; prof->threadsUsed += (int64_t)tids.size();
+}
+
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
+    if (!js || n <= 1) {
+        for (int k = 0; k < n; ++k) g[k]->step(dtUs);
+        return;
+    }
+    ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
 void Grid::substep(int64_t dtUs) {

@@ -37,7 +37,8 @@
 // Determinism and threads
 // - A substep is five passes (face velocity, face momentum, column outflow sum, face transfer, column update). Each
 //   pass reads only what earlier passes wrote and writes disjoint data, so the parts can run on any thread in any
-//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them.
+//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them: one
+//   job per thread, pulling chunks of the tile list (pass e; see forParts).
 //
 // Sleep (per tile of tileSize x tileSize columns)
 // - A tile is *active* after a substep in which any of its columns changed depth, any face it owns carries a discharge,
@@ -208,6 +209,10 @@ private:
     __int128 kPress = 0, kT = 0;
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
+
+// (#4176 e) Steps independent grids by dtUs at once on one pool: each grid's step() is a part, and its own passes nest
+// inside (ParallelParts is safe to call from a pool job). The states are the same as stepping them one after another.
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js);
 
 // Integer helpers (exposed for the tests)
 uint64_t ISqrt(uint64_t x);             // floor(sqrt(x))

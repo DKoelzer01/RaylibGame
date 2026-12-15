@@ -124,7 +124,7 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
     return worst;
 }
 
-BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks) {
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, bool together) {
     BenchD r;
     std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>((unsigned)(threads - 1)) : nullptr;
     auto a = MakeSceneA(f);
@@ -135,8 +135,10 @@ BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks) {
     Grid* g[3] = { a.get(), b.get(), c.get() };
     for (int k = 0; k < 3; ++k) { g[k]->setJobs(js.get()); g[k]->setProf(&r.prof[k]); }
     const auto t0 = std::chrono::steady_clock::now();
-    for (int t = 0; t < ticks; ++t)
-        for (Grid* x : g) x->step(25000);
+    for (int t = 0; t < ticks; ++t) {
+        if (together) StepGrids(g, 3, 25000, js.get());
+        else for (Grid* x : g) x->step(25000);
+    }
     r.msPerTick = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / std::max(1, ticks);
     r.hash = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
     for (Grid* x : g) r.massErr = std::max<int64_t>(r.massErr, std::llabs(x->massErrorUm()));
@@ -292,13 +294,15 @@ TEST(SweReach, D_AllThreeHashesAndTiming) {
     const ReachField f = AnalyticReach(320, 320);
     const int ticks = 10 * 40;
     uint64_t ref = 0;
-    for (int threads : { 1, 2, 4, 6, 8 }) {
-        const BenchD r = RunBenchD(f, 240, threads, ticks);
-        std::printf("[ swe D ] %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s", threads, r.msPerTick,
-                    (unsigned long long)r.hash, BenchDReport(r, threads, ticks).c_str());
-        EXPECT_EQ(r.massErr, 0);
-        if (threads == 1) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
-    }
+    for (int together : { 0, 1 })
+        for (int threads : { 1, 2, 4, 6, 8 }) {
+            const BenchD r = RunBenchD(f, 240, threads, ticks, together != 0);
+            std::printf("[ swe D ] %s, %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s",
+                        together ? "grids at once" : "grids in turn", threads, r.msPerTick, (unsigned long long)r.hash,
+                        BenchDReport(r, threads, ticks).c_str());
+            EXPECT_EQ(r.massErr, 0);
+            if (threads == 1 && !together) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
+        }
 }
 
 } // namespace
