@@ -32,7 +32,8 @@ struct ReachField {
 
 // (#4176 m) A field to a file and back (raw: nx, ny, cellMm, qM3s, slope, bed, level; this machine's byte order), so the
 // planet's reach (scenario water/swe-bench-d, RAYLIBGAME_SWE_REACH_DUMP) can be studied in a unit test
-// (SweReach.A_FieldFilePopStudy, SWE_REACH_FILE). False on any I/O error.
+// (SweReach.A_FieldFilePopStudy, SWE_REACH_FILE). False on any I/O error or a bad header (cellMm outside 10 .. 100000,
+// a non-finite or negative q, a slope not over 0); the field is untouched then.
 bool SaveReachField(const ReachField& f, const char* path);
 bool LoadReachField(ReachField& f, const char* path);
 

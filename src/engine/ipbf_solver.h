@@ -103,7 +103,8 @@ struct SolverConfig {
     // (pass k) the trio phased in smoothly (pass i's settled trio switched abruptly): each particle carries a calm weight w
     // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
     // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
-    // w settleDampStar). Per particle and Jacobi: thread-count independent. 0: off
+    // w settleDampStar). Per particle and Jacobi: thread-count independent. 0: off. blendV1 <= blendV0: a step at blendV0
+    // (calm at or under it)
     float blendRate = 0.f;
     float blendV0 = 0.1f, blendV1 = 0.4f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
