@@ -133,6 +133,15 @@ public:
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
     void fillToLevelUm(int64_t levelUm);
     void setSourceMm3s(int i, int j, int k, int64_t rateMm3s); // as Grid::setSourceMm3s
+    // (#4176 l) The tier switch (swe_tier.h). exchangeTierUm adds (or, negative, takes; never more than the cell holds)
+    // water in one open cell, counted in Ledger3::ports: the 2D side counts the same integer in Ledger::seam, so
+    // Coupled's seam invariant also covers promotion and demotion. Taking water takes its share of the momentum; adding
+    // keeps the momentum (the caller sets the velocity). adoptState copies fills and momenta of box o into this box,
+    // o's cell (i, j, k) being this box's (i + di, j + dj, k), where both are open, and o's ledger; sources and ports
+    // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
+    void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
+    void adoptState(const Cells& o, int di, int dj);
+    void setLedger(const Ledger3& l) { led = l; }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();

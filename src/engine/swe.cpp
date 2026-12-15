@@ -159,6 +159,20 @@ void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
 }
 
+void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
+    if (axis == 0) {
+        if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
+        ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        wake(std::min(i, cfg.nx - 1), j);
+    } else {
+        if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
+        uy[(size_t)j * cfg.nx + i] = vE9;
+        wake(i, std::min(j, cfg.ny - 1));
+    }
+    int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
     const size_t k = idx(i, j);
     const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
