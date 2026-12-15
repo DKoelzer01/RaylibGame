@@ -116,7 +116,8 @@ struct SolverConfig {
     // ~800 B per particle); 1: sorted cell runs (Green 2008): the grid's positions gathered in cell order, each particle
     // walks the 9 contiguous x-runs of its stencil and recomputes W and grad W in Gauss-Newton and XSPH instead of storing
     // them (O(n) memory). The same candidates in the same order with the same arithmetic: bit-identical to 0 (hashes
-    // pinned). Ignored with skin > 0.
+    // pinned). 2: runs, and the density pass keeps each particle's neighbour slots (4 B each) for Gauss-Newton (no second
+    // candidate scan; still bit-identical). Ignored with skin > 0.
     int search = 1;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
@@ -201,6 +202,7 @@ private:
     std::vector<float> cS_, cpS_, rhoS_, calmW_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
+    std::vector<std::vector<int>> nbs_; // (pass k, search 2) per-part neighbour slots
     bool skinValid_ = false;
     int64_t skinBuilds_ = 0;
     std::vector<uint64_t> keys_;

@@ -331,12 +331,13 @@ void Solver::step() {
     if (damp) xs_.resize(n);
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
-    const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search == 1, cache = cfg_.nbrCache && !runs;
+    const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search == 2, cache = cfg_.nbrCache && !runs;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
     if ((int)nbg_.size() < parts) nbg_.resize(parts);
-    if (cache) { nbgOff_.resize(n); nbgCnt_.resize(n); }
+    if (cache || slotList) { nbgOff_.resize(n); nbgCnt_.resize(n); }
+    if (slotList && (int)nbs_.size() < parts) nbs_.resize(parts);
     // (pass g, A3) the candidate list (cell kRadius + skin); (pass k) with skinReuse kept until a particle moved > skin / 2
     auto skinBuild = [&]() {
         candOff_.resize(n);
@@ -399,12 +400,15 @@ void Solver::step() {
         forRanges(n, [&](int p, int a, int e) {
             std::vector<NbG>& ng = nbg_[p];
             if (cache) ng.clear();
+            std::vector<int>* ns = slotList ? &nbs_[p] : nullptr;
+            if (ns) ns->clear();
             for (int t = a; t < e; ++t) {
                 const int i = runs ? so[t] : t; // (pass k) runs: the particles in cell order
                 float rho = kMass * KernelW(0.f);
                 Vec3 g{ 0, 0, 0 };
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
+                if (ns) nbgOff_[t] = (int)ns->size();
                 if (runs) {
                     const Vec3 xi = sp[t];
                     grid_.ForEachRun(xi, [&](int k0, int k1) {
@@ -415,9 +419,11 @@ void Solver::step() {
                             if (!(r2 <= h2)) continue;
                             rho += kMass * KernelW(r2);
                             g = g - gradW(d, r2);
+                            if (ns) ns->push_back(k);
                             ++nb;
                         }
                     });
+                    if (ns) nbgCnt_[t] = (int)ns->size() - nbgOff_[t];
                 } else forNbrs(p, i, [&](int j, Vec3 d) {
                     const float r2 = dot(d, d);
                     rho += kMass * KernelW(r2);
@@ -462,7 +468,17 @@ void Solver::step() {
                 g = g + a * c;
             };
             if (c_[i] > 0.f) row(gs_[i] * cp_[i], c_[i]); // cp_ 1 with the hard clamp: exact
-            if (runs) { // (pass k) the same candidates, order and arithmetic as the cache; W' recomputed
+            if (slotList) { // (pass k) the density pass's slots (4 B each): no candidate scan, W' recomputed
+                const Vec3 xi = sp[t];
+                const int* q = nbs_[p].data() + nbgOff_[t];
+                for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                    const int k = q[m];
+                    const float cj = cS_[k];
+                    if (!(cj > 0.f)) continue;
+                    const Vec3 d = sp[k] - xi;
+                    row(gradW(d, dot(d, d)) * -gradScale_ * cpS_[k], cj);
+                }
+            } else if (runs) { // (pass k) the same candidates, order and arithmetic as the cache; W' recomputed
                 const Vec3 xi = sp[t];
                 grid_.ForEachRun(xi, [&](int k0, int k1) {
                     for (int k = k0; k < k1; ++k) {
@@ -664,6 +680,7 @@ size_t Solver::workingSetBytes() const {
     v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(vS_); v(xBuild_);
     for (const auto& c : cand_) v(c);
     for (const auto& c : nbg_) v(c);
+    for (const auto& c : nbs_) v(c);
     return b;
 }
 

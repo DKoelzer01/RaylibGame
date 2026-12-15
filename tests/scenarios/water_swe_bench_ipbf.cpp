@@ -15,7 +15,8 @@
 namespace {
 struct Variant { const char* what; int search; float skin; bool reuse; };
 const Variant kVariants[] = { { "cache", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
-                              { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false } };
+                              { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false },
+                              { "runs + slot list", 2, 0.f, false } };
 void ReportVariant(const char* scene, const Variant& v, const Ipbf::StepProf& p, const Ipbf::Solver& s, int64_t builds) {
     const double k = 1.0 / p.steps;
     std::printf("[ipbfBench] %s %-16s: %d live, %d solved, 4 threads: %.3f ms/step, %.3f us per particle-step, %.1f MB "

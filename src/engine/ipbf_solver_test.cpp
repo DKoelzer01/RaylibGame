@@ -8,6 +8,7 @@
 #include "unit_helpers.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -401,6 +402,24 @@ TEST(IpbfSolver, JitterPassKStudy) {
         JitterVariant(k.what, c);
     }
 }
+// (pass k) The blend (0.1-0.4 m/s, ramp 1/30) on the defaults passes the ORIGINAL resting gates (sandbox -O1 of 21a97a5a:
+// 2x2x1 2.35 cm/s, 14.2%, creep -4.0 mm; 4x4x3 2.41 cm/s (2.6 over 4-5 s, 0 of 60 steps over), 11.0%, creep -3.9 mm).
+// Scene E with it (30 s): outflow 20-30 s 94.7%, jet 0.969, pool 1.461 m, fastest rise 1.17 m/s. Not the default (a Planner
+// call: it moves the pinned hashes). Paper damping alone fails: 4x4x3 14.7 cm/s (alpha* 0.3), 15.7 (1.0).
+TEST(IpbfSolver, RestingBoxAtRestBlend) {
+    SolverConfig c;
+    c.blendRate = 1.f / 30;
+    for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
+        const RestRead r = RestBox(c, d[0], d[1], d[2]);
+        char w[64];
+        std::snprintf(w, sizeof w, "resting box %dx%dx%d (blend)", d[0], d[1], d[2]);
+        PrintRest(w, r);
+        EXPECT_EQ(r.n, r.n0);
+        EXPECT_LT(r.vMax, 0.05f) << w;
+        EXPECT_LT(r.comp, 0.20f) << w;
+        EXPECT_LT(std::fabs(r.creep), 0.005f) << w;
+    }
+}
 TEST(IpbfSolver, BlendHashOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {
@@ -588,11 +607,11 @@ constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
 // (pass k) and the sorted cell runs (search 1, now the default) on 1/4/8 threads.
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4), js8(8);
-    for (int mode = 0; mode < 3; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs
+    for (int mode = 0; mode < 4; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
             Solver s(Tank(4, 2, 3));
             s.setSpeedKnobs(mode == 0, 0.f, 0);
-            s.setSearch(mode == 2 ? 1 : 0, 0.f, false);
+            s.setSearch(mode >= 2 ? mode - 1 : 0, 0.f, false);
             s.setJobs(js);
             Fill(s, 0, 1.5f, 0, 2, 0, 2);
             for (int t = 0; t < 120; ++t) s.step();
@@ -630,15 +649,16 @@ TEST(IpbfBench, SearchVariants) {
     JobSystem js4(4);
     struct V { const char* what; int search; float skin; bool reuse; };
     const V vs[] = { { "cache (pass i default)", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
-                     { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs (pass k default)", 1, 0.f, false } };
+                     { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs (pass k default)", 1, 0.f, false },
+                     { "runs + slot list", 2, 0.f, false } };
     auto bench = [&](const char* scene, auto& warm, auto stepOf, int steps) {
-        double best[4] = { 1e30, 1e30, 1e30, 1e30 };
-        StepProf last[4];
-        double mb[4] = {};
-        double builds[4] = {};
+        double best[5] = { 1e30, 1e30, 1e30, 1e30, 1e30 };
+        StepProf last[5];
+        double mb[5] = {};
+        double builds[5] = {};
         int live = 0, solved = 0;
         for (int round = 0; round < 3; ++round)
-            for (int v = 0; v < 4; ++v) {
+            for (int v = 0; v < 5; ++v) {
                 auto e = warm;
                 Solver& s = stepOf(e);
                 s.setSearch(vs[v].search, vs[v].skin, vs[v].reuse);
@@ -658,7 +678,7 @@ TEST(IpbfBench, SearchVariants) {
                 live = s.count();
                 solved = s.count() - s.sleeping();
             }
-        for (int v = 0; v < 4; ++v) {
+        for (int v = 0; v < 5; ++v) {
             const StepProf& p = last[v];
             const double k = 1.0 / p.steps;
             std::printf("[ ipbf search ] %-6s %-30s %d live / %d solved: best %.2f ms/step (4 thr), %.3f us/particle-step, "
