@@ -1,6 +1,6 @@
 ---
 id: water.water-shader
-title: The water shader: inputs, fluid kinds, current, foam, debug view
+title: "The water shader: inputs, fluid kinds, current, foam, debug view"
 kind: subsystem
 area: water
 topics: [rendering, shader, fluids]

@@ -1,18 +1,28 @@
 #include "swedbg.h"
 #include "swe.h"
+#include "swe3d.h"
 #include "envflag.h"
 #include "scene.h" // Scene, Material waterMaterial (the debug quads reuse the water shader)
+#include "worldtypes.h" // Planetoid::localModel (grid placement -> render space)
+#include "dvec3.h"
 #include <raymath.h>
+#include "rlgl.h"
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 
 namespace swedbg {
 
 static const swe::Grid* g_grid = nullptr;
 static SurfaceQuads g_quads;
-static Matrix g_place{};
+static const swe::Cells* g_cells = nullptr;
+static int g_ox = 0, g_oy = 0;
+static CellView g_view;
+static Matrix g_place{}; // grid-local -> planet-local (Place)
+static Matrix g_rot{};   // its rotation alone (Draw3D anchors the translation through the planet, in double)
+static Vector3 g_origin{};
 static bool g_hasPlace = false;
-static bool g_seam = false;
+static bool g_seam = true;
 
 bool Active() { return EnvFlag("RAYLIBGAME_SWE_DEBUG"); }
 
@@ -76,37 +86,145 @@ void BuildSurfaceQuads(const swe::Grid& g, SurfaceQuads* out) {
     }
 }
 
+namespace {
+unsigned char Lerp8(unsigned char a, unsigned char b, double t) { return (unsigned char)std::lround(a + (b - a) * t); }
+// water: deep blue (supported) or pale cyan (falling), tending to white-yellow with speed (6 m/s saturates)
+Color WaterCol(double speedMs, bool falling) {
+    const double t = std::clamp(speedMs / 6.0, 0.0, 1.0);
+    const Color c0 = falling ? Color{ 140, 210, 255, 150 } : Color{ 25, 80, 200, 190 };
+    return Color{ Lerp8(c0.r, 255, t), Lerp8(c0.g, 240, t), Lerp8(c0.b, 150, t), c0.a };
+}
+Color BedCol(double above) { // bed height above the lowest bed, m: dark brown to sand over 15 m
+    const double t = std::clamp(above / 15.0, 0.0, 1.0);
+    return Color{ Lerp8(90, 200, t), Lerp8(75, 175, t), Lerp8(50, 115, t), 255 };
+}
+constexpr int64_t kBlockedBedUm = 50000000; // 2D columns under the box are blocked out (BlockOut: bed 100 m): not drawn
+} // namespace
+
+void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, bool seam, CellView* out) {
+    out->water.clear(); out->rock.clear(); out->bed.clear(); out->seam.clear();
+    out->wetCells = out->portsIn = out->portsOut = 0;
+    const float dx = g.config().cellMm * 1e-3f;
+    auto inBox = [&](int i, int j) { return c && i >= ox && j >= oy && i < ox + c->nx() && j < oy + c->ny(); };
+    int64_t minBed = INT64_MAX;
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i)
+            if (!inBox(i, j) && g.bedUm(i, j) < kBlockedBedUm) minBed = std::min<int64_t>(minBed, g.bedUm(i, j));
+    if (minBed == INT64_MAX) minBed = 0;
+    const float bottom = minBed * 1e-6f - 0.5f;
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            if (inBox(i, j) || g.bedUm(i, j) >= kBlockedBedUm) continue;
+            const float bz = g.bedUm(i, j) * 1e-6f;
+            out->bed.push_back(Box{ i * dx, j * dx, bottom, (i + 1) * dx, (j + 1) * dx, bz, BedCol(bz - minBed * 1e-6) });
+        }
+    if (!c) return;
+    const float cap = (float)c->capUm();
+    for (int k = 0; k < c->nz(); ++k)
+        for (int j = 0; j < c->ny(); ++j)
+            for (int i = 0; i < c->nx(); ++i) {
+                const float x0 = (ox + i) * dx, y0 = (oy + j) * dx, z0 = c->floorUm(k) * 1e-6f;
+                if (c->solid(i, j, k)) { out->rock.push_back(Box{ x0, y0, z0, x0 + dx, y0 + dx, z0 + dx, Color{ 150, 140, 130, 255 } }); continue; }
+                const int32_t f = c->fillUm(i, j, k);
+                if (f <= 0) continue;
+                double v2 = 0;
+                for (int a = 0; a < 3; ++a) { const double v = c->velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                const bool falling = !c->supported(i, j, k);
+                const float h = std::max(0.002f, std::min(1.0f, f / cap) * dx); // at least 2 mm: a film stays visible
+                const float zb = falling ? z0 + dx - h : z0;                     // falling water hangs from the roof
+                out->water.push_back(Box{ x0, y0, zb, x0 + dx, y0 + dx, zb + h, WaterCol(std::sqrt(v2), falling) });
+                ++out->wetCells;
+            }
+    if (!seam) return;
+    constexpr float kT = 0.025f; // half the overlay slab's thickness
+    for (int p = 0; p < c->portCount(); ++p) {
+        int i, j, k; swe::PortDir d;
+        c->portFace(p, &i, &j, &k, &d);
+        const float x0 = (ox + i) * dx, y0 = (oy + j) * dx, z0 = c->floorUm(k) * 1e-6f;
+        Box b{ x0, y0, z0, x0 + dx, y0 + dx, z0 + dx, {} };
+        switch (d) {
+        case swe::PortDir::West:  b.x0 = x0 - kT; b.x1 = x0 + kT; break;
+        case swe::PortDir::East:  b.x0 = x0 + dx - kT; b.x1 = x0 + dx + kT; break;
+        case swe::PortDir::South: b.y0 = y0 - kT; b.y1 = y0 + kT; break;
+        case swe::PortDir::North: b.y0 = y0 + dx - kT; b.y1 = y0 + dx + kT; break;
+        case swe::PortDir::Down:  b.z0 = z0 - kT; b.z1 = z0 + kT; break;
+        }
+        const int64_t t = c->portTransferUm(p);
+        if (t > 0) { b.col = Color{ 40, 230, 60, 170 }; ++out->portsIn; }
+        else if (t < 0) { b.col = Color{ 255, 140, 20, 170 }; ++out->portsOut; }
+        else b.col = Color{ 220, 220, 220, 50 };
+        out->seam.push_back(b);
+    }
+}
+
 void Load(const swe::Grid* grid) {
     g_grid = grid;
-    if (!grid) g_quads = SurfaceQuads{};
+    if (!grid) { g_quads = SurfaceQuads{}; g_view = CellView{}; g_cells = nullptr; }
 }
+
+void Load3D(const swe::Cells* cells, int ox, int oy) { g_cells = cells; g_ox = ox; g_oy = oy; }
 
 void Step(int64_t dtUs) {
     if (!g_grid) return;
     BuildSurfaceQuads(*g_grid, &g_quads);
-    (void)dtUs; // slice 1: the rebuild is stateless
+    BuildCellView(*g_grid, g_cells, g_ox, g_oy, g_seam, &g_view);
+    (void)dtUs; // the rebuild is stateless
 }
 
 void Place(Vector3 origin, Vector3 up, Matrix* out) {
     Vector3 ref = (std::fabs(up.z) < 0.9f) ? Vector3{0, 0, 1} : Vector3{1, 0, 0};
     Vector3 right = Vector3Normalize(Vector3CrossProduct(ref, up));
     Vector3 fwd = Vector3CrossProduct(up, right);
-    g_place = Matrix{
-        right.x, right.y, right.z, 0,
-        fwd.x, fwd.y, fwd.z, 0,
-        up.x, up.y, up.z, 0,
-        origin.x, origin.y, origin.z, 1
+    // raylib's Matrix lists its fields row by row (m0 m4 m8 m12, m1 ...): columns are the images of local x, y, z and
+    // the translation is m12..m14 (Vector3Transform: x' = m0 x + m4 y + m8 z + m12)
+    g_rot = Matrix{
+        right.x, fwd.x, up.x, 0,
+        right.y, fwd.y, up.y, 0,
+        right.z, fwd.z, up.z, 0,
+        0, 0, 0, 1
     };
+    g_place = g_rot;
+    g_place.m12 = origin.x; g_place.m13 = origin.y; g_place.m14 = origin.z;
+    g_origin = origin;
     g_hasPlace = true;
     if (out) *out = g_place;
 }
 
 int WetCount() { return g_quads.wet; }
+int CellCount() { return g_view.wetCells; }
+const CellView& View() { return g_view; }
 
-void SetSeamOverlay(bool on) { g_seam = on; } // stub: nothing drawn (#4339 slice 2)
+void SetSeamOverlay(bool on) { g_seam = on; }
+
+static void DrawBoxes(const std::vector<Box>& v, bool wires) {
+    for (const Box& b : v) {
+        const Vector3 c{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f };
+        if (wires) DrawCubeWires(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+        else DrawCube(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+    }
+}
 
 void Draw3D(Scene& world) {
-    if (!Active() || !g_grid || !g_hasPlace || g_quads.pos.empty()) return; // no-op when the debug view is off
+    if (!Active() || !g_grid || !g_hasPlace) return; // no-op when the debug view is off
+    Planetoid* body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+    if (!body) return;
+    // grid-local -> planet-local (rotation; the origin is the anchor) -> render space, the anchor placed in double
+    const Matrix model = MatrixMultiply(g_rot, body->localModel(DVec3(g_origin), world.renderOrigin));
+    rlPushMatrix();
+    rlMultMatrixf(MatrixToFloat(model));
+    DrawBoxes(g_view.bed, false);
+    DrawBoxes(g_view.rock, true);
+    rlDisableBackfaceCulling();
+    DrawBoxes(g_view.water, false);
+    for (const Box& b : g_view.seam) { // active ports filled, idle ones (alpha 50) as faint wires
+        const Vector3 c{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f };
+        if (b.col.a > 60) DrawCube(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+        else DrawCubeWires(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+    }
+    rlPopMatrix();
+    rlDrawRenderBatchActive();
+    rlEnableBackfaceCulling();
+    if (g_quads.pos.empty()) return;
     Shader& ws = world.waterMaterial.shader; // scene.h:74 Material waterMaterial{}
     if (!ws.id) return; // shader not loaded (headless)
     Mesh m{};
@@ -128,7 +246,7 @@ void Draw3D(Scene& world) {
     SetShaderValue(ws, occlLoc, occl4, SHADER_UNIFORM_VEC4);
     SetShaderValue(ws, hfLoc, &hf0, SHADER_UNIFORM_INT);
     rlDisableBackfaceCulling(); // the quads are single-sided from above
-    DrawMesh(m, world.waterMaterial, g_place);
+    DrawMesh(m, world.waterMaterial, model);
     rlEnableBackfaceCulling();
     EndShaderMode();
     // raylib DrawMesh draws indexed only if mesh.indices != NULL (rmodels.c:1613,1635) - with indices NULL it draws
@@ -145,6 +263,7 @@ void Draw3D(Scene& world) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "swe.h"
+#include "swe_scenes.h"
 
 TEST(SweDbg, SurfaceQuadEncoding) {
     swe::Config c;
@@ -294,6 +413,58 @@ TEST(SweDbg, QuadCapStopsAt16384) {
     for (uint16_t v : q.idx) if (v > maxIdx) maxIdx = v;
     EXPECT_LT((int)maxIdx, vertexCount);       // every index fits uint16_t, stays in range
     EXPECT_EQ((int)maxIdx, vertexCount - 1);
+}
+
+TEST(SweDbg, PlaceMapsLocalAxes) {
+    Matrix m;
+    swedbg::Place(Vector3{ 10, 20, 30 }, Vector3{ 0, 1, 0 }, &m);
+    const Vector3 o = Vector3Transform(Vector3{ 0, 0, 0 }, m), z = Vector3Transform(Vector3{ 0, 0, 2 }, m);
+    const Vector3 x = Vector3Transform(Vector3{ 1, 0, 0 }, m), y = Vector3Transform(Vector3{ 0, 1, 0 }, m);
+    EXPECT_FLOAT_EQ(o.x, 10); EXPECT_FLOAT_EQ(o.y, 20); EXPECT_FLOAT_EQ(o.z, 30); // the origin is the translation
+    EXPECT_FLOAT_EQ(z.x, 10); EXPECT_FLOAT_EQ(z.y, 22); EXPECT_FLOAT_EQ(z.z, 30); // local z runs along up
+    EXPECT_FLOAT_EQ(x.x, 9);  EXPECT_FLOAT_EQ(x.y, 20); EXPECT_FLOAT_EQ(x.z, 30); // right = (0,0,1) x up = -x
+    EXPECT_FLOAT_EQ(y.x, 10); EXPECT_FLOAT_EQ(y.y, 20); EXPECT_FLOAT_EQ(y.z, 31); // fwd = up x right = +z
+}
+
+TEST(SweDbg, CellViewSceneH) {
+    auto sc = swe::MakeScene('H');
+    ASSERT_TRUE(sc);
+    swedbg::CellView v;
+    swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, true, &v);
+    EXPECT_EQ(v.rock.size(), 240u);   // the wall over the tunnel: x 2..7, 8 rows, layers 1-5
+    EXPECT_EQ(v.wetCells, 128);       // west columns 4 cells deep (64), east columns 1 (16), the tunnel (48)
+    EXPECT_EQ(v.water.size(), 128u);
+    EXPECT_EQ(v.bed.size(), 240u);    // 40 x 8 columns less the box's 10 x 8 footprint
+    EXPECT_FLOAT_EQ(v.bed[0].z1, 0.0f);
+    EXPECT_FLOAT_EQ(v.bed[0].z0, -0.5f);
+    EXPECT_EQ((int)v.seam.size(), sc->c.portCount());
+    EXPECT_GT(sc->c.portCount(), 0);
+    EXPECT_EQ(v.portsIn + v.portsOut, 0); // nothing has moved yet
+    // a west-face port of box column 0 sits on x = (ox + 0) m
+    int i, j, k; swe::PortDir d;
+    sc->c.portFace(0, &i, &j, &k, &d);
+    if (d == swe::PortDir::West) EXPECT_NEAR(v.seam[0].x0 + 0.025f, (float)(sc->ox + i), 1e-4f);
+    // without the overlay no seam faces; the first water box (cell 0,0,0, full) spans its whole cell
+    swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, false, &v);
+    EXPECT_TRUE(v.seam.empty());
+    EXPECT_FLOAT_EQ(v.water[0].x0, 15.0f);
+    EXPECT_FLOAT_EQ(v.water[0].z0, 0.0f);
+    EXPECT_FLOAT_EQ(v.water[0].z1, 1.0f);
+    // after the U-bend runs, water crosses the seam (the 4 m west pool drains toward the 1 m east pool)
+    sc->s.step(2000000);
+    swedbg::BuildCellView(sc->g, &sc->c, sc->ox, sc->oy, true, &v);
+    EXPECT_GT(v.portsIn, 0);
+    EXPECT_GT(v.portsOut, 0);
+}
+
+TEST(SweDbg, MakeSceneLetters) {
+    for (char id : { 'E', 'F', 'G', 'H' }) {
+        auto sc = swe::MakeScene(id);
+        ASSERT_TRUE(sc) << id;
+        EXPECT_GT(sc->c.portCount(), 0) << id;
+        EXPECT_GT(sc->seconds, 0) << id;
+    }
+    EXPECT_FALSE(swe::MakeScene('A'));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
