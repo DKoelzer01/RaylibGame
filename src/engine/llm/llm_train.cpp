@@ -429,6 +429,103 @@ static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_
     for (uint32_t i = 0; i < n; ++i) dS[i] = p[i] * (dP[i] - dot);
 }
 
+// Backward of one layer's attention half (forward lines 187-255); hRow is the raw residual row h at position t,
+// the attn-norm input the cache does not store.
+static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, uint32_t l, const LlmTrainLayerCache& lc, size_t t, const float* hRow, const float* dhOut, float* dx, LlmTrainGrads* grads) {
+    const uint32_t H = m.hidden;
+    const uint32_t D = m.headDim;
+    const uint32_t nHeads = m.nHeads;
+    const uint32_t nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * D;
+    const uint32_t T = static_cast<uint32_t>(lc.hAttn.size() / H);
+    const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
+    const LlmLayer& layer = m.layers[l];
+
+    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
+    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
+
+    // Output projection plus the residual add: dO scales with residScale; the slot-3 adapter and layer.o share dAO.
+    std::vector<float> dO(H);
+    for (uint32_t i = 0; i < H; ++i) dO[i] = m.residScale * dhOut[i];
+    std::vector<float> dAO(nHeads * D, 0.0f);
+    {
+        const LlmTrainMat& m3 = st.layers[l][3];
+        std::vector<float> ga3(m3.a.size(), 0.0f), gb3(m3.b.size(), 0.0f);
+        TrainLoraGrad(m3, st.scale, lc.attnOut.data() + t * nHeads * D, dO.data(), dAO.data(), ga3.data(), gb3.data());
+        TrainMatVecGradT(layer.o, dO.data(), dAO.data());
+        if (grads != nullptr) { for (size_t i = 0; i < ga3.size(); ++i) grads->layers[l][3].ga[i] += ga3[i]; for (size_t i = 0; i < gb3.size(); ++i) grads->layers[l][3].gb[i] += gb3[i]; }
+    }
+
+    // Attention scores over positions 0..t per query head: dP from the cached v rows, softmax backward into dS,
+    // then dq/dk/dv. dv reads the cached probabilities; q rows are post-RoPE, so dq must undo RoPE after.
+    std::vector<float> dq(nHeads * D, 0.0f);
+    std::vector<float> dk((t + 1) * kvDim, 0.0f);
+    std::vector<float> dv((t + 1) * kvDim, 0.0f);
+    std::vector<float> dP(t + 1);
+    std::vector<float> dS(t + 1);
+    for (uint32_t hq = 0; hq < nHeads; ++hq) {
+        const uint32_t kvh = hq / headsPerKv;
+        const float* ph = lc.s.data() + (t * nHeads + hq) * (T + 1);
+        const float* qh = lc.q.data() + (t * nHeads + hq) * D;
+        for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) {
+            const float* vh = lc.v.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+            float acc = 0.0f;
+            for (uint32_t d = 0; d < D; ++d) acc += dAO[hq * D + d] * vh[d];
+            dP[p] = acc;
+        }
+        TrainSoftmaxGrad(ph, dP.data(), dS.data(), t + 1);
+        for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) {
+            const float ds = dS[p] * attnScale;
+            float* dkd = dk.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+            float* dvd = dv.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+            for (uint32_t d = 0; d < D; ++d) {
+                dq[hq * D + d] += ds * lc.k[static_cast<size_t>(p) * kvDim + kvh * D + d];
+                dkd[d] += ds * qh[d];
+                dvd[d] += ph[p] * dAO[hq * D + d];
+            }
+        }
+    }
+
+    // RoPE undo: the cached k and q rows were rotated in the forward, so rotate their gradients back in place.
+    for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) {
+        for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dk.data() + p * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
+    }
+    for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+
+    // The three q/k/v slots all read the same position-t normed row; rows p<t feed position p's own backward call.
+    const float* pXn = lc.xn.data() + t * H;
+    std::vector<float> dXn(H, 0.0f);
+    {
+        const LlmTrainMat& m0 = st.layers[l][0];
+        std::vector<float> ga0(m0.a.size(), 0.0f), gb0(m0.b.size(), 0.0f);
+        TrainLoraGrad(m0, st.scale, pXn, dq.data(), dXn.data(), ga0.data(), gb0.data());
+        TrainMatVecGradT(layer.q, dq.data(), dXn.data());
+        if (grads != nullptr) { for (size_t i = 0; i < ga0.size(); ++i) grads->layers[l][0].ga[i] += ga0[i]; for (size_t i = 0; i < gb0.size(); ++i) grads->layers[l][0].gb[i] += gb0[i]; }
+    }
+    for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) {
+        const float* xk = lc.xn.data() + p * H;
+        for (uint32_t s = 1; s <= 2; ++s) {
+            float* row = (s == 1 ? dk.data() : dv.data()) + p * kvDim;
+            std::vector<float> dz(H, 0.0f);
+            const LlmTrainMat& ms = st.layers[l][s];
+            std::vector<float> gas(ms.a.size(), 0.0f), gbs(ms.b.size(), 0.0f);
+            TrainLoraGrad(ms, st.scale, xk, row, dz.data(), gas.data(), gbs.data());
+            TrainMatVecGradT(s == 1 ? layer.k : layer.v, row, dz.data());
+            if (grads != nullptr) { for (size_t i = 0; i < gas.size(); ++i) grads->layers[l][s].ga[i] += gas[i]; for (size_t i = 0; i < gbs.size(); ++i) grads->layers[l][s].gb[i] += gbs[i]; }
+            if (p == static_cast<uint32_t>(t)) {
+                for (uint32_t i = 0; i < H; ++i) dXn[i] += dz[i];
+            }
+        }
+    }
+
+    // Residual path: the direct dOut add, then the attn-norm backward. TrainRmsNormGrad takes the PRE-norm row, so
+    // x is the raw residual row h, not the cached normed row (forward line 188).
+    for (uint32_t i = 0; i < H; ++i) dx[i] += dhOut[i];
+    TrainRmsNormGrad(hRow, layer.attnNorm.data(), H, m.eps, dXn.data(), dx, nullptr);
+    return true;
+}
+
 TEST(LlmTrain, CrossEntropyMatchesHand) {
     const float lg[4] = {1.0f, 3.0f, 0.5f, 2.0f};
     // In double: shift by the max, sum the exponentials, then log-sum-exp minus the target logit.
