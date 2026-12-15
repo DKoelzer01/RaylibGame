@@ -290,8 +290,18 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     return request;
 }
 
-// Submit, pump until the callback or the deadline, validate; any failure returns the schema
-// fallback with usedFallback true.
+// Validation tail of a finished request (#3104): model text vs the trade reply schema.
+TraderReply Trader_ValidateReply(const std::string& text, const TraderRecord& trader) {
+    AiJson out; out.kind = AiJson::Str; out.s = text;
+    AiJson ctx; std::string ctxErr;
+    if (!AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &ctxErr))
+        return { Trader_FallbackText(), true, ctxErr };
+    std::string reason;
+    if (!Ai_ValidateTradeReply(out, ctx, &reason))
+        return { Trader_FallbackText(), true, reason };
+    return { text, false, "" };
+}
+
 TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& trader) {
     TraderReply reply;
     if (!Trader_LlmEnabled()) { reply.text = Trader_FallbackText(); reply.usedFallback = true; return reply; }
@@ -319,27 +329,7 @@ TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& tra
         return reply;
     }
 
-    AiJson out;
-    out.kind = AiJson::Str;
-    out.s = text;
-    AiJson ctx;
-    std::string ctxErr;
-    if (!AiJson_Parse(Trader_BuildCtxJson(trader), &ctx, &ctxErr)) {
-        reply.reason = ctxErr;
-        reply.text = Trader_FallbackText();
-        reply.usedFallback = true;
-        return reply;
-    }
-    std::string reason;
-    if (!Ai_ValidateTradeReply(out, ctx, &reason)) {
-        reply.reason = reason;
-        reply.text = Trader_FallbackText();
-        reply.usedFallback = true;
-        return reply;
-    }
-
-    reply.text = text;
-    return reply;
+    return Trader_ValidateReply(text, trader);
 }
 }  // namespace
 
@@ -382,6 +372,77 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
     if (got.usedFallback) return {false, "trader refused", 0, 0};
     Trader_Conversation_AddTurn(conv, sentTurn, got.text);
     return Trader_ApplyTrade(trader, playerCopper, playerItems, got.text);
+}
+
+static void Trader_TalkFallback(TraderTalk& t) {
+    t.reply = { Trader_FallbackText(), true, "" };
+    t.trade = { false, "trader refused", 0, 0 };
+}
+
+void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
+                      Trader_Conversation* conv, int64_t* copper,
+                      std::map<std::string, int64_t>* items, const Scene* world) {
+    if (t.state != TraderTalkState::Idle) return;
+    t = TraderTalk{};
+    t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
+    if (!Trader_LlmEnabled()) {
+        Trader_TalkFallback(t);
+        t.state = TraderTalkState::Done;
+        return;
+    }
+    LlmRequest request = Trader_BuildRequest(trader, line,
+        conv ? conv->history : std::vector<TraderTurn>(),
+        conv ? conv->round : 0,
+        conv ? conv->deal : std::string("none"), world);
+    t.sentTurn = request.messages.back().content;
+    request.onPartial = [&t](const std::string& text) {
+        if (t.state == TraderTalkState::Idle) return;
+        if (t.state == TraderTalkState::Waiting) t.state = TraderTalkState::Streaming;
+        t.partial = text;
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    t.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 4.0;
+    t.state = TraderTalkState::Waiting;
+    t.id = Llm_Submit(request, [&t](const LlmResult& result) {
+        if (t.state == TraderTalkState::Idle) return;
+        if (result.status != LlmStatus::Ok) {
+            Trader_TalkFallback(t);
+            t.state = TraderTalkState::Failed;
+            return;
+        }
+        t.reply = Trader_ValidateReply(result.text, *t.trader);
+        if (t.reply.usedFallback) {
+            t.state = TraderTalkState::Failed;
+            return;
+        }
+        if (t.conv) Trader_Conversation_AddTurn(*t.conv, t.sentTurn, t.reply.text);
+        t.trade = Trader_ApplyTrade(*t.trader, t.copper, t.items, t.reply.text);
+        t.state = TraderTalkState::Done;
+    });
+}
+
+void Trader_TalkPump(TraderTalk& t) {
+    if (!Trader_TalkBusy(t)) return;
+    Llm_Pump();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (Trader_TalkBusy(t) && now > t.deadlineSec) {
+        Llm_Cancel(t.id);
+        Trader_TalkFallback(t);
+        t.state = TraderTalkState::Failed;
+    }
+}
+
+void Trader_TalkCancel(TraderTalk& t) {
+    if (Trader_TalkBusy(t)) Llm_Cancel(t.id);
+    t = TraderTalk{};
+}
+
+bool Trader_TalkBusy(const TraderTalk& t) {
+    return t.state == TraderTalkState::Waiting || t.state == TraderTalkState::Streaming;
+}
+
+std::string Trader_TalkSpeech(const TraderTalk& t) {
+    return Trader_PartialSpeech(t.partial);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
