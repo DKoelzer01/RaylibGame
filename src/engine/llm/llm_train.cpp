@@ -591,6 +591,71 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
     return true;
 }
 
+// ---- Llm_TrainStep ----
+
+bool Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32_t>& tokens,
+                   const std::vector<uint8_t>& mask, float lr, double* lossOut) {
+    // 1. Validate
+    if (lossOut == nullptr) return false;
+    if (m.nLayers == 0) return false;
+    if (tokens.empty()) return false;
+    if (mask.size() != tokens.size()) return false;
+    for (int32_t tok : tokens) {
+        if (tok < 0 || tok >= (int32_t)m.vocab) return false;
+    }
+    if (tokens.size() > m.ctx) return false;
+    if (lr <= 0.0f || !std::isfinite(lr)) return false;
+
+    // 2. Forward
+    LlmKv kv{};
+    LlmTrainCache cache;
+    if (!Llm_TrainForward(m, st, &kv, tokens, &cache)) return false;
+
+    // 3. Compute loss over masked positions
+    const size_t T = tokens.size();
+    size_t N = 0;
+    for (size_t t = 0; t + 1 < T; ++t) {
+        if (mask[t] != 0) ++N;
+    }
+    if (N == 0) {
+        *lossOut = 0.0;
+        return true;
+    }
+    double sum = 0;
+    for (size_t t = 0; t + 1 < T; ++t) {
+        if (mask[t] != 0) {
+            sum += Llm_TrainCrossEntropy(&cache.logits[(size_t)t * m.vocab], m.vocab, tokens[t + 1]);
+        }
+    }
+    // 4. Allocate gradients and backward
+    LlmTrainGrads grads;
+    grads.layers.resize(m.nLayers);
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            uint32_t inDim = 0, outDim = 0;
+            TrainSlotDims(s, m, &inDim, &outDim);
+            grads.layers[l][s].ga.assign((size_t)st.rank * inDim, 0.0f);
+            grads.layers[l][s].gb.assign((size_t)outDim * st.rank, 0.0f);
+        }
+    }
+    if (!Llm_TrainBackward(m, st, tokens, cache, mask, &grads)) return false;
+
+    // 5. Adam update
+    st.t += 1;
+    const uint64_t t = st.t;
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            Llm_TrainAdam(mat.a, grads.layers[l][s].ga, mat.ma, mat.va, t, lr);
+            Llm_TrainAdam(mat.b, grads.layers[l][s].gb, mat.mb, mat.vb, t, lr);
+        }
+    }
+
+    // 6. Output loss
+    *lossOut = sum / (double)N;
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
