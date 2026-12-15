@@ -1,4 +1,13 @@
 #include "explosives.h"
+#include "animals.h"
+#include "combat.h"
+#include "particles.h"
+#include "player.h"
+#include "playersession.h"
+#include "scene.h"
+#include "trees.h"
+#include "world.h"
+#include "worldtypes.h"
 
 #include <raymath.h>
 
@@ -17,6 +26,53 @@ Explosives_Falloff Explosives_BlastAt(float dist, float radius, float damage) {
         f.damage = damage * (1.0f - dist / radius);
     }
     return f;
+}
+
+Explosives_BlastStats Explosives_Explode(Scene& world, Planetoid& body, DVec3 centre, float radius, float damage, uint32_t attackerSession) {
+    Explosives_BlastStats stats;
+    const Vector3 local = body.toLocalOf(centre, world.renderOrigin); // body-local
+
+    // Crater, trees, dust: the meteor pattern (events.cpp:122-135); EditCause::Crater reused.
+    const TerrainEdit c = Explosives_CraterEdit(local, radius);
+    ApplyTerrainEdit(body, c, EditCause::Crater);
+    stats.craterEdits = 1;
+    if (body.trees) body.trees->addClearing(local, radius); // GUESS: clearing radius = blast radius
+    ParticleBurst dust;
+    dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
+    dust.size = 1.2f; dust.life = 4.0f; dust.speed = 7.0f; dust.spread = 0.8f;
+    Particles_Emit(body, local, dust);
+
+    // One event per victim: Other skips armour/dodge/parry (combat.cpp:232); source is absolute world.
+    auto event = [&](float dmg) {
+        DamageEvent e;
+        e.amount = dmg; e.kind = DamageKind::Other; e.hasSource = true; e.source = centre;
+        e.knockback = kExplosivesKnockback; e.sourceId = attackerSession; // no status effects
+        return e;
+    };
+
+    // Creatures first, high index to low: Kill shifts indices (animals.cpp:911).
+    for (int i = Animals_Count() - 1; i >= 0; --i) {
+        if (Animals_Body(i) != body.name) continue;
+        const Explosives_Falloff f = Explosives_BlastAt(Vector3Distance(Animals_Position(i), local), radius, damage);
+        if (!f.hit) continue;
+        Animals_HitEvent(i, event(f.damage));
+        ++stats.creaturesHit;
+    }
+
+    // The local player (events.cpp:142), then remote ones via the hooks (animals.cpp:952-958).
+    if (player.nearest == &body) {
+        const Vector3 pl = body.toLocalOf(player.position, world.renderOrigin);
+        const Explosives_Falloff f = Explosives_BlastAt(Vector3Distance(pl, local), radius, damage);
+        if (f.hit) { Combat_Damage(LocalSession(), event(f.damage)); ++stats.playersHit; }
+    }
+    for (const AnimalTarget& t : gAnimalTargets) {
+        Planetoid* b = Planetoid::findNet(t.body);
+        if (t.session == 0 || !b || b->name != body.name) continue;
+        const Explosives_Falloff f = Explosives_BlastAt(Vector3Distance(t.local, local), radius, damage);
+        if (!f.hit) continue;
+        if (gAnimalDamageRemote) { gAnimalDamageRemote(t.session, event(f.damage)); ++stats.playersHit; }
+    }
+    return stats;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
