@@ -388,4 +388,59 @@ TEST(LlmPool, MatVecEqualsSerial) {
 
     pool.Stop();
 }
+
+TEST(LlmPool, SharedPoolIsSingletonAndUsable) {
+    Llm_SharedPoolSetThreadsForTests(4);
+    LlmPool* p1 = Llm_SharedPool();
+    LlmPool* p2 = Llm_SharedPool();
+    EXPECT_EQ(p1, p2);
+    if (p1 == nullptr) return;  // serial contract on small machines.
+    EXPECT_GE(p1->Threads(), 3);
+    EXPECT_LE(p1->Threads(), 6);
+    std::atomic<uint64_t> sum{ 0 };
+    p1->ParallelRows(1000, 7, SumRows, &sum);
+    EXPECT_EQ(sum.load(), 1000ULL * 999ULL / 2);
+    // Never Stop() the shared pool.
+}
+
+TEST(LlmPool, SharedPoolMatVecEqualsSerial) {
+    LlmPool* pool = Llm_SharedPool();
+    if (pool == nullptr) GTEST_SKIP() << "no shared pool on this machine";
+
+    uint64_t state = 0;
+    auto nextByte = [&state]() -> uint8_t {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<uint8_t>(state >> 56);
+    };
+
+    const uint64_t rows = 70;
+    const uint64_t rowLen = 128;
+    const uint64_t rowBytes = 136;
+
+    std::vector<uint8_t> data(static_cast<size_t>(rows * rowBytes));
+    for (uint8_t& b : data) b = nextByte();
+    // Overwrite f16 scale fields with 0x2400 little-endian
+    for (uint64_t r = 0; r < rows; ++r) {
+        uint8_t* row = data.data() + r * rowBytes;
+        row[0] = 0x00; row[1] = 0x24;
+    }
+
+    LlmMat w;
+    w.data = data.data();
+    w.quant = 8;
+    w.rowLen = rowLen;
+    w.rows = rows;
+    w.rowBytes = rowBytes;
+
+    std::vector<float> x(128);
+    for (size_t i = 0; i < x.size(); ++i) {
+        x[i] = ((static_cast<int>(i) * 37) % 101) / 50.0f - 1.0f;
+    }
+
+    std::vector<float> y1(rows, 0.0f);
+    std::vector<float> y2(rows, 0.0f);
+    Llm_MatVecPool(pool, w, x.data(), y1.data());
+    Llm_MatVec(w, kLlmPathTwin, x.data(), y2.data());
+    ASSERT_EQ(std::memcmp(y1.data(), y2.data(), sizeof(float) * 70), 0);
+}
 #endif
