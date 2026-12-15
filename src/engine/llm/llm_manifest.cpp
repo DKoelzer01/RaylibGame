@@ -3,9 +3,11 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
@@ -118,8 +120,9 @@ bool AiManifest_LicenceFilesPresent(const std::string& dir, std::vector<std::str
     const char* names[] = { "LICENSE", "NOTICE", "PROVENANCE.txt" };
     std::vector<std::string> miss;
     for (const char* name : names) {
-        std::ifstream f(dir + "/" + name, std::ios::binary);
-        if (!f) miss.push_back(name);
+        // A directory of that name is not a licence: require a regular file, without throwing.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(dir + "/" + name, ec)) miss.push_back(name);
     }
     if (missing) *missing = miss;
     return miss.empty();
@@ -135,9 +138,17 @@ namespace {
 // Removes the written files and dir when a test leaves it, however it ends.
 struct DiskCleanup {
     std::vector<std::string> files;
+    std::vector<std::string> dirs;
     std::string dir;
     ~DiskCleanup() {
         for (const std::string& f : files) std::remove(f.c_str());
+        for (const std::string& d : dirs) {
+#ifdef _WIN32
+            _rmdir(d.c_str());
+#else
+            rmdir(d.c_str());
+#endif
+        }
         if (!dir.empty()) {
 #ifdef _WIN32
             _rmdir(dir.c_str());
@@ -223,6 +234,39 @@ TEST(LlmManifest, ParseRejectsSecondBase) {
     AiManifest m; std::string err;
     EXPECT_FALSE(AiManifest_Parse("base x.rbm " + h64 + "\nbase y.rbm " + h64 + "\n", m, err));
     EXPECT_EQ(err, "line 2: duplicate base entry");
+}
+
+TEST(LlmManifest, ParseRejectsBaseBadHash) {
+    const std::string short63 = std::string(63, 'a');
+    const std::string upper = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+    AiManifest m; std::string err;
+    EXPECT_FALSE(AiManifest_Parse("base core.rbm " + short63 + "\n", m, err));
+    EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+    EXPECT_NE(err.find("hash"), std::string::npos) << err;
+    EXPECT_FALSE(AiManifest_Parse("base core.rbm " + upper + "\n", m, err));
+    EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+    EXPECT_NE(err.find("hash"), std::string::npos) << err;
+}
+
+TEST(LlmManifest, ParseRejectsBaseUnsafePath) {
+    const std::string h64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char* bad[] = { "../core.rbm", "/abs/core.rbm" };
+    for (const char* p : bad) {
+        const std::string text = std::string("base ") + p + " " + h64 + "\n";
+        AiManifest m; std::string err;
+        EXPECT_FALSE(AiManifest_Parse(text, m, err)) << p;
+        EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+        EXPECT_NE(err.find("unsafe path"), std::string::npos) << err;
+    }
+}
+
+TEST(LlmManifest, LicenceMissingDirectory) {
+    std::vector<std::string> miss;
+    EXPECT_FALSE(AiManifest_LicenceFilesPresent("llm_mf_lic_nodir_gone", &miss));
+    ASSERT_EQ(miss.size(), 3u);
+    EXPECT_EQ(miss[0], "LICENSE");
+    EXPECT_EQ(miss[1], "NOTICE");
+    EXPECT_EQ(miss[2], "PROVENANCE.txt");
 }
 
 TEST(LlmManifest, VerifyAcceptsGood) {
@@ -365,5 +409,29 @@ TEST(LlmManifest, LicenceMissingListed) {
     ASSERT_EQ(miss.size(), 2u);
     EXPECT_EQ(miss[0], "NOTICE");
     EXPECT_EQ(miss[1], "PROVENANCE.txt");
+}
+
+TEST(LlmManifest, LicenceDirectoryDoesNotCount) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_lic_dir";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+#ifdef _WIN32
+    _mkdir((cleanup.dir + "/NOTICE").c_str());
+#else
+    mkdir((cleanup.dir + "/NOTICE").c_str(), 0755);
+#endif
+    cleanup.dirs.push_back(cleanup.dir + "/NOTICE");
+    { std::ofstream f(cleanup.dir + "/LICENSE", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/LICENSE");
+    { std::ofstream f(cleanup.dir + "/PROVENANCE.txt", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/PROVENANCE.txt");
+    std::vector<std::string> miss;
+    EXPECT_FALSE(AiManifest_LicenceFilesPresent(cleanup.dir, &miss));
+    ASSERT_EQ(miss.size(), 1u);
+    EXPECT_EQ(miss[0], "NOTICE");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
