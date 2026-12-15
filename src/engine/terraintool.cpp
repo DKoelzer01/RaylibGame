@@ -13,6 +13,7 @@
 #include "plots.h"
 #include "fluid.h"
 #include "ores.h"
+#include "cutloose.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -768,6 +769,19 @@ bool TerrainTool_Stroke(bool dig) {
     StrokeParticles(p, hit.local, hit.material, true);
     ApplyTerrainEdit(p, e, EditCause::Player);
     if (got.ore) CheckOreVein(p, hit.local); // a stroke that took ore: the vein may be nearly done (#207)
+    // (#215) Cut-loose pass after the carve: ground the stroke sliced off that no longer touches the world comes
+    // down and pays 2 items a m^3, as a dig pays. Off unless RAYLIBGAME_CUTLOOSE is set to something but "0".
+    if (const char* clEnv = getenv("RAYLIBGAME_CUTLOOSE"); clEnv && clEnv[0] && strcmp(clEnv, "0") != 0) {
+        const CutLooseResult loose = CutLoose_AfterCarve(*p.field, p.edits.get(), centre, r);
+        if (!loose.aborted && !loose.edits.empty()) {
+            ApplyTerrainEdits(p, loose.edits.data(), loose.edits.size(), EditCause::Player);
+            if (const char* item = ItemAt(p, centre, loose.material)) {
+                const float n = 2.0f * loose.volume; // 2 items per m^3 of loose ground
+                inventory.addFractional(item, n);
+                Toast(TextFormat("+%.1f %s from the ground that came loose", n, item));
+            }
+        }
+    }
     Audio_Play(Sfx::Dig, 0.5f, 0.85f + 0.3f * (float)GetRandomValue(0, 100) / 100.0f);
     ++terrainTool.swings;
     return true;
