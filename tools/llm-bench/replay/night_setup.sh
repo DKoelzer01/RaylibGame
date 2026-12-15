@@ -45,7 +45,10 @@ for var in RSI_APPLY_CMD RSI_RESTORE_CMD RSI_BENCH_CMD; do
     continue
   fi
   read -r first _ <<<"$value"
-  if ! command -v "$first" >/dev/null 2>&1 && [ ! -x "$first" ]; then
+  if [[ $value =~ [[:cntrl:]] ]]; then
+    echo "fail: $var not executable"
+    fail=1
+  elif ! command -v "$first" >/dev/null 2>&1 && [ ! -x "$first" ]; then
     echo "fail: $var not executable"
     fail=1
   else

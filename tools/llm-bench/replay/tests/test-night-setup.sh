@@ -42,9 +42,6 @@ env_case() {
   export RSI_RESTORE_CMD="$tmp/bin/restore.sh"
   export RSI_BENCH_CMD="$tmp/bin/bench.sh"
   export RSI_ALLOWLIST_SIGNED=yes
-
-  bash "$SCRIPT" >"$tmp/out" 2>"$tmp/err"
-  rc=$?
 }
 
 # expect NAME WANT_OUT WANT_ERR WANT_RC compares full stdout, stderr and rc.
@@ -113,7 +110,8 @@ expect missing-manifest "$expected_out" '' 1
 
 # Case 7: a control character in the manifest path makes it invalid.
 env_case
-export RSI_MANIFEST="$tmp"$'\n'm
+export RSI_MANIFEST="$tmp/man"$'\n'ifest
+cp "$tmp/manifest.jsonl" "$RSI_MANIFEST"
 run
 expected_out="${okout/ok: manifest file/fail: manifest file missing or invalid}"
 expect manifest-control-char "$expected_out" '' 1
@@ -124,6 +122,20 @@ export RSI_BASELINE=
 run
 expected_out="${okout/ok: baseline file/fail: baseline file missing or invalid}"
 expect baseline-empty "$expected_out" '' 1
+
+# Case 9: a control character in a command variable is rejected.
+env_case
+export RSI_BENCH_CMD="$tmp/bin/bench.sh"$'\n'x
+run
+expected_out="${okout/ok: RSI_BENCH_CMD/fail: RSI_BENCH_CMD not executable}"
+expect bench-control-char "$expected_out" '' 1
+
+# Case 10: a directory is not a valid allowlist file.
+env_case
+export RSI_ALLOWLIST="$tmp/bin"
+run
+expected_out="${okout/ok: allowlist file/fail: allowlist file missing or invalid}"
+expect allowlist-directory "$expected_out" '' 1
 
 printf 'test-night-setup: %d cases, %d failures\n' "$cases" "$fails"
 exit "$fails"
