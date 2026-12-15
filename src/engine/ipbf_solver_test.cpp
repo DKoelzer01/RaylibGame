@@ -1,6 +1,7 @@
 // IPBF solver tests (#4210) and the first S0 head-to-head (#4176): scene E's box (the waterfall into a pool) as
 // particles of 0.25 m against the S0 3D cells. Built only into the unit tests.
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "ipbf_lanes.h"
 #include "ipbf_solver.h"
 #include "ipbf_terrain.h"
 #include "jobsystem.h"
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <type_traits>
@@ -604,10 +606,11 @@ TEST(IpbfSolver, HashOneFourEight) {
 // became the defaults (Planner board 2445: bug fixes of the boundary gradient, the edge double count and the free-surface
 // kick). Equal on 1/4/8 threads (sandbox run of a0560882); scene E's HeadToHead hash 436a04f9e0bd186d on 1/4/8.
 constexpr uint64_t kDamBreakBaseHash = 0x54aef0bb85546a65ull;
-// (pass k) and the sorted cell runs (search 1, now the default) on 1/4/8 threads.
+// (pass k) and the sorted cell runs (search 1, the pass k default) on 1/4/8 threads.
+// (cost pass) and search 3 (slots + the spiky coefficient).
 TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4), js8(8);
-    for (int mode = 0; mode < 4; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list
+    for (int mode = 0; mode < 5; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list, 4 + coef
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
             Solver s(Tank(4, 2, 3));
             s.setSpeedKnobs(mode == 0, 0.f, 0);
@@ -860,16 +863,18 @@ TEST(IpbfTerrain, SlopedPoolContact) {
 // rise 1.07 m/s; trio 73.2%, jet 0.988, pool 1.551 m (still filling), rise 0.55 m/s.
 // At 30 s (outflow 20-30 s): defaults 97.8%, jet 0.974 (0.960-0.992), pool 1.404 m, rise 0.71 m/s; trio 96.8%, jet 0.970
 // (0.954-0.986), pool 1.569 m, rise 0.53 m/s; settled trio 94.0%, jet 0.974, pool 1.414 m, 609 settled.
-static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
+// (cost pass) tEnd / tFrom: the run's length and the outflow window's start, s; the particle ledger checked every step
+static double SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js, int tEnd = 30, int tFrom = 20) {
     SceneE e(c);
     e.s.setJobs(js);
     int64_t rem15 = 0;
-    for (int t = 0; t < 30 * 60; ++t) {
-        if (t == 20 * 60) rem15 = e.s.removed();
+    for (int t = 0; t < tEnd * 60; ++t) {
+        if (t == tFrom * 60) rem15 = e.s.removed();
         e.step();
+        if (e.s.added() - e.s.removed() != (int64_t)e.s.count()) { ADD_FAILURE() << what << ": particle ledger at step " << t; break; }
     }
     const double vol = kSpacing * kSpacing * kSpacing;
-    const double qOut = (e.s.removed() - rem15) * vol / 10.0;
+    const double qOut = (e.s.removed() - rem15) * vol / (double)(tEnd - tFrom);
     int nPool = 0;
     for (const Vec3& p : e.s.positions()) nPool += p.x >= 5.f && p.z < 4.f;
     const double pool = nPool * vol / 36.0;
@@ -883,10 +888,11 @@ static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
         const double r = -v.z / std::sqrt(2 * 9.81 * (10.25 - p.z));
         rLo = std::min(rLo, r); rHi = std::max(rHi, r); rSum += r; ++nJet;
     }
-    std::printf("[ ipbf scene E dyn ] %-28s: %d particles (%d settled); pool %.3f m; outflow 20-30 s %.3f m^3/s (%.1f%% of 3); jet %d "
+    std::printf("[ ipbf scene E dyn ] %-28s: %d particles (%d settled); pool %.3f m; outflow %d-%d s %.3f m^3/s (%.1f%% of 3); jet %d "
                 "particles, speed / free fall %.3f (%.3f .. %.3f); fastest fall %.2f m/s; fastest rise in the pool %.2f m/s; "
-                "hash %016llx\n", what, e.s.count(), e.s.settled(), pool, qOut, 100.0 * qOut / 3.0, nJet, nJet ? rSum / nJet : 0.0, rLo, rHi,
-                vMax, splash, (unsigned long long)e.s.hash());
+                "hash %016llx\n", what, e.s.count(), e.s.settled(), pool, tFrom, tEnd, qOut, 100.0 * qOut / 3.0, nJet,
+                nJet ? rSum / nJet : 0.0, rLo, rHi, vMax, splash, (unsigned long long)e.s.hash());
+    return qOut;
 }
 TEST(IpbfSceneE, DynamicsStudy) {
     JobSystem js4(4);
@@ -906,6 +912,29 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
     SolverConfig pd;
     pd.paperDamp = true; pd.dampStarRel = 0.3f;
     SceneEDyn("paper damping alone 0.3", pd, &js4);
+}
+
+// (cost pass) Report only (board 2519/2929, the blend-default check): scene E for 90 s, the outflow over 60-90 s against
+// the 3 m^3/s inflow (the check: within 2%), the defaults and the blend. CostKnobsDynamics: the cost knobs (search 3, the
+// XSPH list or XSPH folded into the last Gauss-Newton walk, the AVX2 lanes) against the defaults over 20-30 s.
+TEST(IpbfSceneE, BlendOutflow90s) {
+    JobSystem js4(4);
+    SolverConfig b;
+    b.blendRate = 1.f / 30;
+    const double qd = SceneEDyn("defaults, 90 s", SolverConfig{}, &js4, 90, 60);
+    const double qb = SceneEDyn("blend 0.1-0.4 1/30, 90 s", b, &js4, 90, 60);
+    std::printf("[ ipbf scene E dyn ] outflow 60-90 s against the 3 m^3/s inflow: defaults %+.2f%%, blend %+.2f%% (check: within 2%%)\n",
+                100.0 * (qd / 3.0 - 1.0), 100.0 * (qb / 3.0 - 1.0));
+}
+TEST(IpbfSceneE, CostKnobsDynamics) {
+    JobSystem js4(4);
+    SolverConfig f;
+    f.search = 3; f.xsphMode = 2; f.laneSum = 1;
+    SolverConfig l = f;
+    l.xsphMode = 1;
+    SceneEDyn("defaults", SolverConfig{}, &js4);
+    SceneEDyn("search 3 + xsph list + lanes", l, &js4);
+    SceneEDyn("search 3 + xsph fused + lanes", f, &js4);
 }
 
 TEST(IpbfSceneE, HeadToHead) {
@@ -972,5 +1001,260 @@ TEST(IpbfSceneE, HeadToHead) {
     rig->s.setJobs(nullptr);
     std::printf("[ ipbf scene E ] S0 (2D + 3D box) ms per 25 ms tick: 1 thread %.2f, 4 %.2f, 8 %.2f; per sim second "
                 "%.0f / %.0f / %.0f ms\n", s0[0], s0[1], s0[2], s0[0] * 40, s0[1] * 40, s0[2] * 40);
+}
+
+// ---- (cost pass, #4210 board 2929) the compact neighbour list, the folded XSPH and the 8-lane density sums ----
+
+namespace {
+struct SoA { std::vector<float> x, y, z; };
+SoA SortedSoA(const Grid& g, int n) {
+    SoA s{ std::vector<float>(n + 8, 0.f), std::vector<float>(n + 8, 0.f), std::vector<float>(n + 8, 0.f) };
+    for (int k = 0; k < n; ++k) { s.x[k] = g.spos()[k].x; s.y[k] = g.spos()[k].y; s.z[k] = g.spos()[k].z; }
+    return s;
+}
+} // namespace
+
+// The lane walk keeps the same neighbours in the same order as the sequential run walk (the list Gauss-Newton and XSPH
+// read), its sums are close to the sequential ones, and the AVX2 walk equals its scalar twin bit for bit (lists, sums,
+// coefficients). The coefficients are KernelGradCoef's: d * coef == KernelGradW(d, r2) bit for bit.
+TEST(IpbfLanes, ListAndSumsMatchWalk) {
+    std::vector<Vec3> pos;
+    uint32_t sd = 777u;
+    auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return (float)((sd >> 8) & 0xFFFFFFu) / 16777215.f; };
+    for (int i = 0; i < 3000; ++i) pos.push_back({ rnd() * 3.f, rnd() * 3.f, rnd() * 2.f });
+    for (int i = 0; i < 64; ++i) pos.push_back(pos[i * 7]); // coincident pairs: r2 = 0 (density, no gradient)
+    pos.push_back({ 1.f, 1.f, 1.f });
+    pos.push_back({ 1.f + kRadius, 1.f, 1.f }); // r2 = h^2 exactly: kept, W = 0, no gradient
+    Grid g;
+    g.Build(pos);
+    const int n = (int)pos.size();
+    const Vec3* sp = g.spos();
+    const SoA a3 = SortedSoA(g, n);
+    const bool avx = LanesAvx2Supported();
+    std::printf("[ ipbf lanes ] AVX2 %s\n", avx ? "on this CPU: the AVX2 walk against the twin" : "not available: the twin only");
+    const float h2 = kRadius * kRadius;
+    int64_t pairs = 0, zeroGrad = 0;
+    double maxRel = 0;
+    for (int t = 0; t < n; ++t) {
+        const Vec3 xi = sp[t];
+        int rr[18], nr = 0, tot = 0;
+        g.ForEachRun(xi, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; tot += k1 - k0; });
+        std::vector<uint32_t> ks(tot + 1), ka(tot + 1);
+        std::vector<float> cs(tot + 1), ca(tot + 1);
+        const LaneSums s = DensityLanesScalar(a3.x.data(), a3.y.data(), a3.z.data(), xi, t, rr, nr, ks.data(), cs.data());
+        // the sequential run walk (the solver's search 1/2 density loop)
+        std::vector<uint32_t> seq;
+        float rho = 0.f;
+        Vec3 gg{ 0, 0, 0 };
+        g.ForEachRun(xi, [&](int k0, int k1) {
+            for (int k = k0; k < k1; ++k) {
+                if (k == t) continue;
+                const Vec3 d = sp[k] - xi;
+                const float r2 = dot(d, d);
+                if (!(r2 <= h2)) continue;
+                rho += kMass * KernelW(r2);
+                gg = gg - KernelGradW(d, r2);
+                seq.push_back((uint32_t)k);
+            }
+        });
+        ASSERT_EQ(s.count, (int)seq.size()) << "slot " << t;
+        for (int m = 0; m < s.count; ++m) {
+            ASSERT_EQ(ks[m], seq[m]) << "slot " << t << " neighbour " << m << ": the list's order is the walk's";
+            const Vec3 d = sp[ks[m]] - xi;
+            const float r2 = dot(d, d);
+            const Vec3 w = KernelGradW(d, r2);
+            const bool gz = r2 <= 0.f || r2 >= h2;
+            zeroGrad += gz;
+            if (gz) { EXPECT_EQ(cs[m], 0.f); continue; }
+            const Vec3 dc = d * cs[m];
+            EXPECT_EQ(std::memcmp(&w, &dc, sizeof w), 0) << "d * coef == KernelGradW, slot " << t;
+        }
+        pairs += s.count;
+        if (rho > 0.f) maxRel = std::max(maxRel, std::fabs((double)s.rho - rho) / rho);
+        EXPECT_NEAR(s.g.x, gg.x, 1e-3f * (1.f + std::fabs(gg.x)));
+        EXPECT_NEAR(s.g.y, gg.y, 1e-3f * (1.f + std::fabs(gg.y)));
+        EXPECT_NEAR(s.g.z, gg.z, 1e-3f * (1.f + std::fabs(gg.z)));
+        const LaneSums s0 = DensityLanesScalar(a3.x.data(), a3.y.data(), a3.z.data(), xi, t, rr, nr, nullptr, nullptr);
+        EXPECT_EQ(std::memcmp(&s0, &s, sizeof s), 0) << "no outputs: the same sums and count";
+        if (!avx) continue;
+        const LaneSums a = DensityLanesAvx2(a3.x.data(), a3.y.data(), a3.z.data(), xi, t, rr, nr, ka.data(), ca.data());
+        ASSERT_EQ(std::memcmp(&a.rho, &s.rho, sizeof(float)), 0) << "AVX2 rho bit-equal to the twin, slot " << t;
+        ASSERT_EQ(std::memcmp(&a.g, &s.g, sizeof(Vec3)), 0) << "AVX2 gradient bit-equal to the twin, slot " << t;
+        ASSERT_EQ(a.count, s.count);
+        ASSERT_EQ(std::memcmp(ka.data(), ks.data(), s.count * sizeof(uint32_t)), 0) << "slot " << t;
+        ASSERT_EQ(std::memcmp(ca.data(), cs.data(), s.count * sizeof(float)), 0) << "slot " << t;
+        const LaneSums a0 = DensityLanesAvx2(a3.x.data(), a3.y.data(), a3.z.data(), xi, t, rr, nr, nullptr, nullptr);
+        EXPECT_EQ(std::memcmp(&a0, &a, sizeof a), 0);
+    }
+    std::printf("[ ipbf lanes ] %d particles, %lld neighbour pairs (%lld with a zero gradient); lane rho against the sequential "
+                "sum: max relative difference %.2e\n", n, (long long)pairs, (long long)zeroGrad, maxRel);
+    EXPECT_GT(zeroGrad, 0) << "the coincident and r = h pairs are in the set";
+    EXPECT_LT(maxRel, 1e-5);
+}
+
+// The fixed reduction order: for one run the twin's density equals a hand-made sum of lane k % 8 reduced as
+// ((l0 + l4) + (l2 + l6)) + ((l1 + l5) + (l3 + l7)); the AVX2 walk equals it too.
+TEST(IpbfLanes, FixedReductionOrder) {
+    std::vector<Vec3> pos; // 19 particles 0.02 m apart along x in one row of cells: one run, all neighbours of slot 0
+    for (int i = 0; i < 19; ++i) pos.push_back({ 0.01f + 0.02f * i, 0.1f, 0.1f });
+    Grid g;
+    g.Build(pos);
+    const int n = (int)pos.size();
+    const SoA a3 = SortedSoA(g, n);
+    const Vec3 x0 = g.spos()[0];
+    int rr[18], nr = 0;
+    g.ForEachRun(x0, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; });
+    ASSERT_EQ(nr, 1);
+    ASSERT_EQ(rr[0], 0);
+    ASSERT_EQ(rr[1], n);
+    float l[8] = {};
+    for (int k = 1; k < n; ++k) {
+        const float dx = a3.x[k] - x0.x, dy = a3.y[k] - x0.y, dz = a3.z[k] - x0.z;
+        const float r2 = dx * dx + dy * dy + dz * dz;
+        const float t = kRadius * kRadius - r2;
+        l[k & 7] = l[k & 7] + kMass * (kPoly6Coef * t * t * t);
+    }
+    const float want = ((l[0] + l[4]) + (l[2] + l[6])) + ((l[1] + l[5]) + (l[3] + l[7]));
+    const LaneSums s = DensityLanesScalar(a3.x.data(), a3.y.data(), a3.z.data(), x0, 0, rr, nr, nullptr, nullptr);
+    EXPECT_EQ(std::memcmp(&s.rho, &want, sizeof want), 0) << "lane k % 8, reduced (l0+l4 + l2+l6) + (l1+l5 + l3+l7)";
+    EXPECT_EQ(s.count, n - 1);
+    if (LanesAvx2Supported()) {
+        const LaneSums a = DensityLanesAvx2(a3.x.data(), a3.y.data(), a3.z.data(), x0, 0, rr, nr, nullptr, nullptr);
+        EXPECT_EQ(std::memcmp(&a, &s, sizeof s), 0);
+    }
+}
+
+// The cost knobs keep the solver thread-count independent (1/4/8 threads) and the particle count exact; the lanes'
+// AVX2 path and its scalar twin give the same hash; the folded XSPH (search 2 or 3) the same; one step of XSPH list or
+// fused from one state moves the positions exactly as the grid-walk XSPH does (XSPH changes velocities only).
+TEST(IpbfSolver, CostKnobsHashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    struct K { const char* what; int search, xsph, lanes; };
+    const K ks[] = { { "search 3 + xsph list", 3, 1, 0 }, { "search 3 + xsph fused", 3, 2, 0 }, { "search 2 + xsph fused", 2, 2, 0 },
+                     { "search 1 + lanes AVX2", 1, 0, 1 }, { "search 3 + lanes AVX2", 3, 0, 1 }, { "search 3 + lanes twin", 3, 0, 2 },
+                     { "search 3 + fused + lanes AVX2", 3, 2, 1 }, { "search 3 + fused + lanes twin", 3, 2, 2 } };
+    uint64_t hk[8];
+    for (int q = 0; q < 8; ++q) {
+        uint64_t h[3];
+        int r = 0;
+        for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
+            SolverConfig c;
+            c.search = ks[q].search; c.xsphMode = ks[q].xsph; c.laneSum = ks[q].lanes;
+            Solver s(Tank(4, 2, 3), c);
+            s.setJobs(js);
+            Fill(s, 0, 1.5f, 0, 2, 0, 2);
+            for (int t = 0; t < 120; ++t) s.step();
+            EXPECT_EQ(s.count(), 384);
+            EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+            h[r++] = s.hash();
+        }
+        std::printf("[ ipbf ] %-30s: dam break hash %016llx %016llx %016llx\n", ks[q].what, (unsigned long long)h[0],
+                    (unsigned long long)h[1], (unsigned long long)h[2]);
+        EXPECT_EQ(h[1], h[0]) << ks[q].what;
+        EXPECT_EQ(h[2], h[0]) << ks[q].what;
+        hk[q] = h[0];
+    }
+    EXPECT_EQ(hk[2], hk[1]) << "search 2 and 3 with the folded XSPH: the same arithmetic";
+    EXPECT_EQ(hk[3], hk[4]) << "lanes: search 1 and 3 the same density";
+    EXPECT_EQ(hk[5], hk[4]) << "lanes: AVX2 == the scalar twin";
+    EXPECT_EQ(hk[7], hk[6]) << "lanes + fused: AVX2 == the scalar twin";
+    EXPECT_NE(hk[1], kDamBreakBaseHash) << "the folded XSPH has its own hash";
+    EXPECT_NE(hk[4], kDamBreakBaseHash) << "the lanes have their own hash";
+    for (int xm = 1; xm <= 2; ++xm) {
+        Solver a(Tank(4, 2, 3));
+        a.setSearch(3, 0.f, false);
+        Fill(a, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 30; ++t) a.step();
+        Solver b = a;
+        b.setCostKnobs(xm, 0);
+        a.step();
+        b.step();
+        ASSERT_EQ(a.count(), b.count());
+        EXPECT_EQ(std::memcmp(a.positions().data(), b.positions().data(), a.positions().size() * sizeof(Vec3)), 0) << "xsph " << xm;
+        double dv = 0, v2 = 0;
+        for (int i = 0; i < a.count(); ++i) {
+            const Vec3 e = a.velocities()[i] - b.velocities()[i];
+            dv += dot(e, e);
+            v2 += dot(a.velocities()[i], a.velocities()[i]);
+        }
+        std::printf("[ ipbf ] xsph mode %d against the grid walk after one step: rms velocity difference %.2e m/s (rms speed %.2e)\n",
+                    xm, std::sqrt(dv / a.count()), std::sqrt(v2 / a.count()));
+    }
+}
+
+// The original resting gates (RestingBoxAtRest / RestingBoxAtRestBlend) with the cost knobs on: the pass h preset and
+// the blend, each with search 3 and the AVX2 lanes, XSPH folded into the last Gauss-Newton walk (xsphMode 2) or over the
+// list (xsphMode 1). Server -O3 (c83bb675), fused: 2x2x1 preset 4.2 cm/s at 5 s, 4x4x3 blend 3.9 (5.0 over 4-5 s, 5 of
+// 60 steps over 5 cm/s): it passes with less margin than the grid-walk XSPH (1.2 / 2.4 cm/s): the fused XSPH's relative
+// velocities lack the last correction, so it damps less.
+TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
+    SolverConfig pre = RestingPreset(), bl;
+    bl.blendRate = 1.f / 30;
+    for (SolverConfig* c : { &pre, &bl }) { c->search = 3; c->xsphMode = 2; c->laneSum = 1; }
+    SolverConfig preL = pre, blL = bl;
+    preL.xsphMode = blL.xsphMode = 1;
+    const char* names[4] = { "preset, fused", "blend, fused", "preset, list", "blend, list" };
+    const SolverConfig* cs[4] = { &pre, &bl, &preL, &blL };
+    for (int q = 0; q < 4; ++q)
+        for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
+            const RestRead r = RestBox(*cs[q], d[0], d[1], d[2]);
+            char w[80];
+            std::snprintf(w, sizeof w, "resting box %dx%dx%d (%s, cost knobs)", d[0], d[1], d[2], names[q]);
+            PrintRest(w, r);
+            EXPECT_EQ(r.n, r.n0);
+            EXPECT_LT(r.vMax, 0.05f) << w;
+            EXPECT_LT(r.comp, 0.20f) << w;
+            EXPECT_LT(std::fabs(r.creep), 0.005f) << w;
+        }
+}
+
+// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 5 interleaved rounds of 10
+// steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
+// only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
+TEST(IpbfBench, Cost32k) {
+    JobSystem js4(4);
+    struct V { const char* what; int search, xsph, lanes; };
+    const V vs[] = { { "base: sorted runs (search 1)", 1, 0, 0 }, { "runs + slots (search 2)", 2, 0, 0 },
+                     { "slots + coef (search 3)", 3, 0, 0 }, { "s3 + xsph list (1)", 3, 1, 0 },
+                     { "s3 + xsph fused (2)", 3, 2, 0 }, { "s3 + lanes AVX2", 3, 0, 1 },
+                     { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 },
+                     { "s3 + xsph list + lanes AVX2", 3, 1, 1 } };
+    constexpr int nv = 9, steps = 10, rounds = 5;
+    Solver warm = MakeBlob32k();
+    warm.setJobs(&js4);
+    for (int t = 0; t < 60; ++t) warm.step();
+    warm.setJobs(nullptr);
+    double best[nv], mb[nv];
+    StepProf bp[nv];
+    uint64_t hs[nv];
+    for (int v = 0; v < nv; ++v) best[v] = 1e30;
+    for (int round = 0; round < rounds; ++round)
+        for (int v = 0; v < nv; ++v) {
+            Solver s = warm;
+            s.setSearch(vs[v].search, 0.f, false);
+            s.setCostKnobs(vs[v].xsph, vs[v].lanes);
+            s.setJobs(&js4);
+            StepProf p;
+            s.setProf(&p);
+            for (int t = 0; t < steps; ++t) s.step();
+            s.setProf(nullptr);
+            s.setJobs(nullptr);
+            if (p.msTotal / p.steps < best[v]) { best[v] = p.msTotal / p.steps; bp[v] = p; }
+            hs[v] = s.hash();
+            mb[v] = s.workingSetBytes() / 1048576.0;
+            EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+        }
+    std::printf("[ ipbf cost32k ] %d particles, 4 threads, AVX2 %s\n", warm.count(), LanesAvx2Supported() ? "yes" : "no");
+    for (int v = 0; v < nv; ++v) {
+        const StepProf& p = bp[v];
+        const double k = 1.0 / p.steps;
+        std::printf("[ ipbf cost32k ] %-30s best %6.2f ms/step = %6.2f ms/tick; per step: guess %.2f build %.2f density %.2f "
+                    "newton %.2f velocity %.2f xsph %.2f compact %.2f; %.1f MB; hash %016llx\n", vs[v].what, best[v], 1.5 * best[v],
+                    p.msGuess * k, p.msBuild * k, p.msDensity * k, p.msNewton * k, p.msVelocity * k, p.msXsph * k,
+                    p.msCompact * k, mb[v], (unsigned long long)hs[v]);
+    }
+    EXPECT_EQ(hs[1], hs[0]);
+    EXPECT_EQ(hs[2], hs[0]) << "search 2/3 are bit-identical to search 1";
+    EXPECT_EQ(hs[7], hs[6]) << "lanes: AVX2 == twin";
 }
 #endif // RAYLIBGAME_UNIT_TESTS
