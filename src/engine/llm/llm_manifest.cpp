@@ -3,9 +3,11 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
@@ -118,8 +120,9 @@ bool AiManifest_LicenceFilesPresent(const std::string& dir, std::vector<std::str
     const char* names[] = { "LICENSE", "NOTICE", "PROVENANCE.txt" };
     std::vector<std::string> miss;
     for (const char* name : names) {
-        std::ifstream f(dir + "/" + name, std::ios::binary);
-        if (!f) miss.push_back(name);
+        // A directory of that name is not a licence: require a regular file, without throwing.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(dir + "/" + name, ec)) miss.push_back(name);
     }
     if (missing) *missing = miss;
     return miss.empty();
@@ -398,5 +401,25 @@ TEST(LlmManifest, LicenceMissingListed) {
     ASSERT_EQ(miss.size(), 2u);
     EXPECT_EQ(miss[0], "NOTICE");
     EXPECT_EQ(miss[1], "PROVENANCE.txt");
+}
+
+TEST(LlmManifest, LicenceDirectoryDoesNotCount) {
+    DiskCleanup cleanup;
+    cleanup.dir = "llm_mf_lic_dir";
+#ifdef _WIN32
+    _mkdir(cleanup.dir.c_str());
+#else
+    mkdir(cleanup.dir.c_str(), 0755);
+#endif
+    mkdir((cleanup.dir + "/NOTICE").c_str(), 0755);
+    cleanup.files.push_back(cleanup.dir + "/NOTICE");
+    { std::ofstream f(cleanup.dir + "/LICENSE", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/LICENSE");
+    { std::ofstream f(cleanup.dir + "/PROVENANCE.txt", std::ios::binary); }
+    cleanup.files.push_back(cleanup.dir + "/PROVENANCE.txt");
+    std::vector<std::string> miss;
+    EXPECT_FALSE(AiManifest_LicenceFilesPresent(cleanup.dir, &miss));
+    ASSERT_EQ(miss.size(), 1u);
+    EXPECT_EQ(miss[0], "NOTICE");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
