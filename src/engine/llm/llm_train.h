@@ -35,5 +35,5 @@ bool Llm_TrainInit(const LlmModel& m, uint32_t rank, uint64_t seed, LlmTrainStat
 float Llm_TrainCrossEntropy(const float* logits, uint32_t vocab, int32_t target);
 void Llm_TrainAdam(std::vector<float>& x, const std::vector<float>& g, std::vector<float>& m, std::vector<float>& v, uint64_t t, float lr);
 bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, const std::vector<int32_t>& tokens, LlmTrainCache* cache);
-bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, LlmTrainGrads* grads);
+bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads);
 float Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32_t>& tokens, float lr);
