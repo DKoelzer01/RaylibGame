@@ -1,5 +1,6 @@
 #include "llm/llm_train.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -399,14 +400,8 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     TrainRmsNormGrad(ph, layer.ffnNorm.data(), H, m.eps, dxf.data(), dx, nullptr);
 }
 
-#ifdef RAYLIBGAME_UNIT_TESTS
-// ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
-#include <gtest/gtest.h>
-#include "llm/llm_convert.h"
-#include "llm/llm_lora.h"
-
 // In-place transpose of Llm_Rope (llm_model.cpp:113-131): backward = forward rotation with s negated.
-static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
+[[maybe_unused]] static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved) {
     const uint32_t half = headDim / 2;
     for (uint32_t i = 0; i < half; ++i) {
         const float freq = powf(base, -(2.0f * (float)i) / (float)headDim);
@@ -423,11 +418,114 @@ static void TrainRopeGrad(float* v, uint32_t headDim, uint32_t pos, float base, 
 }
 
 // Backward of Llm_Softmax (llm_model.cpp:133-146) for one row; dS is written, not accumulated.
-static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_t n) {
+[[maybe_unused]] static void TrainSoftmaxGrad(const float* p, const float* dP, float* dS, uint32_t n) {
     float dot = 0.0f;
     for (uint32_t i = 0; i < n; ++i) dot += p[i] * dP[i];
     for (uint32_t i = 0; i < n; ++i) dS[i] = p[i] * (dP[i] - dot);
 }
+
+// Backward of one layer's attention half over all T positions; hIn the raw pre-norm residual rows [T*hidden], dhAttn the per-position upstream gradients, dx zeroed by the caller and accumulated into.
+[[maybe_unused]] static bool TrainAttnSeqBackward(const LlmModel& m, const LlmTrainState& st, uint32_t l, const LlmTrainLayerCache& lc, const float* hIn, const float* dhAttn, float* dx, LlmTrainGrads* grads) {
+    const uint32_t H = m.hidden;
+    const uint32_t D = m.headDim;
+    const uint32_t nHeads = m.nHeads;
+    const uint32_t nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * D;
+    const uint32_t T = static_cast<uint32_t>(lc.hAttn.size() / H);
+    const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
+    const LlmLayer& layer = m.layers[l];
+
+    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
+    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
+
+    // Buffers allocated once for the sequence. dkAcc/dvAcc accumulate every query's gradient for each cached row.
+    std::vector<float> dkAcc(static_cast<size_t>(T) * kvDim, 0.0f);
+    std::vector<float> dvAcc(static_cast<size_t>(T) * kvDim, 0.0f);
+    std::vector<float> dxn(static_cast<size_t>(T) * H, 0.0f);
+    std::vector<float> dq(nHeads * D);
+    std::vector<float> dAO(nHeads * D);
+    std::vector<float> dO(H);
+    std::vector<float> dP(T);
+    std::vector<float> dS(T);
+
+    // Pass 1: output projection and attention scores backward per query position.
+    for (uint32_t t = 0; t < T; ++t) {
+        std::fill(dq.begin(), dq.end(), 0.0f);
+        std::fill(dAO.begin(), dAO.end(), 0.0f);
+        for (uint32_t i = 0; i < H; ++i) dO[i] = m.residScale * dhAttn[static_cast<size_t>(t) * H + i];
+        {
+            const LlmTrainMat& m3 = st.layers[l][3];
+            std::vector<float> ga3(m3.a.size(), 0.0f), gb3(m3.b.size(), 0.0f);
+            TrainLoraGrad(m3, st.scale, lc.attnOut.data() + static_cast<size_t>(t) * nHeads * D, dO.data(), dAO.data(), ga3.data(), gb3.data());
+            TrainMatVecGradT(layer.o, dO.data(), dAO.data());
+            if (grads != nullptr) { for (size_t i = 0; i < ga3.size(); ++i) grads->layers[l][3].ga[i] += ga3[i]; for (size_t i = 0; i < gb3.size(); ++i) grads->layers[l][3].gb[i] += gb3[i]; }
+        }
+
+        for (uint32_t hq = 0; hq < nHeads; ++hq) {
+            const uint32_t kvh = hq / headsPerKv;
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float* vh = lc.v.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                float acc = 0.0f;
+                for (uint32_t d = 0; d < D; ++d) acc += dAO[hq * D + d] * vh[d];
+                dP[p] = acc;
+            }
+            const float* ph = lc.s.data() + (static_cast<size_t>(t) * nHeads + hq) * (T + 1);
+            const float* qh = lc.q.data() + (static_cast<size_t>(t) * nHeads + hq) * D;
+            TrainSoftmaxGrad(ph, dP.data(), dS.data(), t + 1);
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float ds = dS[p] * attnScale;
+                float* dkd = dkAcc.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                float* dvd = dvAcc.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                for (uint32_t d = 0; d < D; ++d) {
+                    dq[hq * D + d] += ds * lc.k[static_cast<size_t>(p) * kvDim + kvh * D + d];
+                    dkd[d] += ds * qh[d];
+                    dvd[d] += ph[p] * dAO[hq * D + d];
+                }
+            }
+        }
+
+        for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
+
+        float* dxnt = dxn.data() + static_cast<size_t>(t) * H;
+        {
+            const LlmTrainMat& m0 = st.layers[l][0];
+            std::vector<float> ga0(m0.a.size(), 0.0f), gb0(m0.b.size(), 0.0f);
+            TrainLoraGrad(m0, st.scale, lc.xn.data() + static_cast<size_t>(t) * H, dq.data(), dxnt, ga0.data(), gb0.data());
+            TrainMatVecGradT(layer.q, dq.data(), dxnt);
+            if (grads != nullptr) { for (size_t i = 0; i < ga0.size(); ++i) grads->layers[l][0].ga[i] += ga0[i]; for (size_t i = 0; i < gb0.size(); ++i) grads->layers[l][0].gb[i] += gb0[i]; }
+        }
+    }
+
+    // Pass 2: undo RoPE on every cached K row, then propagate both K and V adapter gradients into dxn.
+    for (uint32_t p = 0; p < T; ++p) {
+        for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
+        for (uint32_t s = 1; s <= 2; ++s) {
+            float* row = (s == 1 ? dkAcc.data() : dvAcc.data()) + static_cast<size_t>(p) * kvDim;
+            std::vector<float> dz(H, 0.0f);
+            const LlmTrainMat& ms = st.layers[l][s];
+            std::vector<float> gas(ms.a.size(), 0.0f), gbs(ms.b.size(), 0.0f);
+            TrainLoraGrad(ms, st.scale, lc.xn.data() + static_cast<size_t>(p) * H, row, dz.data(), gas.data(), gbs.data());
+            TrainMatVecGradT(s == 1 ? layer.k : layer.v, row, dz.data());
+            if (grads != nullptr) { for (size_t i = 0; i < gas.size(); ++i) grads->layers[l][s].ga[i] += gas[i]; for (size_t i = 0; i < gbs.size(); ++i) grads->layers[l][s].gb[i] += gbs[i]; }
+            for (uint32_t i = 0; i < H; ++i) dxn[static_cast<size_t>(p) * H + i] += dz[i];
+        }
+    }
+
+    // Residual path: the direct dOut add, then the attn-norm backward. TrainRmsNormGrad takes the PRE-norm row, so
+    // x is the raw residual row h, not the cached normed row (forward line 188).
+    for (uint32_t t = 0; t < T; ++t) {
+        TrainRmsNormGrad(hIn + static_cast<size_t>(t) * H, layer.attnNorm.data(), H, m.eps, dxn.data() + static_cast<size_t>(t) * H, dx + static_cast<size_t>(t) * H, nullptr);
+        for (uint32_t i = 0; i < H; ++i) dx[static_cast<size_t>(t) * H + i] += dhAttn[static_cast<size_t>(t) * H + i];
+    }
+    return true;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
+#include <gtest/gtest.h>
+#include "llm/llm_convert.h"
+#include "llm/llm_lora.h"
 
 // Backward of one layer's attention half (forward lines 187-255); hRow is the raw residual row h at position t,
 // the attn-norm input the cache does not store.
@@ -714,9 +812,11 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
             for (uint32_t d = 0; d < D; ++d) acc += qh[d] * kh[d];
             srow[p] = acc * attnScale;
         }
-        // Llm_Softmax (llm_model.cpp lines 133-146) in double: shift by the max, exp, sum, divide.
+        // Llm_Softmax (llm_model.cpp lines 133-146) in double: shift by the max, exp, sum, divide. Only p = 0..t are
+        // valid scores; srow[t + 1] is a never-written zero, and scanning it would let mx stay 0 when every score is
+        // negative, underflowing every exp() to 0 and dividing by sum == 0.
         double mx = srow[0];
-        for (uint32_t p = 1; p <= t + 1; ++p) {
+        for (uint32_t p = 1; p <= t; ++p) {
             if (srow[p] > mx) mx = srow[p];
         }
         double sum = 0.0;
@@ -1264,6 +1364,108 @@ TEST(LlmTrain, AttnHalfFiniteDiff) {
                 return v;
             };
             const double fdR = AttnTestFdR(lossAt);
+            EXPECT_NEAR(grads.layers[0][slot].gb[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k] << " fdR " << fdR;
+        }
+    }
+}
+
+TEST(LlmTrain, AttnSeqFiniteDiff) {
+    // Same synthetic model and trainer as the half-backward check: rank 2, seed 123.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // LCG over one stream: x = x*6364136223846793005 + 1442695040888963407, then AMP * int32(x>>33) / 2^31.
+    uint64_t x = 12345;
+    auto draw = [&x](float amp) -> float {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        return amp * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+    };
+    // Every B starts at zero, which would hide the adapter entirely: fill all of them, AMP 0.005.
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            for (size_t i = 0; i < mat.b.size(); ++i) mat.b[i] = draw(0.005f);
+        }
+    }
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const uint32_t H = model.hidden;
+
+    // The float cache over all three positions, plus the RAW pre-norm residual rows the cache does not keep.
+    LlmTrainLayerCache lc;
+    std::vector<float> hIn;
+    AttnTestReplay(model, st, tokens, &lc, &hIn);
+
+    // The upstream gradient continues the same LCG stream, position-major [T*H].
+    std::vector<float> w(static_cast<size_t>(tokens.size()) * H);
+    for (size_t i = 0; i < w.size(); ++i) w[i] = draw(0.05f);
+
+    // Loss summed over all positions, no clamp or saturation guard.
+    const size_t T = tokens.size();
+    auto totalLoss = [&](const std::vector<float>& hv) {
+        double s = 0;
+        for (uint32_t t = 0; t < 3; ++t) s += AttnTestLossD(model, st, hv, t, w.data() + static_cast<size_t>(t) * H);
+        return s;
+    };
+
+    std::vector<float> dx(static_cast<size_t>(T) * H, 0.0f);
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    ASSERT_TRUE(TrainAttnSeqBackward(model, st, 0, lc, hIn.data(), w.data(), dx.data(), &grads));
+
+    // 1. dx at three columns per position: perturb one raw residual entry and read the summed loss.
+    for (uint32_t p = 0; p < 3; ++p) {
+        for (size_t j : {size_t(0), static_cast<size_t>(H) / 2, static_cast<size_t>(H) - 1}) {
+            auto lossAt = [&](double d) {
+                std::vector<float> hv = hIn;
+                hv[static_cast<size_t>(p) * H + j] += static_cast<float>(d);
+                return totalLoss(hv);
+            };
+            const double fdR = AttnTestFdR(lossAt);
+            if (fabs(fdR) < 1e-6 && fabs(dx[static_cast<size_t>(p) * H + j]) < 1e-6) continue;  // both negligible: no fd direction to check
+            EXPECT_NEAR(dx[static_cast<size_t>(p) * H + j], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "p " << p << " j " << j << " analytic " << dx[static_cast<size_t>(p) * H + j] << " fdR " << fdR;
+        }
+    }
+    // 2. The four q/k/v/o slots: perturb one weight at a time against the unperturbed hIn rows, then restore.
+    for (uint32_t slot = 0; slot <= 3; ++slot) {
+        LlmTrainMat& mm = st.layers[0][slot];
+        for (size_t k : {size_t(0), mm.a.size() / 2, mm.a.size() - 1}) {
+            const float sv = mm.a[k];
+            auto lossAt = [&](double d) {
+                mm.a[k] = sv + static_cast<float>(d);
+                const double v = totalLoss(hIn);
+                mm.a[k] = sv;
+                return v;
+            };
+            const double fdR = AttnTestFdR(lossAt);
+            if (fabs(fdR) < 1e-6 && fabs(grads.layers[0][slot].ga[k]) < 1e-6) continue;  // both negligible: no fd direction to check
+            EXPECT_NEAR(grads.layers[0][slot].ga[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " ga[" << k << "] analytic " << grads.layers[0][slot].ga[k] << " fdR " << fdR;
+        }
+        for (size_t k : {size_t(0), mm.b.size() / 2, mm.b.size() - 1}) {
+            const float sv = mm.b[k];
+            auto lossAt = [&](double d) {
+                mm.b[k] = sv + static_cast<float>(d);
+                const double v = totalLoss(hIn);
+                mm.b[k] = sv;
+                return v;
+            };
+            const double fdR = AttnTestFdR(lossAt);
+            if (fabs(fdR) < 1e-6 && fabs(grads.layers[0][slot].gb[k]) < 1e-6) continue;  // both negligible: no fd direction to check
             EXPECT_NEAR(grads.layers[0][slot].gb[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
                 << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k] << " fdR " << fdR;
         }
