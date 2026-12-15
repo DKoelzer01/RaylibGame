@@ -124,8 +124,10 @@ struct SolverConfig {
     int search = 1;
     // (cost pass) the XSPH pass. 0: a grid build and stencil walk at the final positions (pinned hashes). With search 2/3
     // (and no skin, sleep, settle or deep iterations; else 0): 1 the last density walk's list at the final positions (no
-    // grid build or candidate scan; a pair that came within kRadius in the last iteration is missed). Positions are
-    // bit-identical to 0; velocities are not (own hashes, thread-count independent: Jacobi, fixed list order).
+    // grid build or candidate scan; a pair that came within kRadius in the last iteration is missed); 2 folded into the
+    // last Gauss-Newton walk: the same list at the last iterate, relative velocities from the iterate's displacement
+    // (x - x_old) / dt, so the last correction is not in them. Positions are bit-identical to 0; velocities are not (own
+    // hashes, thread-count independent: Jacobi, fixed list order).
     int xsphMode = 0;
     // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
     // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
@@ -213,8 +215,8 @@ private:
     std::vector<uint8_t> partFlag_;
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
     std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
-    std::vector<float> mrS_;                 // (cost pass, xsphMode 1) m / rho by slot
-    std::vector<Vec3> xF_;                   // (cost pass) final x by slot
+    std::vector<float> mrS_;                 // (cost pass, xsphMode 2) m / rho by slot
+    std::vector<Vec3> dispS_, xsD_, xF_;     // (cost pass) the iterate's displacement by slot; XSPH's dv per particle; final x by slot
     bool skinValid_ = false;
     int64_t skinBuilds_ = 0;
     std::vector<uint64_t> keys_;

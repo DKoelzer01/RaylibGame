@@ -333,7 +333,7 @@ void Solver::step() {
     lap(&StepProf::msGuess);
     const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search >= 2, cache = cfg_.nbrCache && !runs;
     // (cost pass) search 3: the slots keep the spiky gradient's coefficient;
-    // xsphMode 1: XSPH reads the last density walk's list (the conditions in SolverConfig)
+    // xsphMode 1/2: XSPH reads the last density walk's list (the conditions in SolverConfig)
     const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
     const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
     const float h2 = kRadius * kRadius;
@@ -343,6 +343,7 @@ void Solver::step() {
     if (cache || slotList) { nbgOff_.resize(n); nbgCnt_.resize(n); }
     if (slotList && (int)nbs_.size() < parts) nbs_.resize(parts);
     if (coefList && (int)nbc_.size() < parts) nbc_.resize(parts);
+    if (xm == 2) { mrS_.resize(n); dispS_.resize(n); xsD_.resize(n); }
     // (pass g, A3) the candidate list (cell kRadius + skin); (pass k) with skinReuse kept until a particle moved > skin / 2
     auto skinBuild = [&]() {
         candOff_.resize(n);
@@ -397,6 +398,7 @@ void Solver::step() {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
         } else if (it > 0) skinCheck(false);
+        const bool lastIt = it == iters - 1, fuse = xm == 2 && lastIt;
         // density, constraint and the gradient of the particle's own constraint
         const bool countNbr = prof_ && it == 0;
         if (runs) { cS_.resize(n); cpS_.resize(n); }
@@ -459,6 +461,7 @@ void Solver::step() {
                 }
                 gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
                 if (runs) { cS_[t] = c_[i]; cpS_[t] = cp_[i]; }
+                if (fuse) { mrS_[t] = kMass / std::max(rho, 1e-3f * rhoRest_); dispS_[t] = sp[t] - x0_[i]; }
             }
         });
         lap(&StepProf::msDensity);
@@ -480,7 +483,23 @@ void Solver::step() {
                 g = g + a * c;
             };
             if (c_[i] > 0.f) row(gs_[i] * cp_[i], c_[i]); // cp_ 1 with the hard clamp: exact
-            if (coefList) { // (cost pass, search 3) slot + coefficient: grad W = d * coef, no sqrt or division
+            if (fuse) { // (cost pass, xsphMode 2) the last walk also sums XSPH over the same list at the iterate
+                const Vec3 xi = sp[t], di = dispS_[t];
+                const uint32_t* q = nbs_[p].data() + nbgOff_[t];
+                const float* cq = coefList ? nbc_[p].data() + nbgOff_[t] : nullptr;
+                Vec3 dd{ 0, 0, 0 };
+                for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                    const int k = (int)q[m];
+                    const Vec3 d = sp[k] - xi;
+                    const float r2 = dot(d, d);
+                    dd = dd + (dispS_[k] - di) * (KernelW(r2) * mrS_[k]);
+                    const float cj = cS_[k];
+                    if (!(cj > 0.f)) continue;
+                    const Vec3 gw = !cq ? gradW(d, r2) : (r2 <= 0.f || r2 >= h2) ? Vec3{ 0, 0, 0 } : d * cq[m];
+                    row(gw * -gradScale_ * cpS_[k], cj);
+                }
+                xsD_[i] = dd;
+            } else if (coefList) { // (cost pass, search 3) slot + coefficient: grad W = d * coef, no sqrt or division
                 const Vec3 xi = sp[t];
                 const uint32_t* q = nbs_[p].data() + nbgOff_[t];
                 const float* cq = nbc_[p].data() + nbgOff_[t];
@@ -595,7 +614,9 @@ void Solver::step() {
             const float wc = calmW(i);
             return wc > 0.f ? cfg_.xsph + wc * (cfg_.settleXsph - cfg_.xsph) : cfg_.xsph;
         };
-        if (xm == 1) { // (cost pass) the last density walk's list at the final positions
+        if (xm == 2) { // (cost pass) summed in the last Gauss-Newton walk, in displacement units
+            forParts(n, [&](int i) { vn_[i] = v_[i] + xsD_[i] * (inv * coef(i)); });
+        } else if (xm == 1) { // (cost pass) the last density walk's list at the final positions
             const int* so = grid_.sorted().data();
             xF_.resize(n); vS_.resize(n); mrS_.resize(n);
             forParts(n, [&](int k) {
@@ -731,7 +752,7 @@ size_t Solver::workingSetBytes() const {
     for (const auto& c : nbg_) v(c);
     for (const auto& c : nbs_) v(c);
     for (const auto& c : nbc_) v(c);
-    v(mrS_); v(xF_);
+    v(mrS_); v(dispS_); v(xsD_); v(xF_);
     return b;
 }
 

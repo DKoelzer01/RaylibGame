@@ -6,8 +6,8 @@
 // (pass k) per neighbour-search variant (the pass i cache, the Verlet skin 0.10 / 0.15 kept across steps, the sorted cell
 // runs = the default): scene E from one 20 s state and the 32k blob (MakeBlob32k) 1 s after its drop, 60 profiled steps
 // each, with the allocated working set (MB) and the skin list's builds per step.
-// (cost pass, #4210 board 2929) also search 3 (slots + the spiky coefficient) and XSPH over its list (xsphMode 1);
-// ipbf_solver_test.cpp IpbfBench.Cost32k is the unit-test twin.
+// (cost pass, #4210 board 2929) also search 3 (slots + the spiky coefficient), XSPH folded into the last Gauss-Newton walk
+// (xsphMode 2); ipbf_solver_test.cpp IpbfBench.Cost32k is the unit-test twin.
 #include "scenario.h"
 #include "ipbf_solver.h"
 #include "jobsystem.h"
@@ -20,7 +20,7 @@ struct Variant { const char* what; int search; float skin; bool reuse; int xsph 
 const Variant kVariants[] = { { "cache", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
                               { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false },
                               { "runs + slot list", 2, 0.f, false }, { "slots + coef", 3, 0.f, false },
-                              { "s3 + xsph list", 3, 0.f, false, 1 } };
+                              { "s3 + xsph fused", 3, 0.f, false, 2 } };
 void ReportVariant(const char* scene, const Variant& v, const Ipbf::StepProf& p, const Ipbf::Solver& s, int64_t builds) {
     const double k = 1.0 / p.steps;
     std::printf("[ipbfBench] %s %-16s: %d live, %d solved, 4 threads: %.3f ms/step, %.3f us per particle-step, %.1f MB "

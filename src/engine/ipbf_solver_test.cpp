@@ -915,7 +915,7 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
 
 // (cost pass) Report only (board 2519/2929, the blend-default check): scene E for 90 s, the outflow over 60-90 s against
 // the 3 m^3/s inflow (the check: within 2%), the defaults and the blend. CostKnobsDynamics: the cost knobs (search 3, the
-// XSPH list) against the defaults over 20-30 s.
+// XSPH list or XSPH folded into the last Gauss-Newton walk) against the defaults over 20-30 s.
 TEST(IpbfSceneE, BlendOutflow90s) {
     JobSystem js4(4);
     SolverConfig b;
@@ -927,10 +927,13 @@ TEST(IpbfSceneE, BlendOutflow90s) {
 }
 TEST(IpbfSceneE, CostKnobsDynamics) {
     JobSystem js4(4);
-    SolverConfig l;
-    l.search = 3; l.xsphMode = 1;
+    SolverConfig f;
+    f.search = 3; f.xsphMode = 2;
+    SolverConfig l = f;
+    l.xsphMode = 1;
     SceneEDyn("defaults", SolverConfig{}, &js4);
     SceneEDyn("search 3 + xsph list", l, &js4);
+    SceneEDyn("search 3 + xsph fused", f, &js4);
 }
 
 TEST(IpbfSceneE, HeadToHead) {
@@ -1001,14 +1004,14 @@ TEST(IpbfSceneE, HeadToHead) {
 
 // ---- (cost pass, #4210 board 2929) the compact neighbour list, the folded XSPH and the 8-lane density sums ----
 
-// The cost knobs keep the solver thread-count independent (1/4/8 threads) and the particle count exact; one step of the XSPH list
-// from one state moves the positions exactly as the grid-walk XSPH does (XSPH changes velocities only).
+// The cost knobs keep the solver thread-count independent (1/4/8 threads) and the particle count exact; the folded XSPH (search 2 or 3) the same; one step of XSPH list or
+// fused from one state moves the positions exactly as the grid-walk XSPH does (XSPH changes velocities only).
 TEST(IpbfSolver, CostKnobsHashOneFourEight) {
     JobSystem js4(4), js8(8);
     struct K { const char* what; int search, xsph; };
-    const K ks[] = { { "search 3 + xsph list", 3, 1 } };
-    uint64_t hk[1];
-    for (int q = 0; q < 1; ++q) {
+    const K ks[] = { { "search 3 + xsph list", 3, 1 }, { "search 3 + xsph fused", 3, 2 }, { "search 2 + xsph fused", 2, 2 } };
+    uint64_t hk[3];
+    for (int q = 0; q < 3; ++q) {
         uint64_t h[3];
         int r = 0;
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
@@ -1028,8 +1031,9 @@ TEST(IpbfSolver, CostKnobsHashOneFourEight) {
         EXPECT_EQ(h[2], h[0]) << ks[q].what;
         hk[q] = h[0];
     }
-    EXPECT_NE(hk[0], kDamBreakBaseHash) << "the XSPH list has its own hash";
-    for (int xm = 1; xm <= 1; ++xm) {
+    EXPECT_EQ(hk[2], hk[1]) << "search 2 and 3 with the folded XSPH: the same arithmetic";
+    EXPECT_NE(hk[1], kDamBreakBaseHash) << "the folded XSPH has its own hash";
+    for (int xm = 1; xm <= 2; ++xm) {
         Solver a(Tank(4, 2, 3));
         a.setSearch(3, 0.f, false);
         Fill(a, 0, 1.5f, 0, 2, 0, 2);
@@ -1051,6 +1055,27 @@ TEST(IpbfSolver, CostKnobsHashOneFourEight) {
     }
 }
 
+// The original resting gates (RestingBoxAtRest / RestingBoxAtRestBlend) with the cost knobs on: the pass h preset and
+// the blend, each with search 3 and XSPH folded into the last Gauss-Newton walk.
+TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
+    SolverConfig pre = RestingPreset(), bl;
+    bl.blendRate = 1.f / 30;
+    for (SolverConfig* c : { &pre, &bl }) { c->search = 3; c->xsphMode = 2; }
+    const char* names[2] = { "preset", "blend" };
+    const SolverConfig* cs[2] = { &pre, &bl };
+    for (int q = 0; q < 2; ++q)
+        for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
+            const RestRead r = RestBox(*cs[q], d[0], d[1], d[2]);
+            char w[80];
+            std::snprintf(w, sizeof w, "resting box %dx%dx%d (%s, cost knobs)", d[0], d[1], d[2], names[q]);
+            PrintRest(w, r);
+            EXPECT_EQ(r.n, r.n0);
+            EXPECT_LT(r.vMax, 0.05f) << w;
+            EXPECT_LT(r.comp, 0.20f) << w;
+            EXPECT_LT(std::fabs(r.creep), 0.005f) << w;
+        }
+}
+
 // The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 3 interleaved rounds of 10
 // steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
 // only (time it in a -O3 build). Search 1/2/3 end on one hash.
@@ -1058,8 +1083,8 @@ TEST(IpbfBench, Cost32k) {
     JobSystem js4(4);
     struct V { const char* what; int search, xsph; };
     const V vs[] = { { "base: sorted runs (search 1)", 1, 0 }, { "runs + slots (search 2)", 2, 0 },
-                     { "slots + coef (search 3)", 3, 0 }, { "s3 + xsph list (1)", 3, 1 } };
-    constexpr int nv = 4, steps = 10;
+                     { "slots + coef (search 3)", 3, 0 }, { "s3 + xsph list (1)", 3, 1 }, { "s3 + xsph fused (2)", 3, 2 } };
+    constexpr int nv = 5, steps = 10;
     Solver warm = MakeBlob32k();
     warm.setJobs(&js4);
     for (int t = 0; t < 60; ++t) warm.step();
