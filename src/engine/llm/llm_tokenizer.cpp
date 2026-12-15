@@ -500,6 +500,7 @@ static bool GoldenParseIntArray(const std::string& s, size_t* pos, std::vector<i
     if (*pos >= s.size() || s[*pos] != '[') { *pos = saved; return false; }
     ++(*pos);
     skipWs();
+    if (*pos < s.size() && s[*pos] == ']') { ++(*pos); skipWs(); return true; }
     int32_t val;
     if (!parseDigit(&val)) { *pos = saved; return false; }
     out->push_back(val);
@@ -515,6 +516,54 @@ static bool GoldenParseIntArray(const std::string& s, size_t* pos, std::vector<i
     ++(*pos);
     skipWs();
     return true;
+}
+
+// Skip one JSON value of any type (unknown keys must not fail the parse).
+static bool GoldenSkipValue(const std::string& s, size_t* pos) {
+    auto ws = [&]() {
+        while (*pos < s.size() && (s[*pos] == ' ' || s[*pos] == '\t' || s[*pos] == '\n' || s[*pos] == '\r'))
+            ++(*pos);
+    };
+    ws();
+    if (*pos >= s.size()) return false;
+    char c = s[*pos];
+    if (c == '"') { std::string d; return GoldenParseString(s, pos, &d); }
+    if (c == '[') {
+        ++(*pos); ws();
+        if (*pos < s.size() && s[*pos] == ']') { ++(*pos); return true; }
+        while (true) {
+            if (!GoldenSkipValue(s, pos)) return false;
+            ws();
+            if (*pos >= s.size()) return false;
+            if (s[*pos] == ',') { ++(*pos); continue; }
+            if (s[*pos] == ']') { ++(*pos); return true; }
+            return false;
+        }
+    }
+    if (c == '{') {
+        ++(*pos); ws();
+        if (*pos < s.size() && s[*pos] == '}') { ++(*pos); return true; }
+        while (true) {
+            std::string k;
+            if (!GoldenParseString(s, pos, &k)) return false;
+            ws();
+            if (*pos >= s.size() || s[*pos] != ':') return false;
+            ++(*pos);
+            if (!GoldenSkipValue(s, pos)) return false;
+            ws();
+            if (*pos >= s.size()) return false;
+            if (s[*pos] == ',') { ++(*pos); continue; }
+            if (s[*pos] == '}') { ++(*pos); return true; }
+            return false;
+        }
+    }
+    // number or literal (true/false/null): consume until the next delimiter
+    size_t start = *pos;
+    if (c != '-' && (c < '0' || c > '9') && c != 't' && c != 'f' && c != 'n') return false;
+    while (*pos < s.size() && s[*pos] != ',' && s[*pos] != ']' && s[*pos] != '}' &&
+           s[*pos] != ' ' && s[*pos] != '\t' && s[*pos] != '\n' && s[*pos] != '\r')
+        ++(*pos);
+    return *pos > start;
 }
 
 // ---- Golden chunk 2: document parser + loader ----
@@ -586,16 +635,7 @@ static bool GoldenParse(const std::string& js, GoldenFile* out) {
                                 if (!GoldenParseIntArray(js, &pos, &ids)) return false;
                                 hasIds = true;
                             } else {
-                                // skip unknown inner key
-                                if (js[pos] == '"') {
-                                    std::string dummy;
-                                    if (!GoldenParseString(js, &pos, &dummy)) return false;
-                                } else if (js[pos] == '[') {
-                                    std::vector<int32_t> dummy;
-                                    if (!GoldenParseIntArray(js, &pos, &dummy)) return false;
-                                } else {
-                                    return false;
-                                }
+                                if (!GoldenSkipValue(js, &pos)) return false;
                             }
                             skipWs();
                             if (pos >= js.size()) return false;
@@ -653,20 +693,10 @@ static bool GoldenParse(const std::string& js, GoldenFile* out) {
             } else if (k == "types") {
                 if (!GoldenParseIntArray(js, &pos, &res->types)) return false;
             } else {
-                // Unknown key: skip the value
-                if (js[pos] == '"') {
-                    std::string dummy;
-                    if (!GoldenParseString(js, &pos, &dummy)) return false;
-                } else if (js[pos] == '[') {
-                    std::vector<int32_t> dummy;
-                    if (!GoldenParseIntArray(js, &pos, &dummy)) return false;
-                } else {
-                    return false;
-                }
+                if (!GoldenSkipValue(js, &pos)) return false;
             }
         } else {
-            // Unknown value type: return false per spec
-            return false;
+            if (!GoldenSkipValue(js, &pos)) return false;
         }
         return true;
     };
@@ -984,6 +1014,38 @@ TEST(TokGolden, ParserHandlesInlineSample) {
     // Malformed input
     GoldenFile g2;
     EXPECT_FALSE(GoldenParse("{", &g2));
+}
+
+TEST(TokGolden, ParserSkipsUnknownKeysAndEmptyIds) {
+    // GoldenParseIntArray accepts "[]" as an empty vector
+    {
+        size_t pos = 0;
+        std::string js = "[ ]";
+        std::vector<int32_t> out;
+        EXPECT_TRUE(GoldenParseIntArray(js, &pos, &out));
+        EXPECT_TRUE(out.empty());
+        EXPECT_EQ(pos, js.size());
+    }
+    // GoldenParse skips unknown top-level keys of any type
+    {
+        GoldenFile g;
+        EXPECT_TRUE(GoldenParse(R"({"model":"m","version":1,"flag":true,"note":null,"meta":{"a":[1,"x"],"b":null},"tags":["p","q"]})", &g));
+        EXPECT_EQ(g.model, std::string("m"));
+        EXPECT_TRUE(g.entries.empty());
+    }
+    // GoldenParse handles entries with empty ids and unknown inner keys
+    {
+        GoldenFile g;
+        EXPECT_TRUE(GoldenParse(R"({"entries":[{"text":"x","ids":[],"note":1}]})", &g));
+        ASSERT_EQ(g.entries.size(), 1u);
+        EXPECT_EQ(g.entries[0].first, std::string("x"));
+        EXPECT_TRUE(g.entries[0].second.empty());
+    }
+    // Malformed value (invalid char) still fails
+    {
+        GoldenFile g;
+        EXPECT_FALSE(GoldenParse(R"({"model":"m","bad":@})", &g));
+    }
 }
 
 // ---- Golden chunk 3: the PC-generated corpus (tests/golden/tokenizer_qwen3.json) ----
