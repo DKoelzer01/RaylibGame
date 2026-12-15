@@ -225,6 +225,39 @@ TEST(LlmManifest, ParseRejectsSecondBase) {
     EXPECT_EQ(err, "line 2: duplicate base entry");
 }
 
+TEST(LlmManifest, ParseRejectsBaseBadHash) {
+    const std::string short63 = std::string(63, 'a');
+    const std::string upper = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+    AiManifest m; std::string err;
+    EXPECT_FALSE(AiManifest_Parse("base core.rbm " + short63 + "\n", m, err));
+    EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+    EXPECT_NE(err.find("hash"), std::string::npos) << err;
+    EXPECT_FALSE(AiManifest_Parse("base core.rbm " + upper + "\n", m, err));
+    EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+    EXPECT_NE(err.find("hash"), std::string::npos) << err;
+}
+
+TEST(LlmManifest, ParseRejectsBaseUnsafePath) {
+    const std::string h64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char* bad[] = { "../core.rbm", "/abs/core.rbm" };
+    for (const char* p : bad) {
+        const std::string text = std::string("base ") + p + " " + h64 + "\n";
+        AiManifest m; std::string err;
+        EXPECT_FALSE(AiManifest_Parse(text, m, err)) << p;
+        EXPECT_NE(err.find("line 1"), std::string::npos) << err;
+        EXPECT_NE(err.find("unsafe path"), std::string::npos) << err;
+    }
+}
+
+TEST(LlmManifest, LicenceMissingDirectory) {
+    std::vector<std::string> miss;
+    EXPECT_FALSE(AiManifest_LicenceFilesPresent("llm_mf_lic_nodir_gone", &miss));
+    ASSERT_EQ(miss.size(), 3u);
+    EXPECT_EQ(miss[0], "LICENSE");
+    EXPECT_EQ(miss[1], "NOTICE");
+    EXPECT_EQ(miss[2], "PROVENANCE.txt");
+}
+
 TEST(LlmManifest, VerifyAcceptsGood) {
     DiskCleanup cleanup;
     cleanup.dir = "llm_mf_good";
