@@ -141,6 +141,9 @@ public:
     // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
     // for a column under wetEps.
     void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
+    // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
+    // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
+    void setFaceVelE9(int axis, int i, int j, int64_t vE9);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.

@@ -4,6 +4,7 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace swe {
 
@@ -110,6 +111,36 @@ void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
     p[axis][c] = (int64_t)f[c] * vE9;
     wakeRow(j);
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
+    size_t c = idx(i, j, k);
+    if (sol[c] || deltaUm == 0) return;
+    int64_t nf = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)f[c] + deltaUm));
+    if (nf < f[c])
+        for (auto& v : p) v[c] = nf == 0 ? 0 : (int64_t)((__int128)v[c] * nf / f[c]);
+    led.ports += nf - f[c];
+    f[c] = (int32_t)nf;
+    wakeRow(j);
+    int64_t d = nf >= cap ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Cells::adoptState(const Cells& o, int di, int dj) {
+    for (int k = 0; k < std::min(cfg.nz, o.cfg.nz); ++k)
+        for (int j = 0; j < o.cfg.ny; ++j)
+            for (int i = 0; i < o.cfg.nx; ++i) {
+                const int ni = i + di, nj = j + dj;
+                if (!open(ni, nj, k) || o.sol[o.idx(i, j, k)]) continue;
+                const size_t a = o.idx(i, j, k), c = idx(ni, nj, k);
+                f[c] = o.f[a];
+                for (int ax = 0; ax < 3; ++ax) p[ax][c] = o.p[ax][a];
+                wakeRow(nj);
+                int64_t d = f[c] >= cap ? (int64_t)cfg.slotK * cap + f[c] : f[c];
+                int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
+                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], (int64_t)ISqrt((uint64_t)(9810000ll * d)) + v / 1000);
+            }
+    led = o.led;
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
