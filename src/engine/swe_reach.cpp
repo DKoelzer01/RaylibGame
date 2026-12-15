@@ -294,19 +294,28 @@ TEST(SweReach, C_DamTravelTime) {
 // D: A (320 x 320), B (2 m^3/s) and C together on 1, 4 and 8 threads: identical hashes; ms per tick printed (the gate,
 // 8 ms at -O3, is measured by the game-side bench, scenario water/swe-bench-d).
 TEST(SweReach, D_AllThreeHashesAndTiming) {
-    // (#4176 e) threads in all (caller + pool workers), with the timing breakdown printed for each
+    // (#4176 e) threads in all (caller + pool workers) for the three modes (RunBenchD), interleaved 3 times so that a
+    // busy machine's noise falls on all of them alike; the best of 3 is reported, with the breakdown of the last round.
     const ReachField f = AnalyticReach(320, 320);
-    const int ticks = 10 * 40;
+    const int ticks = 200, kT[5] = { 1, 2, 4, 6, 8 };
     uint64_t ref = 0;
-    for (int mode : { 0, 1, 2 })
-        for (int threads : { 1, 2, 4, 6, 8 }) {
-            const BenchD r = RunBenchD(f, 240, threads, ticks, mode);
-            std::printf("[ swe D ] %s, %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s",
-                        BenchDModeName(mode), threads, r.msPerTick, (unsigned long long)r.hash,
-                        BenchDReport(r, threads, ticks).c_str());
-            EXPECT_EQ(r.massErr, 0);
-            if (threads == 1 && mode == 0) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
-        }
+    double best[3][5];
+    for (auto& r : best) for (double& x : r) x = 1e30;
+    for (int rep = 0; rep < 3; ++rep)
+        for (int t = 0; t < 5; ++t)
+            for (int mode : { 0, 1, 2 }) {
+                const BenchD r = RunBenchD(f, 240, kT[t], ticks, mode);
+                best[mode][t] = std::min(best[mode][t], r.msPerTick);
+                if (rep == 2)
+                    std::printf("[ swe D ] %s, %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s",
+                                BenchDModeName(mode), kT[t], r.msPerTick, (unsigned long long)r.hash, BenchDReport(r, kT[t], ticks).c_str());
+                EXPECT_EQ(r.massErr, 0);
+                if (rep == 0 && t == 0 && mode == 0) ref = r.hash; else EXPECT_EQ(r.hash, ref) << kT[t] << " " << mode;
+            }
+    for (int mode = 0; mode < 3; ++mode)
+        std::printf("[ swe D ] best of 3, %-30s: 1 / 2 / 4 / 6 / 8 threads %.2f / %.2f / %.2f / %.2f / %.2f ms (x%.2f at 4, x%.2f at 8)\n",
+                    BenchDModeName(mode), best[mode][0], best[mode][1], best[mode][2], best[mode][3], best[mode][4],
+                    best[mode][0] / best[mode][2], best[mode][0] / best[mode][4]);
 }
 
 } // namespace
