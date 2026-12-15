@@ -12,9 +12,40 @@ namespace swe {
 
 static constexpr double kPi = 3.14159265358979323846;
 
-std::unique_ptr<Grid> MakeSceneA(const ReachField& f) {
+bool SaveReachField(const ReachField& f, const char* path) {
+    FILE* fp = std::fopen(path, "wb");
+    if (!fp) return false;
+    const int32_t hd[3] = { f.nx, f.ny, f.cellMm };
+    const double d[2] = { f.qM3s, f.slope };
+    bool ok = std::fwrite(hd, sizeof hd, 1, fp) == 1 && std::fwrite(d, sizeof d, 1, fp) == 1 &&
+              std::fwrite(f.bedUm.data(), 4, f.bedUm.size(), fp) == f.bedUm.size() &&
+              std::fwrite(f.levelUm.data(), 4, f.levelUm.size(), fp) == f.levelUm.size();
+    return std::fclose(fp) == 0 && ok;
+}
+
+bool LoadReachField(ReachField& f, const char* path) {
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) return false;
+    int32_t hd[3] = {};
+    double d[2] = {};
+    bool ok = std::fread(hd, sizeof hd, 1, fp) == 1 && std::fread(d, sizeof d, 1, fp) == 1 && hd[0] > 0 && hd[1] > 0 &&
+              hd[0] <= 4096 && hd[1] <= 4096;
+    if (ok) {
+        f.nx = hd[0]; f.ny = hd[1]; f.cellMm = hd[2]; f.qM3s = d[0]; f.slope = d[1];
+        const size_t n = (size_t)f.nx * f.ny;
+        f.bedUm.resize(n); f.levelUm.resize(n);
+        ok = std::fread(f.bedUm.data(), 4, n, fp) == n && std::fread(f.levelUm.data(), 4, n, fp) == n;
+    }
+    std::fclose(fp);
+    return ok;
+}
+
+std::unique_ptr<Grid> MakeSceneA(const ReachField& f, int spongeCols, int spongeRateE3, int spongeTauMs) {
     Config c;
     c.nx = f.nx; c.ny = f.ny; c.cellMm = f.cellMm;
+    c.spongeCols[West] = c.spongeCols[East] = std::max(0, spongeCols);
+    if (spongeRateE3 > 0) c.spongeRateE3 = spongeRateE3;
+    if (spongeTauMs > 0) c.spongeTauMs = spongeTauMs;
     c.edge[East] = Edge::ManningOutflow;
     c.edgeSlopeE6[East] = std::max(1, (int)std::lround(f.slope * 1e6));
     auto g = std::make_unique<Grid>(c);
@@ -124,6 +155,27 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
     return worst;
 }
 
+bool SpinUp::run(Grid& g, int budget) {
+    auto in = [&] { return g.ledger().sourced; };
+    auto out = [&] { return g.ledger().leftEdges; };
+    for (int q = 0; q < budget && !settled && ticks < maxTicks; ++q) {
+        if (ticks % windowTicks == 0) { in0 = in(); out0 = out(); sp0 = g.ledger().spongeIn - g.ledger().spongeOut; }
+        g.step(25000);
+        ++ticks;
+        if (ticks % windowTicks != 0) continue;
+        ++windows;
+        const int64_t vi = in() - in0, vo = out() - out0;
+        const double m3 = (double)g.config().cellMm * g.config().cellMm * 1e-12, secs = windowTicks * 0.025;
+        inM3s = vi * m3 / secs; outM3s = vo * m3 / secs;
+        spongeNetM3s = (g.ledger().spongeIn - g.ledger().spongeOut - sp0) * m3 / secs;
+        const int64_t vs = g.ledger().spongeIn - g.ledger().spongeOut - sp0;
+        if (ticks >= minTicks && vi > 0 && std::llabs(vo - vi) * 1000 <= (int64_t)tolPermille * vi &&
+            std::llabs(vs) * 1000 <= (int64_t)tolPermille * vi)
+            settled = true;
+    }
+    return settled || ticks >= maxTicks;
+}
+
 const char* BenchDModeName(int mode) {
     return mode == 0 ? "pass d parts, grids in turn" : mode == 1 ? "chunked parts, grids in turn" : "chunked parts, grids at once";
 }
@@ -195,6 +247,7 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks) {
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 using namespace swe;
@@ -249,6 +302,144 @@ TEST(SweReach, A_EdgePopByDistance) {
         }
     EXPECT_GT(rise[0][0].v, 0) << "west edge rises: the source piles into column 0";
     EXPECT_LT(fall[0][1].v, 0) << "east edge falls: the rating curve drains it from tick 1";
+}
+
+// (#4176 m) The sponge (Config::spongeCols, 10 columns at the west and east edges of A): mass exact with its terms in
+// the ledger, and the same state and hash on 1, 4 and 8 threads.
+TEST(SweReach, A_SpongeMassExactThreads) {
+    const ReachField f = AnalyticReach(192, 64);
+    uint64_t ref = 0;
+    for (int threads : { 1, 4, 8 }) {
+        std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>(threads - 1) : nullptr;
+        auto g = MakeSceneA(f, 10);
+        g->setJobs(js.get());
+        for (int t = 0; t < 1200; ++t) g->step(25000);
+        EXPECT_EQ(g->massErrorUm(), 0) << threads;
+        EXPECT_GT(g->ledger().spongeIn, 0) << "the sponge acted";
+        EXPECT_GT(g->ledger().spongeOut, 0) << "the sponge acted";
+        if (threads == 1) ref = g->stateHash(); else EXPECT_EQ(g->stateHash(), ref) << threads;
+        if (threads == 1)
+            std::printf("[ swe A sponge ] 192 x 64, 30 s: sponge in %.3f out %.3f m^3, hash %016llx\n", g->ledger().spongeIn * 1e-6,
+                        g->ledger().spongeOut * 1e-6, (unsigned long long)ref);
+    }
+}
+
+// (#4176 m) A's start-population rig on the analytic reach: spun up until the outflow is within 2% of the inflow, then
+// the largest surface change over 2 s of the inner columns (25 at each end left out), with and without the sponge.
+// A study, not a gate: the analytic valley narrows abruptly at x = nx / 2 (its meander and its cross-section's normal stop
+// there), and the film over the bank step at (159-160, 154) keeps moving 1-4 cm in 2 s however long it is spun up
+// (A_PopSeriesStudy: 30 windows, 2-44 mm, all at that step), with or without the sponge: interior, not the edges.
+TEST(SweReach, A_SpongeSpunUpPopStudy) {
+    const ReachField f = AnalyticReach(320, 320);
+    JobSystem js(3);
+    for (int sponge : { 10, 0 }) {
+        auto g = MakeSceneA(f, sponge);
+        g->setJobs(&js);
+        SpinUp su;
+        su.run(*g, su.maxTicks);
+        std::vector<int64_t> eta0 = Surfaces(*g);
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) if (i < 25 || i >= g->nx() - 25) eta0[(size_t)j * g->nx() + i] = INT64_MIN;
+        const int64_t pop = MaxSurfaceChangeUm(*g, eta0);
+        int wi = -1, wj = -1, n1 = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                if (d > 10000) ++n1;
+                if (d == pop) { wi = i; wj = j; }
+            }
+        int pi, pj;
+        AnalyticPier(g->nx(), g->ny(), &pi, &pj);
+        if (wi >= 0)
+            std::printf("[ swe A spin-up ] sponge %d: worst at (%d, %d) depth %.3f m speed %.2f m/s (pier at %d, %d); %d columns over 1 cm\n",
+                        sponge, wi, wj, g->depthUm(wi, wj) * 1e-6, g->speedMmS(wi, wj) * 1e-3, pi, pj, n1);
+        std::printf("[ swe A spin-up ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop over 2 s %.2f mm\n",
+                    sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3);
+        EXPECT_EQ(g->massErrorUm(), 0);
+        EXPECT_TRUE(su.settled);
+    }
+}
+
+// (#4176 m) The planet reach of water/swe-bench-d (written there with RAYLIBGAME_SWE_REACH_DUMP=<file>), read from
+// SWE_REACH_FILE: A's spin-up and inner pop with sponge 10 and 0, and where the worst column is. Skipped without the file.
+TEST(SweReach, A_FieldFilePopStudy) {
+    const char* path = std::getenv("SWE_REACH_FILE");
+    ReachField f;
+    if (!path || !LoadReachField(f, path)) GTEST_SKIP() << "no SWE_REACH_FILE";
+    const char* sp = std::getenv("SWE_SPONGES");
+    std::vector<int> sponges;
+    for (const char* c = sp ? sp : "10,0"; *c;) { sponges.push_back(std::atoi(c)); while (*c && *c != ',') ++c; if (*c) ++c; }
+    const int rate = std::getenv("SWE_SPONGE_RATE") ? std::atoi(std::getenv("SWE_SPONGE_RATE")) : 0;
+    const int tau = std::getenv("SWE_SPONGE_TAU") ? std::atoi(std::getenv("SWE_SPONGE_TAU")) : 0;
+    JobSystem js(3);
+    for (int sponge : sponges) {
+        auto g = MakeSceneA(f, sponge, rate, tau);
+        g->setJobs(&js);
+        SpinUp su;
+        if (const char* m = std::getenv("SWE_SPIN_MIN")) su.minTicks = std::atoi(m) * 40; // seconds
+        su.run(*g, su.maxTicks);
+        std::vector<int64_t> eta0 = Surfaces(*g);
+        // the 2 s change by distance from the nearest x edge: worst in bands
+        int64_t worstBand[8] = {}; // dist 0-4, 5-9, 10-14, 15-24, 25-49, 50-99, 100+, all
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        int wi = -1, wj = -1, n1 = 0;
+        int64_t pop = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                const int dist = std::min(i, g->nx() - 1 - i);
+                const int b = dist < 5 ? 0 : dist < 10 ? 1 : dist < 15 ? 2 : dist < 25 ? 3 : dist < 50 ? 4 : dist < 100 ? 5 : 6;
+                worstBand[b] = std::max(worstBand[b], d);
+                if (dist < 25) continue;
+                if (d > 10000) ++n1;
+                if (d > pop) { pop = d; wi = i; wj = j; }
+            }
+        std::printf("[ swe A file ] rate %d tau %d ", rate, tau);
+        std::printf("[ swe A file ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop %.2f mm at (%d, %d) "
+                    "depth %.3f m speed %.2f m/s, %d over 1 cm; by edge distance 0-4 / 5-9 / 10-14 / 15-24 / 25-49 / 50-99 / 100+: "
+                    "%.1f / %.1f / %.1f / %.1f / %.1f / %.1f / %.1f mm; mass error %lld\n",
+                    sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3,
+                    wi, wj, wi >= 0 ? g->depthUm(wi, wj) * 1e-6 : 0.0, wi >= 0 ? g->speedMmS(wi, wj) * 1e-3 : 0.0, n1,
+                    worstBand[0] * 1e-3, worstBand[1] * 1e-3, worstBand[2] * 1e-3, worstBand[3] * 1e-3, worstBand[4] * 1e-3,
+                    worstBand[5] * 1e-3, worstBand[6] * 1e-3, (long long)g->massErrorUm());
+        EXPECT_EQ(g->massErrorUm(), 0);
+    }
+}
+
+// (#4176 m) Is A's inner pop after the spin-up an edge effect or the interior's own unsteadiness? The 2 s change of the
+// inner columns in 30 successive 2 s windows after the spin-up (analytic reach, or SWE_REACH_FILE), with where it is.
+TEST(SweReach, A_PopSeriesStudy) {
+    ReachField f = AnalyticReach(320, 320);
+    if (const char* path = std::getenv("SWE_REACH_FILE")) { if (!LoadReachField(f, path)) GTEST_SKIP() << "bad SWE_REACH_FILE"; }
+    const int sponge = std::getenv("SWE_SPONGES") ? std::atoi(std::getenv("SWE_SPONGES")) : 0;
+    JobSystem js(3);
+    auto g = MakeSceneA(f, sponge);
+    g->setJobs(&js);
+    SpinUp su;
+    su.run(*g, su.maxTicks);
+    std::printf("[ swe A series ] sponge %d: %s after %.0f s\n", sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025);
+    for (int w = 0; w < 30; ++w) {
+        const std::vector<int64_t> eta0 = Surfaces(*g);
+        for (int t = 0; t < 80; ++t) g->step(25000);
+        int wi = -1, wj = -1, n1 = 0;
+        int64_t pop = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 25; i < g->nx() - 25; ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                if (d > 10000) ++n1;
+                if (d > pop) { pop = d; wi = i; wj = j; }
+            }
+        std::printf("[ swe A series ] window %2d: %.2f mm at (%d, %d) depth %.3f speed %.2f bed %.3f, %d over 1 cm\n", w, pop * 1e-3, wi, wj,
+                    wi >= 0 ? g->depthUm(wi, wj) * 1e-6 : 0.0, wi >= 0 ? g->speedMmS(wi, wj) * 1e-3 : 0.0,
+                    wi >= 0 ? g->bedUm(wi, wj) * 1e-6 : 0.0, n1);
+    }
 }
 
 // Currents follow the bends (the flow's direction at a crossing within 15 degrees of the channel's), and behind the pier
