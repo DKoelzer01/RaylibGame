@@ -943,15 +943,17 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     std::unique_ptr<Scene> view;
     const Cells* viewCells = nullptr;
     int64_t viewFrom = 0, longest = 0, worstMean = -1, worstInst = 0;
+    int viewX1 = 0, viewY1 = 0;
     int changesInWindow = -1, measured = 0;
     auto closeView = [&](int t) {
         if (!view) return;
         longest = std::max<int64_t>(longest, t - viewFrom);
         if (t - viewFrom >= 400) { worstMean = std::max(worstMean, MeanStepUm(*view)); worstInst = std::max(worstInst, view->worstStepUm); ++measured; }
         if (std::getenv("SWE_SCENE_DEBUG")) {
+            // (the view's cells may be gone: the box changed) its rectangle as recorded when it opened
             std::printf("  G view %.2f-%.2f s: box x %d..%d y %d..%d, step %.1f mm mean (top-cell %.1f), inst max %.1f\n",
-                        viewFrom / 40.0, t / 40.0, view->ox, view->ox + view->c.nx() - 1, view->oy,
-                        view->oy + view->c.ny() - 1, Mm(MeanStepUm(*view)), Mm(MeanStepUm(*view, true)), Mm(view->worstStepUm));
+                        viewFrom / 40.0, t / 40.0, view->ox, viewX1, view->oy, viewY1, Mm(MeanStepUm(*view)),
+                        Mm(MeanStepUm(*view, true)), Mm(view->worstStepUm));
             if (t - viewFrom >= 400) DumpPairs(*view);
         }
         view.reset();
@@ -985,9 +987,43 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                 closeView(t);
                 ++changesInWindow;
                 viewCells = cb;
-                if (cb) { view = std::make_unique<Scene>("G-auto", h->g, *h->cells(b), *h->coupled(b), h->boxX(b), h->boxY(b)); viewFrom = t; }
+                if (cb) {
+                    view = std::make_unique<Scene>("G-auto", h->g, *h->cells(b), *h->coupled(b), h->boxX(b), h->boxY(b));
+                    viewFrom = t; viewX1 = h->boxX(b) + cb->nx() - 1; viewY1 = h->boxY(b) + cb->ny() - 1;
+                }
             }
             if (view) MeasureStep(*view);
+        }
+        // SWE_G_MAP=<s>[,<s>...]: the level map at those seconds (cm; 2D surface, 3D volume level in [ ], '#' dry or
+        // rock), and the cells of the column in the middle of each box's north edge
+        if (const char* mp = std::getenv("SWE_G_MAP")) {
+            bool at = false;
+            for (const char* q = mp; *q;) { if ((int)(std::atof(q) * 40) == t) at = true; while (*q && *q != ',') ++q; if (*q) ++q; }
+            if (at) {
+                std::printf("  G map %.2f s (cm):\n", t / 40.0);
+                for (int j = 29; j >= 0; --j) {
+                    std::printf("   %2d", j);
+                    for (int i = 0; i < 40; ++i) {
+                        const int64_t l = AutoLevel(*h, i, j);
+                        if (l < 0) std::printf("    #");
+                        else std::printf(h->boxAt(i, j) >= 0 ? " [%3d" : "  %3d", (int)(l / 10000));
+                    }
+                    std::printf("\n");
+                }
+                for (int b = 0; b < h->boxCount(); ++b) {
+                    const Cells& cc = *h->cells(b);
+                    const int ci = cc.nx() / 2, cj = cc.ny() - 1;
+                    std::printf("   box %d col (%d, %d):", b, h->boxX(b) + ci, h->boxY(b) + cj);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(ci, cj, k))
+                            std::printf(" k%d f %d s%d H %lld vy %.3f;", k, cc.fillUm(ci, cj, k), (int)cc.supported(ci, cj, k),
+                                        (long long)cc.headUm(ci, cj, k), cc.velE9(ci, cj, k, 1) * 1e-9);
+                    std::printf("\n");
+                    if (h->boxY(b) + cc.ny() < 30)
+                        std::printf("   2D north of it: h %d v %.3f\n", h->g.depthUm(h->boxX(b) + ci, h->boxY(b) + cc.ny()),
+                                    h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
+                }
+            }
         }
         static std::string lastBoxes;
         std::string bx;
