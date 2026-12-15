@@ -1179,4 +1179,94 @@ TEST(LlmTrain, SoftmaxGradHand) {
     // Softmax gradients sum to zero.
     EXPECT_NEAR(dS[0] + dS[1] + dS[2], 0.0f, 1e-7f);
 }
+TEST(LlmTrain, AttnHalfFiniteDiff) {
+    // Same synthetic model and trainer as the other half-backward checks: rank 2, seed 123.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // LCG over one stream: x = x*6364136223846793005 + 1442695040888963407, then AMP * int32(x>>33) / 2^31.
+    uint64_t x = 12345;
+    auto draw = [&x](float amp) -> float {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        return amp * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+    };
+    // Every B starts at zero, which would hide the adapter entirely: fill all of them, AMP 0.005.
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            LlmTrainMat& mat = st.layers[l][s];
+            for (size_t i = 0; i < mat.b.size(); ++i) mat.b[i] = draw(0.005f);
+        }
+    }
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const size_t tt = 2;
+    const uint32_t H = model.hidden;
+
+    // The float cache over all three positions, plus the RAW pre-norm residual rows the cache does not keep: the
+    // attn-norm backward takes the raw row, never the cached normed one.
+    LlmTrainLayerCache lc;
+    std::vector<float> hIn;
+    AttnTestReplay(model, st, tokens, &lc, &hIn);
+    const float* hRow = hIn.data() + tt * H;
+    // The upstream gradient continues the same LCG stream, so the draws stay one reproducible sequence.
+    std::vector<float> dhOut(H);
+    for (uint32_t i = 0; i < H; ++i) dhOut[i] = draw(0.2f);
+
+    std::vector<float> dx(H, 0.0f);
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    ASSERT_TRUE(TrainAttnHalfBackward(model, st, 0, lc, tt, hRow, dhOut.data(), dx.data(), &grads));
+
+    // 1. dx at three columns: perturb position tt's raw residual row and read the double replica's loss.
+    for (size_t j : {size_t(0), static_cast<size_t>(H) / 2, static_cast<size_t>(H) - 1}) {
+        auto lossAt = [&](double d) {
+            std::vector<float> hv = hIn;
+            hv[tt * H + j] += static_cast<float>(d);
+            return AttnTestLossD(model, st, hv, tt, dhOut.data());
+        };
+        const double fdR = AttnTestFdR(lossAt);
+        EXPECT_NEAR(dx[j], fdR, 5e-3 * (1.0 + fabs(fdR)))
+            << "dx[" << j << "] analytic " << dx[j] << " fdR " << fdR;
+    }
+    // 2. The four q/k/v/o slots: perturb one weight at a time against the unperturbed hIn rows, then restore.
+    for (uint32_t slot = 0; slot <= 3; ++slot) {
+        LlmTrainMat& mm = st.layers[0][slot];
+        for (size_t k : {size_t(0), mm.a.size() / 2, mm.a.size() - 1}) {
+            const float sv = mm.a[k];
+            auto lossAt = [&](double d) {
+                mm.a[k] = sv + static_cast<float>(d);
+                const double v = AttnTestLossD(model, st, hIn, tt, dhOut.data());
+                mm.a[k] = sv;
+                return v;
+            };
+            const double fdR = AttnTestFdR(lossAt);
+            EXPECT_NEAR(grads.layers[0][slot].ga[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " ga[" << k << "] analytic " << grads.layers[0][slot].ga[k] << " fdR " << fdR;
+        }
+        for (size_t k : {size_t(0), mm.b.size() / 2, mm.b.size() - 1}) {
+            const float sv = mm.b[k];
+            auto lossAt = [&](double d) {
+                mm.b[k] = sv + static_cast<float>(d);
+                const double v = AttnTestLossD(model, st, hIn, tt, dhOut.data());
+                mm.b[k] = sv;
+                return v;
+            };
+            const double fdR = AttnTestFdR(lossAt);
+            EXPECT_NEAR(grads.layers[0][slot].gb[k], fdR, 5e-3 * (1.0 + fabs(fdR)))
+                << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k] << " fdR " << fdR;
+        }
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
