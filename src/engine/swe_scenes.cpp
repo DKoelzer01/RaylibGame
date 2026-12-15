@@ -948,6 +948,12 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
         if (!view) return;
         longest = std::max<int64_t>(longest, t - viewFrom);
         if (t - viewFrom >= 400) { worstMean = std::max(worstMean, MeanStepUm(*view)); worstInst = std::max(worstInst, view->worstStepUm); ++measured; }
+        if (std::getenv("SWE_SCENE_DEBUG")) {
+            std::printf("  G view %.2f-%.2f s: box x %d..%d y %d..%d, step %.1f mm mean (top-cell %.1f), inst max %.1f\n",
+                        viewFrom / 40.0, t / 40.0, view->ox, view->ox + view->c.nx() - 1, view->oy,
+                        view->oy + view->c.ny() - 1, Mm(MeanStepUm(*view)), Mm(MeanStepUm(*view, true)), Mm(view->worstStepUm));
+            if (t - viewFrom >= 400) DumpPairs(*view);
+        }
         view.reset();
     };
     RunAuto(*h, "G-auto", runS, 1e9, [&](int t) {
@@ -1015,6 +1021,8 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     });
     closeView((int)std::lround(runS * 40));
     PrintAuto(*h, "G", first);
+    std::printf("[ swe auto G ] shrinks refused (seam step over %.0f mm): %lld box-ticks\n",
+                h->mask.config().shrinkStepUm * 1e-3, (long long)h->shrinkRefusals());
     const double out = nAvg ? outSum / nAvg : 0, upper = nAvg ? upSum / nAvg : 0;
     std::printf("[ swe auto G ] boxes at most %d at once; shortest time between two tier changes of one tile %.2f s (tile %d, "
                 "x %d y %d, triggers seen %02x)\n", maxBoxes, minGap / 40.0, gapTile, gapTile >= 0 ? gapTile % h->mask.tilesX() : -1,

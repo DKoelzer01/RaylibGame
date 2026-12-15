@@ -331,9 +331,14 @@ ColumnProbe Hybrid::probe(int i, int j) const {
             if (!cc.supported(ci, cj, k)) air = true;
         }
         if (k < kb) { hidden = true; continue; }
+        // (#4176 G seam) the run is every water cell from the bed up to the first empty cell or rock, an underfilled
+        // cell included: the depth is the run's volume per footprint (min(f, cap) per cell), as the 2D depth the
+        // column gets on demote. Pass n stopped at the first cell under `full` (cap less the suction limit), so under
+        // a 5 m flood one cell a few mm underfilled hid the water above it and the 3D column read up to metres low
+        // against its 2D neighbour: K1 at the seam, and a shrunk box grew back within seconds.
         if (runOpen) depth += std::min<int64_t>(f, cap);
         else if (f >= wet) hidden = true;            // water above a gap or a rock: not one run from the bed
-        if (f < full) runOpen = false;               // the run's top cell
+        if (f < full && (k + 1 >= nz || cc.solid(ci, cj, k + 1) || cc.fillUm(ci, cj, k + 1) <= 0)) runOpen = false;
     }
     p.depthUm = depth;
     p.uMmS = sumF > 0 ? (int32_t)(px / sumF / 1000000) : 0;
@@ -388,6 +393,57 @@ std::vector<Hybrid::Rect> Hybrid::regionRects(const std::vector<uint8_t>& is3, s
     return r;
 }
 
+int64_t Hybrid::columnWaterUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    if (b < 0) return g.depthUm(i, j);
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) sum += std::max(0, c.fillUm(ci, cj, k));
+    return sum;                                       // as rebuild's step 1 moves it (the same walk)
+}
+
+int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const {
+    const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
+    const int64_t wet = mask.config().wetUm;
+    auto inTr = [&](int i, int j) {
+        for (const Rect& q : tr)
+            if (i / S >= q.x0 && i / S <= q.x1 && j / S >= q.y0 && j / S <= q.y1) return true;
+        return false;
+    };
+    // a column's level after this rebuild, or -1 where it does not count (dry, a source, at its lid: a head)
+    auto level = [&](int i, int j) -> int64_t {
+        const ColumnProbe& p = P[(size_t)j * nx + i];
+        if (p.source) return -1;
+        int64_t s;
+        if (boxAt(i, j) >= 0 && !inTr(i, j)) {            // leaving: its 2D column gets all its water
+            const int64_t w = columnWaterUm(i, j);
+            if (w < wet) return -1;
+            s = bed2[(size_t)j * nx + i] + w;
+        } else {                                          // 2D, or staying in a box: the probe's volume level
+            if (p.depthUm < wet) return -1;
+            s = p.surfUm();
+        }
+        return s >= p.lidUm ? -1 : s;
+    };
+    int64_t worst = 0;
+    for (int j = b.r.y0; j < b.r.y1; ++j)
+        for (int i = b.r.x0; i < b.r.x1; ++i) {
+            if (inTr(i, j)) continue;
+            const int64_t a = level(i, j);
+            if (a < 0) continue;
+            const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 };
+            for (int n = 0; n < 4; ++n) {
+                const int i2 = i + di[n], j2 = j + dj[n];
+                if (i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny) continue;
+                const int64_t o = level(i2, j2);
+                if (o >= 0) worst = std::max(worst, Abs64(a - o));
+            }
+        }
+    return worst;
+}
+
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     std::vector<ColumnProbe> P((size_t)nx * ny);
@@ -417,7 +473,26 @@ void Hybrid::evaluate() {
     for (const Box& b : boxes)
         if (tickN - b.grownAt < mask.config().regionHoldTicks)
             held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
+    // (G seam) a box whose hold ran out shrinks only if the columns it gives back would stand within the seam-step gate of
+    // their neighbours; else it keeps its rectangle this tick (held). Holding one box can only grow the region, so the
+    // loop ends within boxCount rounds. Box order: deterministic.
     std::vector<Rect> tr;
+    if (mask.config().shrinkStepUm > 0 && !boxes.empty()) {
+        std::vector<uint8_t> isHeld(boxes.size(), 0);
+        for (size_t b = 0; b < boxes.size(); ++b) isHeld[b] = tickN - boxes[b].grownAt < mask.config().regionHoldTicks;
+        for (bool added = true; added;) {
+            added = false;
+            tr = regionRects(is3, held);
+            for (size_t b = 0; b < boxes.size(); ++b) {
+                if (isHeld[b] || shrinkStepUm(boxes[b], tr, P) <= mask.config().shrinkStepUm) continue;
+                const Rect& r = boxes[b].r;
+                held.push_back(Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S });
+                isHeld[b] = 1;
+                added = true;
+                ++nShrinkRefused;
+            }
+        }
+    }
     for (;;) {
         tr = regionRects(is3, held);
         int sa = -1;
@@ -918,11 +993,11 @@ Terrain3 LakeTerrain(int n, int nz) {
     return t;
 }
 
-std::unique_ptr<Hybrid> Lake(int64_t levelUm) {
+std::unique_ptr<Hybrid> Lake(int64_t levelUm, const TierConfig& tc = TierConfig{}) {
     Config c2;
     c2.tileSize = 16;
     Config3 c3;
-    auto h = std::make_unique<Hybrid>(c2, c3, LakeTerrain(64, 8), TierConfig{});
+    auto h = std::make_unique<Hybrid>(c2, c3, LakeTerrain(64, 8), tc);
     for (int j = 0; j < 64; ++j)
         for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h->bedUm(i, j)));
     h->evaluate();
@@ -992,6 +1067,85 @@ TEST(SweHybrid, DropPromotesAtReceiptAppliesFourTicksLaterThenDemotes) {
     EXPECT_GE(firstGone, 0) << "the splash settles and the tiles demote";
     EXPECT_FALSE(h->hasBox());
     for (int q = 0; q < h->mask.tileCount(); ++q) EXPECT_LE(h->mask.changes(q), 2) << q;
+}
+
+// (#4176 G seam) A lake promoted by an empty event, then one column's water rearranged in its cells: its bottom cell
+// 6 cm under the suction limit, the 6 cm on its top cell. The probe reads the column's volume from the bed (pass n's
+// stopped at the underfilled cell: 1 cell + 0.94 m), and the demote gives every column exactly its cells' water.
+struct UnderfilledLake {
+    std::unique_ptr<Hybrid> h;
+    int i = 0, j = 0, kb = 0, kTop = 0;
+    explicit UnderfilledLake(TierConfig tc) {
+        tc.regionHoldTicks = 0;                                   // no hold: the box goes when its tiles go
+        h = Lake(3500000, tc);
+        h->tick();
+        h->receiveDrop(20, 20, 21, 21, 0);
+        h->tick();
+        Cells& c = *h->cells();
+        i = 20; j = 20;                                           // bed 0 + ((20/5)+(20/7)) % 3 = 0: cells 0-2 full, 3 half
+        kb = h->terrain().groundK(i, j);
+        const int ci = i - h->boxX(), cj = j - h->boxY();
+        kTop = 3;
+        EXPECT_EQ(kb, 0);
+        EXPECT_EQ(c.fillUm(ci, cj, kb), c.capUm());
+        EXPECT_EQ(c.fillUm(ci, cj, kTop), 500000);
+        c.setFillUm(ci, cj, kb, c.capUm() - 60000);               // under cap - tension (5 cm)
+        c.setFillUm(ci, cj, kTop, 560000);
+    }
+};
+
+TEST(SweHybrid, ProbeAndDemoteUseTheColumnVolume) {
+    TierConfig tc;
+    tc.shrinkStepUm = 0;                                          // the demote itself, unconditional
+    UnderfilledLake L(tc);
+    Hybrid& h = *L.h;
+    ASSERT_TRUE(h.hasBox());
+    EXPECT_EQ(h.probe(L.i, L.j).depthUm, 3500000) << "the run goes on through the underfilled cell";
+    EXPECT_FALSE(h.probe(L.i, L.j).hidden);
+    EXPECT_EQ(h.columnWaterUm(L.i, L.j), 3500000);
+    const int64_t tot = h.totalUm();
+    std::vector<int64_t> want;
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) want.push_back(h.columnWaterUm(i, j));
+    for (int t = 0; t < h.mask.tileCount(); ++t) h.mask.forceTier(t, Tier::D2);
+    h.evaluate();                                                 // every tile 2D, no hold: the box goes
+    ASSERT_FALSE(h.hasBox());
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) EXPECT_EQ(h.g.depthUm(i, j), want[(size_t)j * 64 + i]) << i << "," << j;
+    EXPECT_EQ(h.g.depthUm(L.i, L.j), 3500000) << "h = volume / area, not the probe's run";
+    EXPECT_EQ(h.totalUm(), tot);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
+}
+
+TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
+    UnderfilledLake L(TierConfig{});                              // shrinkStepUm 10 mm
+    Hybrid& h = *L.h;
+    ASSERT_TRUE(h.hasBox());
+    const int bx = h.boxX(), by = h.boxY(), nx = h.cells()->nx(), ny = h.cells()->ny();
+    Cells& c = *h.cells();
+    const int ci = L.i - bx, cj = L.j - by;
+    c.setFillUm(ci, cj, L.kTop, 560000 + 50000);                  // the column 5 cm over its neighbours
+    const int64_t tot = h.totalUm();
+    for (int t = 0; t < h.mask.tileCount(); ++t) h.mask.forceTier(t, Tier::D2);
+    h.evaluate();
+    ASSERT_TRUE(h.hasBox()) << "demoting would leave a 5 cm step: the box stays";
+    EXPECT_EQ(h.boxX(), bx); EXPECT_EQ(h.boxY(), by);
+    EXPECT_EQ(h.cells()->nx(), nx); EXPECT_EQ(h.cells()->ny(), ny);
+    EXPECT_EQ(h.cells(), &c) << "kept, not rebuilt";
+    EXPECT_EQ(h.mask.count(Tier::D3), (nx / 16) * (ny / 16)) << "the mask follows the box";
+    EXPECT_EQ(h.shrinkRefusals(), 1);
+    c.setFillUm(ci, cj, L.kTop, 560000 + 8000);                   // 8 mm: within the gate
+    const int64_t tot2 = h.totalUm();
+    EXPECT_EQ(tot2, tot - 42000);
+    for (int t = 0; t < h.mask.tileCount(); ++t) h.mask.forceTier(t, Tier::D2);
+    h.evaluate();
+    EXPECT_FALSE(h.hasBox()) << "within the gate the box goes";
+    EXPECT_EQ(h.shrinkRefusals(), 1);
+    EXPECT_EQ(h.g.depthUm(L.i, L.j), 3508000);
+    EXPECT_EQ(h.totalUm(), tot2);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
 }
 
 TEST(SweHybrid, HashesOneFourEight) {

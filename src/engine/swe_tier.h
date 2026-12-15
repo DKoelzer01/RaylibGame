@@ -48,6 +48,10 @@
 //   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
 //   bounding box shrank as soon as its edge tiles demoted, so tiles that only filled it followed a moving bore in and
 //   out within seconds (scene G: 7.12 s between two changes of one tile, against the 10 s flip-flop gate).
+// - Conditional shrink (G seam): a box whose hold ran out shrinks only if the columns it gives back would stand within
+//   TierConfig::shrinkStepUm (1 cm) of their neighbours; else it keeps its rectangle (checked again every tick). Pass n
+//   shrank regardless, the new seam stood ~0.5 m off, K1 fired and the box grew back (scene G: 23 box changes in
+//   240-400 s). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends the run).
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
@@ -115,6 +119,12 @@ struct TierConfig {
     // (pass n, Hybrid) a box keeps its rectangle until it has been quiet this long (no growth, and no kinematic trigger,
     // fall or airborne water in it); then it shrinks to what its tiles still need. 10 s: the flip-flop gate's span
     int regionHoldTicks = 400;
+    // (#4176 G seam, Hybrid) a box whose hold ran out shrinks (or goes) only if the columns it gives back to 2D would
+    // stand within this of their neighbours (the S0 seam-step gate, 1 cm): each leaving column's level after demote
+    // (bed + its 3D water, columnWaterUm) against every 4-neighbour's level (2D surface, the 3D volume level of a column
+    // that stays in a box, or another leaving column's), both wet, neither a source or at its lid. Over it the box
+    // keeps its rectangle this tick (shrinkRefusals counts them). 0: off
+    int shrinkStepUm = 10000;
 };
 
 // What the triggers found in one tile this tick (decide's scratch; reads for tests and the debug view).
@@ -215,6 +225,10 @@ public:
     uint64_t stateHash() const;                              // 2D, 3D, the mask and the boxes (one box: as pass l)
     ColumnProbe probe(int i, int j) const;
     int64_t bedUm(int i, int j) const { return bed2[(size_t)j * g.nx() + i]; }
+    // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
+    // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
+    int64_t columnWaterUm(int i, int j) const;
+    int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const Terrain3& terrain() const { return terr; }
 
 private:
@@ -223,6 +237,9 @@ private:
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
     struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
     void rebuild(const std::vector<Rect>& n);
+    // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
+    // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
+    int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const;
     void applySources();
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
     Ledger3 ledgerSum() const;    // retired + every box's
@@ -238,6 +255,7 @@ private:
     std::vector<Drop> drops;
     int64_t tickN = 0, worstLedger = 0;
     int nRebuild = 0;
+    int64_t nShrinkRefused = 0;
 };
 
 } // namespace swe
