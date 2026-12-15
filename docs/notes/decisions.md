@@ -1648,3 +1648,20 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   flags. Thread pinning is out (the start script stays out of scope).
 - **Guards:** a restart only in a free PC window. The config is snapshotted before every round and restored on any
   failure. Production llm-small on the server is never touched.
+
+## Workflow review (user, 2026-12-15)
+- **Outcome metric first, merge gate later:** make the staging nightly complete reliably, and track "merged and
+  still green after the nightly" per week and per dollar. A merge gate (a nightly gate or a merge queue) is decided
+  with about a week of numbers. Staging merges are not gated now.
+- **Small-work trial:** for one week, coordinator-6 (In-game LLM) may have a delegate write and test a change of 1-2
+  files and about 100 lines itself, without the spec, code_worker, review and apply chain. A Claude review before
+  `ready` stays. Everything else keeps the full pipeline.
+- **Planner as a service:** the Planner runs as a systemd user service with restart, so it resumes after a reboot.
+- **Standing approvals:** agents may, without asking the user:
+  - restart a lane, service or container between jobs;
+  - rerun flaky CI, and re-queue jobs lost to a crash or outage;
+  - roll back their own change that broke something;
+  - close a PR whose content already merged through another, with a pointer.
+
+  The Planner may also turn lanes on or off and change their priorities. Everything else goes into one daily
+  decision list kept by the Planner.
