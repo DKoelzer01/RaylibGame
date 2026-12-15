@@ -49,11 +49,12 @@ int FilmMinFill() {
     return v;
 }
 
-// #3420: the film-drape switch (off by default): on, thin films are drawn at true thickness, no cut, no lift.
+// #3420, #4186: the film-drape switch, on by default (user 2026-12-13); RAYLIBGAME_WATER_FILM_DRAPE=0
+// restores the lifted legacy drawing (#649).
 static int gFilmDrapeOverride = -1;
 bool FilmDrapeOn() {
     if (gFilmDrapeOverride >= 0) return gFilmDrapeOverride != 0;
-    static const bool env = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE");
+    static const bool env = EnvFlagOr("RAYLIBGAME_WATER_FILM_DRAPE", true);
     return env;
 }
 // #3420: the unit-test override (1 on, 0 off, -1 environment).
@@ -622,6 +623,7 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     (*m)[BrickKey(0, 0, 0)] = b;
     s.bricks = m;
     snap.sites.push_back(s);
+    FilmDrapeForTest(0); // pinned: lifted legacy drawing (#4186)
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
     auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 2.5f * cs }; };
     float w = 0.0f;
@@ -629,11 +631,13 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     EXPECT_LT(w, ISO_LEVEL) << "a 2-unit layer over a full cell is drawn at 2/255 of a cell, not lifted by 5 cm";
     ASSERT_TRUE(sampler.density(cell(6.5f, 4.1f), 0, w));
     EXPECT_GT(w, ISO_LEVEL) << "an 8-unit film on the ground keeps its lift (#649)";
+    FilmDrapeForTest(-1);
 }
 
 // #3420: a film is drawn per cell, awake or asleep: 8 units (over 0.5 cm) is water in a sleeping brick as in a moving one, 3 units
 // (under it) in neither; the brick's `moving` flag no longer decides.
 TEST(WaterField, FilmRuleIsPerCell) {
+    FilmDrapeForTest(0); // pinned: lifted legacy drawing (#4186)
     for (const bool moving : { false, true }) {
         auto b = std::make_shared<Brick>();
         for (int cj = 0; cj < kBrick; ++cj)
@@ -663,6 +667,7 @@ TEST(WaterField, FilmRuleIsPerCell) {
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
         EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
+    FilmDrapeForTest(-1);
 }
 
 // #3420: RAYLIBGAME_WATER_FILM_DRAPE draws thin films at true thickness: no cut under FilmMinFill(), no kFilmLift.
@@ -706,6 +711,36 @@ TEST(WaterField, FilmDrapeDrawsThinFilmsAtTrueThickness) {
         EXPECT_LT(w, ISO_LEVEL) << "the 8-unit film is drawn at true thickness, no lift";
     }
     FilmDrapeForTest(-1);
+}
+
+// #4186: the drape is on by default (user 2026-12-13), RAYLIBGAME_WATER_FILM_DRAPE=0 restores the lifted legacy drawing.
+TEST(WaterField, FilmDrapeIsOnByDefault) {
+    // Same 2-unit ground film, override left at -1: the drape is the default (#4186), drawn at true thickness.
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; } // the ground
+                if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 2;
+            }
+    b->kinds = 1;
+    b->moving = false;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
+    snap.sites.push_back(s);
+    auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
+    FilmDrapeForTest(-1);
+    ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+    float w = 0.0f;
+    ASSERT_TRUE(sampler.density(cell(3.5f, 4.002f), 0, w));
+    EXPECT_GT(w, ISO_LEVEL) << "drape on by default: a 2-unit film is drawn at true thickness (#4186)";
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and
