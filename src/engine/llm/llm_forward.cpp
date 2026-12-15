@@ -688,7 +688,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     Gram_Start(g, &set);
     std::vector<uint8_t> allowed;
     for (uint32_t i = 0; i < maxNew; ++i) {
-        if (cancel != nullptr && cancel->load()) return false;  // cancelled: out stays cleared, *finished stays false
+        if (cancel != nullptr && cancel->load()) return false;  // cancelled: *finished stays false; out keeps any tokens appended so far (empty only if none yet)
         const auto maskBegin = std::chrono::steady_clock::now();
         GMask_Compute(g, trie, set, &allowed);
         const auto maskEnd = std::chrono::steady_clock::now();
