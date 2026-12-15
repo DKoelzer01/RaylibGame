@@ -296,7 +296,7 @@ struct Site {
     std::vector<Owed> owed;
     // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step (Q20 fixed-point),
     // and the level (site cells, fractional) the fluid surface over it is held to.
-    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int32_t acc = 0; int rel = -1; int32_t scaleQ = 1024; }; // acc: fill*256 owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
+    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int64_t acc = 0; int rel = -1; int32_t scaleQ = 1024; }; // acc: fill*2^20 (Q20) owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
     std::vector<Spring> springs;
     // Released river reaches (#361): ground added into a river (a dam) turns its static source cells within `r` cells
     // (horizontally) of the edit into ordinary water. The upstream edge is fed by springs at the reach's discharge
@@ -896,21 +896,21 @@ void WalkOutlet(const Site& s, const Site::Spring& sp, Open&& open, Missing&& mi
 }
 
 void StepSpring(Site& s, Site::Spring& sp) {
-    sp.acc = std::min(sp.acc + (int32_t)((int64_t)sp.perStepQ * sp.scaleQ >> 22), std::max<int32_t>(4096, (int32_t)((int64_t)sp.perStepQ * 7680 >> 20))); // owed at most ~half a second's worth
-    if (sp.acc < 2048) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
+    sp.acc = std::min<int64_t>(sp.acc + ((int64_t)sp.perStepQ * sp.scaleQ >> 10), std::max<int64_t>(16 << 20, (int64_t)sp.perStepQ * 30)); // owed at most ~half a second's worth; Q20 keeps the sub-fill carry (#4178)
+    if (sp.acc < (8 << 20)) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) {
             const float surface = ck + Height(b, i) / 255.0f;
-            const int add = std::min({ sp.acc >> 8, (int)((sp.head - surface) * 255.0f), Cap(b, i) - b->fill[i] });
+            const int add = std::min({ (int)(sp.acc >> 20), (int)((sp.head - surface) * 255.0f), Cap(b, i) - b->fill[i] });
             if (add <= 0) return SpringReach() == 0; // at the head here (another outlet cell may be lower)
             TakeKind(b, i, (uint8_t)(sp.kind << kKindShift));
             b->fill[i] = (uint8_t)(b->fill[i] + add);
             GpuDelta(b, i, add);
             b->cpuDirty = true;
             ledgerUnits[kLedgerSpring] += add;
-            sp.acc -= (int32_t)add * 256;
+            sp.acc -= (int64_t)add << 20;
             Touch(b); ++dbgSrc;
-            return sp.acc < 256;
+            return sp.acc < (1 << 20);
         },
         [&](int ci, int cj, int ck) { s.ensure(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B)); });
 }
@@ -5091,7 +5091,7 @@ std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
             ss.bricks.push_back(std::move(sb));
         }
         for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
-            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStepQ / 1048576.0f; q.head = p.head; q.acc = p.acc / 256.0f;
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStepQ / 1048576.0f; q.head = p.head; q.acc = (float)((double)p.acc / 1048576.0);
             q.rel = p.rel; q.scale = p.scaleQ / 1024.0f;
             ss.springs.push_back(q);
         }
@@ -5122,7 +5122,7 @@ void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
         for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
             Site::Spring q;
             q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
-            q.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)p.perStep * 1048576.0), INT32_MAX); q.head = p.head; q.acc = (int32_t)std::lroundf(p.acc * 256.0f); q.rel = p.rel; q.scaleQ = std::clamp((int32_t)std::lroundf(p.scale * 1024.0f), 0, 1536);
+            q.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)p.perStep * 1048576.0), INT32_MAX); q.head = p.head; q.acc = (int64_t)std::llround((double)p.acc * 1048576.0); q.rel = p.rel; q.scaleQ = std::clamp((int32_t)std::lroundf(p.scale * 1024.0f), 0, 1536);
             s->springs.push_back(q);
         }
         for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
