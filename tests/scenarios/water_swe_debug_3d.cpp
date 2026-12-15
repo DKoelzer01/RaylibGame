@@ -167,7 +167,7 @@ void SampleSeams(const swe::SceneRig& sc) {
 void DefineSlosh(ScenarioDef& s, char id) {
     s.tags = { "water", "visual" };
     s.world = ScenarioWorld::Sandbox;
-    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "1", "--frames", std::to_string(kSloshFrames) };
+    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "1", "--frames", std::to_string(kSloshFrames), "--record-time-dt", std::to_string(kSloshTicksPerFrame / 40.0) }; // labels in sim seconds (#4176): 10 ticks x 25 ms a frame
     s.timeout = 420.0;
     s.needsRender = true;
     s.env = { { "RAYLIBGAME_SWE_DEBUG", "1" } };
