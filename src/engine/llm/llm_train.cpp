@@ -1,5 +1,6 @@
 #include "llm/llm_train.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -421,6 +422,103 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     float dot = 0.0f;
     for (uint32_t i = 0; i < n; ++i) dot += p[i] * dP[i];
     for (uint32_t i = 0; i < n; ++i) dS[i] = p[i] * (dP[i] - dot);
+}
+
+// Backward of one layer's attention half over all T positions; hIn the raw pre-norm residual rows [T*hidden], dhAttn the per-position upstream gradients, dx zeroed by the caller and accumulated into.
+[[maybe_unused]] static bool TrainAttnSeqBackward(const LlmModel& m, const LlmTrainState& st, uint32_t l, const LlmTrainLayerCache& lc, const float* hIn, const float* dhAttn, float* dx, LlmTrainGrads* grads) {
+    const uint32_t H = m.hidden;
+    const uint32_t D = m.headDim;
+    const uint32_t nHeads = m.nHeads;
+    const uint32_t nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * D;
+    const uint32_t T = static_cast<uint32_t>(lc.hAttn.size() / H);
+    const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
+    const LlmLayer& layer = m.layers[l];
+
+    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
+    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
+
+    // Buffers allocated once for the sequence. dkAcc/dvAcc accumulate every query's gradient for each cached row.
+    std::vector<float> dkAcc(static_cast<size_t>(T) * kvDim, 0.0f);
+    std::vector<float> dvAcc(static_cast<size_t>(T) * kvDim, 0.0f);
+    std::vector<float> dxn(static_cast<size_t>(T) * H, 0.0f);
+    std::vector<float> dq(nHeads * D);
+    std::vector<float> dAO(nHeads * D);
+    std::vector<float> dO(H);
+    std::vector<float> dP(T);
+    std::vector<float> dS(T);
+
+    // Pass 1: output projection and attention scores backward per query position.
+    for (uint32_t t = 0; t < T; ++t) {
+        std::fill(dq.begin(), dq.end(), 0.0f);
+        std::fill(dAO.begin(), dAO.end(), 0.0f);
+        for (uint32_t i = 0; i < H; ++i) dO[i] = m.residScale * dhAttn[static_cast<size_t>(t) * H + i];
+        {
+            const LlmTrainMat& m3 = st.layers[l][3];
+            std::vector<float> ga3(m3.a.size(), 0.0f), gb3(m3.b.size(), 0.0f);
+            TrainLoraGrad(m3, st.scale, lc.attnOut.data() + static_cast<size_t>(t) * nHeads * D, dO.data(), dAO.data(), ga3.data(), gb3.data());
+            TrainMatVecGradT(layer.o, dO.data(), dAO.data());
+            if (grads != nullptr) { for (size_t i = 0; i < ga3.size(); ++i) grads->layers[l][3].ga[i] += ga3[i]; for (size_t i = 0; i < gb3.size(); ++i) grads->layers[l][3].gb[i] += gb3[i]; }
+        }
+
+        for (uint32_t hq = 0; hq < nHeads; ++hq) {
+            const uint32_t kvh = hq / headsPerKv;
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float* vh = lc.v.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                float acc = 0.0f;
+                for (uint32_t d = 0; d < D; ++d) acc += dAO[hq * D + d] * vh[d];
+                dP[p] = acc;
+            }
+            const float* ph = lc.s.data() + (static_cast<size_t>(t) * nHeads + hq) * (T + 1);
+            const float* qh = lc.q.data() + (static_cast<size_t>(t) * nHeads + hq) * D;
+            TrainSoftmaxGrad(ph, dP.data(), dS.data(), t + 1);
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float ds = dS[p] * attnScale;
+                float* dkd = dkAcc.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                float* dvd = dvAcc.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                for (uint32_t d = 0; d < D; ++d) {
+                    dq[hq * D + d] += ds * lc.k[static_cast<size_t>(p) * kvDim + kvh * D + d];
+                    dkd[d] += ds * qh[d];
+                    dvd[d] += ph[p] * dAO[hq * D + d];
+                }
+            }
+        }
+
+        for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
+
+        float* dxnt = dxn.data() + static_cast<size_t>(t) * H;
+        {
+            const LlmTrainMat& m0 = st.layers[l][0];
+            std::vector<float> ga0(m0.a.size(), 0.0f), gb0(m0.b.size(), 0.0f);
+            TrainLoraGrad(m0, st.scale, lc.xn.data() + static_cast<size_t>(t) * H, dq.data(), dxnt, ga0.data(), gb0.data());
+            TrainMatVecGradT(layer.q, dq.data(), dxnt);
+            if (grads != nullptr) { for (size_t i = 0; i < ga0.size(); ++i) grads->layers[l][0].ga[i] += ga0[i]; for (size_t i = 0; i < gb0.size(); ++i) grads->layers[l][0].gb[i] += gb0[i]; }
+        }
+    }
+
+    // Pass 2: undo RoPE on every cached K row, then propagate both K and V adapter gradients into dxn.
+    for (uint32_t p = 0; p < T; ++p) {
+        for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
+        for (uint32_t s = 1; s <= 2; ++s) {
+            float* row = (s == 1 ? dkAcc.data() : dvAcc.data()) + static_cast<size_t>(p) * kvDim;
+            std::vector<float> dz(H, 0.0f);
+            const LlmTrainMat& ms = st.layers[l][s];
+            std::vector<float> gas(ms.a.size(), 0.0f), gbs(ms.b.size(), 0.0f);
+            TrainLoraGrad(ms, st.scale, lc.xn.data() + static_cast<size_t>(p) * H, row, dz.data(), gas.data(), gbs.data());
+            TrainMatVecGradT(s == 1 ? layer.k : layer.v, row, dz.data());
+            if (grads != nullptr) { for (size_t i = 0; i < gas.size(); ++i) grads->layers[l][s].ga[i] += gas[i]; for (size_t i = 0; i < gbs.size(); ++i) grads->layers[l][s].gb[i] += gbs[i]; }
+            for (uint32_t i = 0; i < H; ++i) dxn[static_cast<size_t>(p) * H + i] += dz[i];
+        }
+    }
+
+    // Residual path: the direct dOut add, then the attn-norm backward. TrainRmsNormGrad takes the PRE-norm row, so
+    // x is the raw residual row h, not the cached normed row (forward line 188).
+    for (uint32_t t = 0; t < T; ++t) {
+        TrainRmsNormGrad(hIn + static_cast<size_t>(t) * H, layer.attnNorm.data(), H, m.eps, dxn.data() + static_cast<size_t>(t) * H, dx + static_cast<size_t>(t) * H, nullptr);
+        for (uint32_t i = 0; i < H; ++i) dx[static_cast<size_t>(t) * H + i] += dhAttn[static_cast<size_t>(t) * H + i];
+    }
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
