@@ -344,12 +344,12 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     return p;
 }
 
-// The region's rectangles in tiles (inclusive) from the D3 tiles: the 8-connected components' bounding rectangles,
-// merged while two overlap or touch (a gap under one tile, diagonals included), in (y0, x0) order. Tile index order
+// The region's rectangles in tiles (inclusive) from the D3 tiles: the held rectangles and the 8-connected components'
+// bounding rectangles, merged while two overlap or touch (a gap under one tile, diagonals included), in (y0, x0) order. Tile index order
 // throughout: deterministic.
-std::vector<Hybrid::Rect> Hybrid::regionRects(std::vector<uint8_t>& is3) const {
+std::vector<Hybrid::Rect> Hybrid::regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const {
     const int TX = mask.tilesX(), TY = mask.tilesY();
-    std::vector<Rect> r;
+    std::vector<Rect> r = std::move(held);
     std::vector<uint8_t> seen(is3.size(), 0);
     std::vector<int> stack;
     for (int t0 = 0; t0 < TX * TY; ++t0) {
@@ -395,8 +395,8 @@ void Hybrid::evaluate() {
         for (int i = 0; i < nx; ++i) P[(size_t)j * nx + i] = probe(i, j);
     TierDecision d = mask.decide(tickN, P);
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
-    // rectangle that would cover it is cut along the source tile's column or row (whichever drops fewer D3 tiles; the
-    // column on a tie): the D3 tiles of that strip inside the rectangle go back to 2D, and the region is recomputed
+    // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
+    // back to 2D, a held rectangle is split there, and the region is recomputed
     std::vector<uint8_t> src(TX * TY, 0);
     for (const Src& q : srcs)
         if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
@@ -406,24 +406,31 @@ void Hybrid::evaluate() {
     for (int t : d.demote) is3[t] = 0;
     for (int t = 0; t < TX * TY; ++t)
         if (src[t]) is3[t] = 0;
+    // boxes that grew within the hold keep their rectangle (in tiles, inclusive)
+    std::vector<Rect> held;
+    for (const Box& b : boxes)
+        if (tickN - b.grownAt < mask.config().regionHoldTicks)
+            held.push_back(Rect{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S });
     std::vector<Rect> tr;
     for (;;) {
-        tr = regionRects(is3);
-        int cut = -1;
-        const Rect* cr = nullptr;
+        tr = regionRects(is3, held);
+        int sa = -1;
+        Rect cr;
         for (const Rect& q : tr) {
-            for (int b = q.y0; b <= q.y1 && cut < 0; ++b)
-                for (int a = q.x0; a <= q.x1 && cut < 0; ++a)
-                    if (src[b * TX + a]) { cut = b * TX + a; cr = &q; }
-            if (cut >= 0) break;
+            for (int b = q.y0; b <= q.y1 && sa < 0; ++b)
+                for (int a = q.x0; a <= q.x1 && sa < 0; ++a)
+                    if (src[b * TX + a]) { sa = a; cr = q; }
+            if (sa >= 0) break;
         }
-        if (cut < 0) break;
-        const int sa = cut % TX, sb = cut / TX;
-        int inCol = 0, inRow = 0;
-        for (int b = cr->y0; b <= cr->y1; ++b) inCol += is3[b * TX + sa];
-        for (int a = cr->x0; a <= cr->x1; ++a) inRow += is3[sb * TX + a];
-        if (inCol <= inRow) { for (int b = cr->y0; b <= cr->y1; ++b) is3[b * TX + sa] = 0; }
-        else { for (int a = cr->x0; a <= cr->x1; ++a) is3[sb * TX + a] = 0; }
+        if (sa < 0) break;
+        for (int b = cr.y0; b <= cr.y1; ++b) is3[b * TX + sa] = 0;
+        std::vector<Rect> split;
+        for (const Rect& q : held) {
+            if (q.x0 > sa || q.x1 < sa || q.y0 > cr.y1 || q.y1 < cr.y0) { split.push_back(q); continue; }
+            if (q.x0 < sa) split.push_back(Rect{ q.x0, q.y0, sa - 1, q.y1 });
+            if (q.x1 > sa) split.push_back(Rect{ sa + 1, q.y0, q.x1, q.y1 });
+        }
+        held = std::move(split);
     }
     auto inR = [&](int t) {
         for (const Rect& q : tr)
@@ -547,6 +554,10 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
             }
         Box nb;
         nb.r = r;
+        // grown: not inside one torn-down box; a box that shrank keeps the time its predecessors last grew
+        nb.grownAt = tickN;
+        for (const Box& ob : gone)
+            if (r.x0 >= ob.r.x0 && r.y0 >= ob.r.y0 && r.x1 <= ob.r.x1 && r.y1 <= ob.r.y1) nb.grownAt = ob.grownAt;
         nb.c = std::move(nc);
         nb.c->setJobs(jobs);
         nb.s = std::make_unique<Coupled>(g, *nb.c, r.x0, r.y0);
