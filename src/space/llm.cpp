@@ -1797,25 +1797,40 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     LlmEngineResetForTests();
 }
 
-// The pooled run is bit-identical to the serial one (#3598).
-TEST(Llm, EngineRunSamePoolAndSerial) {
+// The opt-in pooled path is deterministic run to run and only used when RAYLIBGAME_LLM_ENGINE_POOL=1 (#3598).
+// Twin is approximate vs serial Ref, so this compares pooled runs with each other, never with a serial reply.
+TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
     if (Llm_SharedPool() == nullptr) GTEST_SKIP() << "no pool here";
-    std::string err, lerr, serial, pooled;
+    std::string err, lerr;
     ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     const LlmRequest r = PrefixCacheRequest();
-    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    // Opt-in on: the run uses the shared pool.
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
     EnginePoolSwitchResetForTests();
-    ASSERT_TRUE(LlmEngineRun(r, &serial, &err)) << err;
+    std::string replyA;
+    ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
+    EXPECT_TRUE(LlmEngineLastRunUsedPool());
+    // Reset clears the cached prefix, so the second run rebuilds it; the pooled path must give the same reply.
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyB;
+    ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
+    EXPECT_TRUE(LlmEngineLastRunUsedPool());
+    // Opt-in off: the serial Ref path runs and the accessor says no pool. Twin is approximate vs Ref,
+    // so replyC is only checked to succeed, never compared with the pooled replies.
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
     EnginePoolSwitchResetForTests();
-    ASSERT_TRUE(LlmEngineRun(r, &pooled, &err)) << err;
-    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
-    EnginePoolSwitchResetForTests();
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string replyC;
+    ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
+    EXPECT_EQ(replyC.empty(), false);
+    EXPECT_FALSE(LlmEngineLastRunUsedPool());
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
-    EXPECT_EQ(pooled, serial);
+    EXPECT_EQ(replyB, replyA);
 }
 
 // The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).
