@@ -521,6 +521,70 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     return true;
 }
 
+// Full backward of Llm_TrainForward: the mean next-token cross-entropy over the positions where mask[t] != 0 and
+// t + 1 < T (the last position has no next token). dlogits[t] = (softmax(logits[t]) - onehot(tokens[t+1])) / N
+// times the forward's logitScale chain factor (the forward divides the raw logits by logitScale when it is
+// nonzero), then the m.head backward, then the outNorm RMSNorm backward whose PRE-norm row is the last layer's
+// hOut[t]. Then the layer loop down to l = 0: TrainFfnHalfBackward per position, then ONE TrainAttnSeqBackward
+// per layer over all positions; the attn half's dx becomes layer l-1's dIn, and l = 0's dIn (w.r.t. the
+// embeddings) is dropped. Only LoRA slot grads are accumulated; the caller pre-sizes
+// grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when any layer carries
+// qNorm/kNorm (TrainAttnSeqBackward has no backward path for those, so every layer is checked up front).
+// N == 0 returns true with grads untouched.
+bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads) {
+    if (grads == nullptr || !c.ok || tokens.empty() || tokens.size() != c.T || mask.size() != tokens.size()) return false;
+    const uint32_t T = static_cast<uint32_t>(tokens.size());
+    const uint32_t H = m.hidden;
+    const uint32_t V = m.vocab;
+    for (uint32_t l = 0; l < m.nLayers; ++l) {
+        if (!m.layers[l].qNorm.empty() || !m.layers[l].kNorm.empty()) return false;
+    }
+    uint32_t N = 0;
+    for (uint32_t t = 0; t < T; ++t) {
+        if (mask[t] != 0 && t + 1 < T) ++N;
+    }
+    if (N == 0) return true;
+
+    // Head backward, one position at a time: dxh zeroed then accumulated by TrainMatVecGradT, and the outNorm
+    // backward accumulates into the dIn row (the gradient w.r.t. the last layer's output hOut[t]).
+    const float scaleFac = (m.logitScale != 0.0f) ? (1.0f / m.logitScale) : 1.0f;
+    std::vector<float> dIn(static_cast<size_t>(T) * H, 0.0f);
+    std::vector<float> p(V), dl(V), dxh(H);
+    for (uint32_t t = 0; t < T; ++t) {
+        std::fill(dxh.begin(), dxh.end(), 0.0f);
+        if (mask[t] != 0 && t + 1 < T) {
+            const float* lg = c.logits.data() + static_cast<size_t>(t) * V;
+            for (uint32_t v = 0; v < V; ++v) p[v] = lg[v];
+            Llm_Softmax(p.data(), V);
+            const uint32_t target = static_cast<uint32_t>(tokens[t + 1]);
+            for (uint32_t v = 0; v < V; ++v) {
+                const float ind = (v == target) ? 1.0f : 0.0f;
+                dl[v] = ((p[v] - ind) / static_cast<float>(N)) * scaleFac;
+            }
+            TrainMatVecGradT(m.head, dl.data(), dxh.data());
+        }
+        TrainRmsNormGrad(c.layers[m.nLayers - 1].hOut.data() + static_cast<size_t>(t) * H, m.outNorm.data(), H, m.eps, dxh.data(), dIn.data() + static_cast<size_t>(t) * H, nullptr);
+    }
+
+    // Layer loop, last layer first. dhAttn (the FFN half's dx rows) and dNext (the attn half's dx, zeroed by the
+    // caller because TrainAttnSeqBackward accumulates) are per-layer scratch; dNext becomes dIn for layer l-1.
+    std::vector<float> dhAttn(static_cast<size_t>(T) * H, 0.0f);
+    std::vector<float> dNext(static_cast<size_t>(T) * H, 0.0f);
+    for (uint32_t l = m.nLayers; l-- > 0; ) {
+        const LlmTrainLayerCache& lc = c.layers[l];
+        std::fill(dhAttn.begin(), dhAttn.end(), 0.0f);
+        for (uint32_t t = 0; t < T; ++t) {
+            TrainFfnHalfBackward(m, st, l, lc, t, dIn.data() + static_cast<size_t>(t) * H, dhAttn.data() + static_cast<size_t>(t) * H, grads);
+        }
+        std::fill(dNext.begin(), dNext.end(), 0.0f);
+        const float* hIn = (l == 0) ? c.emb.data() : c.layers[l - 1].hOut.data();
+        // Cannot fail here: TrainAttnSeqBackward only refuses on qNorm/kNorm, checked for every layer up front.
+        if (!TrainAttnSeqBackward(m, st, l, lc, hIn, dhAttn.data(), dNext.data(), grads)) return false;
+        dIn.swap(dNext);
+    }
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3205): the loss and the optimizer step against hand-computed values ----
 #include <gtest/gtest.h>
