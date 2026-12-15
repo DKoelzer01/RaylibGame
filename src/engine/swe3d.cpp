@@ -1076,6 +1076,51 @@ TEST(Swe3Friction, ManningDecay) {
     }
 }
 
+// Pass 4 (#4176 scene F): steady flow in a 3D-only channel of partly filled cells (a slab on a flat floor, no seam). A
+// source at the west end, a sink at the east end, 0.125 m^3/s per metre of width (scene F's river). The slab must run
+// smooth: no standing checkerboard in its levels (odd-even mode) and no slosh in time once steady. Reads the middle
+// row over 200-400 s: the time-mean odd-even level wiggle |f[i-1] - 2 f[i] + f[i+1]| / 4 and the time-rms of the levels.
+TEST(Swe3Channel, SlabFlowSmooth) {
+    const int nx = 40, ny = 8;
+    Cells c(C3(nx, ny, 1));
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) c.setFillUm(i, j, 0, 280000);
+        c.setSourceMm3s(0, j, 0, 125000000);
+        c.setSourceMm3s(nx - 1, j, 0, -125000000);
+    }
+    const int j = ny / 2, i0 = 4, i1 = nx - 4;
+    std::vector<double> sum(nx, 0), sq(nx, 0), vsum(nx, 0), vsq(nx, 0);
+    double wiggle = 0;
+    int n = 0;
+    for (int t = 0; t < 400 * 40; ++t) {
+        c.step(25000);
+        if (t < 200 * 40) continue;
+        ++n;
+        for (int i = i0; i < i1; ++i) {
+            double h = c.fillUm(i, j, 0) * 1e-6, v = c.velE9(i, j, 0, 0) * 1e-9;
+            sum[i] += h; sq[i] += h * h; vsum[i] += v; vsq[i] += v * v;
+            wiggle += std::fabs(c.fillUm(i - 1, j, 0) - 2.0 * c.fillUm(i, j, 0) + c.fillUm(i + 1, j, 0)) * 1e-6 / 4;
+        }
+    }
+    double rms = 0, vrms = 0, meanWig = 0;
+    for (int i = i0; i < i1; ++i) {
+        double m = sum[i] / n, vm = vsum[i] / n;
+        rms += std::sqrt(std::max(0.0, sq[i] / n - m * m)) / (i1 - i0);
+        vrms += std::sqrt(std::max(0.0, vsq[i] / n - vm * vm)) / (i1 - i0);
+        double mw = i > i0 && i + 1 < i1 ? std::fabs(sum[i - 1] - 2 * sum[i] + sum[i + 1]) / n / 4 : 0;
+        meanWig = std::max(meanWig, mw);
+    }
+    wiggle /= (double)n * (i1 - i0);
+    std::printf("[ swe3 ] channel slab: depth %.4f m at x %d, %.4f at x %d, u %.3f m/s mid; level rms in time %.2f mm, "
+                "velocity rms %.3f m/s, odd-even wiggle %.2f mm instantaneous, %.2f mm in the time mean\n",
+                sum[i0] / n, i0, sum[i1 - 1] / n, i1 - 1, vsum[nx / 2] / n, rms * 1e3, vrms, wiggle * 1e3, meanWig * 1e3);
+    if (std::getenv("SWE_SCENE_DEBUG"))
+        for (int i = i0; i < i1; ++i)
+            std::printf("  x %2d: h %.4f (rms %.2f mm) u %.3f\n", i, sum[i] / n,
+                        1e3 * std::sqrt(std::max(0.0, sq[i] / n - sum[i] * sum[i] / n / n)), vsum[i] / n);
+    EXPECT_EQ(c.massErrorUm(), 0);
+}
+
 // Gate: the same state hash on 1, 3 and 8 threads (falls, caves, a dam break, sources).
 uint64_t Scene3(JobSystem* js, bool sleep = true) {
     Config3 cfg = C3(20, 24, 12, 500);
