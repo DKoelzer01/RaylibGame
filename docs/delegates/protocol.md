@@ -9,7 +9,8 @@ headings below, so a script can check them.
 
 ## Rules at a glance
 
-One rule per topic, decision first, **default** in bold; these rules are the only place the numbers live.
+One rule per topic, decision first, **default** in bold. The numbers live in `docs/rules/limits.json` (#4510): these
+rules state them, and CI fails when they disagree with it.
 
 1. Tests: every chunk names its tests (`TEST(Suite, Name)`, `SCENARIO("area/name")`) and `test_cmd`
    selects only those (`--gtest_filter=Suite.Name*`). must_fail_on_base: bug fix (tests use existing
@@ -32,7 +33,8 @@ One rule per topic, decision first, **default** in bold; these rules are the onl
    A run with no batch: `kb_propose` only. Only facts true on staging or develop; a card names where a
    value lives, never the value, never "as of <date>" states.
 7. Spec size: a chunk spec is at most **2,500 characters**, at most 3 files (1-2 is usual), one test
-   filter, a diff of about 100 lines. Over 2,500 splits the chunk; 6,000 is refused.
+   filter, a diff of about 100 lines (code_worker refuses over 300). Over 2,500 characters splits the chunk; 6,000
+   is refused.
 8. Files: a chunk may change only the files in its job `files`; a split part's `## Owns` is the union
    of its chunks' files, no file in two parts. An unlisted file means escalate (rule 2).
 
@@ -44,7 +46,7 @@ picks the Qwen4, #3108).
 ```
 # Task: <one line>
 issue: #N (<title>)            area: <kb area>           base: staging
-kind: build                    budget: 3
+kind: build                    budget: 3                 reviewer: <session or lane that reads every diff>
 ## Goal
 What must be true when the task is done, in the user's terms. One behaviour per task.
 ## Known
@@ -63,7 +65,8 @@ Add a `kind:` line under `issue:` (no line = `build`; history in docs/delegates/
 | build | as given | the default flow (section 2): read the pinned code, write the spec chunks (rule 7), run `spec_lint`, queue ONE batch (rule 3). |
 | investigate | as given | a `build` whose Goal is a question: reads the code, may queue probe or scenario jobs, reports findings with `file:line` evidence and a ready-to-send `build` envelope for the fix. |
 | spec | 0 | design questions only: writes `out/spec.md`, queues nothing. |
-| review | 0 | Known names the batch or job ids; reads every diff and test result; reports one verdict per job under Done (`<job id> ok \| nit \| wrong \| unsure: <file:line> <why>`) plus the spec change that would fix a `wrong`. Queues nothing. |
+| direct | 1 change | trial (user 2026-12-15, coordinator-6, one week): needs `## Owns` (1-2 files) and `## Test` (the command that must pass). The delegate edits its Owns files itself, tests them with `direct_test` (a container build and test, no model; at most 5 tries, about 100 changed lines), and reports `status: ready` with the commit. No specs, no batch; the reviewer applies it with `apply_batch(<run name>)`. |
+| review | 0 | Known names the batch or job ids; reads every diff and test result; reports one verdict per job under Done (`<job id> ok \| nit \| wrong \| unsure: <file:line> <why>`; the code reads `unclear` as `unsure` until 2026-12-22) plus the spec change that would fix a `wrong`. Queues nothing. |
 | triage | 0 | Known names the CI run id or failing test and the branch; reads the summary and tools/ci/known_failures.txt; reports per failure known (#N) or new with the likely cause, and a ready-to-send `build` envelope under Escalations. Queues nothing. |
 
 An envelope covers about 3 source files and one behaviour (two diagnose-and-fix items at most); a new

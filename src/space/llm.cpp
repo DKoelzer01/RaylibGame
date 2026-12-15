@@ -714,10 +714,16 @@ bool Llm_WeightsStatus(std::string* out) {
     AiManifest m;
     std::string err;
     if (!AiManifest_Parse(text, m, err)) { *out = "weights: " + err; return false; }
+    const AiManifestEntry* baseE = AiManifest_Base(m);
+    // #3213: the base entry names the file the loader reads; a missing base file turns the model off
+    // (scripted fallback), so say so explicitly instead of the generic Verify line.
+    if (baseE != nullptr) {
+        std::ifstream bf(std::string("models/") + baseE->path);
+        if (!bf.good()) { *out = "base weights missing: " + baseE->path + "; model off, scripted fallback"; return false; }
+    }
     AiManifest core;
     for (const AiManifestEntry& entry : m.entries) if (entry.kind != "adapter") core.entries.push_back(entry);
     if (!AiManifest_Verify("models", core, err)) { *out = "weights: " + err; return false; }
-    const AiManifestEntry* baseE = AiManifest_Base(m);
     bool baseFilePresent = false;
     if (baseE != nullptr) { std::ifstream bf(std::string("models/") + baseE->path); baseFilePresent = bf.good(); }
     const std::string ie = WeightsInstallError(kReleaseBuild, WeightsBypass(), true, baseE != nullptr, baseFilePresent);
@@ -1113,6 +1119,27 @@ TEST(Llm, WeightsStatusNoneWhenEmpty) {
 #else
     rmdir("models");
 #endif
+}
+
+// #3213: a manifest whose base entry names a missing file must say so; the model is off, scripted fallback.
+TEST(Llm, WeightsStatusMissingBaseFile) {
+    struct Cleanup { ~Cleanup() {
+        std::remove("models/manifest.txt");
+        std::remove("models/llm_engine_test.rbm");
+#ifdef _WIN32
+        _rmdir("models");
+#else
+        rmdir("models");
+#endif
+    } } cleanup;
+
+    std::string err, line;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;   // models/ + models/llm_engine_test.rbm
+    // core.rbm is named but never written; its hash is never checked because the file check comes first.
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "base core.rbm " + std::string(64, '0')));
+
+    EXPECT_FALSE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "base weights missing: core.rbm; model off, scripted fallback");
 }
 
 // #3213: the manifest's "base" entry names the base file: the loader reads that file, not the first sorted .rbm.
