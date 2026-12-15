@@ -75,6 +75,9 @@ SCENARIO("water/swe-bench-d") {
                 const Vector3 dn = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(d, Vector3DotProduct(h.down, d))));
                 const Vector3 sd = Vector3Normalize(Vector3CrossProduct(d, dn));
                 const float bank = std::min(pf->elevation(off(d, sd, h.halfWidth + 15.0f)), pf->elevation(off(d, sd, -h.halfWidth - 15.0f)));
+                // a gentle reach, as --test-dam (#729): the generated level 12 m up and down the river within 0.6 m
+                const PlanetField::WaterSource wsU = pf->waterSourceAt(off(d, dn, -12.0f)), wsD = pf->waterSourceAt(off(d, dn, 12.0f));
+                if (wsU.kind != 1 || wsD.kind != 1 || wsU.level - wsD.level > 0.6f) continue;
                 if (bank < ws.level + 1.2f) { if (dist < bestPerched) { bestPerched = dist; dirP = d; hitP = h; } continue; }
                 best = dist; dir = d; hit = h;
             }
@@ -105,12 +108,12 @@ SCENARIO("water/swe-bench-d") {
             B.f.levelUm[k] = lvl[k] > -1e29 ? (int32_t)std::clamp(std::llround((lvl[k] - B.datumM) * 1e6), 0LL, (long long)INT32_MAX - 1)
                                              : swe::ReachField::kDryLevel;
         }
-        B.f.slope = std::max(1e-4f, hit.slope);
+        B.f.slope = std::clamp(hit.slope, 1e-4f, 0.01f); // the link's mean fall (its 200 m), held to a river's range
         // the discharge: Manning over a parabolic channel (mean depth 2/3 of the centre's), n 0.03
         B.f.qM3s = 2.0 * hit.halfWidth * std::pow(hit.depth * 2.0 / 3.0, 5.0 / 3.0) * std::sqrt(B.f.slope) / 0.03;
         c.note(TextFormat("reach: river %.0f m from the start (%s), level %.2f m, half-width %.1f m, depth %.1f m, slope %.5f, "
                           "q %.2f m^3/s; %d of %d columns wet at the start; datum %.1f m", B.distM, valley ? "in a valley" : "perched: no valley river within 8 km",
-                          hit.level, hit.halfWidth, hit.depth, B.f.slope, B.f.qM3s, wet, kN * kN, B.datumM));
+                          hit.level, hit.halfWidth, hit.depth, hit.slope, B.f.qM3s, wet, kN * kN, B.datumM));
         return true;
     });
     s.step("A: the pop over 2 s", 60.0, [](ScenarioCtx& c) {
@@ -121,6 +124,19 @@ SCENARIO("water/swe-bench-d") {
         std::vector<int64_t> inner = B.eta0;
         for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) if (i < 25 || i >= kN - 25) inner[(size_t)j * kN + i] = INT64_MIN;
         B.pop = swe::MaxSurfaceChangeUm(*B.a, inner);
+        int wi = -1, wj = -1, n1 = 0, wetNow = 0; // where, and how many inner columns moved over 1 cm
+        for (int j = 0; j < kN; ++j)
+            for (int i = 25; i < kN - 25; ++i) {
+                const int64_t e0 = inner[(size_t)j * kN + i];
+                if (B.a->depthUm(i, j) > 0) ++wetNow;
+                if (e0 == INT64_MIN || B.a->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(B.a->surfaceUm(i, j) - e0);
+                if (d > 10000) ++n1;
+                if (d == B.pop) { wi = i; wj = j; }
+            }
+        if (wi >= 0)
+            c.note(TextFormat("A pop: worst at column (%d, %d): %.3f -> %.3f m (bed %.3f); %d inner columns moved over 1 cm, %d wet",
+                              wi, wj, B.eta0[(size_t)wj * kN + wi] * 1e-6, B.a->surfaceUm(wi, wj) * 1e-6, B.a->bedUm(wi, wj) * 1e-6, n1, wetNow));
         B.a.reset();
         return true;
     });

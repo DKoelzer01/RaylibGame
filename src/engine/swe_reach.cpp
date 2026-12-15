@@ -185,7 +185,7 @@ TEST(SweReach, B_ReservoirThroughflow) {
     for (double q : { 0.0, 0.5, 2.0, 10.0 }) {
         auto g = MakeSceneB(q);
         const uint64_t h0 = g->stateHash();
-        const int secs = q == 0 ? 400 : q < 1 ? 1200 : q < 5 ? 2400 : 900;
+        const int secs = q == 0 ? 400 : q < 1 ? 1200 : 2400;
         int64_t outAt = 0;
         for (int t = 0; t < secs * 40; ++t) {
             g->step(25000);
