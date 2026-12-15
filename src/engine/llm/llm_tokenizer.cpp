@@ -1017,4 +1017,17 @@ TEST(TokGolden, EncodeMatches) {
         }
     }
 }
+
+TEST(TokGolden, DecodeRoundTrip) {
+    GoldenFile g;
+    if (!GoldenLoad(&g)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
+    if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
+    if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
+        GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
+    std::vector<uint8_t> u8(g.types.begin(), g.types.end());
+    LlmTokenizer t; std::string err;
+    ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
+    for (size_t i = 0; i < g.entries.size(); ++i)
+        EXPECT_EQ(Tok_Decode(t, g.entries[i].second), g.entries[i].first) << "entry " << i;
+}
 #endif // RAYLIBGAME_UNIT_TESTS
