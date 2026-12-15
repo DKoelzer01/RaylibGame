@@ -657,7 +657,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
                         const LlmAdapter* ad, std::shared_ptr<const LlmKvPrefix> prefix,
-                        const std::function<void(uint32_t)>* onToken) {
+                        const std::function<void(uint32_t)>* onToken, const std::atomic<bool>* cancel) {
     out->clear();
     if (finished != nullptr) *finished = false;
     const uint32_t cap = static_cast<uint32_t>(std::min(m.ctx, 4096u));
@@ -682,12 +682,13 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     // Batched prefill of the whole prompt: bit-identical to the token-by-token loop it replaces
     // (LlmForward.PrefillEqualsTokenByToken), starts at kv->len so a prefix's positions are kept, and
     // runs the head matmul once for the last token's logits instead of once per prompt token.
-    if (!Llm_ForwardPrefill(m, path, &kv, prompt, &logits, ad, nullptr, pool)) return false;
+    if (!Llm_ForwardPrefill(m, path, &kv, prompt, &logits, ad, cancel, pool)) return false;
 
     std::vector<int> set;
     Gram_Start(g, &set);
     std::vector<uint8_t> allowed;
     for (uint32_t i = 0; i < maxNew; ++i) {
+        if (cancel != nullptr && cancel->load()) return false;  // cancelled: out stays cleared, *finished stays false
         const auto maskBegin = std::chrono::steady_clock::now();
         GMask_Compute(g, trie, set, &allowed);
         const auto maskEnd = std::chrono::steady_clock::now();
@@ -707,7 +708,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         out->push_back(next);
         if (onToken != nullptr) (*onToken)(static_cast<uint32_t>(next));
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, nullptr, pool)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, cancel, pool)) return false;
     }
     return true;
 }
