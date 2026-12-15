@@ -1068,7 +1068,7 @@ TEST(Llm, PartialStreamsFromEngineBackend) {
     EXPECT_TRUE(fired);
     ASSERT_EQ(status, LlmStatus::Ok);
     EXPECT_NE(text.find("scripted reply"), 0u) << text << " last engine error: " << Llm_LastEngineError();
-    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+    for (const std::string& p : partials) EXPECT_EQ(text.compare(0, p.size(), p), 0) << p;
     EXPECT_TRUE(g_pending.empty());
 }
 
@@ -1178,7 +1178,7 @@ TEST(Llm, WarmUpThenRequestStillCompletes) {
     ASSERT_EQ(status, LlmStatus::Ok);
     EXPECT_FALSE(text.empty()) << text;
     EXPECT_NE(text.find("scripted reply"), 0u) << text << " last engine error: " << Llm_LastEngineError();
-    for (const std::string& p : partials) EXPECT_EQ(p.compare(0, p.size(), text), 0) << p;
+    for (const std::string& p : partials) EXPECT_EQ(text.compare(0, p.size(), p), 0) << p;
 }
 
 // Two warm-ups must not race each other into a crash; the model still loads.
