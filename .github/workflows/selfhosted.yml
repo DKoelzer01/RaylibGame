@@ -330,6 +330,11 @@ jobs:
           if [ $any = 1 ] && ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
             echo "::error::extra scenarios (tag: or all) produced no result lines"; miss=1
           fi
+          if ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
+            echo "::error::extra_scenarios: no scenario matches '$EXTRA' on this branch"
+            echo "- extra_scenarios: no scenario matches '$EXTRA' on this branch" >> "$GITHUB_STEP_SUMMARY"
+            miss=1
+          fi
           # --scenario-keep keeps a PASS run's capture; the runner is on deweyserver, so the share is local
           media="/mnt/storage/files/claude-media/raylib-captures/$(date -u +%F)/extra"
           if mkdir -p "$media" 2>/dev/null; then
