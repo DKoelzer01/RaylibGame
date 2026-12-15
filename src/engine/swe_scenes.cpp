@@ -956,6 +956,16 @@ TEST(SweScenesAuto, G_TwoStoreyFlood) {
                       h->boxY(b) + h->cells(b)->ny() >= 20;
         }
         if (t > 240 * 40) { outSum += outsideMean(); upSum += AutoLevel(*h, 18, 16) * 1e-6; ++nAvg; }
+        if (std::getenv("SWE_SCENE_DEBUG") && t % 400 == 0) {          // the boxes and the triggered tiles every 10 s
+            std::printf("  G %3d s:", t / 40);
+            for (int b = 0; b < h->boxCount(); ++b)
+                std::printf(" [x %d..%d y %d..%d]", h->boxX(b), h->boxX(b) + h->cells(b)->nx() - 1, h->boxY(b),
+                            h->boxY(b) + h->cells(b)->ny() - 1);
+            std::printf(" |");
+            for (int q = 0; q < h->mask.tileCount(); ++q)
+                if (h->mask.why(q)) std::printf(" %d,%d:%02x", q % h->mask.tilesX(), q / h->mask.tilesX(), h->mask.why(q));
+            std::printf("\n");
+        }
     }, 20, 15);
     PrintAuto(*h, "G", first);
     const double out = nAvg ? outSum / nAvg : 0, upper = nAvg ? upSum / nAvg : 0;
