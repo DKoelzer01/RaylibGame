@@ -1613,3 +1613,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
   interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
   store and neighbour iteration.
+
+## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
+- **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
+  review marked "wrong", unless it is called with override=<reason>. The reason is logged, and the PR body states it
+  ("Local review override: <chunk>: <reason>"), so the Claude reviewer has to answer the flag in writing. Why: in the
+  48 h before this ruling, 39 of 49 batches flagged "wrong" were applied anyway and 17 merged, some with real defects.
+  False alarms, such as a line-wrap difference, cost one override sentence.
