@@ -65,6 +65,8 @@ struct ColumnProbe {
     int32_t vzMaxMmS = 0;       // largest |vertical speed| of the column's water (3D; 0 in 2D)
     bool airborne = false;      // unsupported water (3D)
     bool hidden = false;        // water a 2D column cannot hold: below the bed (a cave), or not one run from the bed
+    bool source = false;        // a bed-level source: its pile-up is a boundary condition, not a surface (no K1/K2;
+                                // a pour from height is E3, slice C)
     int64_t surfUm() const { return bedUm + depthUm; }
 };
 

@@ -78,8 +78,8 @@ TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P) {
 
     // ---- faces: K1, G2, K2 and the per-face demote conditions ----
     auto face = [&](const ColumnProbe& a, const ColumnProbe& b, int64_t ua, int64_t ub, int ta, int tb) {
-        const bool wa = a.depthUm >= cfg.wetUm, wb = b.depthUm >= cfg.wetUm;
-        if (wa && wb) {
+        const bool wa = a.depthUm >= cfg.wetUm, wb = b.depthUm >= cfg.wetUm, src = a.source || b.source;
+        if (wa && wb && !src) {
             const int64_t de = Abs64(a.surfUm() - b.surfUm());
             if (de * 1000 > (int64_t)cfg.slopePermille * dxUm && std::max(a.depthUm, b.depthUm) >= cfg.minDepthUm)
                 k1face[ta] = k1face[tb] = 1;
@@ -97,7 +97,7 @@ TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P) {
             (__int128)uu * uu * 2 * db * 100 > (__int128)981 * cfg.throwPermilleDx * cfg.throwPermilleDx * cfg.cellMm * cfg.cellMm) {
             whyV[ta] |= WhyG2; whyV[tb] |= WhyG2;
         }
-        if (dn.depthUm >= cfg.wetUm) {
+        if (dn.depthUm >= cfg.wetUm && !src) {
             const int64_t dh = dn.depthUm - up.depthUm;
             if (dh > cfg.jumpDhUm && FrAbove(uu, up.depthUm, cfg.jumpFrPermille) &&
                 std::max(up.depthUm, dn.depthUm) >= cfg.minDepthUm) {
@@ -297,6 +297,7 @@ ColumnProbe Hybrid::probe(int i, int j) const {
     const int kb = terr.groundK(i, j), kl = terr.lidK(i, j);
     p.bedUm = bed2[(size_t)j * g.nx() + i];
     p.lidUm = kl < terr.nz ? kl * cap : INT64_MAX;
+    for (const Src& q : srcs) p.source |= q.i == i && q.j == j && q.rate > 0;
     if (!box.in(i, j)) {
         p.depthUm = g.depthUm(i, j);
         p.uMmS = g.velXMmS(i, j);
