@@ -9,6 +9,8 @@
 #include "player.h"
 #include "world.h"
 #include "swe3d.h"
+#include "ipbf_solver.h"
+#include "jobsystem.h"
 #include "swe_scenes.h"
 #include "swedbg.h"
 #include <raymath.h>
@@ -251,9 +253,92 @@ void DefineSlosh(ScenarioDef& s, char id) {
 }
 } // namespace
 
+// water/swe-debug-e-ipbf (#4210 pass e): scene E with the box drawn as IPBF particles (Ipbf::SceneE: the same box
+// geometry, the river's 3 m^3/s in over the cliff, the pool held by a sill at 1 m) instead of the S0 cells. The 2D grid
+// around it is S0's coupled scene E as in water/swe-debug-e (its box steps but is not drawn). 30 s of sim (the solver
+// costs about 15 ms a 1/60 s step on 4 threads) over 300 frames, the camera as swe-debug-e's. Gates: the particle count
+// is exact (added - removed == count), the jet falls (a particle faster than 8 m/s downward), the pool holds.
+struct IpbfRun {
+    std::unique_ptr<Ipbf::SceneE> e;
+    std::unique_ptr<JobSystem> js;
+    int64_t simUs = 0, ipbfUs = 0;
+    int countErr = 0;
+    float fastest = 0;
+} P;
+
+void DefineIpbfE(ScenarioDef& s) {
+    s.tags = { "water", "visual" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "3", "--frames", "100" };
+    s.timeout = 300.0;
+    s.needsRender = true;
+    s.env = { { "RAYLIBGAME_SWE_DEBUG", "1" } };
+    s.step("place scene E and its IPBF box", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        S = State{};
+        P = IpbfRun{};
+        S.sc = swe::MakeScene('E');
+        P.e = std::make_unique<Ipbf::SceneE>();
+        P.js = std::make_unique<JobSystem>(3);
+        P.e->s.setJobs(P.js.get());
+        S.feet = c.body->toLocalD(player.position).toFloat();
+        S.up = Vector3Normalize(S.feet);
+        S.ticks = 30 * 40;
+        S.perFrame = (S.ticks + kFrames - 1) / kFrames;
+        swedbg::Load(&S.sc->g);
+        swedbg::Load3D(nullptr, 0, 0);
+        swedbg::LoadParticles(&P.e->s, S.sc->ox, S.sc->oy, S.sc->c.floorUm(0) * 1e-6f);
+        swedbg::SetSeamOverlay(false);
+        swedbg::Place(Vector3Add(S.feet, Vector3Scale(S.up, 3.0f)), S.up, &S.place);
+        swedbg::Step(0);
+        c.note(TextFormat("IPBF scene E: %d particles at the start; 30 s in %d ticks, %d per frame", P.e->s.count(), S.ticks, S.perFrame));
+        c.cue();
+        return true;
+    });
+    s.step("run", 240.0, [](ScenarioCtx& c) {
+        swe::SceneRig& sc = *S.sc;
+        const float dx = sc.g.config().cellMm * 1e-3f;
+        const float bw = sc.c.nx() * dx, bh = sc.c.ny() * dx, top = sc.c.floorUm(sc.c.nz()) * 1e-6f;
+        const float D = std::max(14.0f, std::max({ bw, bh, top - sc.c.floorUm(0) * 1e-6f }) * 1.9f + 8.0f);
+        const Vector3 mid{ sc.ox * dx + bw * 0.5f, sc.oy * dx + bh * 0.5f, top * 0.4f };
+        const Vector3 eye{ mid.x + 0.6f * D, mid.y - 0.8f * D, mid.z + 0.55f * D };
+        c.camera(Vector3Transform(eye, S.place), Vector3Transform(mid, S.place), S.up);
+        c.waitingFor("30 s of sim");
+        for (int q = 0; q < S.perFrame && S.tick < S.ticks; ++q, ++S.tick) {
+            swe::SceneEvents(sc, 'E', S.tick);
+            sc.s.step(25000);
+            P.simUs += 25000;
+            while (P.ipbfUs < P.simUs) {
+                P.e->step();
+                P.ipbfUs += (int64_t)std::lround(Ipbf::kDt * 1e6);
+                if (P.e->s.added() - P.e->s.removed() != P.e->s.count()) ++P.countErr;
+            }
+        }
+        for (const Ipbf::Vec3& v : P.e->s.velocities()) P.fastest = std::max(P.fastest, -v.z);
+        swedbg::Step(25000);
+        return S.tick >= S.ticks;
+    });
+    s.step("report", 10.0, [](ScenarioCtx& c) {
+        int pool = 0;
+        for (const Ipbf::Vec3& p : P.e->s.positions()) pool += p.x >= 3.f && p.z < 2.f;
+        c.note(TextFormat("IPBF scene E after 30 s: %d particles (added %lld, removed %lld), %d in the pool below 2 m, fastest fall %.2f m/s",
+                          P.e->s.count(), (long long)P.e->s.added(), (long long)P.e->s.removed(), pool, P.fastest));
+        c.check("RAYLIBGAME_SWE_DEBUG is on", swedbg::Active());
+        c.eq("steps where added - removed != count", (double)P.countErr, 0.0);
+        c.eq("the view's particle cubes equal the particles", (double)swedbg::View().particles.size(), (double)P.e->s.count());
+        c.gt("the jet's fastest downward speed (m/s)", P.fastest, 8.0);
+        c.gt("particles in the pool below 2 m (the 1 m start: 3840)", (double)pool, 3000.0);
+        swedbg::LoadParticles(nullptr, 0, 0, 0.f);
+        P = IpbfRun{};
+        return true;
+    });
+}
+
 SCENARIO("water/swe-slosh-e") { DefineSlosh(s, 'E'); }
 SCENARIO("water/swe-slosh-f") { DefineSlosh(s, 'F'); }
 SCENARIO("water/swe-debug-e") { Define(s, 'E'); }
+SCENARIO("water/swe-debug-e-ipbf") { DefineIpbfE(s); }
 SCENARIO("water/swe-debug-f") { Define(s, 'F'); }
 SCENARIO("water/swe-debug-g") { Define(s, 'G'); }
 SCENARIO("water/swe-debug-h") { Define(s, 'H'); }

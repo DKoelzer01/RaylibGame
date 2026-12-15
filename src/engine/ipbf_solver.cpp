@@ -229,6 +229,34 @@ void Solver::step() {
     x_.resize(w); v_.resize(w); rho_.resize(w);
 }
 
+Domain SceneE::Make() {
+    Domain d;
+    d.nx = 8; d.ny = 12; d.nz = 14;
+    d.solid.assign((size_t)8 * 12 * 14, 0);
+    for (int k = 0; k < 10; ++k)
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 3; ++i) d.solid[((size_t)k * 12 + j) * 8 + i] = 1;
+    d.xMaxOpenAboveZ = 1.0f;
+    return d;
+}
+
+SceneE::SceneE() : s(Make()) {
+    for (float z = kSpacing / 2; z < 1.f; z += kSpacing) // the pool full to the sill: x 3..8, the whole width, 0..1 m
+        for (float y = kSpacing / 2; y < 12.f; y += kSpacing)
+            for (float x = 3.f + kSpacing / 2; x < 8.f; x += kSpacing) s.add({ x, y, z }, { 0, 0, 0 });
+}
+
+void SceneE::step() {
+    // 3 m^3/s in 1/64 m^3 particles, a sheet one particle deep at 1 m/s over the 12 m width (48 slots)
+    acc += 3.0 * kDt / (kSpacing * kSpacing * kSpacing);
+    while (acc >= 1.0) {
+        acc -= 1.0;
+        s.add({ kSpacing / 2, (slot + 0.5f) * kSpacing, 10.f + kSpacing / 2 }, { 1.f, 0, 0 });
+        slot = (slot + 1) % 48;
+    }
+    s.step();
+}
+
 uint64_t Solver::hash() const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* p, size_t n) {

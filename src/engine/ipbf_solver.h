@@ -89,4 +89,17 @@ private:
     int64_t added_ = 0, removed_ = 0;
 };
 
+// Scene E's box (swe_scenes.cpp: x 20..27 of the 2D grid, 8 x 12 x 14 m): rock below 10 m for its first 3 columns, a
+// 10 m drop, the pool. The river comes in over the cliff top at the west face (3 m^3/s over 12 m, as S0's 2D river
+// brings it); the 2D pool east of the box is stood in for by a sill: the east face is open above 1 m. Shared by the
+// head-to-head test (ipbf_solver_test.cpp) and the debug view's scenario water/swe-debug-e-ipbf (pass e).
+struct SceneE {
+    Solver s;
+    double acc = 0;
+    int slot = 0;
+    static Domain Make();
+    SceneE();
+    void step(); // the inflow for one dt, then the solver step
+};
+
 } // namespace Ipbf

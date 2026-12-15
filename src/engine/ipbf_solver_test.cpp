@@ -35,35 +35,6 @@ float MeanZ(const Solver& s) {
     return s.count() ? (float)(z / s.count()) : 0.f;
 }
 
-// Scene E's box (swe_scenes.cpp: x 20..27 of the 2D grid, 8 x 12 x 14 m): rock below 10 m for its first 3 columns,
-// a 10 m drop, the pool. The river comes in over the cliff top at the west face (3 m^3/s over 12 m, as S0's 2D river
-// brings it); the 2D pool east of the box is stood in for by a sill: the east face is open above 1 m.
-struct SceneE {
-    Solver s;
-    double acc = 0;
-    int slot = 0;
-    static Domain Make() {
-        Domain d = Tank(8, 12, 14);
-        d.solid.assign((size_t)8 * 12 * 14, 0);
-        for (int k = 0; k < 10; ++k)
-            for (int j = 0; j < 12; ++j)
-                for (int i = 0; i < 3; ++i) d.solid[((size_t)k * 12 + j) * 8 + i] = 1;
-        d.xMaxOpenAboveZ = 1.0f;
-        return d;
-    }
-    SceneE() : s(Make()) { Fill(s, 3, 8, 0, 12, 0, 1); }
-    void step() {
-        // 3 m^3/s in 1/64 m^3 particles, a sheet one particle deep at 1 m/s over the 12 m width (48 slots)
-        acc += 3.0 * kDt / (kSpacing * kSpacing * kSpacing);
-        while (acc >= 1.0) {
-            acc -= 1.0;
-            s.add({ kSpacing / 2, (slot + 0.5f) * kSpacing, 10.f + kSpacing / 2 }, { 1.f, 0, 0 });
-            slot = (slot + 1) % 48;
-        }
-        s.step();
-    }
-};
-
 double MsPerStep(SceneE& e, JobSystem* js, int steps) {
     e.s.setJobs(js);
     const auto t0 = std::chrono::steady_clock::now();
