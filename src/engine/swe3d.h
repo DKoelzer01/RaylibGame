@@ -142,6 +142,10 @@ public:
     int externalCount() const { return (int)exts.size(); }
     int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box
     int64_t portSpeedE9(int port) const { return ports[port].u; }         // + into the box, 1e-9 m/s
+    // Where a port is: its box cell and the face of that cell (the debug view's seam overlay, swedbg.h)
+    void portFace(int port, int* i, int* j, int* k, PortDir* dir) const {
+        const Port& q = ports[port]; *i = q.i; *j = q.j; *k = q.k; *dir = q.dir;
+    }
     int64_t externalNetUm(int ext) const { return exts[ext].net; }        // last substep, + into the box
     int64_t externalTotalUm(int ext) const { return exts[ext].total; }    // since set-up, + into the box
     // Last substep: horizontal momentum (axis 0 = x, 1 = y) the water that left the box carried out to this external,
