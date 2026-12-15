@@ -35,13 +35,13 @@ through). Every other rule here applies. A local model knows less and guesses mo
 ## Coordinator lanes (user, 2026-12-11; server side live since the 08:00 UTC MCP restart)
 
 - **Shape:** one **planner** (Opus, lane `planner`): plans across workstreams, splits work into tasks, does the hard
-  reviews (architecture, risky diffs, escalations), and is mostly idle. **2-4 coordinators** (Sonnet), each in one fixed
-  lane `coordinator-1`..`coordinator-4`. Everything below them (subagents, delegates, code_worker, CI, the ledger, the wake
+  reviews (architecture, risky diffs, escalations), and is mostly idle. **Topic lanes** (Sonnet), each in one fixed
+  lane: `coordinator-5`..`coordinator-22` by topic (lanes.json), plus `coordinator-3` (ML training); `coordinator-1`, `-2`
+  and `-4` are retired (roster: `docs/rules/limits.json`). Everything below them (subagents, delegates, code_worker, CI, the ledger, the wake
   service) is unchanged. The lane is the identity: wakes, the planner and the queue page address the lane, and the
-  server resolves it to the session that joined it last. Start: miplands -> coordinator-1, Pilot 2 -> coordinator-2,
-  ML training (#3433) -> coordinator-3.
-- **Start and after any compaction or `/clear`:** coordinators start with `claude --autocompact 200000` (this replaces
-  the 250K restart for lane sessions: the session compacts in place, no restart, no handoff file). Not 120000: a
+  server resolves it to the session that joined it last.
+- **Start and after any compaction or `/clear`:** headless lane sessions start with `claude --autocompact 200000` and
+  compact in place (no restart, no handoff file); interactive or tmux sessions (the Planner, Infra) restart at 250K. Not 120000: a
   compacted session reloads about 87K tokens (CLAUDE.md, hook outputs, tools), and the trigger is the setting minus a
   reserve, so 120000 compacts again on the first turn and Claude Code stops it as "thrashing" (miplands, 2026-12-11). The first call, and
   again after every compaction or rename: `lane_join(lane="coordinator-N", name="<name others message>")`. Its result
@@ -101,7 +101,7 @@ through). Every other rule here applies. A local model knows less and guesses mo
     date from when subagents drafted specs. Now investigations go to delegates, reviews to the review slot, and
     architecture and cross-topic design stay with coordinators. A rare deep Claude design task takes a normal code
     slot. A subagent never merges, never labels `ready`, never restarts a server; it
-    opens its PR without `ready`, and its own coordinator reviews it and labels it. It waits on every delegate and
+    opens its PR without `ready`, and its lane labels it `ready` once the lane's review has passed and CI is green (a PR that touches `.github/workflows/` needs the Planner's review first). It waits on every delegate and
     code_worker job it starts, checks the `review` delegate's verdict and the Haiku gates on every diff (opening the
     flagged ones), and puts
     its results in the PR, the issue or `Z:\claude-media\notes\` (its final message is lost when it ends); delegate
@@ -132,8 +132,8 @@ through). Every other rule here applies. A local model knows less and guesses mo
     - each part keeps the envelope limits (protocol.md section 1) and its own reading cap and test.
     It edits a wrong part or rejects the plan (a new top-level envelope with what was wrong in Known; add `no-split`
     to Constraints when the pieces must land together), then queues each part with
-    `delegate_request(..., parent=<parent>)`, named `<parent>-s1`, `-s2`, ... Parts don't count toward the 3-pending
-    quota; at most 4. Each part notifies on its own when done; its batch is collected, reviewed and applied like any
+    `delegate_request(..., parent=<parent>)`, named `<parent>-s1`, `-s2`, ... Parts don't count toward the lane's
+    queue cap (6 per lane, 10 in total); at most 4. Each part notifies on its own when done; its batch is collected, reviewed and applied like any
     delegate's (one PR per part unless they share a branch by design).
   - **Review subagent model by batch (user, 2026-12-13):** step 3's review subagent is **Haiku** (`model: "haiku"`)
     when the batch is docs-only, test-only, or every chunk's `review` verdict is "ok" and every Haiku gate passed. It
