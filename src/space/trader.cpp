@@ -142,10 +142,16 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
         }
     }
 
-    if (side == "buy" && playerItems) {
+    if (side == "buy") {
+        // A buy pays the player: without the player's item map we cannot
+        // check they hold the item, so nothing may move.
+        if (!playerItems) {
+            result.reason = "player items unknown";
+            return result;
+        }
         auto it = playerItems->find(item);
         if (it == playerItems->end() || it->second < qty) {
-            result.reason = "item not in stock";
+            result.reason = "player lacks item";
             return result;
         }
     }
@@ -674,6 +680,24 @@ TEST(TraderApply, BuyRejectsPriceOutsideBand) {
     EXPECT_EQ(items["egg"], 5);
     ASSERT_NE(trader.Find("egg"), nullptr);
     EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
+TEST(TraderApply, BuyWithoutPlayerItemsRejected) {
+    TraderRecord trader = MakeRecord();
+    int64_t copper = 0;
+    TraderTradeResult r = Trader_ApplyTrade(trader, &copper, nullptr, "offer warm\nHm.\nbuy shears 1 148\n");
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.reason, "player items unknown");
+    EXPECT_EQ(copper, 0);
+    ASSERT_NE(trader.Find("shears"), nullptr);
+    EXPECT_EQ(trader.Find("shears")->stock, 4);
+    std::map<std::string, int64_t> items = { {"egg", 5} };  // no shears
+    r = Trader_ApplyTrade(trader, &copper, &items, "offer warm\nHm.\nbuy shears 1 148\n");
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.reason, "player lacks item");
+    EXPECT_EQ(copper, 0);
+    EXPECT_EQ(items["egg"], 5);
+    EXPECT_EQ(trader.Find("shears")->stock, 4);
 }
 
 namespace {
