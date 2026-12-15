@@ -24,6 +24,14 @@ status: reviewed
   `setBackgroundFrom(p)` (the preload ring, #296). `foregroundIdle()` is true when no foreground job is queued or
   running; `idle()` when nothing at all is.
 - `clearQueued()` discards jobs that have not started. The destructor drops queued jobs and waits for running ones.
+  `quiesce(maxMs)` (#2833, #1393) is the teardown drain: it closes the pool (later `submit`s are dropped), drops
+  queued jobs and waits up to `maxMs` ms for in-flight ones, returning false on timeout and logging the tags still
+  running (per-tag `runningBy` counters). Exit order: the exit paths never call `unloadWorld` - the scene is
+  destroyed at the end of main's scope (src/space/main.cpp, "scenes destroyed here") while the pool (a
+  `std::unique_ptr` in world.cpp's anonymous namespace) is destroyed only at static destruction, so main.cpp
+  drains with a bounded `WorldJobs().quiesce(...)` right after the frame loop. `unloadWorld` (SaveAndQuit to
+  menu only) keeps the pool open for the next world, with its own `clearQueued` plus a bounded wait for running
+  jobs (#270: it must never block for seconds; the budget is the millisecond constant in unloadWorld, world.cpp).
 - `ParallelParts(js, parts, fn, priority, tag)`: runs `fn(0..parts-1)` over the pool **and the calling thread**, returns
   when all are done. Safe from inside a pool job (#1671: a nested fork/join hung with one worker; the caller and helper jobs pull parts from one counter, so the caller runs whatever no worker picks up, e.g. with the only worker busy running the caller, or after `clearQueued` dropped the helpers). Parts must write
   disjoint data. The barrier is `SpinWaitBackoff` (jobsystem.h): yield up to `kBackoffYields` times, then pause-spin rounds (x86
