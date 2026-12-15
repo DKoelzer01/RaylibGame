@@ -661,6 +661,7 @@ bool Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32
 #include <gtest/gtest.h>
 #include "llm/llm_convert.h"
 #include "llm/llm_lora.h"
+#include "llm/llm_format.h"
 
 // Backward of one layer's attention half (forward lines 187-255); hRow is the raw residual row h at position t,
 // the attn-norm input the cache does not store.
@@ -1786,5 +1787,105 @@ TEST(LlmTrain, BackwardFiniteDiffEndToEnd) {
             }
         }
     }
+}
+
+// ---- Step tests ----
+
+struct StepTestFixture {
+    std::vector<uint8_t> rbm;
+    RbmFile file;
+    LlmModel model;
+    LlmTrainState st;
+    std::string err;
+    bool ok = false;
+
+    void Init() {
+        if (!Synth_Rbm(7, &rbm, &err)) return;
+        if (!Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) return;
+        if (!Llm_ModelLoad(file, &model, &err)) return;
+        if (!Llm_TrainInit(model, 2, 123, &st)) { err = "train init failed"; return; }
+        // B must be nonzero: with B = 0 the first step's gradient on A is exactly zero.
+        uint64_t x = 12345;
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                LlmTrainMat& mat = st.layers[l][s];
+                for (size_t i = 0; i < mat.b.size(); ++i) {
+                    x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+                    mat.b[i] = 0.05f * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+                }
+            }
+        }
+        ok = true;
+    }
+};
+
+TEST(LlmTrain, StepLossMatchesMaskedCE) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    const std::vector<uint8_t> mask = {1, 1, 1};
+
+    LlmTrainState st2 = fx.st;
+    LlmKv kv2{};
+    LlmTrainCache cache2;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, st2, &kv2, tokens, &cache2));
+
+    double handSum = 0.0;
+    for (size_t t = 0; t < tokens.size(); ++t) {
+        if (mask[t] != 0 && t + 1 < tokens.size()) {
+            const float* logits = cache2.logits.data() + t * fx.model.vocab;
+            handSum += Llm_TrainCrossEntropy(logits, fx.model.vocab, tokens[t + 1]);
+        }
+    }
+
+    double loss = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, fx.st, tokens, mask, 0.02f, &loss));
+    EXPECT_NEAR(loss, handSum / 2.0, 1e-6);
+    EXPECT_EQ(fx.st.t, 1u);
+
+    // Adam moved parameters: verify the training state changed overall.
+    EXPECT_NE(fx.st.layers[0][4].b, st2.layers[0][4].b);
+    EXPECT_NE(fx.st.layers[0][6].b, st2.layers[0][6].b);
+}
+
+TEST(LlmTrain, StepMaskedPositionExcluded) {
+    StepTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    const std::vector<int32_t> tokens = {3, 17, 42, 9};   // T = 4
+
+    // Case A: full mask, N = 3 (t = 0,1,2; t+1 < T).
+    LlmTrainState stA = fx.st;
+    double lossA = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stA, tokens, {1, 1, 1, 1}, 0.02f, &lossA));
+    ASSERT_TRUE(std::isfinite(lossA));
+
+    // Case B: mask {0,1,1,1} excludes interior position 0, so N = 2.
+    // Expected loss from a fresh forward on an untouched copy of the state:
+    // (CE(logits[1], tokens[2]) + CE(logits[2], tokens[3])) / 2.
+    LlmTrainState stB = fx.st;
+    LlmKv kvB{};
+    LlmTrainCache cacheB;
+    ASSERT_TRUE(Llm_TrainForward(fx.model, stB, &kvB, tokens, &cacheB));
+    double expectedB = 0.0;
+    expectedB += Llm_TrainCrossEntropy(cacheB.logits.data() + 1 * fx.model.vocab, fx.model.vocab, tokens[2]);
+    expectedB += Llm_TrainCrossEntropy(cacheB.logits.data() + 2 * fx.model.vocab, fx.model.vocab, tokens[3]);
+    expectedB /= 2.0;
+    double lossB = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stB, tokens, {0, 1, 1, 1}, 0.02f, &lossB));
+    EXPECT_NEAR(lossB, expectedB, 1e-6);
+    EXPECT_GT(std::fabs(lossB - lossA), 1e-4);
+
+    // Case C: mask {0,0,0,1} leaves no position with t+1 < T, so N = 0:
+    // lossOut is 0.0 and st.t is unchanged.
+    LlmTrainState stC = fx.st;
+    const uint64_t tBefore = stC.t;
+    double lossC = 0.0;
+    ASSERT_TRUE(Llm_TrainStep(fx.model, stC, tokens, {0, 0, 0, 1}, 0.02f, &lossC));
+    EXPECT_EQ(lossC, 0.0);
+    EXPECT_EQ(stC.t, tBefore);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
