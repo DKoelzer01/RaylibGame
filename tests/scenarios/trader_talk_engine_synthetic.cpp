@@ -12,14 +12,12 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
+#include <cstdlib>  // getenv, _putenv_s (Windows)
 #ifdef _WIN32
-#include <direct.h>
-#include <windows.h>  // FindFirstFileA for the models/ scan; after raylib's headers via scenario.h
+// nothing: std::filesystem replaces <direct.h>/<windows.h>, which clash with raylib's headers
 #else
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>  // rmdir; POSIX setenv/unsetenv for the env restore
-#include <dirent.h>
+#include <unistd.h>  // POSIX setenv/unsetenv for the env restore
 #endif
 
 static bool g_modelsCreated = false;
@@ -29,32 +27,17 @@ static const char* const kEnvNames[4] = { "RAYLIBGAME_LLM_ENGINE_BACKEND", "RAYL
 // synthetic 128 is too small for the fenced trader turn plus generated tokens), then converted to .rbm.
 // Only a clean checkout runs: another .rbm under models/ would be the pack the engine loads instead.
 static bool WriteEngineFixture(std::string* err) {
-#ifdef _WIN32
-    if (_mkdir("models") == 0) g_modelsCreated = true; // already there: fine, only a missing folder has to be created
-#else
-    if (mkdir("models", 0777) == 0) g_modelsCreated = true;
-#endif
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists("models", ec)) {
+        fs::create_directories("models", ec); // portable (MinGW mkdir takes one argument)
+        g_modelsCreated = true;
+    }
     std::vector<std::string> names;  // every "*.rbm" under "models", scanned like LlmEngineLoad
-#ifdef _WIN32
-    WIN32_FIND_DATAA fd; // FindFirstFileA writes the first match here; it must not be null
-    const HANDLE h = FindFirstFileA("models/*.rbm", &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            names.push_back(fd.cFileName);
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    for (const auto& e : fs::directory_iterator("models", ec)) { // missing/failed dir: ec set, loop skipped
+        const std::string n = e.path().filename().string();
+        if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".rbm") == 0) names.push_back(n);
     }
-#else
-    DIR* d = opendir("models");
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != nullptr) {
-            const size_t n = std::strlen(e->d_name);
-            if (n >= 4 && std::strcmp(e->d_name + (n - 4), ".rbm") == 0) names.push_back(e->d_name);
-        }
-        closedir(d);
-    }
-#endif
     for (const std::string& n : names) {
         if (n != "trader_synth_engine.rbm") {
             *err = "clean checkout required: another .rbm in models/; refusing to run";
@@ -149,11 +132,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         }
         Trader_TalkSetDeadlineForTests(4.0);
         std::remove("models/trader_synth_engine.rbm");
-#ifdef _WIN32
-        if (g_modelsCreated) _rmdir("models");
-#else
-        if (g_modelsCreated) rmdir("models");
-#endif
+        if (g_modelsCreated) std::filesystem::remove("models"); // only the folder we created
         return true;
     });
 }
