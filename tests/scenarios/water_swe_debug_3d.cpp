@@ -279,7 +279,13 @@ void DefineIpbfE(ScenarioDef& s) {
         S = State{};
         P = IpbfRun{};
         S.sc = swe::MakeScene('E');
-        P.e = std::make_unique<Ipbf::SceneE>();
+        {   // (pass i) RAYLIBGAME_IPBF_TRIO=1: the damping trio (XSPH 1.0, epsRel 6, paper damping 0.3) for an A/B capture
+            Ipbf::SolverConfig cfg;
+            const char* trio = std::getenv("RAYLIBGAME_IPBF_TRIO");
+            if (trio && trio[0] == '1') Ipbf::ApplyDampingTrio(cfg);
+            P.e = std::make_unique<Ipbf::SceneE>(cfg);
+            c.note(TextFormat("IPBF config: %s", trio && trio[0] == '1' ? "damping trio" : "defaults"));
+        }
         P.js = std::make_unique<JobSystem>(3);
         P.e->s.setJobs(P.js.get());
         S.feet = c.body->toLocalD(player.position).toFloat();

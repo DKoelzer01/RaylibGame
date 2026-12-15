@@ -96,15 +96,11 @@ void PrintRest(const char* what, const RestRead& r) {
 // (the wall's constraint gradient with the fluid's spiky kernel, the edge/corner ghost terms) plus the solver knobs.
 // Measured (sandbox -O1): 2x2x1 max 1.2 cm/s, compression 14.3%; 4x4x3 max 2.2 cm/s (2.6 over 4-5 s, 0 of 60 steps over
 // 5 cm/s), 10.9%. The defaults are NOT this preset (XSPH 1.0 and the stiffer regulariser change scene E: a Planner call).
+// (pass i) clampSoft 0.02, wallGradMatch and wallEdges are the defaults now (Planner board 2445); the preset adds the
+// damping trio (ApplyDampingTrio).
 static SolverConfig RestingPreset() {
     SolverConfig c;
-    c.clampSoft = 0.02f;
-    c.wallGradMatch = true;
-    c.wallEdges = true;
-    c.xsph = 1.0f;
-    c.epsRel = 6.f;
-    c.paperDamp = true;
-    c.dampStarRel = 0.3f;
+    ApplyDampingTrio(c);
     return c;
 }
 TEST(IpbfSolver, RestingBoxAtRest) {
@@ -333,6 +329,69 @@ TEST(IpbfSolver, WallFixSweep) {
             PrintRest(w, RestBox(c, d[0], d[1], d[2]));
         }
     }
+}
+
+// (pass i) Report only: the jitter fixes WITHOUT the damping trio (Planner board 2445 item 2: the root cause is the
+// 2-iteration Jacobi under hydrostatic load) against the trio, on 2x2x1 and 4x4x3, with the cost per step (1 thread).
+static void JitterVariant(const char* what, const SolverConfig& c) {
+    const int dims[2][3] = { { 2, 2, 1 }, { 4, 4, 3 } };
+    for (const auto& d : dims) {
+        StepProf p;
+        const RestRead r = RestBox(c, d[0], d[1], d[2], 0.f, &p);
+        char w[96];
+        std::snprintf(w, sizeof w, "%dx%dx%d %s", d[0], d[1], d[2], what);
+        PrintRest(w, r);
+        std::printf("[ ipbf cost ] %-44s: %.3f ms/step (1 thread), %.3f us per particle-step\n", w, p.msTotal / p.steps,
+                    p.msTotal * 1000 / (double)p.particleSteps);
+    }
+}
+TEST(IpbfSolver, JitterFixStudy) {
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "pass i defaults", [](SolverConfig&) {} },
+        { "defaults + trio", [](SolverConfig& c) { ApplyDampingTrio(c); } },
+        { "warm start", [](SolverConfig& c) { c.warmStart = true; } },
+        { "deep +2 iterations (C > 0.02)", [](SolverConfig& c) { c.deepIters = 2; } },
+        { "deep +4 iterations (C > 0.02)", [](SolverConfig& c) { c.deepIters = 4; } },
+        { "4 iterations (all)", [](SolverConfig& c) { c.iterations = 4; } },
+        { "warm start + deep +2", [](SolverConfig& c) { c.warmStart = true; c.deepIters = 2; } },
+        { "sleep (3 cm/s, 30 steps)", [](SolverConfig& c) { c.sleepSteps = 30; } },
+        { "warm start + sleep", [](SolverConfig& c) { c.warmStart = true; c.sleepSteps = 30; } },
+    };
+    for (const K& k : ks) {
+        SolverConfig c;
+        k.set(c);
+        JitterVariant(k.what, c);
+    }
+    // the sleepers at 5 s
+    SolverConfig c;
+    c.sleepSteps = 30;
+    Solver s(Tank(4, 4, 4), c);
+    Fill(s, 0, 4, 0, 4, 0, 3);
+    for (int t = 0; t < 300; ++t) s.step();
+    std::printf("[ ipbf ] 4x4x3 sleep: %d of %d asleep at 5 s, max speed %.4f\n", s.sleeping(), s.count(), MaxSpeed(s));
+}
+
+// (pass i) The jitter knobs stay thread-count independent (Jacobi per particle; the carried state follows the reorder and
+// the compaction): the dam break with all of them and the Morton reorder, 1 and 4 threads.
+TEST(IpbfSolver, JitterFixHashOneFour) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js) {
+        SolverConfig c;
+        c.warmStart = true;
+        c.deepIters = 2;
+        c.sleepSteps = 10;
+        c.reorderEvery = 10;
+        Solver s(Tank(4, 2, 3), c);
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 120; ++t) s.step();
+        EXPECT_EQ(s.count(), 384);
+        return s.hash();
+    };
+    const uint64_t h1 = run(nullptr), h4 = run(&js4);
+    std::printf("[ ipbf ] jitter knobs dam break hash 1 thread %016llx, 4 %016llx\n", (unsigned long long)h1, (unsigned long long)h4);
+    EXPECT_EQ(h4, h1);
 }
 
 // (pass h, ruling 2) Where the IPBF contact p95 columns are: the pool of SlopedPoolContact at rest 3 s, per 0.25 m column
@@ -623,6 +682,51 @@ TEST(IpbfTerrain, SlopedPoolContact) {
 // (hashes equal), the fall speed of the jet just above the pool against free fall from the river's surface, the
 // outflow against the inflow, the particle count. S0: the coupled scene E (2D + 3D box) for 20 s, then 1 s timed on 1,
 // 4 and 8 threads. Times per simulated second (IPBF steps at 1/60 s, S0 ticks at 25 ms).
+// (pass i) Report only (Planner board 2445 item 1b): scene E's dynamics per config, 20 s on 4 threads. The jet 0.5-1.5 m
+// above the pool against free fall from the river's surface (gate 0.95-1.06), the outflow over 15-20 s against the 3 m^3/s
+// inflow (gate within 2%), the pool level.
+static void SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js) {
+    SceneE e(c);
+    e.s.setJobs(js);
+    int64_t rem15 = 0;
+    for (int t = 0; t < 20 * 60; ++t) {
+        if (t == 15 * 60) rem15 = e.s.removed();
+        e.step();
+    }
+    const double vol = kSpacing * kSpacing * kSpacing;
+    const double qOut = (e.s.removed() - rem15) * vol / 5.0;
+    int nPool = 0;
+    for (const Vec3& p : e.s.positions()) nPool += p.x >= 5.f && p.z < 4.f;
+    const double pool = nPool * vol / 36.0;
+    double rSum = 0, rLo = 1e9, rHi = 0, vMax = 0, splash = 0;
+    int nJet = 0;
+    for (int i = 0; i < e.s.count(); ++i) {
+        const Vec3 p = e.s.positions()[i], v = e.s.velocities()[i];
+        vMax = std::max(vMax, (double)-v.z);
+        if (p.x >= 3.f && p.z < pool + 0.5 && v.z > 0.f) splash = std::max(splash, (double)v.z); // the rebound off the plunge
+        if (p.x < 3.f || p.z < pool + 0.5 || p.z > pool + 1.5) continue;
+        const double r = -v.z / std::sqrt(2 * 9.81 * (10.25 - p.z));
+        rLo = std::min(rLo, r); rHi = std::max(rHi, r); rSum += r; ++nJet;
+    }
+    std::printf("[ ipbf scene E dyn ] %-28s: %d particles; pool %.3f m; outflow 15-20 s %.3f m^3/s (%.1f%% of 3); jet %d "
+                "particles, speed / free fall %.3f (%.3f .. %.3f); fastest fall %.2f m/s; fastest rise in the pool %.2f m/s; "
+                "hash %016llx\n", what, e.s.count(), pool, qOut, 100.0 * qOut / 3.0, nJet, nJet ? rSum / nJet : 0.0, rLo, rHi,
+                vMax, splash, (unsigned long long)e.s.hash());
+}
+TEST(IpbfSceneE, DynamicsStudy) {
+    JobSystem js4(4);
+    SolverConfig trio;
+    ApplyDampingTrio(trio);
+    SolverConfig warm;
+    warm.warmStart = true;
+    SolverConfig sleep;
+    sleep.sleepSteps = 30;
+    SceneEDyn("pass i defaults", SolverConfig{}, &js4);
+    SceneEDyn("defaults + trio", trio, &js4);
+    SceneEDyn("warm start", warm, &js4);
+    SceneEDyn("sleep", sleep, &js4);
+}
+
 TEST(IpbfSceneE, HeadToHead) {
     JobSystem js4(4), js8(8);
     SceneE e;

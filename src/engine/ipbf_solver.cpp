@@ -256,24 +256,46 @@ void Solver::step() {
         t = u;
     };
     // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
+    // (pass i) the carried per-particle state, padded for the particles added since the last step
+    const bool warm = cfg_.warmStart, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0;
+    if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
+    if (sleepOn) sleep_.resize(x_.size(), 0);
+    if (deepOn) rho_.resize(x_.size(), 0.f);
     perm_.clear();
     if (cfg_.reorderEvery > 0 && stepNo_ % cfg_.reorderEvery == 0 && count() > 1) {
         MortonOrder(x_, perm_, keys_);
         ApplyPerm(x_, perm_, tmpV_);
         ApplyPerm(v_, perm_, tmpV_);
         ApplyPerm(rho_, perm_, tmpF_);
+        if (warm) ApplyPerm(corr_, perm_, tmpV_);
+        if (sleepOn) ApplyPerm(sleep_, perm_, sleepN_);
     }
     ++stepNo_;
     lap(&StepProf::msReorder);
     const int n = count();
     const float dt = cfg_.dt;
     x0_ = x_;
+    // (pass i) the loaded particles (extra iterations) by the last step's density; the sleepers
+    if (deepOn) {
+        deep_.assign(n, 0);
+        for (int i = 0; i < n; ++i) deep_[i] = rho_[i] / rhoRest_ - 1.f > cfg_.deepC;
+    }
+    if (sleepOn) {
+        asleep_.assign(n, 0);
+        for (int i = 0; i < n; ++i) asleep_[i] = sleep_[i] >= cfg_.sleepSteps;
+    }
+    auto isAsleep = [&](int i) { return sleepOn && asleep_[i]; };
     // the inertial guess (pass f: per particle, in parts)
     forParts(n, [&](int i) {
+        if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
         v_[i] = v_[i] + cfg_.gravity * dt;
         x_[i] = project(x_[i] + v_[i] * dt);
     });
     y_ = x_;
+    if (warm) // (pass i) the warm start: the iterate begins where the last step's solve moved the particle off its guess
+        forParts(n, [&](int i) {
+            if (!isAsleep(i)) x_[i] = project(y_[i] + corr_[i]);
+        });
     rho_.assign(n, 0.f);
     c_.assign(n, 0.f);
     cp_.assign(n, 1.f);
@@ -315,8 +337,9 @@ void Solver::step() {
             if (dot(d, d) <= h2) f(j, d);
         }
     };
-    for (int it = 0; it < cfg_.iterations; ++it) {
-        const bool last = it == cfg_.iterations - 1;
+    const int iters = cfg_.iterations + (deepOn ? cfg_.deepIters : 0);
+    for (int it = 0; it < iters; ++it) {
+        const bool extra = it >= cfg_.iterations; // (pass i) only the loaded particles move
         if (!useSkin) {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
@@ -359,6 +382,12 @@ void Solver::step() {
         // one local Gauss-Newton step per particle (Jacobi: reads x_, c_, gs_; writes xn_[i] and, last, xs_[i])
         forRanges(n, [&](int p, int a, int e) {
           for (int i = a; i < e; ++i) {
+            const bool hold = isAsleep(i) || (extra && !deep_[i]);
+            const bool last = it == (deepOn && deep_[i] ? iters : cfg_.iterations) - 1; // the particle's own last iteration
+            if (hold) {
+                xn_[i] = x_[i];
+                continue; // xs_ (paper damping) was set in this particle's last iteration, or below for a sleeper
+            }
             float H[6] = { 0, 0, 0, 0, 0, 0 }; // xx yy zz xy xz yz
             Vec3 g{ 0, 0, 0 };
             auto row = [&](Vec3 a, float c) {
@@ -406,10 +435,15 @@ void Solver::step() {
         lap(&StepProf::msNewton);
         x_.swap(xn_); // xn_ now holds the iterate before this one
     }
+    if (damp && sleepOn)
+        for (int i = 0; i < n; ++i)
+            if (asleep_[i]) xs_[i] = x_[i];
+    if (warm) forParts(n, [&](int i) { corr_[i] = x_[i] - y_[i]; });
     // velocities; the last iteration's correction is damped out of them
     const float inv = 1.f / dt;
     forParts(n, [&](int i) {
         Vec3 v = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
+        if (isAsleep(i)) v = Vec3{ 0, 0, 0 };
         if (damp) { // Diaz 2025 eq. 16-18
             const Vec3 e = xs_[i] - x_[i];
             const float dist = std::sqrt(dot(e, e)), lim = cfg_.dampBeta * kRadius;
@@ -437,20 +471,42 @@ void Solver::step() {
                     const float w = KernelW(dot(d, d)) * kMass / std::max(rho_[j], 1e-3f * rhoRest_);
                     dv = dv + (v_[j] - v_[i]) * w;
                 });
-                vn_[i] = v_[i] + dv * cfg_.xsph;
+                vn_[i] = isAsleep(i) ? v_[i] : v_[i] + dv * cfg_.xsph;
             }
         });
         v_.swap(vn_);
         lap(&StepProf::msXsph);
     }
+    // (pass i) the sleep counters (Jacobi: reads sleep_ and v_, writes sleepN_): a neighbour faster than wakeV wakes
+    if (sleepOn && n > 0) {
+        if (!useSkin && !(cfg_.xsph > 0.f)) grid_.Build(x_);
+        sleepN_.resize(n);
+        const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
+        forRanges(n, [&](int p, int a, int e) {
+            for (int i = a; i < e; ++i) {
+                bool wake = false;
+                forNbrs(p, i, [&](int j, Vec3) { wake = wake || dot(v_[j], v_[j]) > wv2; });
+                if (wake) sleepN_[i] = 0;
+                else if (asleep_[i]) sleepN_[i] = sleep_[i];
+                else sleepN_[i] = dot(v_[i], v_[i]) < sv2 ? (uint16_t)std::min(sleep_[i] + 1, 65535) : (uint16_t)0;
+            }
+        });
+        sleep_.swap(sleepN_);
+    }
     // the open east face: particles past it leave (stable compaction)
     int w = 0;
     for (int i = 0; i < n; ++i) {
         if (x_[i].x >= (float)dom_.nx) { ++removed_; continue; }
-        if (w != i) { x_[w] = x_[i]; v_[w] = v_[i]; rho_[w] = rho_[i]; }
+        if (w != i) {
+            x_[w] = x_[i]; v_[w] = v_[i]; rho_[w] = rho_[i];
+            if (warm) corr_[w] = corr_[i];
+            if (sleepOn) sleep_[w] = sleep_[i];
+        }
         ++w;
     }
     x_.resize(w); v_.resize(w); rho_.resize(w);
+    if (warm) corr_.resize(w);
+    if (sleepOn) sleep_.resize(w);
     lap(&StepProf::msCompact);
     if (prof_) {
         ++prof_->steps;
@@ -471,7 +527,14 @@ Domain SceneE::Make() {
     return d;
 }
 
-SceneE::SceneE() : s(Make()) {
+int Solver::sleeping() const {
+    int k = 0;
+    if (cfg_.sleepSteps > 0)
+        for (uint16_t c : sleep_) k += c >= cfg_.sleepSteps;
+    return k;
+}
+
+SceneE::SceneE(SolverConfig c) : s(Make(), c) {
     for (float z = kSpacing / 2; z < 1.f; z += kSpacing) // the pool full to the sill: x 3..8, the whole width, 0..1 m
         for (float y = kSpacing / 2; y < 12.f; y += kSpacing)
             for (float x = 3.f + kSpacing / 2; x < 8.f; x += kSpacing) s.add({ x, y, z }, { 0, 0, 0 });

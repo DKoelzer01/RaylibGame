@@ -70,7 +70,8 @@ struct SolverConfig {
     // (pass g) the free-surface clamp, smoothed: with x = rho / rhoRest - 1, C = 0 for x <= 0, x^2 / (4 clampSoft) up to
     // x = 2 clampSoft, then x - clampSoft (C and dC/dx continuous). 0: the hard clamp max(0, x), whose on/off switch at
     // the free surface kicks surface particles step to step (the resting-box max-speed residual, pass f)
-    float clampSoft = 0.f;
+    // (pass i) default 0.02 (Planner board 2445: a bug fix of the resting box's surface kick; it moved the pinned hashes)
+    float clampSoft = 0.02f;
     // (pass h) the boundary density model: 0 the frozen lattice table (pass e: ghost layers behind the plane, laterally
     // aligned with the particle, linearly interpolated in kWallTab bins); 1 the continuous boundary volume of a
     // half-space (an analytic, smooth function of the distance only, Koschier & Bender 2017 style; wallRho)
@@ -78,9 +79,18 @@ struct SolverConfig {
     // (pass h) the wall's constraint gradient with the kernel gradient the fluid's neighbours use (spiky unless gradPoly6):
     // false = the poly6 derivative of the wall density (pass e), so at a floor the wall and the fluid push with different
     // kernels and a lattice particle there has a net gradient although its density is rhoRest
-    bool wallGradMatch = false;
-    bool wallEdges = false;      // (pass h) take the doubly counted ghosts of an edge (two planes) out, the corner's back in
+    // (pass i) default true (Planner board 2445: wallGradMatch and wallEdges are bug fixes, default with clampSoft 0.02)
+    bool wallGradMatch = true;
+    bool wallEdges = true;       // (pass h) take the doubly counted ghosts of an edge (two planes) out, the corner's back in
     bool wallBuriedSkip = false; // (pass h) with an SDF: a box or solid-cell face whose nearest point is in the ground adds nothing
+    // (pass i) the resting jitter's root cause is the 2-iteration Jacobi solve under hydrostatic load (pass h). Fixes, all
+    // off by default, per-particle and Jacobi (thread-count independent):
+    bool warmStart = false; // the iterate starts at the inertial guess plus the particle's last-step correction (x_final - y)
+    int deepIters = 0;      // extra iterations for the loaded particles: those whose last-step density rho / rhoRest - 1 >
+    float deepC = 0.02f;    // deepC (the others hold their iterate in the extra iterations; everyone's density is updated)
+    int sleepSteps = 0;     // > 0: a particle slower than sleepV for sleepSteps steps sleeps (no gravity, no move, v = 0;
+    float sleepV = 0.03f;   // it still adds density); it wakes when a neighbour is faster than wakeV (plan 2.8)
+    float wakeV = 0.25f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -110,6 +120,7 @@ public:
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
+    int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0)
     int64_t added() const { return added_; }
     int64_t removed() const { return removed_; }
     const std::vector<Vec3>& positions() const { return x_; }
@@ -145,6 +156,11 @@ private:
     std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_, xs_;
     std::vector<float> rho_, c_, cp_; // cp_: dC/dx (1 with the hard clamp where C > 0)
     std::vector<int> nbr_;
+    // (pass i) per-particle state carried across steps (reordered and compacted with x_): the last correction, the
+    // sleep counter; per-step flags: loaded (extra iterations), asleep
+    std::vector<Vec3> corr_;
+    std::vector<uint16_t> sleep_, sleepN_;
+    std::vector<uint8_t> deep_, asleep_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
     std::vector<std::vector<int>> cand_;
@@ -167,12 +183,15 @@ private:
 // 10 m drop, the pool. The river comes in over the cliff top at the west face (3 m^3/s over 12 m, as S0's 2D river
 // brings it); the 2D pool east of the box is stood in for by a sill: the east face is open above 1 m. Shared by the
 // head-to-head test (ipbf_solver_test.cpp) and the debug view's scenario water/swe-debug-e-ipbf (pass e).
+// (pass h/i) the damping trio of the pass h resting preset: XSPH 1.0, epsRel 6, the paper's damping with alpha* 0.3
+inline void ApplyDampingTrio(SolverConfig& c) { c.xsph = 1.0f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; }
+
 struct SceneE {
     Solver s;
     double acc = 0;
     int slot = 0;
     static Domain Make();
-    SceneE();
+    explicit SceneE(SolverConfig c = {});
     void step(); // the inflow for one dt, then the solver step
 };
 
