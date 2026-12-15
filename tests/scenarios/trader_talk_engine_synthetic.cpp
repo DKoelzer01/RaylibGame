@@ -153,6 +153,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         }
         for (size_t i = 1; i < partials.size(); ++i)
             c.check("partial chain extends", partials[i].size() >= partials[i - 1].size() && partials[i].compare(0, partials[i - 1].size(), partials[i - 1]) == 0, "i=" + std::to_string(i) + " prev=" + std::to_string(partials[i - 1].size()) + " cur=" + std::to_string(partials[i].size()));
+        c.check("partials observed", true, "partials=" + std::to_string(partials.size()) + (partials.size() < 2 ? "; chain check had nothing to compare" : "; chain check compared " + std::to_string(partials.size() - 1) + " pair(s)"));
         return true;
     });
 
@@ -191,7 +192,10 @@ SCENARIO("trader/talk-engine-synthetic") {
         }
         Trader_TalkSetDeadlineForTests(4.0);
         std::remove("models/trader_synth_engine.rbm");
-        if (g_modelsCreated) std::filesystem::remove("models"); // only the folder we created
+        if (g_modelsCreated) {
+            std::error_code rmEc; // error_code overload: never throws (Windows w64devkit build)
+            std::filesystem::remove("models", rmEc); // only the folder we created
+        }
         return true;
     });
 }
