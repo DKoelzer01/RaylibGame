@@ -28,7 +28,7 @@ void Grid::Build(const std::vector<Vec3>& pos, float cell) {
     cell_ = cell;
     pos_ = pos;
     const int n = (int)pos.size();
-    offs_.clear(); sorted_.clear();
+    offs_.clear(); sorted_.clear(); spos_.clear();
     if (n == 0) { ox_ = oy_ = oz_ = nx_ = ny_ = nz_ = 0; return; }
     float minx = pos[0].x, maxx = minx, miny = pos[0].y, maxy = miny, minz = pos[0].z, maxz = minz;
     for (const Vec3& p : pos) {
@@ -56,6 +56,8 @@ void Grid::Build(const std::vector<Vec3>& pos, float cell) {
     std::vector<int>& cursor = cursor_;
     cursor.assign(offs_.begin(), offs_.begin() + cells);
     for (int i = 0; i < n; ++i) sorted_[cursor[cellOf[i]]++] = i; // stable: indices ascend within a cell
+    spos_.resize(n); // (pass k) the sorted copy for ForEachRun
+    for (int k = 0; k < n; ++k) spos_[k] = pos[sorted_[k]];
 }
 
 } // namespace Ipbf

@@ -49,8 +49,34 @@ public:
                     }
                 }
     }
+    // (pass k) Green-2008 style sorted cell runs: the positions gathered in cell order (spos()[k] = pos[sorted()[k]]), and
+    // ForEachRun(p, f) calls f(k0, k1) for the 9 (dz, dy) rows of p's 27-cell stencil in ForEachNeighbour's order, each
+    // row's 3 x-cells (clipped to the grid) being ONE contiguous slot range [k0, k1) (cells are x-fastest). Walking the
+    // slots in order (and skipping the particle's own slot) visits the same candidates in the same order as
+    // ForEachNeighbour: sums over them are bit-identical, with no per-particle neighbour list stored.
+    const std::vector<int>& sorted() const { return sorted_; }
+    const Vec3* spos() const { return spos_.data(); }
+    template <class F>
+    void ForEachRun(Vec3 p, F&& f) const {
+        const int cx = (int)std::floor(p.x / cell_) - ox_, cy = (int)std::floor(p.y / cell_) - oy_,
+                  cz = (int)std::floor(p.z / cell_) - oz_;
+        const int x0 = cx > 0 ? cx - 1 : 0, x1 = cx + 1 < nx_ ? cx + 1 : nx_ - 1;
+        if (x0 > x1) return;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int y = cy + dy, z = cz + dz;
+                if (y < 0 || y >= ny_ || z < 0 || z >= nz_) continue;
+                const int row = (z * ny_ + y) * nx_;
+                const int k0 = offs_[row + x0], k1 = offs_[row + x1 + 1];
+                if (k0 < k1) f(k0, k1);
+            }
+    }
+    size_t bytes() const { // (pass k) allocated working set
+        return (pos_.capacity() + spos_.capacity()) * sizeof(Vec3)
+             + (offs_.capacity() + sorted_.capacity() + cellOf_.capacity() + cursor_.capacity()) * sizeof(int);
+    }
 private:
-    std::vector<Vec3> pos_;
+    std::vector<Vec3> pos_, spos_;
     std::vector<int> offs_;   // [cells+1]; cell c's range in sorted_ is [offs_[c], offs_[c+1])
     std::vector<int> sorted_; // particle indices grouped by cell, ascending within a cell
     std::vector<int> cellOf_, cursor_; // Build's scratch (pass f: kept, not allocated per build)

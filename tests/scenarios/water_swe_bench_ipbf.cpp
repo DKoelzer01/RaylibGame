@@ -3,6 +3,9 @@
 // profiled steps. (2) A resting block 4x4x3 m (3072 particles): 30 steps, then 60 profiled. Printed per run: ms per sim
 // second, us per particle-step, neighbours per particle, and the per-step ms of each phase (guess, grid build, density,
 // Gauss-Newton, velocity, XSPH, compaction; build and compaction are the serial ones).
+// (pass k) per neighbour-search variant (the pass i cache, the Verlet skin 0.10 / 0.15 kept across steps, the sorted cell
+// runs = the default): scene E from one 20 s state and the 32k blob (MakeBlob32k) 1 s after its drop, 60 profiled steps
+// each, with the allocated working set (MB) and the skin list's builds per step.
 #include "scenario.h"
 #include "ipbf_solver.h"
 #include "jobsystem.h"
@@ -10,6 +13,18 @@
 #include <cstdio>
 
 namespace {
+struct Variant { const char* what; int search; float skin; bool reuse; };
+const Variant kVariants[] = { { "cache", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
+                              { "skin 0.15 reuse", 0, 0.15f, true }, { "sorted runs", 1, 0.f, false } };
+void ReportVariant(const char* scene, const Variant& v, const Ipbf::StepProf& p, const Ipbf::Solver& s, int64_t builds) {
+    const double k = 1.0 / p.steps;
+    std::printf("[ipbfBench] %s %-16s: %d live, %d solved, 4 threads: %.3f ms/step, %.3f us per particle-step, %.1f MB "
+                "(%.0f B/particle), skin builds/step %.2f; per step ms: build %.3f density %.3f newton %.3f xsph %.3f\n",
+                scene, v.what, s.count(), s.count() - s.sleeping(), p.msTotal * k, p.msTotal * 1000 / (double)p.particleSteps,
+                s.workingSetBytes() / 1048576.0, (double)s.workingSetBytes() / s.count(), (double)builds * k, p.msBuild * k,
+                p.msDensity * k, p.msNewton * k, p.msXsph * k);
+}
+
 double Report(const char* what, const Ipbf::StepProf& p, int count) {
     const double ps = (double)p.particleSteps, msSimS = p.msTotal / p.steps * 60;
     std::printf("[ipbfBench] %s: %d particles, 4 threads: %.1f ms per sim second (%.3f ms/step), %.3f us per particle-step, "
@@ -31,16 +46,41 @@ SCENARIO("water/swe-bench-ipbf") {
         double msE = 0, msB = 0;
         int nE = 0;
         {
-            SceneE e;
-            e.s.setJobs(&js);
-            for (int t = 0; t < 20 * 60; ++t) e.step();
-            StepProf p;
-            e.s.setProf(&p);
-            for (int t = 0; t < 60; ++t) e.step();
-            e.s.setProf(nullptr);
-            e.s.setJobs(nullptr);
-            nE = e.s.count();
-            msE = Report("scene E", p, nE);
+            SceneE warm;
+            warm.s.setJobs(&js);
+            for (int t = 0; t < 20 * 60; ++t) warm.step();
+            warm.s.setJobs(nullptr);
+            for (const Variant& v : kVariants) {
+                SceneE e = warm;
+                e.s.setSearch(v.search, v.skin, v.reuse);
+                e.s.setJobs(&js);
+                StepProf p;
+                e.s.setProf(&p);
+                const int64_t b0 = e.s.skinBuilds();
+                for (int t = 0; t < 60; ++t) e.step();
+                e.s.setProf(nullptr);
+                e.s.setJobs(nullptr);
+                ReportVariant("scene E", v, p, e.s, e.s.skinBuilds() - b0);
+                if (v.search == 1) { nE = e.s.count(); msE = Report("scene E", p, nE); }
+            }
+        }
+        {
+            Solver warm = MakeBlob32k();
+            warm.setJobs(&js);
+            for (int t = 0; t < 60; ++t) warm.step();
+            warm.setJobs(nullptr);
+            for (const Variant& v : kVariants) {
+                Solver s = warm;
+                s.setSearch(v.search, v.skin, v.reuse);
+                s.setJobs(&js);
+                StepProf p;
+                s.setProf(&p);
+                const int64_t b0 = s.skinBuilds();
+                for (int t = 0; t < 60; ++t) s.step();
+                s.setProf(nullptr);
+                s.setJobs(nullptr);
+                ReportVariant("blob 32k", v, p, s, s.skinBuilds() - b0);
+            }
         }
         {
             Domain d; d.nx = 4; d.ny = 4; d.nz = 4;

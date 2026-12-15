@@ -100,12 +100,28 @@ struct SolverConfig {
     int settleSteps = 0;
     float settleV = 0.3f;
     float settleXsph = 1.0f, settleEpsRel = 6.f, settleDampStar = 0.3f;
+    // (pass k) the trio phased in smoothly (pass i's settled trio switched abruptly): each particle carries a calm weight w
+    // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
+    // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
+    // w settleDampStar). Per particle and Jacobi: thread-count independent. 0: off
+    float blendRate = 0.f;
+    float blendV0 = 0.1f, blendV1 = 0.4f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
     float skin = 0.f;       // > 0: one candidate list per step from the inertial guess (cell kRadius + skin), filtered to
                             // r <= kRadius in each iteration and the XSPH pass (Verlet-style; no per-iteration grid
                             // build). Changes the sum order, so results differ from skin 0 (still thread-count independent)
+    // (pass k) the neighbour search. 0: the grid walk with the per-particle cache above (nbrCache: ~16 B per neighbour,
+    // ~800 B per particle); 1: sorted cell runs (Green 2008): the grid's positions gathered in cell order, each particle
+    // walks the 9 contiguous x-runs of its stencil and recomputes W and grad W in Gauss-Newton and XSPH instead of storing
+    // them (O(n) memory). The same candidates in the same order with the same arithmetic: bit-identical to 0 (hashes
+    // pinned). Ignored with skin > 0.
+    int search = 1;
+    // (pass k) with skin > 0: keep the candidate list (cell kRadius + skin) across iterations and steps until some particle
+    // has moved more than skin / 2 from where the list was built, or the particle set changed (an add, a removal, a
+    // reorder): a max over particles, so the trigger is thread-count independent. Own hashes (the skin's sum order).
+    bool skinReuse = false;
     int reorderEvery = 0;   // > 0: every N steps sort the particles by (Morton key of their cell, index) for locality;
                             // lastPerm() gives the permutation (perm[new] = old)
 };
@@ -126,6 +142,9 @@ public:
     void setProf(StepProf* p) { prof_ = p; }
     // (pass g) the speed knobs only (nbrCache, skin, reorderEvery): the A/B bench switches them on a copied state
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
+    void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
+    int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
+    size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
@@ -178,6 +197,12 @@ private:
     std::vector<int> candOff_, candCnt_, nbgOff_, nbgCnt_;
     Grid gridSkin_;
     std::vector<int> perm_;
+    // (pass k) sorted runs: c_, cp_ by grid slot; XSPH's v and rho by slot. Skin reuse: where the list was built
+    std::vector<float> cS_, cpS_, rhoS_, calmW_;
+    std::vector<Vec3> vS_, xBuild_;
+    std::vector<uint8_t> partFlag_;
+    bool skinValid_ = false;
+    int64_t skinBuilds_ = 0;
     std::vector<uint64_t> keys_;
     std::vector<Vec3> tmpV_;
     std::vector<float> tmpF_;
@@ -195,6 +220,10 @@ private:
 // head-to-head test (ipbf_solver_test.cpp) and the debug view's scenario water/swe-debug-e-ipbf (pass e).
 // (pass h/i) the damping trio of the pass h resting preset: XSPH 1.0, epsRel 6, the paper's damping with alpha* 0.3
 inline void ApplyDampingTrio(SolverConfig& c) { c.xsph = 1.0f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; }
+
+// (pass k) the 32k cost scene: a 10 x 10 x 5 m block (500 m^3, 32,000 particles) seeded at rest 1 m above the floor of a
+// 20 x 20 x 10 m tank, dropped
+Solver MakeBlob32k(SolverConfig c = {});
 
 struct SceneE {
     Solver s;
