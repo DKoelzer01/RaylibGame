@@ -526,6 +526,234 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     return true;
 }
 
+// Float replay of Llm_TrainForward's layer-0 attention half (lines 167-255), over T = tokens.size() positions and the
+// same op order, so a finite-difference check has something to compare the analytic gradient against. Synth_Rbm carries
+// no attention bias, qNorm or kNorm, so those optional steps are skipped. Layer 0 reads the embedding, hence the dequant
+// of each token row here; hIn receives the RAW pre-norm residual row h, which the cache does not store.
+[[maybe_unused]] static void AttnTestReplay(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, LlmTrainLayerCache* lc, std::vector<float>* hIn) {
+    const uint32_t H = m.hidden;
+    const uint32_t D = m.headDim;
+    const uint32_t nHeads = m.nHeads;
+    const uint32_t nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * D;
+    const uint32_t T = static_cast<uint32_t>(tokens.size());
+    const LlmLayer& layer = m.layers[0];
+    // 0.0f keeps the same 0/1 choice Llm_Softmax makes over equal scores, so the probabilities stay bit-identical.
+    const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
+
+    lc->xn.assign(static_cast<size_t>(T) * H, 0.0f);
+    lc->q.assign(static_cast<size_t>(T) * nHeads * D, 0.0f);
+    lc->k.assign(static_cast<size_t>(T) * kvDim, 0.0f);
+    lc->v.assign(static_cast<size_t>(T) * kvDim, 0.0f);
+    lc->s.assign(static_cast<size_t>(T) * nHeads * (T + 1), 0.0f);
+    lc->attnOut.assign(static_cast<size_t>(T) * nHeads * D, 0.0f);
+    lc->hAttn.assign(static_cast<size_t>(T) * H, 0.0f);
+    hIn->assign(static_cast<size_t>(T) * H, 0);
+
+    // Scratch reused by every position: h the running residual, xn the normed row, q/k/v the three projections.
+    std::vector<float> h(H), xn(H), q(nHeads * D), k(kvDim), v(kvDim);
+    for (uint32_t t = 0; t < T; ++t) {
+        // The token id becomes the first residual state: its dequantised embedding row, scaled once.
+        Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes, m.embd.rowLen, h.data());
+        for (uint32_t i = 0; i < H; ++i) {
+            h[i] *= m.embScale;
+            (*hIn)[static_cast<size_t>(t) * H + i] = h[i];
+        }
+
+        // Attention: the base mat-vec, then this slot's adapter delta, slot order 0 q, 1 k, 2 v (llm_lora.h line 9).
+        Llm_RmsNorm(h.data(), layer.attnNorm.data(), H, m.eps, xn.data());
+        for (uint32_t i = 0; i < H; ++i) lc->xn[static_cast<size_t>(t) * H + i] = xn[i];
+        Llm_MatVec(layer.q, kLlmPathRef, xn.data(), q.data());
+        TrainLoraFwd(st.layers[0][0], st.scale, xn.data(), q.data());
+        Llm_MatVec(layer.k, kLlmPathRef, xn.data(), k.data());
+        TrainLoraFwd(st.layers[0][1], st.scale, xn.data(), k.data());
+        Llm_MatVec(layer.v, kLlmPathRef, xn.data(), v.data());
+        TrainLoraFwd(st.layers[0][2], st.scale, xn.data(), v.data());
+
+        // Rotate every head at this sequence position: this is where the cached q and k are stored.
+        for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
+        for (uint32_t i = 0; i < nKvHeads; ++i) Llm_Rope(k.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
+
+        for (uint32_t i = 0; i < nHeads * D; ++i) lc->q[static_cast<size_t>(t) * nHeads * D + i] = q[i];
+        for (uint32_t i = 0; i < kvDim; ++i) {
+            lc->k[static_cast<size_t>(t) * kvDim + i] = k[i];   // after RoPE
+            lc->v[static_cast<size_t>(t) * kvDim + i] = v[i];   // raw
+        }
+
+        // Grouped-query attention: two query heads share one cached key/value head. This position attends over
+        // positions 0..t, whose rows the cache itself holds.
+        for (uint32_t hq = 0; hq < nHeads; ++hq) {
+            const uint32_t kvh = hq / headsPerKv;
+            const float* qh = q.data() + hq * D;
+            float* s = lc->s.data() + (static_cast<size_t>(t) * nHeads + hq) * (T + 1);
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float* kh = lc->k.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                float acc = 0.0f;
+                for (uint32_t d = 0; d < D; ++d) acc += qh[d] * kh[d];
+                s[p] = acc * attnScale;
+            }
+            Llm_Softmax(s, t + 1);
+            // One head's weighted sum of the values; the row is written straight out of the accumulator.
+            float* out = lc->attnOut.data() + static_cast<size_t>(t) * nHeads * D + hq * D;
+            for (uint32_t d = 0; d < D; ++d) out[d] = 0.0f;
+            for (uint32_t p = 0; p <= t; ++p) {
+                const float* vh = lc->v.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+                for (uint32_t d = 0; d < D; ++d) out[d] += s[p] * vh[d];
+            }
+        }
+
+        // Output projection plus the residual add, slot 3 (o).
+        const float* attnOut = lc->attnOut.data() + static_cast<size_t>(t) * nHeads * D;
+        std::vector<float> o(H);
+        Llm_MatVec(layer.o, kLlmPathRef, attnOut, o.data());
+        TrainLoraFwd(st.layers[0][3], st.scale, attnOut, o.data());
+        for (uint32_t i = 0; i < H; ++i) h[i] += o[i] * m.residScale;
+        for (uint32_t i = 0; i < H; ++i) lc->hAttn[static_cast<size_t>(t) * H + i] = h[i];
+    }
+}
+
+// Double replica of AttnTestReplay's attention half at position tt alone: same op order, but every accumulator is double
+// and only the reads of the float weights and inputs are cast, so roundoff dies and the derivative stays clean. All
+// positions p <= tt are recomputed from the hIn rows -- rows p < tt are unperturbed, row tt is the one the caller
+// perturbs -- and only the loss of position tt is returned. dhOut is the upstream gradient of the attention output row.
+[[maybe_unused]] static double AttnTestLossD(const LlmModel& m, const LlmTrainState& st, const std::vector<float>& hIn, size_t tt, const float* dhOut) {
+    const uint32_t H = m.hidden;
+    const uint32_t D = m.headDim;
+    const uint32_t nHeads = m.nHeads;
+    const uint32_t nKvHeads = m.nKvHeads;
+    const uint32_t headsPerKv = nHeads / nKvHeads;
+    const uint32_t kvDim = nKvHeads * D;
+    const uint32_t T = static_cast<uint32_t>(hIn.size() / H);
+    const size_t t = tt;
+    const LlmLayer& layer = m.layers[0];
+    // 1/sqrt(D) as in the forward, in double.
+    const double attnScale = m.attnScale > 0.0f ? static_cast<double>(m.attnScale) : 1.0 / sqrt(static_cast<double>(D));
+
+    // Rows of this pass: xn (T*H), q (T*nHeads*D), k/v (T*kvDim), s (T*nHeads*(T+1)) and attnOut (T*nHeads*D).
+    std::vector<double> xn(static_cast<size_t>(T) * H, 0.0), q(static_cast<size_t>(T) * nHeads * D, 0.0);
+    std::vector<double> k(static_cast<size_t>(T) * kvDim, 0.0), v(static_cast<size_t>(T) * kvDim, 0.0);
+    std::vector<double> s(static_cast<size_t>(T) * nHeads * (T + 1), 0.0);
+    std::vector<double> attnOut(static_cast<size_t>(T) * nHeads * D, 0.0);
+    std::vector<double> o(H, 0.0);
+    // The base mat-vec alone: writes y, i ascending. The layer's weights stay float and are cast on read; every
+    // accumulator is double, so roundoff cannot pollute the derivative this pass measures.
+    auto matVec = [&m](const LlmMat& w, const double* x, double* y) {
+        std::vector<float> row(w.rowLen);
+        for (uint64_t r = 0; r < w.rows; ++r) {
+            Llm_DequantRow(w.quant, w.data + r * w.rowBytes, w.rowLen, row.data());
+            double acc = 0.0;
+            for (uint64_t i = 0; i < w.rowLen; ++i) acc += static_cast<double>(row[i]) * x[static_cast<size_t>(i)];
+            y[static_cast<size_t>(r)] = acc;
+        }
+    };
+    // y += scale * B (A x): TrainLoraFwd's slot order and its i/c ascending order, every accumulator double.
+    auto lora = [&m](const LlmTrainMat& mm, float scale, const double* x, double* y) {
+        const double sc = static_cast<double>(scale);
+        std::vector<double> t(mm.rank);
+        for (uint32_t i = 0; i < mm.rank; ++i) {
+            double acc = 0.0;
+            for (uint32_t c = 0; c < mm.inDim; ++c) acc += static_cast<double>(mm.a[static_cast<size_t>(i) * mm.inDim + c]) * x[static_cast<size_t>(c)];
+            t[i] = acc;
+        }
+        for (uint32_t o = 0; o < mm.outDim; ++o) {
+            double acc = 0.0;
+            for (uint32_t i = 0; i < mm.rank; ++i) acc += static_cast<double>(mm.b[static_cast<size_t>(o) * mm.rank + i]) * t[i];
+            y[static_cast<size_t>(o)] += sc * acc;
+        }
+    };
+    // Llm_Rope (llm_model.cpp lines 113-131) over one head, in double: same formulas, same pairing. freq keeps the
+    // forward's float 2.0f*i/D so theta lands on the same angle.
+    auto rope = [&m, &D](double* vv, uint32_t pos) {
+        const uint32_t half = D / 2;
+        for (uint32_t i = 0; i < half; ++i) {
+            const float freq = powf(m.ropeBase, -(2.0f * static_cast<float>(i)) / static_cast<float>(D));
+            const double theta = static_cast<double>(pos) * static_cast<double>(freq);
+            const double c = cos(theta);
+            const double s = sin(theta);
+            const uint32_t i0 = m.ropeInterleaved ? 2 * i : i;
+            const uint32_t i1 = m.ropeInterleaved ? 2 * i + 1 : i + half;
+            const double x0 = vv[i0];
+            const double x1 = vv[i1];
+            vv[i0] = x0 * c - x1 * s;
+            vv[i1] = x0 * s + x1 * c;
+        }
+    };
+
+    for (uint32_t p = 0; p <= t; ++p) {
+        // Llm_RmsNorm in double: r = 1/sqrt(mean(x^2) + eps), then (x*r)*w.
+        const float* hp = hIn.data() + static_cast<size_t>(p) * H;
+        double* xnp = xn.data() + static_cast<size_t>(p) * H;
+        double ss = 0.0;
+        for (uint32_t i = 0; i < H; ++i) ss += static_cast<double>(hp[i]) * static_cast<double>(hp[i]);
+        const double r = 1.0 / sqrt(ss / static_cast<double>(H) + static_cast<double>(m.eps));
+        for (uint32_t i = 0; i < H; ++i) xnp[i] = static_cast<double>(hp[i]) * r * static_cast<double>(layer.attnNorm[i]);
+
+        // The three projections in slot order 0 q, 1 k, 2 v; q and k are rotated at position p afterwards.
+        double* qp = q.data() + static_cast<size_t>(p) * nHeads * D;
+        double* kp = k.data() + static_cast<size_t>(p) * kvDim;
+        double* vp = v.data() + static_cast<size_t>(p) * kvDim;
+        matVec(layer.q, xnp, qp);
+        lora(st.layers[0][0], st.scale, xnp, qp);
+        matVec(layer.k, xnp, kp);
+        lora(st.layers[0][1], st.scale, xnp, kp);
+        matVec(layer.v, xnp, vp);
+        lora(st.layers[0][2], st.scale, xnp, vp);
+        for (uint32_t i = 0; i < nHeads; ++i) rope(qp + i * D, p);
+        for (uint32_t i = 0; i < nKvHeads; ++i) rope(kp + i * D, p);
+    }
+
+    // Position t's attention: scores over 0..t per query head, softmax, then the weighted sum of the values.
+    for (uint32_t hq = 0; hq < nHeads; ++hq) {
+        const uint32_t kvh = hq / headsPerKv;
+        const double* qh = q.data() + static_cast<size_t>(t) * nHeads * D + hq * D;
+        double* srow = s.data() + (static_cast<size_t>(t) * nHeads + hq) * (T + 1);
+        for (uint32_t p = 0; p <= t; ++p) {
+            const double* kh = k.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+            double acc = 0.0;
+            for (uint32_t d = 0; d < D; ++d) acc += qh[d] * kh[d];
+            srow[p] = acc * attnScale;
+        }
+        // Llm_Softmax (llm_model.cpp lines 133-146) in double: shift by the max, exp, sum, divide.
+        double mx = srow[0];
+        for (uint32_t p = 1; p <= t + 1; ++p) {
+            if (srow[p] > mx) mx = srow[p];
+        }
+        double sum = 0.0;
+        for (uint32_t p = 0; p <= t; ++p) {
+            srow[p] = exp(srow[p] - mx);
+            sum += srow[p];
+        }
+        for (uint32_t p = 0; p <= t; ++p) srow[p] /= sum;
+        double* out = attnOut.data() + static_cast<size_t>(t) * nHeads * D + hq * D;
+        for (uint32_t d = 0; d < D; ++d) out[d] = 0.0;
+        for (uint32_t p = 0; p <= t; ++p) {
+            const double* vh = v.data() + static_cast<size_t>(p) * kvDim + kvh * D;
+            for (uint32_t d = 0; d < D; ++d) out[d] += srow[p] * vh[d];
+        }
+    }
+
+    // Output projection plus the residual add (slot 3), in double; only the h_t row of the position is returned.
+    const double* aoP = attnOut.data() + static_cast<size_t>(t) * nHeads * D;
+    matVec(layer.o, aoP, o.data());
+    lora(st.layers[0][3], st.scale, aoP, o.data());
+    const float* hpT = hIn.data() + static_cast<size_t>(t) * H;
+    double acc = 0.0;
+    for (uint32_t i = 0; i < H; ++i) {
+        acc += static_cast<double>(dhOut[i]) * (static_cast<double>(hpT[i]) + static_cast<double>(m.residScale) * o[i]);
+    }
+    return acc;
+}
+
+// Richardson central difference over the two step sizes: fd1 at h = 2e-3, fd2 at h = 1e-3, fdR = (4*fd2 - fd1)/3, which
+// cancels the O(h^2) term. lossAt(delta) is the loss at perturbation +delta and -delta, both halves of one difference.
+template <typename LossAt>
+[[maybe_unused]] static double AttnTestFdR(LossAt lossAt) {
+    const double fd1 = (lossAt(2e-3) - lossAt(-2e-3)) / (4e-3);
+    const double fd2 = (lossAt(1e-3) - lossAt(-1e-3)) / (2e-3);
+    return (4.0 * fd2 - fd1) / 3.0;
+}
+
 TEST(LlmTrain, CrossEntropyMatchesHand) {
     const float lg[4] = {1.0f, 3.0f, 0.5f, 2.0f};
     // In double: shift by the max, sum the exponentials, then log-sum-exp minus the target logit.
