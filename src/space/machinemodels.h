@@ -42,7 +42,7 @@ bool Machines_TestStack(); // --test-machine-stack (#221)
 // full, no fuel, no water, overvoltage...); unpowered (no power). The model plays its clip of the look's name (or the
 // models.txt `clip <look> <name>` line), crossfading over kMachineLookBlendS; every emissive material is scaled by
 // MachineLook_Emissive; a material named "mana_glow" shows the machine's mana kind (a siphon: its node's). A joined client
-// sees working and idle only (stalls are not replicated).
+// sees working, stalled and unpowered (MsgMachineStates carries the stalled/unpowered lists, #3914).
 enum class MachineLook : uint8_t { Idle, Working, Blocked, Unpowered };
 constexpr float kMachineLookBlendS = 0.3f;
 const char* MachineLook_Name(MachineLook l);                         // "idle", "working", "blocked", "unpowered"

@@ -61,16 +61,16 @@ themselves. A green GPU job with amber steps means known failures only.
 
 **Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (0 for both crons, 1 otherwise, :104),
 `RAYLIBGAME_SCENARIO_SKIP_FILE` (outside the full tier), `RAYLIBGAME_BAKE_MUST_HIT=1`, `RAYLIBGAME_TIMING_GATES=0`,
-`RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card.
+`RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card. The load gate's cap is `WAIT_LOAD_S` (s).
 
 **Gotcha: a second dispatch cancels the first (#2117).** The `concurrency` group is the workflow, the branch built and
-a class (:91-93): class `full` = a push to develop, `tier=full`, or the nightly cron (:92); `timed` = any schedule run that
-is not the nightly - the weekly cron, #3902 - or `tier=scheduled` (:93); else `run`. In class `run` (a PR's
-evidence, manual batches) the newest dispatch on a branch cancels the older one, queued or running; class `full`
-(nightly, push to develop, `tier=full`) is cancelled only by a newer full run; `tier=scheduled` never. On Thursday the
-nightly ("full" group) and the weekly run ("timed" group) run in parallel and the weekly is never cancelled:
-`cancel-in-progress` (:94) is false for a non-nightly schedule and for `tier=scheduled`.
-Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
+a class (the concurrency block), plus its cron for a schedule run: class `full` = a push to develop,
+`tier=full`, or the nightly cron; `timed` = any other schedule run - the weekly cron, #3902 - or
+`tier=scheduled`; else `run`. Every schedule run's group carries its cron, which no push or dispatch shares;
+`cancel-in-progress` is false for schedule runs and `tier=scheduled`: a nightly is never cancelled. In class `run`
+(a PR's evidence, manual batches) the newest dispatch on a branch cancels the older one, queued or running; class
+`full` (push, `tier=full`) is cancelled only by a newer full run. On Thursday the nightly and the weekly
+run in parallel. Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
 
 **Gotcha: re-dispatching the same commit repeats the verdict (#2706).** In the affected tier `ci_plan.sh` finds a
 finished run on the commit, sets `skip=true` and repeats its result; after a red one the `plan` job fails with
