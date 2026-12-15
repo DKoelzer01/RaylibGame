@@ -6,6 +6,9 @@
 //   E = 1/2 sum_j C_j^2 over itself and its neighbours (C_j = max(0, rho_j / rho_rest - 1): no tension at a free
 //   surface), dx = -omega H^-1 g with H = J^T J + lm tr(J^T J) / 3 I (the approximate Hessian: always invertible),
 //   then the solids push particles out;
+//   (pass e) H also gets epsRel * the bulk lattice's trace (PBF's relaxation: an unbounded C / |grad C| step shot particles
+//   at 150-200 m/s), a step is at most maxStep, walls and solid faces add a ghost lattice's density, and an XSPH pass
+//   damps relative motion. The resting box went from 50% collapse to 9-11% (the top layer sinking into the one below).
 //   v = (x - x_old) / dt, but the last iteration's correction is damped out of v (lastDamp; the paper's last-iteration
 //   damping: the stiff kick of a 2-iteration solve must not become velocity, or the fluid never comes to rest).
 // Determinism: each particle reads the previous iterate only and writes its own slot (Jacobi); neighbour sums run in
@@ -33,18 +36,20 @@ struct Domain {
 struct SolverConfig {
     float dt = kDt;
     int iterations = 2;
-    float omega = 0.5f;     // Jacobi relaxation
+    float omega = 1.0f;     // Jacobi relaxation (pass e: 1 with the regulariser)
     float lm = 0.1f;        // Hessian diagonal: lm * trace / 3
-    float lastDamp = 1.0f;  // share of the last iteration's correction kept out of the velocity
-    float epsRel = 0.1f;    // (pass e) Hessian regulariser: + epsRel * the bulk lattice's trace of J^T J (PBF's relaxation
+    float lastDamp = 0.0f;  // share of the last iteration's correction kept out of the velocity (pass e: 0; 1 left the
+                            // box jittering at 0.2-0.4 m/s rms: a correction that moves x but not v is re-applied every step)
+    float epsRel = 3.0f;    // (pass e) Hessian regulariser: + epsRel * the bulk lattice's trace of J^T J (PBF's relaxation
                             // epsilon: Newton's C / |grad C| has no bound where the gradient cancels)
     float maxStep = 0.5f * kSpacing; // (pass e) the longest move of one iteration, m
-    float xsph = 0.3f;      // (pass e) the damping pass: v_i += xsph * sum_j (m / rho_j) (v_j - v_i) W_ij after the velocity
+    float xsph = 0.5f;      // (pass e) the damping pass: v_i += xsph * sum_j (m / rho_j) (v_j - v_i) W_ij after the velocity
                             // update (XSPH; it takes relative motion only, so a falling sheet keeps its speed)
     bool inertia = false;   // (pass e) the implicit-Euler inertia term: E += eps/2 |x - y|^2 (eps the regulariser above), so
                             // the iterations solve implicit Euler (dissipative) instead of a proximal step from x
     bool wallGhosts = true;
-    bool gradPoly6 = true;  // (pass e) the constraint gradient from poly6, the kernel the density uses (false: spiky) // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
+    bool gradPoly6 = false; // (pass e) the constraint gradient from poly6, the kernel the density uses (false: spiky; poly6
+                            // packed the resting box 15-18% against 9-11% with spiky) // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
     Vec3 gravity{ 0.f, 0.f, -9.81f };
 };
 
