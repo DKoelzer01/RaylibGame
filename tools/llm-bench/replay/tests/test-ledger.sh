@@ -135,7 +135,7 @@ bash "$LEDGER" append "$dir" "$tmp/r7c.json" >"$tmp/out7" 2>"$tmp/err7"
 out="$tmp/out7"; err="$tmp/err7"
 bash "$LEDGER" summary "$dir" >"$out" 2>"$err"; rc=$?
 cases=$((cases + 1))
-if [ "$rc" -eq 0 ] && [ "$(cat "$out")" = 'rounds=3 keeps=2 rollbacks=1 best="bbb"' ] && [ ! -s "$err" ]; then
+if [ "$rc" -eq 0 ] && [ "$(cat "$out")" = 'rounds=3 keeps=2 rollbacks=1 best=bbb' ] && [ ! -s "$err" ]; then
   echo "ok ok-summary"
 else
   echo "FAIL ok-summary: rc=$rc, output='$(cat "$out")'"
