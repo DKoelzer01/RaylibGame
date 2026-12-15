@@ -109,6 +109,25 @@ TEST(IpbfSolver, KnobSweep) {
             }
 }
 
+// (pass e) Tuning read (prints only): ghosts on, the regulariser and the relaxation.
+TEST(IpbfSolver, RegSweep) {
+    for (float eps : { 0.01f, 0.1f, 1.0f, 10.0f })
+        for (int it : { 2, 4 })
+            for (float om : { 0.5f, 1.0f })
+                for (float ld : { 0.0f, 1.0f }) {
+                    SolverConfig c; c.iterations = it; c.omega = om; c.lastDamp = ld; c.epsRel = eps;
+                    Solver s(Tank(2, 2, 3), c);
+                    Fill(s, 0, 2, 0, 2, 0, 1);
+                    const float z0 = MeanZ(s);
+                    for (int t = 0; t < 300; ++t) s.step();
+                    float rmax = 0, rmean = 0;
+                    for (int i = 0; i < s.count(); ++i) { rmax = std::max(rmax, s.density(i)); rmean += s.density(i); }
+                    std::printf("[ ipbf ] reg eps %.2f it %d omega %.1f lastDamp %.1f: max speed %.4f m/s at 5 s, compression %.1f%%, "
+                                "density mean %.3f max %.3f of rest\n", eps, it, om, ld, MaxSpeed(s), 100.0 * (1.0 - MeanZ(s) / z0),
+                                rmean / s.count() / s.restDensity(), rmax / s.restDensity());
+                }
+}
+
 // added - removed == count, every step, with inflow and outflow (scene E's box for 5 s).
 TEST(IpbfSolver, ParticleCountConserved) {
     SceneE e;

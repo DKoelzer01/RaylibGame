@@ -36,6 +36,9 @@ struct SolverConfig {
     float omega = 0.5f;     // Jacobi relaxation
     float lm = 0.1f;        // Hessian diagonal: lm * trace / 3
     float lastDamp = 1.0f;  // share of the last iteration's correction kept out of the velocity
+    float epsRel = 0.1f;    // (pass e) Hessian regulariser: + epsRel * the bulk lattice's trace of J^T J (PBF's relaxation
+                            // epsilon: Newton's C / |grad C| has no bound where the gradient cancels)
+    float maxStep = 0.5f * kSpacing; // (pass e) the longest move of one iteration, m
     bool wallGhosts = true; // (pass e) walls and solid faces add the density of a frozen lattice behind them (wallDensity)
     Vec3 gravity{ 0.f, 0.f, -9.81f };
 };
@@ -69,7 +72,7 @@ private:
     Grid grid_;
     std::vector<Vec3> x_, v_, x0_, xn_, gs_;
     std::vector<float> rho_, c_;
-    float rhoRest_ = kRho0, gradScale_ = 1.f;
+    float rhoRest_ = kRho0, gradScale_ = 1.f, hRef_ = 0.f;
     static constexpr int kWallTab = 256;
     float wallG_[kWallTab + 1] = {};    // ghost density at distance d = kRadius * k / kWallTab from a plane
     int64_t added_ = 0, removed_ = 0;

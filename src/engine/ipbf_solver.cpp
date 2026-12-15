@@ -24,6 +24,16 @@ Solver::Solver(Domain d, SolverConfig c) : dom_(std::move(d)), cfg_(c) {
             }
     rhoRest_ = (float)(kMass * s);
     gradScale_ = kMass / rhoRest_;
+    // (pass e) the bulk scale of the Hessian: trace of sum_j grad C_j grad C_j^T over the lattice neighbours
+    double tr = 0;
+    for (int z = -2; z <= 2; ++z)
+        for (int y = -2; y <= 2; ++y)
+            for (int x = -2; x <= 2; ++x) {
+                const Vec3 d{ x * kSpacing, y * kSpacing, z * kSpacing };
+                const Vec3 g = KernelGradW(d, dot(d, d)) * gradScale_;
+                tr += dot(g, g);
+            }
+    hRef_ = (float)tr;
     // (pass e) the frozen lattice behind a plane: a particle at distance d from it, the ghost layers at d + s/2 + m s,
     // laterally aligned with it (as the real lattice is), so a particle of a lattice seeded against a wall sums rhoRest.
     for (int t = 0; t <= kWallTab; ++t) {
@@ -161,7 +171,7 @@ void Solver::step() {
                 row(KernelGradW(d, dot(d, d)) * -gradScale_, c_[j]); // grad_xi C_j = (m / rho) grad_xi W
             });
             if (g.x == 0.f && g.y == 0.f && g.z == 0.f) { xn_[i] = x_[i]; return; }
-            const float tr = H[0] + H[1] + H[2], dl = cfg_.lm * tr / 3.f + 1e-12f;
+            const float tr = H[0] + H[1] + H[2], dl = cfg_.lm * tr / 3.f + cfg_.epsRel * hRef_ / 3.f + 1e-12f;
             const float a = H[0] + dl, b = H[1] + dl, c = H[2] + dl, xy = H[3], xz = H[4], yz = H[5];
             // inverse of the symmetric 3x3 by cofactors
             const float A = b * c - yz * yz, B = xz * yz - xy * c, C = xy * yz - b * xz;
@@ -170,7 +180,10 @@ void Solver::step() {
             const float D = a * c - xz * xz, E = xy * xz - a * yz, F = a * b - xy * xy, inv = 1.f / det;
             const Vec3 dx{ (A * g.x + B * g.y + C * g.z) * inv, (B * g.x + D * g.y + E * g.z) * inv,
                            (C * g.x + E * g.y + F * g.z) * inv };
-            xn_[i] = project(x_[i] - dx * cfg_.omega);
+            Vec3 step = dx * cfg_.omega;
+            const float len2 = dot(step, step);
+            if (len2 > cfg_.maxStep * cfg_.maxStep) step = step * (cfg_.maxStep / std::sqrt(len2));
+            xn_[i] = project(x_[i] - step);
         });
         x_.swap(xn_); // xn_ now holds the iterate before this one
     }
