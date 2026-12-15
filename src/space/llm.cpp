@@ -249,25 +249,27 @@ std::string WeightsInstallError(bool releaseBuild, bool bypass, bool manifestPre
     return "";
 }
 
-// Load the first models/*.rbm (sorted): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
+// Load the manifest's base file (else the first sorted models/*.rbm): Rbm_ReadFile, Rbm_Parse (verifyData=true), Tok_Load, Llm_ModelLoad. Cache on success only; on failure false + *err, retried next call.
 bool LlmEngineLoad(std::string* err) {
     EngineModel& em = LlmEngineModel();
     if (em.loaded) return true;
     std::vector<AiManifestEntry> adapterEntries;   // "adapter" lines are loaded per class below, never verified here
     // models/manifest.txt: parse and verify every pack file against its hash (#3213).
     // Missing manifest: no check, continue as today.
+    const AiManifestEntry* base = nullptr;   // #3213: the manifest's "base" line names the exact weights file
     {
         std::ifstream mf("models/manifest.txt");
         if (mf) {
             const std::string text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
             AiManifest m;
             if (!AiManifest_Parse(text, m, *err)) return false;
-            AiManifest core;   // only the file/schema entries go to AiManifest_Verify
+            AiManifest core;   // file/schema/base entries go to AiManifest_Verify
             for (const AiManifestEntry& entry : m.entries) {
                 if (entry.kind == "adapter") adapterEntries.push_back(entry);
                 else core.entries.push_back(entry);
             }
             if (!AiManifest_Verify("models", core, *err)) return false;
+            base = AiManifest_Base(m);
         }
     }
     std::vector<std::string> names;  // "*.rbm" under "models", scanned exactly like Llm_WeightsPresent (lines 240-259): FindFirstFileA("models/*.rbm", &fd) + FindNextFileA loop under _WIN32, opendir("models") + readdir otherwise
@@ -291,9 +293,14 @@ bool LlmEngineLoad(std::string* err) {
         closedir(d);
     }
 #endif
-    if (names.empty()) { *err = "no .rbm in models"; return false; }
-    std::sort(names.begin(), names.end());
-    const std::string path = "models/" + names.front();
+    std::string path;
+    if (base != nullptr) {
+        path = "models/" + base->path;   // the manifest names the exact base file; its hash was verified above
+    } else {
+        if (names.empty()) { *err = "no .rbm in models"; return false; }
+        std::sort(names.begin(), names.end());
+        path = "models/" + names.front();
+    }
     if (!Rbm_ReadFile(path.c_str(), &em.bytes, err)) return false;
     if (!Rbm_Parse(em.bytes.data(), em.bytes.size(), true, &em.file, err)) return false;
     if (!Tok_Load(em.file, &em.tok, err)) return false;
@@ -1054,6 +1061,35 @@ TEST(Llm, WeightsStatusNoneWhenEmpty) {
 #else
     rmdir("models");
 #endif
+}
+
+// #3213: the manifest's "base" entry names the base file: the loader reads that file, not the first sorted .rbm.
+TEST(Llm, EngineLoadUsesBaseEntry) {
+    struct Cleanup { ~Cleanup() {
+        std::remove("models/zzz.rbm"); std::remove("models/aaa.rbm"); std::remove("models/manifest.txt");
+#ifdef _WIN32
+        _rmdir("models");
+#else
+        rmdir("models");
+#endif
+    } } cleanup;
+    LlmEngineResetForTests();
+#ifdef _WIN32
+    _mkdir("models");
+#else
+    mkdir("models", 0777);
+#endif
+    std::vector<uint8_t> zzz, aaa;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(1, &zzz, &err)) << err;
+    ASSERT_TRUE(Synth_Rbm(2, &aaa, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/zzz.rbm", std::string((const char*)zzz.data(), zzz.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/aaa.rbm", std::string((const char*)aaa.data(), aaa.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "base zzz.rbm " + Llm_Sha256Hex(zzz.data(), zzz.size())));
+    std::string lerr;
+    EXPECT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_EQ(LlmEngineModel().weightsHash, Rbm_Fnv1a64(zzz.data(), zzz.size()));
+    LlmEngineResetForTests();
 }
 
 // #3213: the release-gate truth table; the macro itself cannot be toggled at runtime.
