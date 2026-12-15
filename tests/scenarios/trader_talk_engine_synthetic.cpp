@@ -120,6 +120,17 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
 
+    s.step("engine pump", 90.0, [&](ScenarioCtx& c) {
+        static int guard = 0;
+        c.waitingForWall("engine llm pump");
+        Trader_TalkPump(t);
+        if (!t.partial.empty() && (partials.empty() || partials.back() != t.partial))
+            partials.push_back(t.partial);
+        if (++guard > 500) c.fail("engine talk never settled");
+        if (Trader_TalkBusy(t)) return false;
+        return true;
+    });
+
     s.step("cleanup", 30.0, [&](ScenarioCtx& c) {
         for (int i = 0; i < 4; ++i) {
 #ifdef _WIN32
