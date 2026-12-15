@@ -7531,4 +7531,44 @@ TEST(FluidReleaseFixedPoint, ReleaseAndSpringFieldsQuantiseAtTheBoundaries) {
     EXPECT_FALSE(SpringWants(s2, s2.springs.back()));
     gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
 }
+
+TEST(FluidSpringPrecision, Q20SpringEmitsAsTheFloatPathDoes) {
+    // #4178: the Q20 spring must emit the same fill as the float path, within 1 fill over 1000 steps.
+    const float perStep = 0.1f * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps);
+    const int32_t perStepQ = (int32_t)std::llround((double)perStep * 1048576.0);
+    const float head = 0.6f / WaterField::CellSize();
+    auto emitted = [&](int32_t scaleQ, float scale, bool fixedPath) {
+        Site s;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        Brick* b = s.ensure(0, 0, 0); // cannot fail: in range, SiteBricks() 64
+        b->ready = true; // all cells open (flags 0, shut 0): Cap 255
+        Site::Spring sp{ 0, 0, 0, 0, perStepQ, head };
+        sp.scaleQ = scaleQ; sp.rel = scaleQ == 1024 ? -1 : 0;
+        float acc = 0.0f; // the float reference's state
+        for (int step = 0; step < 1000; ++step) {
+            if (fixedPath) { StepSpring(s, sp); continue; }
+            acc = std::min(acc + perStep * scale, std::max(16.0f, perStep * 30.0f));
+            if (acc < 8.0f) continue;
+            WalkOutlet(s, sp,
+                [&](Brick* bb, int i, int ck) {
+                    const float surface = ck + Height(bb, i) / 255.0f;
+                    int add = (int)std::min({ acc, (sp.head - surface) * 255.0f, (float)(Cap(bb, i) - bb->fill[i]) });
+                    if (add <= 0) return SpringReach() == 0;
+                    TakeKind(bb, i, (uint8_t)(sp.kind << kKindShift));
+                    bb->fill[i] = (uint8_t)(bb->fill[i] + add);
+                    acc -= (float)add;
+                    Touch(bb);
+                    return acc < 1.0f;
+                },
+                [&](int ci, int cj, int ck) { s.ensure(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B)); });
+        }
+        long long sum = 0;
+        for (int i = 0; i < B3; ++i) sum += b->fill[i];
+        return sum;
+    };
+    long long unscaled = emitted(1024, 1.0f, true) - emitted(1024, 1.0f, false);
+    EXPECT_TRUE(unscaled >= -1 && unscaled <= 1) << "unscaled spring, 1000 steps";
+    long long scaled = emitted(1280, 1.25f, true) - emitted(1280, 1.25f, false);
+    EXPECT_TRUE(scaled >= -1 && scaled <= 1) << "scaled spring, 1000 steps";
+}
 #endif
