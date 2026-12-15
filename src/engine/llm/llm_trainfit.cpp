@@ -187,3 +187,132 @@ bool LlmTrainFit(const LlmModel& m, const LlmTokenizer& t, const std::string& js
     // 7. Done
     return true;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include "llm/llm_convert.h"
+#include "llm/llm_format.h"
+#include "llm/llm_model.h"
+
+// ---- shared fixture helpers ----
+
+struct FitTestFixture {
+    std::vector<uint8_t> rbm;
+    RbmFile file;
+    LlmModel model;
+    LlmTokenizer tok;
+    std::string err;
+    bool ok = false;
+
+    void Init() {
+        std::vector<std::string> tokens, merges;
+        std::vector<uint8_t> types;
+        Tok_FixtureParts(&tokens, &merges, &types);
+        if (!Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) return;
+        if (!Synth_Rbm(7, &rbm, &err)) return;
+        if (!Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) return;
+        if (!Llm_ModelLoad(file, &model, &err)) return;
+        ok = true;
+    }
+};
+
+static uint64_t FitTest_BaseHash(const RbmFile& f) {
+    for (const auto& m : f.meta)
+        if (m.key == "rba.base_hash") return m.u;
+    return 0;
+}
+
+TEST(LlmTrainFit, FitsTempJsonl) {
+    FitTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    auto path = (std::filesystem::temp_directory_path() / "llm_trainfit_test_fits.jsonl").string();
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f << R"({"id":"a1","split":"train","history":[],"system":"hi","d":"q","target":"r"})" << "\n";
+    f << R"({"id":"a2","split":"train","history":[],"system":"hi","d":"q","target":"x"})" << "\n";
+    f << R"({"id":"a3","split":"train","history":[],"system":"hi","d":"q","target":"z"})" << "\n";
+    f.close();
+
+    LlmTrainFitOptions opt;
+    opt.rank = 2;
+    opt.seed = 123;
+    opt.epochs = 2;
+    opt.lr = 0.01f;
+    opt.maxSeq = 64;
+    LlmTrainFitReport rep;
+    std::vector<uint8_t> rba;
+    std::string err;
+    ASSERT_TRUE(LlmTrainFit(fx.model, fx.tok, path, opt, &rep, &rba, &err)) << err;
+    std::remove(path.c_str());
+
+    EXPECT_EQ(rep.loaded, 3u);
+    EXPECT_EQ(rep.skippedBad, 0u);
+    EXPECT_EQ(rep.skippedLong, 0u);
+    EXPECT_EQ(rep.trained, 6u);
+    EXPECT_TRUE(std::isfinite(rep.firstLoss));
+    EXPECT_TRUE(std::isfinite(rep.lastLoss));
+    EXPECT_FALSE(rba.empty());
+
+    RbmFile out;
+    ASSERT_TRUE(Rbm_Parse(rba.data(), rba.size(), true, &out, &err)) << err;
+    EXPECT_EQ(FitTest_BaseHash(out), fx.model.id);
+    EXPECT_EQ(out.tensors.size(), 28u);
+}
+
+TEST(LlmTrainFit, SkipsMalformed) {
+    FitTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    auto path = (std::filesystem::temp_directory_path() / "llm_trainfit_test_malformed.jsonl").string();
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f << "not json\n";
+    f << R"({"id":"b1","split":"train","history":[],"system":"hi","d":"q","target":"r"})" << "\n";
+    f << R"({"id":"b2","split":"train","history":[],"system":"hi","d":"q","target":"x"})" << "\n";
+    f.close();
+
+    LlmTrainFitOptions opt;
+    opt.rank = 2;
+    opt.seed = 123;
+    opt.epochs = 2;
+    opt.lr = 0.01f;
+    opt.maxSeq = 64;
+    LlmTrainFitReport rep;
+    std::vector<uint8_t> rba;
+    std::string err;
+    ASSERT_TRUE(LlmTrainFit(fx.model, fx.tok, path, opt, &rep, &rba, &err)) << err;
+    std::remove(path.c_str());
+
+    EXPECT_EQ(rep.skippedBad, 1u);
+    EXPECT_EQ(rep.loaded, 2u);
+    EXPECT_EQ(rep.trained, 4u);
+}
+
+TEST(LlmTrainFit, RejectsMissingFile) {
+    FitTestFixture fx;
+    fx.Init();
+    ASSERT_TRUE(fx.ok) << fx.err;
+
+    auto path = (std::filesystem::temp_directory_path() / "llm_trainfit_test_nonexistent.jsonl").string();
+
+    LlmTrainFitOptions opt;
+    opt.rank = 2;
+    opt.seed = 123;
+    opt.epochs = 2;
+    opt.lr = 0.01f;
+    opt.maxSeq = 64;
+    LlmTrainFitReport rep;
+    std::vector<uint8_t> rba;
+    std::string err;
+    EXPECT_FALSE(LlmTrainFit(fx.model, fx.tok, path, opt, &rep, &rba, &err));
+    EXPECT_FALSE(err.empty());
+}
+
+#endif  // RAYLIBGAME_UNIT_TESTS
