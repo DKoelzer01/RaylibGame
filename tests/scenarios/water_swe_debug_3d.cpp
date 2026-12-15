@@ -256,7 +256,7 @@ void DefineSlosh(ScenarioDef& s, char id) {
 // water/swe-debug-e-ipbf (#4210 pass e): scene E with the box drawn as IPBF particles (Ipbf::SceneE: the same box
 // geometry, the river's 3 m^3/s in over the cliff, the pool held by a sill at 1 m) instead of the S0 cells. The 2D grid
 // around it is S0's coupled scene E as in water/swe-debug-e (its box steps but is not drawn). 30 s of sim (the solver
-// costs about 15 ms a 1/60 s step on 4 threads) over 300 frames, the camera as swe-debug-e's. Gates: the particle count
+// costs about 15 ms a 1/60 s step on 4 threads) over 40 frames, the camera as swe-debug-e's. Gates: the particle count
 // is exact (added - removed == count), the jet falls (a particle faster than 8 m/s downward), the pool holds.
 struct IpbfRun {
     std::unique_ptr<Ipbf::SceneE> e;
@@ -269,7 +269,7 @@ struct IpbfRun {
 void DefineIpbfE(ScenarioDef& s) {
     s.tags = { "water", "visual" };
     s.world = ScenarioWorld::Sandbox;
-    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "3", "--frames", "100" };
+    s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "1", "--frames", "40" }; // software GL draws 6000+ cubes slowly
     s.timeout = 300.0;
     s.needsRender = true;
     s.env = { { "RAYLIBGAME_SWE_DEBUG", "1" } };
@@ -285,7 +285,7 @@ void DefineIpbfE(ScenarioDef& s) {
         S.feet = c.body->toLocalD(player.position).toFloat();
         S.up = Vector3Normalize(S.feet);
         S.ticks = 30 * 40;
-        S.perFrame = (S.ticks + kFrames - 1) / kFrames;
+        S.perFrame = (S.ticks + 39) / 40; // 40 rendered frames, 0.75 s of sim each
         swedbg::Load(&S.sc->g);
         swedbg::Load3D(nullptr, 0, 0);
         swedbg::LoadParticles(&P.e->s, S.sc->ox, S.sc->oy, S.sc->c.floorUm(0) * 1e-6f);
