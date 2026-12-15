@@ -32,7 +32,7 @@ void SceneEvents(SceneRig& sc, char id, int tick);
 
 // (#4176 l) The same scenes with the 3D box placed by the tier mask (swe_tier.h Hybrid) instead of by hand: the rock as
 // voxels over the whole domain (the hand-placed box's rock where it was), the box the bounding rectangle of the D3
-// tiles. 8 x 8 tiles: the scenes are 40-70 m wide, and at 16 the halo makes all of them 3D. 'E', 'G', 'H'; nullptr
+// tiles. 8 x 8 tiles (G: 4 x 4): the scenes are 40-70 m wide, and at 16 the halo makes all of them 3D. 'E', 'G', 'H'; nullptr
 // for any other letter (F's chamber lies under the river bed, where a 2D column cannot see it: layered 2D or slice B).
 std::unique_ptr<Hybrid> MakeAutoScene(char id);
 void AutoSceneEvents(Hybrid& h, char id, int tick);

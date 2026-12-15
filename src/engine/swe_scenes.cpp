@@ -135,14 +135,14 @@ void SceneEvents(SceneRig& sc, char id, int tick) {
 
 // ---- (#4176 l) automatic boxes ----
 namespace {
-TierConfig AutoTiers() {
+TierConfig AutoTiers(int tile = 8) {
     TierConfig t;
-    t.tileSize = 8;
+    t.tileSize = tile;
     return t;
 }
-Config AutoCfg2(int nx, int ny) {
+Config AutoCfg2(int nx, int ny, int tile = 8) {
     Config c = Cfg2(nx, ny);
-    c.tileSize = 8;                                              // the grid's sleep tile = the mask's tile (exact either way)
+    c.tileSize = tile;                                              // the grid's sleep tile = the mask's tile (exact either way)
     return c;
 }
 } // namespace
@@ -173,7 +173,9 @@ static std::unique_ptr<Hybrid> AutoG() {                         // the building
                 bool slab = k == 3 && !((i == 6 || i == 7) && (j == 6 || j == 7));
                 if ((wall && !door && !window) || slab || k == 7) t.set(15 + i, 10 + j, k, true);
             }
-    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30), Cfg3(1, 1, 1), t, AutoTiers());
+    // 4 x 4 tiles: with 8 the door tile's halo reached the 30 m^3/s bed source at x 1, which then poured into a full
+    // bottom cell under 5 m of water (overfill jets, airborne water, K1) and kept the whole floodplain 3D
+    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), Cfg3(1, 1, 1), t, AutoTiers(4));
     for (int j = 13; j < 18; ++j) h->setSourceMm3s(1, j, 6000000000ll);
     h->evaluate();
     return h;
