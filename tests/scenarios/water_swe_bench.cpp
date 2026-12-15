@@ -4,7 +4,9 @@
 // the field's elevation; level: the nearest river centreline's level, inside its channel only) and builds
 //   A the reach (swe_reach.h MakeSceneA: the discharge in at the upstream edge by Manning over the channel),
 //   B the 50 m reservoir at 2 m^3/s, C the reach with a dam 0.8 m over the level 80 m downstream of the middle,
-// then D: steps all three together for 10 s on 1, 4 and 8 threads (fresh each time) and reports ms per 25 ms tick
+// then D: steps all three together for 10 s on 1, 2, 4, 6 and 8 threads in all (the caller and threads - 1 pool workers;
+// before pass e the "4" and "8" were pools of 4 and 8 workers, 5 and 9 threads; fresh each time) and reports ms per 25 ms tick
+// with the timing breakdown (swe_reach.h RunBenchD / BenchDReport)
 // (S0 gate: under 8 ms at -O3; this build's optimisation is whatever rb.sh / CI built), identical hashes, exact mass,
 // and A's pop over its first 2 s (gate under 1 cm, the 25 edge columns at each end left out: the river starts at rest, the inflow and the outflow edge send their own waves in). Headless: no frames.
 #include "scenario.h"
@@ -22,16 +24,16 @@
 
 namespace {
 constexpr int kN = 320;
+constexpr int kThreads[5] = { 1, 2, 4, 6, 8 };
 struct Bench {
     swe::ReachField f;
     double datumM = 0, distM = 0;
     int phase = 0, tick = 0;
     std::unique_ptr<swe::Grid> a, b, c;
-    std::unique_ptr<JobSystem> js4, js8;
     std::vector<int64_t> eta0;
     int64_t pop = -1;
-    double ms[3] = {};
-    uint64_t hash[3] = {};
+    double ms[5] = {};
+    uint64_t hash[5] = {};
     int64_t mass = 0;
 } B;
 
@@ -143,33 +145,30 @@ SCENARIO("water/swe-bench-d") {
         B.a.reset();
         return true;
     });
-    s.step("D: A, B and C on 1, 4 and 8 threads", 600.0, [](ScenarioCtx& c) {
+    s.step("D: A, B and C on 1, 2, 4, 6 and 8 threads", 600.0, [](ScenarioCtx& c) {
         c.waitingFor("400 ticks a thread count");
-        if (!B.js4) { B.js4 = std::make_unique<JobSystem>(4); B.js8 = std::make_unique<JobSystem>(8); }
-        if (B.phase >= 3) return true;
-        JobSystem* pools[3] = { nullptr, B.js4.get(), B.js8.get() };
-        if (!B.a) { Fresh(); for (swe::Grid* g : { B.a.get(), B.b.get(), B.c.get() }) g->setJobs(pools[B.phase]); B.tick = 0; }
-        const auto t0 = std::chrono::steady_clock::now();
-        const int n = std::min(20, 400 - B.tick);
-        for (int q = 0; q < n; ++q, ++B.tick) { B.a->step(25000); B.b->step(25000); B.c->step(25000); }
-        B.ms[B.phase] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (B.tick < 400) return false;
-        B.ms[B.phase] /= 400;
-        B.hash[B.phase] = B.a->stateHash() ^ (B.b->stateHash() * 3) ^ (B.c->stateHash() * 7);
-        B.mass = std::max<int64_t>(B.mass, std::llabs(B.a->massErrorUm()) + std::llabs(B.b->massErrorUm()) + std::llabs(B.c->massErrorUm()));
-        c.note(TextFormat("D on %d thread(s): %.2f ms per 25 ms tick (A %d, C %d awake tiles), hash %016llx", B.phase == 0 ? 1 : B.phase == 1 ? 4 : 8,
-                          B.ms[B.phase], B.a->awakeTiles(), B.c->awakeTiles(), (unsigned long long)B.hash[B.phase]));
-        B.a.reset(); B.b.reset(); B.c.reset();
-        return ++B.phase >= 3;
+        if (B.phase >= 5) return true;
+        const int threads = kThreads[B.phase];
+        const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400); // one thread count a frame (a few s each)
+        B.ms[B.phase] = r.msPerTick;
+        B.hash[B.phase] = r.hash;
+        B.mass = std::max<int64_t>(B.mass, r.massErr);
+        c.note(TextFormat("D on %d thread(s): %.2f ms per 25 ms tick (A %d, C %d awake tiles), hash %016llx", threads, r.msPerTick,
+                          r.awakeA, r.awakeC, (unsigned long long)r.hash));
+        const std::string rep = swe::BenchDReport(r, threads, 400);
+        std::printf("%s", rep.c_str());
+        size_t a = 0;
+        for (size_t e; (e = rep.find('\n', a)) != std::string::npos; a = e + 1) c.note(rep.substr(a, e - a).c_str());
+        return ++B.phase >= 5;
     });
     s.step("report", 10.0, [](ScenarioCtx& c) {
         c.lt("A: pop in the first 2 s, edges excluded (mm; gate 10)", B.pop * 1e-3, 10.0);
         c.eq("D: mass error, worst of A, B, C after 10 s (um)", (double)B.mass, 0.0);
-        c.eq("D: hash on 4 threads equals 1 thread", (double)(B.hash[1] == B.hash[0]), 1.0);
-        c.eq("D: hash on 8 threads equals 1 thread", (double)(B.hash[2] == B.hash[0]), 1.0);
+        for (int k = 1; k < 5; ++k) c.eq(TextFormat("D: hash on %d threads equals 1 thread", kThreads[k]), (double)(B.hash[k] == B.hash[0]), 1.0);
         // the 8 ms gate is for -O3 (a PC job); reported here, guarded loosely
-        c.note(TextFormat("D: ms per tick 1 / 4 / 8 threads: %.2f / %.2f / %.2f (S0 gate: under 8 ms at -O3)", B.ms[0], B.ms[1], B.ms[2]));
-        c.lt("D: ms per 25 ms tick, best thread count (gate 8 at -O3; guard 100 here)", std::min({ B.ms[0], B.ms[1], B.ms[2] }), 100.0);
+        c.note(TextFormat("D: ms per tick 1 / 2 / 4 / 6 / 8 threads: %.2f / %.2f / %.2f / %.2f / %.2f (speed-up at 4: %.2fx, at 8: %.2fx; S0 gate: under 8 ms at -O3)",
+                          B.ms[0], B.ms[1], B.ms[2], B.ms[3], B.ms[4], B.ms[0] / B.ms[2], B.ms[0] / B.ms[4]));
+        c.lt("D: ms per 25 ms tick, best thread count (gate 8 at -O3; guard 100 here)", *std::min_element(B.ms, B.ms + 5), 100.0);
         B = Bench{};
         return true;
     });

@@ -1,8 +1,12 @@
 // (#4176) S0 scenes A-D: see swe_reach.h.
 #include "swe_reach.h"
 
+#include "jobsystem.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace swe {
 
@@ -120,6 +124,64 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
     return worst;
 }
 
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks) {
+    BenchD r;
+    std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>((unsigned)(threads - 1)) : nullptr;
+    auto a = MakeSceneA(f);
+    auto b = MakeSceneB(2.0);
+    auto c = MakeSceneA(f);
+    const int dj = f.ny / 2;
+    RaiseDam(*c, damI, (int32_t)std::min<int64_t>(INT32_MAX, c->surfaceUm(damI, dj) + 800000));
+    Grid* g[3] = { a.get(), b.get(), c.get() };
+    for (int k = 0; k < 3; ++k) { g[k]->setJobs(js.get()); g[k]->setProf(&r.prof[k]); }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int t = 0; t < ticks; ++t)
+        for (Grid* x : g) x->step(25000);
+    r.msPerTick = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / std::max(1, ticks);
+    r.hash = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
+    for (Grid* x : g) r.massErr = std::max<int64_t>(r.massErr, std::llabs(x->massErrorUm()));
+    r.awakeA = a->awakeTiles();
+    r.awakeC = c->awakeTiles();
+    return r;
+}
+
+std::string BenchDReport(const BenchD& r, int threads, int ticks) {
+    static const char* kPass[5] = { "velocity", "momentum", "outflow", "transfer", "columns" };
+    const double T = std::max(1, ticks), tickUs = r.msPerTick * 1000.0;
+    std::string out;
+    char line[512];
+    auto put = [&](const char* fmt, auto... v) { std::snprintf(line, sizeof line, fmt, v...); out += line; out += '\n'; };
+    StepProf all;
+    for (const StepProf& p : r.prof) all.add(p);
+    put("[benchD] %d thread(s): %.3f ms/tick; substeps/tick A %.2f B %.2f C %.2f; fork-joins/tick %.1f; tiles/substep A %.0f B %.0f C %.0f",
+        threads, r.msPerTick, r.prof[0].substeps / T, r.prof[1].substeps / T, r.prof[2].substeps / T, all.forkJoins / T,
+        r.prof[0].substeps ? (double)r.prof[0].tilesProc / r.prof[0].substeps : 0.0,
+        r.prof[1].substeps ? (double)r.prof[1].tilesProc / r.prof[1].substeps : 0.0,
+        r.prof[2].substeps ? (double)r.prof[2].tilesProc / r.prof[2].substeps : 0.0);
+    for (int g = 0; g < 3; ++g) {
+        const StepProf& p = r.prof[g];
+        const double passes = std::max<int64_t>(1, p.substeps * 5);
+        put("[benchD]   grid %c: step %.1f us/tick (%.0f%% of the tick); parts/pass %.1f, tiles/part %.1f, threads used/pass %.2f",
+            "ABC"[g], p.stepNs / 1e3 / T, 100.0 * p.stepNs / 1e3 / T / tickUs, p.partsRun / passes,
+            p.partsRun ? (double)p.tilesProc * 5 / p.partsRun : 0.0, p.threadsUsed / passes);
+    }
+    double wallSum = 0, busySum = 0;
+    for (int k = 0; k < 5; ++k) {
+        const double w = all.wallNs[k] / 1e3 / T, bz = all.busyNs[k] / 1e3 / T;
+        wallSum += w; busySum += bz;
+        put("[benchD]   pass %-8s wall %7.1f us/tick  busy %7.1f  longest part %6.1f  start lag %5.1f  join %5.1f  barrier wait %7.1f thread-us (%.0f%%)",
+            kPass[k], w, bz, all.maxPartNs[k] / 1e3 / T, all.startLagNs[k] / 1e3 / T, all.joinNs[k] / 1e3 / T,
+            w * threads - bz, w > 0 ? 100.0 * (w * threads - bz) / (w * threads) : 0.0);
+    }
+    const double build = all.buildNs / 1e3 / T, led = all.ledgerNs / 1e3 / T, cfl = all.cflNs / 1e3 / T;
+    const double other = tickUs - wallSum - build - led - cfl;
+    put("[benchD]   passes %.1f us (%.0f%%), busy %.1f thread-us (parallel efficiency %.0f%%); serial: build %.1f us (%.1f%%), "
+        "ledger+sources %.1f (%.1f%%), cfl %.1f (%.1f%%), other %.1f (%.1f%%)",
+        wallSum, 100.0 * wallSum / tickUs, busySum, wallSum > 0 ? 100.0 * busySum / (wallSum * threads) : 0.0, build,
+        100.0 * build / tickUs, led, 100.0 * led / tickUs, cfl, 100.0 * cfl / tickUs, other, 100.0 * other / tickUs);
+    return out;
+}
+
 } // namespace swe
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -226,26 +288,16 @@ TEST(SweReach, C_DamTravelTime) {
 // D: A (320 x 320), B (2 m^3/s) and C together on 1, 4 and 8 threads: identical hashes; ms per tick printed (the gate,
 // 8 ms at -O3, is measured by the game-side bench, scenario water/swe-bench-d).
 TEST(SweReach, D_AllThreeHashesAndTiming) {
-    JobSystem js4(4), js8(8);
+    // (#4176 e) threads in all (caller + pool workers), with the timing breakdown printed for each
+    const ReachField f = AnalyticReach(320, 320);
+    const int ticks = 10 * 40;
     uint64_t ref = 0;
-    const int threads[3] = { 1, 4, 8 };
-    JobSystem* pools[3] = { nullptr, &js4, &js8 };
-    for (int p = 0; p < 3; ++p) {
-        JobSystem* js = pools[p];
-        auto a = MakeSceneA(AnalyticReach(320, 320));
-        auto b = MakeSceneB(2.0);
-        auto c = MakeSceneA(AnalyticReach(320, 320));
-        RaiseDam(*c, 240, c->surfaceUm(240, 160) + 800000);
-        for (Grid* g : { a.get(), b.get(), c.get() }) g->setJobs(js);
-        const int ticks = 10 * 40;
-        const auto t0 = std::chrono::steady_clock::now();
-        for (int t = 0; t < ticks; ++t) { a->step(25000); b->step(25000); c->step(25000); }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / ticks;
-        const uint64_t h = a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7);
-        std::printf("[ swe D ] %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n", threads[p], ms,
-                    (unsigned long long)h);
-        EXPECT_EQ(a->massErrorUm() | b->massErrorUm() | c->massErrorUm(), 0);
-        if (!js) ref = h; else EXPECT_EQ(h, ref);
+    for (int threads : { 1, 2, 4, 6, 8 }) {
+        const BenchD r = RunBenchD(f, 240, threads, ticks);
+        std::printf("[ swe D ] %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s", threads, r.msPerTick,
+                    (unsigned long long)r.hash, BenchDReport(r, threads, ticks).c_str());
+        EXPECT_EQ(r.massErr, 0);
+        if (threads == 1) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
     }
 }
 

@@ -4,13 +4,20 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <functional>
+#include <thread>
 
 namespace swe {
 
 namespace {
 
 using i128 = __int128;
+
+inline int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 constexpr int kScale = 64;                       // binary scale of the per-substep coefficients
 constexpr i128 kHalf = (i128)1 << (kScale - 1);
@@ -226,11 +233,24 @@ int64_t Grid::maxWaveSpeedUmS() const {
 
 // ---- Stepping ----
 
+void StepProf::add(const StepProf& o) {
+    steps += o.steps; substeps += o.substeps; forkJoins += o.forkJoins; partsRun += o.partsRun;
+    tilesProc += o.tilesProc; threadsUsed += o.threadsUsed;
+    for (int k = 0; k < 5; ++k) {
+        wallNs[k] += o.wallNs[k]; busyNs[k] += o.busyNs[k]; maxPartNs[k] += o.maxPartNs[k];
+        startLagNs[k] += o.startLagNs[k]; joinNs[k] += o.joinNs[k];
+    }
+    buildNs += o.buildNs; ledgerNs += o.ledgerNs; cflNs += o.cflNs; stepNs += o.stepNs;
+}
+
 int Grid::step(int64_t dtUs) {
+    const int64_t tStep = prof ? NowNs() : 0;
     int n = 0;
     int64_t rem = dtUs;
     while (rem > 0 && n < 100000) {
+        const int64_t tC = prof ? NowNs() : 0;
         int64_t s = maxWaveSpeedUmS();
+        if (prof) prof->cflNs += NowNs() - tC;
         int64_t lim = cfg.maxSubstepUs;
         if (s > 0) lim = std::min<int64_t>(lim, (int64_t)cfg.cflPermille * cfg.cellMm * 1000000ll / s);
         if (lim < 1) lim = 1;
@@ -240,6 +260,7 @@ int Grid::step(int64_t dtUs) {
         rem -= d;
         ++n;
     }
+    if (prof) { prof->stepNs += NowNs() - tStep; ++prof->steps; }
     return n;
 }
 
@@ -261,19 +282,51 @@ void Grid::buildProcessedList() {
         }
 }
 
-template <class F> void Grid::forParts(F&& perTile) {
+template <class F> void Grid::forParts(int pass, F&& perTile) {
     int n = (int)proc.size();
     if (n == 0) return;
     int parts = 1;
     if (jobs) parts = std::min(n, (int)jobs->threadCount() * 4 + 4);
-    if (parts <= 1) {
-        for (int t : proc) perTile(t);
+    if (!prof) {
+        if (parts <= 1) {
+            for (int t : proc) perTile(t);
+            return;
+        }
+        ParallelParts(*jobs, parts, [&](int p) {
+            int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
+            for (int k = a; k < e; ++k) perTile(proc[k]);
+        }, 0.0f, JobTag::Fluid);
         return;
     }
+    // (#4176 e) the same, timed
+    const int64_t t0 = NowNs();
+    if (parts <= 1) {
+        for (int t : proc) perTile(t);
+        const int64_t w = NowNs() - t0;
+        prof->wallNs[pass] += w; prof->busyNs[pass] += w; prof->maxPartNs[pass] += w;
+        prof->partsRun += 1; prof->threadsUsed += 1;
+        return;
+    }
+    partT.assign((size_t)parts * 3, 0);
     ParallelParts(*jobs, parts, [&](int p) {
+        const int64_t s0 = NowNs();
         int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
         for (int k = a; k < e; ++k) perTile(proc[k]);
+        partT[(size_t)p * 3] = s0 - t0;
+        partT[(size_t)p * 3 + 1] = NowNs() - t0;
+        partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
     }, 0.0f, JobTag::Fluid);
+    const int64_t w = NowNs() - t0;
+    int64_t busy = 0, mx = 0, first = INT64_MAX, last = 0;
+    std::vector<int64_t> tids;
+    for (int p = 0; p < parts; ++p) {
+        const int64_t s0 = partT[(size_t)p * 3], e0 = partT[(size_t)p * 3 + 1];
+        busy += e0 - s0; mx = std::max(mx, e0 - s0); first = std::min(first, s0); last = std::max(last, e0);
+        if (std::find(tids.begin(), tids.end(), partT[(size_t)p * 3 + 2]) == tids.end()) tids.push_back(partT[(size_t)p * 3 + 2]);
+    }
+    prof->wallNs[pass] += w; prof->busyNs[pass] += busy; prof->maxPartNs[pass] += mx;
+    prof->startLagNs[pass] += first; prof->joinNs[pass] += w - last;
+    prof->forkJoins += 1; prof->partsRun += parts; prof->threadsUsed += (int64_t)tids.size();
 }
 
 void Grid::substep(int64_t dtUs) {
@@ -287,14 +340,18 @@ void Grid::substep(int64_t dtUs) {
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
+    const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
-    forParts([this](int t) { passVelocity(t); });
-    forParts([this](int t) { passMomentum(t); });
-    forParts([this](int t) { passOutflow(t); });
-    forParts([this](int t) { passTransfer(t); });
-    forParts([this](int t) { passColumns(t); });
+    if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
+    forParts(0, [this](int t) { passVelocity(t); });
+    forParts(1, [this](int t) { passMomentum(t); });
+    forParts(2, [this](int t) { passOutflow(t); });
+    forParts(3, [this](int t) { passTransfer(t); });
+    forParts(4, [this](int t) { passColumns(t); });
+    const int64_t tL = prof ? NowNs() : 0;
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
+    if (prof) prof->ledgerNs += NowNs() - tL;
     ++nSub;
     simUs += dtUs;
 }
