@@ -32,8 +32,8 @@ struct Bench {
     std::unique_ptr<swe::Grid> a, b, c;
     std::vector<int64_t> eta0;
     int64_t pop = -1;
-    double ms[10] = {};          // [0, 5): grids in turn on kThreads; [5, 10): grids at once (StepGrids, pass e)
-    uint64_t hash[10] = {};
+    double ms[15] = {};          // [5 m, 5 m + 5): RunBenchD mode m (0 pass d, 1 chunked parts, 2 grids at once) on kThreads
+    uint64_t hash[15] = {};
     int64_t mass = 0;
 } B;
 
@@ -147,35 +147,34 @@ SCENARIO("water/swe-bench-d") {
     });
     s.step("D: A, B and C on 1, 2, 4, 6 and 8 threads, in turn and at once", 600.0, [](ScenarioCtx& c) {
         c.waitingFor("400 ticks a thread count");
-        if (B.phase >= 10) return true;
-        const int threads = kThreads[B.phase % 5];
-        const bool together = B.phase >= 5;
-        const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400, together); // one run a frame (a few s each)
+        if (B.phase >= 15) return true;
+        const int threads = kThreads[B.phase % 5], mode = B.phase / 5;
+        const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400, mode); // one run a frame (a few s each)
         B.ms[B.phase] = r.msPerTick;
         B.hash[B.phase] = r.hash;
         B.mass = std::max<int64_t>(B.mass, r.massErr);
-        c.note(TextFormat("D on %d thread(s), grids %s: %.2f ms per 25 ms tick (A %d, C %d awake tiles), hash %016llx", threads,
-                          together ? "at once" : "in turn", r.msPerTick,
+        c.note(TextFormat("D on %d thread(s), %s: %.2f ms per 25 ms tick (A %d, C %d awake tiles), hash %016llx", threads,
+                          swe::BenchDModeName(mode), r.msPerTick,
                           r.awakeA, r.awakeC, (unsigned long long)r.hash));
         const std::string rep = swe::BenchDReport(r, threads, 400);
         std::printf("%s", rep.c_str());
         size_t a = 0;
         for (size_t e; (e = rep.find('\n', a)) != std::string::npos; a = e + 1) c.note(rep.substr(a, e - a).c_str());
-        return ++B.phase >= 10;
+        return ++B.phase >= 15;
     });
     s.step("report", 10.0, [](ScenarioCtx& c) {
         c.lt("A: pop in the first 2 s, edges excluded (mm; gate 10)", B.pop * 1e-3, 10.0);
         c.eq("D: mass error, worst of A, B, C after 10 s (um)", (double)B.mass, 0.0);
-        for (int k = 1; k < 10; ++k)
-            c.eq(TextFormat("D: hash on %d threads (grids %s) equals 1 thread", kThreads[k % 5], k >= 5 ? "at once" : "in turn"),
+        for (int k = 1; k < 15; ++k)
+            c.eq(TextFormat("D: hash on %d threads (%s) equals 1 thread", kThreads[k % 5], swe::BenchDModeName(k / 5)),
                  (double)(B.hash[k] == B.hash[0]), 1.0);
         // the 8 ms gate is for -O3 (a PC job); reported here, guarded loosely
-        for (int m = 0; m < 2; ++m) {
+        for (int m = 0; m < 3; ++m) {
             const double* x = B.ms + 5 * m;
-            c.note(TextFormat("D (grids %s): ms per tick 1 / 2 / 4 / 6 / 8 threads: %.2f / %.2f / %.2f / %.2f / %.2f (speed-up at 4: %.2fx, at 8: %.2fx; S0 gate: under 8 ms at -O3)",
-                              m ? "at once" : "in turn", x[0], x[1], x[2], x[3], x[4], x[0] / x[2], x[0] / x[4]));
+            c.note(TextFormat("D (%s): ms per tick 1 / 2 / 4 / 6 / 8 threads: %.2f / %.2f / %.2f / %.2f / %.2f (speed-up at 4: %.2fx, at 8: %.2fx; S0 gate: under 8 ms at -O3)",
+                              swe::BenchDModeName(m), x[0], x[1], x[2], x[3], x[4], x[0] / x[2], x[0] / x[4]));
         }
-        c.lt("D: ms per 25 ms tick, best thread count (gate 8 at -O3; guard 100 here)", *std::min_element(B.ms, B.ms + 10), 100.0);
+        c.lt("D: ms per 25 ms tick, best thread count (gate 8 at -O3; guard 100 here)", *std::min_element(B.ms, B.ms + 15), 100.0);
         B = Bench{};
         return true;
     });

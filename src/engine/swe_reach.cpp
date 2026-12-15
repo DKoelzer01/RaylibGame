@@ -124,7 +124,11 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
     return worst;
 }
 
-BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, bool together) {
+const char* BenchDModeName(int mode) {
+    return mode == 0 ? "pass d parts, grids in turn" : mode == 1 ? "chunked parts, grids in turn" : "chunked parts, grids at once";
+}
+
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, int mode) {
     BenchD r;
     std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>((unsigned)(threads - 1)) : nullptr;
     auto a = MakeSceneA(f);
@@ -133,10 +137,10 @@ BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, bool tog
     const int dj = f.ny / 2;
     RaiseDam(*c, damI, (int32_t)std::min<int64_t>(INT32_MAX, c->surfaceUm(damI, dj) + 800000));
     Grid* g[3] = { a.get(), b.get(), c.get() };
-    for (int k = 0; k < 3; ++k) { g[k]->setJobs(js.get()); g[k]->setProf(&r.prof[k]); }
+    for (int k = 0; k < 3; ++k) { g[k]->setJobs(js.get()); g[k]->setProf(&r.prof[k]); g[k]->setFixedParts(mode == 0); }
     const auto t0 = std::chrono::steady_clock::now();
     for (int t = 0; t < ticks; ++t) {
-        if (together) StepGrids(g, 3, 25000, js.get());
+        if (mode == 2) StepGrids(g, 3, 25000, js.get());
         else for (Grid* x : g) x->step(25000);
     }
     r.msPerTick = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / std::max(1, ticks);
@@ -294,14 +298,14 @@ TEST(SweReach, D_AllThreeHashesAndTiming) {
     const ReachField f = AnalyticReach(320, 320);
     const int ticks = 10 * 40;
     uint64_t ref = 0;
-    for (int together : { 0, 1 })
+    for (int mode : { 0, 1, 2 })
         for (int threads : { 1, 2, 4, 6, 8 }) {
-            const BenchD r = RunBenchD(f, 240, threads, ticks, together != 0);
+            const BenchD r = RunBenchD(f, 240, threads, ticks, mode);
             std::printf("[ swe D ] %s, %d threads: %.2f ms per 25 ms tick (unit-test build), hash %016llx\n%s",
-                        together ? "grids at once" : "grids in turn", threads, r.msPerTick, (unsigned long long)r.hash,
+                        BenchDModeName(mode), threads, r.msPerTick, (unsigned long long)r.hash,
                         BenchDReport(r, threads, ticks).c_str());
             EXPECT_EQ(r.massErr, 0);
-            if (threads == 1 && !together) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
+            if (threads == 1 && mode == 0) ref = r.hash; else EXPECT_EQ(r.hash, ref) << threads;
         }
 }
 

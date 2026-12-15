@@ -294,7 +294,7 @@ template <class F> void Grid::forParts(int pass, F&& perTile) {
     if (n == 0) return;
     const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
     const int64_t t0 = prof ? NowNs() : 0;
-    if (threads <= 1 || n < kSerialTiles) {
+    if (threads <= 1 || (n < kSerialTiles && !cfg.fixedParts)) {
         for (int t : proc) perTile(t);
         if (prof) {
             const int64_t w = NowNs() - t0;
@@ -303,15 +303,21 @@ template <class F> void Grid::forParts(int pass, F&& perTile) {
         }
         return;
     }
-    const int jobsN = std::min(threads, n);
-    const int chunk = std::max(1, n / (threads * 4)); // about 4 grabs a thread: small enough to even out the wet tiles
+    // pass d (fixedParts): threads * 4 + 4 parts of n / parts tiles, one job each
+    const int jobsN = cfg.fixedParts ? std::min(n, (threads - 1) * 4 + 4) : std::min(threads, n);
+    const int chunk = cfg.fixedParts ? 0 : std::max(1, n / (threads * 4)); // about 4 grabs a thread: evens out the wet tiles
     std::atomic<int> next{ 0 };
     if (prof) partT.assign((size_t)jobsN * 3, 0);
     ParallelParts(*jobs, jobsN, [&](int p) {
         const int64_t s0 = prof ? NowNs() : 0;
-        for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
-            const int e = std::min(n, a + chunk);
+        if (chunk == 0) {
+            const int a = (int)((int64_t)n * p / jobsN), e = (int)((int64_t)n * (p + 1) / jobsN);
             for (int k = a; k < e; ++k) perTile(proc[k]);
+        } else {
+            for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
+                const int e = std::min(n, a + chunk);
+                for (int k = a; k < e; ++k) perTile(proc[k]);
+            }
         }
         if (prof) {
             partT[(size_t)p * 3] = s0 - t0;

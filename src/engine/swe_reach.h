@@ -56,8 +56,10 @@ struct BenchD {
     int awakeA = 0, awakeC = 0;
     StepProf prof[3];
 };
-// together: the three grids stepped at once (StepGrids) instead of one after another.
-BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, bool together = true);
+// mode 0: pass d (fixed parts, grids one after another); 1: chunked parts, grids one after another; 2: chunked parts,
+// the three grids at once (StepGrids).
+BenchD RunBenchD(const ReachField& f, int damI, int threads, int ticks, int mode = 2);
+const char* BenchDModeName(int mode);
 // The breakdown of one RunBenchD as text lines (per tick: substeps, fork-joins, per-pass wall / busy / barrier wait,
 // parts and tiles per part, the serial share).
 std::string BenchDReport(const BenchD& r, int threads, int ticks);

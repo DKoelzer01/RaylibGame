@@ -85,6 +85,7 @@ struct Config {
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
+    bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
 };
@@ -120,6 +121,7 @@ public:
 
     // Threads: parts run on this pool (and the calling thread). nullptr = all on the calling thread. Same results.
     void setJobs(JobSystem* js) { jobs = js; }
+    void setFixedParts(bool on) { cfg.fixedParts = on; } // (pass e) bench A/B: see Config::fixedParts
     void setProf(StepProf* p) { prof = p; } // (#4176 e) timing (see StepProf); the state is the same with or without
 
     // ---- Set-up and edits (each wakes the tiles it touches) ----
