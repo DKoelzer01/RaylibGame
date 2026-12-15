@@ -624,8 +624,8 @@ void Cells::passLimit(int j) {
     // sinkhole, 0.3 m of head over its 8 m rim, gives 2.2 m^3/s of capacity, so it should swallow the whole 1 m^3/s
     // river) because the approach flow could not turn into the hole. The biharmonic flux b -> c, k (3 (vb - vc) -
     // (va - vd)) with a, d the cells behind b and ahead of c, is zero on any linear (and quadratic) velocity profile and
-    // damps the odd-even mode at the same rate (8 k = 2/16 per face). A missing a or d (wall, rock, dry, unsupported)
-    // is extrapolated linearly (va = 2 vb - vc); with both missing there is no odd-even mode to damp.
+    // damps the odd-even mode at the same rate (8 k = 2/16 per face). A dry or unsupported (falling) a or d, such as
+    // the rim of scene F's sinkhole, is extrapolated linearly (va = 2 vb - vc).
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
     const size_t sx = 1, sy = (size_t)nx;
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
@@ -640,8 +640,14 @@ void Cells::passLimit(int j) {
         }
         if (!sideways || fb < 1 || fc < 1) return;
         const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
-        if (!ha && !hd) return;
         const int64_t w = std::min(fb, fc);
+        // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
+        // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
+        if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+            return;
+        }
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
             const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
@@ -1151,6 +1157,30 @@ TEST(Swe3Channel, SlabFlowSmooth) {
             std::printf("  x %2d: h %.4f (rms %.2f mm) u %.3f\n", i, sum[i] / n,
                         1e3 * std::sqrt(std::max(0.0, sq[i] / n - sum[i] * sum[i] / n / n)), vsum[i] / n);
     EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// Pass d (#4176): the sideways slab mix damps only the odd-even mode. A 0.3 m slab, transverse velocity vy(x) as a
+// checkerboard or as a sine of 8 cells; one 25 ms step (flat level: no pressure force; vy uniform along y: no net
+// advection in the middle rows). The Laplacian of pass 4 took 3.7% per substep off the 8-cell sine (a 2.5 m^2/s
+// viscosity that braked real flow: scene F's chamber 268 s instead of 197 s); the biharmonic takes ~0.5%.
+TEST(Swe3Channel, SlabMixOnlyOddEven) {
+    auto keep = [](bool checker) {
+        const int nx = 32, ny = 12;
+        Cells c(C3(nx, ny, 1));
+        auto v0 = [&](int i) { return checker ? ((i & 1) ? 50000000.0 : -50000000.0) : 50000000.0 * std::sin(i * M_PI / 4); };
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) { c.setFillUm(i, j, 0, 300000); c.setVelE9(i, j, 0, 1, (int64_t)v0(i)); }
+        c.step(25000);
+        double num = 0, den = 0;
+        for (int j = 4; j < 8; ++j)
+            for (int i = 8; i < 24; ++i) { num += c.velE9(i, j, 0, 1) * v0(i); den += v0(i) * v0(i); }
+        EXPECT_EQ(c.massErrorUm(), 0);
+        return num / den;
+    };
+    const double kc = keep(true), ks = keep(false);
+    std::printf("[ swe3 ] slab mix: one step keeps %.4f of an odd-even vy, %.4f of an 8-cell sine\n", kc, ks);
+    EXPECT_LT(kc, 0.9) << "the odd-even mode is damped";
+    EXPECT_GT(ks, 0.985) << "smooth shear (the real flow) is not";
 }
 
 // Gate: the same state hash on 1, 3 and 8 threads (falls, caves, a dam break, sources).
