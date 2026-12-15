@@ -75,6 +75,7 @@ void SetSeamOverlay(bool on);
 void SetFallingSheet(bool on); // default on
 void SetDeviation(bool on, float scaleM = 0.02f, float tauS = 30.0f); // turning it on restarts the means
 void Draw3D(Scene& world); // no-op unless Active() and something is loaded and placed
+int DrawCount(); // Draw3D calls that drew (a scenario steps its sim once per rendered frame by it)
 
 } // namespace swedbg
 

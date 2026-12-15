@@ -137,14 +137,14 @@ void Define(ScenarioDef& s, char id) {
 // water/swe-slosh-e, -f (#4176 pass c): the seam's slosh, close up. Fast-forwards the scene (no frames: whole seconds
 // of sim per frame) to t0 (default 600 s, inside F's 560-960 s window; SWE_SLOSH_T0_S overrides), then records 12 s at
 // 0.25 s of sim a frame (48 frames) from a side camera at the seam, the levels coloured by their deviation from a 30 s
-// running mean (blue low, red high, saturated at 2 cm; SWE_SLOSH_SCALE_MM overrides) and falling cells as sheets.
+// running mean (blue low, red high, saturated at 2 cm, the same for before and after; SWE_SLOSH_SCALE_MM overrides) and falling cells as sheets.
 // Reports, over the last 40 s before t0 and the 12 s window, the time-rms of the levels on both sides of each seam
 // (row ny/2) and the mean step across it. E is the control (its pool seam).
 constexpr int kSloshFrames = 48, kSloshTicksPerFrame = 10; // 0.25 s a frame, 12 s
 struct Slosh {
     double t0 = 600, scaleM = 0.02;
     int ffTicks = 0;
-    int frame = 0;
+    int frame = 0, lastDraw = -1;
     // [seam 0 west, 1 east][0 the 2D column outside, 1 the box column inside]: sums of level and level^2, and step
     double sum[2][2] = {}, sq[2][2] = {}, step[2] = {};
     int n = 0;
@@ -202,13 +202,14 @@ void DefineSlosh(ScenarioDef& s, char id) {
             if (S.tick >= L.ffTicks - 40 * 40) SampleSeams(sc);
         }
     };
-    auto aim = [id](ScenarioCtx& c) { // a side camera from the south (-y), at the water's height, a few metres out
+    auto aim = [id](ScenarioCtx& c) { // a side camera from the south (-y), just over the water, a few metres out
         swe::SceneRig& sc = *S.sc;
         const float dx = sc.g.config().cellMm * 1e-3f;
-        const float x = id == 'E' ? (sc.ox + sc.c.nx() - 2) * dx : (sc.ox + sc.c.nx() * 0.5f) * dx; // E: pool seam; F: both
-        const float z = id == 'E' ? 2.5f : 3.6f;
-        const float back = id == 'E' ? 13.0f : 12.0f;
-        const Vector3 eye{ x, -back, z + 2.5f }, at{ x, sc.c.ny() * dx * 0.5f, z };
+        // E: the fall and the pool seam (x 28); F: the river's inflow seam (x 25), its surface at ~3.3 m
+        const float x = id == 'E' ? (sc.ox + 6.5f) * dx : sc.ox * dx;
+        const float z = id == 'E' ? 2.0f : 3.25f;
+        const float back = id == 'E' ? 7.0f : 4.5f;
+        const Vector3 eye{ x, -back, z + (id == 'E' ? 1.5f : 0.6f) }, at{ x, 2.0f, z };
         c.camera(Vector3Transform(eye, S.place), Vector3Transform(at, S.place), S.up);
     };
     s.step("fast-forward to t0", 300.0, [advance, aim](ScenarioCtx& c) {
@@ -223,6 +224,8 @@ void DefineSlosh(ScenarioDef& s, char id) {
     s.step("record the slosh", 300.0, [advance, aim](ScenarioCtx& c) {
         aim(c);
         c.waitingFor("the 12 s window");
+        if (swedbg::DrawCount() == L.lastDraw) return false; // once per rendered (recorded) frame, not per update
+        L.lastDraw = swedbg::DrawCount();
         advance(kSloshTicksPerFrame);
         swedbg::Step(0);
         return ++L.frame >= kSloshFrames + 2; // two spare: the recorder starts a frame after the cue

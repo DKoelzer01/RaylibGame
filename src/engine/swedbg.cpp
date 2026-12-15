@@ -24,6 +24,7 @@ static Vector3 g_origin{};
 static bool g_hasPlace = false;
 static ViewOpts g_opts;
 static LevelMeans g_means;
+static int g_draws = 0;
 
 bool Active() { return EnvFlag("RAYLIBGAME_SWE_DEBUG"); }
 
@@ -255,6 +256,7 @@ void Place(Vector3 origin, Vector3 up, Matrix* out) {
 }
 
 int WetCount() { return g_quads.wet; }
+int DrawCount() { return g_draws; }
 int CellCount() { return g_view.wetCells; }
 const CellView& View() { return g_view; }
 
@@ -277,6 +279,7 @@ void Draw3D(Scene& world) {
     if (!Active() || !g_grid || !g_hasPlace) return; // no-op when the debug view is off
     Planetoid* body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     if (!body) return;
+    ++g_draws;
     // grid-local -> planet-local (rotation; the origin is the anchor) -> render space, the anchor placed in double
     const Matrix model = MatrixMultiply(g_rot, body->localModel(DVec3(g_origin), world.renderOrigin));
     rlPushMatrix();
