@@ -148,12 +148,12 @@ SCENARIO("trader/talk-dev-fixture") {
 
         if (phase == 0) {
             // Step 1-2: write fixture, set env.
-            PtLlm_WriteFile("trader_talk_dev_fixture.json", "{\"content\":\"offer warm\nTwo eggs for you.\nsell egg 2 120\n\"}");
+            PtLlm_WriteFile("trader_talk_dev_fixture.json", "{\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}");
 #ifdef _WIN32
             _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
             _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
             _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "type \"trader_talk_dev_fixture.json\"");
-            unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+            _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "");
 #else
             setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
             setenv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions", 1);
