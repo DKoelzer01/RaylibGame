@@ -9,6 +9,10 @@
 #include "envflag.h"
 #include "trader_prompt.h"
 #include "textsafe.h"
+#include "trader_here.h"
+#include "world.h"
+#include "weather.h"
+#include "survival.h"
 
 bool Trader_LoadStock(const std::string& path, TraderRecord* out, std::string* err) {
     std::ifstream f(path);
@@ -201,15 +205,20 @@ std::string Trader_FallbackText() {
     return kTraderReplyFallback;
 }
 
-// Placeholder prompt ctx (#3104): the record has no persona or place data yet; a later slice fills
-// the defaults below from the world. Stock bands reuse Trader_StockBand, the ctx JSON arithmetic.
-TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const std::string& deal) {
+// Placeholder prompt ctx (#3104): the record has no persona or place data yet; the defaults below now come from the world's global state. Stock bands reuse Trader_StockBand, the ctx JSON arithmetic.
+TraderPromptCtx Trader_PromptCtxFor(const TraderRecord& trader, int round, const std::string& deal, const Scene* world = nullptr) {
     TraderPromptCtx ctx;
     ctx.name = trader.name;
     ctx.trade = "trader"; ctx.temper = "calm"; ctx.honesty = "fair"; ctx.haggle = "fair";
     ctx.speech = "plain"; ctx.of = "none";
     // memory stays empty: Trader_BuildSystem renders "none".
-    ctx.place = "the market"; ctx.time = "day 1"; ctx.them = "a customer";
+    // [here] (#3104): world global state via the TraderHere_* helpers; no scene -> defaults.
+    const double dayLen = world ? BodyDaySeconds(*world) : 0.0;
+    ctx.time = TraderHere_TimeText(WorldTime(), dayLen);
+    std::string weatherName;
+    if (world && Weather_Here().kind != WeatherKind::Clear) weatherName = Weather_Name(Weather_Here().kind);
+    ctx.place = TraderHere_PlaceText(Survival_BiomeName(), weatherName);
+    ctx.them = "a customer";  // single-player ruling (#3104)
     ctx.round = round; ctx.maxRounds = 3; ctx.deal = deal;
     for (const TraderStockEntry& e : trader.stock) {
         int64_t lo = 0, hi = 0;
@@ -937,6 +946,18 @@ TEST(TraderPromptCtx, DefaultsFromRecord) {
     EXPECT_EQ(clamped.stock[0].qty, 5);
     EXPECT_EQ(clamped.stock[0].lo, 1);
     EXPECT_EQ(clamped.stock[0].hi, 1);
+}
+
+TEST(TraderPromptCtx, FilledFromWorldHelpers) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    Weather_CallRitual((int)WeatherKind::Rain, 30.0f);
+    Weather_Update(w, 25.0f);
+    const TraderPromptCtx ctx = Trader_PromptCtxFor(MakeRec2(), 0, "none", &w);
+    EXPECT_EQ(ctx.place, "in the market, rain");
+    EXPECT_EQ(ctx.time, "day 1");
+    Weather_CallRitual(-1, 0.0f);
+    Weather_Force(-1);
+    Weather_Update(w, 25.0f);
 }
 
 TEST(TraderRequest, OnPartialIsForwarded) {
