@@ -556,7 +556,7 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(fallMax, 0.8 * std::sqrt(2 * 9.81 * 9.0)) << "the fall keeps its speed";
     EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "steady: what the river brings leaves the pool";
-    // Gate 1 cm: 4.0 mm (pass 3; was 10.2 mm while donor-cell transfers spread the jet into 2-5 mm of spray over every
+    // Gate 1 cm: 5.1 mm (pass 4; 4.0 mm in pass 3, 10.2 mm before while donor-cell transfers spread the jet into 2-5 mm of spray over every
     // box column and ~12% of the outflow left through the east ports above the pool: falling water now falls in its
     // column and delivers its sideways momentum where it lands).
     EXPECT_LT(MeanStepUm(*sc), 10000) << "gate: under 1 cm, time-averaged, across the seams";
@@ -630,9 +630,9 @@ TEST(SweScenes, F_RiverIntoCave) {
     EXPECT_EQ(sc->worstLedger, 0);
     EXPECT_GT(tFull, 0) << "the cave fills";
     EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "then the river flows on";
-    // OPEN (S0 gate 1 cm): 12.4 mm, the 2D side above the box at both seams (3-7 mm in, 8-12 mm out) with a seiche of
-    // up to 27 cm passing through: the box runs its slab faster than the channel. Held at 15 mm.
-    EXPECT_LT(MeanStepUm(*sc), 15000) << "time-averaged step across the seams (gate 1 cm OPEN, 12.4 mm)";
+    // Gate 1 cm: 1.6 mm (pass 4; was 13.8 mm, the 2D side above the box at both seams with a seiche of up to 27 cm
+    // passing through: the box's slab ran an odd-even slosh of its own, which the sideways mix of slabs now damps).
+    EXPECT_LT(MeanStepUm(*sc), 10000) << "gate: under 1 cm, time-averaged, across the seams";
     EXPECT_LT(sc->worstStepUm, 300000) << "the instantaneous step (the channel seiche) stays bounded";
 }
 
