@@ -189,6 +189,10 @@ bool Trader_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_TRADER_LLM", false);
 }
 
+// Wall deadline (s) for trader LLM requests: 4.0 in production; tests/scenarios override it.
+static double gTraderTalkDeadlineSec = 4.0;
+void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
+
 namespace {
 // The reply the schema names for a rejected or missing model answer; the literal is what an unwritable
 // resources/ tree gives back, so the trader always has something to say.
@@ -284,9 +288,10 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     std::string grammar;
     if (AiJson_Parse(Trader_BuildCtxJson(trader), &ctxJson, &err)
         && AiGrammar_TradeText(ctxJson, &grammar, &err)) request.grammar = grammar;
-    // deadlineSec: absolute steady_clock-seconds mark, now + 4.0 s.
+    // deadlineSec: absolute steady_clock-seconds mark, now + gTraderTalkDeadlineSec
+    // (4.0 in production; a world-load stall must not expire the request).
     const auto t0 = std::chrono::steady_clock::now();
-    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 4.0;
+    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + gTraderTalkDeadlineSec;
     return request;
 }
 
@@ -373,10 +378,6 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
     Trader_Conversation_AddTurn(conv, sentTurn, got.text);
     return Trader_ApplyTrade(trader, playerCopper, playerItems, got.text);
 }
-
-// Wall deadline (s) for Trader_TalkBegin: 4.0 in production; tests/scenarios override it.
-static double gTraderTalkDeadlineSec = 4.0;
-void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
 
 static void Trader_TalkFallback(TraderTalk& t) {
     t.reply = { Trader_FallbackText(), true, "" };
@@ -851,6 +852,22 @@ TEST(TraderRequest, Wire2HistoryMessages) {
     EXPECT_EQ(r.messages[3].role, "assistant"); EXPECT_EQ(r.messages[3].content, history[1].reply);
     EXPECT_EQ(r.messages[4].role, "user");
     EXPECT_EQ(r.messages[4].content, "round: 2/3\ndeal: none\nthem: \xc2\xabHow much?\xc2\xbb");
+}
+
+TEST(TraderRequest, DeadlineFollowsOverride) {
+    const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    Trader_TalkSetDeadlineForTests(30.0);
+    const double t0 = now();
+    const LlmRequest r30 = Trader_BuildRequest(MakeRec2(), "Hello");
+    const double t1 = now();
+    EXPECT_GE(r30.deadlineSec, t0 + 28.0);
+    EXPECT_LE(r30.deadlineSec, t1 + 32.0);
+    Trader_TalkSetDeadlineForTests(4.0);
+    const double t2 = now();
+    const LlmRequest r4 = Trader_BuildRequest(MakeRec2(), "Hello");
+    const double t3 = now();
+    EXPECT_GE(r4.deadlineSec, t2 + 2.0);
+    EXPECT_LE(r4.deadlineSec, t3 + 6.0);
 }
 
 TEST(TraderRequest, PlayerLineSanitizedPrefencedAndCapped) {
