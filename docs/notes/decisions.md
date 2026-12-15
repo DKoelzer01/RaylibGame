@@ -1584,3 +1584,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
   and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
+
+## S0 water hybrid: focus and a dedicated Opus worker (user, 2026-12-15, #4176)
+
+- Speed S0 up; up to about 2x the Water lane's recent spend is approved.
+- The Water lane works on S0 only until it passes or fails its gates. It finishes its open PRs, then pauses lockstep,
+  cut-loose (#215), perf (#697) and lake-spill (#2526) work.
+- One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
+  (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
+  staging, never force-pushes, and the lane reviews each pass before `ready`.
+- Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
+  bench, then the -O3 timing.
