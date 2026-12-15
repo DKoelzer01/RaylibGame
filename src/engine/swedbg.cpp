@@ -152,7 +152,7 @@ void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, bool
         const int64_t t = c->portTransferUm(p);
         if (t > 0) { b.col = Color{ 40, 230, 60, 170 }; ++out->portsIn; }
         else if (t < 0) { b.col = Color{ 255, 140, 20, 170 }; ++out->portsOut; }
-        else b.col = Color{ 200, 200, 200, 50 };
+        else b.col = Color{ 220, 220, 220, 50 };
         out->seam.push_back(b);
     }
 }
@@ -216,7 +216,11 @@ void Draw3D(Scene& world) {
     DrawBoxes(g_view.rock, true);
     rlDisableBackfaceCulling();
     DrawBoxes(g_view.water, false);
-    DrawBoxes(g_view.seam, false);
+    for (const Box& b : g_view.seam) { // active ports filled, idle ones (alpha 50) as faint wires
+        const Vector3 c{ (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f, (b.z0 + b.z1) * 0.5f };
+        if (b.col.a > 60) DrawCube(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+        else DrawCubeWires(c, b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, b.col);
+    }
     rlPopMatrix();
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();

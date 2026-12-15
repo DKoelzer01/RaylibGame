@@ -4,7 +4,7 @@
 // (#4339) rendered debug view of the S0 prototype (swe.h, swe3d.h). The 2D half: one water-material quad per wet column
 // and the bed under it. The 3D half: the box's water cells (supported water from its floor, falling water from its
 // roof, coloured by speed), its rock as wire cubes, and the seam overlay: one face per port, green while water enters
-// the box, orange while it leaves, grey when idle. Never writes the grid or the box.
+// the box, orange while it leaves, faint grey wires when idle. Never writes the grid or the box.
 
 #include <cstdint>
 #include <vector>
