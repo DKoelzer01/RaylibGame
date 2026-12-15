@@ -68,8 +68,9 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks);
 
 int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0);
 
-// (#4176 m) A's spin-up before its pop is measured: steps a grid in 25 ms ticks until, over a window, what left it
-// (Ledger::leftEdges + spongeOut) is within tolPermille of what came in (sourced + spongeIn), at least minTicks and at
+// (#4176 m) A's spin-up before its pop is measured: steps a grid in 25 ms ticks until, over a window, what left over the
+// edges (Ledger::leftEdges) is within tolPermille of what the sources gave (sourced), and the sponge's net (spongeIn -
+// spongeOut) is within tolPermille of it too (so the sponge is not standing in for an edge), at least minTicks and at
 // most maxTicks. Integer test, so where it stops is deterministic. run() steps up to `budget` ticks (a scenario frame's
 // share) and returns true once settled or out of ticks (settled says which).
 struct SpinUp {

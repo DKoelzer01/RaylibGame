@@ -126,8 +126,8 @@ int64_t MaxSurfaceChangeUm(const Grid& g, const std::vector<int64_t>& eta0) {
 }
 
 bool SpinUp::run(Grid& g, int budget) {
-    auto in = [&] { return g.ledger().sourced + g.ledger().spongeIn; };
-    auto out = [&] { return g.ledger().leftEdges + g.ledger().spongeOut; };
+    auto in = [&] { return g.ledger().sourced; };
+    auto out = [&] { return g.ledger().leftEdges; };
     for (int q = 0; q < budget && !settled && ticks < maxTicks; ++q) {
         if (ticks % windowTicks == 0) { in0 = in(); out0 = out(); sp0 = g.ledger().spongeIn - g.ledger().spongeOut; }
         g.step(25000);
@@ -138,7 +138,10 @@ bool SpinUp::run(Grid& g, int budget) {
         const double m3 = (double)g.config().cellMm * g.config().cellMm * 1e-12, secs = windowTicks * 0.025;
         inM3s = vi * m3 / secs; outM3s = vo * m3 / secs;
         spongeNetM3s = (g.ledger().spongeIn - g.ledger().spongeOut - sp0) * m3 / secs;
-        if (ticks >= minTicks && vi > 0 && std::llabs(vo - vi) * 1000 <= (int64_t)tolPermille * vi) settled = true;
+        const int64_t vs = g.ledger().spongeIn - g.ledger().spongeOut - sp0;
+        if (ticks >= minTicks && vi > 0 && std::llabs(vo - vi) * 1000 <= (int64_t)tolPermille * vi &&
+            std::llabs(vs) * 1000 <= (int64_t)tolPermille * vi)
+            settled = true;
     }
     return settled || ticks >= maxTicks;
 }
@@ -306,6 +309,20 @@ TEST(SweReach, A_SpongeSpunUpPop) {
         for (int j = 0; j < g->ny(); ++j)
             for (int i = 0; i < g->nx(); ++i) if (i < 25 || i >= g->nx() - 25) eta0[(size_t)j * g->nx() + i] = INT64_MIN;
         const int64_t pop = MaxSurfaceChangeUm(*g, eta0);
+        int wi = -1, wj = -1, n1 = 0;
+        for (int j = 0; j < g->ny(); ++j)
+            for (int i = 0; i < g->nx(); ++i) {
+                const int64_t e0 = eta0[(size_t)j * g->nx() + i];
+                if (e0 == INT64_MIN || g->depthUm(i, j) <= 0) continue;
+                const int64_t d = std::llabs(g->surfaceUm(i, j) - e0);
+                if (d > 10000) ++n1;
+                if (d == pop) { wi = i; wj = j; }
+            }
+        int pi, pj;
+        AnalyticPier(g->nx(), g->ny(), &pi, &pj);
+        if (wi >= 0)
+            std::printf("[ swe A spin-up ] sponge %d: worst at (%d, %d) depth %.3f m speed %.2f m/s (pier at %d, %d); %d columns over 1 cm\n",
+                        sponge, wi, wj, g->depthUm(wi, wj) * 1e-6, g->speedMmS(wi, wj) * 1e-3, pi, pj, n1);
         std::printf("[ swe A spin-up ] sponge %d: %s after %.0f s (in %.3f, out %.3f m^3/s, sponge net %+.4f), inner pop over 2 s %.2f mm\n",
                     sponge, su.settled ? "settled" : "NOT settled", su.ticks * 0.025, su.inM3s, su.outM3s, su.spongeNetM3s, pop * 1e-3);
         EXPECT_EQ(g->massErrorUm(), 0);
