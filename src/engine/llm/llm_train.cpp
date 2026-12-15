@@ -1581,7 +1581,7 @@ TEST(LlmTrain, BackwardRejectsBadMask) {
         }
     };
 
-    // 1. All positions masked: the documented N == 0 success path.
+    // 1. A valid all-ones mask: every trained position counts (N = 2), the all-trained path succeeds.
     {
         const std::vector<uint8_t> mask = {1, 1, 1};
         ASSERT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
@@ -1609,6 +1609,15 @@ TEST(LlmTrain, BackwardRejectsBadMask) {
         const std::vector<int32_t> tokens2 = {3, 17, static_cast<int32_t>(model.vocab)};
         const std::vector<uint8_t> mask = {1, 1, 1};
         EXPECT_FALSE(Llm_TrainBackward(model, st, tokens2, cache, mask, &grads));
+        untouched();
+    }
+
+    // 5. A masked position whose next token is negative: it wraps to a huge uint32_t, so the range guard refuses before any grads write.
+    {
+        refill();
+        const std::vector<int32_t> tokens3 = {3, -1, 42};
+        const std::vector<uint8_t> mask = {1, 1, 1};
+        EXPECT_FALSE(Llm_TrainBackward(model, st, tokens3, cache, mask, &grads));
         untouched();
     }
 }
