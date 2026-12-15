@@ -146,10 +146,10 @@ SCENARIO("water/swe-bench-d") {
         if (B.phase >= 3) return true;
         JobSystem* pools[3] = { nullptr, B.js4.get(), B.js8.get() };
         if (!B.a) { Fresh(); for (swe::Grid* g : { B.a.get(), B.b.get(), B.c.get() }) g->setJobs(pools[B.phase]); B.tick = 0; }
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: bench timing metric
         const int n = std::min(20, 400 - B.tick);
         for (int q = 0; q < n; ++q, ++B.tick) { B.a->step(25000); B.b->step(25000); B.c->step(25000); }
-        B.ms[B.phase] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        B.ms[B.phase] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); // wall-clock: bench timing metric
         if (B.tick < 400) return false;
         B.ms[B.phase] /= 400;
         B.hash[B.phase] = B.a->stateHash() ^ (B.b->stateHash() * 3) ^ (B.c->stateHash() * 7);
