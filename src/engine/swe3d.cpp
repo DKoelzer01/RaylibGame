@@ -8,6 +8,7 @@
 
 namespace swe {
 
+
 namespace {
 
 using i128 = __int128;
@@ -412,8 +413,14 @@ void Cells::passFaces(int j) {
         return RoundDiv((i128)kG * dt * ((i128)(tension - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tension * cap);
     };
 
-    // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
-    // cell's own velocity plus the force, inflow at the port's own (remembered) velocity plus the force.
+    // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom. A side port's
+    // face velocity is the cell's own velocity plus the force, both ways; a Down port's inflow is at the port's own
+    // (remembered) velocity plus the force.
+    // (#4176 S0 seam pump) Side ports used to take inflow at the port's remembered velocity too. That memory gathered
+    // the whole face force every substep while outflow only had the cell's velocity (which gets half of it, the mean
+    // of its two faces' forces) plus one substep's force. Any wobble of the head across the seam (the deep cells'
+    // slot overfill) so let more in than out: in a 5.2 m lake whose east half was a 3D box the box rose 5.205 ->
+    // 5.326 m in 90 s and the 2D half sank by as much, with |vz| up to 0.6 m/s in the box (SweHybrid.SeamLakeHoldsLevel).
     auto port = [&](int pi, size_t ci, int k, int32_t& T, int64_t& A) {
         Port& pt = ports[pi];
         const External& e = exts[pt.ext];
@@ -438,6 +445,7 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
+        if (pt.dir != PortDir::Down) cIn = -cOut;
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
             T = -s * TransferUm(sp, dt, wetIn, tDen);
