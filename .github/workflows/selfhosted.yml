@@ -568,6 +568,10 @@ jobs:
           for ((n = 1; n <= ${#pids[@]}; n++)); do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
+            # (#4058) The slowest 15 of this part by wall seconds: the game prints one result line per scenario,
+            # "scenario: NAME -> VERDICT (... s sim, N s wall)" (src/space/scenario.cpp Finish); its last number is the wall seconds.
+            echo "slowest scenarios of part $n (wall s):" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E "^scenario: [^ ]+ -> .* s wall\)$" "scenarios-$n.log" | awk '{ print $(NF-2), $2 }' | sort -rn | head -15 | awk '{ printf("- %s %s s\n", $2, $1) }' >> "$GITHUB_STEP_SUMMARY" || true
           done
           echo "scenarios ($parts parts, run in parallel):$codes" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $ok -eq 1 ]
