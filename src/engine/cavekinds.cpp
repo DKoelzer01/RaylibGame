@@ -47,6 +47,17 @@ std::string CaveKinds_Glsl() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <cstdlib>
+namespace {
+// (#1883) w64devkit (MinGW) has _putenv_s but no setenv/unsetenv; one helper keeps the test portable.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
 TEST(CaveKinds, TodaysKindsAndTheirIndex) {
     ASSERT_EQ(kCaveKindCount, 8);
     EXPECT_STREQ(kCaveKinds[(int)CaveKind::Passage].name, "passage");
@@ -78,10 +89,10 @@ TEST(CaveKinds, TheGlslBlockReadsBackExactly) {
     EXPECT_NE(g.find("const int kCK_slot[8] = int[](0, 0, 0, 0, 0, 0, 0, 1);"), std::string::npos) << g << " (#1076: only the fissure)";
 }
 TEST(CaveKinds, TheGlslBlockCarriesSminK) {
-    setenv("RAYLIBGAME_CAVE_MINWALL", "0", 1);
+    SetEnvVar("RAYLIBGAME_CAVE_MINWALL", "0");
     const std::string off = CaveKinds_Glsl();
     EXPECT_NE(off.find("const float kSminK = 0.0;"), std::string::npos) << off;
-    unsetenv("RAYLIBGAME_CAVE_MINWALL");
+    SetEnvVar("RAYLIBGAME_CAVE_MINWALL", nullptr);
     const std::string def = CaveKinds_Glsl();
     EXPECT_NE(def.find("const float kSminK = 5.0;"), std::string::npos) << def;
 }
