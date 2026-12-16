@@ -1048,7 +1048,7 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
         // SWE_G_TS: every 5 s the 2D mean, the box's mean volume level outside the building, its max speed and energy
         if (std::getenv("SWE_G_TS") && t % 200 == 0 && h->hasBox()) {
             const int b = h->boxAt(20, 15);
-            double lv = 0, vmax = 0, ke = 0; int n = 0;
+            double lv = 0, vmax = 0, ke = 0; int n = 0, wi = -1, wj = -1, wk = -1, wa = -1, wf = 0;
             if (b >= 0) {
                 const Cells& cc = *h->cells(b);
                 for (int j = 0; j < cc.ny(); ++j)
@@ -1059,13 +1059,16 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         for (int k = 0; k < cc.nz(); ++k) {
                             if (cc.solid(i, j, k) || cc.fillUm(i, j, k) == 0) continue;
                             double v2 = 0;
-                            for (int a = 0; a < 3; ++a) { const double v = cc.velE9(i, j, k, a) * 1e-9; v2 += v * v; vmax = std::max(vmax, std::fabs(v)); }
+                            for (int a = 0; a < 3; ++a) {
+                                const double v = cc.velE9(i, j, k, a) * 1e-9; v2 += v * v;
+                                if (std::fabs(v) > vmax) { vmax = std::fabs(v); wi = gi; wj = gj; wk = k; wa = a; wf = cc.fillUm(i, j, k); }
+                            }
                             ke += 0.5 * v2 * cc.fillUm(i, j, k) * 1e-6;
                         }
                     }
             }
-            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f, KE %.1f\n",
-                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, ke);
+            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f (%d,%d,%d axis %d f %d), KE %.1f\n",
+                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, wi, wj, wk, wa, wf, ke);
         }
         static std::string lastBoxes;
         std::string bx;
