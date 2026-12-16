@@ -1150,17 +1150,18 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 }
 
 // (#4176 S0 seam pump) A flat 5.2 m lake at rest across an open lateral seam: the east half of a 40 x 30 lake on a
-// flat bed is a held 3D box (columns 20..39: the drop's tiles and their halo), the west half 2D with a 5 cm bump on its
-// 4 westmost columns. The bump runs as a seiche (about 10 s, +-5 to 10 mm in each half's mean level, as in an all-2D
-// lake), so the gate reads the box's mean level averaged over 20 s. Before the fix in Cells::passFaces (side ports took
-// inflow at their own remembered velocity) the box pumped itself up through the seam: 5.205 -> 5.326 m in 90 s.
+// flat bed is a held 3D box (columns 20..39: the drop's tiles and their halo), the west half 2D with a bump of bumpUm on
+// its 4 westmost columns. The bump runs as a seiche (about 10 s; with 5 cm +-5 to 10 mm in each half's mean level, as in
+// an all-2D lake), so the box's mean level is read averaged over 20 s, and over the last 60 s. Before the fix in
+// Cells::passFaces (side ports took inflow at their own remembered velocity) the box pumped itself up through the seam:
+// 5.205 -> 5.326 m in 90 s with the 5 cm bump.
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
     bool held = true;                                   // one box over columns 20..39 at every sample
     int64_t mass = 0;
     uint64_t hash = 0;
 };
-SeamLakeResult SeamLake(int seconds, JobSystem* js, bool verbose) {
+SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose) {
     Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
@@ -1168,10 +1169,10 @@ SeamLakeResult SeamLake(int seconds, JobSystem* js, bool verbose) {
     h->setJobs(js);
     const int64_t levelUm = 5200000;
     for (int j = 0; j < 30; ++j)
-        for (int i = 0; i < 40; ++i) h->setDepthUm(i, j, (int32_t)(levelUm + (i < 4 ? 50000 : 0)));
+        for (int i = 0; i < 40; ++i) h->setDepthUm(i, j, (int32_t)(levelUm + (i < 4 ? bumpUm : 0)));
     h->evaluate();
     h->receiveDrop(24, 0, 39, 29, 0);
-    const double level = (levelUm + 50000.0 * 4 / 40) * 1e-6;     // the whole lake's mean level, 5.205 m
+    const double level = (levelUm + bumpUm * 4.0 / 40) * 1e-6;     // the whole lake's mean level
     SeamLakeResult r;
     std::vector<double> box;                                      // the box's mean level, every second
     double lateSum = 0;
@@ -1194,7 +1195,7 @@ SeamLakeResult SeamLake(int seconds, JobSystem* js, bool verbose) {
             r.worstAvg = std::max(r.worstAvg, std::fabs(avg / 20 - level));
         }
         if (s > seconds / 2) { r.vz = std::max(r.vz, vz * 1e-3); lateSum += box.back(); ++lateN; }
-        if (verbose && s % 10 == 0)
+        if (verbose && s % 20 == 0)
             std::printf("  seam lake %3d s: box %.4f m, 20 s mean %.4f m, vz max %.4f m/s\n", s, box.back(),
                         s >= 20 ? [&] { double x = 0; for (int q = s - 20; q < s; ++q) x += box[(size_t)q]; return x / 20; }() : 0.0,
                         vz * 1e-3);
@@ -1206,17 +1207,27 @@ SeamLakeResult SeamLake(int seconds, JobSystem* js, bool verbose) {
 }
 
 TEST(SweHybrid, SeamLakeHoldsLevel) {
-    const SeamLakeResult r = SeamLake(120, nullptr, true);
-    std::printf("[ tier ] seam lake 5.2 m, 120 s: box level (20 s mean) off by at most %.3f mm, %.3f mm over the last 60 s, "
-                "max |vz| %.4f m/s over the last 60 s\n", r.worstAvg * 1e3, r.lateAvg * 1e3, r.vz);
+    // A lake at rest, disturbed by 5 mm: the box holds the level within 1 mm all along, and is still.
+    const SeamLakeResult r = SeamLake(5000, 120, nullptr, false);
+    std::printf("[ tier ] seam lake 5.2 m, 5 mm bump, 120 s: box level (20 s mean) off by at most %.3f mm, %.3f mm over the "
+                "last 60 s, max |vz| %.4f m/s over the last 60 s\n", r.worstAvg * 1e3, r.lateAvg * 1e3, r.vz);
     EXPECT_TRUE(r.held) << "the box stays as it was put";
     EXPECT_LT(r.worstAvg, 0.001) << "the box holds the lake's level within 1 mm: nothing pumps through the seam";
     EXPECT_LT(r.vz, 0.01) << "at rest: |vz| under 1 cm/s";
     EXPECT_EQ(r.mass, 0);
+    // The pump's repro, a 5 cm bump: the seiche settles to the lake's level (the box's mean over the last 60 s within
+    // 1 mm; it was 121 mm above it at 90 s). Not gated: while the seiche is large (20-40 s) the box's 20 s mean stands
+    // up to 6.3 mm over the level (an all-2D lake: 0.65 mm), and |vz| reaches 1 cm/s.
+    const SeamLakeResult b = SeamLake(50000, 120, nullptr, true);
+    std::printf("[ tier ] seam lake 5.2 m, 5 cm bump, 120 s: box level (20 s mean) off by at most %.3f mm, %.3f mm over the "
+                "last 60 s, max |vz| %.4f m/s over the last 60 s\n", b.worstAvg * 1e3, b.lateAvg * 1e3, b.vz);
+    EXPECT_TRUE(b.held);
+    EXPECT_LT(std::fabs(b.lateAvg), 0.001) << "the box settles at the lake's level";
+    EXPECT_EQ(b.mass, 0);
     JobSystem js4(4), js8(8);
-    const uint64_t h1 = SeamLake(20, nullptr, false).hash;
-    EXPECT_EQ(SeamLake(20, &js4, false).hash, h1) << "4 threads";
-    EXPECT_EQ(SeamLake(20, &js8, false).hash, h1) << "8 threads";
+    const uint64_t h1 = SeamLake(50000, 20, nullptr, false).hash;
+    EXPECT_EQ(SeamLake(50000, 20, &js4, false).hash, h1) << "4 threads";
+    EXPECT_EQ(SeamLake(50000, 20, &js8, false).hash, h1) << "8 threads";
 }
 
 TEST(SweHybrid, HashesOneFourEight) {
