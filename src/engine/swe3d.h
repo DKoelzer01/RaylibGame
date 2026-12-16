@@ -66,16 +66,17 @@
 //   2D column on the other side, seen as a virtual cell with head = its surface, bed, and the depth it can give.
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
 //   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
-//   different levels carries nothing. A side port's face velocity is the box cell's velocity plus the face's force, in
-//   either direction (as an interior face whose far side moves with the cell): the 2D side has no momentum on that face.
-//   A Down port keeps its own velocity for inflow (the 2D pool pushing up into the box).
+//   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
+//   inflow from the 2D side accelerates over substeps like a 2D face does; except through a side face drowned on both
+//   sides (2D surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an
+//   interior face (#4176 S0: the port's memory there pumped the 2D side into the box).
 // - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
 //   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
 //   column's open faces (Grid::addSeamMomentum), so a surge or a fall with sideways speed pushes the pool. Water that
-//   enters the box takes no momentum from the 2D side (it enters at the port face's velocity). Not counted in any
+//   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
 //
