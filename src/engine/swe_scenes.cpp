@@ -23,6 +23,7 @@
 #include "swe_scenes.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace swe {
 namespace {
@@ -175,7 +176,9 @@ static std::unique_ptr<Hybrid> AutoG() {                         // the building
             }
     // 4 x 4 tiles: with 8 the door tile's halo reached the 30 m^3/s bed source at x 1, which then poured into a full
     // bottom cell under 5 m of water (overfill jets, airborne water, K1) and kept the whole floodplain 3D
-    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), Cfg3(1, 1, 1), t, AutoTiers(4));
+    Config3 c3 = Cfg3(1, 1, 1);
+    if (const char* e = std::getenv("SWE_G_SUBUS")) c3.maxSubstepUs = std::atoi(e);   // debug: the box's longest substep
+    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), c3, t, AutoTiers(4));
     for (int j = 13; j < 18; ++j) h->setSourceMm3s(1, j, 6000000000ll);
     h->evaluate();
     return h;
@@ -1041,6 +1044,28 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                                     h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
                 }
             }
+        }
+        // SWE_G_TS: every 5 s the 2D mean, the box's mean volume level outside the building, its max speed and energy
+        if (std::getenv("SWE_G_TS") && t % 200 == 0 && h->hasBox()) {
+            const int b = h->boxAt(20, 15);
+            double lv = 0, vmax = 0, ke = 0; int n = 0;
+            if (b >= 0) {
+                const Cells& cc = *h->cells(b);
+                for (int j = 0; j < cc.ny(); ++j)
+                    for (int i = 0; i < cc.nx(); ++i) {
+                        const int gi = h->boxX(b) + i, gj = h->boxY(b) + j;
+                        if (gi >= 15 && gi < 25 && gj >= 10 && gj < 20) continue;
+                        lv += AutoLevel(*h, gi, gj) * 1e-6; ++n;
+                        for (int k = 0; k < cc.nz(); ++k) {
+                            if (cc.solid(i, j, k) || cc.fillUm(i, j, k) == 0) continue;
+                            double v2 = 0;
+                            for (int a = 0; a < 3; ++a) { const double v = cc.velE9(i, j, k, a) * 1e-9; v2 += v * v; vmax = std::max(vmax, std::fabs(v)); }
+                            ke += 0.5 * v2 * cc.fillUm(i, j, k) * 1e-6;
+                        }
+                    }
+            }
+            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f, KE %.1f\n",
+                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, ke);
         }
         static std::string lastBoxes;
         std::string bx;
