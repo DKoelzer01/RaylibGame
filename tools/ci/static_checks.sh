@@ -522,7 +522,7 @@ fi
 
 # 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
 if [ -f docs/rules/limits.json ]; then
-    rn_out=$(bash tools/ci/check_rule_numbers.sh . 2>&1); rn_rc=$?
+    rn_out=$("$BASH" tools/ci/check_rule_numbers.sh . 2>&1); rn_rc=$?
     printf '%s\n' "$rn_out" | grep -E '^::(error|warning)' || true
     [ "$rn_rc" -ne 0 ] && errors=$((errors + 1))
     sum ""; sum "**Rule numbers (check 19):** $(printf '%s\n' "$rn_out" | tail -1)"
