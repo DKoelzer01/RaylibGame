@@ -389,6 +389,8 @@ bool Tok_Load(const RbmFile& f, LlmTokenizer* out, std::string* err) {
 #include <set>
 #include <fstream>
 #include <sstream>
+#include <cstdlib>
+#include "llm/llm_manifest.h"
 
 // ---- Golden chunk 1: string + int-array scanners ----
 
@@ -1124,9 +1126,23 @@ TEST(TokGolden, File) {
         for (int32_t id : g.entries[i].second) EXPECT_GE(id, 0) << "entry " << i;
 }
 
-// Pre names Tok_FromParts accepts; keep in sync with its switch.
-bool GoldenPreOk(const std::string& pre) {
-    return pre == "" || pre == "qwen2" || pre == "qwen3" || pre == "qwen35" || pre == "dbrx" || pre == "smollm";
+// Builds the tokenizer from the base weights file of the pack in the directory named by
+// RAYLIBGAME_LLM_WEIGHTS_DIR (#3721): <dir>/manifest.txt -> base entry -> Rbm -> Tok_Load.
+// Returns false with *err set when the env is unset or the dir has no usable pack.
+static bool Tok_LoadFromWeightsEnv(LlmTokenizer* out, std::string* err) {
+    const char* dir = std::getenv("RAYLIBGAME_LLM_WEIGHTS_DIR");
+    if (!dir || !*dir) { if (err) *err = "RAYLIBGAME_LLM_WEIGHTS_DIR is not set"; return false; }
+    std::vector<uint8_t> mfBytes;
+    if (!Rbm_ReadFile((std::string(dir) + "/manifest.txt").c_str(), &mfBytes, err)) return false;
+    AiManifest m;
+    if (!AiManifest_Parse(std::string(mfBytes.begin(), mfBytes.end()), m, *err)) return false;
+    const AiManifestEntry* base = AiManifest_Base(m);
+    if (!base) { if (err) *err = "manifest.txt names no base entry"; return false; }
+    std::vector<uint8_t> bytes;
+    if (!Rbm_ReadFile((std::string(dir) + "/" + base->path).c_str(), &bytes, err)) return false;
+    RbmFile f;
+    if (!Rbm_Parse(bytes.data(), bytes.size(), true, &f, err)) return false;
+    return Tok_Load(f, out, err);
 }
 
 TEST(TokGolden, EncodeMatches) {
@@ -1134,12 +1150,8 @@ TEST(TokGolden, EncodeMatches) {
     std::string err;
     if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
     ASSERT_TRUE(err.empty()) << err;
-    if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
-    if (!GoldenPreOk(g.pre))
-        GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
-    std::vector<uint8_t> u8(g.types.begin(), g.types.end());
     LlmTokenizer t;
-    ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
+    if (!Tok_LoadFromWeightsEnv(&t, &err)) GTEST_SKIP() << "RAYLIBGAME_LLM_WEIGHTS_DIR: " << err;
     for (size_t i = 0; i < g.entries.size(); ++i) {
         std::vector<int32_t> ids;
         Tok_Encode(t, g.entries[i].first, false, &ids);
@@ -1158,12 +1170,8 @@ TEST(TokGolden, DecodeRoundTrip) {
     std::string err;
     if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
     ASSERT_TRUE(err.empty()) << err;
-    if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
-    if (!GoldenPreOk(g.pre))
-        GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
-    std::vector<uint8_t> u8(g.types.begin(), g.types.end());
     LlmTokenizer t;
-    ASSERT_TRUE(Tok_FromParts(g.tokens, g.merges, u8, g.pre, -1, -1, -1, &t, &err)) << err;
+    if (!Tok_LoadFromWeightsEnv(&t, &err)) GTEST_SKIP() << "RAYLIBGAME_LLM_WEIGHTS_DIR: " << err;
     for (size_t i = 0; i < g.entries.size(); ++i)
         EXPECT_EQ(Tok_Decode(t, g.entries[i].second), g.entries[i].first) << "entry " << i;
 }
