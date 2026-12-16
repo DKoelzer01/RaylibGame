@@ -656,6 +656,27 @@ std::vector<RiverNetwork::Fall> RiverNetwork::waterfalls() const {
     return out;
 }
 
+void RiverNetwork::forEachFallNear(Vector3 dir, float reach, const std::function<void(const Fall&)>& fn) const {
+    // (#2528 part 1) The per-cell index, as forEachPieceNearId; the Fall fields are waterfalls()'s, same expressions.
+    const Vector3 p = Vector3Scale(dir, R);
+    for (int i : index[cellOf(dir)]) {
+        const Piece& pc = pieces[i];
+        if (pc.fallT < 0.0f) continue;
+        if (Vector3Distance(p, pc.mid) - pc.halfLen >= reach) continue;
+        Fall f;
+        f.lip = Vector3Normalize(Vector3Lerp(pc.a, pc.b, pc.fallT));
+        f.down = Vector3Normalize(Vector3Subtract(pc.b, pc.a));
+        f.drop = pc.la - pc.lb;
+        f.top = pc.la;
+        f.halfWidth = pc.wa + (pc.wb - pc.wa) * pc.fallT;
+        f.t = pc.fallT;
+        f.linkLen = 2.0f * pc.halfLen;
+        f.depth = pc.da + (pc.db - pc.da) * pc.fallT;
+        if (pc.site >= 0) { f.poolRadius = sites[pc.site].poolR; f.poolDepth = sites[pc.site].poolD; }
+        if (Vector3Distance(p, Vector3Scale(f.lip, R)) < reach) fn(f);
+    }
+}
+
 // (#2526 step 5c) Lake rule: level = spill height. RAYLIBGAME_LAKE_SPILL=1 on, default off; RAYLIBGAME_STILL_WATER=0
 // (5b's master switch) forces the old rule. Read per call: a unit test setenvs at runtime.
 static bool LakeSpillRule() {
@@ -2047,5 +2068,54 @@ TEST(Rivers, RiverThreadsHonoursCpuThreadsCap) {
     if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
     EXPECT_EQ(std::string(getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : ""), cpuWas.c_str());
+}
+
+TEST(Rivers, ForEachFallNearMatchesWaterfallsNearby) {
+    const float R = 1000.0f;
+    auto height = [](Vector3 d) {
+        if (d.y > 0.55f) return 150.0f;                            // plateau
+        if (d.y > 0.45f) return 50.0f + 1000.0f * (d.y - 0.45f);   // cliff
+        if (d.y > -0.45f) return 50.0f;                            // plain
+        return std::max(-100.0f, 50.0f - 200.0f * (-0.45f - d.y)); // slope to the sea south
+    };
+    RiverNetwork::Params params;
+    params.riverArea = 1.0e5f;  // below one cell: every land cell is a river
+    params.maxReach = 1.0e4f;   // rings saturate: every piece is near every cell
+    params.fineHeight = height; // levels follow the ground (#540): the cliff is a waterfall
+    RiverNetwork net(R, 7u, height, params);
+    const std::vector<RiverNetwork::Fall> all = net.waterfalls();
+    ASSERT_FALSE(all.empty()) << "the fixture produced no falls";
+    const Vector3 dir = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
+    const auto dOf = [&](const RiverNetwork::Fall& f) { return Vector3Distance(Vector3Scale(dir, R), Vector3Scale(f.lip, R)); };
+    const auto same = [&](const RiverNetwork::Fall& a, const RiverNetwork::Fall& b) {
+        return a.lip.x == b.lip.x && a.lip.y == b.lip.y && a.lip.z == b.lip.z && a.down.x == b.down.x
+            && a.down.y == b.down.y && a.down.z == b.down.z && a.drop == b.drop && a.top == b.top
+            && a.halfWidth == b.halfWidth && a.t == b.t && a.linkLen == b.linkLen && a.poolRadius == b.poolRadius
+            && a.poolDepth == b.poolDepth && a.depth == b.depth;
+    };
+    int n0 = 0; // (a) reach 0: no call
+    net.forEachFallNear(dir, 0.0f, [&](const RiverNetwork::Fall&) { ++n0; });
+    EXPECT_EQ(n0, 0);
+    int nb = 0; // (b) reach past every lip: every fall, same values
+    net.forEachFallNear(dir, 3.0f * R, [&](const RiverNetwork::Fall& f) {
+        ++nb;
+        bool found = false;
+        for (const RiverNetwork::Fall& a : all) if (same(a, f)) { found = true; break; }
+        EXPECT_TRUE(found) << "forEachFallNear gave a fall waterfalls() does not list";
+    });
+    EXPECT_EQ(nb, (int)all.size());
+    std::vector<float> ds; // (c) a mid reach between the nearest lip and the next
+    for (const RiverNetwork::Fall& f : all) ds.push_back(dOf(f));
+    const float dmin = *std::min_element(ds.begin(), ds.end());
+    float dnext = 1e30f;
+    for (float d : ds) if (d > dmin + 1.0f) dnext = std::min(dnext, d);
+    if (dnext < 1e29f) { // two lips > 1 m apart: only the nearer falls are within mid
+        const float mid = 0.5f * (dmin + dnext);
+        int expect = 0;
+        for (float d : ds) if (d < mid) ++expect;
+        int nm = 0;
+        net.forEachFallNear(dir, mid, [&](const RiverNetwork::Fall&) { ++nm; });
+        EXPECT_EQ(nm, expect) << "a mid reach returned " << nm << " falls, expected " << expect;
+    }
 }
 #endif
