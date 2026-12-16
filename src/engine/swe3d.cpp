@@ -1359,6 +1359,36 @@ DeepLakeResult DeepLake(JobSystem* js, int seconds) {
     return r;
 }
 
+// PROBE (temporary): stability map, lake depth x fixed substep
+TEST(Swe3Probe, DepthDt) {
+    for (int64_t lvl : { 4200000ll, 5200000ll, 5700000ll, 6200000ll, 7200000ll })
+        for (int dt : { 0, 5000, 8000, 10000, 12500, 15000, 18000 }) {
+            Cells c(C3(20, 12, 8));
+            c.fillToLevelUm(lvl);
+            for (int j = 0; j < 12; ++j)
+                for (int i = 0; i < 2; ++i) { int k = (int)(lvl / 1000000); c.setFillUm(i, j, k, c.fillUm(i, j, k) + 50000); }
+            double vz = 0, dev = 0, vzMax = 0; int64_t minDt = INT64_MAX;
+            for (int s = 1; s <= 60 * 40; ++s) {
+                if (dt == 0) { minDt = std::min<int64_t>(minDt, c.cflLimitUs()); c.step(25000); }
+                else for (int64_t r = 25000; r > 0; r -= dt) c.substep(std::min<int64_t>(r, dt));
+                if (s % 40) continue;
+                vz = 0; dev = 0;
+                for (int j = 0; j < 12; ++j)
+                    for (int i = 0; i < 20; ++i) {
+                        int64_t col = 0;
+                        for (int k = 0; k < 8; ++k) {
+                            col += c.fillUm(i, j, k);
+                            if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                        }
+                        dev = std::max(dev, std::fabs(col * 1e-6 - (lvl + 50000 / 10) * 1e-6));
+                    }
+                vzMax = std::max(vzMax, vz);
+            }
+            std::printf("[ probe ] lake %.1f m dt %s %5d us: end worst col %.4f m, |vz| end %.4f max %.4f\n", lvl * 1e-6,
+                        dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, dev, vz, vzMax);
+        }
+}
+
 TEST(Swe3Deep, LakeHoldsLevel) {
     DeepLakeResult r = DeepLake(nullptr, 120);
     std::printf("[ swe3 ] deep lake 5.2 m, 120 s: mean level off by at most %.3f mm, worst column at the end %.3f mm, "
