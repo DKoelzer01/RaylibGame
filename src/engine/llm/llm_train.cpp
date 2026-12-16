@@ -350,6 +350,14 @@ static void TrainRmsNormGrad(const float* x, const float* w, uint32_t n, float e
     }
 }
 
+// In-place per-head RMSNorm backward: TrainRmsNormGrad ACCUMULATES into dx, so d (holding dy) is moved through a zeroed temp
+// and overwritten with the true dx. Frozen norm weights, so no dw.
+static void TrainHeadNormBack(const float* x, const float* w, uint32_t n, float eps, float* d) {
+    std::vector<float> dx(n, 0.0f);
+    TrainRmsNormGrad(x, w, n, eps, d, dx.data(), nullptr);
+    for (uint32_t i = 0; i < n; ++i) d[i] = dx[i];
+}
+
 // Backward of y = W x w.r.t. x: dx (length w.rowLen) accumulates W^T dy. Rows are read with Llm_DequantRow exactly
 // as the Llm_MatVec reference path (llm_model.cpp lines 48-56) reads them.
 static void TrainMatVecGradT(const LlmMat& w, const float* dy, float* dx) {
@@ -489,8 +497,8 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 
         for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
 
-        // Per-head QK-norm backward (forward 204-210): dq holds post-RoPE grads; undo the norm against the cached pre-norm rows, in place (safe), dw=nullptr (norms frozen).
-        if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainRmsNormGrad(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D, dq.data() + i * D, nullptr); }
+        // Per-head QK-norm backward (mirrors the forward's per-head norm): dq/dk hold post-RoPE grads; undo the norm against the cached pre-norm rows in place (norm weights are frozen).
+        if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainHeadNormBack(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D); }
 
         float* dxnt = dxn.data() + static_cast<size_t>(t) * H;
         {
@@ -505,7 +513,7 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     // Pass 2: undo RoPE on every cached K row, then propagate both K and V adapter gradients into dxn.
     for (uint32_t p = 0; p < T; ++p) {
         for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
-        if (!layer.kNorm.empty()) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainRmsNormGrad(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, nullptr); }
+        if (!layer.kNorm.empty()) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainHeadNormBack(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D); }
         for (uint32_t s = 1; s <= 2; ++s) {
             float* row = (s == 1 ? dkAcc.data() : dvAcc.data()) + static_cast<size_t>(p) * kvDim;
             std::vector<float> dz(H, 0.0f);
@@ -724,9 +732,9 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     }
     for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
 
-    // Per-head QK-norm backward (forward 204-210): dq holds post-RoPE grads; undo the norm against the cached pre-norm rows, in place (safe), dw=nullptr (norms frozen).
-    if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainRmsNormGrad(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D, dq.data() + i * D, nullptr); }
-    if (!layer.kNorm.empty()) { for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainRmsNormGrad(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dk.data() + static_cast<size_t>(p) * kvDim + i * D, dk.data() + static_cast<size_t>(p) * kvDim + i * D, nullptr); } }
+    // Per-head QK-norm backward (mirrors the forward's per-head norm): dq/dk hold post-RoPE grads; undo the norm against the cached pre-norm rows in place (norm weights are frozen).
+    if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainHeadNormBack(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D); }
+    if (!layer.kNorm.empty()) { for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainHeadNormBack(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dk.data() + static_cast<size_t>(p) * kvDim + i * D); } }
 
     // The three q/k/v slots all read the same position-t normed row; rows p<t feed position p's own backward call.
     const float* pXn = lc.xn.data() + t * H;
