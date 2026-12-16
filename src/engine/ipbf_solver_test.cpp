@@ -30,6 +30,14 @@ void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1)
 
 Domain Tank(int nx, int ny, int nz) { Domain d; d.nx = nx; d.ny = ny; d.nz = nz; return d; }
 
+// (defaults, #4210, board 3012) the config before xsphMode 1, laneSum 1 and the trio blend became the defaults: the grid-walk XSPH,
+// the sequential density sum, no blend. The tests that pin the pass i hashes (54aef0bb85546a65, 436a04f9e0bd186d) run it.
+SolverConfig LegacyConfig() {
+    SolverConfig c;
+    c.xsphMode = 0; c.laneSum = 0; c.blendRate = 0.f;
+    return c;
+}
+
 float MaxSpeed(const Solver& s) {
     float m = 0;
     for (const Vec3& v : s.velocities()) m = std::max(m, std::sqrt(dot(v, v)));
@@ -598,6 +606,8 @@ TEST(IpbfSolver, HashOneFourEight) {
                 (unsigned long long)h4, (unsigned long long)h8);
     EXPECT_EQ(h4, h1);
     EXPECT_EQ(h8, h1);
+    EXPECT_EQ(h1, 0x1e0c7d81d89e8453ull) << "(defaults) pinned: XSPH over the list + AVX2 lanes + the trio blend; was 54aef0bb85546a65 "
+                                            "(LegacyConfig, still pinned in NbrCacheMatchesBaseHash)";
 }
 
 // (pass g) The neighbour cache (Gauss-Newton reads the density pass's list) must not change results: the dam break's hash
@@ -612,7 +622,7 @@ TEST(IpbfSolver, NbrCacheMatchesBaseHash) {
     JobSystem js4(4), js8(8);
     for (int mode = 0; mode < 5; ++mode) // 0 cache, 1 grid walk without the cache, 2 sorted runs, 3 runs + slot list, 4 + coef
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
-            Solver s(Tank(4, 2, 3));
+            Solver s(Tank(4, 2, 3), LegacyConfig());
             s.setSpeedKnobs(mode == 0, 0.f, 0);
             s.setSearch(mode >= 2 ? mode - 1 : 0, 0.f, false);
             s.setJobs(js);
@@ -919,11 +929,9 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
 // XSPH list or XSPH folded into the last Gauss-Newton walk, the AVX2 lanes) against the defaults over 20-30 s.
 TEST(IpbfSceneE, BlendOutflow90s) {
     JobSystem js4(4);
-    SolverConfig b;
-    b.blendRate = 1.f / 30;
-    const double qd = SceneEDyn("defaults, 90 s", SolverConfig{}, &js4, 90, 60);
-    const double qb = SceneEDyn("blend 0.1-0.4 1/30, 90 s", b, &js4, 90, 60);
-    std::printf("[ ipbf scene E dyn ] outflow 60-90 s against the 3 m^3/s inflow: defaults %+.2f%%, blend %+.2f%% (check: within 2%%)\n",
+    const double qd = SceneEDyn("legacy (no blend), 90 s", LegacyConfig(), &js4, 90, 60);
+    const double qb = SceneEDyn("defaults (blend 0.1-0.4 1/30), 90 s", SolverConfig{}, &js4, 90, 60);
+    std::printf("[ ipbf scene E dyn ] outflow 60-90 s against the 3 m^3/s inflow: legacy %+.2f%%, defaults (blend) %+.2f%% (check: within 2%%)\n",
                 100.0 * (qd / 3.0 - 1.0), 100.0 * (qb / 3.0 - 1.0));
 }
 TEST(IpbfSceneE, CostKnobsDynamics) {
@@ -937,6 +945,23 @@ TEST(IpbfSceneE, CostKnobsDynamics) {
     SceneEDyn("search 3 + xsph fused + lanes", f, &js4);
 }
 
+// (defaults) scene E 21 s (HeadToHead's end state) on LegacyConfig: pass i's hash 436a04f9e0bd186d (the sorted runs, search 3 and the grid-walk XSPH must not
+// change it), equal on 4 and 8 threads.
+TEST(IpbfSceneE, HeadToHeadLegacy) {
+    JobSystem js4(4), js8(8);
+    uint64_t h[2];
+    int r = 0;
+    for (JobSystem* js : { &js4, &js8 }) {
+        SceneE e(LegacyConfig());
+        e.s.setJobs(js);
+        for (int t = 0; t < 21 * 60; ++t) e.step(); // HeadToHead's 20 s + its 60 timed steps
+        EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count());
+        h[r++] = e.s.hash();
+    }
+    std::printf("[ ipbf scene E ] legacy hash 4 threads %016llx, 8 %016llx\n", (unsigned long long)h[0], (unsigned long long)h[1]);
+    EXPECT_EQ(h[1], h[0]);
+    EXPECT_EQ(h[0], 0x436a04f9e0bd186dull) << "(pass k) pinned: pass i's hash, the sorted runs must not change it";
+}
 TEST(IpbfSceneE, HeadToHead) {
     JobSystem js4(4), js8(8);
     SceneE e;
@@ -983,7 +1008,7 @@ TEST(IpbfSceneE, HeadToHead) {
     EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "mass: the particle count is exact";
     EXPECT_EQ(e4.s.hash(), e.s.hash());
     EXPECT_EQ(e8.s.hash(), e.s.hash());
-    EXPECT_EQ(e.s.hash(), 0x436a04f9e0bd186dull) << "(pass k) pinned: pass i's hash, the sorted runs must not change it";
+    EXPECT_EQ(e.s.hash(), 0xf6a6f89d13fc6ba9ull) << "(defaults) pinned: XSPH list + AVX2 lanes + the trio blend; was 436a04f9e0bd186d (HeadToHeadLegacy)";
     EXPECT_GT(nJet, 0) << "a jet falls";
 
     // S0 on the same scene
@@ -1138,7 +1163,7 @@ TEST(IpbfSolver, CostKnobsHashOneFourEight) {
         uint64_t h[3];
         int r = 0;
         for (JobSystem* js : { (JobSystem*)nullptr, &js4, &js8 }) {
-            SolverConfig c;
+            SolverConfig c = LegacyConfig(); // (defaults) these hashes are the cost-pass knobs on the pass i base: no blend
             c.search = ks[q].search; c.xsphMode = ks[q].xsph; c.laneSum = ks[q].lanes;
             Solver s(Tank(4, 2, 3), c);
             s.setJobs(js);
@@ -1161,7 +1186,7 @@ TEST(IpbfSolver, CostKnobsHashOneFourEight) {
     EXPECT_NE(hk[1], kDamBreakBaseHash) << "the folded XSPH has its own hash";
     EXPECT_NE(hk[4], kDamBreakBaseHash) << "the lanes have their own hash";
     for (int xm = 1; xm <= 2; ++xm) {
-        Solver a(Tank(4, 2, 3));
+        Solver a(Tank(4, 2, 3), LegacyConfig());
         a.setSearch(3, 0.f, false);
         Fill(a, 0, 1.5f, 0, 2, 0, 2);
         for (int t = 0; t < 30; ++t) a.step();
@@ -1218,7 +1243,7 @@ TEST(IpbfBench, Cost32k) {
                      { "slots + coef (search 3)", 3, 0, 0 }, { "s3 + xsph list (1)", 3, 1, 0 },
                      { "s3 + xsph fused (2)", 3, 2, 0 }, { "s3 + lanes AVX2", 3, 0, 1 },
                      { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 },
-                     { "s3 + xsph list + lanes AVX2", 3, 1, 1 } };
+                     { "s3 + xsph list + lanes AVX2 (defaults)", 3, 1, 1 } };
     constexpr int nv = 9, steps = 10, rounds = 5;
     Solver warm = MakeBlob32k();
     warm.setJobs(&js4);
