@@ -468,6 +468,7 @@ void Cells::passFaces(int j) {
             int64_t sp = std::min(cIn, vmax);
             T = s * TransferUm(sp, dt, wetOut, tDen);
             pt.u = sp;
+            if ((pvF & 4) && !(pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension)) pt.u = std::max<int64_t>(0, sp - accIn / 2); // PROBE
         } else {
             pt.u = 0;
         }
