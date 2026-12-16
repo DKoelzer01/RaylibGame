@@ -140,6 +140,8 @@ namespace {
         S.field = &pf;
     }
 
+    void FinishOnCpu(Slot& sl); // defined below, with the fence helpers (#3040)
+
     // Uploads the slot's jobs (all of one field) and dispatches them; sets the fence.
     void Dispatch(Slot& sl, bool readback = false) { // readback: into the mapped ring when it can (the streaming pump)
         // (#1924) Streaming batches are timed for the frame budget: timestamps, not a GL_TIME_ELAPSED query (GpuTimer's
@@ -208,16 +210,12 @@ namespace {
         if (sl.timed) glQueryCounter(sl.query[1], GL_TIMESTAMP);
         sl.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
+        if (!sl.fence) { FinishOnCpu(sl); return; } // (#3040) glFenceSync failed (OOM / context lost)
         sl.t0 = GetTime();
         ++S.batches;
         S.blocks += (long long)sl.jobs.size();
     }
 
-    bool Done(Slot& sl, GLuint64 timeoutNs) {
-        if (!sl.fence) return false;
-        const GLenum r = glClientWaitSync(sl.fence, timeoutNs ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeoutNs);
-        return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED;
-    }
     // glClientWaitSync result -> 1 done, 0 pending, -1 failed (GL_WAIT_FAILED); unknown = pending. (#3040)
     int FenceWaitState(GLenum r) {
         if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) return 1;
@@ -286,7 +284,10 @@ void TerrainGpu_Pump() {
     if (!S.ok) return;
     // Finished batches: hand out their samples.
     for (Slot& sl : S.slots) {
-        if (!sl.fence || !Done(sl, 0)) continue;
+        if (!sl.fence) continue;
+        const int w = WaitSync(sl, 0);
+        if (w == 0) continue;
+        if (w < 0) { FinishOnCpu(sl); continue; } // (#3040) failed wait: recover, never wedge the slot
         glDeleteSync(sl.fence);
         sl.fence = nullptr;
         if (sl.timed && !sl.jobs.empty()) { // (#1924) the batch's GPU time (complete: its fence has signalled)
@@ -462,9 +463,16 @@ bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 o, float stride, int 
     if (caveSegs) j.caveSegs = *caveSegs;
     sl.jobs.push_back(std::move(j));
     Dispatch(sl);
-    while (!Done(sl, 1000000000ull)) {}
-    glDeleteSync(sl.fence);
+    if (!sl.fence) { sl.jobs.clear(); return false; } // (#3040) fence failed: refuse (the caller samples on the CPU)
+    bool ok = false;
+    for (int tries = 0; tries < 10 && !ok; ++tries) { // (#3040) at most 10 s: never hang the bench
+        const int w = WaitSync(sl, 1000000000ull);
+        if (w == 1) ok = true;
+        else if (w < 0) break;
+    }
+    if (sl.fence) glDeleteSync(sl.fence);
     sl.fence = nullptr;
+    if (!ok) { sl.jobs.clear(); return false; }
     sl.out.download(out, (unsigned)(SS * SS * SS * 4));
     sl.jobs.clear();
     return true;
