@@ -1157,6 +1157,7 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 // the seam: 5.205 -> 5.326 m in 90 s with the 5 cm bump (mean over the last 60 s 122 mm over the level, |vz| 0.71 m/s).
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
+    int crossings = 0;                                  // (stepProbe) ticks the 2D surface next to the seam crossed 5.0 m (a cell top)
     double worstBox = 0, vzStep = 0;                    // (stepProbe) worst 1 s box mean off the level; worst tick-to-tick change of |vz| max (m/s)
     bool held = true;                                   // one box over columns 20..39 at every sample
     int64_t mass = 0;
@@ -1179,6 +1180,7 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
     double lateSum = 0;
     int lateN = 0;
     int64_t vzPrev = 0;
+    bool over = false;
     for (int s = 1; s <= seconds; ++s) {
         for (int q = 0; q < 40; ++q) {
             h->tick();
@@ -1188,6 +1190,9 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
                 for (int i = 20; i < 40; ++i) vt = std::max<int64_t>(vt, h->probe(i, j).vzMaxMmS);
             if (s > 1 || q > 0) r.vzStep = std::max(r.vzStep, std::fabs((double)(vt - vzPrev)) * 1e-3);
             vzPrev = vt;
+            const bool o = h->probe(19, 15).surfUm() >= 5000000;
+            if ((s > 1 || q > 0) && o != over) ++r.crossings;
+            over = o;
         }
         double v3 = 0; int n3 = 0; int64_t vz = 0;
         for (int j = 0; j < 30; ++j)
@@ -1250,9 +1255,9 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
 // does not jump from one tick to the next.
 TEST(SweHybrid, SeamPortToggleAroundDrownedHasNoKick) {
     const SeamLakeResult r = SeamLake(30000, 120, nullptr, false, 5000000, true);
-    for (int64_t lv : {4980000, 4995000, 5005000, 5020000}) for (int bump : {30000, 10000}) {
-        const SeamLakeResult q = SeamLake(bump, 60, nullptr, false, lv, true);
-        std::printf("PROBE lv %lld bump %d: box %.3f mm vz %.4f step %.4f\n", (long long)lv, bump, q.worstBox * 1e3, q.vz, q.vzStep);
+    for (auto cfg : {std::pair<int64_t,int>{4995000,10000}, {4995000,20000}, {4998000,10000}, {4990000,30000}, {4998000,30000}, {5000000,5000}}) {
+        const SeamLakeResult q = SeamLake(cfg.second, 60, nullptr, false, cfg.first, true);
+        std::printf("PROBE lv %lld bump %d: box %.3f mm vz %.4f step %.4f crossings %d\n", (long long)cfg.first, cfg.second, q.worstBox * 1e3, q.vz, q.vzStep, q.crossings);
     }
     std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off by at most %.3f mm, mean %.3f mm over "
                 "the last 60 s, max |vz| %.4f m/s, worst tick-to-tick change of |vz| %.4f m/s\n", r.worstBox * 1e3,
