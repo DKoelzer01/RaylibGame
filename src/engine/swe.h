@@ -88,16 +88,26 @@ struct Config {
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
+    // (#4176 m) Sponge (relaxation zone) at open edges: off (0) by default; see Grid::applySponge. The spongeCols[side]
+    // columns next to that side relax their depth and face velocities toward their own running means (time constant
+    // spongeTauMs) at spongeRateE3 / 1000 per second at the edge column, falling off as ((n - d) / n)^2 with the distance
+    // d (0 at the edge). It absorbs the waves the open edges send and reflect; the mean flow passes. Every micrometre it
+    // adds or takes is in Ledger::spongeIn / spongeOut.
+    int spongeCols[4] = { 0, 0, 0, 0 };
+    int spongeRateE3 = 1000;     // 1 / s * 1000 at the edge column
+    int spongeTauMs = 20000;     // the running means' time constant
 };
 
 // Integer volume book-keeping, in "column micrometres": 1 unit = 1 um of depth over one column (dx^2 * 1e-6 m^3).
-// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges + seam.
+// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges + seam + spongeIn - spongeOut.
 struct Ledger {
     int64_t edits = 0;      // net depth set by setDepth / fillToLevel / clear
     int64_t sourced = 0;    // added by positive sources
     int64_t sunk = 0;       // taken by negative sources (never more than a column holds)
     int64_t leftEdges = 0;  // carried out through Free/Manning outflow edges
     int64_t seam = 0;       // net in from 3D cells through the seam (swe3d.h Coupled; equal and opposite there)
+    int64_t spongeIn = 0;   // (#4176 m) added by the sponge (Config::spongeCols): an explicit inflow term
+    int64_t spongeOut = 0;  // taken by the sponge: an explicit outflow term
 };
 
 // (#4176 e) Optional timing of a grid's stepping, for the thread-scaling study (Grid::setProf; nullptr = off, one branch
@@ -141,6 +151,9 @@ public:
     // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
     // for a column under wetEps.
     void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
+    // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
+    // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
+    void setFaceVelE9(int axis, int i, int j, int64_t vE9);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -165,7 +178,9 @@ public:
     int32_t speedMmS(int i, int j) const;           // |(u, v)|, integer square root
     int64_t totalUm() const;                        // sum of depths, column micrometres (see Ledger)
     const Ledger& ledger() const { return led; }
-    int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam); }
+    int64_t massErrorUm() const {
+        return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam + led.spongeIn - led.spongeOut);
+    }
     uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
@@ -186,6 +201,8 @@ private:
     void passTransfer(int t);
     void passColumns(int t);
     void applySources();
+    void initSponge();
+    void applySponge();
 
     Config cfg;
     JobSystem* jobs = nullptr;
@@ -205,6 +222,11 @@ private:
     struct Source { int64_t col; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;        // sorted by column
     Ledger led;
+    // (#4176 m) the sponge: its columns (ascending), their rate (1e-6 / s) and running means (depth um << 16; the west and
+    // south face velocities E9 << 16; the east / north edge faces are the edges' own)
+    struct SpongeCol { int64_t col; int64_t rateE6; int64_t hRef, uxRef, uyRef; };
+    std::vector<SpongeCol> sponge;
+    bool spongeInit = false;
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;

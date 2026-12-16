@@ -4,6 +4,7 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace swe {
 
@@ -110,6 +111,36 @@ void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
     p[axis][c] = (int64_t)f[c] * vE9;
     wakeRow(j);
     rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
+    size_t c = idx(i, j, k);
+    if (sol[c] || deltaUm == 0) return;
+    int64_t nf = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)f[c] + deltaUm));
+    if (nf < f[c])
+        for (auto& v : p) v[c] = nf == 0 ? 0 : (int64_t)((__int128)v[c] * nf / f[c]);
+    led.ports += nf - f[c];
+    f[c] = (int32_t)nf;
+    wakeRow(j);
+    int64_t d = nf >= cap ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Cells::adoptState(const Cells& o, int di, int dj) {
+    for (int k = 0; k < std::min(cfg.nz, o.cfg.nz); ++k)
+        for (int j = 0; j < o.cfg.ny; ++j)
+            for (int i = 0; i < o.cfg.nx; ++i) {
+                const int ni = i + di, nj = j + dj;
+                if (!open(ni, nj, k) || o.sol[o.idx(i, j, k)]) continue;
+                const size_t a = o.idx(i, j, k), c = idx(ni, nj, k);
+                f[c] = o.f[a];
+                for (int ax = 0; ax < 3; ++ax) p[ax][c] = o.p[ax][a];
+                wakeRow(nj);
+                int64_t d = f[c] >= cap ? (int64_t)cfg.slotK * cap + f[c] : f[c];
+                int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
+                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], (int64_t)ISqrt((uint64_t)(9810000ll * d)) + v / 1000);
+            }
+    led = o.led;
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
@@ -351,7 +382,12 @@ void Cells::passFaces(int j) {
             if (u > 0) wet = std::min<int64_t>(fb, cap);
         } else if (vm < 0 && fc > 0) {
             u = p[a][c] / fc + acc;
-            if (u < 0) wet = std::min<int64_t>(fc, cap);
+            // (#4176 S0 vz) supported water moving down through its cell's floor lies on that floor: the whole face is
+            // wet, as for a full cell below it moving up (an unsupported donor, falling water, keeps its water fraction).
+            // With the fraction a 0.2 m surface slab drained down at a fifth of the rate the full cell under it filled it,
+            // so a deep lake's surface rose fast and sank slowly: a 5.2 m lake pumped itself to a 34 cm surface range
+            // and |vz| 5.6 m/s in 120 s (Swe3Deep.LakeHoldsLevel).
+            if (u < 0) wet = a == 2 && sup[c] ? cap : std::min<int64_t>(fc, cap);
         }
         if (wet == 0) return;
         u = Clamp64(u, -vmax, vmax);
@@ -814,6 +850,11 @@ void Coupled::autoPorts(bool lateral, bool down) {
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     g.substep(dtUs);
+    substepBox(dtUs);
+}
+
+void Coupled::substepBox(int64_t dtUs) {
+    if (dtUs <= 0) return;
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
@@ -1264,6 +1305,59 @@ struct SeamScene {
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
         for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+}
+
+// Gate (#4176 S0 vz): a deep open lake holds its level. A flat 5.2 m lake of 40 x 30 one-metre columns (five full
+// layers under a 0.2 m surface slab), a 5 cm bump on its four west columns, 120 s of 25 ms ticks: the mean level stays
+// within 1 mm of the start at every 10 s, every column ends within 1 mm of it, and no wet cell moves vertically at
+// 1 cm/s or more at the end. Before the fix in passFaces (a supported slab drained down through its floor at its water
+// fraction) the lake pumped itself up: mean level down 7 mm at 60 s (water stored as overfill), columns 4.948 to
+// 5.289 m and |vz| 0.28 m/s in full cells (5.6 m/s in films) at 120 s. Also the hash on 1, 4 and 8 threads (20 s).
+struct DeepLakeResult { double worstMean, worstCol, vz; int64_t mass; uint64_t hash; };
+DeepLakeResult DeepLake(JobSystem* js, int seconds) {
+    Cells c(C3(40, 30, 8));
+    c.setJobs(js);
+    c.fillToLevelUm(5200000);
+    for (int j = 0; j < 30; ++j)
+        for (int i = 0; i < 4; ++i) c.setFillUm(i, j, 5, c.fillUm(i, j, 5) + 50000);
+    const int64_t cap = c.capUm();
+    const double mean0 = 5.205;
+    DeepLakeResult r{ 0, 0, 0, 0, 0 };
+    for (int s = 1; s <= seconds * 40; ++s) {
+        c.step(25000);
+        r.mass = std::max<int64_t>(r.mass, std::llabs(c.massErrorUm()));
+        if (s % 400 != 0 && s != seconds * 40) continue;
+        double lvl = 0;
+        r.worstCol = 0;
+        r.vz = 0;
+        for (int j = 0; j < 30; ++j)
+            for (int i = 0; i < 40; ++i) {
+                int64_t col = 0;
+                for (int k = 0; k < 8; ++k) {
+                    col += std::min<int64_t>(c.fillUm(i, j, k), cap);
+                    if (c.fillUm(i, j, k) > 0) r.vz = std::max(r.vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                }
+                lvl += col * 1e-6 / 1200;
+                r.worstCol = std::max(r.worstCol, std::fabs(col * 1e-6 - mean0));
+            }
+        r.worstMean = std::max(r.worstMean, std::fabs(lvl - mean0));
+    }
+    r.hash = c.stateHash();
+    return r;
+}
+
+TEST(Swe3Deep, LakeHoldsLevel) {
+    DeepLakeResult r = DeepLake(nullptr, 120);
+    std::printf("[ swe3 ] deep lake 5.2 m, 120 s: mean level off by at most %.3f mm, worst column at the end %.3f mm, "
+                "max |vz| %.5f m/s\n", r.worstMean * 1e3, r.worstCol * 1e3, r.vz);
+    EXPECT_LT(r.worstMean, 0.001) << "the mean level holds within 1 mm";
+    EXPECT_LT(r.worstCol, 0.001) << "every column settles within 1 mm of the level";
+    EXPECT_LT(r.vz, 0.01) << "at rest: |vz| under 1 cm/s";
+    EXPECT_EQ(r.mass, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = DeepLake(nullptr, 20).hash;
+    EXPECT_EQ(DeepLake(&js4, 20).hash, h1) << "4 threads";
+    EXPECT_EQ(DeepLake(&js8, 20).hash, h1) << "8 threads";
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every

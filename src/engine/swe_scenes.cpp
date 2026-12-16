@@ -133,6 +133,80 @@ void SceneEvents(SceneRig& sc, char id, int tick) {
         for (int j = 13; j < 18; ++j) sc.g.setSourceMm3s(1, j, 0); // stop at ~5.2 m and let it settle
 }
 
+// ---- (#4176 l) automatic boxes ----
+namespace {
+TierConfig AutoTiers(int tile = 8) {
+    TierConfig t;
+    t.tileSize = tile;
+    return t;
+}
+Config AutoCfg2(int nx, int ny, int tile = 8) {
+    Config c = Cfg2(nx, ny);
+    c.tileSize = tile;                                              // the grid's sleep tile = the mask's tile (exact either way)
+    return c;
+}
+} // namespace
+
+static std::unique_ptr<Hybrid> AutoE() {                         // the river's rock to x 22 (the hand box's ledge), drop at 23
+    Config c2 = AutoCfg2(60, 12);
+    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
+    Terrain3 t(60, 12, 14);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 60; ++i)
+            for (int k = 0; k < (i < 23 ? 10 : i >= 54 ? 1 : 0); ++k) t.set(i, j, k, true);
+    auto h = std::make_unique<Hybrid>(c2, Cfg3(1, 1, 1), t, AutoTiers());
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 60; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 1400000 - h->bedUm(i, j)));
+    for (int j = 0; j < 12; ++j) h->setSourceMm3s(0, j, 250000000);
+    h->evaluate();
+    return h;
+}
+
+static std::unique_ptr<Hybrid> AutoG() {                         // the building of MakeSceneG at x 15..24, y 10..19
+    Terrain3 t(40, 30, 8);
+    for (int k = 0; k < 8; ++k)
+        for (int j = 0; j < 10; ++j)
+            for (int i = 0; i < 10; ++i) {
+                bool wall = i == 0 || i == 9 || j == 0 || j == 9;
+                bool door = i == 0 && (j == 4 || j == 5) && k <= 1;
+                bool window = i == 9 && (j == 3 || j == 6) && (k == 4 || k == 5);
+                bool slab = k == 3 && !((i == 6 || i == 7) && (j == 6 || j == 7));
+                if ((wall && !door && !window) || slab || k == 7) t.set(15 + i, 10 + j, k, true);
+            }
+    // 4 x 4 tiles: with 8 the door tile's halo reached the 30 m^3/s bed source at x 1, which then poured into a full
+    // bottom cell under 5 m of water (overfill jets, airborne water, K1) and kept the whole floodplain 3D
+    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), Cfg3(1, 1, 1), t, AutoTiers(4));
+    for (int j = 13; j < 18; ++j) h->setSourceMm3s(1, j, 6000000000ll);
+    h->evaluate();
+    return h;
+}
+
+static std::unique_ptr<Hybrid> AutoH() {                         // the rock wall of MakeSceneH over x 17..22, tunnel at 0-1 m
+    Terrain3 t(40, 8, 6);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 17; i < 23; ++i)
+            for (int k = 1; k < 6; ++k) t.set(i, j, k, true);
+    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 8), Cfg3(1, 1, 1), t, AutoTiers());
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 40; ++i) h->setDepthUm(i, j, i < 17 ? 4000000 : 1000000); // the tunnel full
+    h->evaluate();
+    return h;
+}
+
+std::unique_ptr<Hybrid> MakeAutoScene(char id) {
+    switch (id) {
+    case 'E': return AutoE();
+    case 'G': return AutoG();
+    case 'H': return AutoH();
+    default: return nullptr;
+    }
+}
+
+void AutoSceneEvents(Hybrid& h, char id, int tick) {
+    if (id == 'G' && tick == 200 * 40)
+        for (int j = 13; j < 18; ++j) h.setSourceMm3s(1, j, 0);
+}
+
 } // namespace swe
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -254,6 +328,7 @@ constexpr uint32_t kRock = 0x4a3a2c, kAir = 0xd8e4ec;
 // ---- The scene harness ----
 struct Scene {
     std::unique_ptr<SceneRig> rig; // the set-up (swe_scenes.h, shared with the game's debug view)
+    std::string ownName;           // (pass l) a view of an automatic box (Hybrid) has no rig
     std::string& name;
     Grid& g;
     Cells& c;
@@ -261,6 +336,8 @@ struct Scene {
     int ox, oy;
     explicit Scene(std::unique_ptr<SceneRig> r)
         : rig(std::move(r)), name(rig->name), g(rig->g), c(rig->c), s(rig->s), ox(rig->ox), oy(rig->oy) {}
+    Scene(const char* n, Grid& g_, Cells& c_, Coupled& s_, int ox_, int oy_)
+        : ownName(n), name(ownName), g(g_), c(c_), s(s_), ox(ox_), oy(oy_) {}
     // metrics over the run
     int64_t worstLedger = 0;
     int64_t worstStepUm = 0;     // the instantaneous seam step, worst over the measured window (slosh included)
@@ -753,6 +830,303 @@ TEST(SweScenes, HashesOneFourEight) {
                     (unsigned long long)h1, (unsigned long long)h4, (unsigned long long)h8);
         EXPECT_EQ(h4, h1) << s.n;
         EXPECT_EQ(h8, h1) << s.n;
+    }
+}
+
+// ---- (#4176 l) E, G, H with the box placed by the tier mask (swe_tier.h): the same gates on the automatic box ----
+// The column's level: the 2D surface, or the box's volume level (-1: dry) where the box holds the column.
+int64_t AutoLevel(const Hybrid& h, int i, int j) {
+    const int b = h.boxAt(i, j);
+    if (b >= 0) return BoxVolumeLevel(*h.cells(b), i - h.boxX(b), j - h.boxY(b));
+    return h.g.depthUm(i, j) > 0 ? h.g.surfaceUm(i, j) : -1;
+}
+
+// Runs the scene; from stepFromS on, the seam step is measured on a view of the box (which must not change then): the
+// first box, or (pass n: several boxes) the one holding column (atI, atJ).
+template <class F> std::unique_ptr<Scene> RunAuto(Hybrid& h, const char* name, double seconds, double stepFromS, F&& perTick,
+                                                  int atI = -1, int atJ = -1) {
+    const int ticks = (int)std::lround(seconds * 40);
+    std::unique_ptr<Scene> view;
+    const Cells* viewCells = nullptr;
+    int seen = h.rebuilds();
+    for (int t = 0; t < ticks; ++t) {
+        perTick(t);
+        h.tick();
+        if (h.rebuilds() != seen && seen < 12) {                 // the box's history: when, where, and why
+            uint8_t why = 0;
+            for (int q = 0; q < h.mask.tileCount(); ++q) why |= h.mask.why(q);
+            const Cells* c = h.cells();
+            std::printf("  %s %.2f s: box x %d..%d y %d..%d, D3 tiles %d, triggers G1 %d G2 %d K1 %d K2 %d K3 %d air %d\n",
+                        name, h.tickNo() / 40.0, h.boxX(), c ? h.boxX() + c->nx() - 1 : -1, h.boxY(),
+                        c ? h.boxY() + c->ny() - 1 : -1, h.mask.count(Tier::D3), !!(why & WhyG1), !!(why & WhyG2),
+                        !!(why & WhyK1), !!(why & WhyK2), !!(why & WhyK3), !!(why & WhyAir));
+            seen = h.rebuilds();
+        }
+        if (t < stepFromS * 40) continue;
+        const int b = atI >= 0 ? h.boxAt(atI, atJ) : 0;
+        if (!view) {
+            if (!h.hasBox() || b < 0) { ADD_FAILURE() << name << ": no box at the window's start"; return nullptr; }
+            view = std::make_unique<Scene>(name, h.g, *h.cells(b), *h.coupled(b), h.boxX(b), h.boxY(b));
+            viewCells = h.cells(b);
+        }
+        // a box that keeps its rectangle keeps its cells (Hybrid::rebuild), so the same cells = the same box
+        if (b < 0 || h.cells(b) != viewCells) { ADD_FAILURE() << name << ": the box changed in the window"; return nullptr; }
+        MeasureStep(*view);
+    }
+    if (view) view->worstLedger = h.worstLedgerUm();
+    return view;
+}
+
+void PrintAuto(const Hybrid& h, const char* n, int64_t firstBoxTick) {
+    const Cells* c = h.cells();
+    std::printf("[ swe auto %s ] box x %d..%d y %d..%d (from %.2f s), rebuilds %d, D3 tiles %d of %d, promotions %lld, "
+                "demotions %lld, ledger %lld um\n", n, h.boxX(), c ? h.boxX() + c->nx() - 1 : -1, h.boxY(),
+                c ? h.boxY() + c->ny() - 1 : -1, firstBoxTick / 40.0, h.rebuilds(), h.mask.count(Tier::D3),
+                h.mask.tileCount(), (long long)h.mask.promotions(), (long long)h.mask.demotions(),
+                (long long)h.worstLedgerUm());
+}
+
+// the automatic box covers the hand-placed box (x0..x1-1, y0..y1-1)
+void ExpectCovers(const Hybrid& h, int x0, int y0, int x1, int y1) {
+    ASSERT_TRUE(h.hasBox());
+    EXPECT_LE(h.boxX(), x0); EXPECT_LE(h.boxY(), y0);
+    EXPECT_GE(h.boxX() + h.cells()->nx(), x1); EXPECT_GE(h.boxY() + h.cells()->ny(), y1);
+}
+
+TEST(SweScenesAuto, E_WaterfallIntoPool) {
+    auto h = MakeAutoScene('E');
+    int64_t src0 = 0, out0 = 0, first = -1;
+    auto v = RunAuto(*h, "E-auto", 240, 210, [&](int t) {
+        if (first < 0 && h->hasBox()) first = t;
+        if (t == 210 * 40) { src0 = h->g.ledger().sourced; out0 = h->g.ledger().leftEdges; }
+    });
+    ASSERT_TRUE(v);
+    PrintAuto(*h, "E", first);
+    double qSrc = (h->g.ledger().sourced - src0) * 1e-6 / 30, qOut = (h->g.ledger().leftEdges - out0) * 1e-6 / 30;
+    std::printf("[ swe auto E ] pool outflow %.3f of %.3f m^3/s (last 30 s); seam step %.1f mm time-averaged over 210-240 s "
+                "(top-cell surface %.1f; instantaneous max %.1f)\n", qOut, qSrc, Mm(MeanStepUm(*v)),
+                Mm(MeanStepUm(*v, true)), Mm(v->worstStepUm));
+    DumpPairs(*v);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    ExpectCovers(*h, 20, 0, 28, 12);
+    EXPECT_TRUE(h->mask.why(h->mask.tileOf(22, 5)) & (WhyG2 | WhyAir)) << "the fall keeps its tile 3D";
+    EXPECT_NEAR(qOut, qSrc, 0.05 * qSrc) << "steady: what the river brings leaves the pool";
+    EXPECT_LT(MeanStepUm(*v), 10000) << "gate: under 1 cm, time-averaged, across the seams";
+    EXPECT_LT(v->worstStepUm, 150000);
+}
+
+// (pass n) Auto G with multi-box regions (a study: see the end): the 30 m^3/s source's dry-bed bore trips K1/K2 across the floodplain (a bore
+// over 0.5 m deep with a 0.5+ slope: what K1 is for); its tiles make their own boxes and demote behind it, the building
+// its own. The source's tile never promotes (it sits outside the boxes). Pass l (one bounding box, a study): the box took
+// in the source, which poured into a full bottom cell under metres of water, and the tiles that only filled the
+// bounding box followed it as it grew and shrank: 7.12 s between two changes of one tile. Gated: ledger 0,
+// the building's box covers the hand box at 300 s, the flood upstairs over 4.2 m, and (G seam pass) the flip-flop gate.
+TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
+    auto h = MakeAutoScene('G');
+    int64_t first = -1, minGap = INT64_MAX;
+    int gapTile = -1, maxBoxes = 0;
+    std::vector<int64_t> last(h->mask.tileCount(), INT64_MIN / 2);
+    std::vector<uint8_t> prev(h->mask.tileCount(), 0), whyAt(h->mask.tileCount(), 0);
+    bool covered = false;
+    double outSum = 0, upSum = 0;
+    int nAvg = 0;
+    auto outsideMean = [&]() {                                  // area mean of the 2D surface outside every box
+        int64_t sum = 0; int n = 0;
+        for (int j = 0; j < 30; ++j)
+            for (int i = 0; i < 40; ++i)
+                if (h->boxAt(i, j) < 0) { sum += h->g.surfaceUm(i, j); ++n; }
+        return n ? sum * 1e-6 / n : 0.0;
+    };
+    const double runS = std::getenv("SWE_G_RUN") ? std::atof(std::getenv("SWE_G_RUN")) : 400;      // debug: longer
+    // the seam step of the building's box over 240-400 s, per interval it holds still (a view each), measured where the
+    // interval lasts 10 s or more; the box's changes in the window counted
+    std::unique_ptr<Scene> view;
+    const Cells* viewCells = nullptr;
+    int64_t viewFrom = 0, longest = 0, worstMean = -1, worstInst = 0;
+    int viewX1 = 0, viewY1 = 0;
+    int changesInWindow = -1, measured = 0;
+    auto closeView = [&](int t) {
+        if (!view) return;
+        longest = std::max<int64_t>(longest, t - viewFrom);
+        if (t - viewFrom >= 400) { worstMean = std::max(worstMean, MeanStepUm(*view)); worstInst = std::max(worstInst, view->worstStepUm); ++measured; }
+        if (std::getenv("SWE_SCENE_DEBUG")) {
+            // (the view's cells may be gone: the box changed) its rectangle as recorded when it opened
+            std::printf("  G view %.2f-%.2f s: box x %d..%d y %d..%d, step %.1f mm mean (top-cell %.1f), inst max %.1f\n",
+                        viewFrom / 40.0, t / 40.0, view->ox, viewX1, view->oy, viewY1, Mm(MeanStepUm(*view)),
+                        Mm(MeanStepUm(*view, true)), Mm(view->worstStepUm));
+            if (t - viewFrom >= 400) DumpPairs(*view);
+        }
+        view.reset();
+    };
+    RunAuto(*h, "G-auto", runS, 1e9, [&](int t) {
+        if (first < 0 && h->hasBox()) first = t;
+        AutoSceneEvents(*h, 'G', t);
+        maxBoxes = std::max(maxBoxes, h->boxCount());
+        for (int q = 0; q < h->mask.tileCount(); ++q) {
+            const uint8_t w = (uint8_t)h->mask.tier(q);
+            if (w != prev[q]) {
+                if (std::getenv("SWE_SCENE_DEBUG") && (int64_t)t - last[q] < 400)
+                    std::printf("  G flip %.2f s: tile %d,%d -> %s after %.2f s, why %02x, boxes %d\n", t / 40.0,
+                                q % h->mask.tilesX(), q / h->mask.tilesX(), w ? "3D" : "2D", (t - last[q]) / 40.0,
+                                h->mask.why(q), h->boxCount());
+                if ((int64_t)t - last[q] < minGap) { minGap = (int64_t)t - last[q]; gapTile = q; }
+                last[q] = t; prev[q] = w;
+            }
+            whyAt[q] |= h->mask.why(q);
+        }
+        if (t == 300 * 40) {
+            const int b = h->boxAt(20, 15);
+            covered = b >= 0 && h->boxX(b) <= 15 && h->boxY(b) <= 10 && h->boxX(b) + h->cells(b)->nx() >= 25 &&
+                      h->boxY(b) + h->cells(b)->ny() >= 20;
+        }
+        if (t > 240 * 40) { outSum += outsideMean(); upSum += AutoLevel(*h, 18, 16) * 1e-6; ++nAvg; }
+        if (t >= 240 * 40) {                                    // after the previous tick: the box as it stands now
+            const int b = h->boxAt(20, 15);
+            const Cells* cb = b >= 0 ? h->cells(b) : nullptr;
+            if (cb != viewCells) {
+                closeView(t);
+                ++changesInWindow;
+                viewCells = cb;
+                if (cb) {
+                    view = std::make_unique<Scene>("G-auto", h->g, *h->cells(b), *h->coupled(b), h->boxX(b), h->boxY(b));
+                    viewFrom = t; viewX1 = h->boxX(b) + cb->nx() - 1; viewY1 = h->boxY(b) + cb->ny() - 1;
+                }
+            }
+            if (view) MeasureStep(*view);
+        }
+        // SWE_G_MAP=<s>[,<s>...]: the level map at those seconds (cm; 2D surface, 3D volume level in [ ], '#' dry or
+        // rock), and the cells of the column in the middle of each box's north edge
+        if (const char* mp = std::getenv("SWE_G_MAP")) {
+            bool at = false;
+            for (const char* q = mp; *q;) { if ((int)(std::atof(q) * 40) == t) at = true; while (*q && *q != ',') ++q; if (*q) ++q; }
+            if (at) {
+                std::printf("  G map %.2f s (cm):\n", t / 40.0);
+                for (int j = 29; j >= 0; --j) {
+                    std::printf("   %2d", j);
+                    for (int i = 0; i < 40; ++i) {
+                        const int64_t l = AutoLevel(*h, i, j);
+                        if (l < 0) std::printf("    #");
+                        else std::printf(h->boxAt(i, j) >= 0 ? " [%3d" : "  %3d", (int)(l / 10000));
+                    }
+                    std::printf("\n");
+                }
+                for (int b = 0; b < h->boxCount(); ++b) {
+                    const Cells& cc = *h->cells(b);
+                    const int ci = cc.nx() / 2, cj = cc.ny() - 1;
+                    std::printf("   box %d col (%d, %d):", b, h->boxX(b) + ci, h->boxY(b) + cj);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(ci, cj, k))
+                            std::printf(" k%d f %d s%d H %lld vy %.3f;", k, cc.fillUm(ci, cj, k), (int)cc.supported(ci, cj, k),
+                                        (long long)cc.headUm(ci, cj, k), cc.velE9(ci, cj, k, 1) * 1e-9);
+                    std::printf("\n");
+                    if (h->boxY(b) + cc.ny() < 30)
+                        std::printf("   2D north of it: h %d v %.3f\n", h->g.depthUm(h->boxX(b) + ci, h->boxY(b) + cc.ny()),
+                                    h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
+                }
+            }
+        }
+        static std::string lastBoxes;
+        std::string bx;
+        for (int b = 0; b < h->boxCount(); ++b)
+            bx += std::to_string(h->boxX(b)) + "," + std::to_string(h->boxY(b)) + "," + std::to_string(h->cells(b)->nx()) + ";";
+        const bool changed = bx != lastBoxes;
+        lastBoxes = bx;
+        if (std::getenv("SWE_SCENE_DEBUG") && (t % 400 == 0 || (changed && (t > 200 * 40 || std::getenv("SWE_G_FROM") && t >= std::atoi(std::getenv("SWE_G_FROM")) * 40)))) { // the boxes and triggers
+            std::printf("  G %3d s:", t / 40);
+            for (int b = 0; b < h->boxCount(); ++b)
+                std::printf(" [x %d..%d y %d..%d]", h->boxX(b), h->boxX(b) + h->cells(b)->nx() - 1, h->boxY(b),
+                            h->boxY(b) + h->cells(b)->ny() - 1);
+            std::printf(" |");
+            for (int q = 0; q < h->mask.tileCount(); ++q)
+                if (h->mask.why(q)) std::printf(" %d,%d:%02x", q % h->mask.tilesX(), q / h->mask.tilesX(), h->mask.why(q));
+            // the steepest face of wet columns, not at a lid or a source (K1's test), over 0.5 m deep
+            int64_t worst = 0; int wi = -1, wj = -1, wd = 0;
+            for (int j = 0; j < 30; ++j)
+                for (int i = 0; i < 40; ++i)
+                    for (int dir = 0; dir < 2; ++dir) {
+                        const int i2 = i + (dir == 0), j2 = j + (dir == 1);
+                        if (i2 >= 40 || j2 >= 30) continue;
+                        const ColumnProbe a = h->probe(i, j), b2 = h->probe(i2, j2);
+                        if (a.depthUm < 10000 || b2.depthUm < 10000 || a.source || b2.source || a.surfUm() >= a.lidUm ||
+                            b2.surfUm() >= b2.lidUm || std::max(a.depthUm, b2.depthUm) < 500000) continue;
+                        const int64_t de = std::llabs(a.surfUm() - b2.surfUm());
+                        if (de > worst) { worst = de; wi = i; wj = j; wd = dir; }
+                    }
+            std::printf(" | steepest %.3f m at (%d, %d) %s\n", worst * 1e-6, wi, wj, wd ? "north" : "east");
+        }
+    });
+    closeView((int)std::lround(runS * 40));
+    PrintAuto(*h, "G", first);
+    std::printf("[ swe auto G ] shrinks refused (seam step over %.0f mm): %lld box-ticks\n",
+                h->mask.config().shrinkStepUm * 1e-3, (long long)h->shrinkRefusals());
+    const double out = nAvg ? outSum / nAvg : 0, upper = nAvg ? upSum / nAvg : 0;
+    std::printf("[ swe auto G ] boxes at most %d at once; shortest time between two tier changes of one tile %.2f s (tile %d, "
+                "x %d y %d, triggers seen %02x)\n", maxBoxes, minGap / 40.0, gapTile, gapTile >= 0 ? gapTile % h->mask.tilesX() : -1,
+                gapTile >= 0 ? gapTile / h->mask.tilesX() : -1, gapTile >= 0 ? whyAt[gapTile] : 0);
+    std::printf("[ swe auto G ] 240-400 s: the building's box changed %d times (longest still %.1f s); seam step, worst of the "
+                "%d still intervals of 10 s or more: %.1f mm time-averaged (instantaneous max %.1f); means: outside 2D "
+                "(area) %.4f m, upstairs %.4f m\n", changesInWindow, longest / 40.0, measured, worstMean * 1e-3,
+                worstInst * 1e-3, out, upper);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_TRUE(covered) << "the building's box covers the hand box once the flood is in the building";
+    EXPECT_GT(upper, 4.2) << "the flood reaches the upper storey";
+    // Gate (G seam pass): no tile changes tier twice within 10 s, over the whole 400 s. Pass n: 3.77 s (tile (0, 0) after
+    // the source stopped) and the building's box changed 23 times in 240-400 s. With the probe's depth the column's
+    // volume (an underfilled cell no longer hides the water above it) and the conditional shrink (a box shrinks only if
+    // the columns it gives back stand within 1 cm of their neighbours; TierConfig::shrinkStepUm): 16.95 s, 13 changes.
+    EXPECT_GE(minGap, 400) << "flip-flop gate: 10 s between two tier changes of one tile";
+    // Still a study, reported above, not gated: the seam step (< 1 cm in the hand G) and inside at the outside level.
+    // G seam pass (sandbox -O1): worst still interval 350.9 mm (pass n 268.5). The step is not made by the demote
+    // (rebuild already gives a column its cells' total water) or the shrink (it now happens only at <= 10 mm): a box
+    // shrunk at a 1 cm step stands ~5 cm above the 2D side 18 s later and ~0.5 m 25 s later, K1 fires and it grows back.
+    // The 3D side gains water through its open lateral seam in deep water: a flat 5.2 m lake, 40 x 30, its east half a
+    // held box, a 5 cm bump on the 2D side's west edge: the box's mean level 5.215 -> 5.318 m and the 2D's 5.195 ->
+    // 5.092 m over 120 s (5.215 -> 5.241 with Config3::seamMomentum off), and the same lake all-3D (no seam) keeps a
+    // growing vertical motion (|vz| up to 6.2 m/s at 120 s). The next step is in the 3D cells' vertical dynamics in
+    // deep open water (swe3d), not in the tier switching. SWE_G_MAP=<s>,... prints the level map and a seam column.
+    // S0 vz pass (swe3d: a supported slab drains down through the whole face; Swe3Deep.LakeHoldsLevel): the all-3D lake
+    // now holds within 0.1 mm and |vz| 0.15 mm/s, but the seam pump stays (box 5.205 -> 5.326 m at 90 s, 2D -> 5.084 m;
+    // with seamMomentum off 5.274 m at 60 s): it is in the lateral port, not the vertical dynamics. Scene G: worst still
+    // interval 244.0 mm (instantaneous max 521.4), shortest gap 14.70 s, 8 box changes in 240-400 s.
+}
+
+TEST(SweScenesAuto, H_UBendBetweenPools) {
+    auto h = MakeAutoScene('H');
+    ASSERT_TRUE(h->hasBox()) << "G1: the full tunnel promotes at set-up";
+    const double vol = h->totalUm() * 1e-6;
+    auto v = RunAuto(*h, "H-auto", 300, 240, [](int) {});
+    ASSERT_TRUE(v);
+    PrintAuto(*h, "H", 0);
+    const double K = h->cells()->config().slotK, L = (vol - 48.0 + 48.0 / K) / (30 * 8 + 4 * 8 + 48.0 / K);
+    const double w = AutoLevel(*h, 5, 4) * 1e-6, e = AutoLevel(*h, 34, 4) * 1e-6;
+    std::printf("[ swe auto H ] west pool %.4f m, east pool %.4f m, expected %.4f m; seam step %.1f mm time-averaged over "
+                "240-300 s (top-cell surface %.1f; instantaneous max %.1f)\n", w, e, L, Mm(MeanStepUm(*v)),
+                Mm(MeanStepUm(*v, true)), Mm(v->worstStepUm));
+    DumpPairs(*v);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    ExpectCovers(*h, 15, 0, 25, 8);
+    EXPECT_NEAR(w, e, 0.01);
+    EXPECT_NEAR(w, L, 0.001);
+    EXPECT_LT(MeanStepUm(*v), 10000) << "gate: under 1 cm, time-averaged, across the seams";
+    EXPECT_LT(v->worstStepUm, 150000);
+}
+
+TEST(SweScenesAuto, HashesOneFourEight) {
+    JobSystem js4(4), js8(8);
+    for (auto [id, sec] : { std::pair<char, double>{ 'E', 40 }, { 'G', 90 }, { 'H', 20 } }) {
+        auto run = [&, id = id, sec = sec](JobSystem* js) {
+            auto h = MakeAutoScene(id);
+            h->setJobs(js);
+            for (int t = 0; t < (int)(sec * 40); ++t) { AutoSceneEvents(*h, id, t); h->tick(); }
+            EXPECT_EQ(h->worstLedgerUm(), 0) << id;
+            EXPECT_TRUE(h->hasBox()) << id;
+            return h->stateHash();
+        };
+        uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
+        std::printf("[ swe auto %c ] hash after %.0f s: 1 thread %016llx, 4 %016llx, 8 %016llx\n", id, sec,
+                    (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
+        EXPECT_EQ(b, a) << id;
+        EXPECT_EQ(c, a) << id;
     }
 }
 

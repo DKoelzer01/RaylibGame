@@ -159,6 +159,20 @@ void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
 }
 
+void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
+    if (axis == 0) {
+        if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
+        ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        wake(std::min(i, cfg.nx - 1), j);
+    } else {
+        if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
+        uy[(size_t)j * cfg.nx + i] = vE9;
+        wake(i, std::min(j, cfg.ny - 1));
+    }
+    int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
     const size_t k = idx(i, j);
     const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
@@ -217,6 +231,7 @@ uint64_t Grid::stateHash() const {
     for (int32_t d : h) mix((uint64_t)(uint32_t)d);
     for (int64_t u : ux) mix((uint64_t)u);
     for (int64_t u : uy) mix((uint64_t)u);
+    for (const SpongeCol& c : sponge) { mix((uint64_t)c.hRef); mix((uint64_t)c.uxRef); mix((uint64_t)c.uyRef); } // (m) none: as before
     return x;
 }
 
@@ -350,6 +365,7 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
 void Grid::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
+    if (!spongeInit) initSponge();
     const int64_t dx = cfg.cellMm;
     // Pressure: du(1e-9 m/s) = -g (hE* - hW*) / dx dt = -(981/100) dH(um) 1e-6 / (dx_mm 1e-3) dt_us 1e-6 * 1e9
     //         = -981 dH dt / (100 dx)
@@ -369,6 +385,7 @@ void Grid::substep(int64_t dtUs) {
     const int64_t tL = prof ? NowNs() : 0;
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
+    applySponge();
     if (prof) prof->ledgerNs += NowNs() - tL;
     ++nSub;
     simUs += dtUs;
@@ -609,6 +626,83 @@ void Grid::passColumns(int t) {
 }
 
 #undef SWE_TILE_BOUNDS
+
+// (#4176 m) The sponge (Config::spongeCols). Its columns and their rates, and the running means from the state at the
+// first substep (after the caller's set-up).
+void Grid::initSponge() {
+    spongeInit = true;
+    sponge.clear();
+    const int nx = cfg.nx, ny = cfg.ny;
+    if (cfg.spongeCols[0] <= 0 && cfg.spongeCols[1] <= 0 && cfg.spongeCols[2] <= 0 && cfg.spongeCols[3] <= 0) return;
+    const size_t sx = (size_t)nx + 1;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            int64_t rate = 0;
+            auto side = [&](int s, int d) {
+                const int64_t n = cfg.spongeCols[s];
+                if (n <= 0 || d >= n) return;
+                rate = std::max<int64_t>(rate, (int64_t)cfg.spongeRateE3 * 1000 * (n - d) * (n - d) / (n * n));
+            };
+            side(West, i); side(East, nx - 1 - i); side(South, j); side(North, ny - 1 - j);
+            if (rate <= 0) continue;
+            const size_t k = idx(i, j);
+            sponge.push_back(SpongeCol{ (int64_t)k, rate, (int64_t)h[k] * 65536, ux[(size_t)j * sx + i] * 65536,
+                                        uy[(size_t)j * nx + i] * 65536 });
+        }
+}
+
+namespace {
+// a * f / 2^32, truncated toward zero (f >= 0): the sponge's steps never overshoot and are mirror symmetric
+inline int64_t MulQ32(int64_t a, int64_t f) {
+    const i128 p = (i128)(a < 0 ? -a : a) * f;
+    const int64_t m = (int64_t)(p >> 32);
+    return a < 0 ? -m : m;
+}
+} // namespace
+
+// (#4176 m) Serial in column order after the sources. Each sponge column relaxes its depth and its west and south face
+// velocities (not the grid's boundary faces, which the edges set) toward their running means by rate * dt, then the
+// means follow by dt / tau. The depth step is an integer counted in Ledger::spongeIn / spongeOut (never more than the
+// column holds), so the mass stays exact; integer only, independent of threads and of which tiles sleep (it visits every
+// sponge column every substep, and wakes the tile of any it changes).
+void Grid::applySponge() {
+    if (sponge.empty()) return;
+    const int nx = cfg.nx;
+    const size_t sx = (size_t)nx + 1;
+    const int64_t dt = curDtUs;
+    const int64_t gQ = (int64_t)std::min<i128>((i128)1 << 32, ((i128)dt << 32) / std::max<int64_t>(1, (int64_t)cfg.spongeTauMs * 1000));
+    const int64_t vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    for (SpongeCol& s : sponge) {
+        const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
+        const size_t k = (size_t)s.col;
+        const int i = (int)(s.col % nx), j = (int)(s.col / nx);
+        bool changed = false;
+        int64_t d = h[k];
+        int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
+        if (dh < -d) dh = -d;
+        if (d + dh > INT32_MAX) dh = INT32_MAX - d;
+        if (dh != 0) {
+            d += dh;
+            h[k] = (int32_t)d;
+            if (dh > 0) led.spongeIn += dh; else led.spongeOut -= dh;
+            changed = true;
+        }
+        s.hRef += MulQ32(d * 65536 - s.hRef, gQ);
+        auto relax = [&](int64_t& u, int64_t& ref) {
+            const int64_t du = MulQ32(ref - u * 65536, fQ) / 65536;
+            if (du != 0) { u = std::max(-vmax, std::min(vmax, u + du)); changed = true; }
+            ref += MulQ32(u * 65536 - ref, gQ);
+        };
+        if (i > 0) relax(ux[(size_t)j * sx + i], s.uxRef);
+        if (j > 0) relax(uy[(size_t)j * nx + i], s.uyRef);
+        if (changed) {
+            const int t = tileOf(i, j);
+            active[t] = 1;
+            const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+            tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
+        }
+    }
+}
 
 // Sources and sinks, serial in column order after the flux passes. Integer depth per substep with the remainder
 // carried, so the long-run volume is exactly rate x time.

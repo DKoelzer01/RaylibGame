@@ -8,8 +8,10 @@
 // before pass e the "4" and "8" were pools of 4 and 8 workers, 5 and 9 threads; fresh each time) and reports ms per 25 ms tick
 // with the timing breakdown (swe_reach.h RunBenchD / BenchDReport)
 // (S0 gate: under 8 ms at -O3; this build's optimisation is whatever rb.sh / CI built), identical hashes, exact mass,
-// and A's pop: over 2 s after a 300 s spin-up with its inflow (gate under 1 cm, the 25 edge columns at each end left out;
-// pass e: from the field's level it is a note only, the network's own level steps about 2 m inside the window). Headless.
+// and A's pop: over 2 s after a spin-up with its inflow (gate under 1 cm, the 25 edge columns at each end left out;
+// pass e: from the field's level it is a note only, the network's own level steps about 2 m inside the window). Pass m: A
+// for the pop has a 10-column sponge at its inflow and outflow edges (swe.h Config::spongeCols, mass in the ledger), and
+// the spin-up runs until the outflow is within 2% of the inflow (swe_reach.h SpinUp; 60 s to 30 min of sim). Headless.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -21,11 +23,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace {
 constexpr int kN = 320;
-constexpr int kSpinS = 300; // A's spin-up before its pop is gated (pass e)
+constexpr int kSponge = 10; // (pass m) A's sponge columns at the inflow and outflow edges (the pop rig only; D has none)
+constexpr int kEdge = 25;   // the edge columns left out of the pop (the sponge and 15 more)
 constexpr int kThreads[5] = { 1, 2, 4, 6, 8 };
 struct Bench {
     swe::ReachField f;
@@ -34,21 +38,22 @@ struct Bench {
     std::unique_ptr<swe::Grid> a, b, c;
     std::vector<int64_t> eta0;
     int64_t pop = -1, popInit = -1;
+    swe::SpinUp spin;
     std::unique_ptr<JobSystem> js;
     double ms[15] = {};          // [5 m, 5 m + 5): RunBenchD mode m (0 pass d, 1 chunked parts, 2 grids at once) on kThreads
     uint64_t hash[15] = {};
     int64_t mass = 0;
 } B;
 
-// The largest surface change of the inner columns (25 at each end left out) against eta0, um; notes where and how many
-// moved over 1 cm.
+// The largest surface change of the inner columns (kEdge at each end left out) against eta0, um; notes where and how
+// many moved over 1 cm.
 int64_t PopNote(ScenarioCtx& c, const char* what, const swe::Grid& g, const std::vector<int64_t>& eta0) {
     std::vector<int64_t> inner = eta0;
-    for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) if (i < 25 || i >= kN - 25) inner[(size_t)j * kN + i] = INT64_MIN;
+    for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) if (i < kEdge || i >= kN - kEdge) inner[(size_t)j * kN + i] = INT64_MIN;
     const int64_t pop = swe::MaxSurfaceChangeUm(g, inner);
     int wi = -1, wj = -1, n1 = 0, wetNow = 0;
     for (int j = 0; j < kN; ++j)
-        for (int i = 25; i < kN - 25; ++i) {
+        for (int i = kEdge; i < kN - kEdge; ++i) {
             const int64_t e0 = inner[(size_t)j * kN + i];
             if (g.depthUm(i, j) > 0) ++wetNow;
             if (e0 == INT64_MIN || g.depthUm(i, j) <= 0) continue;
@@ -64,7 +69,7 @@ int64_t PopNote(ScenarioCtx& c, const char* what, const swe::Grid& g, const std:
 }
 
 void Fresh() {
-    B.a = swe::MakeSceneA(B.f);
+    B.a = swe::MakeSceneA(B.f, kSponge);
     B.b = swe::MakeSceneB(2.0);
     B.c = swe::MakeSceneA(B.f);
     swe::RaiseDam(*B.c, kN / 2 + 80, (int32_t)std::min<int64_t>(INT32_MAX, B.c->surfaceUm(kN / 2 + 80, kN / 2) + 800000));
@@ -76,7 +81,7 @@ SCENARIO("water/swe-bench-d") {
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
     s.record = false;
-    s.timeout = 900.0;
+    s.timeout = 2400.0; // pass m: the spin-up runs to 30 min of sim at most (was 900)
     s.env = { { "RAYLIBGAME_EROSION", "1" } };
     s.step("an idle world", 300.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("find a river and sample the reach", 30.0, [](ScenarioCtx& c) {
@@ -142,6 +147,9 @@ SCENARIO("water/swe-bench-d") {
         B.f.slope = std::clamp(hit.slope, 1e-4f, 0.01f); // the link's mean fall (its 200 m), held to a river's range
         // the discharge: Manning over a parabolic channel (mean depth 2/3 of the centre's), n 0.03
         B.f.qM3s = 2.0 * hit.halfWidth * std::pow(hit.depth * 2.0 / 3.0, 5.0 / 3.0) * std::sqrt(B.f.slope) / 0.03;
+        // (pass m) RAYLIBGAME_SWE_REACH_DUMP=<file>: the sampled field to a file, for SweReach.A_FieldFilePopStudy
+        if (const char* dump = std::getenv("RAYLIBGAME_SWE_REACH_DUMP"))
+            c.note(TextFormat("reach field %s %s", swe::SaveReachField(B.f, dump) ? "written to" : "NOT written to", dump));
         c.note(TextFormat("reach: river %.0f m from the start (%s), level %.2f m, half-width %.1f m, depth %.1f m, slope %.5f, "
                           "q %.2f m^3/s; %d of %d columns wet at the start; datum %.1f m", B.distM, valley ? "in a valley" : "perched: no valley river within 8 km",
                           hit.level, hit.halfWidth, hit.depth, hit.slope, B.f.qM3s, wet, kN * kN, B.datumM));
@@ -149,8 +157,9 @@ SCENARIO("water/swe-bench-d") {
     });
     // (pass e) A's pop, twice. From the field's level (as pass d): a note only, since the network's own level steps
     // about 2 m inside the window (pass d: column (233, 116), 29.04 -> 26.90 m), and water there has to fall whatever
-    // the kernel does. Then the gate: A spun up with its inflow for kSpinS (the flow and every such step settled), and
-    // the largest surface change over the next 2 s.
+    // the kernel does. Then the gate: A spun up with its inflow (pass m: until the outflow is within 2% of the inflow;
+    // pass e: a fixed 300 s, 19.14 mm in PC job 400), and the largest surface change of the inner columns over the
+    // next 2 s.
     s.step("A: the pop over 2 s from the field's level (note)", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of sim");
         if (!B.a) { Fresh(); B.eta0 = swe::Surfaces(*B.a); B.tick = 0; }
@@ -160,19 +169,25 @@ SCENARIO("water/swe-bench-d") {
         B.a.reset();
         return true;
     });
-    s.step("A: spun up with its inflow, then the pop over 2 s", 300.0, [](ScenarioCtx& c) {
-        c.waitingFor("the spin-up");
+    s.step("A: spun up with its inflow, then the pop over 2 s", 900.0, [](ScenarioCtx& c) {
+        c.waitingFor("the spin-up (outflow within 2% of the inflow)");
         if (!B.js) B.js = std::make_unique<JobSystem>(3);
-        if (!B.a) { Fresh(); B.a->setJobs(B.js.get()); B.tick = 0; }
-        const int spin = kSpinS * 40;
-        for (int q = 0; q < 400 && B.tick < spin + 80; ++q, ++B.tick) {
-            if (B.tick == spin) B.eta0 = swe::Surfaces(*B.a);
-            B.a->step(25000);
+        if (!B.a) { Fresh(); B.a->setJobs(B.js.get()); B.tick = 0; B.spin = swe::SpinUp{}; }
+        if (B.tick == 0) {
+            if (!B.spin.run(*B.a, 400)) return false;
+            B.eta0 = swe::Surfaces(*B.a);
+            c.note(TextFormat("A spin-up: %s after %.0f s (last 10 s: in %.3f, out %.3f m^3/s, sponge net %+.4f m^3/s; q %.3f)",
+                              B.spin.settled ? "outflow within 2% of the inflow" : "NOT settled (30 min cap)", B.spin.ticks * 0.025,
+                              B.spin.inM3s, B.spin.outM3s, B.spin.spongeNetM3s, B.f.qM3s));
         }
-        if (B.tick < spin + 80) return false;
-        B.pop = PopNote(c, TextFormat("A pop after %d s of spin-up", kSpinS), *B.a, B.eta0);
-        c.note(TextFormat("A after %d s: %d tiles awake, mass error %lld um, out of the east edge %.3f m^3 in all", kSpinS + 2,
-                          B.a->awakeTiles(), (long long)B.a->massErrorUm(), B.a->ledger().leftEdges * 1e-6));
+        for (int q = 0; q < 400 && B.tick < 80; ++q, ++B.tick) B.a->step(25000);
+        if (B.tick < 80) return false;
+        const double spunS = B.spin.ticks * 0.025;
+        B.pop = PopNote(c, TextFormat("A pop after %.0f s of spin-up", spunS), *B.a, B.eta0);
+        c.note(TextFormat("A after %.0f s: %d tiles awake, mass error %lld um, out of the east edge %.3f m^3 in all, sponge in %.3f / out %.3f m^3",
+                          spunS + 2, B.a->awakeTiles(), (long long)B.a->massErrorUm(), B.a->ledger().leftEdges * 1e-6,
+                          B.a->ledger().spongeIn * 1e-6, B.a->ledger().spongeOut * 1e-6));
+        c.eq("A: mass error after the spin-up and pop, sponge in the ledger (um)", (double)B.a->massErrorUm(), 0.0);
         B.a.reset();
         B.js.reset();
         return true;
@@ -180,6 +195,7 @@ SCENARIO("water/swe-bench-d") {
     s.step("D: A, B and C on 1, 2, 4, 6 and 8 threads, in turn and at once", 600.0, [](ScenarioCtx& c) {
         c.waitingFor("400 ticks a thread count");
         if (B.phase >= 15) return true;
+        if (std::getenv("RAYLIBGAME_SWE_BENCH_SKIP_D")) { B.phase = -1; return true; } // (pass m) the pop rig alone; the verdict is then FAIL (report)
         const int threads = kThreads[B.phase % 5], mode = B.phase / 5;
         const swe::BenchD r = swe::RunBenchD(B.f, kN / 2 + 80, threads, 400, mode); // one run a frame (a few s each)
         B.ms[B.phase] = r.msPerTick;
@@ -196,7 +212,14 @@ SCENARIO("water/swe-bench-d") {
     });
     s.step("report", 10.0, [](ScenarioCtx& c) {
         c.note(TextFormat("A: pop in the first 2 s from the field's level, edges excluded: %.1f mm (the network's own level steps)", B.popInit * 1e-3));
-        c.lt(TextFormat("A: pop over 2 s after %d s of spin-up, edges excluded (mm; gate 10)", kSpinS), B.pop * 1e-3, 10.0);
+        c.eq("A: the spin-up settled (outflow within 2% of the inflow)", B.spin.settled ? 1.0 : 0.0, 1.0);
+        c.lt(TextFormat("A: pop over 2 s after the spin-up, %d sponge columns, %d edge columns excluded (mm; gate 10)", kSponge, kEdge),
+             B.pop * 1e-3, 10.0);
+        if (B.phase < 0) { // (pass n) a skipped D is never a pass: its gates did not run
+            c.check("D: SKIPPED (RAYLIBGAME_SWE_BENCH_SKIP_D set): its mass, hash and timing gates did not run", false, "SKIPPED");
+            B = Bench{};
+            return true;
+        }
         c.eq("D: mass error, worst of A, B, C after 10 s (um)", (double)B.mass, 0.0);
         for (int k = 1; k < 15; ++k)
             c.eq(TextFormat("D: hash on %d threads (%s) equals 1 thread", kThreads[k % 5], swe::BenchDModeName(k / 5)),

@@ -31,7 +31,8 @@
 //   are exactly zero: a lake at rest, with caves, overhangs and capped tunnels, is an exact fixed point (unit test).
 // - Transfer per face: the donor is the side the flow comes from (the sign of the mass-weighted mean velocity plus the
 //   face force); its speed is the donor's own velocity plus the face force; T = speed * dt * min(f, cap) / cap (the
-//   donor's water fraction), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
+//   donor's water fraction; supported water moving down through its cell's floor rests on it, so there the whole face is
+//   wet: T = speed * dt), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
 //   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
@@ -133,6 +134,15 @@ public:
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
     void fillToLevelUm(int64_t levelUm);
     void setSourceMm3s(int i, int j, int k, int64_t rateMm3s); // as Grid::setSourceMm3s
+    // (#4176 l) The tier switch (swe_tier.h). exchangeTierUm adds (or, negative, takes; never more than the cell holds)
+    // water in one open cell, counted in Ledger3::ports: the 2D side counts the same integer in Ledger::seam, so
+    // Coupled's seam invariant also covers promotion and demotion. Taking water takes its share of the momentum; adding
+    // keeps the momentum (the caller sets the velocity). adoptState copies fills and momenta of box o into this box,
+    // o's cell (i, j, k) being this box's (i + di, j + dj, k), where both are open, and o's ledger; sources and ports
+    // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
+    void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
+    void adoptState(const Cells& o, int di, int dj);
+    void setLedger(const Ledger3& l) { led = l; }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
@@ -255,7 +265,9 @@ public:
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);
     void setJobs(JobSystem* js) { g.setJobs(js); c.setJobs(js); }
-    void substep(int64_t dtUs);
+    void substep(int64_t dtUs);       // the grid's substep, then substepBox
+    // (#4176 n) the box's half of a substep, after the grid's (several boxes over one grid: Hybrid steps the grid once)
+    void substepBox(int64_t dtUs);
     int step(int64_t dtUs);           // substeps of equal length within both CFL limits
     int64_t totalUm() const { return g.totalUm() + c.totalUm(); }
     int64_t massErrorUm() const { return g.massErrorUm() + c.massErrorUm(); }
