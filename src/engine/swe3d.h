@@ -235,6 +235,7 @@ private:
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
     std::vector<int64_t> H, Hs;              // head and its static part (scratch, H kept for reads)
+    std::vector<int32_t> ten;                // per cell: its suction limit this substep (depth-scaled, scratch)
     std::vector<int64_t> p[3];               // momentum
     std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
     std::vector<int32_t> tx, ty, tz;         // face transfers, um

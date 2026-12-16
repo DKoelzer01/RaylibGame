@@ -48,7 +48,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     size_t cells = (size_t)nx * ny * nz;
     sol.assign(cells, 0); sup.assign(cells, 0);
-    f.assign(cells, 0); fOut.assign(cells, 0); limRem.assign(cells, 0); limFace.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0);
+    f.assign(cells, 0); fOut.assign(cells, 0); limRem.assign(cells, 0); limFace.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0); ten.assign(cells, tension);
     size_t fx = (size_t)(nx + 1) * ny * nz, fy = (size_t)nx * (ny + 1) * nz, fz = (size_t)nx * ny * (nz + 1);
     for (int a = 0; a < 3; ++a) {
         p[a].assign(cells, 0); pN[a].assign(cells, 0);
@@ -319,7 +319,17 @@ void Cells::substep(int64_t dtUs) {
 void Cells::passHeads(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK;
+    static const int xv = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
     for (int i = 0; i < nx; ++i) {
+        // the suction limit: tension, or deeper under water D / (K - 1), so the underfilled head's slope 1 + D / limit
+        // stays at most K (D = the water above the cell's top in its column, down from the first dry or solid cell)
+        int64_t w = 0;
+        for (int k = nz - 1; k >= 0; --k) {
+            size_t c = idx(i, j, k);
+            if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
+            ten[c] = (xv & 1) && K > 1 ? (int32_t)std::min<int64_t>(cap / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
+            w += f[c];
+        }
         for (int k = 0; k < nz; ++k) {
             size_t c = idx(i, j, k);
             if (sol[c]) { sup[c] = 0; continue; }
@@ -329,9 +339,9 @@ void Cells::passHeads(int j) {
                 s = pd < 0 || exts[ports[pd].ext].head >= floorUm(0); // box floor, or 2D water up to the floor
             } else {
                 size_t b = idx(i, j, k - 1);
-                // under water, the cell below holds us down to its suction limit (cap - tension): a micrometre of
+                // under water, the cell below holds us down to its suction limit (cap - ten): a micrometre of
                 // rounding must not drop a whole column into free fall
-                s = sol[b] || (sup[b] && (f[b] >= cap || (f[c] > 0 && f[b] >= cap - tension)));
+                s = sol[b] || (sup[b] && (f[b] >= cap || (f[c] > 0 && f[b] >= cap - ten[b])));
             }
             sup[c] = s ? 1 : 0;
         }
@@ -347,14 +357,11 @@ void Cells::passHeads(int j) {
             if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
             else if (aboveConn && fc >= cap) { hs = hsAbove; H[c] = hs + K * (fc - cap); } // under water, full
             else if (aboveConn) {
-                // under water with a gap of d = cap - f (d <= tension): the head blends from the full column's (d = 0)
-                // to the bare slab's (d = tension, where the water above falls free): continuous at both ends
+                // under water with a gap of d = cap - f (d <= ten): the head blends from the full column's (d = 0)
+                // to the bare slab's (d = ten, where the water above falls free): continuous at both ends
                 hs = hsAbove;
-                int64_t d = cap - fc;
-                static const int pv = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
-                if ((pv & 1) && (hs - z - cap) + tension > K * tension) H[c] = hs - K * d;
-                else
-                H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (tension - d), tension);
+                const int64_t d = cap - fc, t = ten[c];
+                H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (t - d), t);
             }
             else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
@@ -413,8 +420,8 @@ void Cells::passFaces(int j) {
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
         if (f[b] >= cap || f[t] == 0) return RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
-        int64_t d = cap - f[b];
-        return RoundDiv((i128)kG * dt * ((i128)(tension - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tension * cap);
+        const int64_t d = cap - f[b], tb = ten[b];
+        return RoundDiv((i128)kG * dt * ((i128)(tb - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tb * cap);
     };
 
     // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
@@ -453,7 +460,7 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension) cIn = -cOut;  // drowned: as an interior face
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
         else if (pvF & 2 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
             const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
             cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
@@ -468,7 +475,7 @@ void Cells::passFaces(int j) {
             int64_t sp = std::min(cIn, vmax);
             T = s * TransferUm(sp, dt, wetOut, tDen);
             pt.u = sp;
-            if ((pvF & 4) && !(pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension)) pt.u = std::max<int64_t>(0, sp - accIn / 2); // PROBE
+            if ((pvF & 4) && !(pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci])) pt.u = std::max<int64_t>(0, sp - accIn / 2); // PROBE
         } else {
             pt.u = 0;
         }
@@ -690,8 +697,8 @@ void Cells::passLimit(int j) {
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
-        const int64_t fb = f[b], fc = f[c], full = cap - tension;
-        if (fb >= full && fc >= full) {
+        const int64_t fb = f[b], fc = f[c];
+        if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
@@ -770,7 +777,7 @@ void Cells::passCells(int j) {
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
             }
             if (fc > 0) {
-                int64_t d = !sup[c] ? 0 : fc >= cap - tension ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
                 int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
                 smax = std::max(smax, s);
             }
@@ -1371,33 +1378,37 @@ DeepLakeResult DeepLake(JobSystem* js, int seconds) {
 
 // PROBE (temporary): stability map, lake depth x fixed substep
 TEST(Swe3Probe, DepthDt) {
-    for (int64_t lvl : { 5200000ll, 5700000ll, 6200000ll, 7200000ll })
-        for (int dt : { 0, 5000, 10000, 12500, 15000, 18000 }) {
-            Config3 cf = C3(20, 12, 8);
+    const int secs = std::getenv("SWE_SECS") ? std::atoi(std::getenv("SWE_SECS")) : 120;
+    for (int64_t lvl : { 5200000ll, 6200000ll, 7200000ll, 10200000ll })
+        for (int dt : { 0, 8000, 12500 }) {
+            Config3 cf = C3(20, 12, 12);
             if (std::getenv("SWE_PT")) cf.tensionPermille = std::atoi(std::getenv("SWE_PT"));
             Cells c(cf);
             c.fillToLevelUm(lvl);
             for (int j = 0; j < 12; ++j)
                 for (int i = 0; i < 2; ++i) { int k = (int)(lvl / 1000000); c.setFillUm(i, j, k, c.fillUm(i, j, k) + 50000); }
-            double vz = 0, dev = 0, vzMax = 0; int64_t minDt = INT64_MAX;
-            for (int s = 1; s <= 60 * 40; ++s) {
+            double vz = 0, dev = 0, vzMax = 0, worstMean = 0; int64_t minDt = INT64_MAX;
+            for (int s = 1; s <= secs * 40; ++s) {
                 if (dt == 0) { minDt = std::min<int64_t>(minDt, c.cflLimitUs()); c.step(25000); }
                 else for (int64_t r = 25000; r > 0; r -= dt) c.substep(std::min<int64_t>(r, dt));
                 if (s % 40) continue;
                 vz = 0; dev = 0;
+                double mean = 0;
                 for (int j = 0; j < 12; ++j)
                     for (int i = 0; i < 20; ++i) {
                         int64_t col = 0;
-                        for (int k = 0; k < 8; ++k) {
-                            col += c.fillUm(i, j, k);
+                        for (int k = 0; k < 12; ++k) {
+                            col += std::min<int64_t>(c.fillUm(i, j, k), c.capUm());
                             if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
                         }
                         dev = std::max(dev, std::fabs(col * 1e-6 - (lvl + 50000 / 10) * 1e-6));
+                        mean += col * 1e-6 / 240;
                     }
+                worstMean = std::max(worstMean, std::fabs(mean - (lvl + 50000 / 10) * 1e-6));
                 vzMax = std::max(vzMax, vz);
             }
-            std::printf("[ probe ] lake %.1f m dt %s %5d us: end worst col %.4f m, |vz| end %.4f max %.4f\n", lvl * 1e-6,
-                        dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, dev, vz, vzMax);
+            std::printf("[ probe ] lake %.1f m dt %s %5d us: worst mean %.2f mm, end worst col %.4f m, |vz| end %.4f max %.4f\n",
+                        lvl * 1e-6, dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, worstMean * 1e3, dev, vz, vzMax);
         }
 }
 
