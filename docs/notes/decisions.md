@@ -1690,3 +1690,5 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   parked non-S0 work is open to local workers; the Water Claude lane stays on S0 (user, 2026-12-16 ~19:20Z).
 - Workers may serve paused topics. A topic's PAUSE file still stops its own Claude lane, so that topic's high-impact
   tasks wait for the lane (user, 2026-12-16 ~19:25Z).
+- Local workers can always request review subagents for their batches, whatever the weekly spend brake says, until
+  the tokens actually run out. Claude topic lanes stay under the hold (user, 2026-12-16 19:35Z).
