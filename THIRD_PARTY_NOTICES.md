@@ -33,3 +33,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Qwen3-0.6B
+
+- What: the in-game base language model. The weights are not in the repository: they ship as a downloaded model file
+  under `models/`, checked by its SHA-256 in `models/manifest.txt`. LoRA adapters trained on it are our own work.
+- Who: Alibaba Cloud / Qwen team. Copyright: see upstream LICENSE.
+- Licence: Apache License 2.0.
+- From: https://huggingface.co/Qwen/Qwen3-0.6B

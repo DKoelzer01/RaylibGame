@@ -8,7 +8,7 @@ sources: [src/engine/swedbg.cpp:Active, src/engine/swe_scenes.cpp, src/engine/sw
 paths: [src/engine/swedbg.cpp, src/engine/swedbg.h, src/engine/envflag.h, src/engine/swe_scenes.cpp, src/engine/swe_scenes.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/space/scenario.cpp, tests/scenarios/water_swe_debug.cpp, tests/scenarios/water_swe_debug_3d.cpp, tests/scenarios/water_swe_bench.cpp, tests/scenarios/water_swe_bench_ipbf.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 af46558e kb-cards
+verified: 2026-12-15 0f39cae2 kb-ipbf-knobs-update-4210
 status: draft
 ---
 Every environment switch and scenario name that drives the S0 shallow-water (swe) code, and where each is read.
@@ -26,8 +26,7 @@ Every environment switch and scenario name that drives the S0 shallow-water (swe
   the comment at the top of that file.
 - `SWE_SLOSH_T0_S`, `SWE_SLOSH_SCALE_MM` - read only in `DefineSlosh` in `tests/scenarios/water_swe_debug_3d.cpp`
   (the slosh fast-forward start and the deviation overlay's saturation, in mm).
-- `RAYLIBGAME_IPBF_TRIO` - read in the swe-debug-e-ipbf scenario in `tests/scenarios/water_swe_debug_3d.cpp`, where
-  it picks the damping trio config for an A/B capture of scene E.
+- `RAYLIBGAME_IPBF_TRIO` - read in `DefineIpbfE` (scenario water/swe-debug-e-ipbf) in `tests/scenarios/water_swe_debug_3d.cpp`: '1' applies the damping trio (`Ipbf::ApplyDampingTrio`, `src/engine/ipbf_solver.h`) for an A/B capture of scene E, 's' sets `settleSteps` (the trio on settled water only), and 0 or any other/unset value leaves the default config. The IPBF bench's own knobs live in water.filemap-ipbf-bench-knobs.
 - `RAYLIBGAME_EROSION` - set via `s.env` by scenario water/swe-bench-d in `tests/scenarios/water_swe_bench.cpp`; read
   by the erosion/river code that finds the bench's reach, not by any swe file.
 

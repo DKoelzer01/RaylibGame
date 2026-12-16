@@ -1,5 +1,6 @@
 #include "ipbf_solver.h"
 
+#include "ipbf_lanes.h"
 #include "ipbf_order.h"
 #include "jobsystem.h"
 
@@ -333,13 +334,20 @@ void Solver::step() {
     if (damp) xs_.resize(n);
     if (prof_) nbr_.assign(n, 0);
     lap(&StepProf::msGuess);
-    const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search == 2, cache = cfg_.nbrCache && !runs;
+    const bool useSkin = cfg_.skin > 0.f, runs = !useSkin && cfg_.search >= 1, slotList = runs && cfg_.search >= 2, cache = cfg_.nbrCache && !runs;
+    // (cost pass) search 3: the slots keep the spiky gradient's coefficient; laneSum: the density walk's 8-lane sums;
+    // xsphMode 1/2: XSPH reads the last density walk's list (the conditions in SolverConfig)
+    const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
+    const bool lanes = runs && cfg_.laneSum > 0 && !cfg_.gradPoly6, laneAvx = lanes && cfg_.laneSum == 1 && LanesAvx2Supported();
+    const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
     if ((int)nbg_.size() < parts) nbg_.resize(parts);
     if (cache || slotList) { nbgOff_.resize(n); nbgCnt_.resize(n); }
     if (slotList && (int)nbs_.size() < parts) nbs_.resize(parts);
+    if (coefList && (int)nbc_.size() < parts) nbc_.resize(parts);
+    if (xm == 2) { mrS_.resize(n); dispS_.resize(n); xsD_.resize(n); }
     // (pass g, A3) the candidate list (cell kRadius + skin); (pass k) with skinReuse kept until a particle moved > skin / 2
     auto skinBuild = [&]() {
         candOff_.resize(n);
@@ -392,8 +400,14 @@ void Solver::step() {
         const bool extra = it >= cfg_.iterations; // (pass i) only the loaded particles move
         if (!useSkin) {
             grid_.Build(x_);
+            if (lanes) { // (cost pass) the sorted positions as SoA for the lane walk, padded so a run's last 8 can load
+                sx_.assign(n + 8, 0.f); sy_.assign(n + 8, 0.f); sz_.assign(n + 8, 0.f);
+                const Vec3* spp = grid_.spos();
+                forParts(n, [&](int k) { sx_[k] = spp[k].x; sy_[k] = spp[k].y; sz_[k] = spp[k].z; });
+            }
             lap(&StepProf::msBuild);
         } else if (it > 0) skinCheck(false);
+        const bool lastIt = it == iters - 1, fuse = xm == 2 && lastIt;
         // density, constraint and the gradient of the particle's own constraint
         const bool countNbr = prof_ && it == 0;
         if (runs) { cS_.resize(n); cpS_.resize(n); }
@@ -402,16 +416,61 @@ void Solver::step() {
         forRanges(n, [&](int p, int a, int e) {
             std::vector<NbG>& ng = nbg_[p];
             if (cache) ng.clear();
-            std::vector<int>* ns = slotList ? &nbs_[p] : nullptr;
-            if (ns) ns->clear();
+            std::vector<uint32_t>* ns = slotList ? &nbs_[p] : nullptr;
+            std::vector<float>* nc = coefList ? &nbc_[p] : nullptr;
+            // (cost pass) the list is written in place from a cursor into vectors that only grow (no push_back, no clear,
+            // no zero-fill per step), and the sums run in locals: a store through the list's float pointer could alias a
+            // captured accumulator and forced it through memory on every neighbour
+            size_t cur = 0;
+            auto grow = [&](auto* v, size_t need) { if (v->size() < need) v->resize(std::max(need, 2 * v->size())); };
             for (int t = a; t < e; ++t) {
                 const int i = runs ? so[t] : t; // (pass k) runs: the particles in cell order
                 float rho = kMass * KernelW(0.f);
                 Vec3 g{ 0, 0, 0 };
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
-                if (ns) nbgOff_[t] = (int)ns->size();
-                if (runs) {
+                if (ns) nbgOff_[t] = (int)cur;
+                if (runs && (lanes || slotList)) {
+                    const Vec3 xi = sp[t];
+                    int rr[18], nr = 0, tot = 0;
+                    grid_.ForEachRun(xi, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; tot += k1 - k0; });
+                    uint32_t* ok = nullptr;
+                    float* oc = nullptr;
+                    if (ns) { grow(ns, cur + tot); ok = ns->data() + cur; }
+                    if (nc) { grow(nc, cur + tot); oc = nc->data() + cur; }
+                    if (lanes) { // (cost pass) the 8-lane sums (ipbf_lanes.h), AVX2 or its scalar twin
+                        const LaneSums ls = laneAvx ? DensityLanesAvx2(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc)
+                                                    : DensityLanesScalar(sx_.data(), sy_.data(), sz_.data(), xi, t, rr, nr, ok, oc);
+                        rho = rho + ls.rho;
+                        g = ls.g;
+                        nb = ls.count;
+                    } else { // (pass k, search 2/3) the sequential sums: the same order and arithmetic as search 1
+                        float rs = rho;
+                        Vec3 gg = g;
+                        int c = 0;
+                        for (int r = 0; r < nr; ++r)
+                            for (int k = rr[2 * r], k1 = rr[2 * r + 1]; k < k1; ++k) {
+                                if (k == t) continue;
+                                const Vec3 d = sp[k] - xi;
+                                const float r2 = dot(d, d);
+                                if (!(r2 <= h2)) continue;
+                                rs += kMass * KernelW(r2);
+                                if (oc) { // (cost pass) KernelGradW == d * KernelGradCoef inside (0, h^2); g - {0,0,0} == g
+                                    const bool gz = r2 <= 0.f || r2 >= h2;
+                                    const float cf = gz ? 0.f : KernelGradCoef(r2);
+                                    if (!gz) gg = gg - d * cf;
+                                    oc[c] = cf;
+                                } else gg = gg - gradW(d, r2);
+                                ok[c] = (uint32_t)k;
+                                ++c;
+                            }
+                        rho = rs;
+                        g = gg;
+                        nb = c;
+                    }
+                    cur += nb;
+                    if (ns) nbgCnt_[t] = nb;
+                } else if (runs) {
                     const Vec3 xi = sp[t];
                     grid_.ForEachRun(xi, [&](int k0, int k1) {
                         for (int k = k0; k < k1; ++k) {
@@ -421,11 +480,9 @@ void Solver::step() {
                             if (!(r2 <= h2)) continue;
                             rho += kMass * KernelW(r2);
                             g = g - gradW(d, r2);
-                            if (ns) ns->push_back(k);
                             ++nb;
                         }
                     });
-                    if (ns) nbgCnt_[t] = (int)ns->size() - nbgOff_[t];
                 } else forNbrs(p, i, [&](int j, Vec3 d) {
                     const float r2 = dot(d, d);
                     rho += kMass * KernelW(r2);
@@ -449,6 +506,7 @@ void Solver::step() {
                 }
                 gs_[i] = g * gradScale_ + gw * (1.f / rhoRest_);
                 if (runs) { cS_[t] = c_[i]; cpS_[t] = cp_[i]; }
+                if (fuse) { mrS_[t] = kMass / std::max(rho, 1e-3f * rhoRest_); dispS_[t] = sp[t] - x0_[i]; }
             }
         });
         lap(&StepProf::msDensity);
@@ -470,9 +528,38 @@ void Solver::step() {
                 g = g + a * c;
             };
             if (c_[i] > 0.f) row(gs_[i] * cp_[i], c_[i]); // cp_ 1 with the hard clamp: exact
-            if (slotList) { // (pass k) the density pass's slots (4 B each): no candidate scan, W' recomputed
+            if (fuse) { // (cost pass, xsphMode 2) the last walk also sums XSPH over the same list at the iterate
+                const Vec3 xi = sp[t], di = dispS_[t];
+                const uint32_t* q = nbs_[p].data() + nbgOff_[t];
+                const float* cq = coefList ? nbc_[p].data() + nbgOff_[t] : nullptr;
+                Vec3 dd{ 0, 0, 0 };
+                for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                    const int k = (int)q[m];
+                    const Vec3 d = sp[k] - xi;
+                    const float r2 = dot(d, d);
+                    dd = dd + (dispS_[k] - di) * (KernelW(r2) * mrS_[k]);
+                    const float cj = cS_[k];
+                    if (!(cj > 0.f)) continue;
+                    const Vec3 gw = !cq ? gradW(d, r2) : (r2 <= 0.f || r2 >= h2) ? Vec3{ 0, 0, 0 } : d * cq[m];
+                    row(gw * -gradScale_ * cpS_[k], cj);
+                }
+                xsD_[i] = dd;
+            } else if (coefList) { // (cost pass, search 3) slot + coefficient: grad W = d * coef, no sqrt or division
                 const Vec3 xi = sp[t];
-                const int* q = nbs_[p].data() + nbgOff_[t];
+                const uint32_t* q = nbs_[p].data() + nbgOff_[t];
+                const float* cq = nbc_[p].data() + nbgOff_[t];
+                for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                    const int k = (int)q[m];
+                    const float cj = cS_[k];
+                    if (!(cj > 0.f)) continue;
+                    const Vec3 d = sp[k] - xi;
+                    const float r2 = dot(d, d);
+                    const Vec3 gw = (r2 <= 0.f || r2 >= h2) ? Vec3{ 0, 0, 0 } : d * cq[m]; // == KernelGradW(d, r2)
+                    row(gw * -gradScale_ * cpS_[k], cj);
+                }
+            } else if (slotList) { // (pass k) the density pass's slots (4 B each): no candidate scan, W' recomputed
+                const Vec3 xi = sp[t];
+                const uint32_t* q = nbs_[p].data() + nbgOff_[t];
                 for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
                     const int k = q[m];
                     const float cj = cS_[k];
@@ -561,7 +648,8 @@ void Solver::step() {
     lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
     if ((cfg_.xsph > 0.f || settleOn || blendOn) && n > 0) {
-        if (!useSkin) {
+        if (xm != 0) {} // (cost pass) the last density walk's list and grid: no build
+        else if (!useSkin) {
             grid_.Build(x_);
             lap(&StepProf::msBuild);
         } else skinCheck(false);
@@ -571,7 +659,32 @@ void Solver::step() {
             const float wc = calmW(i);
             return wc > 0.f ? cfg_.xsph + wc * (cfg_.settleXsph - cfg_.xsph) : cfg_.xsph;
         };
-        if (runs) { // (pass k) v and rho gathered in cell order; the same sum order as the grid walk
+        if (xm == 2) { // (cost pass) summed in the last Gauss-Newton walk, in displacement units
+            forParts(n, [&](int i) { vn_[i] = v_[i] + xsD_[i] * (inv * coef(i)); });
+        } else if (xm == 1) { // (cost pass) the last density walk's list at the final positions
+            const int* so = grid_.sorted().data();
+            xF_.resize(n); vS_.resize(n); mrS_.resize(n);
+            forParts(n, [&](int k) {
+                const int i = so[k];
+                xF_[k] = x_[i]; vS_[k] = v_[i]; mrS_[k] = kMass / std::max(rho_[i], 1e-3f * rhoRest_);
+            });
+            forRanges(n, [&](int p, int a, int e) {
+                for (int t = a; t < e; ++t) {
+                    const Vec3 xi = xF_[t], vi = vS_[t];
+                    const uint32_t* q = nbs_[p].data() + nbgOff_[t];
+                    Vec3 dv{ 0, 0, 0 };
+                    for (int m = 0, mc = nbgCnt_[t]; m < mc; ++m) {
+                        const int k = (int)q[m];
+                        const Vec3 d = xF_[k] - xi;
+                        const float r2 = dot(d, d);
+                        if (!(r2 <= h2)) continue;
+                        dv = dv + (vS_[k] - vi) * (KernelW(r2) * mrS_[k]);
+                    }
+                    const int i = so[t];
+                    vn_[i] = v_[i] + dv * coef(i);
+                }
+            });
+        } else if (runs) { // (pass k) v and rho gathered in cell order; the same sum order as the grid walk
             const int* so = grid_.sorted().data();
             const Vec3* sp = grid_.spos();
             vS_.resize(n); rhoS_.resize(n);
@@ -683,6 +796,8 @@ size_t Solver::workingSetBytes() const {
     for (const auto& c : cand_) v(c);
     for (const auto& c : nbg_) v(c);
     for (const auto& c : nbs_) v(c);
+    for (const auto& c : nbc_) v(c);
+    v(sx_); v(sy_); v(sz_); v(mrS_); v(dispS_); v(xsD_); v(xF_);
     return b;
 }
 
