@@ -7,8 +7,10 @@ Base model
   attribution as NOTICE.
 
 Conversion
-  The upstream weights are converted to the repository .rbm format by
-  tools/llm/rbmconvert (tools/llm/rbmconvert.cpp). The pack's manifest.txt
+  The upstream weights are converted from GGUF to the repository .rbm format
+  by tools/llm/rbmconvert (tools/llm/rbmconvert.cpp, Rbm_ConvertGguf in
+  src/engine/llm/llm_synth.cpp). The .rbm is what the game loads; the GGUF is
+  only the offline conversion input. The pack's manifest.txt
   names the exact base file and its sha256 hash (src/engine/llm/llm_manifest.cpp).
 
 Quantization
