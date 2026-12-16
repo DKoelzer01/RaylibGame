@@ -351,6 +351,9 @@ void Cells::passHeads(int j) {
                 // to the bare slab's (d = tension, where the water above falls free): continuous at both ends
                 hs = hsAbove;
                 int64_t d = cap - fc;
+                static const int pv = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
+                if (pv == 1 && (hs - z - cap) + tension > K * tension) H[c] = hs - K * d;
+                else
                 H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (tension - d), tension);
             }
             else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
@@ -1361,9 +1364,11 @@ DeepLakeResult DeepLake(JobSystem* js, int seconds) {
 
 // PROBE (temporary): stability map, lake depth x fixed substep
 TEST(Swe3Probe, DepthDt) {
-    for (int64_t lvl : { 4200000ll, 5200000ll, 5700000ll, 6200000ll, 7200000ll })
-        for (int dt : { 0, 5000, 8000, 10000, 12500, 15000, 18000 }) {
-            Cells c(C3(20, 12, 8));
+    for (int64_t lvl : { 5200000ll, 5700000ll, 6200000ll, 7200000ll })
+        for (int dt : { 0, 5000, 10000, 12500, 15000, 18000 }) {
+            Config3 cf = C3(20, 12, 8);
+            if (std::getenv("SWE_PT")) cf.tensionPermille = std::atoi(std::getenv("SWE_PT"));
+            Cells c(cf);
             c.fillToLevelUm(lvl);
             for (int j = 0; j < 12; ++j)
                 for (int i = 0; i < 2; ++i) { int k = (int)(lvl / 1000000); c.setFillUm(i, j, k, c.fillUm(i, j, k) + 50000); }
