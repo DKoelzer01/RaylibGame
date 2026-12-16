@@ -64,6 +64,8 @@ constexpr CaveKindDef kCaveKinds[] = {
     { "fissure",   0,    0.2f,   0,  0.0f,  -1.0f, 1.0f,  0,   1,    0.55f,  0.0f, 1,     1.0f, 1 },
 };
 constexpr int kCaveKindCount = (int)(sizeof(kCaveKinds) / sizeof(kCaveKinds[0]));
+// (#2025) smooth-min merge radius (m) for the bore cuts; emitted as kSminK; RAYLIBGAME_CAVE_MINWALL=0 turns it off.
+constexpr float kSminK = 5.0f;
 
 // A segment's stored kind (a float, s[15]) -> its row: the nearest whole kind, clamped (past the last: the last, as the
 // old `kind > 2.5` read anything above as a chamber; below 0: a passage).

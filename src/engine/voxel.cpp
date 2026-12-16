@@ -3376,7 +3376,16 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
                 intrude = K.intrude * ra * fade * wn;
             }
         }
-        m = std::min(m, std::max(len - rw + intrude, floorCut));
+        // (#2025) smooth-min merge (k = kSminK): removes rock thinner than ~2.5 m between two bores (#2431: per sample).
+        // RAYLIBGAME_CAVE_MINWALL=0: the old plain min. Not in the bake cache key (caves are carved per sample).
+        static const float sminK = getenv("RAYLIBGAME_CAVE_MINWALL") && getenv("RAYLIBGAME_CAVE_MINWALL")[0] == '0' ? 0.0f : kSminK;
+        const float cand = std::max(len - rw + intrude, floorCut);
+        if (sminK > 0.0f) {
+            const float sminH = std::clamp(0.5f + 0.5f * (cand - m) / sminK, 0.0f, 1.0f);
+            m = cand + sminH * (m - cand) - sminK * sminH * (1.0f - sminH);
+        } else {
+            m = std::min(m, cand);
+        }
     }
     return m;
 }
@@ -6476,7 +6485,7 @@ TEST(Voxel, BlocksUnderTheLowestGroundGetAGridAndTheSingleSamplesDensity) {
     std::vector<float> a((size_t)S * S * S), b((size_t)S * S * S);
     std::vector<PlanetField::CaveSpan> spans;
     int blocks = 0;
-    long long differ = 0, carved = 0, hintOff = 0;
+    long long differ = 0, loose = 0, carved = 0, hintOff = 0;
     for (const Vector3 raw : { Vector3{ 0.3f, 0.8f, 0.5f }, Vector3{ -0.6f, 0.2f, 0.77f }, Vector3{ 0.1f, -0.9f, 0.4f } }) {
         const Vector3 mid = Vector3Scale(Vector3Normalize(raw), 0.5f * (inner + mantle));
         spans.clear();
@@ -6492,7 +6501,16 @@ TEST(Voxel, BlocksUnderTheLowestGroundGetAGridAndTheSingleSamplesDensity) {
             ASSERT_TRUE(f.prepareBlock(o, stride, S, 1.0f, g)) << "no height grid for a block " << inner - Vector3Length(c) << " m under the band's floor";
             f.sampleBlock(o, stride, S, 1.0f, g, a.data());
             f.DensityField::baseDensityBlock(o, stride, S, 1.0f, b.data()); // the single samples
-            for (size_t i = 0; i < a.size(); ++i) { differ += memcmp(&a[i], &b[i], sizeof(float)) != 0; carved += a[i] < ISO_LEVEL; }
+            for (size_t i = 0; i < a.size(); ++i) {
+                carved += a[i] < ISO_LEVEL;
+                if (memcmp(&a[i], &b[i], sizeof(float)) != 0) {
+                    ++differ;
+                    // (#2025) smin broke bit-exactness: the paths fold different segment sets (block: shape box + 4 m;
+                    // single sample: + 11.3 m), so the single sample blends near walls. Differences stay at walls or
+                    // rubble (12 m covers carve reach 4 m and solid reach <= 10.4 m).
+                    loose += std::min(a[i], b[i]) >= ISO_LEVEL + DENSITY_GRADIENT * 12.0f;
+                }
+            }
             // A vertex there reads its depth from the grid, as the height map gives it.
             float e = 0.0f; PlanetField::Column3D col;
             ASSERT_TRUE(f.gridSurface(g, c, e, col));
@@ -6502,7 +6520,7 @@ TEST(Voxel, BlocksUnderTheLowestGroundGetAGridAndTheSingleSamplesDensity) {
     }
     EXPECT_GE(blocks, 6);
     EXPECT_GT(carved, 1000) << "the blocks should hold cave";
-    EXPECT_EQ(differ, 0) << differ << " samples differ between the block and the single samples in " << blocks << " blocks";
+    EXPECT_EQ(loose, 0) << loose << " of " << differ << " samples differ in " << blocks << " blocks away from any cave wall or rubble (#2025 smin blends the single-sample's wider segment set)";
     EXPECT_EQ(hintOff, 0);
 }
 
