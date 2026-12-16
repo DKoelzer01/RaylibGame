@@ -40,6 +40,7 @@ struct State {
     DVec3 feet;           // bob's spot on the host when the cache was placed (body-local)
     double t0 = 0.0;
     bool skip = false, asked = false;
+    int swords0 = -1; // (#4043) sword instances bob held when he asked: his record can carry a leftover from a past run
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.carol }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
@@ -146,7 +147,7 @@ SCENARIO("net/ruin-cache") {
     s.step("with a crowbar: the host opens it; bob gets the result, carol sees it opened", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        if (!S.asked && c.t - S.t0 > 0.5) { Ask(c, S.bob); S.asked = true; S.t0 = c.t; } // (after the give reached the host's copy)
+        if (!S.asked && c.t - S.t0 > 0.5) { S.swords0 = Host_InstanceCount(S.bob.welcome.session, "weapon_sword"); Ask(c, S.bob); S.asked = true; S.t0 = c.t; } // (after the give reached the host's copy; the sword count before the ask, #4043)
         c.waitingFor("bob's result and carol's part edit");
         if (!S.asked || !(!Rewards(S.bob).empty() && SawOpened(S.carol))) {
             if (S.asked && c.t - S.t0 > 10.0) c.fail(std::string(TextFormat("10 s after asking: bob's reward lines %d, carol saw it opened %d, opened on the host %d", (int)Rewards(S.bob).size(), (int)SawOpened(S.carol), (int)Opened())) + "; bob heard: " + Said(S.bob));
@@ -159,7 +160,11 @@ SCENARIO("net/ruin-cache") {
         c.note("bob's reward: " + Said(S.bob));
         c.check("bob saw it opened too", SawOpened(S.bob));
         c.check("bob heard his gear line", std::find(rewards.begin(), rewards.end(), std::string("Rare stone sword")) != rewards.end());
-        c.eq("bob's sword copy on the host", Host_InstanceCount(S.bob.welcome.session, "weapon_sword"), 1);
+        // (#4043) the count is a delta, not 1: bob's player record (uuid from his name, netclient.cpp) carries the sword
+        // instance a past run's drop left him across runs (SaveRecord on Drop; instances persist, gamesave.cpp slot_data),
+        // and no Host_ helper removes an instance (removeAmount never touches slots with data, inventory.cpp). The gear line
+        // above proves THIS run's drop: the host adds the instance before it sends the line (hostserver.cpp).
+        c.eq("bob's sword copy on the host (his open added one)", Host_InstanceCount(S.bob.welcome.session, "weapon_sword"), (double)(S.swords0 + 1));
         c.eq("carol has none", Host_InstanceCount(S.carol.welcome.session, "weapon_sword"), 0);
         GearLoot_Load();
         c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && Rewards(S.carol).empty());
