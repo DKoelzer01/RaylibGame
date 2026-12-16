@@ -234,8 +234,8 @@ bool Tok_FromParts(const std::vector<std::string>& tokens, const std::vector<std
 
     bool marks = false;
     bool digitGroups = false;
-    // smollm uses the same split as qwen2: GPT-2 style, every digit its own piece.
-    if (pre.empty() || pre == "qwen2" || pre == "smollm") {
+    // smollm and qwen3 use the same split as qwen2: GPT-2 style, every digit its own piece.
+    if (pre.empty() || pre == "qwen2" || pre == "qwen3" || pre == "smollm") {
         marks = false;
     } else if (pre == "qwen35") {
         marks = true;
@@ -951,6 +951,27 @@ TEST(TokLoad, SmolmPreAccepted) {
     EXPECT_EQ(err, "unknown pre-tokeniser");
 }
 
+TEST(TokLoad, Qwen3PreAccepted) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+
+    LlmTokenizer t, q;
+    std::string err;
+    // qwen3 is accepted and uses the qwen2 split: no marks, no digit groups.
+    EXPECT_TRUE(Tok_FromParts(tokens, merges, types, "qwen3", -1, 508, -1, &t, &err)) << err;
+    EXPECT_FALSE(t.marks);
+    EXPECT_FALSE(t.digitGroups);
+    EXPECT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 508, -1, &q, &err)) << err;
+    EXPECT_EQ(t.marks, q.marks);
+    EXPECT_EQ(t.digitGroups, q.digitGroups);
+
+    // An unknown pre name still fails loudly.
+    err.clear();
+    EXPECT_FALSE(Tok_FromParts(tokens, merges, types, "xyz", -1, 508, -1, &t, &err));
+    EXPECT_EQ(err, "unknown pre-tokeniser");
+}
+
 TEST(TokGolden, ScannerHandlesEscapes) {
     // String with escaped quote and newline
     {
@@ -1103,13 +1124,18 @@ TEST(TokGolden, File) {
         for (int32_t id : g.entries[i].second) EXPECT_GE(id, 0) << "entry " << i;
 }
 
+// Pre names Tok_FromParts accepts; keep in sync with its switch.
+bool GoldenPreOk(const std::string& pre) {
+    return pre == "" || pre == "qwen2" || pre == "qwen3" || pre == "qwen35" || pre == "dbrx" || pre == "smollm";
+}
+
 TEST(TokGolden, EncodeMatches) {
     GoldenFile g;
     std::string err;
     if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
     ASSERT_TRUE(err.empty()) << err;
     if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
-    if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
+    if (!GoldenPreOk(g.pre))
         GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
     std::vector<uint8_t> u8(g.types.begin(), g.types.end());
     LlmTokenizer t;
@@ -1133,7 +1159,7 @@ TEST(TokGolden, DecodeRoundTrip) {
     if (!GoldenLoad(&g, &err)) GTEST_SKIP() << "tests/golden/tokenizer_qwen3.json missing: generate on the PC (see #3721)";
     ASSERT_TRUE(err.empty()) << err;
     if (g.tokens.empty() || g.merges.empty()) GTEST_SKIP() << "golden file has no tokens/merges parts";
-    if (g.pre != "" && g.pre != "qwen2" && g.pre != "qwen35" && g.pre != "dbrx" && g.pre != "smollm")
+    if (!GoldenPreOk(g.pre))
         GTEST_SKIP() << "golden pre '" << g.pre << "' is not on the Tok_FromParts whitelist";
     std::vector<uint8_t> u8(g.types.begin(), g.types.end());
     LlmTokenizer t;
