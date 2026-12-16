@@ -8,7 +8,6 @@
 
 namespace swe {
 
-
 namespace {
 
 using i128 = __int128;
@@ -450,6 +449,8 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension) cIn = -cOut;  // drowned: as an interior face
+        // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
+        // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
             T = -s * TransferUm(sp, dt, wetIn, tDen);
