@@ -2885,7 +2885,7 @@ void SimLoop() {
                 }
                 auto it = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                 if (!p || it == p->byPart.end()) {
-                    if (im.kind == 0 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.fresh = im.fresh; back.push_back(o); } // (#1849) and its fraction; (#3802) freshness
+                    if (im.kind == 0 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.data = im.data; o.fresh = im.fresh; back.push_back(o); } // (#1849) and its fraction; (#3802) freshness; (#3471) an item's record comes back whole
                     if (im.kind == 5) drained.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                     if (im.kind == 7) filled.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                     continue;
@@ -5454,6 +5454,23 @@ TEST(Factory, AChestKeepsAnItemsRecordAndOnlyADisassemblerTakesOne) {
     EXPECT_TRUE(asmKept);
     plots.clear(); plotIndexDirty = true; pendingStates.clear();
     { std::lock_guard<std::mutex> l(viewMutex); results.clear(); }
+}
+
+TEST(Factory, ARecordItemRefundedFromAnUnknownMachineKeepsItsRecord) {
+    LoadRecipes();
+    Factory::Start();
+    { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
+    const std::string d = "head=bronze;w=4";
+    Factory::Insert(12, 3, 7, "bronze_pickaxe", 1, 0, 0, d);     // (#3471) kind 0 into a plot the sim never saw
+    Factory::InsertSlot(12, 3, 8, "bronze_pickaxe", 1, 0, 0, 0, d); // kind 9, same
+    Factory::WaitTicks(3);
+    std::vector<std::string> dback;
+    { std::lock_guard<std::mutex> v(viewMutex); for (const ItemOut& r : results) if (!r.data.empty()) dback.push_back(r.data); }
+    EXPECT_EQ(dback.size(), 2u) << "both unknown-machine refunds carry the item's record";
+    for (const std::string& s : dback) EXPECT_EQ(s, d);
+    Factory::Stop();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
 }
 
 // (#996, ladder L4) The ore split, from machine_recipes.txt: the LV macerator alone gives half again as many ingots as the ore

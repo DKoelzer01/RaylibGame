@@ -135,6 +135,9 @@ public:
     // lip; the river's water reaches its edge.
     struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f, depth = 0.0f; }; // t: the lip's fraction along its link of linkLen m; depth: the water's at the lip (m)
     std::vector<Fall> waterfalls() const;
+    // (#2528 part 1) Waterfalls near a point: fn once per fall whose lip lies within `reach` body-local
+    // metres of `dir` (the per-cell index of forEachPieceNearId), with waterfalls()'s Fall values.
+    void forEachFallNear(Vector3 dir, float reach, const std::function<void(const Fall&)>& fn) const;
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)
 
