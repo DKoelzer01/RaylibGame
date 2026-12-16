@@ -218,6 +218,35 @@ namespace {
         const GLenum r = glClientWaitSync(sl.fence, timeoutNs ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeoutNs);
         return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED;
     }
+    // glClientWaitSync result -> 1 done, 0 pending, -1 failed (GL_WAIT_FAILED); unknown = pending. (#3040)
+    int FenceWaitState(GLenum r) {
+        if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) return 1;
+        return r == GL_WAIT_FAILED ? -1 : 0;
+    }
+    // Slot fence wait: 1 done, 0 pending, -1 failed or no fence. (#3040)
+    int WaitSync(Slot& sl, GLuint64 timeoutNs) {
+        if (!sl.fence) return -1;
+        return FenceWaitState(glClientWaitSync(sl.fence, timeoutNs ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeoutNs));
+    }
+    // (#3040) A slot whose fence failed (glFenceSync returned 0, wait failed): release fence and readback ring,
+    // finish the batch on the CPU (the density-mismatch fallback), turn the GPU path off; streaming continues.
+    void FinishOnCpu(Slot& sl) {
+        if (sl.fence) glDeleteSync(sl.fence);
+        sl.fence = nullptr;
+        LOG_WARN("TerrainGpu", "GPU density fence failed: density blocks back on the CPU\n");
+        S.disabled = true;
+        if (sl.rb >= 0) { ring[sl.rb].busy.store(false); sl.rb = -1; }
+        for (GpuBlockJob& j : sl.jobs) {
+            if (!j.done) continue; // a TerrainGpu_SampleBlock job: the caller samples on the CPU
+            if (j.wanted && !j.wanted()) continue;
+            const size_t n = (size_t)j.block.E * j.block.E * j.block.E;
+            auto cpu = std::make_shared<std::vector<float>>(n);
+            j.field->sampleBlock(j.block.origin, j.block.stride, j.block.E, j.block.footprint, j.grid, cpu->data());
+            j.done(std::shared_ptr<const float>(cpu, cpu->data()), 0);
+        }
+        sl.jobs.clear();
+        sl.outOffset.clear();
+    }
 }
 
 bool TerrainGpu_Available() { return Init() && !S.disabled; }
@@ -477,3 +506,19 @@ void TerrainGpu_Unload() {
     // both resident a third load ran the machine out of memory. One wait behind the loading screen.
     glFinish();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(TerrainGpuFence, WaitStateMapsDriverResults) {
+    EXPECT_EQ(FenceWaitState(GL_ALREADY_SIGNALED), 1);
+    EXPECT_EQ(FenceWaitState(GL_CONDITION_SATISFIED), 1);
+    EXPECT_EQ(FenceWaitState(GL_TIMEOUT_EXPIRED), 0);
+    EXPECT_EQ(FenceWaitState(GL_WAIT_FAILED), -1);
+    EXPECT_EQ(FenceWaitState(0), 0); // unknown: pending, not failed
+}
+TEST(TerrainGpuFence, WaitSyncWithoutFenceFails) {
+    Slot sl; // fence == nullptr: no GL call
+    EXPECT_EQ(WaitSync(sl, 0), -1);
+    EXPECT_EQ(WaitSync(sl, 1000000000ull), -1);
+}
+#endif
