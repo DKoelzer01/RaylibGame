@@ -1010,6 +1010,23 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                     }
                     std::printf("\n");
                 }
+                // SWE_G_COLS=i,j;i,j...: those columns' cells too (f, support, head, velocity)
+                if (const char* cs = std::getenv("SWE_G_COLS"))
+                    for (const char* q = cs; *q;) {
+                        const int ci = std::atoi(q); while (*q && *q != ',') ++q; if (*q) ++q;
+                        const int cj = std::atoi(q); while (*q && *q != ';') ++q; if (*q) ++q;
+                        const int b = h->boxAt(ci, cj);
+                        if (b < 0) { std::printf("   (%d, %d) 2D: h %d surf %lld\n", ci, cj, h->g.depthUm(ci, cj), (long long)h->g.surfaceUm(ci, cj)); continue; }
+                        const Cells& cc = *h->cells(b);
+                        const int li = ci - h->boxX(b), lj = cj - h->boxY(b);
+                        std::printf("   (%d, %d):", ci, cj);
+                        for (int k = 0; k < cc.nz(); ++k)
+                            if (!cc.solid(li, lj, k))
+                                std::printf(" k%d f %d s%d H %lld v %.3f %.3f %.3f;", k, cc.fillUm(li, lj, k), (int)cc.supported(li, lj, k),
+                                            (long long)cc.headUm(li, lj, k), cc.velE9(li, lj, k, 0) * 1e-9, cc.velE9(li, lj, k, 1) * 1e-9,
+                                            cc.velE9(li, lj, k, 2) * 1e-9);
+                        std::printf("\n");
+                    }
                 for (int b = 0; b < h->boxCount(); ++b) {
                     const Cells& cc = *h->cells(b);
                     const int ci = cc.nx() / 2, cj = cc.ny() - 1;
