@@ -441,9 +441,6 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
     const LlmLayer& layer = m.layers[l];
 
-    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
-    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
-
     // Buffers allocated once for the sequence. dkAcc/dvAcc accumulate every query's gradient for each cached row.
     std::vector<float> dkAcc(static_cast<size_t>(T) * kvDim, 0.0f);
     std::vector<float> dvAcc(static_cast<size_t>(T) * kvDim, 0.0f);
@@ -492,6 +489,9 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 
         for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
 
+        // Per-head QK-norm backward (forward 204-210): dq holds post-RoPE grads; undo the norm against the cached pre-norm rows, in place (safe), dw=nullptr (norms frozen).
+        if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainRmsNormGrad(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D, dq.data() + i * D, nullptr); }
+
         float* dxnt = dxn.data() + static_cast<size_t>(t) * H;
         {
             const LlmTrainMat& m0 = st.layers[l][0];
@@ -505,6 +505,7 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     // Pass 2: undo RoPE on every cached K row, then propagate both K and V adapter gradients into dxn.
     for (uint32_t p = 0; p < T; ++p) {
         for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
+        if (!layer.kNorm.empty()) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainRmsNormGrad(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, nullptr); }
         for (uint32_t s = 1; s <= 2; ++s) {
             float* row = (s == 1 ? dkAcc.data() : dvAcc.data()) + static_cast<size_t>(p) * kvDim;
             std::vector<float> dz(H, 0.0f);
@@ -533,8 +534,7 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 // hOut[t]. Then the layer loop down to l = 0: TrainFfnHalfBackward per position, then ONE TrainAttnSeqBackward
 // per layer over all positions; the attn half's dx becomes layer l-1's dIn, and l = 0's dIn (w.r.t. the
 // embeddings) is dropped. Only LoRA slot grads are accumulated; the caller pre-sizes
-// grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when any layer carries
-// qNorm/kNorm (TrainAttnSeqBackward has no backward path for those, so every layer is checked up front), or when
+// grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when
 // the model has no layers, or a masked position's next token lies outside [0, vocab): a negative target wraps
 // to a huge uint32_t, so negatives are rejected too. N == 0 returns true with grads untouched.
 bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads) {
@@ -542,9 +542,6 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
     const uint32_t T = static_cast<uint32_t>(tokens.size());
     const uint32_t H = m.hidden;
     const uint32_t V = m.vocab;
-    for (uint32_t l = 0; l < m.nLayers; ++l) {
-        if (!m.layers[l].qNorm.empty() || !m.layers[l].kNorm.empty()) return false;
-    }
     uint32_t N = 0;
     for (uint32_t t = 0; t < T; ++t) {
         if (mask[t] != 0 && t + 1 < T) ++N;
@@ -588,7 +585,6 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
         }
         std::fill(dNext.begin(), dNext.end(), 0.0f);
         const float* hIn = (l == 0) ? c.emb.data() : c.layers[l - 1].hOut.data();
-        // Cannot fail here: TrainAttnSeqBackward only refuses on qNorm/kNorm, checked for every layer up front.
         if (!TrainAttnSeqBackward(m, st, l, lc, hIn, dhAttn.data(), dNext.data(), grads)) return false;
         dIn.swap(dNext);
     }
@@ -680,9 +676,6 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
     const LlmLayer& layer = m.layers[l];
 
-    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
-    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
-
     // Output projection plus the residual add: dO scales with residScale; the slot-3 adapter and layer.o share dAO.
     std::vector<float> dO(H);
     for (uint32_t i = 0; i < H; ++i) dO[i] = m.residScale * dhOut[i];
@@ -730,6 +723,10 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
         for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dk.data() + p * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
     }
     for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
+
+    // Per-head QK-norm backward (forward 204-210): dq holds post-RoPE grads; undo the norm against the cached pre-norm rows, in place (safe), dw=nullptr (norms frozen).
+    if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainRmsNormGrad(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D, dq.data() + i * D, nullptr); }
+    if (!layer.kNorm.empty()) { for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainRmsNormGrad(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dk.data() + static_cast<size_t>(p) * kvDim + i * D, dk.data() + static_cast<size_t>(p) * kvDim + i * D, nullptr); } }
 
     // The three q/k/v slots all read the same position-t normed row; rows p<t feed position p's own backward call.
     const float* pXn = lc.xn.data() + t * H;
@@ -1781,6 +1778,48 @@ TEST(LlmTrain, BackwardRejectsBadMask) {
         EXPECT_FALSE(Llm_TrainBackward(model, st, tokens3, cache, mask, &grads));
         untouched();
     }
+}
+
+TEST(LlmTrain, QNormBackwardAccepted) {
+    // Same fixture as BackwardRejectsBadMask: the synthetic model, trainer rank 2, every B left at zero.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // Layer 0 carries q/k norms, so the backward must run the per-head norm path instead of refusing.
+    model.layers[0].qNorm.assign(model.headDim, 0.0f);
+    model.layers[0].kNorm.assign(model.headDim, 0.0f);
+    for (uint32_t d = 0; d < model.headDim; ++d) {
+        model.layers[0].qNorm[d] = 1.0f + 0.1f * static_cast<float>(d);
+        model.layers[0].kNorm[d] = 1.0f - 0.05f * static_cast<float>(d);
+    }
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    const std::vector<uint8_t> mask = {1, 1, 1};
+    ASSERT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+
+    // The q path still reaches the slot-0 adapter gradient with every B at zero, so slot 0's gb is nonzero somewhere.
+    bool any = false;
+    for (size_t i = 0; i < grads.layers[0][0].gb.size(); ++i) {
+        if (grads.layers[0][0].gb[i] != 0.0f) any = true;
+    }
+    EXPECT_TRUE(any);
 }
 
 TEST(LlmTrain, BackwardFiniteDiffEndToEnd) {
