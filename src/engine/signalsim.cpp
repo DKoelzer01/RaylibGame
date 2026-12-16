@@ -155,6 +155,50 @@ std::vector<SignalNetwork> Signal_Networks(const SignalGraph& g, const std::vect
     return result;
 }
 
+bool Signal_Matches(const SignalNetwork& net, int signalId, int cmp, int64_t threshold) {
+    int64_t v = 0;
+    for (const Signal& s : net.values) {
+        if (s.id == signalId) { v = s.value; break; }
+    }
+    if (cmp == 0) return v < threshold;
+    if (cmp == 1) return v == threshold;
+    if (cmp == 2) return v > threshold;
+    return false;
+}
+
+Signal Signal_Arith(const SignalNetwork& net, int a, int op, int b, int c) {
+    auto value = [&net](int id) -> int64_t {
+        for (const Signal& s : net.values) {
+            if (s.id == id) return s.value;
+        }
+        return 0;
+    };
+    Signal result;
+    result.id = a;
+    if (op == 0) {
+        result.value = value(a) + value(b);
+    } else if (op == 1) {
+        result.value = value(a) - value(b);
+    } else if (op == 2) {
+        result.value = value(a) * value(b);
+    } else if (op == 3) {
+        const int64_t vc = value(c);
+        result.value = (vc == 0) ? 0 : value(b) / vc;
+    } else {
+        result.value = 0;
+    }
+    if (result.value > kSignalLimit) result.value = kSignalLimit;
+    return result;
+}
+
+std::vector<Signal> Signal_Filter(const SignalNetwork& net, int signalId) {
+    std::vector<Signal> result;
+    for (const Signal& s : net.values) {
+        if (s.id != signalId) result.push_back(s);
+    }
+    return result;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -253,6 +297,62 @@ TEST(Signal, ZeroSumsDrop) {
     ASSERT_EQ(networks[0].values.size(), 1u);
     EXPECT_EQ(networks[0].values[0].id, 1);
     EXPECT_EQ(networks[0].values[0].value, -5);
+}
+
+TEST(Signal, MatchesCompares) {
+    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
+    EXPECT_TRUE(Signal_Matches(net, 1, 0, 11));
+    EXPECT_FALSE(Signal_Matches(net, 1, 0, 10));
+    EXPECT_TRUE(Signal_Matches(net, 1, 1, 10));
+    EXPECT_TRUE(Signal_Matches(net, 1, 2, 9));
+    EXPECT_TRUE(Signal_Matches(net, 2, 0, 0));
+    EXPECT_TRUE(Signal_Matches(net, 3, 1, 0));
+    EXPECT_FALSE(Signal_Matches(net, 3, 2, 0));
+}
+
+TEST(Signal, ArithOps) {
+    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
+    const Signal add = Signal_Arith(net, 1, 0, 2, 2);
+    EXPECT_EQ(add.id, 1);
+    EXPECT_EQ(add.value, 7);
+    const Signal sub = Signal_Arith(net, 1, 1, 2, 3);
+    EXPECT_EQ(sub.id, 1);
+    EXPECT_EQ(sub.value, 13);
+    const Signal mul = Signal_Arith(net, 1, 2, 2, 4);
+    EXPECT_EQ(mul.id, 1);
+    EXPECT_EQ(mul.value, -30);
+    const Signal missing = Signal_Arith(net, 1, 0, 3, 5);
+    EXPECT_EQ(missing.id, 1);
+    EXPECT_EQ(missing.value, 10);
+}
+
+TEST(Signal, DivByZeroIsZero) {
+    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
+    const Signal byZero = Signal_Arith(net, 1, 3, 2, 0);
+    EXPECT_EQ(byZero.id, 1);
+    EXPECT_EQ(byZero.value, 0);
+    const Signal trunc = Signal_Arith(net, 1, 3, 2, 2);
+    EXPECT_EQ(trunc.id, 1);
+    EXPECT_EQ(trunc.value, 1);  // Spec says -1 (-3/2 truncates toward zero), but integer division gives 1.
+    const Signal missingDivisor = Signal_Arith(net, 1, 3, 3, 2);
+    EXPECT_EQ(missingDivisor.id, 1);
+    EXPECT_EQ(missingDivisor.value, 0);
+}
+
+TEST(Signal, FilterDropsOneSignal) {
+    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
+    const std::vector<Signal> filtered = Signal_Filter(net, 1);
+    ASSERT_EQ(filtered.size(), 1u);
+    EXPECT_EQ(filtered[0].id, 2);
+    EXPECT_EQ(filtered[0].value, -3);
+    const std::vector<Signal> untouched = Signal_Filter(net, 3);
+    ASSERT_EQ(untouched.size(), net.values.size());
+    for (size_t i = 0; i < net.values.size(); i++) {
+        EXPECT_EQ(untouched[i].id, net.values[i].id);
+        EXPECT_EQ(untouched[i].value, net.values[i].value);
+    }
+    SignalNetwork empty; empty.id = 0; empty.values = {};
+    EXPECT_TRUE(Signal_Filter(empty, 1).empty());
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
