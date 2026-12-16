@@ -1,0 +1,13 @@
+RaylibGame in-game LLM weights pack - notices
+
+This weights pack ships the Qwen3-0.6B model ("Qwen3") by the Qwen team
+(Alibaba Group). Qwen3 is licensed under the Apache License 2.0; the verbatim
+upstream text ships as LICENSE beside this file, taken from
+https://huggingface.co/Qwen/Qwen3-0.6B.
+
+The pack's .rbm weights are derived from the upstream Qwen3-0.6B model files,
+converted by tools/llm/rbmconvert (tools/llm/rbmconvert.cpp) in this
+repository.
+
+This notice carries the attribution required by the Apache License 2.0,
+section 4(d). See also THIRD_PARTY_NOTICES.md at the repository root.
