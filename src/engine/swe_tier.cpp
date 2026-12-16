@@ -1153,8 +1153,8 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 // flat bed is a held 3D box (columns 20..39: the drop's tiles and their halo), the west half 2D with a bump of bumpUm on
 // its 4 westmost columns. The bump runs as a seiche (about 10 s; with 5 cm +-5 to 10 mm in each half's mean level, as in
 // an all-2D lake), so the box's mean level is read averaged over 20 s, and over the last 60 s. Before the fix in
-// Cells::passFaces (side ports took inflow at their own remembered velocity) the box pumped itself up through the seam:
-// 5.205 -> 5.326 m in 90 s with the 5 cm bump.
+// Cells::passFaces (drowned side ports took inflow at their own remembered velocity) the box pumped itself up through
+// the seam: 5.205 -> 5.326 m in 90 s with the 5 cm bump (mean over the last 60 s 122 mm over the level, |vz| 0.71 m/s).
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
     bool held = true;                                   // one box over columns 20..39 at every sample
@@ -1207,7 +1207,8 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
 }
 
 TEST(SweHybrid, SeamLakeHoldsLevel) {
-    // A lake at rest, disturbed by 5 mm: the box holds the level within 1 mm all along, and is still.
+    // A lake at rest, disturbed by 5 mm: the box holds the level within 1 mm all along, and is still. (0.22 mm; the old
+    // port passed this too, 0.73 mm: the pump needs a larger wobble to start. The 5 cm check below is the one it fails.)
     const SeamLakeResult r = SeamLake(5000, 120, nullptr, false);
     std::printf("[ tier ] seam lake 5.2 m, 5 mm bump, 120 s: box level (20 s mean) off by at most %.3f mm, %.3f mm over the "
                 "last 60 s, max |vz| %.4f m/s over the last 60 s\n", r.worstAvg * 1e3, r.lateAvg * 1e3, r.vz);
@@ -1216,8 +1217,8 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
     EXPECT_LT(r.vz, 0.01) << "at rest: |vz| under 1 cm/s";
     EXPECT_EQ(r.mass, 0);
     // The pump's repro, a 5 cm bump: the seiche settles to the lake's level (the box's mean over the last 60 s within
-    // 1 mm; it was 121 mm above it at 90 s). Not gated: while the seiche is large (20-40 s) the box's 20 s mean stands
-    // up to 6.3 mm over the level (an all-2D lake: 0.65 mm), and |vz| reaches 1 cm/s.
+    // 1 mm: 0.07 mm, was 122 mm). Not gated: while the seiche is large (20-40 s) the box's 20 s mean stands up to 5.8 mm
+    // over the level (an all-2D lake: 0.65 mm); |vz| is 1.4 cm/s at 20 s and 3 mm/s over the last 60 s.
     const SeamLakeResult b = SeamLake(50000, 120, nullptr, true);
     std::printf("[ tier ] seam lake 5.2 m, 5 cm bump, 120 s: box level (20 s mean) off by at most %.3f mm, %.3f mm over the "
                 "last 60 s, max |vz| %.4f m/s over the last 60 s\n", b.worstAvg * 1e3, b.lateAvg * 1e3, b.vz);
