@@ -1674,3 +1674,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   order, and the PC and server hashes are compared once the PC is back. A difference is a bug, fixed before any
   multiplayer use of IPBF.
 - **Next:** the swe3d vertical-stability fix (deep open 3D columns drift), before the scene G seam.
+
+## Local workers and the `high-impact` label (user, 2026-12-16)
+
+- Local-model workers (lanes coordinator-23..26) stay off hard topics. The GitHub label `high-impact` is the boundary:
+  an issue with it, or a task under an epic with it, stays with the topic's own Claude lane.
+- Workers are reassigned dynamically by Infra's queue (`lanes/autoassign.py`, at session breaks) to topics with queued
+  eligible tasks; a topic with high-impact work is shared (the worker takes the ordinary tasks).
+- First set tagged: #4176, #4210, #4220, #3104, #3089, #3146, #3181, #1262, #1412, #2833. Sliceable epics stay open to
+  workers: #3907, #3774, #1695, #3808.
+- The Planner does high-level planning (epics, priorities, tagging); per-draft checks are `local-review.py`'s.
