@@ -367,7 +367,7 @@ void Cells::passHeads(int j) {
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
-            hsAbove = hs;
+            hsAbove = (xv & 8) && aboveConn && fc < cap && fc > 0 && hs != z + fc ? H[c] : hs;
         }
     }
 }
@@ -377,6 +377,7 @@ void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const i128 tDen = (i128)kE9 * cap;
+    static const int xvF = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
     static const int pvF = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
     const int64_t kFricF = 981ll * cfg.manningE4 * cfg.manningE4;
 
@@ -420,6 +421,8 @@ void Cells::passFaces(int j) {
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
         if (f[b] >= cap || f[t] == 0) return RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
+        if (xvF & 2) return std::max<int64_t>(RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap),
+                                              RoundDiv((i128)kG * (Hs[b] - H[t]) * dt, cap) - kG * dt); // PROBE
         const int64_t d = cap - f[b], tb = ten[b];
         return RoundDiv((i128)kG * dt * ((i128)(tb - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tb * cap);
     };
@@ -750,6 +753,7 @@ void Cells::passLimit(int j) {
 
 // Pass 5 (row j's cells): continuity and momentum from the six faces; the row's CFL speed.
 void Cells::passCells(int j) {
+    static const int xvC = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0;
@@ -778,6 +782,11 @@ void Cells::passCells(int j) {
             }
             if (fc > 0) {
                 int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                if ((xvC & 16) && sup[c] && fc >= cap - ten[c]) {   // PROBE: slot stiffness limit, 3D odd-even mode
+                    const int64_t z = floorUm(k), D = std::max<int64_t>(0, Hs[c] - z - cap);
+                    const int64_t S = std::max<int64_t>(K, 1 + D / std::max<int32_t>(1, ten[c]));
+                    d = std::max<int64_t>(d, S * cap * 19 / 10);
+                }
                 int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
                 smax = std::max(smax, s);
             }
@@ -1378,16 +1387,16 @@ DeepLakeResult DeepLake(JobSystem* js, int seconds) {
 
 // PROBE (temporary): stability map, lake depth x fixed substep
 TEST(Swe3Probe, DepthDt) {
-    const int secs = std::getenv("SWE_SECS") ? std::atoi(std::getenv("SWE_SECS")) : 120;
-    for (int64_t lvl : { 5200000ll, 6200000ll, 7200000ll, 10200000ll })
-        for (int dt : { 0, 8000, 12500 }) {
+    const int secs = std::getenv("SWE_SECS") ? std::atoi(std::getenv("SWE_SECS")) : 60;
+    for (int64_t lvl : { 5200000ll, 7200000ll, 10200000ll })
+        for (int dt : { 0, 8000 }) {
             Config3 cf = C3(20, 12, 12);
             if (std::getenv("SWE_PT")) cf.tensionPermille = std::atoi(std::getenv("SWE_PT"));
             Cells c(cf);
             c.fillToLevelUm(lvl);
             for (int j = 0; j < 12; ++j)
                 for (int i = 0; i < 2; ++i) { int k = (int)(lvl / 1000000); c.setFillUm(i, j, k, c.fillUm(i, j, k) + 50000); }
-            double vz = 0, dev = 0, vzMax = 0, worstMean = 0; int64_t minDt = INT64_MAX;
+            double vz = 0, dev = 0, vzMax = 0, worstMean = 0; int64_t minDt = INT64_MAX; int onset = -1;
             for (int s = 1; s <= secs * 40; ++s) {
                 if (dt == 0) { minDt = std::min<int64_t>(minDt, c.cflLimitUs()); c.step(25000); }
                 else for (int64_t r = 25000; r > 0; r -= dt) c.substep(std::min<int64_t>(r, dt));
@@ -1406,9 +1415,10 @@ TEST(Swe3Probe, DepthDt) {
                     }
                 worstMean = std::max(worstMean, std::fabs(mean - (lvl + 50000 / 10) * 1e-6));
                 vzMax = std::max(vzMax, vz);
+                if (onset < 0 && vz > 0.05) onset = s / 40;
             }
-            std::printf("[ probe ] lake %.1f m dt %s %5d us: worst mean %.2f mm, end worst col %.4f m, |vz| end %.4f max %.4f\n",
-                        lvl * 1e-6, dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, worstMean * 1e3, dev, vz, vzMax);
+            std::printf("[ probe ] lake %.1f m dt %s %5d us: worst mean %.2f mm, end worst col %.4f m, |vz| end %.4f max %.4f, onset %d s\n",
+                        lvl * 1e-6, dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, worstMean * 1e3, dev, vz, vzMax, onset);
         }
 }
 
