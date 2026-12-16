@@ -15,6 +15,7 @@ struct LlmTrainGrad { std::vector<float> ga, gb; };
 struct LlmTrainLayerCache {
     std::vector<float> xn, xf;    // [T*hidden] attn-norm output (q/k/v input) and ffn-norm output (gate/up input)
     std::vector<float> q, k, v;   // [T*nHeads*headDim], [T*kvDim], [T*kvDim]; q and k AFTER RoPE, v raw
+    std::vector<float> qPre, kPre;  // [T*nHeads*headDim], [T*kvDim]: q/k after projection+bias, BEFORE the per-head QK norm; empty when the layer has no qNorm/kNorm
     std::vector<float> s;         // [T*nHeads*(T+1)] softmax probs; (t,hq) row at (t*nHeads+hq)*(T+1), entries 0..t used
     std::vector<float> attnOut;   // [T*nHeads*headDim]
     std::vector<float> hAttn;     // [T*hidden] residual h after the attn add
