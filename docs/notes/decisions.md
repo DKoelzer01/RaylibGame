@@ -1688,3 +1688,5 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   2026-12-16 ~19:15Z).
 - A Claude budget hold applies to Claude sessions only; local workers (PC, no Claude budget) are not under it. Water's
   parked non-S0 work is open to local workers; the Water Claude lane stays on S0 (user, 2026-12-16 ~19:20Z).
+- Workers may serve paused topics. A topic's PAUSE file still stops its own Claude lane, so that topic's high-impact
+  tasks wait for the lane (user, 2026-12-16 ~19:25Z).
