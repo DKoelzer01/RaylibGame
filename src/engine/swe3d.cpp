@@ -352,7 +352,7 @@ void Cells::passHeads(int j) {
                 hs = hsAbove;
                 int64_t d = cap - fc;
                 static const int pv = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
-                if (pv == 1 && (hs - z - cap) + tension > K * tension) H[c] = hs - K * d;
+                if ((pv & 1) && (hs - z - cap) + tension > K * tension) H[c] = hs - K * d;
                 else
                 H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (tension - d), tension);
             }
@@ -370,6 +370,8 @@ void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const i128 tDen = (i128)kE9 * cap;
+    static const int pvF = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
+    const int64_t kFricF = 981ll * cfg.manningE4 * cfg.manningE4;
 
     // An interior face between open cells b (behind) and c (ahead) along axis a with force acc: the donor is the side
     // the mass-weighted mean velocity (plus the force) comes from; it sends its water at its own velocity plus the force.
@@ -452,6 +454,10 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension) cIn = -cOut;  // drowned: as an interior face
+        else if (pvF & 2 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
+            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
+            cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
+        }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
