@@ -2441,6 +2441,9 @@ void takeColFlow(Brick* br, const uint32_t* fp) {
     ++br->winColN;
 }
 
+// glClientWaitSync result -> true only when the copy is done. (#4569, mirrors terraingpu.cpp's FenceWaitState).
+static bool RbWaitDone(GLenum r) { return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED; }
+
 // 1. of GpuTick: the results of the last dispatch - which bricks changed (and want neighbours), then their cells. Also right
 // after the dispatch in lockstep (#680: a tick's commands then meet the state the GPU is about to step, as on the CPU).
 void GpuReadback() {
@@ -2455,12 +2458,15 @@ void GpuReadback() {
         if (G.asyncRb && G.rbFence) {
             // Wait again until the copy is done (#1679): skipping this readback is not safe, GpuTick dispatches next and
             // overwrites lastList, the fence and the mapped buffer, so these results would be lost. A failed wait (a broken
-            // fence) drops to the download path below instead of reading a buffer the copy may not have filled.
-            GLenum waited;
-            do waited = glClientWaitSync((GLsync)G.rbFence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); // 100 ms a try
-            while (waited == GL_TIMEOUT_EXPIRED);
+            // fence) drops to the download path below instead of reading a buffer the copy may not have filled. The wait is
+            // bounded at 10 tries x 100 ms; a timed-out wait is failed. (#4569)
+            GLenum waited = GL_WAIT_FAILED;
+            for (int tries = 0; tries < 10; ++tries) { // (#4569) at most 10 x 100 ms: a stuck fence must not hang the fluid tick
+                waited = glClientWaitSync((GLsync)G.rbFence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); // 100 ms a try
+                if (RbWaitDone(waited) || waited == GL_WAIT_FAILED) break;
+            }
             glDeleteSync((GLsync)G.rbFence); G.rbFence = nullptr;
-            mapped = waited != GL_WAIT_FAILED;
+            mapped = RbWaitDone(waited); // (#4569) timed out or failed: the download path below
         }
         if (mapped) {
             flags = (const unsigned*)G.rbPtr;
@@ -2830,7 +2836,8 @@ void GpuTick(int n) {
         G.rbFlagsBytes = flagsBytes;
         G.rbSinkAt = flagsBytes + packedBytes; G.rbSinkBytes = sinkBytes;
         G.rbFlowAt = flagsBytes + packedBytes + sinkBytes; G.rbFlowBytes = flowBytes;
-        G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); // (#4569) null: GpuReadback then takes the download path
+        if (!G.rbFence) LOG_WARN("Fluid", "glFenceSync failed: this dispatch's readback uses the synchronous download\n");
         glFlush();
     } else if (G.realFlow) {
         // Synchronous readback (lockstep, #3417): the current is packed now and downloaded with the cells in GpuReadback.
@@ -5447,6 +5454,13 @@ struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n,
         world.objects.push_back(std::unique_ptr<Object>(b)); body = b;
     }
 };
+}
+TEST(FluidReadbackFence, WaitDoneOnlyWhenSignalled) {
+    EXPECT_TRUE(RbWaitDone(GL_ALREADY_SIGNALED));
+    EXPECT_TRUE(RbWaitDone(GL_CONDITION_SATISFIED));
+    EXPECT_FALSE(RbWaitDone(GL_TIMEOUT_EXPIRED)); // (#4569) timed out: failed, download path
+    EXPECT_FALSE(RbWaitDone(GL_WAIT_FAILED));
+    EXPECT_FALSE(RbWaitDone(0)); // unknown: not done
 }
 TEST(SnapSolid, CountsIteratesAndComparesWholePlot) {
     SnapSolid s; // (#3564) two sections: {0,0,0} holds two cells, {1,0,0} one
