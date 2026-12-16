@@ -1157,17 +1157,19 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 // the seam: 5.205 -> 5.326 m in 90 s with the 5 cm bump (mean over the last 60 s 122 mm over the level, |vz| 0.71 m/s).
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
+    int crossings = 0;                                  // ticks the 2D surface next to the seam crossed 5.0 m (a cell top)
+    double worstBox = 0, vzStep = 0;                    // worst 1 s box mean off the level; worst tick-to-tick change of |vz| max (m/s)
     bool held = true;                                   // one box over columns 20..39 at every sample
     int64_t mass = 0;
     uint64_t hash = 0;
 };
-SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose) {
+SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose, int64_t levelUm = 5200000,
+                        bool stepStats = false) {
     Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
     h->setJobs(js);
-    const int64_t levelUm = 5200000;
     for (int j = 0; j < 30; ++j)
         for (int i = 0; i < 40; ++i) h->setDepthUm(i, j, (int32_t)(levelUm + (i < 4 ? bumpUm : 0)));
     h->evaluate();
@@ -1177,8 +1179,21 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
     std::vector<double> box;                                      // the box's mean level, every second
     double lateSum = 0;
     int lateN = 0;
+    int64_t vzPrev = 0;
+    bool over = false;
     for (int s = 1; s <= seconds; ++s) {
-        for (int q = 0; q < 40; ++q) h->tick();
+        for (int q = 0; q < 40; ++q) {
+            h->tick();
+            if (!stepStats) continue;
+            int64_t vt = 0;
+            for (int j = 0; j < 30; ++j)
+                for (int i = 20; i < 40; ++i) vt = std::max<int64_t>(vt, h->probe(i, j).vzMaxMmS);
+            if (s > 1 || q > 0) r.vzStep = std::max(r.vzStep, std::fabs((double)(vt - vzPrev)) * 1e-3);
+            vzPrev = vt;
+            const bool o = h->probe(19, 15).surfUm() >= 5000000;
+            if ((s > 1 || q > 0) && o != over) ++r.crossings;
+            over = o;
+        }
         double v3 = 0; int n3 = 0; int64_t vz = 0;
         for (int j = 0; j < 30; ++j)
             for (int i = 0; i < 40; ++i)
@@ -1189,6 +1204,7 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
                 }
         r.held = r.held && n3 == 600 && h->boxCount() == 1;
         box.push_back(n3 ? v3 / n3 : 0);
+        if (stepStats) r.worstBox = std::max(r.worstBox, std::fabs(box.back() - level));
         if (s >= 20) {
             double avg = 0;
             for (int q = s - 20; q < s; ++q) avg += box[(size_t)q];
@@ -1229,6 +1245,27 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
     const uint64_t h1 = SeamLake(50000, 20, nullptr, false).hash;
     EXPECT_EQ(SeamLake(50000, 20, &js4, false).hash, h1) << "4 threads";
     EXPECT_EQ(SeamLake(50000, 20, &js8, false).hash, h1) << "8 threads";
+}
+
+// Gate (#4176 S0, #4541): a lake whose level stands at a cell top (5.0 m: the top of layer 4 in 1 m cells), disturbed by
+// a 3 cm bump: the 2D head at the seam crosses the side ports' drowned threshold (2D head over the cell top, the cell
+// full to its suction limit) again and again. A port blends its inflow speed across the threshold (passFaces `port`),
+// so the crossing is no switch between the remembered free-surface speed and the drowned one: the box's 1 s mean level
+// stays within 2 mm, and the max |vz| in the box changes by less than 2 cm/s from one tick to the next. Before the
+// blend: box 37-63 mm off, |vz| steps 0.07-0.5 m/s. Mass exact; the same hash on 1, 4 and 8 threads.
+TEST(SweHybrid, SeamPortToggle) {
+    const SeamLakeResult r = SeamLake(30000, 120, nullptr, false, 5000000, true);
+    std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off by at most %.3f mm, max |vz| "
+                "%.4f m/s, worst tick-to-tick change of |vz| %.4f m/s, %d crossings of the cell top\n", r.worstBox * 1e3,
+                r.vz, r.vzStep, r.crossings);
+    EXPECT_TRUE(r.held);
+    EXPECT_EQ(r.mass, 0);
+    EXPECT_LT(r.worstBox, 0.002) << "the box's level holds within 2 mm";
+    EXPECT_LT(r.vzStep, 0.02) << "no kick: |vz| steps under 2 cm/s per tick";
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = SeamLake(30000, 20, nullptr, false, 5000000).hash;
+    EXPECT_EQ(SeamLake(30000, 20, &js4, false, 5000000).hash, h1) << "4 threads";
+    EXPECT_EQ(SeamLake(30000, 20, &js8, false, 5000000).hash, h1) << "8 threads";
 }
 
 TEST(SweHybrid, HashesOneFourEight) {

@@ -319,15 +319,15 @@ void Cells::substep(int64_t dtUs) {
 void Cells::passHeads(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK;
-    static const int xv = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
     for (int i = 0; i < nx; ++i) {
-        // the suction limit: tension, or deeper under water D / (K - 1), so the underfilled head's slope 1 + D / limit
-        // stays at most K (D = the water above the cell's top in its column, down from the first dry or solid cell)
+        // (#4176 S0 deep water) the suction limit: tension, or deeper under water D / (K - 1) (D = the water above the
+        // cell's top in its column, up to the first dry or solid cell; at most half a cell), so the underfilled head's
+        // slope 1 + D / limit stays at most K: suction is never stiffer than overfill (95 at D = 4.7 m with a fixed 5 cm)
         int64_t w = 0;
         for (int k = nz - 1; k >= 0; --k) {
             size_t c = idx(i, j, k);
             if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
-            ten[c] = (xv & 1) && K > 1 ? (int32_t)std::min<int64_t>(cap / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
+            ten[c] = K > 1 ? (int32_t)std::min<int64_t>(cap / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
             w += f[c];
         }
         for (int k = 0; k < nz; ++k) {
@@ -357,8 +357,8 @@ void Cells::passHeads(int j) {
             if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
             else if (aboveConn && fc >= cap) { hs = hsAbove; H[c] = hs + K * (fc - cap); } // under water, full
             else if (aboveConn) {
-                // under water with a gap of d = cap - f (d <= ten): the head blends from the full column's (d = 0)
-                // to the bare slab's (d = ten, where the water above falls free): continuous at both ends
+                // under water with a gap of d = cap - f (d <= ten): the head goes from the full column's (d = 0) to
+                // the bare slab's (d = ten, where the water above falls free), linearly: continuous at both ends
                 hs = hsAbove;
                 const int64_t d = cap - fc, t = ten[c];
                 H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (t - d), t);
@@ -367,7 +367,7 @@ void Cells::passHeads(int j) {
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
-            hsAbove = (xv & 8) && aboveConn && fc < cap && fc > 0 && hs != z + fc ? H[c] : hs;
+            hsAbove = hs;
         }
     }
 }
@@ -377,7 +377,7 @@ void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const i128 tDen = (i128)kE9 * cap;
-    static const int xvF = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
+    static const int xvF = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 0; // PROBE (32: port blend)
     static const int pvF = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
     const int64_t kFricF = 981ll * cfg.manningE4 * cfg.manningE4;
 
@@ -416,15 +416,18 @@ void Cells::passFaces(int j) {
     };
     auto horizontalAcc = [&](size_t b, size_t c) { return RoundDiv((i128)kG * (H[b] - H[c]) * dt, cap); };
     // t rests on b (sup[t] with b open: b full, or within its suction limit under t's water): pressure; else free
-    // fall. With a gap d in b the support blends to free fall: s = (tension - d) / tension of the full column's
-    // pressure force, (1 - s) of gravity.
+    // fall. (#4176 S0 deep water) An underfilled b pulls the water above with its own head, the head its floor face
+    // pushes with (one pressure per cell: what one face takes from the column the other gives), but its suction never
+    // pulls harder than free fall: g (H_b - H_t) / dx, at least g (Hs_b - H_t) / dx - g. The old law blended the face
+    // above from the full column's force to free fall over the gap (a suction stiffness dx / tension = 20) while the
+    // floor face felt the head's slope (1 + D / tension, 85 at a 5.2 m lake's floor): unequal forces on the two sides
+    // of one cell put momentum into the column, and lakes 6.2 m and deeper blew up at the default 12.5 ms substep
+    // (7.2 m even at 8 ms; Swe3Deep.TenMetreLakeHoldsLevel).
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
-        if (f[b] >= cap || f[t] == 0) return RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
-        if (xvF & 2) return std::max<int64_t>(RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap),
-                                              RoundDiv((i128)kG * (Hs[b] - H[t]) * dt, cap) - kG * dt); // PROBE
-        const int64_t d = cap - f[b], tb = ten[b];
-        return RoundDiv((i128)kG * dt * ((i128)(tb - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tb * cap);
+        const int64_t a = RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
+        if (f[b] >= cap || f[t] == 0) return a;
+        return std::max<int64_t>(a, RoundDiv((i128)kG * (Hs[b] - H[t]) * dt, cap) - kG * dt);
     };
 
     // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
@@ -463,10 +466,20 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pvF & 2 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
-            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
-            cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
+        if (pt.dir != PortDir::Down) {
+            const int64_t B = ten[ci];
+            const i128 W = (i128)B * B;
+            i128 w = e.head >= top && fcell >= cap - ten[ci] ? W : 0;                    // drowned: as an interior face
+            if (xvF & 32) {  // PROBE: blend over a band under the threshold
+                const int64_t wh = Clamp64(e.head - (top - B), 0, B), wf = Clamp64(fcell - (cap - ten[ci] - B), 0, B);
+                w = (i128)wh * wf;
+            }
+            if (w < W && (pvF & 2) && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
+                const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
+                cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
+            }
+            if (w >= W) cIn = -cOut;
+            else if (w > 0) cIn = (int64_t)(((i128)(-cOut) * w + (i128)cIn * (W - w)) / W);
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
@@ -478,7 +491,6 @@ void Cells::passFaces(int j) {
             int64_t sp = std::min(cIn, vmax);
             T = s * TransferUm(sp, dt, wetOut, tDen);
             pt.u = sp;
-            if ((pvF & 4) && !(pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci])) pt.u = std::max<int64_t>(0, sp - accIn / 2); // PROBE
         } else {
             pt.u = 0;
         }
@@ -753,7 +765,6 @@ void Cells::passLimit(int j) {
 
 // Pass 5 (row j's cells): continuity and momentum from the six faces; the row's CFL speed.
 void Cells::passCells(int j) {
-    static const int xvC = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 1; // PROBE
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0;
@@ -782,11 +793,6 @@ void Cells::passCells(int j) {
             }
             if (fc > 0) {
                 int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
-                if ((xvC & 16) && sup[c] && fc >= cap - ten[c]) {   // PROBE: slot stiffness limit, 3D odd-even mode
-                    const int64_t z = floorUm(k), D = std::max<int64_t>(0, Hs[c] - z - cap);
-                    const int64_t S = std::max<int64_t>(K, 1 + D / std::max<int32_t>(1, ten[c]));
-                    d = std::max<int64_t>(d, S * cap * 19 / 10);
-                }
                 int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
                 smax = std::max(smax, s);
             }
@@ -1434,6 +1440,70 @@ TEST(Swe3Deep, LakeHoldsLevel) {
     const uint64_t h1 = DeepLake(nullptr, 20).hash;
     EXPECT_EQ(DeepLake(&js4, 20).hash, h1) << "4 threads";
     EXPECT_EQ(DeepLake(&js8, 20).hash, h1) << "8 threads";
+}
+
+// Gate (#4176 S0 deep water): the suction (underfilled) head is never stiffer than the overfill. Under D of water a
+// cell underfilled by d has a head d * slope under the full column's, slope 1 + D / limit with the suction limit
+// max(tension, D / (K - 1)): at most K at any depth. With a fixed 5 cm limit it was 95 at D = 4.7 m.
+TEST(Swe3Deep, SuctionNoStifferThanOverfill) {
+    for (int64_t D : { 500000ll, 2000000ll, 4700000ll, 9000000ll }) {
+        Cells c(C3(1, 1, 12));
+        const int64_t cap = c.capUm(), lvl = cap + D;
+        c.fillToLevelUm(lvl);
+        c.substep(1);
+        const int64_t full = c.headUm(0, 0, 0), d = 2000;          // 2 mm under full, within any limit
+        Cells u(C3(1, 1, 12));
+        u.fillToLevelUm(lvl);
+        u.setFillUm(0, 0, 0, (int32_t)(cap - d));
+        u.substep(1);
+        const double slope = (double)(full - u.headUm(0, 0, 0)) / d;
+        std::printf("[ swe3 ] suction slope under %.1f m of water: %.1f (K %d)\n", D * 1e-6, slope, Config3{}.slotK);
+        EXPECT_LE(slope, Config3{}.slotK + 0.01) << D;
+        EXPECT_GE(slope, 1.0) << D;
+    }
+}
+
+// Gate (#4176 S0 deep water): a 10 m lake holds at the default substep (step(25000): the CFL's 12.5 ms). 20 x 12
+// columns, 12 layers, level 10.2 m, a 5 cm bump on two rows of columns, 120 s: the mean level (fill up to cap) within
+// 1 mm at every second, every column within 1 mm at the end, |vz| under 1 cm/s, mass exact. Before the momentum-
+// consistent face over an underfilled cell (verticalAcc) and the depth-scaled suction limit, 6.2 m blew up at 12.5 ms,
+// 7.2 m even at 8 ms, and this lake reached the 40 m/s speed cap within 1 s (mean level 1.15 m off).
+TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
+    Cells c(C3(20, 12, 12));
+    const int64_t lvl = 10200000, cap = c.capUm();
+    c.fillToLevelUm(lvl);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 2; ++i) c.setFillUm(i, j, 10, c.fillUm(i, j, 10) + 50000);
+    const double mean0 = (lvl + 50000 / 10) * 1e-6;
+    double worstMean = 0, worstCol = 0, vz = 0;
+    int64_t minLim = INT64_MAX, mass = 0;
+    for (int s = 1; s <= 120 * 40; ++s) {
+        minLim = std::min<int64_t>(minLim, c.cflLimitUs());
+        c.step(25000);
+        mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
+        if (s % 40) continue;
+        double mean = 0;
+        worstCol = 0; vz = 0;
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 20; ++i) {
+                int64_t col = 0;
+                for (int k = 0; k < 12; ++k) {
+                    col += std::min<int64_t>(c.fillUm(i, j, k), cap);
+                    if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                }
+                mean += col * 1e-6 / 240;
+                worstCol = std::max(worstCol, std::fabs(col * 1e-6 - mean0));
+            }
+        worstMean = std::max(worstMean, std::fabs(mean - mean0));
+    }
+    std::printf("[ swe3 ] 10.2 m lake, 120 s at step(25000) (CFL limit at least %lld us): mean level off by at most %.3f mm, "
+                "worst column at the end %.3f mm, |vz| at the end %.5f m/s\n", (long long)minLim, worstMean * 1e3,
+                worstCol * 1e3, vz);
+    EXPECT_GE(minLim, 12500) << "the default substep: 25 ms in two";
+    EXPECT_LT(worstMean, 0.001);
+    EXPECT_LT(worstCol, 0.001);
+    EXPECT_LT(vz, 0.01);
+    EXPECT_EQ(mass, 0);
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every

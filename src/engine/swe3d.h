@@ -20,9 +20,11 @@
 //   overfill is its pressure. The static head is the surface z + f of an open slab, z + cap of a full cell with nothing
 //   on it, and propagates unchanged down a connected column (the overfill does not), so a lake at rest has H equal to
 //   its level everywhere with no overfill, and a capped tunnel below the level holds (level - ceiling) / K in every
-//   cell. Under water a cell may also be underfilled by up to `tension` (suction, negative pressure); its head and
-//   support blend from the full column's (no gap) to a bare slab with the water above in free fall (gap = tension),
-//   continuous at both ends. Unsupported cells count as H = z (no pressure).
+//   cell. Under water a cell may also be underfilled down to its suction limit (suction, negative pressure): `tension`,
+//   or D / (K - 1) under D of water when that is more, so the suction slope 1 + D / limit is never over K. Its head
+//   goes linearly from the full column's (no gap) to a bare slab with the water above in free fall (gap = the limit),
+//   continuous at both ends; the face above it feels that same head, its suction at most free fall. Unsupported cells
+//   count as H = z (no pressure).
 // - Forces per face (velocity change per substep): sideways -g (H_behind - H_ahead) / dx between two cells of a layer;
 //   vertically, where the upper cell rests on the lower, g (H_below - H_above) / dx (= g K (over_below - over_above):
 //   only pressure differences push), else -g (free fall). A cell's velocity change is the mean of its two faces' per
