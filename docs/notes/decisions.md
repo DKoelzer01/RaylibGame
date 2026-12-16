@@ -1684,3 +1684,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - First set tagged: #4176, #4210, #4220, #3104, #3089, #3146, #3181, #1262, #1412, #2833. Sliceable epics stay open to
   workers: #3907, #3774, #1695, #3808.
 - The Planner does high-level planning (epics, priorities, tagging); per-draft checks are `local-review.py`'s.
+- Keep a large queue of ordinary (not high-impact) tasks in every topic lane so the workers stay busy (user,
+  2026-12-16 ~19:15Z).
+- A Claude budget hold applies to Claude sessions only; local workers (PC, no Claude budget) are not under it. Water's
+  parked non-S0 work is open to local workers; the Water Claude lane stays on S0 (user, 2026-12-16 ~19:20Z).
