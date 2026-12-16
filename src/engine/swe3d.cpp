@@ -413,7 +413,17 @@ void Cells::passFaces(int j) {
     };
 
     // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
-    // cell's own velocity plus the force, inflow at the port's own (remembered) velocity plus the force.
+    // cell's own velocity plus the force, inflow at the port's own (remembered) velocity plus the force, except through
+    // a drowned side face (below).
+    // (#4176 S0 seam pump) A side face drowned on both sides (the 2D surface over the cell's top, the cell full down to
+    // its suction limit) takes inflow at the cell's velocity plus the force too, as an interior face whose far side
+    // moves with the cell. The port's memory gathered the whole face force every substep, while outflow had the cell's
+    // velocity (half of it: the mean of its two faces' forces) plus one substep's force; so any wobble of the head
+    // across a drowned face (the deep cells' slot overfill and suction) let more in than out. In a 5.2 m lake whose east
+    // half was a 3D box the box rose 5.205 -> 5.326 m in 90 s and the 2D half sank by as much, |vz| up to 0.6 m/s
+    // (SweHybrid.SeamLakeHoldsLevel). A face with a free surface (the surface layer, a door into a slab or a dry cell)
+    // keeps the memory: the 2D side's approach accelerates the inflow over substeps (with the cell's velocity there
+    // scene G's door and windows stood 25.9 mm over the inside, gate 10 mm).
     auto port = [&](int pi, size_t ci, int k, int32_t& T, int64_t& A) {
         Port& pt = ports[pi];
         const External& e = exts[pt.ext];
@@ -438,6 +448,9 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension) cIn = -cOut;  // drowned: as an interior face
+        // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
+        // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
             T = -s * TransferUm(sp, dt, wetIn, tDen);

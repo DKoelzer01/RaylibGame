@@ -1088,6 +1088,12 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // now holds within 0.1 mm and |vz| 0.15 mm/s, but the seam pump stays (box 5.205 -> 5.326 m at 90 s, 2D -> 5.084 m;
     // with seamMomentum off 5.274 m at 60 s): it is in the lateral port, not the vertical dynamics. Scene G: worst still
     // interval 244.0 mm (instantaneous max 521.4), shortest gap 14.70 s, 8 box changes in 240-400 s.
+    // S0 seam pump pass (swe3d: a drowned side port takes inflow at the cell's velocity; SweHybrid.SeamLakeHoldsLevel):
+    // the lake across the seam holds its level (box over the last 60 s 0.07 mm off, was 122 mm), and the building's box
+    // no longer changes in 240-400 s (0 changes, shortest gap 228.6 s), but the seam step is 298.2 mm (instantaneous
+    // max 393.9): the inside stays low, upstairs 4.964 m against 5.138 m outside (with the cell's velocity on every side
+    // face 96.9 mm, but then the hand G's door and windows stood 25.9 mm, gate 10 mm). So the step here is the inside
+    // not filling to the outside level, not a pump; still a study.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {

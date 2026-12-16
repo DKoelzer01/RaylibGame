@@ -67,7 +67,9 @@
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
 //   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
 //   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
-//   inflow from the 2D side accelerates over substeps like a 2D face does.
+//   inflow from the 2D side accelerates over substeps like a 2D face does; except through a side face drowned on both
+//   sides (2D surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an
+//   interior face (#4176 S0: the port's memory there pumped the 2D side into the box).
 // - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
