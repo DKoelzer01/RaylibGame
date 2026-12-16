@@ -1250,6 +1250,10 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
 // does not jump from one tick to the next.
 TEST(SweHybrid, SeamPortToggleAroundDrownedHasNoKick) {
     const SeamLakeResult r = SeamLake(30000, 120, nullptr, false, 5000000, true);
+    for (int64_t lv : {4980000, 4995000, 5005000, 5020000}) for (int bump : {30000, 10000}) {
+        const SeamLakeResult q = SeamLake(bump, 60, nullptr, false, lv, true);
+        std::printf("PROBE lv %lld bump %d: box %.3f mm vz %.4f step %.4f\n", (long long)lv, bump, q.worstBox * 1e3, q.vz, q.vzStep);
+    }
     std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off by at most %.3f mm, mean %.3f mm over "
                 "the last 60 s, max |vz| %.4f m/s, worst tick-to-tick change of |vz| %.4f m/s\n", r.worstBox * 1e3,
                 r.lateAvg * 1e3, r.vz, r.vzStep);
