@@ -129,6 +129,32 @@ int Signal_NetworkOf(const SignalGraph& g, int node) {
     return g.component[node];
 }
 
+std::vector<SignalNetwork> Signal_Networks(const SignalGraph& g, const std::vector<Signal>& perNode) {
+    std::vector<SignalNetwork> result(g.networks);
+    for (int n = 0; n < g.networks; n++) result[n].id = n;
+
+    // Sum by signal id in node order for deterministic integer totals.
+    std::vector<std::map<int, int64_t>> sums(g.networks);
+    for (size_t node = 0; node < g.nodes.size(); node++) {
+        const int net = g.component[node];
+        if (net < 0 || net >= g.networks || node >= perNode.size()) continue;
+        result[net].nodes.push_back((int)node);
+        const Signal& s = perNode[node];
+        if (s.id != 0) sums[net][s.id] += s.value;
+    }
+
+    for (int n = 0; n < g.networks; n++) {
+        // std::map iterates by signal id ascending; integer sums clamp only at the high limit.
+        for (const auto& kv : sums[n]) {
+            int64_t value = kv.second;
+            if (value > kSignalLimit) value = kSignalLimit;
+            if (value != 0) result[n].values.push_back({ kv.first, value });
+        }
+    }
+
+    return result;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -178,6 +204,55 @@ TEST(Signal, PortHitFindsItsNode) {
     EXPECT_EQ(g.nodes[0].port, 1);
     EXPECT_EQ(Signal_NetworkOf(g, 0), 0);
     EXPECT_EQ(Signal_NetworkOf(g, 99), -1);
+}
+
+TEST(Signal, NetworksSumPerNodeId) {
+    // Runs A and B join at ends one slot apart on the x axis: four nodes in network 0.
+    std::vector<WireRun> runs = {
+        { 0, { {0,0,0}, {8,0,0} } },
+        { 1, { {9,0,0}, {17,0,0} } }
+    };
+    const SignalGraph g = Signal_BuildGraph(runs, {});
+    const std::vector<Signal> perNode = {
+        {1, 5}, {2, 3}, {1, 7}, {3, -4}
+    };
+    const std::vector<SignalNetwork> networks = Signal_Networks(g, perNode);
+    ASSERT_EQ(networks.size(), 1u);
+    EXPECT_EQ(networks[0].id, 0);
+    EXPECT_EQ(networks[0].nodes, (std::vector<int>{0, 1, 2, 3}));
+    ASSERT_EQ(networks[0].values.size(), 3u);
+    EXPECT_EQ(networks[0].values[0].id, 1);
+    EXPECT_EQ(networks[0].values[0].value, 12);
+    EXPECT_EQ(networks[0].values[1].id, 2);
+    EXPECT_EQ(networks[0].values[1].value, 3);
+    EXPECT_EQ(networks[0].values[2].id, 3);
+    EXPECT_EQ(networks[0].values[2].value, -4);
+}
+
+TEST(Signal, SumClampsAtSignalLimit) {
+    std::vector<WireRun> runs = { { 0, { {0,0,0}, {8,0,0} } } };
+    const SignalGraph g = Signal_BuildGraph(runs, {});
+    const std::vector<Signal> perNode = {
+        {1, kSignalLimit}, {1, kSignalLimit}
+    };
+    const std::vector<SignalNetwork> networks = Signal_Networks(g, perNode);
+    ASSERT_EQ(networks.size(), 1u);
+    ASSERT_EQ(networks[0].values.size(), 1u);
+    EXPECT_EQ(networks[0].values[0].id, 1);
+    EXPECT_EQ(networks[0].values[0].value, kSignalLimit);
+}
+
+TEST(Signal, ZeroSumsDrop) {
+    std::vector<WireRun> runs = { { 0, { {0,0,0}, {8,0,0} } } };
+    const SignalGraph g = Signal_BuildGraph(runs, {});
+    const std::vector<Signal> perNode = {
+        {1, 0}, {1, -5}, {2, 0}, {0, 9}
+    };
+    const std::vector<SignalNetwork> networks = Signal_Networks(g, perNode);
+    ASSERT_EQ(networks.size(), 1u);
+    ASSERT_EQ(networks[0].values.size(), 1u);
+    EXPECT_EQ(networks[0].values[0].id, 1);
+    EXPECT_EQ(networks[0].values[0].value, -5);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
