@@ -178,6 +178,7 @@ static std::unique_ptr<Hybrid> AutoG() {                         // the building
     // bottom cell under 5 m of water (overfill jets, airborne water, K1) and kept the whole floodplain 3D
     Config3 c3 = Cfg3(1, 1, 1);
     if (const char* e = std::getenv("SWE_G_SUBUS")) c3.maxSubstepUs = std::atoi(e);   // debug: the box's longest substep
+    if (std::getenv("SWE_G_NOSM")) c3.seamMomentum = false;                              // PROBE
     auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), c3, t, AutoTiers(4));
     for (int j = 13; j < 18; ++j) h->setSourceMm3s(1, j, 6000000000ll);
     h->evaluate();
