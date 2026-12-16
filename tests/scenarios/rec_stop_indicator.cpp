@@ -8,7 +8,7 @@
 #include "scenario.h"
 
 SCENARIO("ui/rec-stop-indicator") {
-    s.tags = { "ui" };
+    s.tags = { "world", "ui" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--record", "rec-stop-indicator", "--frames", "6", "--record-continue" };
     s.step("the recording starts", 60.0, [](ScenarioCtx& c) {
