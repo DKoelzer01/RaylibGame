@@ -98,6 +98,13 @@ SCENARIO("net/ruin-cache") {
         }
         Planetoid* b = Planetoid::findNet(S.body);
         if (!c.check("bob's body on the host", b != nullptr)) return true;
+        // (#3536) 100 m over the spin axis (body-local +Y): a planet's turn carries this point nowhere, so the
+        // host's copy -- frozen where the teleport put it (these clients send no inputs, so the host never steps
+        // it) and at best a frame stale at the check -- stays inside the cache's 4 m reach whatever the frame
+        // time. An equator-side spot drifts ~105 m/s under the still world (#856) and the host refuses "That is
+        // out of reach" on a slow runner. 100 m up keeps the cache rolling as the surface (band 0; the sandbox
+        // ground is kSandboxHeight 50 m over the radius).
+        S.feet = DVec3{ 0.0, (double) b->radius + 100.0, 0.0 };
         if (!b->plots) b->plots = std::make_unique<PlotSet>();
         // (the host's save outlives a run on the runner: a fresh plot each time, at bob's feet now)
         Plot* plot = b->plots->plotFor(feet.toFloat(), 0.0f, true);
