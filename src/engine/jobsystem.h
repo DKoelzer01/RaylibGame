@@ -38,6 +38,7 @@ public:
     long long doneOf(JobTag t) const { return doneBy[(int)t].load(); }
     void setBackgroundFrom(float priority) { backgroundFrom = priority; }
     void clearQueued();                // discard jobs that have not started yet
+    bool quiesce(int maxMs); // (#2833) teardown drain: close, drop queued, wait <= maxMs ms for running
     size_t queued() const;             // waiting in the queue
     int running() const { return active.load(); }
     bool idle() const { return queued() == 0 && running() == 0; }
@@ -69,6 +70,8 @@ private:
     std::atomic<uint64_t> finished{0};
     std::atomic<float> backgroundFrom{3.0e38f};
     std::atomic<long long> queuedBy[(int)JobTag::Count]{}, submittedBy[(int)JobTag::Count]{}, doneBy[(int)JobTag::Count]{};
+    std::atomic<long long> runningBy[(int)JobTag::Count]{}; // per-tag running count: quiesce's timeout log (#2833)
+    bool closed = false; // quiesce() was called: submit() drops jobs after it (#2833)
     uint64_t nextSeq = 0;
     bool stopping = false;
     bool lowPriority = true;           // #387: workers below normal priority (RAYLIBGAME_JOB_PRIORITY=normal: off)

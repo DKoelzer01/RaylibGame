@@ -15293,6 +15293,12 @@ int main(int argc, char** argv)
         Audio_Update();
         PROFILE_FRAME();
     }
+    // (#2833, #1393) Drain the job pool before the scene's scope ends below ("scenes destroyed here"): a worker still
+    // inside a job (tree tiles, ring collect, water rebuild) would sample planetoid fields the scope end frees. Queued
+    // jobs are dropped, new submits ignored, running ones waited for up to 10 s; on timeout the tags still running are
+    // logged and the exit continues. The SaveAndQuit-to-menu path is untouched: unloadWorld keeps the pool open for the
+    // next world.
+    WorldJobs().quiesce(10000);
     Steam_Shutdown(); // (#323)
     LOG_INFO("Main", "main loop ended: %s\n", WindowShouldClose() ? "the window was closed" : "Exit chosen (or a test or server stop)"); // (#1153) a clean exit says so
     Recorder_Shutdown(); // the frames still queued, the GIF and the contact sheet (#375)

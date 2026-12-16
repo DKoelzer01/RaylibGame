@@ -2,6 +2,7 @@
 #include "utils/logger.h"
 #include "utils/cputhreads.h"
 #include <cstdio>
+#include <string>
 
 #include <algorithm>
 #include <cstdlib>
@@ -52,6 +53,7 @@ void JobSystem::submit(float priority, std::function<void()> fn, bool background
     const bool fg = !background && priority < backgroundFrom.load();
     {
         std::lock_guard<std::mutex> lock(mutex);
+        if (closed) return;
         if (fg) ++foreground; // under the lock with the push, so clearQueued's count stays in step
         jobs.push(Job{ priority, nextSeq++, std::move(fn), fg, tag });
         queuedBy[(int)tag]++; submittedBy[(int)tag]++;
@@ -62,6 +64,21 @@ void JobSystem::submit(float priority, std::function<void()> fn, bool background
 void JobSystem::clearQueued() {
     std::lock_guard<std::mutex> lock(mutex);
     while (!jobs.empty()) { if (jobs.top().foreground) --foreground; queuedBy[(int)jobs.top().tag]--; jobs.pop(); }
+}
+
+bool JobSystem::quiesce(int maxMs) {
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        closed = true; // (#2833) nothing new may touch the world being torn down
+        while (!jobs.empty()) { if (jobs.top().foreground) --foreground; queuedBy[(int)jobs.top().tag]--; jobs.pop(); }
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxMs);
+    while (active.load() > 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    if (active.load() == 0) return true;
+    std::string still;
+    for (int t = 0; t < (int)JobTag::Count; ++t) if (runningBy[t].load() > 0) { if (!still.empty()) still += ", "; still += JobTagName((JobTag)t); }
+    LOG_WARN("Jobs", "quiesce: %d job(s) still running after %d ms (%s); the exit continues without them (#2833)\n", active.load(), maxMs, still.c_str());
+    return false;
 }
 
 size_t JobSystem::queued() const {
@@ -86,6 +103,7 @@ void JobSystem::workerLoop() {
             fn = std::move(const_cast<Job&>(jobs.top()).fn);
             fg = jobs.top().foreground;
             tag = jobs.top().tag;
+            runningBy[(int)tag]++;
             queuedBy[(int)tag]--;
             jobs.pop();
             active++; // under the lock, so idle() never sees queued==0 && running==0 mid-handoff
@@ -94,6 +112,7 @@ void JobSystem::workerLoop() {
         ++finished; // before active drops: done + queued + running never dips mid-handoff
         active--;
         doneBy[(int)tag]++;
+        runningBy[(int)tag]--;
         if (fg) --foreground; // after the job, so a job that submits follow-ups keeps the count above zero
     }
 }
@@ -129,6 +148,28 @@ TEST(JobSystem, ParallelPartsWhenHelpersAreDropped) {
     js.clearQueued();
     release = true;
     EXPECT_EQ(runs.load(), 4);
+}
+
+TEST(JobSystem, QuiesceDropsQueuedWaitsInFlightAndCloses) {
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    std::atomic<int> finished{ 0 }, late{ 0 };
+    js.submit(-1.0f, [&] { while (!release.load()) std::this_thread::yield(); ++finished; });
+    js.submit(0.0f, [&] { ++late; });
+    js.submit(0.0f, [&] { ++late; });
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!(js.running() == 1 && js.queued() == 2) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) std::this_thread::yield();
+    ASSERT_EQ(js.running(), 1);
+    ASSERT_EQ(js.queued(), 2u);
+    EXPECT_FALSE(js.quiesce(50)); // in-flight not done: timeout, the two queued dropped
+    EXPECT_EQ(js.queued(), 0u);
+    EXPECT_EQ(late.load(), 0);
+    release = true;
+    EXPECT_TRUE(js.quiesce(5000));
+    EXPECT_EQ(finished.load(), 1);
+    js.submit(0.0f, [&] { ++late; }); // closed: ignored
+    EXPECT_TRUE(js.quiesce(100));
+    EXPECT_EQ(late.load(), 0);
 }
 
 // (#747) Bounded backoff: an already-done predicate returns without yielding; a flag another thread sets after ~2 ms
