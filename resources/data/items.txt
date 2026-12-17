@@ -239,6 +239,7 @@ gas_sensor         | Gas sensor         |  tool | 170,220,120 | Suit module: war
 servo_legs         | Servo legs         |  tool | 150,150,170 | Suit module: +20% walk speed, safer landings.
 grip_boots         | Grip boots         |  tool | 110,90,70   | Suit module: walk up steeper ground.
 food_pouch         | Food pouch         |  tool | 160,120,80  | Suit module: hunger 25% slower.
+pressure_seal_module | Pressure seal module | tool | 210,200,225 | Suit module: rated for vacuum (no vacuum damage).
 # Hoes (plan 2, milestone 14): till soil into farmland (RMB, a brush where you aim; #1085); iron and better till a wide patch at once.
 stone_hoe          | Stone hoe          |  tool | 150,140,120 | Tills soil into farmland where you aim (RMB).
 iron_hoe           | Iron hoe           |  tool | 175,165,155 | Tills a wide patch of farmland at once (RMB).

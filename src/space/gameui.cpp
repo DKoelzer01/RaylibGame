@@ -2718,9 +2718,22 @@ void GameUI_DrawHUD(Scene& world) {
         }
         const char* mode = player.flyMode && terrainTool.creative ? "FLY (F)" : player.grounded ? "WALK" : player.hovering ? "HOVER (H)" : player.gravity >= 0.5f ? "AIR" : "SPACE"; // (#932: fly is creative only)
         line(TextFormat("%s   g %.1f   %.1f m/s", mode, player.gravity, Vector3Length(player.groundVelocity(world))), RAYWHITE);
-        const char* biome = Survival_BiomeName();
-        const bool weather = Weather_Here().kind != WeatherKind::Clear && biome[0];
-        if (biome[0]) { line(weather ? TextFormat("%s   %s", biome, Weather_Name(Weather_Here().kind)) : biome, Fade(RAYWHITE, 0.8f)); }
+        // (#1987) The variant's name at the caption size, its type in parentheses in smaller text behind it; the
+        // weather, when it is on, gets its own line.
+        const char* variant = Survival_VariantLabel();
+        const char* btype = Survival_BiomeTypeLabel();
+        const bool weather = Weather_Here().kind != WeatherKind::Clear && (variant[0] || btype[0]);
+        if (variant[0] && btype[0]) {
+            const int sfs = (int)(12 * GameUI_HudScale());
+            const std::string paren = std::string(" (") + btype + ")";
+            const int vw = MeasureText(variant, lfs), x = w - 20 - vw - 6 - MeasureText(paren.c_str(), sfs);
+            DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
+            DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
+            ly += lfs + 4;
+            if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f)); // (own line only beside a variant)
+        } else if (btype[0]) { // no variant: the type and the weather share the line, as before
+            line(weather ? TextFormat("%s   %s", btype, Weather_Name(Weather_Here().kind)) : btype, Fade(RAYWHITE, 0.8f));
+        }
         if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
             const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
             const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
