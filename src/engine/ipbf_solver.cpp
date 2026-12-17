@@ -247,6 +247,105 @@ Vec3 Solver::project(Vec3 p) const {
     return p;
 }
 
+// (2.8a) cell flags
+namespace {
+constexpr uint8_t kCalm = 1, kHot = 2, kSleep = 4, kDeep = 8, kNearHot = 16;
+}
+
+void Solver::buildCells(int n) {
+    const int X = std::max(1, (int)std::lround(dom_.nx / kRadius)), Y = std::max(1, (int)std::lround(dom_.ny / kRadius)),
+              Z = std::max(1, (int)std::lround(dom_.nz / kRadius));
+    if (X != cx_ || Y != cy_ || Z != cz_ || cellN_.empty()) {
+        cx_ = X; cy_ = Y; cz_ = Z;
+        cellN_.assign((size_t)X * Y * Z, 0);
+        cellF_.assign((size_t)X * Y * Z, 0);
+        occ_.clear();
+    }
+    for (int c : occ_) { cellN_[c] = 0; cellF_[c] = 0; }
+    occ_.clear();
+    pc_.resize(n);
+    forParts(n, [&](int i) {
+        const Vec3 p = x_[i];
+        const int a = std::clamp((int)std::floor(p.x / kRadius), 0, cx_ - 1), b = std::clamp((int)std::floor(p.y / kRadius), 0, cy_ - 1),
+                  c = std::clamp((int)std::floor(p.z / kRadius), 0, cz_ - 1);
+        pc_[i] = (c * cy_ + b) * cx_ + a;
+    });
+    for (int i = 0; i < n; ++i) // serial: occ_ in first-touch order (flags only: the order does not enter a sum)
+        if (cellN_[pc_[i]]++ == 0) occ_.push_back(pc_[i]);
+}
+
+// A cell around the water that counts as calm (sleepWalls): outside a closed box face, a solid 1 m cell, or wholly in the
+// terrain (the SDF at its centre below minus its half diagonal)
+bool Solver::boundaryCalm(int a, int b, int c) const {
+    if (!cfg_.sleepWalls) return false;
+    if (a < 0 || b < 0 || c < 0 || b >= cy_ || c >= cz_) return true;
+    if (a >= cx_) return (c + 1) * kRadius <= dom_.xMaxOpenAboveZ; // the east face is open above xMaxOpenAboveZ
+    if (dom_.isSolid((int)(a * kRadius), (int)(b * kRadius), (int)(c * kRadius))) return true;
+    if (dom_.sdf) {
+        Vec3 nn;
+        const Vec3 m{ (a + 0.5f) * kRadius, (b + 0.5f) * kRadius, (c + 0.5f) * kRadius };
+        return dom_.sdf(m, &nn) < -0.87f * kRadius;
+    }
+    return false;
+}
+
+void Solver::cellSleepStart(int n) {
+    asleep_.assign(n, 0);
+    lastAsleep_ = lastDeep_ = 0;
+    if (n == 0) return;
+    buildCells(n);
+    for (int c : occ_) cellF_[c] = kCalm;
+    for (int i = 0; i < n; ++i)
+        if (sleep_[i] < cfg_.sleepSteps) cellF_[pc_[i]] &= (uint8_t)~kCalm;
+    // the 26 neighbours of an occupied cell must all hold `need` (occupied) or be calm boundary
+    auto around = [&](int cell, uint8_t need) {
+        const int a = cell % cx_, b = (cell / cx_) % cy_, c = cell / (cx_ * cy_);
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (!dx && !dy && !dz) continue;
+                    const int x = a + dx, y = b + dy, z = c + dz;
+                    const bool in = x >= 0 && y >= 0 && z >= 0 && x < cx_ && y < cy_ && z < cz_;
+                    const int q = in ? (z * cy_ + y) * cx_ + x : -1;
+                    if (in && cellN_[q] > 0) { if (!(cellF_[q] & need)) return false; }
+                    else if (!boundaryCalm(x, y, z)) return false;
+                }
+        return true;
+    };
+    for (int c : occ_)
+        if ((cellF_[c] & kCalm) && around(c, kCalm)) cellF_[c] |= kSleep;
+    for (int c : occ_)
+        if ((cellF_[c] & kSleep) && around(c, kSleep)) cellF_[c] |= kDeep;
+    forParts(n, [&](int i) {
+        const uint8_t f = cellF_[pc_[i]];
+        asleep_[i] = (f & kDeep) ? 2 : (f & kSleep) ? 1 : 0;
+    });
+    for (int i = 0; i < n; ++i) { lastAsleep_ += asleep_[i] != 0; lastDeep_ += asleep_[i] == 2; }
+}
+
+void Solver::cellSleepEnd(int n) {
+    buildCells(n); // at the final positions
+    const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
+    for (int i = 0; i < n; ++i)
+        if (dot(v_[i], v_[i]) > wv2) cellF_[pc_[i]] |= kHot;
+    for (int cell : occ_) {
+        const int a = cell % cx_, b = (cell / cx_) % cy_, c = cell / (cx_ * cy_);
+        bool hot = false;
+        for (int dz = -1; dz <= 1 && !hot; ++dz)
+            for (int dy = -1; dy <= 1 && !hot; ++dy)
+                for (int dx = -1; dx <= 1 && !hot; ++dx) {
+                    const int x = a + dx, y = b + dy, z = c + dz;
+                    if (x < 0 || y < 0 || z < 0 || x >= cx_ || y >= cy_ || z >= cz_) continue;
+                    hot = (cellF_[(z * cy_ + y) * cx_ + x] & kHot) != 0;
+                }
+        if (hot) cellF_[cell] |= kNearHot;
+    }
+    forParts(n, [&](int i) { // Jacobi: each particle's own count from its own state and the flags
+        if (cellF_[pc_[i]] & kNearHot) sleep_[i] = 0;
+        else if (!asleep_[i]) sleep_[i] = dot(v_[i], v_[i]) < sv2 ? (uint16_t)std::min(sleep_[i] + 1, 65535) : (uint16_t)0;
+    });
+}
+
 void Solver::step() {
     using Clock = std::chrono::steady_clock;
     auto t = Clock::now();
@@ -263,9 +362,10 @@ void Solver::step() {
                settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f;
     if (blendOn) calmW_.resize(x_.size(), 0.f);
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
+    const bool cellSleep = sleepOn && cfg_.sleepMode == 1; // (2.8a) the deep sleepers keep their density across steps
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
-    if (deepOn) rho_.resize(x_.size(), 0.f);
+    if (deepOn || cellSleep) rho_.resize(x_.size(), cellSleep ? rhoRest_ : 0.f);
     perm_.clear();
     if (cfg_.reorderEvery > 0 && stepNo_ % cfg_.reorderEvery == 0 && count() > 1) {
         MortonOrder(x_, perm_, keys_);
@@ -288,7 +388,8 @@ void Solver::step() {
         deep_.assign(n, 0);
         for (int i = 0; i < n; ++i) deep_[i] = rho_[i] / rhoRest_ - 1.f > cfg_.deepC;
     }
-    if (sleepOn) {
+    if (cellSleep) cellSleepStart(n);
+    else if (sleepOn) {
         asleep_.assign(n, 0);
         for (int i = 0; i < n; ++i) asleep_[i] = sleep_[i] >= cfg_.sleepSteps;
     }
@@ -325,7 +426,7 @@ void Solver::step() {
             x_[i] = project(y_[i] + c);
         });
     }
-    rho_.assign(n, 0.f);
+    if (!cellSleep) rho_.assign(n, 0.f); // (2.8a) else every non-deep particle overwrites its own
     c_.assign(n, 0.f);
     cp_.assign(n, 1.f);
     gs_.assign(n, Vec3{ 0, 0, 0 });
@@ -339,7 +440,9 @@ void Solver::step() {
     // xsphMode 1/2: XSPH reads the last density walk's list (the conditions in SolverConfig)
     const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
     const bool lanes = runs && cfg_.laneSum > 0 && !cfg_.gradPoly6, laneAvx = lanes && cfg_.laneSum == 1 && LanesAvx2Supported();
-    const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
+    // (2.8a) the cell sleep keeps xsphMode 1 (a sleeper skips XSPH; its neighbours read its v = 0); 2 falls back to 0
+    const int xm = slotList && (!sleepOn || cellSleep) && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn)
+                 && !(cellSleep && cfg_.xsphMode == 2) ? cfg_.xsphMode : 0;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
@@ -430,7 +533,10 @@ void Solver::step() {
                 int nb = 0;
                 if (cache) nbgOff_[i] = (int)ng.size();
                 if (ns) nbgOff_[t] = (int)cur;
-                if (runs && (lanes || slotList)) {
+                const bool skip = cellSleep && asleep_[i] == 2; // (2.8a) a deep sleeper: no walk, its last density
+                if (skip) {
+                    if (ns) nbgCnt_[t] = 0;
+                } else if (runs && (lanes || slotList)) {
                     const Vec3 xi = sp[t];
                     int rr[18], nr = 0, tot = 0;
                     grid_.ForEachRun(xi, [&](int k0, int k1) { rr[2 * nr] = k0; rr[2 * nr + 1] = k1; ++nr; tot += k1 - k0; });
@@ -493,8 +599,9 @@ void Solver::step() {
                 });
                 if (cache) nbgCnt_[i] = (int)ng.size() - nbgOff_[i];
                 if (countNbr) nbr_[i] = nb;
-                Vec3 gw;
-                rho += wallDensity(x_[i], &gw);
+                Vec3 gw{ 0, 0, 0 };
+                if (skip) rho = rho_[i];
+                else rho += wallDensity(x_[i], &gw);
                 rho_[i] = rho;
                 const float xc = rho / rhoRest_ - 1.f, sc = cfg_.clampSoft;
                 if (sc > 0.f) { // (pass g) the smooth clamp
@@ -670,6 +777,7 @@ void Solver::step() {
             });
             forRanges(n, [&](int p, int a, int e) {
                 for (int t = a; t < e; ++t) {
+                    if (sleepOn && asleep_[so[t]]) { vn_[so[t]] = v_[so[t]]; continue; } // (2.8a) a sleeper: v = 0, no XSPH
                     const Vec3 xi = xF_[t], vi = vS_[t];
                     const uint32_t* q = nbs_[p].data() + nbgOff_[t];
                     Vec3 dv{ 0, 0, 0 };
@@ -733,7 +841,8 @@ void Solver::step() {
         });
         calm_.swap(calmN_);
     }
-    if (sleepOn && n > 0) {
+    if (cellSleep && n > 0) cellSleepEnd(n);
+    else if (sleepOn && n > 0) {
         if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) grid_.Build(x_);
         sleepN_.resize(n);
         const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
@@ -798,6 +907,7 @@ size_t Solver::workingSetBytes() const {
     for (const auto& c : nbs_) v(c);
     for (const auto& c : nbc_) v(c);
     v(sx_); v(sy_); v(sz_); v(mrS_); v(dispS_); v(xsD_); v(xF_);
+    v(pc_); v(cellN_); v(occ_); v(cellF_);
     return b;
 }
 
@@ -812,6 +922,7 @@ Solver MakeBlob32k(SolverConfig c) {
 }
 
 int Solver::sleeping() const {
+    if (cfg_.sleepSteps > 0 && cfg_.sleepMode == 1) return lastAsleep_;
     int k = 0;
     if (cfg_.sleepSteps > 0)
         for (uint16_t c : sleep_) k += c >= cfg_.sleepSteps;
