@@ -704,6 +704,13 @@ jobs:
             ${{ env.RUN }}/join-logs/**/*.log
           retention-days: 7
           if-no-files-found: ignore
+      # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the
+      # kReleaseBuild gate paths in src/space/llm.cpp (WeightsInstallError, LlmEngineLoad,
+      # Llm_WeightsStatus) are exercised on the self-hosted runner. Last step of the job on
+      # purpose: it cannot hide the scenario, join-test or summary results above it.
+      - name: Release test build (game_tests, #3213)
+        timeout-minutes: 60
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
 
   perf:
     name: Perf budgets (report-only, server GPU)
