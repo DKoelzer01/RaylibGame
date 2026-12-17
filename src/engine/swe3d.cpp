@@ -899,8 +899,12 @@ void Coupled::substepBox(int64_t dtUs) {
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), g.depthUm(i2, j2), g.velXMmS(i2, j2) * 1000000ll,
-                     g.velYMmS(i2, j2) * 1000000ll);
+        // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
+        const int64_t d = g.depthUm(i2, j2);
+        auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
+        const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+        const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
