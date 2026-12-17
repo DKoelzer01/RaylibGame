@@ -615,7 +615,7 @@ TEST(IpbfSolver, HashOneFourEight) {
                 (unsigned long long)h4, (unsigned long long)h8);
     EXPECT_EQ(h4, h1);
     EXPECT_EQ(h8, h1);
-    EXPECT_EQ(h1, 0x1e0c7d81d89e8453ull) << "(defaults) pinned: XSPH over the list + AVX2 lanes + the trio blend; was 54aef0bb85546a65 "
+    EXPECT_EQ(h1, 0x90f4c0c99eefd140ull) << "(pass 3 rest fix) pinned: XSPH list + AVX2 lanes + the trio blend with its own eps weight, calmInit, blend down 1/240, settle 1.3/0.6; was 1e0c7d81d89e8453, before that 54aef0bb85546a65 "
                                             "(LegacyConfig, still pinned in NbrCacheMatchesBaseHash)";
 }
 
@@ -1017,7 +1017,7 @@ TEST(IpbfSceneE, HeadToHead) {
     EXPECT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "mass: the particle count is exact";
     EXPECT_EQ(e4.s.hash(), e.s.hash());
     EXPECT_EQ(e8.s.hash(), e.s.hash());
-    EXPECT_EQ(e.s.hash(), 0xf6a6f89d13fc6ba9ull) << "(defaults) pinned: XSPH list + AVX2 lanes + the trio blend; was 436a04f9e0bd186d (HeadToHeadLegacy)";
+    EXPECT_EQ(e.s.hash(), 0x5f69c7c242edcd3dull) << "(pass 3 rest fix) pinned: the rest fix defaults; was f6a6f89d13fc6ba9, before that 436a04f9e0bd186d (HeadToHeadLegacy)";
     EXPECT_GT(nJet, 0) << "a jet falls";
 
     // S0 on the same scene
