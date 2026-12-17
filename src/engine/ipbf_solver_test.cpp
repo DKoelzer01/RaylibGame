@@ -1528,4 +1528,132 @@ TEST(IpbfStudy, FastFallCost) {
 }
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+// (2.8c, #4210) PROBE, report only, throwaway branch (never a PR): what the particles of three scenes are doing, for the
+// 2.8c design (S0 cells for big bodies and falls, particles only for the splash). Per step, per 1 m column: the bins of
+// 0.25 m are counted; the column's "attached" run is the occupied bins from the column's ground (the first open cell,
+// or the floor) upward without a gap. A particle in the run is ATTACHED (a 2D column or supported voxel cells can hold
+// it); above a gap it is DETACHED: falling (vz < -1 m/s and |v_h| < 1.5 m/s: a jet or a falling blob, which S0's falling
+// voxel cells model) or SPLASH (the rest: rising, or thrown sideways). Speed counts: |v| over 3 cm/s (sleep's line),
+// 0.25, 1, 2, 3, 5 m/s. Per second: the mean and the max over its 60 steps. Without adds and removals (drop, dam break)
+// also the per-step transitions attached -> detached (spawns, and those faster than 3 m/s) and detached -> attached.
+namespace {
+struct Census { int att = 0, attFast = 0, fall = 0, spl = 0, splUp = 0, sp[6] = {}; int river = 0, pool = 0; };
+const float kSpd[6] = { 0.03f, 0.25f, 1.f, 2.f, 3.f, 5.f };
+Census TakeCensus(const Solver& s, std::vector<uint8_t>* state, int* spawn, int* spawnFast, int* absorb) {
+    const Domain& d = s.domain();
+    const int nb = d.nz * 4, ncol = d.nx * d.ny;
+    std::vector<uint16_t> occ((size_t)ncol * nb, 0);
+    std::vector<int> top(ncol, -1), gb(ncol, 0);
+    for (int j = 0; j < d.ny; ++j)
+        for (int i = 0; i < d.nx; ++i) {
+            int k = 0;
+            while (k < d.nz && d.isSolid(i, j, k)) ++k;
+            gb[j * d.nx + i] = k * 4;
+        }
+    const int n = s.count();
+    std::vector<int> col(n), bin(n);
+    for (int q = 0; q < n; ++q) {
+        const Vec3 p = s.positions()[q];
+        const int i = std::clamp((int)std::floor(p.x), 0, d.nx - 1), j = std::clamp((int)std::floor(p.y), 0, d.ny - 1);
+        col[q] = j * d.nx + i;
+        bin[q] = std::clamp((int)std::floor(p.z / kSpacing), 0, nb - 1);
+        ++occ[(size_t)col[q] * nb + bin[q]];
+    }
+    for (int c = 0; c < ncol; ++c) {
+        int b = gb[c];
+        while (b < nb && occ[(size_t)c * nb + b]) ++b;
+        top[c] = b - 1; // the last bin of the attached run (gb - 1: none)
+    }
+    Census r;
+    if (spawn) *spawn = *spawnFast = *absorb = 0;
+    if (state && (int)state->size() != n) state->assign(n, 255);
+    for (int q = 0; q < n; ++q) {
+        const Vec3 v = s.velocities()[q], p = s.positions()[q];
+        const float sp = std::sqrt(dot(v, v)), vh = std::sqrt(v.x * v.x + v.y * v.y);
+        for (int k = 0; k < 6; ++k) r.sp[k] += sp > kSpd[k];
+        const bool att = bin[q] <= top[col[q]] && bin[q] >= gb[col[q]];
+        if (att) { ++r.att; r.attFast += sp > 1.f; if (p.x < 3.f) ++r.river; else ++r.pool; }
+        else if (v.z < -1.f && vh < 1.5f) ++r.fall;
+        else { ++r.spl; r.splUp += v.z > 0.f; }
+        if (state) {
+            const uint8_t st = att ? 0 : 1, was = (*state)[q];
+            if (spawn && was != 255) {
+                if (was == 0 && st == 1) { ++*spawn; *spawnFast += sp > 3.f; }
+                if (was == 1 && st == 0) ++*absorb;
+            }
+            (*state)[q] = st;
+        }
+    }
+    return r;
+}
+struct CensusAcc {
+    double sum[12] = {}; int mx[12] = {}; int steps = 0; double spawn = 0, spawnFast = 0, absorb = 0;
+    void add(const Census& c, int sw = 0, int swf = 0, int ab = 0) {
+        const int v[12] = { c.att, c.attFast, c.fall, c.spl, c.splUp, c.sp[0], c.sp[1], c.sp[2], c.sp[3], c.sp[4], c.sp[5], c.fall + c.spl };
+        for (int k = 0; k < 12; ++k) { sum[k] += v[k]; mx[k] = std::max(mx[k], v[k]); }
+        ++steps; spawn += sw; spawnFast += swf; absorb += ab;
+    }
+    void print(const char* what, int t, int n) const {
+        const double k = 1.0 / std::max(1, steps);
+        std::printf("[ ipbf 28c ] %-5s t %2d s n %5d | att %5.0f (fast>1 %5.0f) | detached fall %5.0f (max %5d) splash %5.0f "
+                    "(max %5d, rising %4.0f) | |v|> 0.03 %5.0f (max %5d) 0.25 %5.0f 1 %5.0f 2 %5.0f (max %5d) 3 %5.0f (max %5d) "
+                    "5 %5.0f (max %5d) | spawn/s %5.0f (>3 m/s %5.0f) absorb/s %5.0f\n", what, t, n, sum[0] * k, sum[1] * k,
+                    sum[2] * k, mx[2], sum[3] * k, mx[3], sum[4] * k, sum[5] * k, mx[5], sum[6] * k, sum[7] * k, sum[8] * k, mx[8],
+                    sum[9] * k, mx[9], sum[10] * k, mx[10], spawn, spawnFast, absorb);
+    }
+};
+} // namespace
+TEST(IpbfStudy, SplashCensus28c) {
+    JobSystem js4(4);
+    { // scene E (the waterfall into a pool), the steady state 20-25 s, with its zones
+        SceneE e;
+        e.s.setJobs(&js4);
+        for (int t = 0; t < 15 * 60; ++t) e.step();
+        for (int sec = 16; sec <= 25; ++sec) {
+            CensusAcc a;
+            double riv = 0, pool = 0;
+            for (int st = 0; st < 60; ++st) {
+                e.step();
+                const Census c = TakeCensus(e.s, nullptr, nullptr, nullptr, nullptr);
+                a.add(c);
+                riv += c.river; pool += c.pool;
+            }
+            a.print("E", sec, e.s.count());
+            std::printf("[ ipbf 28c ] E     t %2d s: attached river (x < 3) %.0f, pool (x >= 3) %.0f\n", sec, riv / 60, pool / 60);
+        }
+    }
+    { // the 32k drop (MakeBlob32k: a 10 x 10 x 5 m block 1 m over the floor), 0-12 s
+        Solver s = MakeBlob32k();
+        s.setJobs(&js4);
+        std::vector<uint8_t> state;
+        TakeCensus(s, &state, nullptr, nullptr, nullptr);
+        for (int sec = 1; sec <= 12; ++sec) {
+            CensusAcc a;
+            for (int st = 0; st < 60; ++st) {
+                s.step();
+                int sw = 0, swf = 0, ab = 0;
+                const Census c = TakeCensus(s, &state, &sw, &swf, &ab);
+                a.add(c, sw, swf, ab);
+            }
+            a.print("drop", sec, s.count());
+        }
+    }
+    { // a dam break at scale: 8 x 8 x 4 m (256 m^3, 16,384 particles) at the west end of a 24 x 8 x 6 m tank, 0-10 s
+        Solver s(Tank(24, 8, 6));
+        Fill(s, 0, 8, 0, 8, 0, 4);
+        s.setJobs(&js4);
+        std::vector<uint8_t> state;
+        TakeCensus(s, &state, nullptr, nullptr, nullptr);
+        for (int sec = 1; sec <= 10; ++sec) {
+            CensusAcc a;
+            for (int st = 0; st < 60; ++st) {
+                s.step();
+                int sw = 0, swf = 0, ab = 0;
+                const Census c = TakeCensus(s, &state, &sw, &swf, &ab);
+                a.add(c, sw, swf, ab);
+            }
+            a.print("dam", sec, s.count());
+        }
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
