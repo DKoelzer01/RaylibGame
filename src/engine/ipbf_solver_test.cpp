@@ -1381,6 +1381,76 @@ TEST(IpbfRestMatrix, BoilStudy) {
                         r.vWin < 0.05f && r.comp < 0.2f ? " REST" : "");
         }
 }
+// (pass 3b) STUDY, report only: where the rest fix's cost goes. The 32k blob, each config warmed 1 s with its own config
+// or with the other's (the code's cost on the same state), the phases, neighbours per particle and the blend weights.
+TEST(IpbfStudy, RestFixCost) {
+    JobSystem js4(4);
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "pre-fix", [](SolverConfig& c) { c = PreRestFixConfig(); } },
+        { "defaults", [](SolverConfig&) {} },
+        { "no own eps weight", [](SolverConfig& c) { c.epsRateUp = 0.f; } },
+        { "no calmInit", [](SolverConfig& c) { c.calmInit = false; } },
+        { "blend down 1/30", [](SolverConfig& c) { c.blendRateDown = 0.f; } },
+        { "blend down 1/120", [](SolverConfig& c) { c.blendRateDown = 1.f / 120; } },
+        { "settle 1.0 / 0.3", [](SolverConfig& c) { c.settleXsph = 1.0f; c.settleDampStar = 0.3f; } },
+    };
+    constexpr int nk = 7;
+    SolverConfig cs[nk];
+    for (int k = 0; k < nk; ++k) ks[k].set(cs[k]);
+    std::vector<Solver> warm;
+    for (int k = 0; k < nk; ++k) {
+        warm.push_back(MakeBlob32k(cs[k]));
+        warm.back().setJobs(&js4);
+        for (int t = 0; t < 60; ++t) warm.back().step();
+        warm.back().setJobs(nullptr);
+    }
+    // runs: (warm state, step config)
+    const int runs[][2] = { { 0, 0 }, { 1, 1 }, { 0, 1 }, { 1, 0 }, { 2, 2 }, { 3, 3 }, { 4, 4 }, { 5, 5 }, { 6, 6 } };
+    constexpr int nr = 9;
+    double best[nr];
+    StepProf bp[nr];
+    for (int r = 0; r < nr; ++r) best[r] = 1e30;
+    for (int round = 0; round < 5; ++round)
+        for (int r = 0; r < nr; ++r) {
+            Solver s = warm[runs[r][0]];
+            s.setConfig(cs[runs[r][1]]);
+            s.setJobs(&js4);
+            StepProf p;
+            s.setProf(&p);
+            for (int t = 0; t < 10; ++t) s.step();
+            s.setProf(nullptr);
+            s.setJobs(nullptr);
+            if (p.msTotal / p.steps < best[r]) { best[r] = p.msTotal / p.steps; bp[r] = p; }
+        }
+    for (int r = 0; r < nr; ++r) {
+        const StepProf& p = bp[r];
+        const double k = 1.0 / p.steps;
+        const std::vector<float>& w = warm[runs[r][0]].calmWeights();
+        int pos = 0, big = 0;
+        for (float x : w) { pos += x > 0.f; big += x > 0.02f; }
+        std::printf("[ ipbf rfcost ] warm %-18s step %-18s %6.2f ms/step: guess %.2f build %.2f density %.2f newton %.2f velocity %.2f "
+                    "xsph %.2f compact %.2f; nbrs/p %.1f; w>0 %.1f%% w>0.02 %.1f%%\n",
+                    ks[runs[r][0]].what, ks[runs[r][1]].what, best[r], p.msGuess * k, p.msBuild * k, p.msDensity * k, p.msNewton * k,
+                    p.msVelocity * k, p.msXsph * k, p.msCompact * k, (double)p.neighbours / std::max<int64_t>(1, p.particleSteps),
+                    100.0 * pos / std::max<size_t>(1, w.size()), 100.0 * big / std::max<size_t>(1, w.size()));
+    }
+}
+// (pass 3b) STUDY, report only: the fused XSPH (xsphMode 2) resting boxes' creep against the settle targets.
+TEST(IpbfStudy, FusedCreep) {
+    const float tg[][2] = { { 1.3f, 0.6f }, { 1.0f, 0.3f }, { 1.0f, 0.6f }, { 1.3f, 0.3f }, { 1.15f, 0.6f }, { 1.15f, 0.45f }, { 1.3f, 0.45f } };
+    for (const auto& t : tg)
+        for (int q = 0; q < 2; ++q)
+            for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
+                SolverConfig c = q == 0 ? RestingPreset() : SolverConfig{};
+                c.search = 3; c.xsphMode = 2; c.laneSum = 1;
+                c.settleXsph = t[0]; c.settleDampStar = t[1];
+                const RestRead r = RestBox(c, d[0], d[1], d[2]);
+                char w[96];
+                std::snprintf(w, sizeof w, "fused %s %dx%dx%d settle %.2f/%.2f", q ? "blend" : "preset", d[0], d[1], d[2], t[0], t[1]);
+                PrintRest(w, r);
+            }
+}
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 #endif // RAYLIBGAME_UNIT_TESTS
