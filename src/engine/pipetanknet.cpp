@@ -101,6 +101,10 @@ std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& ru
     return networks;
 }
 
+bool PipeTankNet_JoinOk(const PipeTank& net, int fluid) {
+    return PipeTank_MixOk(net.fluid, fluid);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -254,6 +258,20 @@ TEST(PipeTankNet, SharedSlotJoinUsesRunKey) {
 
     // {3}: length 8 slots, 1000 ml
     EXPECT_EQ(net3->tank.capacity, 1000);
+}
+
+TEST(PipeTankNet, BuildRefusesMixedFluidJoin) {
+    PipeTank tank;
+    tank.fluid = 0;
+    tank.amount = 5000;
+    tank.capacity = 20000;
+
+    EXPECT_TRUE(PipeTankNet_JoinOk(tank, 0));
+    EXPECT_FALSE(PipeTankNet_JoinOk(tank, 3));
+
+    PipeTank empty;
+    EXPECT_TRUE(PipeTankNet_JoinOk(empty, 3));
+    EXPECT_TRUE(PipeTankNet_JoinOk(empty, kPipeTankEmpty));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

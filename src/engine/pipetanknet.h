@@ -26,4 +26,7 @@ int64_t PipeTankNet_RunCapacityMl(const ConduitRun& run);
 // one network per connected component of `runs`; < 2 points ignored
 std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& runs);
 
+// PipeTank_MixOk(net.fluid, fluid); false refuses the placement joining `fluid` into this network
+bool PipeTankNet_JoinOk(const PipeTank& net, int fluid);
+
 #endif // PIPETANKNET_H
