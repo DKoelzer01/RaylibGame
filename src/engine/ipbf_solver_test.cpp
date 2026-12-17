@@ -1435,6 +1435,35 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
     EXPECT_LT(worstZ, 1.0f) << "the mean height stays close to the full solve";
 }
 
+// (2.8a) Report only: the sleep thresholds against how much of a settling pool sleeps (6x6x3 and 8x8x2 seeded at rest,
+// 8 s, 4 threads): asleep / deep at 3, 5 and 8 s, the max speed over 7-8 s.
+TEST(IpbfSleep, ThresholdStudy) {
+    JobSystem js4(4);
+    struct K { const char* what; float sv, wv; int steps; bool walls; };
+    const K ks[] = { { "3/8 cm/s, 30", 0.03f, 0.08f, 30, true }, { "5/15 cm/s, 30", 0.05f, 0.15f, 30, true },
+                     { "5/15 cm/s, 15", 0.05f, 0.15f, 15, true }, { "8/20 cm/s, 15", 0.08f, 0.20f, 15, true },
+                     { "5/25 cm/s, 30", 0.05f, 0.25f, 30, true }, { "5/15 cm/s, 30, walls awake", 0.05f, 0.15f, 30, false } };
+    const int dims[2][3] = { { 6, 6, 3 }, { 8, 8, 2 } };
+    for (const auto& d : dims)
+        for (const K& k : ks) {
+            SolverConfig c = CellSleep(k.walls);
+            c.sleepV = k.sv; c.wakeV = k.wv; c.sleepSteps = k.steps;
+            Solver s(Tank(d[0], d[1], d[2] + 1), c);
+            s.setJobs(&js4);
+            Fill(s, 0, (float)d[0], 0, (float)d[1], 0, (float)d[2]);
+            int a[3] = {}, dp[3] = {};
+            float vEnd = 0;
+            for (int t = 1; t <= 480; ++t) {
+                s.step();
+                const int q = t == 180 ? 0 : t == 300 ? 1 : t == 480 ? 2 : -1;
+                if (q >= 0) { a[q] = s.sleeping(); dp[q] = s.deepSleeping(); }
+                if (t > 420) vEnd = std::max(vEnd, MaxSpeed(s));
+            }
+            std::printf("[ ipbf sleep study ] %dx%dx%d %-28s: of %d asleep (deep) 3 s %d (%d), 5 s %d (%d), 8 s %d (%d); max speed "
+                        "7-8 s %.4f\n", d[0], d[1], d[2], k.what, s.count(), a[0], dp[0], a[1], dp[1], a[2], dp[2], vEnd);
+        }
+}
+
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
 // are relative only). Scenes: a 16 x 16 m pool 2 m deep (32,768 particles) and a 10 x 10 m tank 5 m deep (32,000), each
