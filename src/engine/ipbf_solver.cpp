@@ -260,8 +260,33 @@ void Solver::step() {
     // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
     // (pass i) the carried per-particle state, padded for the particles added since the last step
     const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
-               settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f;
-    if (blendOn) calmW_.resize(x_.size(), 0.f);
+               settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f, epsOwn = blendOn && cfg_.epsRateUp > 0.f;
+    // (pass k) the blend's weight target from a speed: smoothstep(blendV1 -> blendV0)
+    auto blendTarget = [&](float sp) {
+        // (pass n) blendV1 <= blendV0 (no ramp): a step at blendV0, never a divide by zero
+        const float span = cfg_.blendV1 - cfg_.blendV0;
+        float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
+        return u * u * (3.f - 2.f * u);
+    };
+    if (blendOn) {
+        const size_t old = calmW_.size();
+        calmW_.resize(x_.size(), 0.f);
+        if (cfg_.calmInit)
+            for (size_t i = old; i < x_.size(); ++i) calmW_[i] = blendTarget(std::sqrt(dot(v_[i], v_[i])));
+    }
+    // (pass 3) the regulariser's weight target from a speed: smoothstep(epsV1 -> epsV0) (epsV1 0: the blend's band)
+    auto epsTarget = [&](float sp) {
+        const float e0 = cfg_.epsV1 > 0.f ? cfg_.epsV0 : cfg_.blendV0, e1 = cfg_.epsV1 > 0.f ? cfg_.epsV1 : cfg_.blendV1;
+        const float es = e1 - e0;
+        float ue = es > 0.f ? std::clamp((e1 - sp) / es, 0.f, 1.f) : (sp <= e0 ? 1.f : 0.f);
+        return ue * ue * (3.f - 2.f * ue);
+    };
+    if (epsOwn) {
+        const size_t old = calmE_.size();
+        calmE_.resize(x_.size(), 0.f);
+        if (cfg_.calmInit)
+            for (size_t i = old; i < x_.size(); ++i) calmE_[i] = epsTarget(std::sqrt(dot(v_[i], v_[i])));
+    }
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
@@ -276,6 +301,7 @@ void Solver::step() {
         if (sleepOn) ApplyPerm(sleep_, perm_, sleepN_);
         if (settleOn) ApplyPerm(calm_, perm_, calmN_);
         if (blendOn) ApplyPerm(calmW_, perm_, tmpF_);
+        if (epsOwn) ApplyPerm(calmE_, perm_, tmpF_);
         skinValid_ = false;
     }
     ++stepNo_;
@@ -304,11 +330,13 @@ void Solver::step() {
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
-            // (pass n) blendV1 <= blendV0 (no ramp): a step at blendV0, never a divide by zero
-            const float span = cfg_.blendV1 - cfg_.blendV0;
-            float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
-            u = u * u * (3.f - 2.f * u);
-            calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
+            const bool fast = cfg_.blendFastV > 0.f && sp > cfg_.blendFastV; // (pass 3b) real flow drops the weights fast
+            const float down = fast ? cfg_.blendFastRate : cfg_.blendRateDown > 0.f ? cfg_.blendRateDown : cfg_.blendRate;
+            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], -down, cfg_.blendRate);
+            if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
+                const float downE = fast && cfg_.blendFastEps ? std::max(cfg_.blendFastRate, cfg_.epsRateDown) : cfg_.epsRateDown;
+                calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -downE, cfg_.epsRateUp);
+            }
         }
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
         v_[i] = v_[i] + cfg_.gravity * dt;
@@ -340,6 +368,8 @@ void Solver::step() {
     const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
     const bool lanes = runs && cfg_.laneSum > 0 && !cfg_.gradPoly6, laneAvx = lanes && cfg_.laneSum == 1 && LanesAvx2Supported();
     const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
+    // (pass 3b) the fused XSPH keeps its own (the pass h) settle targets
+    const float sXsph = xm == 2 ? cfg_.fusedSettleXsph : cfg_.settleXsph, sDamp = xm == 2 ? cfg_.fusedSettleDampStar : cfg_.settleDampStar;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
@@ -590,8 +620,8 @@ void Solver::step() {
                     row(gradW(d, dot(d, d)) * -gradScale_ * cp_[j], c_[j]); // grad_xi C_j = C' (m / rho) grad_xi W
                 });
             }
-            const float wc = calmW(i);
-            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : wc > 0.f ? cfg_.epsRel + wc * (cfg_.settleEpsRel - cfg_.epsRel) : cfg_.epsRel;
+            const float wc = calmW(i), we = epsOwn ? calmE_[i] : wc;
+            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : we > 0.f ? cfg_.epsRel + we * (cfg_.settleEpsRel - cfg_.epsRel) : cfg_.epsRel;
             const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + epsRel * hRef_ / 3.f + 1e-12f;
             // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
             auto solve = [&](Vec3 gg, float dl) -> Vec3 {
@@ -614,8 +644,7 @@ void Solver::step() {
             const bool dampI = cfg_.paperDamp || isSettled(i) || wc > 0.f;
             if (damp && last && !dampI) xs_[i] = xn_[i]; // no damping: x* = x
             if (damp && last && dampI) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
-                const float kStar = (cfg_.paperDamp ? cfg_.dampStarRel : isSettled(i) ? cfg_.settleDampStar
-                                     : wc * cfg_.settleDampStar) * hRef_;
+                const float kStar = (cfg_.paperDamp ? cfg_.dampStarRel : isSettled(i) ? sDamp : wc * sDamp) * hRef_;
                 const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
                 xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
             }
@@ -655,9 +684,9 @@ void Solver::step() {
         } else skinCheck(false);
         vn_.resize(n);
         auto coef = [&](int i) {
-            if (isSettled(i)) return cfg_.settleXsph;
+            if (isSettled(i)) return sXsph;
             const float wc = calmW(i);
-            return wc > 0.f ? cfg_.xsph + wc * (cfg_.settleXsph - cfg_.xsph) : cfg_.xsph;
+            return wc > 0.f ? cfg_.xsph + wc * (sXsph - cfg_.xsph) : cfg_.xsph;
         };
         if (xm == 2) { // (cost pass) summed in the last Gauss-Newton walk, in displacement units
             forParts(n, [&](int i) { vn_[i] = v_[i] + xsD_[i] * (inv * coef(i)); });
@@ -758,6 +787,7 @@ void Solver::step() {
             if (sleepOn) sleep_[w] = sleep_[i];
             if (settleOn) calm_[w] = calm_[i];
             if (blendOn) calmW_[w] = calmW_[i];
+            if (epsOwn) calmE_[w] = calmE_[i];
         }
         ++w;
     }
@@ -766,6 +796,7 @@ void Solver::step() {
     if (sleepOn) sleep_.resize(w);
     if (settleOn) calm_.resize(w);
     if (blendOn) calmW_.resize(w);
+    if (epsOwn) calmE_.resize(w);
     if (w != n) skinValid_ = false;
     lap(&StepProf::msCompact);
     if (prof_) {
@@ -792,7 +823,7 @@ size_t Solver::workingSetBytes() const {
     auto v = [&](const auto& a) { b += a.capacity() * sizeof(a[0]); };
     v(x_); v(v_); v(x0_); v(xn_); v(gs_); v(vn_); v(y_); v(xs_); v(rho_); v(c_); v(cp_); v(nbr_); v(corr_);
     v(sleep_); v(sleepN_); v(calm_); v(calmN_); v(deep_); v(asleep_); v(settled_); v(candOff_); v(candCnt_); v(nbgOff_);
-    v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(vS_); v(xBuild_);
+    v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(calmE_); v(vS_); v(xBuild_);
     for (const auto& c : cand_) v(c);
     for (const auto& c : nbg_) v(c);
     for (const auto& c : nbs_) v(c);

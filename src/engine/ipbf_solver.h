@@ -99,7 +99,13 @@ struct SolverConfig {
     // the paper's damping with settleDampStar; the others keep xsph / epsRel / paperDamp. 0: off
     int settleSteps = 0;
     float settleV = 0.3f;
-    float settleXsph = 1.0f, settleEpsRel = 6.f, settleDampStar = 0.3f;
+    // (pass 3, #4210) DEFAULT settleXsph 1.3 and settleDampStar 0.6 (were 1.0 / 0.3): the resting floor's outliers (a surface
+    // particle sliding along a wall) stayed over 5 cm/s on 32k pools with the pass h targets (IpbfRestMatrix)
+    float settleXsph = 1.3f, settleEpsRel = 6.f, settleDampStar = 0.6f;
+    // (pass 3b) the targets with the fused XSPH (xsphMode 2, not a default): it damps less (its relative velocities lack
+    // the last correction), and with 1.3 / 0.6 its resting boxes creep 5.0-5.7 mm in 3-5 s (gate 5 mm); with the pass h
+    // 1.0 / 0.3 they creep 3.6-4.2 mm (RestingBoxAtRestCostKnobs, IpbfStudy.FusedCreep)
+    float fusedSettleXsph = 1.0f, fusedSettleDampStar = 0.3f;
     // (pass k) the trio phased in smoothly (pass i's settled trio switched abruptly): each particle carries a calm weight w
     // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
     // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
@@ -107,6 +113,31 @@ struct SolverConfig {
     // (calm at or under it). DEFAULT 1/30 (board 3012): the trio blend is on; blendRate 0 turns it off for the A/B.
     float blendRate = 1.f / 30.f;
     float blendV0 = 0.1f, blendV1 = 0.4f;
+    // (pass 3, #4210) the regulariser's own calm weight. The blended epsRel moves a 2-iteration column's equilibrium
+    // compression (eps 3 -> 6: 8.5% -> 10.4% at 2 m), so a speed-driven switch of it is an energy pump: soften, the column
+    // sinks and speeds up, the weight drops, the stiffer solve pushes it back up, it slows, softens again (the 2 m pools
+    // boiled at 0.3-0.5 m/s rms). epsRateUp > 0: epsRel follows a separate weight that rises by epsRateUp per step toward
+    // smoothstep(epsV1 -> epsV0) of the speed (epsV1 0: blendV0/V1) and falls by at most epsRateDown. 0: the shared weight.
+    // DEFAULT (pass 3): its own band 0.4-1.0 m/s (only real flow stiffens it; the resting jitter cannot reach it), up 1/30,
+    // down 1/120. Off (epsRateUp 0) the 2 m pools boil again (PreRestFixConfig in the tests).
+    float epsRateUp = 1.f / 30.f, epsRateDown = 1.f / 120.f;
+    float epsV0 = 0.4f, epsV1 = 1.0f;
+    // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate). DEFAULT 1/240: the settling slosh
+    // of a deep pool (0.5-1.3 m/s rms in its first 2 s at 8 m) keeps the damping instead of switching it off
+    float blendRateDown = 1.f / 240.f;
+    // (pass 3b) > 0: a particle faster than blendFastV loses its calm weights (blend and eps; blendFastEps false: blend
+    // only) at blendFastRate per step instead of blendRateDown / epsRateDown: a slosh keeps its damping, a falling or
+    // impacting body of water does not. DEFAULT 3.5 m/s, 1/5: with calmInit and the slow fall alone, water seeded at rest
+    // and then dropped kept the settled damping and the soft regulariser through its impact (the 32k blob 1 s after its
+    // 1 m drop: 100% of particles calm, 9% more neighbours, +11-17% ms/step against the pre-fix defaults); with it the
+    // blob costs the same as before the rest fix. A resting pool's particles stay under 3.5 m/s, so 11 of 13 study pools
+    // are bit-identical to blendFastV 0 (IpbfStudy.FastFall*: lower thresholds or slower falls broke deep pools)
+    float blendFastV = 3.5f, blendFastRate = 1.f / 5.f;
+    bool blendFastEps = true;
+    // (pass 3) a new particle's calm weights start at its speed's targets (not at 0): water added at rest is calm from its
+    // first step (a pool seeded at rest no longer collapses undamped for 30 steps); the inflow (1 m/s) starts at the
+    // blend's 0 as before. DEFAULT true
+    bool calmInit = true;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -164,6 +195,9 @@ public:
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
     void setCostKnobs(int xsphMode, int laneSum) { cfg_.xsphMode = xsphMode; cfg_.laneSum = laneSum; } // (cost pass)
+    // (pass 3b) the bench swaps the whole config on a copied state (the carried weights pad lazily); the blend weights read
+    void setConfig(const SolverConfig& c) { cfg_ = c; }
+    const std::vector<float>& calmWeights() const { return calmW_; }
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
@@ -219,7 +253,7 @@ private:
     Grid gridSkin_;
     std::vector<int> perm_;
     // (pass k) sorted runs: c_, cp_ by grid slot; XSPH's v and rho by slot. Skin reuse: where the list was built
-    std::vector<float> cS_, cpS_, rhoS_, calmW_;
+    std::vector<float> cS_, cpS_, rhoS_, calmW_, calmE_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
