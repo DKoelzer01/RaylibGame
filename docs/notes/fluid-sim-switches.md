@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 56 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 57 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -21,6 +21,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | FLUID_NOADVECT | on | the GPU step's advection pass | yes | no |
 | RAYLIBGAME_BENCH_DAM_OUTLETS | 6 | the dam bench scene's outlet holes, clamped 1..6 (#747) | no | no |
 | RAYLIBGAME_BENCH_FOCUS_OFFSET | 0.0 | metres of the bench basin's focus offset | no | no |
+| RAYLIBGAME_BENCH_RESERVOIR_Q | 2 (m^3/s) | the reservoir bench's throughflow: the west-end spring strip's total rate, read per run by RunReservoirBench (#747) | no | no |
 | RAYLIBGAME_BENCH_SCENE | (unset) | which scene the CPU bench runs: "dam" the dam-break scene, "asleep" / "asleep-still" the 324-brick lake born asleep (with / without a ripple), unset or any other value BenchScene (#747) | no | no |
 | RAYLIBGAME_CPU_FAR | off | far bricks step every fourth tick (off, #3757) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |
 | RAYLIBGAME_CPU_LOD | off | skips quiet bricks from the tick's list (#3650) | yes | yes, off only when RAYLIBGAME_LOCKSTEP_SHARED_SKIPS=0 |

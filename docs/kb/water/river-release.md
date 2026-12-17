@@ -22,6 +22,10 @@ that reach (#361):
   reach's natural discharge `natQ` = max(1, min(0.25 x width, 40, width x depth)) m^3/s (#432);
 - the **downstream edge** is a sink (`kSource | kStatic | kSink`) held at the generated level; what it takes in is
   counted (`Site::Release::sinkUnits`; the kernels' per-slot buffer is `sinkOut`).
+  The kernels count and clamp a cell only when it carries BOTH kSource and kSink: sinkOut takes the net (nf - TG(c))
+  only when (fl & (SOURCE|SINK)) == (SOURCE|SINK), and the SOURCE clamp (nf = TG(c)) is what holds the fill at the
+  target every substep (fluidkernel.cpp:826-827 column path, 895-896 face path); a kSink cell without kSource
+  silently does nothing.
 
 **River flow below (#656, `UpdateRiverFlow`).** Once per wall second, bake-native networks only: the sink's intake
 against the springs' output gives a `share` (smoothed 0.3). Share over 0.6 = natural flow (`clearReachFlow`); else the
