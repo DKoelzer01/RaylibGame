@@ -7,6 +7,7 @@ topics: [switches, rivers, waterfalls]
 sources: [src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/rivers.cpp, "#2523", "#2524", "#631", "#641", "#2525", "#2526", "#2876", "#1689"]
 paths: [src/engine/voxel.cpp, src/engine/rivers.cpp]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-17 d1cae81e lw23-kb-card-1689
 status: draft
 ---
