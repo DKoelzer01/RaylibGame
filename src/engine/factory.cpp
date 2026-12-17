@@ -1318,6 +1318,10 @@ void ApplyLayout(const LayoutMsg& L) {
                 }
                 else if (tag == "mode") m.mode = (uint8_t)std::clamp(num(), 0, 1); // (#1271 L6c)
                 else if (tag == "pick" && k < s.size()) m.pick = tables.item(s[k++]); // (#1271 L6c) a player's recipe choice
+                else if (tag == "rn" && k < s.size()) { // (#3001) an index naming another recipe (rows shifted) is dropped
+                    const int want = tables.item(s[k++]);
+                    if (m.recipe < 0 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].out.empty() || tables.recipes[m.recipe].out[0].item != want) { m.recipe = -1; m.progress = 0; }
+                }
                 else if (tag == "dis") { m.disSlot = std::clamp(num(), -1, kSlots - 1); m.progress = std::max(0, num()); m.recipe = -1; } // (#1427 L7c)
                 else if (tag == "drng" && k < s.size()) m.disRng = (uint32_t)strtoul(s[k++].c_str(), nullptr, 10);
                 else if (tag == "dc" && k + 1 < s.size()) { const int id = tables.item(s[k]); m.disCarry[id] = std::clamp(atoi(s[k + 1].c_str()), 0, 99); k += 2; }
@@ -3856,6 +3860,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             if (m.alt >= 0 && m.alt < (int)altIds.size()) fprintf(f, " alt %s", altIds[m.alt].c_str()); // (#2072)
             if (m.mode != 0) fprintf(f, " mode %d", m.mode); // (#1271 L6c)
             if (m.pick >= 0) fprintf(f, " pick %s", tables.name(m.pick).c_str()); // (#1271 L6c)
+            if (m.recipe >= 0 && m.recipe < (int)tables.recipes.size() && !tables.recipes[m.recipe].out.empty()) fprintf(f, " rn %s", tables.name(tables.recipes[m.recipe].out[0].item).c_str()); // (#3001) the recipe's first output name
             // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
             if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
             if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
@@ -7105,5 +7110,47 @@ TEST(Factory, FractionalInsertsKeepFreshness) {
     Factory::Stop();
     plots.clear(); plotIndexDirty = true;
     { std::lock_guard<std::mutex> l(viewMutex); results.clear(); }
+}
+
+// (#3001) The first output name of a recipe is saved beside its index, and on load the index is checked against that name:
+// if it no longer matches, the recipe is dropped.
+TEST(Factory, SavedRecipeNameChecksTheIndexOnLoad) {
+    LoadRecipes(); plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::Macerator, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    int mac = -1;
+    for (int i = 0; i < (int)tables.recipes.size(); ++i) {
+        if (mac < 0 && tables.recipes[i].machine == PartType::Macerator) mac = i;
+    }
+    ASSERT_GE(mac, 0);
+    const std::string firstOut = tables.name(tables.recipes[mac].out[0].item);
+    ASSERT_FALSE(firstOut.empty());
+    ps->machines[ps->byPart.at(0)].recipe = mac;
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_recipe_name_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    int withRn = 0;
+    for (const std::string& l : lines) withRn += l.find(" rn " + firstOut) != std::string::npos;
+    EXPECT_EQ(withRn, 1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, mac);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, { "m 3 0 " + std::to_string(mac) + " 0 0 0 0 0 rn dirt" });
+    ApplyLayout(layout);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true;
 }
 #endif
