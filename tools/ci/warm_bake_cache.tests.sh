@@ -102,4 +102,16 @@ elif [ "$(cat "$c5_dest/bench.sav.erosion")" != "source-data" ]; then
   fail=1
 fi
 
+# Case 6: the workflow's drawing step gates the launch on wait_load.sh (grep the workflow for the exact command)
+if ! grep -qF 'wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game"' .github/workflows/selfhosted.yml; then
+  echo "case wait-load-gate: workflow missing wait_load.sh gate on the drawing step's gpu_lock call"
+  fail=1
+fi
+
+# Case 7: the workflow calls warm_bake_cache.sh (grep the workflow for the script name)
+if ! grep -qF 'warm_bake_cache.sh' .github/workflows/selfhosted.yml; then
+  echo "case warm-bake-cache: workflow missing warm_bake_cache.sh call"
+  fail=1
+fi
+
 exit $fail
