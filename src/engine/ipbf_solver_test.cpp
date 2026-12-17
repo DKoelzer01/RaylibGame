@@ -1661,9 +1661,14 @@ TEST(IpbfRestMatrix, BoilStudy) {
                         r.vWin < 0.05f && r.comp < 0.2f ? " REST" : "");
         }
 }
+// Report-only studies are slow (they pushed CI past its time limits): skipped unless RAYLIBGAME_IPBF_STUDY=1.
+#define IPBF_STUDY_GUARD() \
+    do { const char* e_ = std::getenv("RAYLIBGAME_IPBF_STUDY"); \
+         if (!e_ || e_[0] != '1') GTEST_SKIP() << "set RAYLIBGAME_IPBF_STUDY=1 to run this report-only study"; } while (0)
 // (pass 3b) STUDY, report only: where the rest fix's cost goes. The 32k blob, each config warmed 1 s with its own config
 // or with the other's (the code's cost on the same state), the phases, neighbours per particle and the blend weights.
 TEST(IpbfStudy, RestFixCost) {
+    IPBF_STUDY_GUARD();
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -1718,6 +1723,7 @@ TEST(IpbfStudy, RestFixCost) {
 }
 // (pass 3b) STUDY, report only: the fused XSPH (xsphMode 2) resting boxes' creep against the settle targets.
 TEST(IpbfStudy, FusedCreep) {
+    IPBF_STUDY_GUARD();
     const float tg[][2] = { { 1.3f, 0.6f }, { 1.0f, 0.3f }, { 1.0f, 0.6f }, { 1.3f, 0.3f }, { 1.15f, 0.6f }, { 1.15f, 0.45f }, { 1.3f, 0.45f } };
     for (const auto& t : tg)
         for (int q = 0; q < 2; ++q)
@@ -1768,9 +1774,10 @@ void FastPools(int a, int b) {
     }
 }
 } // namespace
-TEST(IpbfStudy, FastFallPoolsA) { FastPools(1, 5); }
-TEST(IpbfStudy, FastFallPoolsB) { FastPools(5, 8); }
+TEST(IpbfStudy, FastFallPoolsA) { IPBF_STUDY_GUARD(); FastPools(1, 5); }
+TEST(IpbfStudy, FastFallPoolsB) { IPBF_STUDY_GUARD(); FastPools(5, 8); }
 TEST(IpbfStudy, FastFallCost) {
+    IPBF_STUDY_GUARD();
     JobSystem js4(4);
     constexpr int nv = 9;
     std::vector<Solver> warm;
