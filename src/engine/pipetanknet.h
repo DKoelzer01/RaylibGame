@@ -29,4 +29,11 @@ std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& ru
 // PipeTank_MixOk(net.fluid, fluid); false refuses the placement joining `fluid` into this network
 bool PipeTankNet_JoinOk(const PipeTank& net, int fluid);
 
+// Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
+// spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
+// recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries
+// nothing. The caller must have enforced PipeTankNet_JoinOk before merging: differing fluids never reach here.
+// refusedJoins (nullable) counts merges PipeTank_Join refused: a safety net, never expected non-zero.
+std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins = nullptr);
+
 #endif // PIPETANKNET_H

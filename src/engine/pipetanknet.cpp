@@ -105,6 +105,123 @@ bool PipeTankNet_JoinOk(const PipeTank& net, int fluid) {
     return PipeTank_MixOk(net.fluid, fluid);
 }
 
+std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins) {
+    if (refusedJoins) *refusedJoins = 0; // safety net counter
+
+    std::vector<PipeTankNetwork> nw = PipeTankNet_Build(runs);
+    if (nw.empty()) return nw;
+
+    // Map runId -> old-network index
+    std::map<int, int> runToOldNet;
+    for (size_t i = 0; i < old.size(); i++) {
+        for (int runId : old[i].runIds) {
+            runToOldNet[runId] = (int)i;
+        }
+    }
+
+    // For each old network, find which new networks hold its runs
+    // oldNetIndex -> (newNetIndex -> runCount)
+    std::map<int, std::map<int, int>> oldToNew;
+    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
+        for (int runId : old[oldIdx].runIds) {
+            auto it = runToOldNet.find(runId);
+            if (it == runToOldNet.end()) continue; // run not in old? shouldn't happen
+            // Find which new network holds this run
+            for (size_t newIdx = 0; newIdx < nw.size(); newIdx++) {
+                for (int nid : nw[newIdx].runIds) {
+                    if (nid == runId) {
+                        oldToNew[oldIdx][(int)newIdx]++;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // For each old network, split its tank if it spans multiple new networks
+    // oldNetIndex -> (sorted list of (newNetIndex, runCount), parts)
+    std::map<int, std::vector<std::pair<int, int>>> oldToDestSorted;
+    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
+        const auto& dests = oldToNew[oldIdx];
+        std::vector<std::pair<int, int>> sorted;
+        for (const auto& d : dests) {
+            sorted.push_back(d); // (newNetIndex, runCount)
+        }
+        std::sort(sorted.begin(), sorted.end()); // sort by newNetIndex ascending
+        oldToDestSorted[oldIdx] = sorted;
+    }
+
+    std::map<int, std::vector<PipeTank>> oldToParts;
+    for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
+        const auto& dests = oldToDestSorted[oldIdx];
+        if (dests.empty()) continue; // no runs carried
+
+        if (dests.size() == 1) {
+            // Single destination: whole tank carries
+            oldToParts[oldIdx].push_back(old[oldIdx].tank);
+        } else {
+            // Multiple destinations: split by weights (run counts), destinations ascending
+            // PipeTank_Split distributes remainder to lowest indices; reverse to give it to highest
+            std::vector<int64_t> weightsRev;
+            for (auto it = dests.rbegin(); it != dests.rend(); ++it) {
+                weightsRev.push_back(it->second);
+            }
+            std::vector<PipeTank> partsRev;
+            if (!PipeTank_Split(old[oldIdx].tank, weightsRev, partsRev)) {
+                continue;
+            }
+            // Reverse parts back to match ascending destination order
+            std::vector<PipeTank> parts(partsRev.rbegin(), partsRev.rend());
+            oldToParts[oldIdx] = parts;
+        }
+    }
+
+    // For each new network, join all parts from old networks that contribute to it
+    for (size_t newIdx = 0; newIdx < nw.size(); newIdx++) {
+        PipeTank t;
+        t.fluid = kPipeTankEmpty;
+        t.amount = 0;
+        t.capacity = 0;
+
+        // For each old network that has runs in this new network
+        for (size_t oldIdx = 0; oldIdx < old.size(); oldIdx++) {
+            const auto& dests = oldToDestSorted[oldIdx];
+            
+            // Find the part index: position in the sorted destination list
+            int partIdx = -1;
+            for (size_t i = 0; i < dests.size(); i++) {
+                if (dests[i].first == (int)newIdx) {
+                    partIdx = (int)i;
+                    break;
+                }
+            }
+            if (partIdx < 0 || partIdx >= (int)oldToParts[oldIdx].size()) continue;
+
+            PipeTank part = oldToParts[oldIdx][partIdx];
+            part.capacity = 0; // will recompute later
+
+            if (!PipeTank_Join(t, part) && refusedJoins) {
+                (*refusedJoins)++;
+            }
+        }
+
+        // Recompute capacity from runs in this new network
+        int64_t totalCap = 0;
+        for (const ConduitRun& r : runs) {
+            for (int nid : nw[newIdx].runIds) {
+                if (r.id == nid) {
+                    totalCap += PipeTankNet_RunCapacityMl(r);
+                    break;
+                }
+            }
+        }
+        t.capacity = totalCap;
+        nw[newIdx].tank = t;
+    }
+
+    return nw;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -272,6 +389,103 @@ TEST(PipeTankNet, BuildRefusesMixedFluidJoin) {
     PipeTank empty;
     EXPECT_TRUE(PipeTankNet_JoinOk(empty, 3));
     EXPECT_TRUE(PipeTankNet_JoinOk(empty, kPipeTankEmpty));
+}
+
+TEST(PipeTankNet, SplitJoinKeepsTotalExactly) {
+    // Pipe "test" size 1, ids 1,2,3: R1 (0,0,0)-(8,0,0), R2 (8,0,0)-(16,0,0), R3 (16,0,0)-(24,0,0)
+    ConduitRun R1 = MakeRun(1, 0, 8);
+    R1.id = 1;
+    ConduitRun R2 = MakeRun(1, 8, 16);
+    R2.id = 2;
+    ConduitRun R3 = MakeRun(1, 16, 24);
+    R3.id = 3;
+
+    // Build: 1 net cap 3000, tank fluid 0 amount 10001
+    std::vector<ConduitRun> initial = {R1, R2, R3};
+    std::vector<PipeTankNetwork> nets = PipeTankNet_Build(initial);
+    ASSERT_EQ(nets.size(), 1u);
+    EXPECT_EQ(nets[0].tank.capacity, 3000);
+    nets[0].tank.fluid = 0;
+    nets[0].tank.amount = 10001;
+
+    // Rebuild({that},{R1,R3}): {1},{3}; amounts 5000/5001, sum 10001; fluids 0; caps 1000
+    std::vector<PipeTankNetwork> old1 = {nets[0]};
+    std::vector<ConduitRun> newRuns1 = {R1, R3};
+    std::vector<PipeTankNetwork> rebuilt1 = PipeTankNet_Rebuild(old1, newRuns1);
+    ASSERT_EQ(rebuilt1.size(), 2u);
+    EXPECT_EQ(rebuilt1[0].runIds[0], 1);
+    EXPECT_EQ(rebuilt1[1].runIds[0], 3);
+    EXPECT_EQ(rebuilt1[0].tank.amount, 5000);
+    EXPECT_EQ(rebuilt1[1].tank.amount, 5001);
+    EXPECT_EQ(rebuilt1[0].tank.amount + rebuilt1[1].tank.amount, 10001);
+    EXPECT_EQ(rebuilt1[0].tank.fluid, 0);
+    EXPECT_EQ(rebuilt1[1].tank.fluid, 0);
+    EXPECT_EQ(rebuilt1[0].tank.capacity, 1000);
+    EXPECT_EQ(rebuilt1[1].tank.capacity, 1000);
+
+    // Rebuild({those two},{R1,R2,R3}): 1 net; amount 10001; cap 3000; fluid 0
+    std::vector<PipeTankNetwork> old2 = rebuilt1;
+    std::vector<ConduitRun> newRuns2 = {R1, R2, R3};
+    std::vector<PipeTankNetwork> rebuilt2 = PipeTankNet_Rebuild(old2, newRuns2);
+    ASSERT_EQ(rebuilt2.size(), 1u);
+    EXPECT_EQ(rebuilt2[0].tank.amount, 10001);
+    EXPECT_EQ(rebuilt2[0].tank.capacity, 3000);
+    EXPECT_EQ(rebuilt2[0].tank.fluid, 0);
+}
+
+TEST(PipeTankNet, RebuildReportsRefusedMixedJoin) {
+    // R1, R2 as above (share (8,0,0))
+    ConduitRun R1 = MakeRun(1, 0, 8);
+    R1.id = 1;
+    ConduitRun R2 = MakeRun(1, 8, 16);
+    R2.id = 2;
+
+    // old: {1} fluid 0 amount 1000 cap 1000; {2} fluid 3 amount 2000 cap 1000
+    PipeTankNetwork net1;
+    net1.runIds = {1};
+    net1.tank.fluid = 0;
+    net1.tank.amount = 1000;
+    net1.tank.capacity = 1000;
+
+    PipeTankNetwork net2;
+    net2.runIds = {2};
+    net2.tank.fluid = 3;
+    net2.tank.amount = 2000;
+    net2.tank.capacity = 1000;
+
+    std::vector<PipeTankNetwork> old = {net1, net2};
+    std::vector<ConduitRun> runs = {R1, R2};
+
+    int refused = -1;
+    std::vector<PipeTankNetwork> rebuilt = PipeTankNet_Rebuild(old, runs, &refused);
+
+    // 1 net {1,2}; refused == 1; tank fluid 0 amount 1000 (refused part dropped) cap 2000
+    ASSERT_EQ(rebuilt.size(), 1u);
+    EXPECT_EQ(rebuilt[0].runIds.size(), 2u);
+    EXPECT_EQ(refused, 1);
+    EXPECT_EQ(rebuilt[0].tank.fluid, 0);
+    EXPECT_EQ(rebuilt[0].tank.amount, 1000);
+    EXPECT_EQ(rebuilt[0].tank.capacity, 2000);
+
+    // Same-fluid old (0:1000, 0:2000): refused == 0, amount 3000
+    PipeTankNetwork net1b;
+    net1b.runIds = {1};
+    net1b.tank.fluid = 0;
+    net1b.tank.amount = 1000;
+    net1b.tank.capacity = 1000;
+
+    PipeTankNetwork net2b;
+    net2b.runIds = {2};
+    net2b.tank.fluid = 0;
+    net2b.tank.amount = 2000;
+    net2b.tank.capacity = 1000;
+
+    std::vector<PipeTankNetwork> old2 = {net1b, net2b};
+    int refused2 = -1;
+    std::vector<PipeTankNetwork> rebuilt2 = PipeTankNet_Rebuild(old2, runs, &refused2);
+
+    EXPECT_EQ(refused2, 0);
+    EXPECT_EQ(rebuilt2[0].tank.amount, 3000);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
