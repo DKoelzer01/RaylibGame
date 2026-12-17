@@ -1387,7 +1387,7 @@ TEST(IpbfSleep, HashOneFourEight) {
 }
 
 // The WAKE gate: a 6 x 6 m pool 3 m deep settles 5 s with the sleep and without it (from the same seeded lattice), then
-// a 1 x 1 x 0.5 m block falls onto both at 2 m/s. Against the full solve, per 0.5 m column, the free surface's rms and max
+// a 2 x 2 x 0.5 m block falls onto both at 3 m/s. The signal: the full solve's surface against its own pre-impact surface. Against the full solve, per 0.5 m column, the free surface's rms and max
 // difference, the kinetic energy and the mean height, during the impact and the waves after it (3 s).
 TEST(IpbfSleep, WakeMatchesFullSolve) {
     JobSystem js4(4);
@@ -1405,8 +1405,10 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
                 MaxSpeed(full), MaxSpeed(slp));
     for (Solver* s : { &full, &slp })
         for (float z = 3.25f + kSpacing / 2; z < 3.75f; z += kSpacing)
-            for (float y = 2.5f + kSpacing / 2; y < 3.5f; y += kSpacing)
-                for (float x = 2.5f + kSpacing / 2; x < 3.5f; x += kSpacing) s->add({ x, y, z }, { 0, 0, -2.f });
+            for (float y = 2.f + kSpacing / 2; y < 4.f; y += kSpacing)
+                for (float x = 2.f + kSpacing / 2; x < 4.f; x += kSpacing) s->add({ x, y, z }, { 0, 0, -3.f });
+    const std::vector<float> pre = SurfaceMap(full, nx, ny);
+    float signal = 0;
     float worstRms = 0, worstMax = 0, worstKe = 0, worstZ = 0;
     int minAsleep = asleep0;
     for (int t = 1; t <= 180; ++t) {
@@ -1416,18 +1418,19 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
         ASSERT_EQ(slp.added() - slp.removed(), (int64_t)slp.count());
         if (t % 15) continue;
         const std::vector<float> a = SurfaceMap(full, nx, ny), b = SurfaceMap(slp, nx, ny);
-        const float rms = RmsDiff(a, b), mx = MaxAbsDiff(a, b);
+        const float rms = RmsDiff(a, b), mx = MaxAbsDiff(a, b), sig = RmsDiff(a, pre);
+        signal = std::max(signal, sig);
         const double ka = KineticPerParticle(full), kb = KineticPerParticle(slp);
         const float ke = (float)(std::fabs(kb - ka) / std::max(ka, 1e-9));
         const float dz = std::fabs(MeanZ(full) - MeanZ(slp));
         worstRms = std::max(worstRms, rms); worstMax = std::max(worstMax, mx); worstZ = std::max(worstZ, dz);
         if (t <= 120) worstKe = std::max(worstKe, ke);
-        std::printf("[ ipbf wake ] t %.2f s: %5d asleep (%5d deep); surface rms %.4f m, max %.4f m; KE/particle %.3e vs %.3e "
-                    "(%+.1f%%); mean z diff %.4f m\n", t / 60.0, slp.sleeping(), slp.deepSleeping(), rms, mx, ka, kb,
+        std::printf("[ ipbf wake ] t %.2f s: %5d asleep (%5d deep); wave (full vs its pre-impact) rms %.4f m; sleep vs full: surface rms %.4f m, max %.4f m; KE/particle %.3e vs %.3e "
+                    "(%+.1f%%); mean z diff %.4f m\n", t / 60.0, slp.sleeping(), slp.deepSleeping(), sig, rms, mx, ka, kb,
                     100.0 * (kb - ka) / std::max(ka, 1e-9), dz);
     }
-    std::printf("[ ipbf wake ] worst over 3 s: surface rms %.4f m, max %.4f m, KE (first 2 s) %.1f%%, mean z %.4f m; asleep %d -> "
-                "min %d\n", worstRms, worstMax, 100.0 * worstKe, worstZ, asleep0, minAsleep);
+    std::printf("[ ipbf wake ] largest wave rms %.4f m; worst over 3 s: surface rms %.4f m, max %.4f m, KE (first 2 s) %.1f%%, mean z %.4f m; asleep %d -> "
+                "min %d\n", signal, worstRms, worstMax, 100.0 * worstKe, worstZ, asleep0, minAsleep);
     EXPECT_GT(asleep0, n0 / 4) << "the settled interior sleeps";
     EXPECT_LT(minAsleep, asleep0 / 2) << "the impact wakes most of the interior";
     EXPECT_EQ(slp.count(), full.count());
@@ -1525,9 +1528,9 @@ TEST(IpbfSleep, PoolBoilKnobs) {
 
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
-// are relative only). Scenes: a 13 x 13 m pool 3 m deep (32,448 particles) and an 8 x 8 x 3 m one (12,288), each settled
-// 5 s with the sleep on (2 m deep pools and the 10 x 10 x 5 m tank do not come to rest on the defaults: PoolBoilKnobs);
-// the 32k blob 1 s after its drop (the impact: the sleep's overhead).
+// are relative only). Scenes, each settled 5 s with the sleep on: an 8 x 8 m pool 8 m deep (32,768 particles), a 13 x 13 m
+// pool 3 m deep (32,448) with the pass h resting preset (on the defaults it does not come to rest: WidePoolRestDiag), an
+// 8 x 8 x 3 m pool (12,288); and the 32k blob 1 s after its drop (the impact: the sleep's overhead).
 TEST(IpbfBench, Sleep32k) {
     JobSystem js4(4);
     struct Sc { const char* what; Solver warm; };
@@ -1543,8 +1546,13 @@ TEST(IpbfBench, Sleep32k) {
     blob.setJobs(&js4);
     for (int t = 0; t < 60; ++t) blob.step();
     blob.setJobs(nullptr);
-    Sc scs[3] = { { "pool 13x13x3 settled", pool(13, 13, 3.f) }, { "pool 8x8x3 settled", pool(8, 8, 3.f) },
-                  { "blob 1 s after drop", blob } };
+    Solver preset(Tank(13, 13, 4), [] { SolverConfig c = RestingPreset(); ApplyCellSleep(c); return c; }());
+    Fill(preset, 0, 13, 0, 13, 0, 3);
+    preset.setJobs(&js4);
+    for (int t = 0; t < 300; ++t) preset.step();
+    preset.setJobs(nullptr);
+    Sc scs[4] = { { "pool 8x8x8 defaults", pool(8, 8, 8.f) }, { "pool 13x13x3 preset", preset },
+                  { "pool 8x8x3 defaults", pool(8, 8, 3.f) }, { "blob 1 s after drop", blob } };
     struct V { const char* what; int mode, steps; bool walls; };
     const V vs[3] = { { "off (full solve)", 0, 0, true }, { "cell sleep, walls calm", 1, 30, true }, { "cell sleep, walls awake", 1, 30, false } };
     for (Sc& sc : scs) {
