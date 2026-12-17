@@ -225,7 +225,7 @@ private:
         int64_t lastIn = 0;  // last substep's transfer, + into the box
     };
     struct External {
-        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 

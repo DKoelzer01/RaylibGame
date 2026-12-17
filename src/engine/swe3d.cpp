@@ -810,7 +810,7 @@ void Cells::passCells(int j) {
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
-    for (External& e : exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
+    for (External& e : exts) { e.net = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
         size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
                   : pt.dir == PortDir::East ? fxi(cfg.nx, pt.j, pt.k)
@@ -830,18 +830,7 @@ void Cells::serialPortTotals() {
             const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
             e.mOut[0] -= s * m[0][fi];
             e.mOut[1] -= s * m[1][fi];
-            e.out -= pt.lastIn;
         }
-    }
-    // (#4176 S0, scene E's pool seam) a layered exchange with one column (out below, in at the surface: the box's own
-    // roller) hands the column only the through-flow's share of the outflow's momentum, net out / gross out (none when
-    // as much or more comes in): the recirculated part returns into the box and its momentum stays there. The 2D column
-    // holds a depth mean, so the whole outflow's momentum on the net mass drove a 2D jet (q 0.7-0.8 m^2/s downstream of
-    // a 0.25 outflow) that drew the seam column 89 mm under its neighbour.
-    for (External& e : exts) {
-        if (e.out <= 0 || e.net <= -e.out) continue;          // nothing out, or nothing in
-        for (int a = 0; a < 2; ++a)
-            e.mOut[a] = e.net >= 0 ? 0 : (int64_t)(((i128)e.mOut[a] * -e.net) / e.out);
     }
 }
 
