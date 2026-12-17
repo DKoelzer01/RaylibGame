@@ -4003,8 +4003,11 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
             awakeSum += awake; awake = 0; ++ticksRun;
+            if (!steady && res.firstChangedTick < 0 && BenchVolume(*sp) != start) res.firstChangedTick = ticksRun - 1; // (#4166) 0-based tick
         }
         const long long end = BenchVolume(*sp);
+        if (r == 0) res.unitsStart = start;
+        if (r + 1 == repeats) res.unitsEnd = end;
         if (steady && gFluidCensus) FluidCensusPrint("steady"); // the window after the settle only (the census was reset at its start)
         if (steady) { if (std::abs(end - start) * 20 > start) massOk = false; }
         else { if (end != start) massOk = false; }
