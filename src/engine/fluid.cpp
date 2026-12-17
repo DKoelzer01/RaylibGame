@@ -294,14 +294,14 @@ struct Site {
     std::deque<Brick*> pending;     // waiting for classification
     struct Owed { int ci, cj, ck, units, kind; }; // displaced water (#3394) waiting for its bricks to be classified, by site cell
     std::vector<Owed> owed;
-    // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step at most,
+    // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step (Q20 fixed-point),
     // and the level (site cells, fractional) the fluid surface over it is held to.
-    struct Spring { int ci, cj, ck, kind; float perStep, head; float acc = 0.0f; int rel = -1; float scale = 1.0f; }; // acc: fill units owed (a slow source adds < 1 a step); rel: the released reach it feeds, scale: the river's flow arriving there (#656)
+    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int64_t acc = 0; int rel = -1; int32_t scaleQ = 1024; }; // acc: fill*2^20 (Q20) owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
     std::vector<Spring> springs;
     // Released river reaches (#361): ground added into a river (a dam) turns its static source cells within `r` cells
     // (horizontally) of the edit into ordinary water. The upstream edge is fed by springs at the reach's discharge
     // (in `springs`), the downstream edge is a sink held at the generated level; beyond `r` the river stays generated.
-    struct Release { int ci, cj; float r; Vector3 centre, down; float natQ = 0.0f; int piece = -1; double sinkUnits = 0.0; float share = 1.0f; int upPiece = -1; int peakBlocked = 0; }; // natQ: the springs' m^3/s; piece: the river link below it; sinkUnits: taken in since the last measure; share: outflow / natQ (#656)
+    struct Release { int ci, cj; float r; Vector3 centre, down; int64_t natQm = 0; int piece = -1; double sinkUnits = 0.0; int32_t shareQ = 1024; int upPiece = -1; int peakBlocked = 0; }; // natQm: milli m^3/s (#4178); piece: the river link below it; sinkUnits: taken in since the last measure; shareQ: Q10 outflow / natQ (#656, #4178)
     std::vector<Release> releases;
 
     Vector3 cellCentre(int ci, int cj, int ck) const { return cellPoint(ci + 0.5f, cj + 0.5f, ck + 0.5f); }
@@ -896,21 +896,21 @@ void WalkOutlet(const Site& s, const Site::Spring& sp, Open&& open, Missing&& mi
 }
 
 void StepSpring(Site& s, Site::Spring& sp) {
-    sp.acc = std::min(sp.acc + sp.perStep * sp.scale, std::max(16.0f, sp.perStep * 30.0f)); // owed at most ~half a second's worth
-    if (sp.acc < 8.0f) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
+    sp.acc = std::min<int64_t>(sp.acc + ((int64_t)sp.perStepQ * sp.scaleQ >> 10), std::max<int64_t>(16 << 20, (int64_t)sp.perStepQ * 30)); // owed at most ~half a second's worth; Q20 keeps the sub-fill carry (#4178)
+    if (sp.acc < (8 << 20)) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) {
             const float surface = ck + Height(b, i) / 255.0f;
-            const int add = (int)std::min({ sp.acc, (sp.head - surface) * 255.0f, (float)(Cap(b, i) - b->fill[i]) });
+            const int add = std::min({ (int)(sp.acc >> 20), (int)((sp.head - surface) * 255.0f), Cap(b, i) - b->fill[i] });
             if (add <= 0) return SpringReach() == 0; // at the head here (another outlet cell may be lower)
             TakeKind(b, i, (uint8_t)(sp.kind << kKindShift));
             b->fill[i] = (uint8_t)(b->fill[i] + add);
             GpuDelta(b, i, add);
             b->cpuDirty = true;
             ledgerUnits[kLedgerSpring] += add;
-            sp.acc -= (float)add;
+            sp.acc -= (int64_t)add << 20;
             Touch(b); ++dbgSrc;
-            return sp.acc < 1.0f;
+            return sp.acc < (1 << 20);
         },
         [&](int ci, int cj, int ck) { s.ensure(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B)); });
 }
@@ -919,7 +919,7 @@ void StepSpring(Site& s, Site::Spring& sp) {
 // Fluid::Update steps while one does, though every brick sleeps (#645: a dammed river's inflow stopped once the pool
 // behind the dam settled, so it never rose to the crest).
 bool SpringWants(const Site& s, const Site::Spring& sp) {
-    if (sp.scale <= 0.0f) return false; // its river is cut upstream (#656)
+    if (sp.scaleQ <= 0) return false; // its river is cut upstream (#656)
     bool wants = false;
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) { wants = sp.head - (ck + Height(b, i) / 255.0f) > 1.0f / 255.0f; return wants || SpringReach() == 0; },
@@ -1235,9 +1235,9 @@ void MaybeRelease(Site& s, const BodyRef& ref, Vector3 c, float r) {
         }
     if (up.empty()) return;
     const float q = std::max(1.0f, std::min({ 0.25f * 2.0f * h.halfWidth, 40.0f, 2.0f * h.halfWidth * h.depth })); // m^3/s (#432)
-    s.releases.back().natQ = q; // what flows in when nothing blocks the river (#656: its outflow is measured against it)
+    s.releases.back().natQm = (int64_t)std::llround((double)q * 1000.0); // milli m^3/s (#4178)
     for (const Up& u : up)
-        { s.springs.push_back({ u.ci, u.cj, u.ck, 0, q / (float)up.size() * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps), u.head }); s.springs.back().rel = (int)s.releases.size() - 1; }
+        { const int64_t ps = (int64_t)std::llround((double)(q / (float)up.size() * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0); s.springs.push_back({ u.ci, u.cj, u.ck, 0, (int32_t)std::min<int64_t>(ps, INT32_MAX), u.head }); s.springs.back().rel = (int)s.releases.size() - 1; }
 }
 
 void ApplyCommand(const Command& c) {
@@ -1270,7 +1270,8 @@ void ApplyCommand(const Command& c) {
         int ci, cj, ck;
         s->cellOf(c.c, ci, cj, ck);
         const float fz = s->heightCells(c.c);
-        Site::Spring sp{ ci, cj, ck, std::clamp(c.fluid, 0, 7), c.r * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps), fz + c.head / WaterField::CellSize() };
+        const int64_t ps = (int64_t)std::llround((double)(c.r * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0);
+        Site::Spring sp{ ci, cj, ck, std::clamp(c.fluid, 0, 7), (int32_t)std::min<int64_t>(ps, INT32_MAX), fz + c.head / WaterField::CellSize() };
         bool replaced = false;
         for (Site::Spring& o : s->springs) if (!replaced && abs(o.ci - ci) <= 2 && abs(o.cj - cj) <= 2 && abs(o.ck - ck) <= 2) { o = sp; replaced = true; } // the same source again (a reload)
         if (!replaced) s->springs.push_back(sp);
@@ -2440,6 +2441,9 @@ void takeColFlow(Brick* br, const uint32_t* fp) {
     ++br->winColN;
 }
 
+// glClientWaitSync result -> true only when the copy is done. (#4569, mirrors terraingpu.cpp's FenceWaitState).
+static bool RbWaitDone(GLenum r) { return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED; }
+
 // 1. of GpuTick: the results of the last dispatch - which bricks changed (and want neighbours), then their cells. Also right
 // after the dispatch in lockstep (#680: a tick's commands then meet the state the GPU is about to step, as on the CPU).
 void GpuReadback() {
@@ -2454,12 +2458,15 @@ void GpuReadback() {
         if (G.asyncRb && G.rbFence) {
             // Wait again until the copy is done (#1679): skipping this readback is not safe, GpuTick dispatches next and
             // overwrites lastList, the fence and the mapped buffer, so these results would be lost. A failed wait (a broken
-            // fence) drops to the download path below instead of reading a buffer the copy may not have filled.
-            GLenum waited;
-            do waited = glClientWaitSync((GLsync)G.rbFence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); // 100 ms a try
-            while (waited == GL_TIMEOUT_EXPIRED);
+            // fence) drops to the download path below instead of reading a buffer the copy may not have filled. The wait is
+            // bounded at 10 tries x 100 ms; a timed-out wait is failed. (#4569)
+            GLenum waited = GL_WAIT_FAILED;
+            for (int tries = 0; tries < 10; ++tries) { // (#4569) at most 10 x 100 ms: a stuck fence must not hang the fluid tick
+                waited = glClientWaitSync((GLsync)G.rbFence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); // 100 ms a try
+                if (RbWaitDone(waited) || waited == GL_WAIT_FAILED) break;
+            }
             glDeleteSync((GLsync)G.rbFence); G.rbFence = nullptr;
-            mapped = waited != GL_WAIT_FAILED;
+            mapped = RbWaitDone(waited); // (#4569) timed out or failed: the download path below
         }
         if (mapped) {
             flags = (const unsigned*)G.rbPtr;
@@ -2829,7 +2836,8 @@ void GpuTick(int n) {
         G.rbFlagsBytes = flagsBytes;
         G.rbSinkAt = flagsBytes + packedBytes; G.rbSinkBytes = sinkBytes;
         G.rbFlowAt = flagsBytes + packedBytes + sinkBytes; G.rbFlowBytes = flowBytes;
-        G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); // (#4569) null: GpuReadback then takes the download path
+        if (!G.rbFence) LOG_WARN("Fluid", "glFenceSync failed: this dispatch's readback uses the synchronous download\n");
         glFlush();
     } else if (G.realFlow) {
         // Synchronous readback (lockstep, #3417): the current is packed now and downloaded with the cells in GpuReadback.
@@ -2888,6 +2896,8 @@ double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
 long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
 long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
+long long cpuScanVisits = 0; // bricks the CPU tick's list scan visited since start (#747 lane 202): tests and a debug readout
+long long cpuScanSleep = 0;  // of those visits, bricks that were not ready or asleep (#747 lane 202)
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
     if (!gCpuFar) return false;
@@ -2945,9 +2955,11 @@ struct FluidCensus {
     long long stable1Flow, stable10Flow, stable40Flow; // of those, the ones with a nonzero flow vector
     long long stable1Film, stable10Film, stable40Film; // of those, the ones with any film cell (0 < fill < FilmMinFill)
     long long roleChanged[5]; // (#747) changed cells by role
+    long long scanVisits, scanSleep;           // (#747 lane 202) bricks visited / passed over asleep by the tick's scans
+    long long scanPrev = 0, scanSleepPrev = 0; // cumulative counters when the census last collected
     long long ringProc[kCensusRing], ringS1[kCensusRing], ringS10[kCensusRing], ringS40[kCensusRing]; // (#747) per-tick stable counts
     int ringPos = 0, ringN = 0; // (#747) ring write position and entries written so far
-    void Reset() { *this = FluidCensus{}; gCensusPrev.clear(); }
+    void Reset() { *this = FluidCensus{}; gCensusPrev.clear(); scanPrev = cpuScanVisits; scanSleepPrev = cpuScanSleep; } // deltas start at the reset, not process start
 };
 FluidCensus gCensus{};
 
@@ -2966,6 +2978,7 @@ constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census p
 
 static void CpuTickPersistent(int n) {
     ++cpuTickNo;
+    const bool awakeSkip = EnvFlagOr("RAYLIBGAME_FLUID_AWAKE_SKIP", false); // (#747) perf A/B, default off; merges pass 1 only while both skip switches are off, never toggled mid-run (#333).
     n *= SubstepScale();
     std::vector<int> list;
     std::vector<Brick*> skipped;
@@ -3001,7 +3014,17 @@ static void CpuTickPersistent(int n) {
     };
     // Pass 1: active bricks and their running neighbours. A quiet brick (#3650) keeps its slot but stays out of the list
     // - g.processed 0, so the kernel treats it as sleeping and raises wake flags instead of planning flow into it.
+    if (awakeSkip && !gCpuLod && !gCpuFar) {
+        // Bit-identical: switches off => skip flags false everywhere; add(b, s, true) is what the list loop did; ++cpuFarAge stays (StateHash reads it).
+        for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
+            ++cpuScanVisits; ++b->cpuFarAge; // (#3757)
+            add(b, s.get(), true);
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), true);
+        }
+    } else {
     for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
+        ++cpuScanVisits;
         if (b->ready && b->active) ++b->cpuFarAge; // (#3757)
         const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
         b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
@@ -3010,11 +3033,13 @@ static void CpuTickPersistent(int n) {
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
-            if (!b->ready || !b->active) continue;
+            ++cpuScanVisits;
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
             if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
             add(b, s.get(), !b->cpuLodSkip);
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
         }
+    }
     const int processedCount = (int)list.size();
     // Pass 2: read-only ring (neighbours of processed bricks)
     for (int li = 0; li < processedCount; ++li)
@@ -3109,12 +3134,20 @@ static void CpuTickPersistent(int n) {
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, cpuHigh);
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, cpuHigh, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, cpuHigh);
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3198,6 +3231,8 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
     if (!gFluidCensus) return;
     const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } }; // nbr[0..5] = -x +x -y +y -z +z
     ++gCensus.ticks;
+    gCensus.scanVisits += cpuScanVisits - gCensus.scanPrev; gCensus.scanPrev = cpuScanVisits;   // (#747 lane 202)
+    gCensus.scanSleep += cpuScanSleep - gCensus.scanSleepPrev; gCensus.scanSleepPrev = cpuScanSleep;
     gCensus.processed += (long long)list.size();
     gCensus.ringOnly += (long long)slots.size() - ringStart;
     for (int i = 0; i < ringStart; ++i) if (skip[i]) slots[i]->cpuFarSkip ? ++gCensus.farSkipped : ++gCensus.lodSkipped;
@@ -3339,6 +3374,7 @@ void FluidCensusPrint(const char* label) {
     const auto pct = [](double v, double n) { return n > 0.0 ? 100.0 * v / n : 0.0; }; // %, guarded against a zero divisor
     printf("fluid census [%s]: %lld ticks, %.1f bricks processed/tick\n", label, gCensus.ticks, gCensus.ticks > 0 ? (double)gCensus.processed / (double)gCensus.ticks : 0.0);
     printf("  bricks: processed %lld  ring-only %lld  lod-skipped %lld  far-skipped %lld\n", gCensus.processed, gCensus.ringOnly, gCensus.lodSkipped, gCensus.farSkipped);
+    printf("  scan: %.1f bricks visited/tick, %.1f passed over asleep (%lld visited, %lld asleep)\n", gCensus.ticks > 0 ? (double)gCensus.scanVisits / (double)gCensus.ticks : 0.0, gCensus.ticks > 0 ? (double)gCensus.scanSleep / (double)gCensus.ticks : 0.0, gCensus.scanVisits, gCensus.scanSleep);
     printf("  classes (%% of processed): solid %6.1f  dry %6.1f  no-flow %6.1f  steady %6.1f  settled %6.1f  deep-calm %6.1f  thin %6.1f  other %6.1f\n",
            pct((double)gCensus.clsSolid, (double)gCensus.processed), pct((double)gCensus.clsDry, (double)gCensus.processed),
            pct((double)gCensus.clsNoFlow, (double)gCensus.processed), pct((double)gCensus.clsSteady, (double)gCensus.processed),
@@ -3403,7 +3439,8 @@ void CpuTick(int n) {
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
-            if (!b->ready || !b->active) continue;
+            ++cpuScanVisits;
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
             ++b->cpuFarAge; // (#3757)
             const bool quiet = gCpuLod && LodQuiet(*b); // #3650: keeps its slot, g.processed 0, out of the list
             b->cpuFarSkip = !quiet && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b); // (#3757)
@@ -3472,13 +3509,21 @@ void CpuTick(int n) {
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, S);
-    TickMark();
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, S, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, S);
+        TickMark();
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     TickMark();
     CpuFlowRead(g);
@@ -3995,8 +4040,11 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
             awakeSum += awake; awake = 0; ++ticksRun;
+            if (!steady && res.firstChangedTick < 0 && BenchVolume(*sp) != start) res.firstChangedTick = ticksRun - 1; // (#4166) 0-based tick
         }
         const long long end = BenchVolume(*sp);
+        if (r == 0) res.unitsStart = start;
+        if (r + 1 == repeats) res.unitsEnd = end;
         if (steady && gFluidCensus) FluidCensusPrint("steady"); // the window after the settle only (the census was reset at its start)
         if (steady) { if (std::abs(end - start) * 20 > start) massOk = false; }
         else { if (end != start) massOk = false; }
@@ -4132,14 +4180,14 @@ float Fluid::ReleaseInflowScale() {
     float lo = -1.0f;
     for (auto& s : sites)
         for (const Site::Spring& sp : s->springs)
-            if (sp.rel >= 0) lo = lo < 0.0f ? sp.scale : std::min(lo, sp.scale);
+            if (sp.rel >= 0) lo = lo < 0.0f ? sp.scaleQ / 1024.0f : std::min(lo, sp.scaleQ / 1024.0f);
     return lo;
 }
 
 float Fluid::ReleasedNaturalFlow() {
     std::lock_guard<std::mutex> lock(simMx);
     float q = 0.0f;
-    for (auto& s : sites) for (const Site::Release& r : s->releases) q += r.natQ;
+    for (auto& s : sites) for (const Site::Release& r : s->releases) q += r.natQm / 1000.0f;
     return q;
 }
 
@@ -4172,6 +4220,7 @@ Fluid::Ledger Fluid::GetLedger() {
     l.poured = ledgerUnits[kLedgerPoured].load() * u; l.taken = ledgerUnits[kLedgerTaken].load() * u;
     l.takenFree = ledgerUnits[kLedgerTakenFree].load() * u; l.spring = ledgerUnits[kLedgerSpring].load() * u;
     l.dried = ledgerUnits[kLedgerDried].load() * u; l.displaced = ledgerUnits[kLedgerDisplaced].load() * u;
+    if (PlantedFault("fluid-ledger-doubles-taken")) l.taken *= 2.0; // (#3715) planted fault: the ledger counts what was taken twice
     return l;
 }
 
@@ -4414,7 +4463,7 @@ void UpdateRiverFlow() {
         for (auto& kv : s->bricks) anyPending = anyPending || !kv.second->ready;
         for (size_t ri = 0; ri < s->releases.size(); ++ri) {
             Site::Release& r = s->releases[ri];
-            if (r.piece < 0 || r.natQ <= 0.0f) continue;
+            if (r.piece < 0 || r.natQm <= 0) continue;
             const float q = simDt > 0.05f ? (float)(r.sinkUnits * WaterField::CellVolume() / 255.0 / simDt) : 0.0f; // m^3/s (no steps: nothing moved)
             const double units = r.sinkUnits;
             r.sinkUnits = 0.0;
@@ -4431,11 +4480,11 @@ void UpdateRiverFlow() {
             for (auto& kv : s->bricks) if (kv.second->blockRelease == (int)ri) blocked += kv.second->blocked;
             r.peakBlocked = std::max(r.peakBlocked, blocked);
             const bool open = (float)blocked * WaterField::CellVolume() <= std::max(2.0f * WaterField::CellVolume(), 0.5f) || blocked <= r.peakBlocked * 15 / 100;
-            if (open) r.share = 1.0f;
-            else r.share += (std::clamp(q / r.natQ, 0.0f, 1.5f) - r.share) * 0.3f; // smoothed: a few seconds of trend
+            if (open) r.shareQ = 1024;
+            else { const int64_t tq = std::clamp<int64_t>((int64_t)((double)q * 1024000.0 / (double)r.natQm), 0, 1536); const int64_t gap = tq - r.shareQ; int32_t inc = (int32_t)(gap * 3 / 10); if (gap != 0 && inc == 0) inc = gap > 0 ? 1 : -1; r.shareQ += inc; } // smoothed: a few seconds of trend; the last step rounds away from zero so a gap below 4 does not freeze short of the target (#4178)
             // Most of the inflow leaving: the river as generated (the springs' spread and the reach's side edges lose some).
-            if (r.share > 0.6f) net->clearReachFlow(r.piece);
-            else net->setReachFlow(r.piece, r.share / 0.6f);
+            if (r.shareQ > 614) net->clearReachFlow(r.piece);
+            else net->setReachFlow(r.piece, (r.shareQ / 1024.0f) / 0.6f);
             if (flowLog) {
                 int nb = 0, act = 0, std_ = 0, slept = 0, siteAct = 0, siteSlot = 0, notReady = 0;
                 float vol = 0.0f;
@@ -4447,16 +4496,16 @@ void UpdateRiverFlow() {
                 }
                 int sp = 0, want = 0; float sc = 1.0f;
                 for (const Site::Spring& g : s->springs)
-                    if (g.rel == (int)ri) { ++sp; want += SpringWants(*s, g) ? 1 : 0; sc = g.scale; }
+                    if (g.rel == (int)ri) { ++sp; want += SpringWants(*s, g) ? 1 : 0; sc = g.scaleQ / 1024.0f; }
                 printf("riverflow: t=%.0f rel %zu: q %.2f (wall %.2f, sim/wall %.2f) natQ %.2f share %.2f blocked %d flow(piece %d) %.2f flow(up %d) %.2f; sink bricks %d (active %d steady %d asleep %d); springs %d want %d scale %.2f; site %d: bricks %zu active %d slots %d unready %d water %.0f m3\n",
-                       now, ri, q, (float)(units * WaterField::CellVolume() / 255.0 / dt), simDt / dt, r.natQ, r.share, blocked, r.piece, net->flowOf(r.piece), r.upPiece, net->flowOf(r.upPiece), nb, act, std_, slept, sp, want, sc, s->index, s->bricks.size(), siteAct, siteSlot, notReady, vol);
+                       now, ri, q, (float)(units * WaterField::CellVolume() / 255.0 / dt), simDt / dt, r.natQm / 1000.0f, r.shareQ / 1024.0f, blocked, r.piece, net->flowOf(r.piece), r.upPiece, net->flowOf(r.upPiece), nb, act, std_, slept, sp, want, sc, s->index, s->bricks.size(), siteAct, siteSlot, notReady, vol);
             }
         }
         // A reach's springs bring what arrives from upstream: a cut further up the river feeds it less (#656).
         for (Site::Spring& sp : s->springs)
             if (sp.rel >= 0 && sp.rel < (int)s->releases.size()) {
                 const int up = s->releases[sp.rel].upPiece;
-                sp.scale = up >= 0 ? std::clamp(net->flowOf(up), 0.0f, 1.5f) : 1.0f;
+                sp.scaleQ = up >= 0 ? std::clamp((int32_t)std::lroundf(net->flowOf(up) * 1024.0f), 0, 1536) : 1024;
             }
         if (std::find(nets.begin(), nets.end(), std::make_pair(s->body, net)) == nets.end()) nets.push_back({ s->body, net });
     }
@@ -4526,6 +4575,49 @@ static void CrustLava() {
 static double gLockstepOrigin = 0.0;   // sim time of tick 0 of the lockstep grid (#3427)
 static long long gLockstepLast = -1;   // the last lockstep tick run
 void Fluid::LockstepAnchor() { gLockstepOrigin = SimTime(); gLockstepLast = -1; }
+
+// (#333 step 2) Stamp ring: the client's hashes at ticks divisible by 40 (~1/s), last K=8, oldest first.
+constexpr int kStampRingK = 8;
+constexpr long long kStampTickEvery = 40;
+constexpr long long kStampMaxCatchUp = 200; // StepToTick's per-call cap
+struct StampEntry { long long tick = -1; uint64_t hash = 0; };
+std::array<StampEntry, kStampRingK> gStampRing;
+int gStampRingFill = 0;     // valid entries gStampRing[0..gStampRingFill-1], oldest first
+bool gStampLagging = false; // StepToTick hit its cap before reaching the target
+int gStampMismatch = 0;     // Mismatch results so far
+static void StampRecordTick(long long tick) { // once tick `tick` has fully run; StateHash does its own WaitIdle+simMx
+    if (tick % kStampTickEvery != 0) return;
+    const uint64_t h = Fluid::StateHash();
+    if (gStampRingFill < kStampRingK) gStampRing[gStampRingFill++] = { tick, h };
+    else { for (int i = 1; i < kStampRingK; ++i) gStampRing[i - 1] = gStampRing[i]; gStampRing[kStampRingK - 1] = { tick, h }; }
+}
+long long Fluid::LockstepTick() { return gLockstepLast; }
+void Fluid::StepToTick(long long target) {
+    gStampLagging = false;
+    long long done = 0;
+    while (gLockstepLast < target) {
+        if (done >= kStampMaxCatchUp) { gStampLagging = true; return; }
+        for (auto& s : sites) for (auto& kv : s->bricks) kv.second->changed = false;
+        CpuTick(1); // CpuTick multiplies n by SubstepScale(): exactly SubstepScale() substeps this tick
+        ++gLockstepLast;
+        StampRecordTick(gLockstepLast);
+        ++done;
+    }
+}
+Fluid::StampResult Fluid::NoteStamp(long long tick, uint64_t hostHash) {
+    for (int i = 0; i < gStampRingFill; ++i) if (gStampRing[i].tick == tick) { // client is ahead
+        if (gStampRing[i].hash == hostHash) return Fluid::StampResult::Equal;
+        ++gStampMismatch; return Fluid::StampResult::Mismatch;
+    }
+    if (tick > gLockstepLast) { // client is behind: catch up to `tick`, hash there
+        StepToTick(tick);
+        if (gStampLagging) return Fluid::StampResult::ResyncWant;
+        if (StateHash() == hostHash) return Fluid::StampResult::Equal;
+        ++gStampMismatch; return Fluid::StampResult::Mismatch;
+    }
+    return Fluid::StampResult::ResyncWant; // older than the ring
+}
+int Fluid::MismatchCount() { return gStampMismatch; }
 
 // (#747) the one line naming the fluid path, printed once at the first tick's decision: the bench report could not
 // prove which path a run took (FLUID_CPU is read once, in Update's decided block).
@@ -4634,7 +4726,8 @@ void Fluid::Update(Scene& world, float dt) {
     JobSystem::tagNext(JobTag::Fluid); WorldJobs().submit(-0.5f, [guard] { RunJob(); guard->ran = true; running = false; });
     // Lockstep (tests): the tick finishes before the frame goes on, so what the frame reads (the published water, Asleep)
     // is a given tick's, not whichever the job reached by then (#814: identical simulations, different measurements).
-    if (lockstep) WaitIdle();
+    // (#333 step 2) the completed tick goes on the stamp ring every 40th, as StepToTick's catch-up does.
+    if (lockstep) { WaitIdle(); if (gLockstepLast % kStampTickEvery == 0) StampRecordTick(gLockstepLast); }
 }
 
 void Fluid::SetFocusSource(std::function<std::vector<Focus>()> source) { gCpuFocusSource = std::move(source); }
@@ -4954,10 +5047,10 @@ void Fluid::Save(FILE* f, uint64_t bodyId) {
         fprintf(f, "site %.4f %.4f %.4f %.6f %.6f %.6f %.6f %.6f %.6f %zu %zu", s->origin.x, s->origin.y, s->origin.z, s->e.x, s->e.y, s->e.z, s->u.x, s->u.y, s->u.z, (size_t)0, wet.size()); // 0: claimed ponds are gone (#360)
         fprintf(f, "\n");
         fprintf(f, "springs %zu\n", s->springs.size());
-        for (const Site::Spring& sp : s->springs) fprintf(f, "%d %d %d %d %.4f %.3f r %d\n", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStep, sp.head, sp.rel);
+        for (const Site::Spring& sp : s->springs) fprintf(f, "%d %d %d %d %.4f %.3f r %d\n", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStepQ / 1048576.0f, sp.head, sp.rel);
         fprintf(f, "releases %zu\n", s->releases.size()); // released river reaches (#361)
         for (const Site::Release& r : s->releases)
-            fprintf(f, "%d %d %.2f %.4f %.4f %.4f %.6f %.6f %.6f q %.3f %d %.4f u %d b %d\n", r.ci, r.cj, r.r, r.centre.x, r.centre.y, r.centre.z, r.down.x, r.down.y, r.down.z, r.natQ, r.piece, r.share, r.upPiece, r.peakBlocked);
+            fprintf(f, "%d %d %.2f %.4f %.4f %.4f %.6f %.6f %.6f q %.3f %d %.4f u %d b %d\n", r.ci, r.cj, r.r, r.centre.x, r.centre.y, r.centre.z, r.down.x, r.down.y, r.down.z, r.natQm / 1000.0f, r.piece, r.shareQ / 1024.0f, r.upPiece, r.peakBlocked);
         for (Brick* b : wet) {
             // Run-length fill (sources and solid cells as 0: they are re-derived on load).
             fprintf(f, "%d %d %d", b->bi, b->bj, b->bk);
@@ -5046,13 +5139,13 @@ std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
             ss.bricks.push_back(std::move(sb));
         }
         for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
-            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStep; q.head = p.head; q.acc = p.acc;
-            q.rel = p.rel; q.scale = p.scale;
+            q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStepQ / 1048576.0f; q.head = p.head; q.acc = (float)((double)p.acc / 1048576.0);
+            q.rel = p.rel; q.scale = p.scaleQ / 1024.0f;
             ss.springs.push_back(q);
         }
         for (const Site::Release& r : sp->releases) { Fluid::FluidSnapshot::Release q;
-            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQ;
-            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
+            q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down; q.natQ = r.natQm / 1000.0f;
+            q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.shareQ / 1024.0f; q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
             ss.releases.push_back(q);
         }
         snap->sites.push_back(std::move(ss));
@@ -5077,13 +5170,13 @@ void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
         for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
             Site::Spring q;
             q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
-            q.perStep = p.perStep; q.head = p.head; q.acc = p.acc; q.rel = p.rel; q.scale = p.scale;
+            q.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)p.perStep * 1048576.0), INT32_MAX); q.head = p.head; q.acc = (int64_t)std::llround((double)p.acc * 1048576.0); q.rel = p.rel; q.scaleQ = std::clamp((int32_t)std::lroundf(p.scale * 1024.0f), 0, 1536);
             s->springs.push_back(q);
         }
         for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
             Site::Release q;
             q.ci = r.ci; q.cj = r.cj; q.r = r.r; q.centre = r.centre; q.down = r.down;
-            q.natQ = r.natQ; q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.share = r.share;
+            q.natQm = (int64_t)std::llround((double)r.natQ * 1000.0); q.piece = r.piece; q.sinkUnits = r.sinkUnits; q.shareQ = std::clamp((int32_t)std::lroundf(r.share * 1024.0f), 0, 1536);
             q.upPiece = r.upPiece; q.peakBlocked = r.peakBlocked;
             s->releases.push_back(q);
         }
@@ -5144,19 +5237,23 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
         if (fscanf(f, " springs %d", &ns) == 1)
             for (int j = 0; j < ns; ++j) {
                 Site::Spring sp{};
-                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &sp.perStep, &sp.head) == 6) {
+                { float tmp;
+                if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &tmp, &sp.head) == 6) {
+                    sp.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)tmp * 1048576.0), INT32_MAX);
                     const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
                     if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
                     s->springs.push_back(sp);
-                }
+                } }
             }
         int nr = 0; // released river reaches (#361; older saves have none)
         if (fscanf(f, " releases %d", &nr) == 1)
             for (int j = 0; j < nr; ++j) {
                 Site::Release r{};
                 if (fscanf(f, " %d %d %f %f %f %f %f %f %f", &r.ci, &r.cj, &r.r, &r.centre.x, &r.centre.y, &r.centre.z, &r.down.x, &r.down.y, &r.down.z) == 9) {
-                    if (fscanf(f, " q %f %d %f", &r.natQ, &r.piece, &r.share) != 3) { r.natQ = 0.0f; r.piece = -1; r.share = 1.0f; } // #656 (older saves: none)
-                    else { const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
+                    float tmpQ, tmpShare;
+                    if (fscanf(f, " q %f %d %f", &tmpQ, &r.piece, &tmpShare) != 3) { r.natQm = 0; r.piece = -1; r.shareQ = 1024; } // #656 (older saves: none)
+                    else { r.natQm = (int64_t)std::llround((double)tmpQ * 1000.0); r.shareQ = (int32_t)std::lroundf(tmpShare * 1024.0f);
+                    const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
                     s->releases.push_back(r);
                 }
             }
@@ -5398,6 +5495,13 @@ struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n,
         world.objects.push_back(std::unique_ptr<Object>(b)); body = b;
     }
 };
+}
+TEST(FluidReadbackFence, WaitDoneOnlyWhenSignalled) {
+    EXPECT_TRUE(RbWaitDone(GL_ALREADY_SIGNALED));
+    EXPECT_TRUE(RbWaitDone(GL_CONDITION_SATISFIED));
+    EXPECT_FALSE(RbWaitDone(GL_TIMEOUT_EXPIRED)); // (#4569) timed out: failed, download path
+    EXPECT_FALSE(RbWaitDone(GL_WAIT_FAILED));
+    EXPECT_FALSE(RbWaitDone(0)); // unknown: not done
 }
 TEST(SnapSolid, CountsIteratesAndComparesWholePlot) {
     SnapSolid s; // (#3564) two sections: {0,0,0} holds two cells, {1,0,0} one
@@ -5931,6 +6035,20 @@ TEST(FluidCpuLod, QuietBrickIsSkippedYetWokenByWaterPressingOnIt) {
     }
 }
 
+// (#747 lane 202): the scan counters count every brick visited and every one passed over as asleep.
+TEST(FluidCpuAwakeSkip, ScanCountersTrackVisitedAndAsleepBricks) {
+    for (bool p : { false, true }) {
+        gCpuSlots = p; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+        cpuScanVisits = 0; cpuScanSleep = 0;
+        LodRig rig;
+        rig.bs[2]->active = false; // dry and asleep: the scan passes over it, nothing wakes it
+        rig.Run(20);
+        EXPECT_EQ(cpuScanVisits, p ? 120 : 60) << "3 bricks a tick: 2 scans persistent, 1 old, persistent=" << p;
+        EXPECT_EQ(cpuScanSleep, 20) << "the sleeper passed over every tick, persistent=" << p;
+        gCpuLod = false; gCpuFar = false; gCpuSlots = false; CpuSlotTableClear();
+    }
+}
+
 TEST(FluidCpuFar, FarDamBreakConservesMass) {
     gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
     gCpuFoci = { { 0, DVec3(200, 0, 0) } }; // metres, body-local: 200 m east of the rig
@@ -6015,6 +6133,29 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
         }
     }
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
+}
+
+// (#4166) The river + structures rig conserves every fill unit over 600 ticks, with and without structures.
+TEST(FluidCpuBench, RiverStructuresRigConservesUnitsExactly) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false;
+    for (int structures : { 0, 1 }) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(true, structures != 0, false);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        ASSERT_GT(start, 0);
+        for (int t = 0; t < 600; ++t) {
+            for (auto& kv : sp->bricks) kv.second->changed = false;
+            cpuEvapTick = 0;
+            CpuTick(3);
+        }
+        const long long end = BenchVolume(*sp);
+        EXPECT_EQ(end, start) << "conserves every fill unit (structures=" << structures << ")";
+        sites.pop_back();
+        CpuSlotTableClear();
+    }
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
 // (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
@@ -6747,6 +6888,88 @@ TEST(FluidSnapshot, RoundTripRestoresStateHash) {
     EXPECT_EQ(hB, hA) << "Capture/Restore round trip reproduces the state hash";
 }
 
+// (#333 step 2) tests; rig as FluidSnapshot.
+namespace {
+struct StampRig {
+    std::unique_ptr<Site> site; Brick* bs[3];
+    StampRig() {
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        site = std::make_unique<Site>(); Site& s = *site;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        for (int bi = 0; bi < 3; ++bi) {
+            auto up = std::make_unique<Brick>(); up->bi = bi;
+            ReclassRig::Classify(s, *up, PlaneGround(2.0f), false);
+            if (bi == 0) for (int i = 0; i < B3; ++i) if (!(up->flags[i] & kSolid)) up->fill[i] = 255;
+            bs[bi] = up.get(); s.bricks[Key(bi, 0, 0)] = std::move(up);
+        }
+        bs[0]->nbr[1] = bs[1]; bs[1]->nbr[0] = bs[0]; bs[1]->nbr[1] = bs[2]; bs[2]->nbr[0] = bs[1];
+        for (int bi = 0; bi < 3; ++bi) { bs[bi]->ready = true; bs[bi]->active = true; }
+        sites.push_back(std::move(site));
+    }
+    ~StampRig() { gCpuSlots = false; CpuSlotTableClear(); sites.pop_back(); }
+    void StepTick() { for (int bi = 0; bi < 3; ++bi) bs[bi]->changed = false; CpuTick(1); }
+};
+void StampReset() { gStampRingFill = 0; gStampLagging = false; gStampMismatch = 0; for (auto& e : gStampRing) e = { -1, 0 }; }
+uint64_t HostHashAt40() { // host world after 40 ticks
+    StampRig rig; gLockstepLast = 0;
+    for (long long t = 1; t <= 40; ++t) { rig.StepTick(); gLockstepLast = t; }
+    return Fluid::StateHash();
+}
+}
+
+TEST(FluidStampClock, BehindClientStepToTickMatchesAnUninterruptedRun) {
+    StampReset();
+    const long long T = 80;
+    uint64_t hStart = 0, hRun = 0;
+    { StampRig rig; gLockstepLast = 0; hStart = Fluid::StateHash();
+      for (long long t = 1; t <= T; ++t) { rig.StepTick(); gLockstepLast = t; }
+      hRun = Fluid::StateHash(); }
+    EXPECT_NE(hRun, hStart) << "the rig must move: not vacuous";
+    StampReset();
+    { StampRig rig; gLockstepLast = 0;
+      Fluid::StepToTick(T); // within the 200 cap
+      EXPECT_EQ(Fluid::LockstepTick(), T); EXPECT_FALSE(gStampLagging);
+      EXPECT_EQ(Fluid::StateHash(), hRun); }
+}
+
+TEST(FluidStampClock, AheadClientComparesFromTheRingAndStaysEqual) {
+    StampReset();
+    const uint64_t hHost40 = HostHashAt40();
+    { StampRig rig; gLockstepLast = 0; // client ahead: ring holds 40, 80
+      Fluid::StepToTick(80);
+      EXPECT_EQ(gStampRingFill, 2);
+      EXPECT_EQ(Fluid::NoteStamp(40, hHost40), Fluid::StampResult::Equal);
+      EXPECT_EQ(Fluid::MismatchCount(), 0);
+      EXPECT_EQ(Fluid::LockstepTick(), 80); // a ring hit must not step
+    }
+}
+
+TEST(FluidStampClock, OneCorruptCellGivesMismatchAndCountsOnce) {
+    StampReset();
+    const uint64_t hHost40 = HostHashAt40();
+    { StampRig rig; gLockstepLast = 0;
+      rig.bs[1]->flags[Idx(0, 0, 0)] |= kSolid; rig.bs[1]->fill[Idx(0, 0, 0)] = 200; // one cell desynced (solid, hashed)
+      EXPECT_EQ(Fluid::NoteStamp(40, hHost40), Fluid::StampResult::Mismatch); // behind: step to 40 and compare
+      EXPECT_EQ(Fluid::MismatchCount(), 1);
+      EXPECT_EQ(Fluid::LockstepTick(), 40);
+      EXPECT_NE(gStampRing[0].hash, hHost40); // must change the hash
+    }
+}
+
+TEST(FluidStampClock, TickOlderThanTheRingWantsResync) {
+    StampReset();
+    { StampRig rig; gLockstepLast = 0;
+      Fluid::StepToTick(200); // records 40..200
+      Fluid::StepToTick(360); // ring keeps the last 8 of nine
+      EXPECT_EQ(gStampRingFill, 8);
+      EXPECT_EQ(gStampRing[0].tick, 80); // tick 40 pushed out
+      EXPECT_FALSE(gStampLagging);
+      EXPECT_EQ(Fluid::NoteStamp(40, 1), Fluid::StampResult::ResyncWant);
+      EXPECT_EQ(Fluid::MismatchCount(), 0); // not a mismatch
+    }
+}
+
 // (#747): the trim must leave the state hash equal.
 TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     auto run = [](bool trim, std::array<uint64_t, 2>& hh, long long& p, long long& t) {
@@ -6793,6 +7016,32 @@ TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
 }
 
+TEST(FluidCpuAwakeSkip, MergedPass1HashesTheSameAndVisitsFewer) {
+    uint64_t hash[2] = {}; long long v[2] = {}, s[2] = {}, t[2] = {}; // [0] off, [1] on
+    for (int i = 0; i < 2; ++i) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_AWAKE_SKIP", i ? "1" : "0");
+#else
+        setenv("RAYLIBGAME_FLUID_AWAKE_SKIP", i ? "1" : "0", 1);
+#endif
+        gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+        LodRig rig; rig.Wet(0); rig.bs[1]->active = false; rig.bs[2]->active = false; // dam break, two sleepers
+        cpuScanVisits = 0; cpuScanSleep = 0;
+        rig.Run(20);
+        hash[i] = Fluid::StateHash(); v[i] = cpuScanVisits; s[i] = cpuScanSleep; t[i] = rig.Total();
+        gCpuSlots = false; CpuSlotTableClear(); // before the rig dtor pops sites
+    }
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_AWAKE_SKIP=");
+#else
+    unsetenv("RAYLIBGAME_FLUID_AWAKE_SKIP");
+#endif
+    EXPECT_EQ(hash[0], hash[1]) << "state hash equal after 20 ticks";
+    EXPECT_EQ(t[0], t[1]) << "the water is equal";
+    EXPECT_GT(v[1], 0); EXPECT_LT(v[1], v[0]) << "one scan visits fewer than two";
+    EXPECT_GT(s[0], 0); EXPECT_GT(s[1], 0) << "the sleepers are counted in both paths";
+}
+
 // (#747) census is read-only: the same 30-tick rig run with RAYLIBGAME_FLUID_CENSUS off and on hashes the same.
 // 30 ticks stay under kCensusPrintEvery, so no census print fires.
 TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
@@ -6820,6 +7069,19 @@ TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
         return h;
     };
     EXPECT_EQ(run(false), run(true)) << "the census leaves the StateHash unchanged";
+}
+
+// (#747 lane 202) the census adds the tick's scan counters: every brick the scan visits, every one passed over as asleep.
+TEST(FluidCensus, ScanVisitsCountEveryBrickTheTickScans) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    cpuScanVisits = 0; cpuScanSleep = 0;
+    LodRig rig;
+    for (int bi = 0; bi < 3; ++bi) rig.bs[bi]->active = false; // all asleep: the scan passes over every brick
+    gFluidCensus = true; gCensus.Reset();
+    rig.Run(10);
+    EXPECT_EQ(gCensus.scanVisits, 30) << "three bricks scanned a tick, ten ticks";
+    EXPECT_EQ(gCensus.scanSleep, 30) << "every one passed over as asleep";
+    gFluidCensus = false; gCensus.Reset();
 }
 
 // (#747) stable-fill measure: a pool at rest records its hash every tick, so its streak counts up to the tick count.
@@ -7177,7 +7439,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     static const char* kNonSim[] = {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
-        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_AWAKE_SKIP", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
@@ -7380,5 +7642,84 @@ TEST(FluidLockstepRiverCadence, CadenceCountsSimStepsNotWallSeconds) {
     EXPECT_EQ(riverCadenceFires, fires0 + 4);
     stepCount = steps0; riverCadenceFires = fires0; // restore the counters
     riverAnchored = anchored0; riverLastStep = lastStep0; // restore the anchor state
+}
+
+TEST(FluidReleaseFixedPoint, ReleaseAndSpringFieldsQuantiseAtTheBoundaries) {
+    gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    s.releases.push_back(Site::Release{});
+    s.releases.back().natQm = 12345; s.releases.back().shareQ = 1280;
+    s.springs.push_back(Site::Spring{});
+    s.springs.back().scaleQ = 1280; s.springs.back().rel = 0;
+    sites.push_back(std::move(site));
+    EXPECT_NEAR(Fluid::ReleasedNaturalFlow(), 12.345f, 1e-3f);
+    EXPECT_NEAR(Fluid::ReleaseInflowScale(), 1.25f, 1e-3f);
+    Site& s2 = *sites.back();
+    s2.springs.back().scaleQ = 0;
+    EXPECT_FALSE(SpringWants(s2, s2.springs.back()));
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+TEST(FluidSpringPrecision, Q20SpringEmitsAsTheFloatPathDoes) {
+    // #4178: the Q20 spring must emit the same fill as the float path, within 1 fill over 1000 steps.
+    const float perStep = 0.1f * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps);
+    const int32_t perStepQ = (int32_t)std::llround((double)perStep * 1048576.0);
+    const float head = 0.6f / WaterField::CellSize();
+    auto emitted = [&](int32_t scaleQ, float scale, bool fixedPath) {
+        Site s;
+        s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        Brick* b = s.ensure(0, 0, 0); // cannot fail: in range, SiteBricks() 64
+        b->ready = true; // all cells open (flags 0, shut 0): Cap 255
+        Site::Spring sp{ 0, 0, 0, 0, perStepQ, head };
+        sp.scaleQ = scaleQ; sp.rel = scaleQ == 1024 ? -1 : 0;
+        float acc = 0.0f; // the float reference's state
+        for (int step = 0; step < 1000; ++step) {
+            if (fixedPath) { StepSpring(s, sp); continue; }
+            acc = std::min(acc + perStep * scale, std::max(16.0f, perStep * 30.0f));
+            if (acc < 8.0f) continue;
+            WalkOutlet(s, sp,
+                [&](Brick* bb, int i, int ck) {
+                    const float surface = ck + Height(bb, i) / 255.0f;
+                    int add = (int)std::min({ acc, (sp.head - surface) * 255.0f, (float)(Cap(bb, i) - bb->fill[i]) });
+                    if (add <= 0) return SpringReach() == 0;
+                    TakeKind(bb, i, (uint8_t)(sp.kind << kKindShift));
+                    bb->fill[i] = (uint8_t)(bb->fill[i] + add);
+                    acc -= (float)add;
+                    Touch(bb);
+                    return acc < 1.0f;
+                },
+                [&](int ci, int cj, int ck) { s.ensure(FloorDiv(ci, B), FloorDiv(cj, B), FloorDiv(ck, B)); });
+        }
+        long long sum = 0;
+        for (int i = 0; i < B3; ++i) sum += b->fill[i];
+        return sum;
+    };
+    long long unscaled = emitted(1024, 1.0f, true) - emitted(1024, 1.0f, false);
+    EXPECT_TRUE(unscaled >= -1 && unscaled <= 1) << "unscaled spring, 1000 steps";
+    long long scaled = emitted(1280, 1.25f, true) - emitted(1280, 1.25f, false);
+    EXPECT_TRUE(scaled >= -1 && scaled <= 1) << "scaled spring, 1000 steps";
+}
+
+TEST(PlantedFault, FluidLedgerDoublesTakenUnderPlant) {
+    const long long save = ledgerUnits[kLedgerTaken].load();
+    ledgerUnits[kLedgerTaken].store(save + 100);
+    const double u = (double)WaterField::CellVolume() / 255.0;
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken", 1), 0);
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, 2.0 * (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+    ledgerUnits[kLedgerTaken].store(save);
 }
 #endif

@@ -35,7 +35,7 @@ claude -p "<envelope + protocol>" \
 Identities named `delegate-*` in `tokens.json` (`delegate_check` in `caller`):
 - every read-only tool (`READONLY_TOOLS`: lookups, `kb_*`, `spec_lint`, `issue_get`, `kb_propose`, ...);
 - `code_worker`, `code_worker_status`, `code_worker_batch`, no daily limit (user, 2026-12-05), at most 6 waiting per
-  batch and 10 over all of a delegate's batches (2026-12-08; was 4 over all, which cut runs short), and never on base
+  batch and 30 over all delegate batches (`docs/rules/limits.json` jobs; 30 since 2026-12-12), and never on base
   `main` or `develop`. `spec_lint` and `code_worker` take `spec_file="<task>/<chunk>"`, so a spec is sent once;
 - nothing else: no board, posts, labels, memory writes, game servers, research or triage (they spend API money),
   `kb_proposal_close`.

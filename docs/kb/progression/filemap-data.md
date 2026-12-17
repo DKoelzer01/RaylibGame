@@ -4,7 +4,7 @@ title: Which data files drive progression
 kind: filemap
 area: progression
 topics: [data, recipes, items, machines]
-sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/machine_tiers.txt, resources/data/conduits.txt, resources/data/multiblocks.txt, resources/data/tiers.txt, resources/data/research.txt, resources/data/recipe_unlocks.txt, resources/data/forms.txt, resources/data/deposits.txt, resources/data/cache_openers.txt, resources/data/support.txt, src/engine/support.cpp:Support_LoadTable]
+sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/machine_tiers.txt, resources/data/conduits.txt, resources/data/multiblocks.txt, resources/data/tiers.txt, resources/data/research.txt, resources/data/recipe_unlocks.txt, resources/data/forms.txt, resources/data/deposits.txt, resources/data/cache_openers.txt, resources/data/support.txt, src/engine/support.cpp:Support_LoadTable, resources/data/loot.txt, src/space/structures.cpp:LoadLoot]
 paths: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/support.txt]
 confidence: code-verified
 supersedes: []
@@ -33,6 +33,7 @@ All in `resources/data/`. Formats are quoted from each file's header comment. `#
 | `deposits.txt` | `pool <band> <small> <medium> <large> <grade>`, `rare <factor> <ores>`, `drill <part> <reach m> <spacing m>` |
 | `ore_families.txt`, `ores.txt` | where ore is (terrain's side) |
 | `caches.txt`, `cache_openers.txt` | `cache <kind> ...` reward weights; `opener <n> <id> power/tool/part ...` and `default` lines (opener numbers are saved: append only) |
+| `loot.txt` | structure loot tables: `table_name \| item min-max [chance] \| ...` (ruin_common, ruin_rare, dungeon_rare, dungeon_key, mine_cache, camp_supplies, hunter_camp, crash_tech, pod_supplies, hauler_cargo, wonder_gifts); read by `LoadLoot` (src/space/structures.cpp), which silently drops an entry whose item the itemDB does not know; magic entries (first_sight_page) go last in a table. Creature drops are NOT in loot.txt: they are the drops column of resources/data/animals.txt (src/space/animals.cpp) |
 | `models.txt` | `model part:<item> <file>.glb`: the art model of a part (Art owns it) |
 | `aspects.txt`, `alchemy.txt`, `mana.txt`, `transmute.txt`, `magic_items.txt`, `tome.txt` | magic data |
 | `quests.txt`, `skills.txt`, `gather.txt`, `fluids.txt`, `composed_classes.txt`, `forge_patterns.txt` | not read for this card |

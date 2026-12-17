@@ -151,6 +151,7 @@ retraining_manual 1  = cloth 2, charcoal 2, any_planks 1
 field_suit 1         = steel_plate 6, cloth 6, hide 2
 explorer_suit 1      = titanium_alloy_ingot 6, advanced_circuit 2, cloth 4
 oxygen_tank_module 1 = iron_plate 4, glass 2
+pressure_seal_module 1 = steel_plate 4, vacuum_tube 2   # GUESS (#1275)
 battery_pack 1       = power_cell 2, copper_wire 4, basic_circuit 1
 insulation_module 1  = wool 6, cloth 2
 rebreather 1         = glass 2, bronze_plate 2, cloth 1
@@ -362,3 +363,10 @@ chitin_plate 1 = chitin 3
 copper_cable 4 = copper_wire 4
 steel_shield 1 = steel_plate 2, steel_fittings 1, fibre_lining 1
 overclocker 1 = basic_circuit 4, copper_wire 8, steel_plate 2
+
+# (#4235, #3797) Explosives hand recipes: the outputs the research nodes unlock. Counts GUESS.
+gunpowder 2 = sulfur 1, nitre 1, charcoal 1
+blasting_charge 1 = gunpowder 2, cloth 1
+dynamite 2 = blasting_charge 1, cloth 1
+tnt_charge 1 = blasting_charge 2, gunpowder 3
+detonator 1 = iron_ingot 1, gunpowder 1, any_stone 1
