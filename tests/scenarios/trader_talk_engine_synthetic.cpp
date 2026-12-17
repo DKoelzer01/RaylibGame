@@ -109,7 +109,7 @@ struct AdapterPhaseState {
 static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, AdapterPhaseState& p) {
     const std::string t = tag, eng = Llm_LastEngineError();
     const int st = (int)p.talk.state;
-    c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed);
+    c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed, "state=" + std::to_string(st) + " reason=\"" + p.talk.reply.reason + "\" engine=\"" + eng + "\"");
     if (st == (int)TraderTalkState::Failed) {
         c.check(t + " engine error set", !eng.empty());
         c.check(t + " reason names engine error", p.talk.reply.reason.find("(engine: " + eng + ")") != std::string::npos);
