@@ -102,30 +102,28 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
             sc.path.clear();
         }
 
-        // Throttled A* walking (direct step: no external A* in this TU)
-        if (!arrived && sc.duty != Duty::Idle && !sc.planning) {
-            const bool needPlan = !planStarted && gSchedPlanningOwner < 0 && sc.planWait <= 0.0f
-                && (sc.path.empty() || Vector3Distance(sc.pathGoal, goal) > 0.5f || sc.pathAge > 10.0f);
-            if (needPlan) {
-                // Direct route: intermediate points toward goal on the surface
+        // Throttled A* walking: the global search in animals.cpp, one settler planning at a time
+        if (!arrived && sc.duty != Duty::Idle) {
+            if (sc.planning) {
                 std::vector<Vector3> route;
-                const float totalDist = Vector3Distance(from, goal);
-                if (totalDist > 0.5f) {
-                    const Vector3 dir = Vector3Normalize(Vector3Subtract(goal, from));
-                    const int steps = std::max(1, (int)(totalDist / 2.0f));
-                    for (int p = 1; p <= steps; ++p) {
-                        const float frac = (float)p / (float)steps;
-                        Vector3 pt = Vector3Add(from, Vector3Scale(dir, totalDist * frac));
-                        pt = Vector3Scale(Vector3Normalize(pt), sc.walkRadius);
-                        route.push_back(pt);
-                    }
+                if (!Animals_PathStep(route, frameNo)) continue; // still searching: hold in place
+                sc.planning = false;
+                gSchedPlanningOwner = -1;
+                if (!route.empty() && Vector3Distance(route.front(), from) > 3.0f) {
+                    sc.path.clear(); sc.walking = false; sc.planWait = 1.0f; // clobbered: replan later
+                } else {
+                    sc.path = std::move(route);
+                    sc.pathGoal = goal; sc.pathAge = 0.0f;
+                    sc.planWait = sc.path.empty() ? 3.0f : 1.0f;
+                    sc.walking = !sc.path.empty();
                 }
-                sc.path = route;
-                sc.pathGoal = goal;
-                sc.pathAge = 0.0f;
-                sc.planWait = route.empty() ? 3.0f : 1.0f;
-                sc.walking = !route.empty();
+            } else if (!planStarted && gSchedPlanningOwner < 0 && sc.planWait <= 0.0f
+                && (sc.path.empty() || Vector3Distance(sc.pathGoal, goal) > 0.5f || sc.pathAge > 10.0f)) {
+                Animals_PathBegin(body, *pf, from, goal, 1.8f, 0.5f, 0.5f, -1 - (int)i, frameNo);
+                sc.planning = true;
+                gSchedPlanningOwner = (int)i;
                 planStarted = true;
+                continue; // hold in place until the search finishes
             }
         }
 
@@ -275,6 +273,7 @@ TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
     SettlerGoals goals; goals.bed = { Vector3Scale(Vector3Normalize(Vector3{0.18f, 1.0f, 0.0f}), 110.0f) }; // ~19.6 m of surface
     double t = 0.0; long long frameNo = 0;
     bool reached = false;
+    const int plansBefore = Animals_PathPlanCount();
     for (int k = 0; k < 3600; ++k) {
         t += 1.0/60.0; ++frameNo;
         SettlerSched_Update(body, goals, t, 1.0/60.0, frameNo);
@@ -283,6 +282,7 @@ TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
     }
     EXPECT_TRUE(reached);
     EXPECT_LT(t, 60.0);
+    EXPECT_GT(Animals_PathPlanCount(), plansBefore); // the route came from the A* search
 }
 
 TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
@@ -295,6 +295,7 @@ TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
     int plansBefore = 0, foundBefore = 0;
     double avgBefore = 0.0, worstBefore = 0.0;
     Animals_PathStats(plansBefore, foundBefore, avgBefore, worstBefore);
+    const int plansWrapBefore = Animals_PathPlanCount();
     float maxDist = 0.0f;
     double t = 1000.0; long long frameNo = 0;
     for (int k = 0; k < 600; ++k) {
@@ -308,6 +309,7 @@ TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
     EXPECT_GT(maxDist, 0.5f);
     EXPECT_LT(fabs(len - 110.0f), 0.01f);
     EXPECT_EQ(plansAfter, plansBefore);
+    EXPECT_EQ(Animals_PathPlanCount(), plansWrapBefore); // idle: no search started
     EXPECT_GT(Settlers()[0].gait, 0.0f);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
