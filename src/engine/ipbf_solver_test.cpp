@@ -23,6 +23,13 @@
 namespace {
 using namespace Ipbf;
 
+// Report-only study benches (board #3772): the default game_tests run has to fit the CI budget, so the tests that
+// only print numbers are skipped unless RAYLIBGAME_IPBF_STUDY is set (to any value other than "0").
+bool IpbfStudyOn() {
+    const char* e = std::getenv("RAYLIBGAME_IPBF_STUDY");
+    return e != nullptr && e[0] != '0';
+}
+
 // a lattice of kSpacing filling [x0, x1) x [y0, y1) x [z0, z1) at rest
 void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1) {
     for (float z = z0 + kSpacing / 2; z < z1; z += kSpacing)
@@ -144,6 +151,7 @@ TEST(IpbfSolver, RestingBoxAtRest) {
 // particles within a kernel radius of a wall than 2x2x1 m: with no wall density it should collapse much less if so.
 // (2) The terrain SDF floor against the tank floor. (3) The damping knobs against the original gates.
 TEST(IpbfSolver, RestingBoxStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     SolverConfig noGhost; noGhost.wallGhosts = false;
     PrintRest("2x2x1 wall density on", RestBox(SolverConfig{}, 2, 2, 1));
     PrintRest("2x2x1 wall density off", RestBox(noGhost, 2, 2, 1));
@@ -255,6 +263,7 @@ float ProbeRho(const Solver& s, int nx, int ny, int depth, Vec3 q, Vec3 home) {
 } // namespace
 
 TEST(IpbfSolver, FloorJitterStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     SolverConfig c1;
     c1.wallModel = 1;
     const Solver st(Tank(4, 4, 4)), sa(Tank(4, 4, 4), c1);
@@ -330,6 +339,7 @@ TEST(IpbfSolver, FloorJitterStudy) {
 // (pass h) Report only: the boundary fixes (matched ghost gradient + edge/corner terms) with the smooth clamp 0.02, and
 // the solver knobs on top, on 2x2x1, 4x4x1 and 4x4x3 against the original gates.
 TEST(IpbfSolver, WallFixSweep) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "clamp 0.02 (pass g)", [](SolverConfig& c) { c.clampSoft = 0.02f; } },
@@ -385,6 +395,7 @@ static void JitterVariant(const char* what, const SolverConfig& c) {
 //   4 iterations + warm start 2        14.3 / 46.1 cm/s, creep -18.5 cm, 26.5 ms
 // None passes 4x4x3 without the (global) trio.
 TEST(IpbfSolver, JitterFixStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "pass i defaults", [](SolverConfig&) {} },
@@ -409,6 +420,7 @@ TEST(IpbfSolver, JitterFixStudy) {
 // (pass k) The last jitter try: (a) the trio phased in by a per-particle calm weight (blendRate), (b) the paper's damping
 // alone on the defaults. Report only; the 1/4/8 hash of the blend is checked below.
 TEST(IpbfSolver, JitterPassKStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "blend 0.1-0.4 m/s, ramp 1/30", [](SolverConfig& c) { c.blendRate = 1.f / 30; } },
@@ -670,6 +682,7 @@ TEST(IpbfSolver, SkinReuseHashOneFourEight) {
 // the allocated working set, the skin list's builds per step, live and solved particles. Scene E at 10 s (about 6k) and
 // the 32k blob 1 s after its drop. Report only (the -O3 numbers come from water/swe-bench-ipbf on the PC).
 TEST(IpbfBench, SearchVariants) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct V { const char* what; int search; float skin; bool reuse; };
     const V vs[] = { { "cache (pass i default)", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
@@ -754,6 +767,7 @@ TEST(IpbfSolver, SkinAndReorderHashOneFour) {
 // from a copy of that state on 4 threads, the variants interleaved over 3 rounds (load drift hits all alike). Prints
 // the best and the median ms per step per variant and its phase split. Report only.
 TEST(IpbfBench, SpeedKnobsAB) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SceneE warm;
     warm.s.setJobs(&js4);
@@ -916,6 +930,7 @@ static double SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js, 
     return qOut;
 }
 TEST(IpbfSceneE, DynamicsStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig trio;
     ApplyDampingTrio(trio);
@@ -926,6 +941,7 @@ TEST(IpbfSceneE, DynamicsStudy) {
     SceneEDyn("settled trio", settle, &js4);
 }
 TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig b;
     b.blendRate = 1.f / 30;
@@ -939,6 +955,7 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
 // the 3 m^3/s inflow (the check: within 2%), the defaults and the blend. CostKnobsDynamics: the cost knobs (search 3, the
 // XSPH list or XSPH folded into the last Gauss-Newton walk, the AVX2 lanes) against the defaults over 20-30 s.
 TEST(IpbfSceneE, BlendOutflow90s) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     const double qd = SceneEDyn("legacy (no blend), 90 s", LegacyConfig(), &js4, 90, 60);
     const double qb = SceneEDyn("defaults (blend 0.1-0.4 1/30), 90 s", SolverConfig{}, &js4, 90, 60);
@@ -946,6 +963,7 @@ TEST(IpbfSceneE, BlendOutflow90s) {
                 100.0 * (qd / 3.0 - 1.0), 100.0 * (qb / 3.0 - 1.0));
 }
 TEST(IpbfSceneE, CostKnobsDynamics) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig f;
     f.search = 3; f.xsphMode = 2; f.laneSum = 1;
@@ -1613,6 +1631,7 @@ void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
 // (pass 3) The rest fix's cost: the 32k blob 1 s after its drop, 4 threads, the pre-fix defaults (PreRestFixConfig) against
 // the defaults, each warmed with its own config, then the best of 5 interleaved rounds of 10 steps. Report only.
 TEST(IpbfBench, RestFix32k) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     Solver warm[2] = { MakeBlob32k(PreRestFixConfig()), MakeBlob32k() };
     for (Solver& w : warm) {
@@ -1638,6 +1657,7 @@ TEST(IpbfBench, RestFix32k) {
 // (pass 3) Report only: the rest fix's parts, one off at a time, on the gate matrix (rms at 2/4/6/8 s, the last second's
 // max). The full sweep (9 rounds, 12 pools, scene E's dynamics per candidate) is in the PR (#4210).
 TEST(IpbfRestMatrix, BoilStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -1664,6 +1684,7 @@ TEST(IpbfRestMatrix, BoilStudy) {
 // (pass 3b) STUDY, report only: where the rest fix's cost goes. The 32k blob, each config warmed 1 s with its own config
 // or with the other's (the code's cost on the same state), the phases, neighbours per particle and the blend weights.
 TEST(IpbfStudy, RestFixCost) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -1718,6 +1739,7 @@ TEST(IpbfStudy, RestFixCost) {
 }
 // (pass 3b) STUDY, report only: the fused XSPH (xsphMode 2) resting boxes' creep against the settle targets.
 TEST(IpbfStudy, FusedCreep) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     const float tg[][2] = { { 1.3f, 0.6f }, { 1.0f, 0.3f }, { 1.0f, 0.6f }, { 1.3f, 0.3f }, { 1.15f, 0.6f }, { 1.15f, 0.45f }, { 1.3f, 0.45f } };
     for (const auto& t : tg)
         for (int q = 0; q < 2; ++q)
@@ -1768,9 +1790,16 @@ void FastPools(int a, int b) {
     }
 }
 } // namespace
-TEST(IpbfStudy, FastFallPoolsA) { FastPools(1, 5); }
-TEST(IpbfStudy, FastFallPoolsB) { FastPools(5, 8); }
+TEST(IpbfStudy, FastFallPoolsA) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
+    FastPools(1, 5);
+}
+TEST(IpbfStudy, FastFallPoolsB) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
+    FastPools(5, 8);
+}
 TEST(IpbfStudy, FastFallCost) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     constexpr int nv = 9;
     std::vector<Solver> warm;
