@@ -1913,7 +1913,7 @@ TEST(Llm, EngineWrongShaAdapterReplyMatchesBase) {
     LlmRequest r;
     r.persona = "p";
     r.messages.push_back({"user", "sell?"});
-    r.grammar = "root ::= [a-z]+";   // free letters, not a forced "ok": the reply depends on the logits
+    r.grammar = "root ::= \"ok\" | \"no\" | \"hold\" | \"sell\"";   // several choices, not a single forced reply
     r.maxTokens = 16;
     r.adapterClass = "trader";
     std::string textWrong;
