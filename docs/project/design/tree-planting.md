@@ -12,7 +12,7 @@ Issue #4325. Design note, no code yet.
 
 ## 2. What exists today
 
-All citations verified on staging edc3a999d.
+Citations checked against staging at the time of writing; re-verify line numbers before building.
 
 - `trees.h:10-15` — tiles are built from the seed alone; edits only hide or re-seat
   plants, they never create one (#3256).
@@ -99,7 +99,7 @@ Spell internals are not decided here. Questions:
 
 ## 7. Multiplayer and save
 
-- The server keeps ownership of plants, as it does today: the `gPlantRequest` pattern
+- The server keeps ownership of plants, as it does today: the `gFarmRequest` pattern
   (`farming.h:40`), removals as diffs in `NetMsg::Plants`
   (`hostserver.cpp:1027-1121`, `netclient.cpp:469`).
 - Planted trees are NOT derivable from the seed. `trees.h:10-15` builds tiles from the
