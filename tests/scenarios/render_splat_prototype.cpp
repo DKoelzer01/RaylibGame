@@ -1,7 +1,8 @@
-// render/splat-prototype (#3834 step 2): with RAYLIBGAME_SPLATS=1 the scene uploads a 3000-splat seeded test cloud ahead of the
+// render/splat-prototype (#3834 steps 2-3): with RAYLIBGAME_SPLATS=1 the scene uploads a 3000-splat seeded test cloud ahead of the
 // camera to one SSBO and draws it as unsorted instanced quads after the translucent pass. Checks the flag is read, and that the
 // frame drew all 3000 splats (SplatRender_LastCount). A headless run draws nothing, so the draw checks are skipped there.
 #include "scenario.h"
+#include "gpucompute.h"
 #include "headless.h"
 #include "splatrender.h"
 #include "world.h"
@@ -40,7 +41,11 @@ SCENARIO("render/splat-prototype") {
         if (SplatRender_LastCount() == 0 && c.t < 5.0 && !gHeadless) { c.waitingFor("the first splat draw"); return false; }
         c.check("RAYLIBGAME_SPLATS is read as on", SplatRender_Enabled());
         if (gHeadless) c.note("headless: nothing is drawn, the splat count check is skipped");
-        else c.eq("splats drawn last frame", SplatRender_LastCount(), 3000);
+        else {
+            c.eq("splats drawn last frame", SplatRender_LastCount(), 3000);
+            // (#3834 step 3) the keys + 4 radix passes ran on the GPU for the same frame (no readback: sort correctness is unit-tested on the CPU reference only)
+            if (Compute_Available()) c.eq("splats depth-sorted on the GPU last frame", SplatRender_SortedCount(), 3000);
+        }
         SetFlag("");
         return true;
     });
