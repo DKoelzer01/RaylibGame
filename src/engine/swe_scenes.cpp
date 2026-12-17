@@ -1068,8 +1068,10 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         }
                     }
             }
-            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f (%d,%d,%d axis %d f %d), KE %.1f\n",
-                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, wi, wj, wk, wa, wf, ke);
+            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f (%d,%d,%d axis %d f %d), KE %.1f, box x %d..%d y %d..%d\n",
+                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, wi, wj, wk, wa, wf, ke,
+                        b >= 0 ? h->boxX(b) : -1, b >= 0 ? h->boxX(b) + h->cells(b)->nx() - 1 : -1,
+                        b >= 0 ? h->boxY(b) : -1, b >= 0 ? h->boxY(b) + h->cells(b)->ny() - 1 : -1);
         }
         static std::string lastBoxes;
         std::string bx;
