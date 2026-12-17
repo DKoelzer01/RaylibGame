@@ -66,8 +66,10 @@ TEST(SplatShaders, SortShadersFollowTheContract) {
     EXPECT_NE(sort.find("binding = 24"), std::string::npos) << "the 256-bin histogram + scan offsets";
     EXPECT_NE(sort.find("uPass"), std::string::npos);
     EXPECT_NE(sort.find("uDigit"), std::string::npos);
-    EXPECT_NE(sort.find("atomicAdd"), std::string::npos) << "the histogram counts and the scatter slots";
-    EXPECT_NE(sort.find("shared uint sdata[256]"), std::string::npos) << "the scan's workgroup-local copy of the histogram";
+    EXPECT_EQ(sort.find("atomicAdd"), std::string::npos) << "the scatter must be stable: no atomic slot order";
+    EXPECT_NE(sort.find("uCount"), std::string::npos);
+    EXPECT_NE(sort.find("uSrcBase"), std::string::npos) << "ping-pong between the index buffer's two regions";
+    EXPECT_NE(sort.find("shared uint sdata[256]"), std::string::npos) << "the scan's workgroup-local digit totals";
     EXPECT_NE(sort.find("memoryBarrierShared"), std::string::npos) << "sdata must be visible before the sum reads it";
 }
 #endif // RAYLIBGAME_UNIT_TESTS

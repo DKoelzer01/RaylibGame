@@ -15,5 +15,5 @@ void main() {
     uint bits = floatBitsToUint(depth);
     bits = (bits & 0x80000000u) != 0u ? ~bits : (bits | 0x80000000u); // sortable uint: ascending = float ascending
     keys[i] = bits;
-    idx[i] = i; // identity; radix pass 0 scatters from region [0, n) of binding 23
+    idx[i] = i; // identity into region [0, n) of the 2n-entry index buffer: the sort's first source
 }
