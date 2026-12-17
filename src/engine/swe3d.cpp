@@ -465,7 +465,7 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (false && pt.dir != PortDir::Down && cIn > 0) {   // PROBE A/B: no advection
+        else if (pt.dir != PortDir::Down && cIn > 0) {
             // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
             // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
             // the water coming at the box: the 2D column's (on its far face; its face on the seam is the box's) plus
@@ -474,8 +474,26 @@ void Cells::passFaces(int j) {
             // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
+            static const int pvb = std::getenv("SWE_PVB") ? std::atoi(std::getenv("SWE_PVB")) : 0;   // PROBE
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0) {
+            if (pvb & 1) vRef /= 2;
+            if (pvb & 2) vRef = std::min<int64_t>(vRef, 0);
+            size_t cs = ci;
+            if (pvb & 4) {
+                const int n = a == 0 ? cfg.nx : cfg.ny;
+                if (n > 1) cs = (size_t)((int64_t)ci + s * (a == 0 ? 1 : (int64_t)cfg.nx));
+            }
+            if ((pvb & 4) && f[cs] > 0 && !sol[cs]) {
+                const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = cs - (size_t)k * lay;
+                i128 sp = 0; int64_t sf = 0;
+                for (int kk = 0; kk < nz; ++kk) {
+                    const size_t q = c0 + (size_t)kk * lay;
+                    if (sol[q] || f[q] <= 0) continue;
+                    sp += p[a][q]; sf += f[q];
+                }
+                if (sf > 0) vRef += (int64_t)s * (p[a][cs] / f[cs] - (int64_t)(sp / sf));
+            }
+            else if (!(pvb & 4) && fcell > 0) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = 0; kk < nz; ++kk) {
