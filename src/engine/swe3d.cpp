@@ -829,7 +829,7 @@ void Cells::passCells(int j) {
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
-    for (External& e : exts) { e.net = 0; e.mOut[0] = e.mOut[1] = 0; }
+    for (External& e : exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
         size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
                   : pt.dir == PortDir::East ? fxi(cfg.nx, pt.j, pt.k)
@@ -849,6 +849,7 @@ void Cells::serialPortTotals() {
             const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
             e.mOut[0] -= s * m[0][fi];
             e.mOut[1] -= s * m[1][fi];
+            e.out -= pt.lastIn;
         }
     }
 }
@@ -940,8 +941,9 @@ void Coupled::substepBox(int64_t dtUs) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
         // after the mass: the column's depth now includes what arrived
-        int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1);
-        if (c.config().seamMomentum && (mX != 0 || mY != 0)) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY);
+        const int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1), out = c.externalOutUm((int)e);
+        if (c.config().seamMomentum && (mX != 0 || mY != 0 || out != 0))
+            g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
 }
 

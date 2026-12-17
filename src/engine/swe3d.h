@@ -166,6 +166,7 @@ public:
     // Last substep: horizontal momentum (axis 0 = x, 1 = y) the water that left the box carried out to this external,
     // um * 1e-9 m/s (T * v of each outgoing port transfer; inflow is not counted)
     int64_t externalOutMomentum(int ext, int axis) const { return exts[ext].mOut[axis]; }
+    int64_t externalOutUm(int ext) const { return exts[ext].out; }   // last substep's gross outflow into it, um
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
@@ -225,7 +226,7 @@ private:
         int64_t lastIn = 0;  // last substep's transfer, + into the box
     };
     struct External {
-        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 
