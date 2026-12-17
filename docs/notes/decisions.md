@@ -1266,6 +1266,8 @@ Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 3
    makes the rest faster.
 4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
    0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
 
 ## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
 Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
