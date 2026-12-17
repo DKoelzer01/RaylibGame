@@ -59,6 +59,58 @@ namespace {
         }
     }
 
+    // (#4042) Kahn topo on the parent graph (nodeParent[k]: node k drains to, -1: sea), sources first;
+    // complete=false when a cycle left nodes unordered - the caller WARNs, never a silent partial order.
+    std::vector<int> KahnTopo(int M, const std::vector<int>& nodeParent, bool& complete) {
+        std::vector<int> indeg(M, 0);
+        for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) ++indeg[nodeParent[k]];
+        std::vector<int> topo; topo.reserve(M);
+        for (int k = 0; k < M; ++k) if (indeg[k] == 0) topo.push_back(k);
+        for (size_t i = 0; i < topo.size(); ++i) { const int p = nodeParent[topo[i]]; if (p >= 0 && --indeg[p] == 0) topo.push_back(p); }
+        complete = topo.size() == (size_t)M;
+        return topo;
+    }
+
+    // (#4042) Nodes from k up the parent graph to the sea or a timed node (toSea >= 0); capped at M so a cycle terminates.
+    std::vector<int> UpToSea(int k, int M, const std::vector<int>& nodeParent, const std::vector<float>& toSea) {
+        std::vector<int> chain;
+        for (int x = k; x >= 0 && toSea[x] < 0.0f && (int)chain.size() < M; x = nodeParent[x]) chain.push_back(x);
+        return chain;
+    }
+    // (#4042) Nodes from best down the parent graph to the sea; capped at M+1 entries.
+    std::vector<int> DownToSea(int best, int M, const std::vector<int>& nodeParent) {
+        std::vector<int> chain;
+        for (int x = best; x >= 0 && (int)chain.size() <= M; x = nodeParent[x]) chain.push_back(x);
+        return chain;
+    }
+
+    // (#4042) initBackSlopes' graph: upstream nodes in CSR (first/kids) plus position (a), half length, level (la), lake flag.
+    struct BackSlopeGraph { std::vector<int> first, kids; std::vector<Vector3> a; std::vector<float> halfLen, la; std::vector<char> inLake; };
+
+    int BackSlopeWalk(int root, const Vector3& rootA, const Vector3& axis, float rootLa, float kUp, const BackSlopeGraph& g, std::vector<float>& backSlope) {
+        std::vector<char> visited(g.first.size() - 1, 0);
+        std::vector<std::pair<int, float>> stack;
+        stack.assign(1, { root, 0.0f });
+        visited[root] = 1;
+        int pops = 0;
+        const int cap = 2 * (int)g.first.size() + 8;
+        while (!stack.empty() && pops < cap) {
+            const auto [x, up] = stack.back();
+            stack.pop_back();
+            ++pops;
+            for (int e = g.first[x]; e < g.first[x + 1]; ++e) {
+                const int c = g.kids[e];
+                if (g.inLake[c]) continue;
+                const Vector3 back = Vector3Subtract(rootA, g.a[c]);
+                const float behind = std::max(Vector3DotProduct(back, axis), 0.3f * Vector3Length(back));
+                if (behind > 1.0f) backSlope[root] = std::max(backSlope[root], (g.la[c] - rootLa) / behind);
+                const float next = up + 2.0f * g.halfLen[c];
+                if (next < kUp && !visited[c]) { visited[c] = 1; stack.push_back({ c, next }); }
+            }
+        }
+        return pops;
+    }
+
     float SegDist(Vector3 p, Vector3 a, Vector3 b, float& t) {
         const Vector3 ab = Vector3Subtract(b, a);
         const float l2 = Vector3DotProduct(ab, ab);
@@ -576,17 +628,17 @@ void RiverNetwork::longestPath(float step, std::vector<Vector3>& dirs, std::vect
     if (bake) { // bake-native (#547): the node with the longest run to the sea, then its pieces node by node
         const int M = (int)nodeCell.size();
         std::vector<float> toSea(M, -1.0f);
-        std::vector<int> chain;
         for (int k = 0; k < M; ++k) {
-            chain.clear();
-            int x = k;
-            while (x >= 0 && toSea[x] < 0.0f) { chain.push_back(x); x = nodeParent[x]; }
-            float d = x >= 0 ? toSea[x] : 0.0f;
+            std::vector<int> chain = UpToSea(k, M, nodeParent, toSea);
+            // The stop node is never in chain (UpToSea stops before pushing it): seed with its cached
+            // distance, or 0 at the sea / on a capped cyclic walk — the base walk's semantics.
+            const int stop = chain.empty() ? -1 : nodeParent[chain.back()];
+            float d = stop >= 0 && toSea[stop] >= 0.0f ? toSea[stop] : 0.0f;
             for (int i = (int)chain.size() - 1; i >= 0; --i) { d += 2.0f * pieces[nodePiece[chain[i]]].halfLen; toSea[chain[i]] = d; }
         }
         int best = -1;
         for (int k = 0; k < M; ++k) if (best < 0 || toSea[k] > toSea[best]) best = k;
-        for (int x = best; x >= 0; x = nodeParent[x]) {
+        for (int x : DownToSea(best, M, nodeParent)) {
             const Piece& pc = pieces[nodePiece[x]];
             const float len = 2.0f * pc.halfLen;
             for (float s = 0.0f; s < len; s += step) {
@@ -754,7 +806,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     auto headRamp = [riverA](float a) { return std::clamp((a / riverA - 1.0f) / 3.0f, 0.0f, 1.0f); };
     nodeParent.assign(M, -1);
     std::vector<float> own(M), area(M), L(M, 0.0f), floorL(M, kMinLevel);
-    std::vector<int> indeg(M, 0), seaCell(M, -1), mainChildN(M, -1);
+    std::vector<int> seaCell(M, -1), mainChildN(M, -1);
     for (int k = 0; k < M; ++k) {
         const int g = nodeCell[k];
         area[k] = ero.flowArea(g);
@@ -764,12 +816,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         own[k] = fl != fillLevel.end() ? fl->second : groundOf(g) + 0.8f * PlanetErosion::IncisionDepth(area[k]) * headRamp(area[k]);
         const int r = ero.flowReceiver(g);
         const auto it = r >= 0 ? nodeOf.find(r) : nodeOf.end();
-        if (it != nodeOf.end()) { nodeParent[k] = it->second; ++indeg[it->second]; }
+        if (it != nodeOf.end()) { nodeParent[k] = it->second; }
         else { seaCell[k] = r; ++st.mouths; }
     }
-    std::vector<int> topo; topo.reserve(M); // sources first (Kahn, in node order)
-    for (int k = 0; k < M; ++k) if (indeg[k] == 0) topo.push_back(k);
-    for (size_t i = 0; i < topo.size(); ++i) { const int p = nodeParent[topo[i]]; if (p >= 0 && --indeg[p] == 0) topo.push_back(p); }
+    bool topoComplete = true; std::vector<int> topo = KahnTopo(M, nodeParent, topoComplete);
+    if (!topoComplete) LOG_WARN("rivers", "river graph has a cycle: %d of %d nodes ordered", (int)topo.size(), M);
     for (int i = (int)topo.size() - 1; i >= 0; --i) { // downstream first: the next lake's level
         const int k = topo[i], p = nodeParent[k];
         const float below = p >= 0 ? floorL[p] : kMinLevel;
@@ -1441,25 +1492,19 @@ void RiverNetwork::initBackSlopes() {
     for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) ++first[nodeParent[k] + 1];
     for (int k = 0; k < M; ++k) first[k + 1] += first[k];
     { std::vector<int> at(first.begin(), first.end() - 1); for (int k = 0; k < M; ++k) if (nodeParent[k] >= 0) kids[at[nodeParent[k]]++] = k; }
-    std::vector<std::pair<int, float>> stack; // node, metres up the river from the link's start
+    BackSlopeGraph g;
+    g.first = std::move(first);
+    g.kids = std::move(kids);
+    g.a.resize(M); g.halfLen.resize(M); g.la.resize(M); g.inLake.resize(M);
+    for (int k = 0; k < M; ++k) { g.a[k] = pieces[k].a; g.halfLen[k] = pieces[k].halfLen; g.la[k] = pieces[k].la; g.inLake[k] = pieces[k].inLake ? 1 : 0; }
+    std::vector<float> backSlope(M, 0.0f);
     for (int j = 0; j < M; ++j) {
-        Piece& pc = pieces[j];
+        const Piece& pc = pieces[j];
         if (pc.inLake || pc.halfLen <= 0.0f) continue;
         const Vector3 axis = Vector3Scale(Vector3Subtract(pc.b, pc.a), 0.5f / pc.halfLen);
-        stack.assign(1, { j, 0.0f });
-        while (!stack.empty()) {
-            const auto [x, up] = stack.back();
-            stack.pop_back();
-            for (int e = first[x]; e < first[x + 1]; ++e) {
-                const Piece& c = pieces[kids[e]];
-                if (c.inLake) continue;
-                const Vector3 back = Vector3Subtract(pc.a, c.a);
-                const float behind = std::max(Vector3DotProduct(back, axis), 0.3f * Vector3Length(back));
-                if (behind > 1.0f) pc.backSlope = std::max(pc.backSlope, (c.la - pc.la) / behind);
-                if (up + 2.0f * c.halfLen < kUp) stack.push_back({ kids[e], up + 2.0f * c.halfLen });
-            }
-        }
+        BackSlopeWalk(j, pc.a, axis, pc.la, kUp, g, backSlope);
     }
+    for (int k = 0; k < M; ++k) pieces[k].backSlope = backSlope[k];
 }
 
 void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::function<void(int, float, float, float)>& fn) const {
@@ -2117,5 +2162,39 @@ TEST(Rivers, ForEachFallNearMatchesWaterfallsNearby) {
         net.forEachFallNear(dir, mid, [&](const RiverNetwork::Fall&) { ++nm; });
         EXPECT_EQ(nm, expect) << "a mid reach returned " << nm << " falls, expected " << expect;
     }
+}
+
+// (#4042) The three bounded walks on a cyclic parent graph (0<->1, 2->0, 3->4, 4 the sea) terminate within their caps.
+TEST(Rivers, CyclicParentGraphLoopsTerminateWithinCaps) {
+    const int M = 5;
+    const std::vector<int> nodeParent = { 1, 0, 0, 4, -1 };
+    // Kahn: a cycle leaves some nodes unordered (complete = false); only the acyclic tail is ordered.
+    bool complete = true;
+    std::vector<int> topo = KahnTopo(M, nodeParent, complete);
+    EXPECT_FALSE(complete);
+    EXPECT_EQ((int)topo.size(), 3);
+    // UpToSea from a cycle member walks the cycle until the M cap.
+    std::vector<int> up = UpToSea(0, M, nodeParent, std::vector<float>(M, -1.0f));
+    EXPECT_EQ((int)up.size(), M);
+    // DownToSea from a cycle member walks the cycle until the M+1 cap.
+    std::vector<int> down = DownToSea(0, M, nodeParent);
+    EXPECT_EQ((int)down.size(), M + 1);
+    // BackSlopeWalk on the same graph: zero-length link at node 1 would loop forever without a visited set.
+    BackSlopeGraph g;
+    g.first = { 0, 2, 3, 3, 3, 4 };
+    g.kids = { 1, 2, 0, 3 };
+    g.a = { { 1, 0, 0 }, { 0.9f, 0.1f, 0 }, { 0, 1, 0 }, { 0, 0.9f, 0.1f }, { 0, 0, 1 } };
+    g.halfLen = { 5.0f, 0.0f, 5.0f, 5.0f, 5.0f };
+    g.la = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f };
+    g.inLake = { 0, 0, 0, 0, 0 };
+    const Vector3 axis = Vector3Normalize(Vector3Subtract(g.a[1], g.a[0]));
+    std::vector<float> bs(M, 0.0f);
+    const int pops = BackSlopeWalk(0, g.a[0], axis, g.la[0], 175.0f, g, bs);
+    EXPECT_LE(pops, 2 * M + 8);
+    EXPECT_TRUE(std::isfinite(bs[0]));
+    // Deterministic: a second run into a fresh vector gives the same value.
+    std::vector<float> bs2(M, 0.0f);
+    BackSlopeWalk(0, g.a[0], axis, g.la[0], 175.0f, g, bs2);
+    EXPECT_TRUE(bs[0] == bs2[0]);
 }
 #endif

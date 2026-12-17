@@ -4,7 +4,7 @@ title: River switches
 kind: switch
 area: terrain
 topics: [switches, rivers, waterfalls]
-sources: [src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/rivers.cpp, "#2523", "#2524", "#631", "#641"]
+sources: [src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/rivers.cpp, "#2523", "#2524", "#631", "#641", "#2525"]
 paths: [src/engine/voxel.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: []
@@ -32,4 +32,4 @@ PERCHED_OLD, STEPS, FALL_POOL, CORRIDOR_STORED, LEVELS_BAKE, LAKE_SPILL - raw st
 act in `elevation` only.
 
 On staging since #2526: `RAYLIBGAME_STILL_WATER` (default on; a leading `0` gives the old pond/lake rule; read in
-rivers.cpp and voxel.cpp). Not on staging: `RAYLIBGAME_RIVER_PROFILE` (PR #2876, open).
+rivers.cpp and voxel.cpp). `RAYLIBGAME_RIVER_PROFILE`: the long profile by rock hardness (#2525); on by default, 0 = A/B off (`src/engine/rivers.cpp`).
