@@ -1514,9 +1514,6 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
     return found;
 }
 
-// (#3859 slice 2) Repair one end of this body's rift pair (call site confirms the player is at it first).
-// Cost: gate_relics pieces + 1 of each shape part's build material; consumed only on success.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv) {
     Ensure();
     if (k < 0 || k > 1) return RiftRepairResult::NotNear;
@@ -1532,7 +1529,7 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     for (const auto& rp : relicPieces) if (inv.count(rp.first) < rp.second) return RiftRepairResult::MissingPieces;
     for (const auto& nv : need) if (inv.count(nv.first) < nv.second) return RiftRepairResult::MissingPieces;
     const int placed = BuildSite(&world, body, pf, kRiftTile + (uint64_t)k, end, true);
-    if (placed < 0) return RiftRepairResult::MissingPieces;
+    if (placed < 0) return RiftRepairResult::BuildFailed; // (#3859) the build failed, not the cost
     for (const auto& rp : relicPieces) inv.remove(rp.first, rp.second);
     for (const auto& nv : need) inv.remove(nv.first, nv.second);
     repairedEnds[body.name].insert(k);
@@ -2086,5 +2083,14 @@ TEST(Structures, RiftRepairStateSavesAndLoads) {
     EXPECT_TRUE(repairedEnds.count("") == 1);
     EXPECT_TRUE(repairedEnds[""].count(1) == 1);
     repairedEnds.clear();
+}
+
+// (#3859) The result enum lives in the header and names the build failure apart from a missing cost.
+TEST(Structures, RiftRepairResultHasBuildFailed) {
+    EXPECT_EQ((int)RiftRepairResult::NotNear, 0);
+    EXPECT_EQ((int)RiftRepairResult::MissingPieces, 1);
+    EXPECT_EQ((int)RiftRepairResult::Repaired, 2);
+    EXPECT_EQ((int)RiftRepairResult::AlreadyRepaired, 3);
+    EXPECT_EQ((int)RiftRepairResult::BuildFailed, 4);
 }
 #endif
