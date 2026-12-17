@@ -1,6 +1,6 @@
 ---
 id: tools-and-ci.gotcha-decompression-memory-alloc-pressure
-title: '"Failed to re-allocate required decompression memory" is raylib-internal: it means malloc pressure, not bad data'
+title: "\"Failed to re-allocate required decompression memory\" is raylib-internal: it means malloc pressure, not bad data"
 kind: gotcha
 area: tools-and-ci
 topics: [scenarios, raylib, memory, ci]
