@@ -7,6 +7,7 @@ topics: [llm, scenarios]
 sources: ["kb proposal #1669", src/space/llm.cpp:LlmEngineLoad, src/space/llm.h, src/engine/llm/llm_adapter.h:Synth_Rba, src/engine/llm/llm_convert.h:Synth_Rbm, job 20261217-002354270-59ec]
 paths: [src/space/llm.cpp, src/space/llm.h, tests/scenarios/trader_talk_engine_synthetic.cpp]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-17 d1cae81e lw23-kb-card-1669
 status: draft
 ---
