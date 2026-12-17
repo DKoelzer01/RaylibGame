@@ -130,6 +130,17 @@ const char* Survival_BiomeName() {
     return label;
 }
 
+// (#1987) The parts the caption draws separately: the variant's own name ("" where Survival_BiomeName shows the
+// type alone: off-planet, or the variant named after its type), and the type's name.
+const char* Survival_VariantLabel() {
+    if (hereBiome == Biome::Count) return "";
+    const char* v = BiomeVariantName(hereVariant);
+    return (!v[0] || !strcmp(v, BiomeName(hereBiome))) ? "" : v;
+}
+const char* Survival_BiomeTypeLabel() {
+    return hereBiome == Biome::Count ? "" : BiomeName(hereBiome);
+}
+
 // (#1099) The felt temperature eases toward the air's (the sun angle, rain and the position jitter it frame to frame:
 // the readout flickered between cold and fine at 5 C), and the band the readout shows changes only 1 C past each edge.
 constexpr float kFeelSeconds = 4.0f;            // time constant of the body's temperature
@@ -943,6 +954,33 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(-30.0f, 40.0f), 1) << "hot surface air (over 35 C) counts as level 1";
     EXPECT_EQ(Survival_HeatLevel(10.0f, 55.0f), 2);
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
+}
+
+// (#1987) The caption's biome line in parts: the variant's own name, the type's name, "" for both off-planet.
+TEST(Survival, VariantLabelParts) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0) << "resources/data/biomes.txt (tests run from the repo root)";
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_VariantLabel(), "Birch grove");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereVariant = -1; // no variant: the type alone
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereBiome = Biome::Count; hereVariant = -1; // off-planet
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
+// (#1987) Survival_BiomeName keeps its behaviour: "Birch grove (Forest)" on a variant.
+TEST(Survival, VariantLabelLeavesBiomeNameAlone) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0);
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_BiomeName(), "Birch grove (Forest)");
+    hereBiome = savedB; hereVariant = savedV;
 }
 
 // (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.

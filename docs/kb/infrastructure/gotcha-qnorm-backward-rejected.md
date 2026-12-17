@@ -1,14 +1,14 @@
 ---
 id: infrastructure.gotcha-qnorm-backward-rejected
-title: "QK-norm loads and runs forward, but Llm_TrainBackward rejects any layer carrying qNorm or kNorm"
+title: "QK-norm backward: implemented since PR #4572, but norms-off fixtures hide q/k-path gradient bugs"
 kind: gotcha
 area: infrastructure
 topics: [llm, training, tests]
-sources: ["src/engine/llm/llm_model.cpp", "src/engine/llm/llm_forward.cpp", "src/engine/llm/llm_train.cpp", "src/engine/llm/llm_synth.cpp"]
-paths: [src/engine/llm/llm_model.cpp, src/engine/llm/llm_forward.cpp, src/engine/llm/llm_train.cpp, src/engine/llm/llm_synth.cpp]
+sources: ["#1662", "PR #4572", "src/engine/llm/llm_train.cpp:TrainHeadNormBack", "src/engine/llm/llm_train.h:LlmTrainLayerCache", "src/engine/llm/llm_synth.cpp:Synth_Rbm"]
+paths: [src/engine/llm/llm_train.cpp, src/engine/llm/llm_train.h, src/engine/llm/llm_synth.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-15 976d6569 kb-infra-cards-3893j
+verified: 2026-12-17 d1cae81e lw23-kb-card-1662
 status: draft
 ---
-Llm_ModelLoad (src/engine/llm/llm_model.cpp) reads the optional keys attn_q_norm.weight and attn_k_norm.weight into LlmLayer::qNorm and kNorm. The forward paths apply them per head: Llm_ForwardToken, Llm_ForwardSeqNoCache and Llm_ForwardPrefill (llm_forward.cpp), and Llm_TrainForward (llm_train.cpp), each rmsnorm every head's q and k rows with the same headDim-length weight. The backward refuses instead: Llm_TrainBackward returns false up front when any layer carries non-empty qNorm or kNorm, and TrainAttnSeqBackward repeats the guard. So an .rbm that carries QK-norm loads and runs forward, and Llm_TrainBackward returns false for it. Synth_Rbm (llm_synth.cpp) writes attn_norm, ffn_norm and output_norm tensors.
+QK-norm backward is implemented, not rejected: PR #4572 removed the Llm_TrainBackward guard on layers carrying qNorm/kNorm (llm_train.cpp). Llm_TrainForward and AttnTestReplay cache the pre-norm q/k rows in LlmTrainLayerCache.qPre/kPre (llm_train.h), empty when the layer has no norms. TrainHeadNormBack undoes the per-head RMSNorm via TrainRmsNormGrad, through a zeroed temp copied back because TrainRmsNormGrad accumulates into dx; norm weights are frozen, so no dw. TrainAttnSeqBackward and TrainAttnHalfBackward call it. The trap: Synth_Rbm (llm_synth.cpp) writes no q_norm/k_norm tensors, so fixture models run with norms off, where proposal #1662 reports a saturating attention softmax; AttnSeqFiniteDiff then silently skips a check when the analytic gradient and the finite-difference delta are both below 1e-6, so a q/k-path gradient bug stays invisible unless the test sets qNorm/kNorm itself, as LlmTrain.QNormCachePopulated and LlmTrain.QNormBackwardAccepted do.

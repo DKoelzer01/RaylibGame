@@ -557,6 +557,9 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     // RAYLIBGAME_SCENARIO_SEED: another world (a place a playtest saw, its save's seed); results then aren't comparable.
     const char* seedEnv = getenv("RAYLIBGAME_SCENARIO_SEED");
     const std::string seed = seedEnv && *seedEnv ? std::string(seedEnv) : std::to_string(R.def.seed);
+    // (#3133, by design) every scenario inherits --bench 0.1: bench mode flies the camera 40 m above the spawn feet and puts the
+    // player in fly mode at the camera eye (main.cpp:3029), so the first update after the loading hold pins the player +38.4 m
+    // radially up (grounded=0). A scenario that needs a grounded player can opt in later (--bench-walk / --test-walk S).
     std::vector<std::string> a = { argv[0], "--bench", "0.1", "--seed", seed, "--preload", "0", "--cache-verts", "1", "--window", "960", "540" };
     if (R.def.world == ScenarioWorld::Sandbox) a.push_back("--sandbox");
     if (R.record) {
