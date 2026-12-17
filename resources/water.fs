@@ -95,6 +95,7 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
 // window: only the uv from ssrViewProj is used, never the window's pixel coordinates.
 uniform int thickOn;           // 1: opacity and tint follow the thickness; 0: the old shading (RAYLIBGAME_WATER_THICKNESS=0)
 uniform int filmDrape; // 1: the edge fade widens to the thickness one pixel spans (RAYLIBGAME_WATER_FILM_DRAPE=1, #3420)
+uniform int filmFade; // (#3420) 1: the shallow-film opacity ramps with thickness over kFilmFadeRamp and the sheet edge softens with the same ramp; 0: the old kEdgeFade shading (RAYLIBGAME_WATER_FILM_FADE=0)
 float rayThickness(float dist) {
     if (ssrOn == 0) return -1.0;
     vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
@@ -111,6 +112,8 @@ const float kFilmThin = 0.06;      // GUESS (#3446) m: under this the water is a
 // (#3446, user 2026-12-10: visibility floor) Thin water must still show. Only the last centimetre fades to nothing at the edge;
 // every wet pixel keeps a floor of opacity, a floor of sky reflection and darkens the ground under it.
 const float kEdgeFade = 0.012;     // GUESS m: opacity reaches its full share at this thickness (the film's soft edge)
+const float kFilmFadeRamp = 0.03; // GUESS (#3420) m: the film's opacity share reaches full at this thickness (a few cm); the sheet edge softens with the same ramp
+const float kFilmFadeCurve = 0.2; // GUESS (#3420): the ramp's shape - the share rises fast out of the edge (thin = smoothstep ^ kFilmFadeCurve), so a millimetre film keeps at least the old kEdgeFade share
 const float kWetAlpha = 0.6;       // GUESS: least opacity of a wet pixel seen from above (the tint over the bed darkens it)
 const float kWetFresnel = 0.12;    // GUESS: least share of the sky reflection on a wet pixel (a still surface from above is 2%)
 
@@ -159,7 +162,9 @@ void main()
         float thick = ray >= 0.0 ? ray : vd;
         float edgeFade = kEdgeFade;
         if (filmDrape != 0) edgeFade = max(kEdgeFade, max(abs(dFdx(thick)), abs(dFdy(thick)))); // (#3420) widen the fade to the thickness a pixel spans: the cell-quantised edge aliases into teeth otherwise (#635, #1091)
+        if (filmFade != 0) edgeFade = max(edgeFade, kFilmFadeRamp); // (#3420) widen the fade to the film ramp: the opacity share rises smoothly with depth over a few cm and the sheet edge softens with the same ramp
         thin = smoothstep(0.0, edgeFade, thick);
+        if (filmFade != 0) thin = pow(thin, kFilmFadeCurve); // (#3420) concave ramp: fast out of the edge, so thin water is no more transparent than the old kEdgeFade share
         wet = 1.0;
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
