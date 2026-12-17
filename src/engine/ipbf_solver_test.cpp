@@ -1706,4 +1706,65 @@ TEST(IpbfStudy, SweCellsDrop28c) {
                     (long long)cl.massErrorUm());
     }
 }
+// (2.8c) PROBE, report only: the impact front, IPBF (0.25 m particles) against S0 voxel cells (1 m), every 0.25 s.
+// Drop (the 32k blob): footprint = 1 m columns holding water (a particle, or a cell column over 1 cm), front = the
+// largest distance from the tank's centre to a wet column's centre. Dam break (8 x 8 x 4 m at the west end of a
+// 24 x 8 x 6 m tank): front = the east edge of the wettest-reaching column (x + 1 of the last wet column), and the
+// water height at the far wall (x 23..24: particles x 1/64 m^3 per m^2 / 8 m, or the cells' column water).
+TEST(IpbfStudy, FrontCompare28c) {
+    JobSystem js4(4);
+    auto colsOfParticles = [](const Solver& s, int nx, int ny, std::vector<int>* cnt) {
+        cnt->assign(nx * ny, 0);
+        for (const Vec3& p : s.positions()) {
+            const int i = std::clamp((int)std::floor(p.x), 0, nx - 1), j = std::clamp((int)std::floor(p.y), 0, ny - 1);
+            ++(*cnt)[j * nx + i];
+        }
+    };
+    auto colsOfCells = [](const swe::Cells& c, std::vector<int>* cnt) {
+        cnt->assign(c.nx() * c.ny(), 0);
+        for (int j = 0; j < c.ny(); ++j)
+            for (int i = 0; i < c.nx(); ++i) {
+                int64_t w = 0;
+                for (int k = 0; k < c.nz(); ++k) w += c.fillUm(i, j, k);
+                (*cnt)[j * c.nx() + i] = (int)std::min<int64_t>(w / 15625, 1 << 30); // in particle units
+            }
+    };
+    auto dropRead = [](const std::vector<int>& cnt, int* foot, double* front) {
+        *foot = 0; *front = 0;
+        for (int j = 0; j < 20; ++j)
+            for (int i = 0; i < 20; ++i)
+                if (cnt[j * 20 + i] > 0) { ++*foot; *front = std::max(*front, std::hypot(i + 0.5 - 10.0, j + 0.5 - 10.0)); }
+    };
+    auto damRead = [](const std::vector<int>& cnt, double* front, double* wall) {
+        int last = -1; int64_t w = 0;
+        for (int i = 0; i < 24; ++i) for (int j = 0; j < 8; ++j) if (cnt[j * 24 + i] > 0) last = std::max(last, i);
+        for (int j = 0; j < 8; ++j) w += cnt[j * 24 + 23];
+        *front = last + 1; *wall = w * 0.015625 / 8.0;
+    };
+    Solver pd = MakeBlob32k();
+    pd.setJobs(&js4);
+    Solver pm(Tank(24, 8, 6));
+    Fill(pm, 0, 8, 0, 8, 0, 4);
+    pm.setJobs(&js4);
+    swe::Config3 cd; cd.nx = 20; cd.ny = 20; cd.nz = 10; cd.cellMm = 1000;
+    swe::Cells sd(cd); sd.setJobs(&js4);
+    for (int k = 1; k <= 5; ++k) for (int j = 5; j < 15; ++j) for (int i = 5; i < 15; ++i) sd.setFillUm(i, j, k, sd.capUm());
+    swe::Config3 cm; cm.nx = 24; cm.ny = 8; cm.nz = 6; cm.cellMm = 1000;
+    swe::Cells sm(cm); sm.setJobs(&js4);
+    for (int k = 0; k < 4; ++k) for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) sm.setFillUm(i, j, k, sm.capUm());
+    std::vector<int> cnt;
+    for (int q = 1; q <= 24; ++q) { // 0.25 s each: 15 particle steps, 10 cell ticks; 6 s
+        for (int st = 0; st < 15; ++st) { if (q <= 16) pd.step(); pm.step(); }
+        for (int t = 0; t < 10; ++t) { if (q <= 16) sd.step(25000); sm.step(25000); }
+        int fp = 0, fs = 0; double rp = 0, rs = 0, xp, xs, wp, ws;
+        if (q <= 16) {
+            colsOfParticles(pd, 20, 20, &cnt); dropRead(cnt, &fp, &rp);
+            colsOfCells(sd, &cnt); dropRead(cnt, &fs, &rs);
+        }
+        colsOfParticles(pm, 24, 8, &cnt); damRead(cnt, &xp, &wp);
+        colsOfCells(sm, &cnt); damRead(cnt, &xs, &ws);
+        std::printf("[ front 28c ] t %.2f s | drop footprint ipbf %3d s0 %3d, front ipbf %5.2f s0 %5.2f m | dam front ipbf %4.1f "
+                    "s0 %4.1f m, far-wall height ipbf %5.2f s0 %5.2f m\n", q * 0.25, fp, fs, rp, rs, xp, xs, wp, ws);
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
