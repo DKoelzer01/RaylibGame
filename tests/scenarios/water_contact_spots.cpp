@@ -194,6 +194,10 @@ void DefineContact(ScenarioDef& s, Spot sp, bool ipbf) {
         return true;
     });
 }
+
+// flat pond floor at 0 m for x < 6 m and a shore rising 0.25 m per m of x to 1.0 m at x = 10 m; water filled to 0.75 m,
+// so the shoreline lands mid-slope (at x = 9 m) and the wet bed meets the dry shore within one spot
+Spot FlatShore() { return Spot{ "flat-shore", 10, 8, 3, [](float x, float y) { return x < 6.f ? 0.f : 0.25f * (x - 6.f); }, 750000, 200, 600, 0.f, 10.f, 1.f }; }
 } // namespace
 
 SCENARIO("water/contact-dig-bank-s0") {
@@ -208,3 +212,5 @@ SCENARIO("water/contact-dig-bank-ipbf") {
                    2000000, 200, 600, 0.f, 8.f, 3.f };
     DefineContact(s, sp, true);
 }
+SCENARIO("water/contact-flat-shore-s0") { Spot sp = FlatShore(); sp.name = "water/contact-flat-shore-s0"; DefineContact(s, sp, false); }
+SCENARIO("water/contact-flat-shore-ipbf") { Spot sp = FlatShore(); sp.name = "water/contact-flat-shore-ipbf"; DefineContact(s, sp, true); }
