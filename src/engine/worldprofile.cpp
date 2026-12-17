@@ -279,6 +279,17 @@ TEST(WorldProfile, BodiesFileResolvesToTheOldDefinitions) {
     EXPECT_EQ(sys.bodies[1].gravity, -1.0f);
 }
 
+TEST(WorldProfile, SolYearIsNinetySixDays) {
+    WorldProfile_ClearCache();
+    SystemDef sys;
+    ASSERT_TRUE(LoadSystemDef("resources/data/bodies.txt", sys));
+    const BodyDef* sol = nullptr;
+    for (const BodyDef& b : sys.bodies) if (b.kind == BodyKind::Star) sol = &b;
+    ASSERT_TRUE(sol != nullptr) << "no star line in bodies.txt";
+    EXPECT_DOUBLE_EQ(sol->yearSeconds, 345600.0);          // 96 days of 3600 s (#3328)
+    EXPECT_DOUBLE_EQ(sol->yearSeconds / 4.0, 24.0 * 3600.0); // four seasons of 24 days
+}
+
 // round trip, #1857 M15
 TEST(WorldProfile, BodyDefGravityAutoRoundTrips) {
     BodyDef d;
