@@ -1,7 +1,7 @@
 # Feature registry
 
 State: **Shipped** on by default on staging; **Flagged** built, off by default; **Building** partly merged, work open;
-**Designed** design exists, little or no code; **Idea** issue only. Checked 2026-12-08 against staging (#3139 merge),
+**Designed** design exists, little or no code; **Idea** issue only; **Planned** issue and rulings recorded, no code yet. Checked 2026-12-08 against staging (#3139 merge),
 env-flag defaults in src/ and merged PRs, then reconciled with the knowledge store's area state cards the same day
 (where the code had moved past a card, the code wins). Priority is in roadmap.md (from the knowledge store).
 The Design column points at docs/project/design/ (added 2026-12-08, phase 2); each design file lists its own sources.
@@ -46,3 +46,5 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Engine editor (#2455) | tools-and-ci | Designed | - | design/editor.md; docs/notes/editor-design.md | #2455 | - |
 | Interface, map and accessibility (#810, #1017) | ui-ux | Shipped | - | design/accessibility-and-ui.md | #1017, #1725, #1692 | - |
 | Saves v14 (#1693) | core | Building | - | design/saves-and-engine.md | #1693, #1881 | - |
+| Civilization and history generation (#3146) | research | Planned | - | - (rulings in docs/notes/decisions.md, "Civilization, history and humanoid minds", 2026-12-08; no design file yet) | #3146 (tracking; steps #3147, #3151, #3154, #3161-#3180), the two eras of #1465 | - (seeded deterministic history sim at worldgen, no model there; prose lazy; nothing built on staging) |
+| Colony management (#3181) | gameplay | Planned | - | - (rulings in docs/notes/decisions.md, "Colony management", 2026-12-08; no design file yet) | #3181, #3188-#3193, #3198, #3199; settlements #171 | - (no town-hall block; RimWorld-style needs; a town gives goods and production, services (healers, smiths, scholars), defence and knowledge that a factory cannot, and its economy carries the currency sinks (#3079; #171 quest rewards)) |
