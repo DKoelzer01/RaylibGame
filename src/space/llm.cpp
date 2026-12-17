@@ -1898,6 +1898,38 @@ TEST(Llm, EngineAdapterClassLoads) {
     LlmEngineResetForTests();
 }
 
+// A wrong-sha adapter is skipped, so the reply is identical to the base without any adapter (#3104).
+TEST(Llm, EngineWrongShaAdapterReplyMatchesBase) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;   // right base, wrong sha
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + std::string(64, '0')));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\"";
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    std::string textWrong;
+    ASSERT_TRUE(LlmEngineRun(r, &textWrong, &lerr)) << lerr;
+    EXPECT_FALSE(textWrong.empty());
+    std::remove("models/manifest.txt");
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string textBase;
+    ASSERT_TRUE(LlmEngineRun(r, &textBase, &lerr)) << lerr;
+    EXPECT_FALSE(textBase.empty());
+    EXPECT_EQ(textWrong, textBase) << "the wrong-sha adapter changed the reply";
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
 // A broken or missing adapter entry is logged and skipped: the base still answers (#3104).
 TEST(Llm, EngineBadAdapterEntryKeepsBase) {
     std::string err;
