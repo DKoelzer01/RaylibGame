@@ -23,7 +23,11 @@ or the runtime `Planetoid::id` (a per-run counter)" (netid.h).
 
 Lookups: `Planetoid::findNet(netId)` (nullptr if not loaded); `Planetoid::find(id)` takes the runtime id.
 
-Not everything follows it: the fluid sim keys by runtime id (`water.frames-doubles-netid`).
+Not everything follows it: the fluid sim keys by runtime id (`water.frames-doubles-netid`). The Factory keys
+bodies by the runtime `Planetoid::id` too: `Factory::Sync` builds `LayoutMsg{ body->id, pl->id, ... }`
+(factory.cpp) and the host server keys `Factory::Insert/Take/ChestContents` with `b->id` (hostserver.cpp), so
+a scenario calling them must pass `b->id`, never the body's NetId (net/craft-chests, #3912, passed the NetId
+and the Insert was silently refunded).
 
 If broken: a client resolves the wrong body or none; changing the creation order of bodies changes Body NetIds and
 breaks saves and joins.
