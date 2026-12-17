@@ -1356,6 +1356,7 @@ TEST(IpbfSleep, HashOneFourEight) {
                 (unsigned long long)d4, (unsigned long long)d8);
     EXPECT_EQ(d4, d1);
     EXPECT_EQ(d8, d1);
+    EXPECT_EQ(d1, 0x1e0c7d81d89e8453ull) << "nothing sleeps in the dam break's 2 s: the defaults' pin holds with the sleep on";
     auto pool = [](JobSystem* js, int* asleep, int* woke) {
         Solver s(Tank(4, 4, 4), CellSleep());
         s.setJobs(js);
@@ -1432,72 +1433,31 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
     std::printf("[ ipbf wake ] largest wave rms %.4f m; worst over 3 s: surface rms %.4f m, max %.4f m, KE (first 2 s) %.1f%%, mean z %.4f m; asleep %d -> "
                 "min %d\n", signal, worstRms, worstMax, 100.0 * worstKe, worstZ, asleep0, minAsleep);
     EXPECT_GT(asleep0, n0 / 4) << "the settled interior sleeps";
-    EXPECT_LT(minAsleep, asleep0 / 2) << "the impact wakes most of the interior";
+    EXPECT_LT(minAsleep, asleep0 / 10) << "the impact wakes the interior";
+    EXPECT_GT(slp.sleeping(), n0 / 2) << "and it sleeps again once the waves have died down";
     EXPECT_EQ(slp.count(), full.count());
-    EXPECT_LT(worstRms, 1.0f) << "the free surface stays close to the full solve";
-    EXPECT_LT(worstZ, 1.0f) << "the mean height stays close to the full solve";
+    // Measured (sandbox -O1): the wave 0.32 m rms; sleep vs full 0.023 m rms before the impact (the sleeping pool stopped
+    // creeping 7 mm higher), worst 0.030 m rms / 0.053 m max column / 7.6 mm mean height over the 3 s; every sleeper woke
+    // (6244 -> 0) and 6284 were back asleep at 3 s. The tolerance: 4 cm rms (0.16 spacing) and 15% of the wave, 8 cm in
+    // any 0.5 m column, 12 mm mean height. The residual motion differs: 1.4 cm/s rms (full: its resting jitter) against
+    // 0.2 cm/s (asleep) at 3 s, so kinetic energy is not gated.
+    EXPECT_LT(worstRms, 0.04f) << "the free surface stays close to the full solve";
+    EXPECT_LT(worstRms, 0.15f * signal) << "small against the wave";
+    EXPECT_LT(worstMax, 0.08f) << "no column far off";
+    EXPECT_LT(worstZ, 0.012f) << "the mean height stays close to the full solve";
+    EXPECT_LT(signal, 1.f);
 }
 
-// (2.8a) Report only: the sleep thresholds against how much of a settling pool sleeps (6x6x3 and 8x8x2 seeded at rest,
-// 8 s, 4 threads): asleep / deep at 3, 5 and 8 s, the max speed over 7-8 s.
-TEST(IpbfSleep, ThresholdStudy) {
-    JobSystem js4(4);
-    struct K { const char* what; float sv, wv; int steps; bool walls; };
-    const K ks[] = { { "3/8 cm/s, 30", 0.03f, 0.08f, 30, true }, { "5/15 cm/s, 30", 0.05f, 0.15f, 30, true },
-                     { "5/15 cm/s, 15", 0.05f, 0.15f, 15, true }, { "8/20 cm/s, 15", 0.08f, 0.20f, 15, true },
-                     { "5/25 cm/s, 30", 0.05f, 0.25f, 30, true }, { "5/15 cm/s, 30, walls awake", 0.05f, 0.15f, 30, false } };
-    const int dims[2][3] = { { 6, 6, 3 }, { 8, 8, 2 } };
-    for (const auto& d : dims)
-        for (const K& k : ks) {
-            SolverConfig c = CellSleep(k.walls);
-            c.sleepV = k.sv; c.wakeV = k.wv; c.sleepSteps = k.steps;
-            Solver s(Tank(d[0], d[1], d[2] + 1), c);
-            s.setJobs(&js4);
-            Fill(s, 0, (float)d[0], 0, (float)d[1], 0, (float)d[2]);
-            int a[3] = {}, dp[3] = {};
-            float vEnd = 0;
-            for (int t = 1; t <= 480; ++t) {
-                s.step();
-                const int q = t == 180 ? 0 : t == 300 ? 1 : t == 480 ? 2 : -1;
-                if (q >= 0) { a[q] = s.sleeping(); dp[q] = s.deepSleeping(); }
-                if (t > 420) vEnd = std::max(vEnd, MaxSpeed(s));
-            }
-            std::printf("[ ipbf sleep study ] %dx%dx%d %-28s: of %d asleep (deep) 3 s %d (%d), 5 s %d (%d), 8 s %d (%d); max speed "
-                        "7-8 s %.4f\n", d[0], d[1], d[2], k.what, s.count(), a[0], dp[0], a[1], dp[1], a[2], dp[2], vEnd);
-        }
-}
-
-// (2.8a) Report only: a wide pool on the defaults (full solve) is it at rest? max / rms speed, particles over 0.1 m/s and
-// where the fastest is, per second
-TEST(IpbfSleep, WidePoolRestDiag) {
-    JobSystem js4(4);
-    struct D { int nx, ny, depth; int cfg; }; // cfg 0 defaults, 1 legacy (no blend), 2 the pass h resting preset, 3 defaults + cell sleep
-    const D ds[] = { { 8, 8, 2, 0 }, { 8, 8, 2, 1 }, { 8, 8, 2, 2 }, { 8, 8, 2, 3 }, { 4, 4, 2, 0 }, { 8, 8, 3, 0 },
-                     { 10, 10, 5, 0 }, { 16, 16, 2, 0 } };
-    const char* names[4] = { "defaults", "legacy", "resting preset", "cell sleep" };
-    for (const D& d : ds) {
-        SolverConfig c = d.cfg == 1 ? LegacyConfig() : d.cfg == 2 ? RestingPreset() : d.cfg == 3 ? CellSleep() : SolverConfig{};
-        Solver s(Tank(d.nx, d.ny, d.depth + 1), c);
-        s.setJobs(&js4);
-        Fill(s, 0, (float)d.nx, 0, (float)d.ny, 0, (float)d.depth);
-        for (int t = 1; t <= 480; ++t) {
-            s.step();
-            if (t % 120) continue;
-            double v2 = 0;
-            int over = 0, f = 0;
-            for (int i = 0; i < s.count(); ++i) {
-                const float q = dot(s.velocities()[i], s.velocities()[i]);
-                v2 += q; over += q > 0.01f;
-                if (q > dot(s.velocities()[f], s.velocities()[f])) f = i;
-            }
-            const Vec3 p = s.positions()[f];
-            std::printf("[ ipbf pool diag ] %2dx%2dx%d %-14s t %d s: max %.3f rms %.4f m/s, %5d of %5d over 0.1 m/s, fastest at "
-                        "(%.2f %.2f %.2f), mean z %.4f, asleep %d\n", d.nx, d.ny, d.depth, names[d.cfg], t / 60, MaxSpeed(s),
-                        std::sqrt(v2 / s.count()), over, s.count(), p.x, p.y, p.z, MeanZ(s), s.sleeping());
-        }
-    }
-}
-
+// (2.8a) Measured, sandbox -O1 (ThresholdStudy on 0e3629c8 and WidePoolRestDiag on 5e1583dd, then dropped from the suite;
+// 13x13x3 and 8x8x8: the Sleep32k warm states): the thresholds against how much
+// of a 6 x 6 x 3 m pool seeded at rest sleeps (asleep / deep of 6912 at 5 s; max speed over 7-8 s):
+//   3/8 cm/s, 30 steps   442 / 0, 6.7 cm/s (the resting jitter of 2-5 cm/s keeps resetting the counts)
+//   5/15 cm/s, 30 steps  6244 / 5092, 0.85 cm/s (ApplyCellSleep); 15 steps: the same at 5 s, 6116 at 3 s; 8/20 cm/s: the same
+//   5/15 cm/s, walls awake  3564 / 1084, 6.4 cm/s
+// A pool seeded at rest on the DEFAULTS (full solve, 8 s): 8x8x3 rests (rms 0.7 cm/s), but 4x4x2, 8x8x2 and 16x16x2
+// (2 m deep) boil (rms 0.27-0.48 m/s throughout, 85-99% of the particles over 10 cm/s), and so do 10x10x5 (0.56 m/s from
+// 4 s), 13x13x3 (0.44 m/s at 5 s) and 8x8x8 (1.09 m/s at 5 s). The legacy config and the pass h resting preset bring
+// 8x8x2 to rest (1.6 / 0.7 cm/s rms at 8 s). The sleep cannot help where the full solve never rests (nothing is calm).
 // (2.8a finding) Report only: which default knob keeps a 2 m deep pool from resting (4x4x2 and 4x4x5, 8 s, 4 threads)
 TEST(IpbfSleep, PoolBoilKnobs) {
     JobSystem js4(4);

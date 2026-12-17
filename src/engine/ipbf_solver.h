@@ -187,7 +187,7 @@ public:
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
     int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0); sleepMode 1: in the last step
-    int deepSleeping() const { return lastDeep_; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
+    int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode == 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
     int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
     int64_t added() const { return added_; }
     int64_t removed() const { return removed_; }
