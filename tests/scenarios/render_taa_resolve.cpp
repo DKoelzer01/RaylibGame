@@ -149,7 +149,7 @@ SCENARIO("render/taa-resolve") {
         phaseStart = 0;
         return true;
     });
-    s.step("render scale 67 pct with TAA: history at the render size, 18 phases", 40.0, [](ScenarioCtx& c) {
+    s.step("render scale 67 pct with TAA: history at the output size, 18 phases", 40.0, [](ScenarioCtx& c) {
         Look(c, 1.7f, 300.0f);
         if (headless) return true;
         if (phaseStart == 0) { phaseStart = c.frame; SceneTarget_SetRenderScale(0.67f); }
@@ -161,7 +161,7 @@ SCENARIO("render/taa-resolve") {
         c.check("the resolve ran at 67 pct", SceneTarget_TaaResolved());
         std::vector<float> out; int hw = 0, hh = 0;
         const bool got = SceneTarget_ReadTaaOutput(out, hw, hh);
-        c.check("the history is at the render size", got && hw == rw && hh == rh);
+        c.check("the history is at the output size", got && hw == ow && hh == oh);
         c.eq("non-finite values at 67 pct", (double)NonFinite(out), 0.0);
         c.check("the history is valid on a still camera at 67 pct", SceneTarget_TaaHistoryValid());
         SceneTarget_SetRenderScale(1.0f);
