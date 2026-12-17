@@ -1327,12 +1327,12 @@ void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
 TEST(IpbfRestMatrix, BoilStudy) {
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
-    auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; };
+    auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; c.blendRateDown = 1.f / 240; };
     const K ks[] = {
-        { "E + blend dn 1/120", [](SolverConfig& c) { c.blendRateDown = 1.f / 120; } },
-        { "E + blend dn 1/240", [](SolverConfig& c) { c.blendRateDown = 1.f / 240; } },
-        { "E + blend band .2-.8", [](SolverConfig& c) { c.blendV0 = 0.2f; c.blendV1 = 0.8f; } },
-        { "E + blend band .4-1 dn 1/120", [](SolverConfig& c) { c.blendV0 = 0.4f; c.blendV1 = 1.f; c.blendRateDown = 1.f / 120; } },
+        { "E2 + dampStar 1.0", [](SolverConfig& c) { c.settleDampStar = 1.f; } },
+        { "E2 + dampStar 3.0", [](SolverConfig& c) { c.settleDampStar = 3.f; } },
+        { "E2 + settleXsph 1.2", [](SolverConfig& c) { c.settleXsph = 1.2f; } },
+        { "E2 + dampStar 1.0 + xsph 1.2", [](SolverConfig& c) { c.settleDampStar = 1.f; c.settleXsph = 1.2f; } },
     };
     SceneEDyn("defaults", SolverConfig{}, &js4);
     for (const K& k : ks) {
