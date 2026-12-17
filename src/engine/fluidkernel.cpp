@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 // A line-by-line port of resources/compute/fluid_step.comp (#654). Comments on the rules live there.
@@ -909,6 +910,37 @@ struct Pass {
 bool gPassTiming = false;
 double gPassMs[4] = { 0.0, 0.0, 0.0, 0.0 };
 double gPassBusyMs[4] = { 0.0, 0.0, 0.0, 0.0 }; // #747 census: summed per-slot busy ms per pass, only while gPassTiming
+bool gPickupOn = EnvFlag("RAYLIBGAME_FLUID_PICKUP") || EnvFlag("RAYLIBGAME_FLUID_CENSUS");
+struct PickupCall {
+    std::chrono::steady_clock::time_point t0; std::thread::id caller; std::mutex mx;
+    std::vector<std::pair<std::thread::id, long long>> first;
+    std::atomic<long long> callerParts{ 0 }, helperParts{ 0 };
+};
+inline void PickupNote(PickupCall& c) {
+    const std::thread::id tid = std::this_thread::get_id();
+    if (tid == c.caller) { c.callerParts.fetch_add(1, std::memory_order_relaxed); return; }
+    c.helperParts.fetch_add(1, std::memory_order_relaxed);
+    const long long us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - c.t0).count();
+    std::lock_guard<std::mutex> lk(c.mx);
+    for (const auto& f : c.first) if (f.first == tid) return;
+    c.first.push_back({ tid, us });
+}
+std::mutex gPickupMx;
+long long gPickupCalls = 0, gPickupCaller = 0, gPickupHelper = 0, gPickupLatSum = 0, gPickupLatMax = 0;
+std::vector<long long> gPickupLat;
+inline void PickupFold(PickupCall& c) {
+    std::lock_guard<std::mutex> lk(gPickupMx);
+    ++gPickupCalls; gPickupCaller += c.callerParts.load(); gPickupHelper += c.helperParts.load();
+    for (const auto& f : c.first) { gPickupLat.push_back(f.second); gPickupLatSum += f.second; if (f.second > gPickupLatMax) gPickupLatMax = f.second; }
+}
+template <class Fn>
+void FanOutCounted(int parts, Fn fn, std::chrono::steady_clock::time_point t0) {
+    if (!gPickupOn) { ParallelParts(WorldJobs(), parts, fn, -3.0f, JobTag::Fluid); return; }
+    PickupCall pc{ t0, std::this_thread::get_id() };
+    auto wrapped = [&fn, &pc](int u) { PickupNote(pc); fn(u); };
+    ParallelParts(WorldJobs(), parts, wrapped, -3.0f, JobTag::Fluid);
+    PickupFold(pc);
+}
 
 // One pass over every listed slot, the slots split across the job system's workers (this thread takes the first share).
 void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
@@ -935,10 +967,10 @@ void RunPass(Grid& g, const Params& p, const std::vector<int>& list, int pass) {
             if (t) busy[i] += (std::chrono::steady_clock::now().time_since_epoch().count() - b0) / 1000000.0; // ns -> ms
         }
     };
-    if (!gPassTiming) { ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid); return; } // (#1671) no hang with one worker
+    if (!gPassTiming) { FanOutCounted(parts, run, std::chrono::steady_clock::now()); return; } // (#1671) no hang with one worker
     busy.assign((size_t)n, 0.0);
     const auto t0 = std::chrono::steady_clock::now();
-    ParallelParts(WorldJobs(), parts, run, -3.0f, JobTag::Fluid);
+    FanOutCounted(parts, run, t0);
     gPassMs[pass] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     double sum = 0.0;
     for (double v : busy) sum += v;
@@ -969,6 +1001,15 @@ struct PhaseBarrier {
 void SetPassTiming(bool on) { gPassTiming = on; if (on) for (int k = 0; k < 4; ++k) { gPassMs[k] = 0.0; gPassBusyMs[k] = 0.0; } }
 void PassTimingMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassMs[k]; }
 void PassBusyMs(double out[4]) { for (int k = 0; k < 4; ++k) out[k] = gPassBusyMs[k]; }
+void SetPickupCounters(bool on) { gPickupOn = on; }
+bool PickupCountersOn() { return gPickupOn; }
+void PickupReset() { std::lock_guard<std::mutex> lk(gPickupMx); gPickupCalls = gPickupCaller = gPickupHelper = gPickupLatSum = gPickupLatMax = 0; gPickupLat.clear(); }
+void PickupSummaryGet(PickupSummary& out) {
+    std::lock_guard<std::mutex> lk(gPickupMx);
+    out.calls = gPickupCalls; out.callerParts = gPickupCaller; out.helperParts = gPickupHelper;
+    out.latN = (long long)gPickupLat.size(); out.latSumUs = gPickupLatSum; out.latMaxUs = gPickupLatMax; out.latP95Us = 0.0;
+    if (!gPickupLat.empty()) { std::vector<long long> s = gPickupLat; std::sort(s.begin(), s.end()); out.latP95Us = (double)s[(size_t)std::llround(0.95 * (double)(s.size() - 1))]; }
+}
 
 void BeginTick(Grid& g, const std::vector<int>& list, int slots) {
     // Every slot's deltas (a ring slot's could still hold last tick's: colApply reads the cells over and under a head
@@ -1211,7 +1252,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
                 ph += 5;
             }
         };
-        ParallelParts(WorldJobs(), W, body, -3.0f, JobTag::Fluid);
+        FanOutCounted(W, body, std::chrono::steady_clock::now());
 
         // Timing: sum each parallel phase's slice into gPassBusyMs[pass]
         if (t) {
@@ -2168,5 +2209,28 @@ TEST(FluidKernel, TickFusedIsBitIdenticalToBeginSubstep) {
         ASSERT_EQ(oldg.gcur, fusedg.gcur) << tag << " gcur";
         ASSERT_EQ(oldg.groupsFull, fusedg.groupsFull) << tag << " groupsFull";
     }
+}
+
+TEST(FluidKernel, PickupCountsAddUpAndStateStaysIdentical) {
+    const bool was = PickupCountersOn();
+    const std::vector<int> list = AllSlots(2);
+    Params p = WaterParams();
+    p.columns = false; // 3 fan-outs per substep (passes 0,1,2)
+    struct Result { Grid g; PickupSummary ps; };
+    auto run = [&](bool on) {
+        SetPickupCounters(on); PickupReset();
+        Grid g = DamBreak(2, true);
+        BeginTick(g, list, 2);
+        for (int k = 0; k < 3; ++k) Substep(g, p, list);
+        Result r; PickupSummaryGet(r.ps); r.g = g; return r;
+    };
+    const Result off = run(false);
+    const Result on = run(true);
+    SetPickupCounters(was);
+    EXPECT_EQ(on.ps.calls, 9);
+    EXPECT_EQ(on.ps.callerParts + on.ps.helperParts, 9 * std::max(1, std::min(2, CpuThreads())));
+    EXPECT_LE(on.ps.latN, on.ps.helperParts);
+    EXPECT_EQ(off.g.a, on.g.a); EXPECT_EQ(off.g.b, on.g.b); EXPECT_EQ(off.g.flags, on.g.flags); EXPECT_EQ(off.g.delta, on.g.delta);
+    EXPECT_EQ(off.g.gon, on.g.gon); EXPECT_EQ(off.g.gmask, on.g.gmask); EXPECT_EQ(off.g.pr, on.g.pr); EXPECT_EQ(off.g.prN, on.g.prN);
 }
 #endif

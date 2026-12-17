@@ -132,6 +132,11 @@ void SetPassTiming(bool on);
 void PassTimingMs(double out[4]);
 // The summed per-slot busy ms per pass (#747 census), accumulated only while SetPassTiming is on. Reads only.
 void PassBusyMs(double out[4]);
+void SetPickupCounters(bool on);
+bool PickupCountersOn();
+void PickupReset();
+struct PickupSummary { long long calls = 0, callerParts = 0, helperParts = 0, latN = 0, latSumUs = 0, latMaxUs = 0; double latP95Us = 0.0; };
+void PickupSummaryGet(PickupSummary& out);
 // The drawn current of slot `slot` after a substep (#3418): per column (x + 16 y) its flow along +x, +y in cm/s (out: 512
 // int16, x then y), from the run-bottom records of the column pairs - the CPU twin of fluid_flowpack.comp. Reads only.
 void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out);
