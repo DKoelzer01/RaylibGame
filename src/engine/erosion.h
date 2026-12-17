@@ -125,6 +125,10 @@ public:
     static float IncisionDepth(float area);           // m the bake wore a channel cell down by
     // Filled cells (lakes and ponds of the flood): cell -> the water level there (m).
     const std::vector<std::pair<int, float>>& filledCells() const { return filled; }
+    // #2527: per flow cell, the cropping bed's index and the band's strength (0..255); zero where the grid is
+    // empty, the cell is a channel or filled, or the bed is soft. Nearest cell.
+    struct CliffBand { uint16_t bed; uint8_t strength; };
+    CliffBand bandAt(Vector3 dir) const;
 
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
     // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
@@ -141,6 +145,8 @@ private:
     std::vector<int16_t> cut;                        // #1989: per coarse cell, input - baked height, 0.1 m (ERO9)
     std::vector<uint8_t> wet;                        // #1989: per flow cell, 255 filled .. 0 at 3 cells out (derived: computeWet)
     void computeWet();
+    std::vector<CliffBand> cliff; // #2527 (ERO10): per flow cell (derived: computeCliffBands)
+    void computeCliffBands(const StrataFn& strata, int threads);
     float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
     float wetOf(int g) const { return wet[g] / 255.0f; }
     float drainOf(int g) const;

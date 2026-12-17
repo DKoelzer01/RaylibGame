@@ -1074,6 +1074,7 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     flow.clear(); filled.clear(); routeSeconds = 0.0f;
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash grids: coarse %016llx fine %016llx, %d ponds\n", (unsigned long long)HashBits(coarse), (unsigned long long)HashBits(fine), (int)pondList.size());
     if (fe > 0 && !BakeRiversOld()) routeFinal(T); // #547: drainage and channels on the final terrain
+    if (hasFlow()) computeCliffBands(strata, T); // #2527: the cliff band reads the routed terrain (heights unchanged)
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
     if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
@@ -1416,6 +1417,42 @@ void PlanetErosion::routeFinal(int threads) {
             }
     }
     routeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void PlanetErosion::computeCliffBands(const StrataFn& strata, int threads) {
+    cliff.clear();
+    if (PlanetErosion_Aborted() || nf <= 0) return;
+    const int G = 6 * nf * nf;
+    cliff.assign((size_t)G, CliffBand{ 0, 0 });
+    std::vector<float> h((size_t)G);
+    for (int g = 0; g < G; ++g) h[g] = flowHeight(g);
+    const int T = std::max(1, threads);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < T; ++t) pool.emplace_back([&, t] {
+        int nb[8]; // per thread: flowNeighbours writes it (a shared array is a data race)
+        for (int g = t; g < G; g += T) { // each cell its own reads: thread order cannot change the result (#605)
+            if (flowArea(g) > 0.0f) continue; // the channel's floor is not a cliff
+            if (std::binary_search(filled.begin(), filled.end(), std::pair<int, float>{ g, 0.0f }, [](const std::pair<int, float>& a, const std::pair<int, float>& b) { return a.first < b.first; })) continue; // std::binary_search calls comp(element, value): keep this order
+            const Vector3 dv = flowDir(g);
+            float grad = 0.0f;
+            flowNeighbours(g, nb);
+            for (int k = 0; k < 8; ++k) if (nb[k] >= 0) grad = std::max(grad, (h[g] - h[nb[k]]) / (Vector3Distance(dv, flowDir(nb[k])) * R));
+            const float u = std::clamp((grad - 0.6f) / 0.6f, 0.0f, 1.0f); // PlanetField::cliffFace's ramp (voxel.cpp)
+            const float steep = u * u * (3.0f - 2.0f * u);
+            if (steep <= 0.0f || !strata) continue;
+            const float simH = h[g] / (heightScale > 0.0f ? heightScale : 1.0f); // strata are laid in simulation heights
+            const StrataColumn col = strata(dv, simH); // std::function has no operator*: call it directly
+            const StrataBed bed = Strata_BedAt(col, simH, seed);
+            cliff[g].bed = (uint16_t)bed.index;
+            if (bed.hard) cliff[g].strength = (uint8_t)lroundf(255.0f * steep * std::clamp(Strata_Hardness(Strata_RockAt(col, simH, seed)), 0.0f, 1.0f));
+        }
+    });
+    for (auto& th : pool) th.join();
+}
+
+PlanetErosion::CliffBand PlanetErosion::bandAt(Vector3 dir) const {
+    if (cliff.empty() || nf <= 0) return { 0, 0 };
+    return cliff[flowCellOf(dir)]; // nearest flow cell
 }
 
 float PlanetErosion::coarseAt(Vector3 dv) const {
@@ -2021,6 +2058,36 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
     for (Vector3 d : dirs) {
         const PlanetErosion::BakeFields f = b.fieldsAt(d), g = c.fieldsAt(d);
         ASSERT_EQ(std::memcmp(&f, &g, sizeof f), 0) << "the fields differ after a cache load";
+    }
+}
+
+TEST(ErosionBake, CliffBandMarkedOnSteepHardBeds) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; }; // every bed resistant
+    auto height = [](Vector3 d, float) { // a 200 m scarp across the x = 0 meridian; the south under the sea: outlets
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    int marked = 0, channels = 0;
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const PlanetErosion::CliffBand q = b.bandAt(b.flowDir(g));
+        if (q.strength > 0) ++marked;
+        if (b.flowArea(g) > 0.0f) { EXPECT_EQ((int)q.strength, 0) << "a channel cell carries a band"; ++channels; }
+    }
+    for (const auto& fc : b.filledCells()) EXPECT_EQ((int)b.bandAt(b.flowDir(fc.first)).strength, 0) << "a filled cell carries a band";
+    EXPECT_GT(marked, 0) << "the scarp's steep hard cells carry no band";
+    EXPECT_GT(channels, 0);
+    PlanetErosion c; // deterministic: the same bake gives the same field (#605)
+    c.build(height, R, 5u, p, 2, strata);
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const auto q = b.bandAt(b.flowDir(g)), r = c.bandAt(c.flowDir(g));
+        ASSERT_EQ((int)q.bed, (int)r.bed);
+        ASSERT_EQ((int)q.strength, (int)r.strength);
     }
 }
 
