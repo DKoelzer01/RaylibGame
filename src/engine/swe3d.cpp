@@ -468,7 +468,7 @@ void Cells::passFaces(int j) {
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
         else if (pvF & 16 && pt.dir != PortDir::Down && cIn > 0) {   // PROBE: the memory advected from the 2D column
-            const i128 L = (i128)Abs64(pt.u) * dt, D = (i128)cap * 1000000000;
+            const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             const int64_t v2 = (int64_t)s * e.vel[a];
             cIn = (int64_t)(((i128)cIn * D + L * v2) / (D + L));
         }
