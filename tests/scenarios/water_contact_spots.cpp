@@ -150,6 +150,10 @@ void DefineContact(ScenarioDef& s, Spot sp, bool ipbf) {
         swedbg::SetSeamOverlay(false);
         swedbg::Place(Vector3Add(C.feet, Vector3Scale(C.up, 3.0f)), C.up, &C.place); // 3 m over the ground at the feet
         C.ticks = ipbf ? sp.ipbfSteps * 30 : sp.s0Ticks;
+        // (RAYLIBGAME_CONTACT_SMALL=1) a smoke run: a quarter of the ticks, so the S0/IPBF pairs pass fast in sandbox/CI
+        // smoke; unset keeps the full run (the dig-bank IPBF pair is ~335 s at -O1 wall otherwise)
+        const char* small = std::getenv("RAYLIBGAME_CONTACT_SMALL");
+        if (small && small[0] == '1') C.ticks /= 4;
         C.perFrame = std::max(1, C.ticks / 20);
         c.note(TextFormat("contact spot %s: %d x %d x %d, level %lld um, %d ticks of 25 ms, %d per frame%s", sp.name,
                           sp.nx, sp.ny, sp.nz, (long long)sp.levelUm, C.ticks, C.perFrame,
