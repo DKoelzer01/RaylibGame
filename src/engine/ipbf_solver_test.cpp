@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -21,6 +22,13 @@
 
 namespace {
 using namespace Ipbf;
+
+// Report-only study benches (board #3772): the default game_tests run has to fit the CI budget, so the tests that
+// only print numbers are skipped unless RAYLIBGAME_IPBF_STUDY is set (to any value other than "0").
+bool IpbfStudyOn() {
+    const char* e = std::getenv("RAYLIBGAME_IPBF_STUDY");
+    return e != nullptr && e[0] != '0';
+}
 
 // a lattice of kSpacing filling [x0, x1) x [y0, y1) x [z0, z1) at rest
 void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1) {
@@ -69,7 +77,7 @@ double MsPerStep(SceneE& e, JobSystem* js, int steps) {
 
 // (pass g) also: the max over the last 1 s of the per-step max speed, the steps of the last 1 s over 5 cm/s, and the
 // height of the fastest particle at 5 s over the block's depth (1 = the free surface)
-struct RestRead { float vMax, rms, comp, creep; int n0, n; float vWin = 0; int over = 0; float zFast = 0; };
+struct RestRead { float vMax, rms, comp, creep; int n0, n; float vWin = 0; int over = 0; float zFast = 0; int asleep = 0, deep = 0; };
 // a block of water nx x ny x depth m seeded at rest on the lattice in a tank (depth + 1 m tall), 5 s; the floor at
 // floorZ (> 0: the tank's floor moved up as a terrain SDF z - floorZ, the box floor then beyond the kernel)
 RestRead RestBox(SolverConfig c, int nx, int ny, int depth, float floorZ = 0.f, StepProf* prof = nullptr) {
@@ -102,7 +110,7 @@ RestRead RestBox(SolverConfig c, int nx, int ny, int depth, float floorZ = 0.f, 
     }
     const float zf = s.count() ? (s.positions()[fast].z - floorZ) / (float)depth : 0.f;
     return { MaxSpeed(s), (float)std::sqrt(v2 / std::max(1, s.count())), (float)(1.0 - z2 / z0), z2 - z1, n0, s.count(),
-             vWin, over, zf };
+             vWin, over, zf, s.sleeping(), s.deepSleeping() };
 }
 void PrintRest(const char* what, const RestRead& r) {
     std::printf("[ ipbf ] %-44s: %5d particles, at 5 s max speed %.4f rms %.4f m/s, compression %.1f%%, creep 3-5 s %+.4f m; "
@@ -143,6 +151,7 @@ TEST(IpbfSolver, RestingBoxAtRest) {
 // particles within a kernel radius of a wall than 2x2x1 m: with no wall density it should collapse much less if so.
 // (2) The terrain SDF floor against the tank floor. (3) The damping knobs against the original gates.
 TEST(IpbfSolver, RestingBoxStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     SolverConfig noGhost; noGhost.wallGhosts = false;
     PrintRest("2x2x1 wall density on", RestBox(SolverConfig{}, 2, 2, 1));
     PrintRest("2x2x1 wall density off", RestBox(noGhost, 2, 2, 1));
@@ -254,6 +263,7 @@ float ProbeRho(const Solver& s, int nx, int ny, int depth, Vec3 q, Vec3 home) {
 } // namespace
 
 TEST(IpbfSolver, FloorJitterStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     SolverConfig c1;
     c1.wallModel = 1;
     const Solver st(Tank(4, 4, 4)), sa(Tank(4, 4, 4), c1);
@@ -329,6 +339,7 @@ TEST(IpbfSolver, FloorJitterStudy) {
 // (pass h) Report only: the boundary fixes (matched ghost gradient + edge/corner terms) with the smooth clamp 0.02, and
 // the solver knobs on top, on 2x2x1, 4x4x1 and 4x4x3 against the original gates.
 TEST(IpbfSolver, WallFixSweep) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "clamp 0.02 (pass g)", [](SolverConfig& c) { c.clampSoft = 0.02f; } },
@@ -384,6 +395,7 @@ static void JitterVariant(const char* what, const SolverConfig& c) {
 //   4 iterations + warm start 2        14.3 / 46.1 cm/s, creep -18.5 cm, 26.5 ms
 // None passes 4x4x3 without the (global) trio.
 TEST(IpbfSolver, JitterFixStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "pass i defaults", [](SolverConfig&) {} },
@@ -408,6 +420,7 @@ TEST(IpbfSolver, JitterFixStudy) {
 // (pass k) The last jitter try: (a) the trio phased in by a per-particle calm weight (blendRate), (b) the paper's damping
 // alone on the defaults. Report only; the 1/4/8 hash of the blend is checked below.
 TEST(IpbfSolver, JitterPassKStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
         { "blend 0.1-0.4 m/s, ramp 1/30", [](SolverConfig& c) { c.blendRate = 1.f / 30; } },
@@ -669,6 +682,7 @@ TEST(IpbfSolver, SkinReuseHashOneFourEight) {
 // the allocated working set, the skin list's builds per step, live and solved particles. Scene E at 10 s (about 6k) and
 // the 32k blob 1 s after its drop. Report only (the -O3 numbers come from water/swe-bench-ipbf on the PC).
 TEST(IpbfBench, SearchVariants) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct V { const char* what; int search; float skin; bool reuse; };
     const V vs[] = { { "cache (pass i default)", 0, 0.f, false }, { "skin 0.10 reuse", 0, 0.10f, true },
@@ -753,6 +767,7 @@ TEST(IpbfSolver, SkinAndReorderHashOneFour) {
 // from a copy of that state on 4 threads, the variants interleaved over 3 rounds (load drift hits all alike). Prints
 // the best and the median ms per step per variant and its phase split. Report only.
 TEST(IpbfBench, SpeedKnobsAB) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SceneE warm;
     warm.s.setJobs(&js4);
@@ -915,6 +930,7 @@ static double SceneEDyn(const char* what, const SolverConfig& c, JobSystem* js, 
     return qOut;
 }
 TEST(IpbfSceneE, DynamicsStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig trio;
     ApplyDampingTrio(trio);
@@ -925,6 +941,7 @@ TEST(IpbfSceneE, DynamicsStudy) {
     SceneEDyn("settled trio", settle, &js4);
 }
 TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig b;
     b.blendRate = 1.f / 30;
@@ -938,6 +955,7 @@ TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
 // the 3 m^3/s inflow (the check: within 2%), the defaults and the blend. CostKnobsDynamics: the cost knobs (search 3, the
 // XSPH list or XSPH folded into the last Gauss-Newton walk, the AVX2 lanes) against the defaults over 20-30 s.
 TEST(IpbfSceneE, BlendOutflow90s) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     const double qd = SceneEDyn("legacy (no blend), 90 s", LegacyConfig(), &js4, 90, 60);
     const double qb = SceneEDyn("defaults (blend 0.1-0.4 1/30), 90 s", SolverConfig{}, &js4, 90, 60);
@@ -945,6 +963,7 @@ TEST(IpbfSceneE, BlendOutflow90s) {
                 100.0 * (qd / 3.0 - 1.0), 100.0 * (qb / 3.0 - 1.0));
 }
 TEST(IpbfSceneE, CostKnobsDynamics) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     SolverConfig f;
     f.search = 3; f.xsphMode = 2; f.laneSum = 1;
@@ -1292,6 +1311,283 @@ TEST(IpbfBench, Cost32k) {
     EXPECT_EQ(hs[2], hs[0]) << "search 2/3 are bit-identical to search 1";
     EXPECT_EQ(hs[7], hs[6]) << "lanes: AVX2 == twin";
 }
+
+// ---- (plan 2.8a, #4210) sleeping interiors by cells (SolverConfig::sleepMode 1, ApplyCellSleep; off by default) ----
+
+namespace {
+SolverConfig CellSleep(bool walls = true) {
+    SolverConfig c;
+    ApplyCellSleep(c, walls);
+    return c;
+}
+// the free surface per 0.5 m column: the highest particle's z (-1 in a dry column), over the tank's nx x ny m
+std::vector<float> SurfaceMap(const Solver& s, int nx, int ny) {
+    std::vector<float> m((size_t)4 * nx * ny, -1.f);
+    for (const Vec3& p : s.positions()) {
+        const int a = std::clamp((int)(p.x * 2.f), 0, 2 * nx - 1), b = std::clamp((int)(p.y * 2.f), 0, 2 * ny - 1);
+        float& h = m[(size_t)b * 2 * nx + a];
+        h = std::max(h, p.z);
+    }
+    return m;
+}
+float RmsDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    double e = 0;
+    for (size_t k = 0; k < a.size(); ++k) e += (double)(a[k] - b[k]) * (a[k] - b[k]);
+    return (float)std::sqrt(e / std::max<size_t>(1, a.size()));
+}
+float MaxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    float e = 0;
+    for (size_t k = 0; k < a.size(); ++k) e = std::max(e, std::fabs(a[k] - b[k]));
+    return e;
+}
+double KineticPerParticle(const Solver& s) {
+    double k = 0;
+    for (const Vec3& v : s.velocities()) k += 0.5 * dot(v, v);
+    return s.count() ? k / s.count() : 0.0;
+}
+} // namespace
+
+// The REST gate: the ORIGINAL resting gates (no particle over 5 cm/s at 5 s, compression under 20%, no creep, no particle
+// lost) on the defaults with the cell sleep on, walls calm and not, 2x2x1 and 4x4x3, plus a 6x6x3 pool where the
+// interior is a real share; and the sleep must actually happen where an interior exists.
+TEST(IpbfSleep, RestingBoxAtRest) {
+    const int dims[3][3] = { { 2, 2, 1 }, { 4, 4, 3 }, { 6, 6, 3 } };
+    for (bool walls : { true, false })
+        for (const auto& d : dims) {
+            const RestRead r = RestBox(CellSleep(walls), d[0], d[1], d[2]);
+            char w[80];
+            std::snprintf(w, sizeof w, "resting box %dx%dx%d (cell sleep, walls %s)", d[0], d[1], d[2], walls ? "calm" : "awake");
+            PrintRest(w, r);
+            std::printf("[ ipbf sleep ] %-44s: %d of %d asleep at 5 s, %d deep\n", w, r.asleep, r.n, r.deep);
+            EXPECT_EQ(r.n, r.n0);
+            EXPECT_LT(r.vMax, 0.05f) << w << ": at rest, no particle over 5 cm/s";
+            EXPECT_LT(r.comp, 0.20f) << w << ": no collapse";
+            EXPECT_LT(std::fabs(r.creep), 0.005f) << w << ": no creep";
+            if (d[2] >= 3) EXPECT_GT(r.asleep, r.n / 4) << w << ": the interior sleeps";
+            if (d[2] >= 3 && walls) EXPECT_GT(r.deep, 0) << w << ": some sleepers skip the density walk";
+        }
+}
+
+// Thread-count independence with the sleep on: the dam break (nothing sleeps in its 2 s: the defaults' pinned hash must
+// hold) and a settled pool that sleeps, then is hit by a falling block (sleep, wake and the deep skip all exercised);
+// the particle count exact throughout.
+TEST(IpbfSleep, HashOneFourEight) {
+    JobSystem js4(4), js8(8);
+    auto dam = [](JobSystem* js) {
+        Solver s(Tank(4, 2, 3), CellSleep());
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 120; ++t) s.step();
+        return s.hash();
+    };
+    const uint64_t d1 = dam(nullptr), d4 = dam(&js4), d8 = dam(&js8);
+    std::printf("[ ipbf sleep ] dam break hash %016llx %016llx %016llx (defaults pin f30fd87404d13569)\n", (unsigned long long)d1,
+                (unsigned long long)d4, (unsigned long long)d8);
+    EXPECT_EQ(d4, d1);
+    EXPECT_EQ(d8, d1);
+    EXPECT_EQ(d1, 0xf30fd87404d13569ull) << "nothing sleeps in the dam break's 2 s: the defaults' pin holds with the sleep on";
+    auto pool = [](JobSystem* js, int* asleep, int* woke) {
+        Solver s(Tank(4, 4, 4), CellSleep());
+        s.setJobs(js);
+        Fill(s, 0, 4, 0, 4, 0, 2.5f);
+        for (int t = 0; t < 240; ++t) s.step();
+        *asleep = s.sleeping();
+        for (float z = 3.0f + kSpacing / 2; z < 3.5f; z += kSpacing) // a 1 x 1 x 0.5 m block falls 0.5 m onto the pool
+            for (float y = 1.5f + kSpacing / 2; y < 2.5f; y += kSpacing)
+                for (float x = 1.5f + kSpacing / 2; x < 2.5f; x += kSpacing) s.add({ x, y, z }, { 0, 0, -2.f });
+        int minAsleep = s.count();
+        for (int t = 0; t < 60; ++t) {
+            s.step();
+            minAsleep = std::min(minAsleep, s.sleeping());
+            EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+        }
+        *woke = *asleep - minAsleep;
+        return s.hash();
+    };
+    int a1, w1, a4, w4, a8, w8;
+    const uint64_t p1 = pool(nullptr, &a1, &w1), p4 = pool(&js4, &a4, &w4), p8 = pool(&js8, &a8, &w8);
+    std::printf("[ ipbf sleep ] pool + falling block hash %016llx %016llx %016llx; %d asleep before, %d woken\n",
+                (unsigned long long)p1, (unsigned long long)p4, (unsigned long long)p8, a1, w1);
+    EXPECT_EQ(p4, p1);
+    EXPECT_EQ(p8, p1);
+    EXPECT_EQ(a4, a1);
+    EXPECT_EQ(w8, w1);
+    EXPECT_GT(a1, 0);
+    EXPECT_GT(w1, 0) << "the impact wakes sleepers";
+}
+
+// The WAKE gate: a 6 x 6 m pool 3 m deep settles 5 s with the sleep and without it (from the same seeded lattice), then
+// a 2 x 2 x 0.5 m block falls onto both at 3 m/s. The signal: the full solve's surface against its own pre-impact surface. Against the full solve, per 0.5 m column, the free surface's rms and max
+// difference, the kinetic energy and the mean height, during the impact and the waves after it (3 s).
+TEST(IpbfSleep, WakeMatchesFullSolve) {
+    JobSystem js4(4);
+    constexpr int nx = 6, ny = 6;
+    Solver full(Tank(nx, ny, 5)), slp(Tank(nx, ny, 5), CellSleep());
+    for (Solver* s : { &full, &slp }) {
+        s->setJobs(&js4);
+        Fill(*s, 0, nx, 0, ny, 0, 3.f);
+        for (int t = 0; t < 300; ++t) s->step();
+    }
+    const int asleep0 = slp.sleeping(), n0 = slp.count();
+    const float surf0 = RmsDiff(SurfaceMap(full, nx, ny), SurfaceMap(slp, nx, ny));
+    std::printf("[ ipbf wake ] settled 5 s: %d of %d asleep (%d deep); surface rms difference to the full solve %.4f m, "
+                "mean z %.4f / %.4f m, max speed %.4f / %.4f\n", asleep0, n0, slp.deepSleeping(), surf0, MeanZ(full), MeanZ(slp),
+                MaxSpeed(full), MaxSpeed(slp));
+    for (Solver* s : { &full, &slp })
+        for (float z = 3.25f + kSpacing / 2; z < 3.75f; z += kSpacing)
+            for (float y = 2.f + kSpacing / 2; y < 4.f; y += kSpacing)
+                for (float x = 2.f + kSpacing / 2; x < 4.f; x += kSpacing) s->add({ x, y, z }, { 0, 0, -3.f });
+    const std::vector<float> pre = SurfaceMap(full, nx, ny);
+    float signal = 0;
+    float worstRms = 0, worstMax = 0, worstKe = 0, worstZ = 0;
+    int minAsleep = asleep0;
+    for (int t = 1; t <= 180; ++t) {
+        full.step();
+        slp.step();
+        minAsleep = std::min(minAsleep, slp.sleeping());
+        ASSERT_EQ(slp.added() - slp.removed(), (int64_t)slp.count());
+        if (t % 15) continue;
+        const std::vector<float> a = SurfaceMap(full, nx, ny), b = SurfaceMap(slp, nx, ny);
+        const float rms = RmsDiff(a, b), mx = MaxAbsDiff(a, b), sig = RmsDiff(a, pre);
+        signal = std::max(signal, sig);
+        const double ka = KineticPerParticle(full), kb = KineticPerParticle(slp);
+        const float ke = (float)(std::fabs(kb - ka) / std::max(ka, 1e-9));
+        const float dz = std::fabs(MeanZ(full) - MeanZ(slp));
+        worstRms = std::max(worstRms, rms); worstMax = std::max(worstMax, mx); worstZ = std::max(worstZ, dz);
+        if (t <= 120) worstKe = std::max(worstKe, ke);
+        std::printf("[ ipbf wake ] t %.2f s: %5d asleep (%5d deep); wave (full vs its pre-impact) rms %.4f m; sleep vs full: surface rms %.4f m, max %.4f m; KE/particle %.3e vs %.3e "
+                    "(%+.1f%%); mean z diff %.4f m\n", t / 60.0, slp.sleeping(), slp.deepSleeping(), sig, rms, mx, ka, kb,
+                    100.0 * (kb - ka) / std::max(ka, 1e-9), dz);
+    }
+    std::printf("[ ipbf wake ] largest wave rms %.4f m; worst over 3 s: surface rms %.4f m, max %.4f m, KE (first 2 s) %.1f%%, mean z %.4f m; asleep %d -> "
+                "min %d\n", signal, worstRms, worstMax, 100.0 * worstKe, worstZ, asleep0, minAsleep);
+    EXPECT_GT(asleep0, n0 / 4) << "the settled interior sleeps";
+    EXPECT_LT(minAsleep, asleep0 / 10) << "the impact wakes the interior";
+    EXPECT_GT(slp.sleeping(), n0 / 2) << "and it sleeps again once the waves have died down";
+    EXPECT_EQ(slp.count(), full.count());
+    // Measured (sandbox -O1): the wave 0.32 m rms; sleep vs full 0.023 m rms before the impact (the sleeping pool stopped
+    // creeping 7 mm higher), worst 0.030 m rms / 0.053 m max column / 7.6 mm mean height over the 3 s; every sleeper woke
+    // (6244 -> 0) and 6284 were back asleep at 3 s. The tolerance: 4 cm rms (0.16 spacing) and 15% of the wave, 8 cm in
+    // any 0.5 m column, 12 mm mean height. The residual motion differs: 1.4 cm/s rms (full: its resting jitter) against
+    // 0.2 cm/s (asleep) at 3 s, so kinetic energy is not gated.
+    EXPECT_LT(worstRms, 0.04f) << "the free surface stays close to the full solve";
+    EXPECT_LT(worstRms, 0.15f * signal) << "small against the wave";
+    EXPECT_LT(worstMax, 0.08f) << "no column far off";
+    EXPECT_LT(worstZ, 0.012f) << "the mean height stays close to the full solve";
+    EXPECT_LT(signal, 1.f);
+}
+
+// (2.8a) Measured, sandbox -O1 (ThresholdStudy on 0e3629c8 and WidePoolRestDiag on 5e1583dd, then dropped from the suite;
+// 13x13x3 and 8x8x8: the Sleep32k warm states): the thresholds against how much
+// of a 6 x 6 x 3 m pool seeded at rest sleeps (asleep / deep of 6912 at 5 s; max speed over 7-8 s):
+//   3/8 cm/s, 30 steps   442 / 0, 6.7 cm/s (the resting jitter of 2-5 cm/s keeps resetting the counts)
+//   5/15 cm/s, 30 steps  6244 / 5092, 0.85 cm/s (ApplyCellSleep); 15 steps: the same at 5 s, 6116 at 3 s; 8/20 cm/s: the same
+//   5/15 cm/s, walls awake  3564 / 1084, 6.4 cm/s
+// A pool seeded at rest on the DEFAULTS (full solve, 8 s): 8x8x3 rests (rms 0.7 cm/s), but 4x4x2, 8x8x2 and 16x16x2
+// (2 m deep) boil (rms 0.27-0.48 m/s throughout, 85-99% of the particles over 10 cm/s), and so do 10x10x5 (0.56 m/s from
+// 4 s), 13x13x3 (0.44 m/s at 5 s) and 8x8x8 (1.09 m/s at 5 s). The legacy config and the pass h resting preset bring
+// 8x8x2 to rest (1.6 / 0.7 cm/s rms at 8 s). The sleep cannot help where the full solve never rests (nothing is calm).
+// (2.8a finding) IpbfSleep.PoolBoilKnobs (which default knob keeps a 2 m deep pool from resting; report only, no gate)
+// ran on a173815f and was then dropped from the suite (CI runs game_tests unfiltered).
+
+// The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
+// build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
+// are relative only). Scenes on the DEFAULTS (since the rest fix #4588 they settle), each settled 8 s with the sleep on: a
+// 13 x 13 m pool 3 m deep (32,448 particles), an 8 x 8 m pool 8 m deep (32,768); and the 32k blob 1 s after its drop (the
+// impact: the sleep's overhead).
+TEST(IpbfBench, Sleep32k) {
+    JobSystem js4(4);
+    struct Sc { const char* what; Solver warm; };
+    auto pool = [&](int nx, int ny, float depth) {
+        Solver s(Tank(nx, ny, (int)depth + 1), CellSleep());
+        Fill(s, 0, (float)nx, 0, (float)ny, 0, depth);
+        s.setJobs(&js4);
+        for (int t = 0; t < 480; ++t) s.step();
+        s.setJobs(nullptr);
+        return s;
+    };
+    Solver blob = MakeBlob32k(CellSleep());
+    blob.setJobs(&js4);
+    for (int t = 0; t < 60; ++t) blob.step();
+    blob.setJobs(nullptr);
+    Sc scs[3] = { { "pool 13x13x3 defaults", pool(13, 13, 3.f) }, { "pool 8x8x8 defaults", pool(8, 8, 8.f) },
+                  { "blob 1 s after drop", blob } };
+    struct V { const char* what; int mode, steps; bool walls; };
+    const V vs[3] = { { "off (full solve)", 0, 0, true }, { "cell sleep, walls calm", 1, 30, true }, { "cell sleep, walls awake", 1, 30, false } };
+    for (Sc& sc : scs) {
+        double v2 = 0;
+        for (const Vec3& v : sc.warm.velocities()) v2 += dot(v, v);
+        std::printf("[ ipbf sleep32k ] %-22s warm state: %d particles, rms speed %.4f m/s, max %.4f, %d asleep (%d deep)\n", sc.what,
+                    sc.warm.count(), std::sqrt(v2 / std::max(1, sc.warm.count())), MaxSpeed(sc.warm), sc.warm.sleeping(),
+                    sc.warm.deepSleeping());
+        double best[3] = { 1e30, 1e30, 1e30 };
+        StepProf bp[3];
+        int asl[3] = {}, deep[3] = {};
+        for (int round = 0; round < 5; ++round)
+            for (int v = 0; v < 3; ++v) {
+                Solver s = sc.warm;
+                s.setSleepKnobs(vs[v].mode, vs[v].steps, vs[v].walls);
+                s.setJobs(&js4);
+                StepProf p;
+                s.setProf(&p);
+                for (int t = 0; t < 10; ++t) s.step();
+                s.setProf(nullptr);
+                s.setJobs(nullptr);
+                if (p.msTotal / p.steps < best[v]) { best[v] = p.msTotal / p.steps; bp[v] = p; }
+                asl[v] = s.sleeping(); deep[v] = s.deepSleeping();
+                EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+            }
+        for (int v = 0; v < 3; ++v) {
+            const StepProf& p = bp[v];
+            const double k = 1.0 / p.steps;
+            std::printf("[ ipbf sleep32k ] %-22s %-24s %d particles, %5d asleep (%5d deep): best %6.2f ms/step (x%.2f vs off); "
+                        "per step: guess %.2f build %.2f density %.2f newton %.2f velocity %.2f xsph %.2f compact+sleep %.2f\n",
+                        sc.what, vs[v].what, sc.warm.count(), asl[v], deep[v], best[v], best[0] / best[v], p.msGuess * k,
+                        p.msBuild * k, p.msDensity * k, p.msNewton * k, p.msVelocity * k, p.msXsph * k, p.msCompact * k);
+        }
+    }
+}
+
+// Scene E with the cell sleep: 21 s (HeadToHeadLegacy's length) with the sleep and without it in lockstep on 4 threads,
+// the hash compared every step. With nothing asleep the sleep mode is bit-identical to the full solve (the dam break above),
+// so the first step where the hashes differ must come no earlier than the first step that has a sleeper: then the pin
+// differs only because the pool sleeps. Then the sleep run again on 8 threads (thread-count check). Report: the sleepers
+// per second, in the pool (x >= 5 m) and in all.
+// Measured (13dfe3f5): the pool seeded at rest sleeps from step 43 (1932 asleep at 1 s), the jet wakes it by 4 s, and
+// from then on almost nothing sleeps (0-48 particles); the first hash difference is step 43, the first sleeper. 21 s:
+// e3b05460bbe5cb82 on 4 and 8 threads (off: 8f9a99ef1de835c2).
+TEST(IpbfSleep, SceneEWithSleep) {
+    JobSystem js4(4), js8(8);
+    SceneE off, on(CellSleep());
+    off.s.setJobs(&js4);
+    on.s.setJobs(&js4);
+    int firstSleep = -1, firstDiff = -1;
+    for (int t = 1; t <= 21 * 60; ++t) {
+        off.step();
+        on.step();
+        if (firstSleep < 0 && on.s.sleeping() > 0) firstSleep = t;
+        if (firstDiff < 0 && on.s.hash() != off.s.hash()) firstDiff = t;
+        ASSERT_EQ(on.s.added() - on.s.removed(), (int64_t)on.s.count());
+        if (t % 60 == 0) {
+            int poolN = 0;
+            for (const Vec3& p : on.s.positions()) poolN += p.x >= 5.f && p.z < 4.f;
+            std::printf("[ ipbf sleep E ] t %2d s: %5d particles (%5d in the pool), %5d asleep (%5d deep); max speed off %.3f on %.3f\n",
+                        t / 60, on.s.count(), poolN, on.s.sleeping(), on.s.deepSleeping(), MaxSpeed(off.s), MaxSpeed(on.s));
+        }
+    }
+    const uint64_t hOff = off.s.hash(), h4 = on.s.hash();
+    SceneE on8(CellSleep());
+    on8.s.setJobs(&js8);
+    for (int t = 0; t < 21 * 60; ++t) on8.step();
+    std::printf("[ ipbf sleep E ] 21 s: hash off %016llx, sleep 4 threads %016llx, 8 %016llx; first sleeper at step %d, first hash "
+                "difference at step %d\n", (unsigned long long)hOff, (unsigned long long)h4, (unsigned long long)on8.s.hash(), firstSleep, firstDiff);
+    EXPECT_EQ(on8.s.hash(), h4);
+    if (firstDiff >= 0) {
+        EXPECT_GE(firstSleep, 1) << "the hashes differ, so something slept";
+        EXPECT_GE(firstDiff, firstSleep) << "with no sleeper the sleep mode is the full solve";
+    }
+}
+
 // (pass 3, #4210) The resting-gate MATRIX on the DEFAULT config: pools of several footprints and depths seeded at rest on
 // the lattice, 8 s on 4 threads (the solver is thread-count independent). The original resting thresholds over the last
 // second: no particle over 5 cm/s on any step, mean height within 20% of the seeded one (compression). Pass 2 (#4586)
@@ -1335,6 +1631,7 @@ void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
 // (pass 3) The rest fix's cost: the 32k blob 1 s after its drop, 4 threads, the pre-fix defaults (PreRestFixConfig) against
 // the defaults, each warmed with its own config, then the best of 5 interleaved rounds of 10 steps. Report only.
 TEST(IpbfBench, RestFix32k) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     Solver warm[2] = { MakeBlob32k(PreRestFixConfig()), MakeBlob32k() };
     for (Solver& w : warm) {
@@ -1360,6 +1657,7 @@ TEST(IpbfBench, RestFix32k) {
 // (pass 3) Report only: the rest fix's parts, one off at a time, on the gate matrix (rms at 2/4/6/8 s, the last second's
 // max). The full sweep (9 rounds, 12 pools, scene E's dynamics per candidate) is in the PR (#4210).
 TEST(IpbfRestMatrix, BoilStudy) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -1386,6 +1684,7 @@ TEST(IpbfRestMatrix, BoilStudy) {
 // (pass 3b) STUDY, report only: where the rest fix's cost goes. The 32k blob, each config warmed 1 s with its own config
 // or with the other's (the code's cost on the same state), the phases, neighbours per particle and the blend weights.
 TEST(IpbfStudy, RestFixCost) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
@@ -1440,6 +1739,7 @@ TEST(IpbfStudy, RestFixCost) {
 }
 // (pass 3b) STUDY, report only: the fused XSPH (xsphMode 2) resting boxes' creep against the settle targets.
 TEST(IpbfStudy, FusedCreep) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     const float tg[][2] = { { 1.3f, 0.6f }, { 1.0f, 0.3f }, { 1.0f, 0.6f }, { 1.3f, 0.3f }, { 1.15f, 0.6f }, { 1.15f, 0.45f }, { 1.3f, 0.45f } };
     for (const auto& t : tg)
         for (int q = 0; q < 2; ++q)
@@ -1490,9 +1790,16 @@ void FastPools(int a, int b) {
     }
 }
 } // namespace
-TEST(IpbfStudy, FastFallPoolsA) { FastPools(1, 5); }
-TEST(IpbfStudy, FastFallPoolsB) { FastPools(5, 8); }
+TEST(IpbfStudy, FastFallPoolsA) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
+    FastPools(1, 5);
+}
+TEST(IpbfStudy, FastFallPoolsB) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
+    FastPools(5, 8);
+}
 TEST(IpbfStudy, FastFallCost) {
+    if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
     constexpr int nv = 9;
     std::vector<Solver> warm;
@@ -1528,4 +1835,91 @@ TEST(IpbfStudy, FastFallCost) {
 }
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+// (pass 4, #4210) The resting-gate matrix with the cell sleep on (ApplyCellSleep, walls calm) on the rest-fix defaults:
+// the same 7 pools and the same gates (no particle over 5 cm/s in the last second, compression under 20%, exact count),
+// plus the sleepers at 8 s; then from that state (copied, 4 threads) the cost with the sleep off and on, the best of 5
+// interleaved rounds of 10 steps (report only: -O1 ratios).
+namespace {
+void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
+    JobSystem js4(4);
+    for (const auto& d : pools) {
+        Solver s(Tank(d[0], d[1], d[2] + 1), CellSleep());
+        s.setJobs(&js4);
+        Fill(s, 0, (float)d[0], 0, (float)d[1], 0, (float)d[2]);
+        const int n0 = s.count();
+        const float z0 = MeanZ(s);
+        float vWin = 0;
+        for (int t = 1; t <= 480; ++t) {
+            s.step();
+            if (t > 420) vWin = std::max(vWin, MaxSpeed(s));
+        }
+        const float comp = 1.f - MeanZ(s) / z0;
+        const int asleep = s.sleeping(), deep = s.deepSleeping();
+        s.setJobs(nullptr);
+        double best[2] = { 1e30, 1e30 };
+        for (int round = 0; round < 5; ++round)
+            for (int v = 0; v < 2; ++v) {
+                Solver c = s;
+                c.setSleepKnobs(v ? 1 : 0, v ? 30 : 0, true);
+                c.setJobs(&js4);
+                StepProf p;
+                c.setProf(&p);
+                for (int t = 0; t < 10; ++t) c.step();
+                c.setProf(nullptr);
+                c.setJobs(nullptr);
+                best[v] = std::min(best[v], p.msTotal / p.steps);
+            }
+        char w[64];
+        std::snprintf(w, sizeof w, "pool %dx%dx%d (defaults + sleep)", d[0], d[1], d[2]);
+        std::printf("[ ipbf sleep matrix ] %-32s %5d particles: 7-8 s max speed %.4f m/s, compression %.1f%%; %5d asleep (%.1f%%), "
+                    "%5d deep; off %.2f ms/step, sleep %.2f (x%.2f)\n", w, n0, vWin, 100.0 * comp, asleep, 100.0 * asleep / n0,
+                    deep, best[0], best[1], best[0] / best[1]);
+        EXPECT_EQ(s.count(), n0) << w;
+        EXPECT_LT(vWin, 0.05f) << w << ": at rest, no particle over 5 cm/s in the last second";
+        EXPECT_LT(comp, 0.20f) << w << ": it holds its volume";
+        EXPECT_GT(asleep, n0 / 10) << w << ": the settled interior sleeps";
+    }
+}
+} // namespace
+// Measured (sandbox -O1, 13dfe3f5, box loaded 20-30; ratios only): max speed / compression / asleep of n / off -> sleep
+//   4x4x2   1.5 cm/s  9.4%   1692 of  2048 (82.6%)  x1.95      10x10x5  1.9 cm/s 10.7%  28494 of 32000 (89.0%)  x2.62
+//   4x4x5   1.0 cm/s 13.0%   4548 of  5120 (88.8%)  x2.33      13x13x3  1.0 cm/s  8.5%  29540 of 32448 (91.0%)  x3.86
+//   8x8x2   1.5 cm/s  8.1%   6488 of  8192 (79.2%)  x1.48      8x8x8    1.9 cm/s 13.9%  30105 of 32768 (91.9%)  x3.92
+//   8x8x3   0.9 cm/s  9.0%  11140 of 12288 (90.7%)  x2.88
+TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
+TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+
+// Measured (sandbox -O1, load 5-12): the blob spreads into a 1.13 m sheet over the 20 x 20 m floor. 0-14 s
+// (impact, spread, slosh) at most 388 of 32000 asleep, the sleep costs 1-8% per second; it settles at ~15 s (max 7 cm/s),
+// then ~50% sleep (only 2-5% deep: the sheet is 2.3 cells deep, its surface layer stays awake) and the sleep runs x1.18-1.27
+// faster; 30 s total x1.09 (off 48.1 s, sleep 44.2 s).
+// (pass 4) The plan's 32k drop test through its settle phase (MakeBlob32k: a 10 x 10 x 5 m block seeded at rest 1 m over
+// the floor of a 20 x 20 m tank), defaults against defaults + sleep, stepped in lockstep on 4 threads for 30 s. Per second:
+// ms/step of each, the sleepers, the max speed. Report only (-O1 ratios), plus the exact count.
+// CI runs game_tests unfiltered, so by default only the first 5 s (the impact) run; the 30 s figures above were measured
+// with RAYLIBGAME_IPBF_DROP_SECONDS=30 (any 1-60).
+TEST(IpbfBench, SleepDrop32k) {
+    int secs = 5;
+    if (const char* e = std::getenv("RAYLIBGAME_IPBF_DROP_SECONDS")) secs = std::clamp(std::atoi(e), 1, 60);
+    JobSystem js4(4);
+    Solver off = MakeBlob32k(), on = MakeBlob32k(CellSleep());
+    off.setJobs(&js4);
+    on.setJobs(&js4);
+    double totOff = 0, totOn = 0;
+    for (int sec = 1; sec <= secs; ++sec) {
+        StepProf po, pn;
+        off.setProf(&po);
+        on.setProf(&pn);
+        for (int t = 0; t < 60; ++t) { off.step(); on.step(); }
+        off.setProf(nullptr);
+        on.setProf(nullptr);
+        totOff += po.msTotal; totOn += pn.msTotal;
+        std::printf("[ ipbf sleepdrop ] t %2d s: off %6.2f ms/step, sleep %6.2f (x%.2f); %5d of %d asleep (%.1f%%, %5d deep); "
+                    "max speed off %.3f on %.3f, mean z off %.4f on %.4f\n", sec, po.msTotal / po.steps, pn.msTotal / pn.steps,
+                    po.msTotal / std::max(1e-9, pn.msTotal), on.sleeping(), on.count(), 100.0 * on.sleeping() / on.count(),
+                    on.deepSleeping(), MaxSpeed(off), MaxSpeed(on), MeanZ(off), MeanZ(on));
+        EXPECT_EQ(on.added() - on.removed(), (int64_t)on.count());
+    }
+    std::printf("[ ipbf sleepdrop ] %d s total: off %.0f ms, sleep %.0f ms (x%.2f)\n", secs, totOff, totOn, totOff / totOn);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
