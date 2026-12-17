@@ -157,13 +157,14 @@ site states. Every number here is GUESS. Cross-references: underground.md, endga
 - T2 (iron, the 250 m edge): crossbow hunt - the crossbow item is new (not in items.txt today; crossbow is T2 per
   "Tier placement"); targets a cave_scavenger group (#1225, squad=1) and a tunnel_lurker. Reach 250 m: the middle-band
   edge; heat starts at 250 m and the cooling vest is T3 (underground.md), so T2 reaches 250 m without heat gear
-  (GUESS). The first boss and its lair: new - no boss creature exists in code; Plan 12 step 8 ("later variants and
-  the first boss") is not started (creatures.md). See Conflicts 1.
+  (GUESS). Surface ruins: sites built with the building generator (#3563) placed in the 250 m edge band (ruling
+  2026-12-11, decisions.md 'Explore sites'); surface ruin placement is new (worldgen/structures). GUESS.
 - T3 (steel, heat gear): 400 m under the cooling vest - cooling_vest exists (items.txt; suit_modules.txt: "heat
   rating 1: the middle band (250-500 m) without harm"). A ruin cache at 250-500 m - caches.txt and cache_openers.txt
   exist (#2072; ruling 2026-11-27: opens with grid power, a part or a tool; a key comes later); ruincache.cpp already
-  rolls rewards per band. Trial rank 1 - trials are not built; endgame.md GUESS puts trial keys at T5+, so a T3 trial
-  key is new (elites.txt already has a "trial" source row).
+  rolls rewards per band. First Terra rift sighting: locate and reach a natural rift (ley-storm eye or crystal arch, #3804); repair and jumping
+  stay at T4+ (#3804 rules short-hop rifts from T4-T6), so the T3 row is find-only. Rift placement is new (worldgen).
+  GUESS.
 
 ### Keystone rows
 The keystone system is the sibling issue; each row says what its check measures; all counts GUESS.
@@ -175,13 +176,13 @@ The keystone system is the sibling issue; each row says what its check measures;
 | explore_t1_sentinel | kill a ruin_sentinel inside a shallow ruin | 1 |
 | explore_t2_crossbow | kill a cave_scavenger and a tunnel_lurker with the crossbow | 1 each |
 | explore_t2_depth250 | reach 250 m depth | 1 |
-| explore_t2_boss | kill the first boss in its lair | 1 (gated by Conflicts 1) |
+| explore_t2_surface_ruins | find and enter a surface ruin built with the building generator (#3563) | 1 |
 | explore_t3_depth400 | reach 400 m depth wearing cooling_vest | 1 |
 | explore_t3_cache | open a ruin cache in the 250-500 m band | 1 |
-| explore_t3_trial_rank1 | clear a trial rank 1 | 1 |
+| explore_t3_rift | locate and reach a natural rift (#3804); find-only, no repair | 1 |
 
 ### Site states
-Every reachable site (shallow ruin, boss lair, trial site) carries two saved states, "entered" (a player has been
+Every reachable site (shallow ruin, surface ruin, camp, rift site) carries two saved states, "entered" (a player has been
 inside) and "cleared" (guards or boss down / objective done), saved per world team-scoped like the quest book,
 checkable by the keystone system and the UI. Both are new: no site state exists today (the quest book saves tier,
 tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp).
@@ -191,16 +192,14 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
   (tier rows), items.txt (weapon_bow, arrows, cooling_vest, crowbar, ruin_schematic), caches.txt and
   cache_openers.txt (#2072), loot.txt (ruin_common, ruin_rare, dungeon_rare rows), elites.txt (surface, cave,
   poi_t1, poi_t3, trial source rows), structures.cpp/h (#164 sites), tiers.txt (quest-book tasks).
-- New: the crossbow item; shallow underground ruin placement (worldgen/structures); the first boss creature row and
-  its lair; trial rank 1 and the T3 trial key; the saved site states above; kill/depth counters for the keystones
-  (sibling issue).
+- New: the crossbow item; shallow underground ruin placement (worldgen/structures); surface ruin placement with the
+  building generator (#3563) and the first natural rift (#3804, find-only); the saved site states above; kill/depth
+  counters for the keystones (sibling issue).
 
 ### Conflicts (listed, never overridden)
-1. endgame.md "Build order (after the rarity/affix core and the skills framework)" puts bosses 4th, after trials and
-   keys (3rd). A simple first boss at T2 would place a boss before the rarity/affix core and the skills framework.
-   Question for the user, not decided here: keep the endgame order (explore_t2_boss waits, or T2's third keystone is
-   re-scoped), or move a simple first boss earlier? endgame.md also plans bosses on every body with #3095 adaptive
-   phases.
+1. (Resolved 2026-12-11, decisions.md 'Explore sites': no boss or trial before T5.) The T2 first-boss and T3 trial rows
+   were replaced with surface ruins and the first Terra rift (#3837). endgame.md keeps the rank-1 trial at T5 and the
+   first lair boss at T6.
 2. "No tier task asks for a weapon; combat gear is never required by research" (this file, "Tier placement";
    progression-ladder.md): these keystones are milestones, not tier tasks - tiers must stay openable without them
    (GUESS; confirm with the keystone sibling issue).
@@ -209,7 +208,6 @@ tasksDone, treeDone, counts, obtained, visitedMoon - survival.h, teamquests.cpp)
 4. creatures.txt header: the ruin_sentinel placement is a GUESS pending user decision U1 - the shallow ruin tier
    depends on it.
 5. The #2072 cache-opener ruling (2026-11-27, decisions.md): caches open with power, a part or a tool, a key later.
-   The T3 trial key is a trial key (endgame.md), not a cache opener.
 
 ## Decisions
 - 2026-11-19 (design 13): heavy = hold LMB; dodge by double-tap and an unbound dedicated key; optional soft lock-on;
