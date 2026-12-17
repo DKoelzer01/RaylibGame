@@ -809,17 +809,19 @@ int AddItems(Stack* s, int n, int item, int count, int64_t fresh = -1) { // (#38
 }
 // (#1102) A fraction of an item (hundredths, 0-99) into these slots: onto a stack of it with room (100 hundredths make one
 // more), else an empty slot. Returns the hundredths that did not fit.
-int AddCenti(Stack* s, int n, int item, int centi) {
+int AddCenti(Stack* s, int n, int item, int centi, int64_t fresh = -1) {
     if (centi <= 0) return 0;
     const int cap = tables.cap(item);
     for (int i = 0; i < n; ++i)
         if (s[i].item == item && Plain(s[i]) && !Empty(s[i]) && s[i].count < cap) {
+            const int64_t oldCenti = (int64_t)s[i].count * 100 + s[i].centi;
             s[i].centi += centi;
             if (s[i].centi >= 100) { s[i].centi -= 100; ++s[i].count; }
+            if (fresh >= 0) s[i].freshLeft = s[i].freshLeft < 0 || oldCenti == 0 ? fresh : (s[i].freshLeft * oldCenti + fresh * centi) / (oldCenti + centi);
             return 0;
         }
     for (int i = 0; i < n; ++i)
-        if (Empty(s[i])) { s[i] = Stack{}; s[i].item = item; s[i].centi = centi; return 0; }
+        if (Empty(s[i])) { s[i] = Stack{}; s[i].item = item; s[i].centi = centi; if (fresh >= 0) s[i].freshLeft = fresh; return 0; }
     return centi;
 }
 bool RoomFor(const Stack* s, int n, int item) { for (int i = 0; i < n; ++i) if (Empty(s[i]) || (s[i].item == item && Plain(s[i]) && s[i].count < tables.cap(item))) return true; return false; }
@@ -2939,8 +2941,8 @@ void SimLoop() {
                     if (left > 0 && im.kind != 2) { ItemOut o{ im.item, left, im.to }; o.fresh = im.fresh; back.push_back(o); } // (#3802) leftover carries freshness
                     if (buckets > 0 && im.kind != 2) back.push_back({ BucketItem(), buckets, im.to }); // the emptied buckets
                     if (im.centi > 0) { // (#1102) a fraction: a chest keeps it; a machine crafts whole items, so it goes back
-                        const int c = m.type == PartType::Chest ? AddCenti(m.in.data(), kChestSlots, im.item, im.centi) : im.centi;
-                        if (c > 0 && im.kind != 2) back.push_back({ im.item, 0, im.to, c });
+                        const int c = m.type == PartType::Chest ? AddCenti(m.in.data(), kChestSlots, im.item, im.centi, im.fresh) : im.centi;
+                        if (c > 0 && im.kind != 2) { ItemOut o{ im.item, 0, im.to, c }; o.fresh = im.fresh; back.push_back(o); }
                     }
                 } else if (im.kind == 10) { // (#1103) light or put out a campfire
                     if (m.type == PartType::Campfire) m.fire = im.count ? kFireLit : kFireOut;
@@ -7038,5 +7040,43 @@ TEST(Factory, AJoinedClientsWorkRateReadsTheRatesTheHostSent) { // (#4211, #1355
     Factory::SetRemoteWorking(7, 2, { 5 }); Factory::SetRemoteWorkRates(7, 2, { 5 }, { 25, 70 }); // extra rate dropped
     EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 5), 0.25f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 3), 1.0f); // old rate gone
     Factory::SetRemote(false);
+}
+
+TEST(Factory, FractionalInsertsKeepFreshness) {
+    LoadRecipes();
+    Factory::Start();
+    {
+        LayoutMsg L{};
+        L.body = 12; L.plot = 4; L.version = 1;
+        const PartType types[2] = { PartType::Chest, PartType::Macerator };
+        for (int i = 0; i < 2; ++i) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ i * 3 + dx, dy, dz });
+            L.machines.push_back({ i, types[i] }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(L);
+    }
+    Factory::WaitTicks(2);
+    { std::lock_guard<std::mutex> v(viewMutex); results.clear(); }
+
+    Factory::Insert(12, 4, 0, "raw_meat", 0, 0, 50, {}, 100000);
+    Factory::Insert(12, 4, 0, "raw_meat", 0, 0, 50, {}, 80000);
+    Factory::WaitTicks(3);
+    Factory::View(12, 4, 0); Factory::WaitTicks(2);
+    const MachineView v = Factory::View(12, 4, 0);
+    ASSERT_GE(v.inSlots.size(), 1u);
+    EXPECT_LE(v.inFresh[0], 95000) << "not lazy-filled to 288000";
+    EXPECT_GE(v.inFresh[0], 88000) << "not the sender's 80000 alone";
+    { std::lock_guard<std::mutex> vv(viewMutex); results.clear(); }
+    Factory::Insert(12, 4, 1, "raw_meat", 0, 0, 50, {}, 100000);
+    Factory::WaitTicks(2);
+    int64_t f = -2;
+    { std::lock_guard<std::mutex> vv(viewMutex); for (const ItemOut& r : results) if (tables.name(r.item & ~kHotItem) == "raw_meat") f = r.fresh; }
+    EXPECT_GE(f, 99000) << "leftover carried its 100000 ticks";
+
+    Factory::Stop();
+    plots.clear(); plotIndexDirty = true;
+    { std::lock_guard<std::mutex> l(viewMutex); results.clear(); }
 }
 #endif
