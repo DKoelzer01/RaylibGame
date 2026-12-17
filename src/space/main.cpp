@@ -1490,7 +1490,8 @@ int main(int argc, char** argv)
         double sum = 0.0; for (double x : r.ms) sum += x;
         printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
-        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
+        if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
