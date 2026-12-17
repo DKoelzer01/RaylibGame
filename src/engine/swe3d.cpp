@@ -377,7 +377,6 @@ void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const i128 tDen = (i128)kE9 * cap;
-    static const int xvF = std::getenv("SWE_X") ? std::atoi(std::getenv("SWE_X")) : 0; // PROBE (32: port blend)
     static const int pvF = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
     const int64_t kFricF = 981ll * cfg.manningE4 * cfg.manningE4;
 
@@ -466,20 +465,10 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down) {
-            const int64_t B = ten[ci];
-            const i128 W = (i128)B * B;
-            i128 w = e.head >= top && fcell >= cap - ten[ci] ? W : 0;                    // drowned: as an interior face
-            if (xvF & 32) {  // PROBE: blend over a band under the threshold
-                const int64_t wh = Clamp64(e.head - (top - B), 0, B), wf = Clamp64(fcell - (cap - ten[ci] - B), 0, B);
-                w = (i128)wh * wf;
-            }
-            if (w < W && (pvF & 2) && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
-                const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
-                cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
-            }
-            if (w >= W) cIn = -cOut;
-            else if (w > 0) cIn = (int64_t)(((i128)(-cOut) * w + (i128)cIn * (W - w)) / W);
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
+        else if (pvF & 2 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
+            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
+            cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.

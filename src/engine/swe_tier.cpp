@@ -1158,13 +1158,14 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
     int crossings = 0;                                  // ticks the 2D surface next to the seam crossed 5.0 m (a cell top)
-    double worstBox = 0, vzStep = 0;                    // worst 1 s box mean off the level; worst tick-to-tick change of |vz| max (m/s)
+    double worstBox = 0, vzStep = 0;
+    std::vector<double> series;                         // the box's (twoD: columns 20..39) mean level, every second                    // worst 1 s box mean off the level; worst tick-to-tick change of |vz| max (m/s)
     bool held = true;                                   // one box over columns 20..39 at every sample
     int64_t mass = 0;
     uint64_t hash = 0;
 };
 SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose, int64_t levelUm = 5200000,
-                        bool stepStats = false) {
+                        bool stepStats = false, bool twoD = false) {
     Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
@@ -1173,7 +1174,7 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
     for (int j = 0; j < 30; ++j)
         for (int i = 0; i < 40; ++i) h->setDepthUm(i, j, (int32_t)(levelUm + (i < 4 ? bumpUm : 0)));
     h->evaluate();
-    h->receiveDrop(24, 0, 39, 29, 0);
+    if (!twoD) h->receiveDrop(24, 0, 39, 29, 0);                  // twoD: the same lake all 2D (a reference)
     const double level = (levelUm + bumpUm * 4.0 / 40) * 1e-6;     // the whole lake's mean level
     SeamLakeResult r;
     std::vector<double> box;                                      // the box's mean level, every second
@@ -1195,6 +1196,14 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
             over = o;
         }
         double v3 = 0; int n3 = 0; int64_t vz = 0;
+        if (twoD) {                                               // the box's columns, 20..39, in 2D
+            for (int j = 0; j < 30; ++j)
+                for (int i = 20; i < 40; ++i) { v3 += h->probe(i, j).surfUm() * 1e-6; ++n3; }
+            r.held = r.held && h->boxCount() == 0;
+            n3 = n3 ? n3 : 1;
+            box.push_back(v3 / n3);
+            continue;
+        }
         for (int j = 0; j < 30; ++j)
             for (int i = 0; i < 40; ++i)
                 if (h->boxAt(i, j) >= 0) {
@@ -1216,6 +1225,7 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
                         s >= 20 ? [&] { double x = 0; for (int q = s - 20; q < s; ++q) x += box[(size_t)q]; return x / 20; }() : 0.0,
                         vz * 1e-3);
     }
+    r.series = box;
     r.lateAvg = lateN ? lateSum / lateN - level : 0;
     r.mass = h->worstLedgerUm();
     r.hash = h->stateHash();
@@ -1249,18 +1259,27 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
 
 // Gate (#4176 S0, #4541): a lake whose level stands at a cell top (5.0 m: the top of layer 4 in 1 m cells), disturbed by
 // a 3 cm bump: the 2D head at the seam crosses the side ports' drowned threshold (2D head over the cell top, the cell
-// full to its suction limit) again and again. A port blends its inflow speed across the threshold (passFaces `port`),
-// so the crossing is no switch between the remembered free-surface speed and the drowned one: the box's 1 s mean level
-// stays within 2 mm, and the max |vz| in the box changes by less than 2 cm/s from one tick to the next. Before the
-// blend: box 37-63 mm off, |vz| steps 0.07-0.5 m/s. Mass exact; the same hash on 1, 4 and 8 threads.
+// full to its suction limit) again and again. Switching there between the port's remembered free-surface inflow speed
+// and the drowned one (passFaces `port`) must not kick the box: its 1 s mean level follows the all-2D lake's (the
+// seiche itself moves the east half's mean ~3.6 mm) within 2 mm, and the max |vz| in the box changes by less than
+// 2 cm/s from one tick to the next. Before the momentum-consistent suction face (swe3d verticalAcc): box 37-63 mm off,
+// |vz| steps 0.07-0.5 m/s; after it 0.002 m/s with no blend at the threshold (a blend over a band under it was tried:
+// no change). Mass exact; the same hash on 1, 4 and 8 threads.
 TEST(SweHybrid, SeamPortToggle) {
     const SeamLakeResult r = SeamLake(30000, 120, nullptr, false, 5000000, true);
-    std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off by at most %.3f mm, max |vz| "
-                "%.4f m/s, worst tick-to-tick change of |vz| %.4f m/s, %d crossings of the cell top\n", r.worstBox * 1e3,
+    const SeamLakeResult ref = SeamLake(30000, 120, nullptr, false, 5000000, true, true);
+    double off = 0;
+    for (size_t q = 0; q < r.series.size() && q < ref.series.size(); ++q)
+        off = std::max(off, std::fabs(r.series[q] - ref.series[q]));
+    std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off the all-2D lake's by at most %.3f "
+                "mm (off the lake's level %.3f mm, the all-2D lake's own %.3f mm), max |vz| %.4f m/s, worst tick-to-tick "
+                "change of |vz| %.4f m/s, %d crossings of the cell top\n", off * 1e3, r.worstBox * 1e3, ref.worstBox * 1e3,
                 r.vz, r.vzStep, r.crossings);
     EXPECT_TRUE(r.held);
+    EXPECT_TRUE(ref.held) << "the reference stays 2D";
+    EXPECT_EQ(r.series.size(), ref.series.size());
     EXPECT_EQ(r.mass, 0);
-    EXPECT_LT(r.worstBox, 0.002) << "the box's level holds within 2 mm";
+    EXPECT_LT(off, 0.002) << "the box's level follows the all-2D lake's within 2 mm (the seiche itself moves ~3 mm)";
     EXPECT_LT(r.vzStep, 0.02) << "no kick: |vz| steps under 2 cm/s per tick";
     JobSystem js4(4), js8(8);
     const uint64_t h1 = SeamLake(30000, 20, nullptr, false, 5000000).hash;
