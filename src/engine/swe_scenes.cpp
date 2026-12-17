@@ -1075,7 +1075,12 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // volume (an underfilled cell no longer hides the water above it) and the conditional shrink (a box shrinks only if
     // the columns it gives back stand within 1 cm of their neighbours; TierConfig::shrinkStepUm): 16.95 s, 13 changes.
     EXPECT_GE(minGap, 400) << "flip-flop gate: 10 s between two tier changes of one tile";
-    // Still a study, reported above, not gated: the seam step (< 1 cm in the hand G) and inside at the outside level.
+    // Gate (#4176 S0): the seam step over the building's still intervals in 240-400 s under 1 cm, time-averaged, as the
+    // hand G's. 3.8 mm (sandbox -O1) once a free-surface side port's inflow memory is advected from upwind (swe3d
+    // passFaces) and the seam momentum mixes into the 2D column (Grid::addSeamMomentum); 42.0 mm before, with a surface
+    // slab at the south seam running at 3.6-4.0 m/s. Still a study, not gated: inside at the outside level.
+    EXPECT_GT(measured, 0) << "at least one still interval of 10 s";
+    EXPECT_LT(worstMean, 10000) << "gate: the seam step under 1 cm, time-averaged";
     // G seam pass (sandbox -O1): worst still interval 350.9 mm (pass n 268.5). The step is not made by the demote
     // (rebuild already gives a column its cells' total water) or the shrink (it now happens only at <= 10 mm): a box
     // shrunk at a 1 cm step stands ~5 cm above the 2D side 18 s later and ~0.5 m 25 s later, K1 fires and it grows back.

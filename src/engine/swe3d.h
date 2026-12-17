@@ -20,9 +20,11 @@
 //   overfill is its pressure. The static head is the surface z + f of an open slab, z + cap of a full cell with nothing
 //   on it, and propagates unchanged down a connected column (the overfill does not), so a lake at rest has H equal to
 //   its level everywhere with no overfill, and a capped tunnel below the level holds (level - ceiling) / K in every
-//   cell. Under water a cell may also be underfilled by up to `tension` (suction, negative pressure); its head and
-//   support blend from the full column's (no gap) to a bare slab with the water above in free fall (gap = tension),
-//   continuous at both ends. Unsupported cells count as H = z (no pressure).
+//   cell. Under water a cell may also be underfilled down to its suction limit (suction, negative pressure): `tension`,
+//   or D / (K - 1) under D of water when that is more, so the suction slope 1 + D / limit is never over K. Its head
+//   goes linearly from the full column's (no gap) to a bare slab with the water above in free fall (gap = the limit),
+//   continuous at both ends; the face above it feels that same head, its suction at most free fall. Unsupported cells
+//   count as H = z (no pressure).
 // - Forces per face (velocity change per substep): sideways -g (H_behind - H_ahead) / dx between two cells of a layer;
 //   vertically, where the upper cell rests on the lower, g (H_below - H_above) / dx (= g K (over_below - over_above):
 //   only pressure differences push), else -g (free fall). A cell's velocity change is the mean of its two faces' per
@@ -67,17 +69,21 @@
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
 //   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
 //   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
-//   inflow from the 2D side accelerates over substeps like a 2D face does; except through a side face drowned on both
-//   sides (2D surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an
-//   interior face (#4176 S0: the port's memory there pumped the 2D side into the box).
+//   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
+//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
+//   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
+//   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
+//   face (#4176 S0: the port's memory there pumped the 2D side into the box).
 // - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
 //   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
-//   column's open faces (Grid::addSeamMomentum), so a surge or a fall with sideways speed pushes the pool. Water that
+//   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
+//   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
 //   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
-//   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
+//   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B (the
+//   water arrives at rest).
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
 //
 // Not in this milestone: air (an enclosed pocket below the water fills).
@@ -110,7 +116,8 @@ struct Config3 {
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
-    bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled)
+    bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
+                                 // off: it arrives at rest (an A/B)
     bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 
@@ -148,7 +155,7 @@ public:
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
-    void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm);
+    void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
     int portCount() const { return (int)ports.size(); }
@@ -164,6 +171,7 @@ public:
     // Last substep: horizontal momentum (axis 0 = x, 1 = y) the water that left the box carried out to this external,
     // um * 1e-9 m/s (T * v of each outgoing port transfer; inflow is not counted)
     int64_t externalOutMomentum(int ext, int axis) const { return exts[ext].mOut[axis]; }
+    int64_t externalOutUm(int ext) const { return exts[ext].out; }   // last substep's gross outflow into it, um
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
@@ -223,7 +231,7 @@ private:
         int64_t lastIn = 0;  // last substep's transfer, + into the box
     };
     struct External {
-        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 };
+        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 
@@ -235,6 +243,7 @@ private:
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
     std::vector<int64_t> H, Hs;              // head and its static part (scratch, H kept for reads)
+    std::vector<int32_t> ten;                // per cell: its suction limit this substep (depth-scaled, scratch)
     std::vector<int64_t> p[3];               // momentum
     std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
     std::vector<int32_t> tx, ty, tz;         // face transfers, um

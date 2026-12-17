@@ -173,7 +173,7 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
-void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
+void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
     const size_t k = idx(i, j);
     const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     if (d <= cfg.wetEpsUm) return;
@@ -186,12 +186,20 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY) {
     // both get M / (2 h), one open face takes all of it, M / h. (Raising the column's mean velocity by M / h, i.e.
     // 2 M / h on a single open face, double-counted against the faces' upwind advection: at E's pool outflow the seam
     // column sat 11 mm under its downstream neighbours, the pressure that held back the extra momentum, #4176.)
+    // (#4176 S0) Each face takes M - outUm * u: the water that arrived already sits in the column at the face's own
+    // velocity u, so only its velocity over u is new momentum. Adding all of M counted outUm * u twice: a face already
+    // running away from the box gained more, and scene E's pool turned into a jet down its middle and a return along
+    // its banks, fed through the box (q 1-2 m^2/s against the 0.25 through-flow; the seam 12.5 mm over its gate).
     auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
-        if (mom == 0 || (!oLo && !oHi)) return;
-        const i128 n = mom, dd = (i128)d * (oLo && oHi ? 2 : 1); // rounded half away from zero (mirror symmetric)
-        int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
-        if (oLo) lo = std::max(-vmax, std::min(vmax, lo + du));
-        if (oHi) hi = std::max(-vmax, std::min(vmax, hi + du));
+        if ((mom == 0 && outUm == 0) || (!oLo && !oHi)) return;
+        const i128 dd = (i128)d * (oLo && oHi ? 2 : 1);
+        auto add = [&](int64_t& u) {                              // rounded half away from zero (mirror symmetric)
+            const i128 n = (i128)mom - (i128)outUm * u;
+            const int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
+            u = std::max(-vmax, std::min(vmax, u + du));
+        };
+        if (oLo) add(lo);
+        if (oHi) add(hi);
     };
     const size_t sx = (size_t)cfg.nx + 1;
     push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
