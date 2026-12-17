@@ -80,6 +80,7 @@
 #include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
+#include "llm.h"
 #include "hotbar.h"
 #include "itemicons.h"
 #include "spellicons.h"
@@ -92,6 +93,7 @@
 #include "lightlevel.h"
 #include "flares.h"
 #include "waterfalls.h"
+#include "swedbg.h" // (#4339) S0 swe debug view; Draw3D no-ops unless RAYLIBGAME_SWE_DEBUG
 #include "gpumem.h"
 #include "scenetarget.h" // (#1610) SceneTarget_ForceAntiAliasing
 #include "structures.h"
@@ -608,6 +610,7 @@ int main(int argc, char** argv)
             else printf("--log-level: unknown level '%s' (trace, debug, info, warn, error, fatal, off)\n", argv[i + 1]);
         }
     Log_StartupChecks();
+    Llm_WarmUp(); // (#3104) start loading the engine model at startup so the first request does not pay it
     // --to-slide <in.png> <out.jpg> [width]: a screenshot made into a menu slide (#386): scaled to the width (1600 px), JPEG.
     if (argc >= 4 && std::string(argv[1]) == "--to-slide") {
         Image img = LoadImage(argv[2]);
@@ -1487,7 +1490,8 @@ int main(int argc, char** argv)
         double sum = 0.0; for (double x : r.ms) sum += x;
         printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
-        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
+        if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
@@ -2055,7 +2059,7 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
+    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).

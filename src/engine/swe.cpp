@@ -4,13 +4,21 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
+#include <functional>
+#include <thread>
 
 namespace swe {
 
 namespace {
 
 using i128 = __int128;
+
+inline int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 constexpr int kScale = 64;                       // binary scale of the per-substep coefficients
 constexpr i128 kHalf = (i128)1 << (kScale - 1);
@@ -140,6 +148,65 @@ void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
     wake(i, j);
 }
 
+void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
+    if (deltaUm == 0) return;
+    size_t k = idx(i, j);
+    int64_t d = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)h[k] + deltaUm));
+    led.seam += d - h[k];
+    h[k] = (int32_t)d;
+    wake(i, j);
+    int t = tileOf(i, j);                          // as setDepthUm: keep the CFL cache at or above the truth
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
+    if (axis == 0) {
+        if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
+        ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        wake(std::min(i, cfg.nx - 1), j);
+    } else {
+        if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
+        uy[(size_t)j * cfg.nx + i] = vE9;
+        wake(i, std::min(j, cfg.ny - 1));
+    }
+    int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
+    const size_t k = idx(i, j);
+    const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    if (d <= cfg.wetEpsUm) return;
+    // is the face toward neighbour (ni, nj) open: inside the grid (or an open edge) and below this column's surface
+    auto open = [&](int ni, int nj, Side side) {
+        if (ni < 0 || nj < 0 || ni >= cfg.nx || nj >= cfg.ny) return cfg.edge[side] != Edge::Wall;
+        return std::max(b[k], b[idx(ni, nj)]) < surf;
+    };
+    // A face's momentum control volume holds half of each column beside it, so M is shared between the open faces:
+    // both get M / (2 h), one open face takes all of it, M / h. (Raising the column's mean velocity by M / h, i.e.
+    // 2 M / h on a single open face, double-counted against the faces' upwind advection: at E's pool outflow the seam
+    // column sat 11 mm under its downstream neighbours, the pressure that held back the extra momentum, #4176.)
+    // (#4176 S0) Each face takes M - outUm * u: the water that arrived already sits in the column at the face's own
+    // velocity u, so only its velocity over u is new momentum. Adding all of M counted outUm * u twice: a face already
+    // running away from the box gained more, and scene E's pool turned into a jet down its middle and a return along
+    // its banks, fed through the box (q 1-2 m^2/s against the 0.25 through-flow; the seam 12.5 mm over its gate).
+    auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
+        if ((mom == 0 && outUm == 0) || (!oLo && !oHi)) return;
+        const i128 dd = (i128)d * (oLo && oHi ? 2 : 1);
+        auto add = [&](int64_t& u) {                              // rounded half away from zero (mirror symmetric)
+            const i128 n = (i128)mom - (i128)outUm * u;
+            const int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
+            u = std::max(-vmax, std::min(vmax, u + du));
+        };
+        if (oLo) add(lo);
+        if (oHi) add(hi);
+    };
+    const size_t sx = (size_t)cfg.nx + 1;
+    push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
+    push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
+    wake(i, j);
+}
+
 // ---- Reads ----
 
 int32_t Grid::velXMmS(int i, int j) const {
@@ -172,6 +239,7 @@ uint64_t Grid::stateHash() const {
     for (int32_t d : h) mix((uint64_t)(uint32_t)d);
     for (int64_t u : ux) mix((uint64_t)u);
     for (int64_t u : uy) mix((uint64_t)u);
+    for (const SpongeCol& c : sponge) { mix((uint64_t)c.hRef); mix((uint64_t)c.uxRef); mix((uint64_t)c.uyRef); } // (m) none: as before
     return x;
 }
 
@@ -189,11 +257,24 @@ int64_t Grid::maxWaveSpeedUmS() const {
 
 // ---- Stepping ----
 
+void StepProf::add(const StepProf& o) {
+    steps += o.steps; substeps += o.substeps; forkJoins += o.forkJoins; partsRun += o.partsRun;
+    tilesProc += o.tilesProc; threadsUsed += o.threadsUsed;
+    for (int k = 0; k < 5; ++k) {
+        wallNs[k] += o.wallNs[k]; busyNs[k] += o.busyNs[k]; maxPartNs[k] += o.maxPartNs[k];
+        startLagNs[k] += o.startLagNs[k]; joinNs[k] += o.joinNs[k];
+    }
+    buildNs += o.buildNs; ledgerNs += o.ledgerNs; cflNs += o.cflNs; stepNs += o.stepNs;
+}
+
 int Grid::step(int64_t dtUs) {
+    const int64_t tStep = prof ? NowNs() : 0;
     int n = 0;
     int64_t rem = dtUs;
     while (rem > 0 && n < 100000) {
+        const int64_t tC = prof ? NowNs() : 0;
         int64_t s = maxWaveSpeedUmS();
+        if (prof) prof->cflNs += NowNs() - tC;
         int64_t lim = cfg.maxSubstepUs;
         if (s > 0) lim = std::min<int64_t>(lim, (int64_t)cfg.cflPermille * cfg.cellMm * 1000000ll / s);
         if (lim < 1) lim = 1;
@@ -203,6 +284,7 @@ int Grid::step(int64_t dtUs) {
         rem -= d;
         ++n;
     }
+    if (prof) { prof->stepNs += NowNs() - tStep; ++prof->steps; }
     return n;
 }
 
@@ -224,24 +306,74 @@ void Grid::buildProcessedList() {
         }
 }
 
-template <class F> void Grid::forParts(F&& perTile) {
-    int n = (int)proc.size();
+// (#4176 e) One job per thread (the pool's workers and the caller), each pulling chunks of the tile list from a shared
+// counter until it is empty. Pass d made threads * 4 + 4 fixed parts, each a job submitted under the pool's mutex: 36
+// submits a pass on 8 threads, and the fixed split by tile count left the threads with the wet tiles behind (the longest
+// part was 2.4x the mean in the momentum pass). Which thread runs a tile changes nothing: each tile writes its own data.
+// A pass of fewer than kSerialTiles tiles runs on the calling thread: its fork-join cost more than it saved.
+template <class F> void Grid::forParts(int pass, F&& perTile) {
+    constexpr int kSerialTiles = 4;
+    const int n = (int)proc.size();
     if (n == 0) return;
-    int parts = 1;
-    if (jobs) parts = std::min(n, (int)jobs->threadCount() * 4 + 4);
-    if (parts <= 1) {
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    const int64_t t0 = prof ? NowNs() : 0;
+    if (threads <= 1 || (n < kSerialTiles && !cfg.fixedParts)) {
         for (int t : proc) perTile(t);
+        if (prof) {
+            const int64_t w = NowNs() - t0;
+            prof->wallNs[pass] += w; prof->busyNs[pass] += w; prof->maxPartNs[pass] += w;
+            prof->partsRun += 1; prof->threadsUsed += 1;
+        }
         return;
     }
-    ParallelParts(*jobs, parts, [&](int p) {
-        int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
-        for (int k = a; k < e; ++k) perTile(proc[k]);
+    // pass d (fixedParts): threads * 4 + 4 parts of n / parts tiles, one job each
+    const int jobsN = cfg.fixedParts ? std::min(n, (threads - 1) * 4 + 4) : std::min(threads, n);
+    const int chunk = cfg.fixedParts ? 0 : std::max(1, n / (threads * 4)); // about 4 grabs a thread: evens out the wet tiles
+    std::atomic<int> next{ 0 };
+    if (prof) partT.assign((size_t)jobsN * 3, 0);
+    ParallelParts(*jobs, jobsN, [&](int p) {
+        const int64_t s0 = prof ? NowNs() : 0;
+        if (chunk == 0) {
+            const int a = (int)((int64_t)n * p / jobsN), e = (int)((int64_t)n * (p + 1) / jobsN);
+            for (int k = a; k < e; ++k) perTile(proc[k]);
+        } else {
+            for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
+                const int e = std::min(n, a + chunk);
+                for (int k = a; k < e; ++k) perTile(proc[k]);
+            }
+        }
+        if (prof) {
+            partT[(size_t)p * 3] = s0 - t0;
+            partT[(size_t)p * 3 + 1] = NowNs() - t0;
+            partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
+        }
     }, 0.0f, JobTag::Fluid);
+    if (!prof) return;
+    const int64_t w = NowNs() - t0;
+    int64_t busy = 0, mx = 0, first = INT64_MAX, last = 0;
+    std::vector<int64_t> tids;
+    for (int p = 0; p < jobsN; ++p) {
+        const int64_t s0 = partT[(size_t)p * 3], e0 = partT[(size_t)p * 3 + 1];
+        busy += e0 - s0; mx = std::max(mx, e0 - s0); first = std::min(first, s0); last = std::max(last, e0);
+        if (std::find(tids.begin(), tids.end(), partT[(size_t)p * 3 + 2]) == tids.end()) tids.push_back(partT[(size_t)p * 3 + 2]);
+    }
+    prof->wallNs[pass] += w; prof->busyNs[pass] += busy; prof->maxPartNs[pass] += mx;
+    prof->startLagNs[pass] += first; prof->joinNs[pass] += w - last;
+    prof->forkJoins += 1; prof->partsRun += jobsN; prof->threadsUsed += (int64_t)tids.size();
+}
+
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
+    if (!js || n <= 1) {
+        for (int k = 0; k < n; ++k) g[k]->step(dtUs);
+        return;
+    }
+    ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
 void Grid::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
+    if (!spongeInit) initSponge();
     const int64_t dx = cfg.cellMm;
     // Pressure: du(1e-9 m/s) = -g (hE* - hW*) / dx dt = -(981/100) dH(um) 1e-6 / (dx_mm 1e-3) dt_us 1e-6 * 1e9
     //         = -981 dH dt / (100 dx)
@@ -250,14 +382,19 @@ void Grid::substep(int64_t dtUs) {
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
+    const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
-    forParts([this](int t) { passVelocity(t); });
-    forParts([this](int t) { passMomentum(t); });
-    forParts([this](int t) { passOutflow(t); });
-    forParts([this](int t) { passTransfer(t); });
-    forParts([this](int t) { passColumns(t); });
+    if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
+    forParts(0, [this](int t) { passVelocity(t); });
+    forParts(1, [this](int t) { passMomentum(t); });
+    forParts(2, [this](int t) { passOutflow(t); });
+    forParts(3, [this](int t) { passTransfer(t); });
+    forParts(4, [this](int t) { passColumns(t); });
+    const int64_t tL = prof ? NowNs() : 0;
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
+    applySponge();
+    if (prof) prof->ledgerNs += NowNs() - tL;
     ++nSub;
     simUs += dtUs;
 }
@@ -497,6 +634,83 @@ void Grid::passColumns(int t) {
 }
 
 #undef SWE_TILE_BOUNDS
+
+// (#4176 m) The sponge (Config::spongeCols). Its columns and their rates, and the running means from the state at the
+// first substep (after the caller's set-up).
+void Grid::initSponge() {
+    spongeInit = true;
+    sponge.clear();
+    const int nx = cfg.nx, ny = cfg.ny;
+    if (cfg.spongeCols[0] <= 0 && cfg.spongeCols[1] <= 0 && cfg.spongeCols[2] <= 0 && cfg.spongeCols[3] <= 0) return;
+    const size_t sx = (size_t)nx + 1;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            int64_t rate = 0;
+            auto side = [&](int s, int d) {
+                const int64_t n = cfg.spongeCols[s];
+                if (n <= 0 || d >= n) return;
+                rate = std::max<int64_t>(rate, (int64_t)cfg.spongeRateE3 * 1000 * (n - d) * (n - d) / (n * n));
+            };
+            side(West, i); side(East, nx - 1 - i); side(South, j); side(North, ny - 1 - j);
+            if (rate <= 0) continue;
+            const size_t k = idx(i, j);
+            sponge.push_back(SpongeCol{ (int64_t)k, rate, (int64_t)h[k] * 65536, ux[(size_t)j * sx + i] * 65536,
+                                        uy[(size_t)j * nx + i] * 65536 });
+        }
+}
+
+namespace {
+// a * f / 2^32, truncated toward zero (f >= 0): the sponge's steps never overshoot and are mirror symmetric
+inline int64_t MulQ32(int64_t a, int64_t f) {
+    const i128 p = (i128)(a < 0 ? -a : a) * f;
+    const int64_t m = (int64_t)(p >> 32);
+    return a < 0 ? -m : m;
+}
+} // namespace
+
+// (#4176 m) Serial in column order after the sources. Each sponge column relaxes its depth and its west and south face
+// velocities (not the grid's boundary faces, which the edges set) toward their running means by rate * dt, then the
+// means follow by dt / tau. The depth step is an integer counted in Ledger::spongeIn / spongeOut (never more than the
+// column holds), so the mass stays exact; integer only, independent of threads and of which tiles sleep (it visits every
+// sponge column every substep, and wakes the tile of any it changes).
+void Grid::applySponge() {
+    if (sponge.empty()) return;
+    const int nx = cfg.nx;
+    const size_t sx = (size_t)nx + 1;
+    const int64_t dt = curDtUs;
+    const int64_t gQ = (int64_t)std::min<i128>((i128)1 << 32, ((i128)dt << 32) / std::max<int64_t>(1, (int64_t)cfg.spongeTauMs * 1000));
+    const int64_t vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    for (SpongeCol& s : sponge) {
+        const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
+        const size_t k = (size_t)s.col;
+        const int i = (int)(s.col % nx), j = (int)(s.col / nx);
+        bool changed = false;
+        int64_t d = h[k];
+        int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
+        if (dh < -d) dh = -d;
+        if (d + dh > INT32_MAX) dh = INT32_MAX - d;
+        if (dh != 0) {
+            d += dh;
+            h[k] = (int32_t)d;
+            if (dh > 0) led.spongeIn += dh; else led.spongeOut -= dh;
+            changed = true;
+        }
+        s.hRef += MulQ32(d * 65536 - s.hRef, gQ);
+        auto relax = [&](int64_t& u, int64_t& ref) {
+            const int64_t du = MulQ32(ref - u * 65536, fQ) / 65536;
+            if (du != 0) { u = std::max(-vmax, std::min(vmax, u + du)); changed = true; }
+            ref += MulQ32(u * 65536 - ref, gQ);
+        };
+        if (i > 0) relax(ux[(size_t)j * sx + i], s.uxRef);
+        if (j > 0) relax(uy[(size_t)j * nx + i], s.uyRef);
+        if (changed) {
+            const int t = tileOf(i, j);
+            active[t] = 1;
+            const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+            tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
+        }
+    }
+}
 
 // Sources and sinks, serial in column order after the flux passes. Integer depth per substep with the remainder
 // carried, so the long-run volume is exactly rate x time.

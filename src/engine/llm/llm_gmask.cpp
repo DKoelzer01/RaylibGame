@@ -1,5 +1,8 @@
 #include "llm/llm_gmask.h"
 #include <algorithm>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -50,6 +53,32 @@ void GMask_BuildTrie(const LlmTokenizer& t, GTrie* out) {
         // Push the id to the end node's ids.
         out->nodes[node].ids.push_back(static_cast<int32_t>(id));
     }
+}
+
+std::shared_ptr<const GTrie> GMask_TrieCached(const LlmTokenizer& t) {
+    // FNV-1a 64 over tokens, raw (each string's length mixed in before its bytes, so a
+    // different split of the same bytes is a different key), types and eos: cheap identity
+    // check so changed content rebuilds.
+    uint64_t h = 1469598103934665603ULL;
+    for (const std::string& s : t.tokens) {
+        for (size_t li = 0; li < sizeof(size_t); ++li) { h ^= static_cast<uint8_t>(s.size() >> (8 * li)); h *= 1099511628211ULL; }
+        for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
+    }
+    for (const std::string& s : t.raw) {
+        for (size_t li = 0; li < sizeof(size_t); ++li) { h ^= static_cast<uint8_t>(s.size() >> (8 * li)); h *= 1099511628211ULL; }
+        for (char c : s) { h ^= static_cast<uint8_t>(c); h *= 1099511628211ULL; }
+    }
+    for (uint8_t ty : t.types) { h ^= ty; h *= 1099511628211ULL; }
+    for (int b = 0; b < 4; ++b) { h ^= static_cast<uint8_t>(static_cast<uint32_t>(t.eos) >> (8 * b)); h *= 1099511628211ULL; }
+    struct Cache { const LlmTokenizer* src = nullptr; size_t count = 0; uint64_t hash = 0; std::shared_ptr<const GTrie> trie; };
+    static Cache cache;
+    static std::mutex mtx;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (cache.src == &t && cache.count == t.tokens.size() && cache.hash == h) return cache.trie;
+    auto fresh = std::make_shared<GTrie>();
+    GMask_BuildTrie(t, fresh.get());
+    cache.src = &t; cache.count = t.tokens.size(); cache.hash = h; cache.trie = fresh;
+    return cache.trie;
 }
 
 // Compute allowed[id] for every token in the vocabulary given the current match position.
@@ -255,6 +284,143 @@ TEST_F(LlmGMask, ConsistencyOverVocab) {
         bool advanceOk = GMask_Advance(g, t, set, static_cast<int32_t>(id), &out);
         EXPECT_EQ(allowed[id] != 0, advanceOk)
             << "id " << id << " raw = " << t.raw[id];
+    }
+}
+
+TEST_F(LlmGMask, TrieCachedMatchesFreshBuild) {
+    std::shared_ptr<const GTrie> p = GMask_TrieCached(t);
+    EXPECT_EQ(p.get(), GMask_TrieCached(t).get());
+
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    EXPECT_EQ(p->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(p->vocab, fresh.vocab);
+    EXPECT_EQ(p->eos, fresh.eos);
+
+    for (size_t id = 0; id < t.tokens.size(); ++id) {
+        if (t.types[id] != 1 && t.types[id] != 6) continue;
+        if (t.raw[id].empty()) continue;
+
+        // Walk in cached trie.
+        int nodeA = 0;
+        for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+            uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+            int child = -1;
+            for (const auto& kv : p->nodes[nodeA].kids) {
+                if (kv.first == byte) { child = kv.second; break; }
+            }
+            EXPECT_NE(child, -1) << "id " << id << " byte " << bi;
+            if (child < 0) break;
+            nodeA = child;
+        }
+        bool foundA = false;
+        for (int tid : p->nodes[nodeA].ids) { if (tid == static_cast<int32_t>(id)) { foundA = true; break; } }
+        EXPECT_TRUE(foundA) << "cached trie missing id " << id;
+
+        // Walk in fresh trie.
+        int nodeB = 0;
+        for (size_t bi = 0; bi < t.raw[id].size(); ++bi) {
+            uint8_t byte = static_cast<uint8_t>(t.raw[id][bi]);
+            int child = -1;
+            for (const auto& kv : fresh.nodes[nodeB].kids) {
+                if (kv.first == byte) { child = kv.second; break; }
+            }
+            EXPECT_NE(child, -1) << "id " << id << " byte " << bi;
+            if (child < 0) break;
+            nodeB = child;
+        }
+        bool foundB = false;
+        for (int tid : fresh.nodes[nodeB].ids) { if (tid == static_cast<int32_t>(id)) { foundB = true; break; } }
+        EXPECT_TRUE(foundB) << "fresh trie missing id " << id;
+    }
+}
+
+TEST_F(LlmGMask, TrieCachedRebuildsForOtherTokenizer) {
+    std::vector<std::string> tb, mb;
+    std::vector<uint8_t> yb;
+    Tok_FixtureParts(&tb, &mb, &yb);
+    tb.resize(tb.size() - 2);
+    yb.resize(yb.size() - 2);
+    int32_t eosB = -1;
+    for (size_t i = 0; i < yb.size(); ++i) {
+        if (yb[i] == 3) { eosB = static_cast<int32_t>(i); break; }
+    }
+    ASSERT_GE(eosB, 0);
+
+    LlmTokenizer tB;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, eosB, -1, &tB, &err)) << err;
+
+    size_t aVocab = static_cast<size_t>(GMask_TrieCached(t)->vocab);
+    std::shared_ptr<const GTrie> r = GMask_TrieCached(tB);
+
+    EXPECT_EQ(r->vocab, static_cast<int>(tB.tokens.size()));
+    EXPECT_NE(static_cast<size_t>(r->vocab), aVocab);
+    EXPECT_EQ(r->eos, eosB);
+}
+
+TEST_F(LlmGMask, TrieCachedRebuildsWhenContentChangesInPlace) {
+    std::shared_ptr<const GTrie> p1 = GMask_TrieCached(t);
+    ASSERT_NE(p1.get(), nullptr);
+    GTrie before;
+    GMask_BuildTrie(t, &before);
+    // First type-1 token with non-empty raw.
+    size_t id = 0;
+    bool found = false;
+    for (size_t i = 0; i < t.types.size(); ++i) {
+        if (t.types[i] == 1 && !t.raw[i].empty()) { id = i; found = true; break; }
+    }
+    ASSERT_TRUE(found);
+    // Mutate the stored token string in place; same tokenizer address.
+    t.tokens[id] = t.tokens[id] + "X";
+    std::shared_ptr<const GTrie> p2 = GMask_TrieCached(t);
+    EXPECT_NE(p2.get(), p1.get());  // key changed: the cache slot was rebuilt
+    // p1 is still valid and unchanged.
+    EXPECT_EQ(p1->nodes.size(), before.nodes.size());
+    EXPECT_EQ(p1->vocab, before.vocab);
+    EXPECT_EQ(p1->eos, before.eos);
+    // p2 matches a fresh build of the mutated tokenizer.
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    EXPECT_EQ(p2->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(p2->vocab, fresh.vocab);
+    // Unchanged content: the cache returns the same object.
+    std::shared_ptr<const GTrie> p3 = GMask_TrieCached(t);
+    EXPECT_EQ(p3.get(), p2.get());
+    // Mutate one type in place: the token leaves the trie.
+    t.types[id] = 3;
+    std::shared_ptr<const GTrie> p4 = GMask_TrieCached(t);
+    EXPECT_NE(p4.get(), p3.get());
+    GTrie fresh2;
+    GMask_BuildTrie(t, &fresh2);
+    EXPECT_EQ(p4->nodes.size(), fresh2.nodes.size());
+    EXPECT_EQ(p4->vocab, fresh2.vocab);
+    // p2's content is unchanged by the later rebuild.
+    EXPECT_EQ(p2->vocab, fresh.vocab);
+}
+
+TEST_F(LlmGMask, TrieCachedKeyDistinguishesSplitBoundaries) {
+    std::vector<std::string> tb, mb;
+    std::vector<uint8_t> yb;
+    Tok_FixtureParts(&tb, &mb, &yb);
+    // Fixture ids 256/257 are "he"/"ll" (type 1). A splits "abc" as "ab"|"c", B as
+    // "a"|"bc": same count and bytes, only lengths differ.
+    tb[256] = "ab"; tb[257] = "c";
+    LlmTokenizer t;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, 508, -1, &t, &err)) << err;
+    std::shared_ptr<const GTrie> pA = GMask_TrieCached(t);
+    tb[256] = "a"; tb[257] = "bc";
+    ASSERT_TRUE(Tok_FromParts(tb, mb, yb, "qwen2", -1, 508, -1, &t, &err)) << err;
+    std::shared_ptr<const GTrie> pB = GMask_TrieCached(t);
+    ASSERT_NE(pB.get(), pA.get());  // same address, new content: must rebuild
+    GTrie fresh;
+    GMask_BuildTrie(t, &fresh);
+    ASSERT_EQ(pB->nodes.size(), fresh.nodes.size());
+    EXPECT_EQ(pB->vocab, fresh.vocab);
+    for (size_t i = 0; i < fresh.nodes.size(); ++i) {
+        EXPECT_EQ(pB->nodes[i].kids, fresh.nodes[i].kids);
+        EXPECT_EQ(pB->nodes[i].ids, fresh.nodes[i].ids);
     }
 }
 
