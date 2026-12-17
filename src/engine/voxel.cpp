@@ -4448,6 +4448,15 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
     if (!genAny && !kinds) return;
     const PlanetField* pf = dynamic_cast<const PlanetField*>(&field);
     const RiverNetwork* rivers = pf ? pf->rivers() : nullptr; // the current on river water (#361)
+    // (#4186 step B, PR #3456) Answer the sampler's terrain query from this chunk's block grid (or the height map):
+    // films drape on the terrain the player sees. Zero effect when FilmDrapeOn is off.
+    if (pf)
+        sim.terrainRadius = [pf, grid, stride](Vector3 p) {
+            float e; PlanetField::Column3D col;
+            if (grid && pf->gridSurface(*grid, p, e, col)) return pf->radius + e;
+            const float pl = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+            return pf->radius + pf->elevation(pl > 0.0f ? Vector3Scale(p, 1.0f / pl) : Vector3{ 0.0f, 1.0f, 0.0f }, stride);
+        };
     // Inland levels from the water surface map at this chunk's sample spacing (#639): one shared 2D map, so a stream
     // narrower than the old per-chunk lattice (every 4 samples) is still drawn and shores don't grow teeth between nodes.
     std::unique_ptr<WaterSurface::Reader> surf;

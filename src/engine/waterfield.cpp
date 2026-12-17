@@ -194,7 +194,7 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
             // sleeping one drew nothing under 15 cm: straight brick edges with bare ground over wet cells, and a drained
             // pond's resting films were hidden: the user ruled they show, 2026-12-09.)
             // Only a film that rests on ground (#2760): a thin layer over water is part of that water's surface, not a 5 cm column.
-            if (FilmDrapeOn()) return ck + (sh + f) / 255.0f;
+            if (FilmDrapeOn()) return ck + (drawnShare(si, ci, cj, ck, sh) + f) / 255.0f;
             return f < FilmMinFill() ? kNone : ck + (sh + std::max(f, kFilmLift)) / 255.0f;
         }
         if (f < kShallow) {
@@ -230,6 +230,7 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
             if (fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
             return (ck - 1) + (shb + std::max<int>(fb, kFilmLift)) / 255.0f;
         }
+        if (film && FilmDrapeOn()) return (ck - 1) + (drawnShare(si, ci, cj, ck - 1, shb) + fb) / 255.0f;
         return (ck - 1) + (shb + fb) / 255.0f;
     }
     return kNone;
@@ -241,6 +242,22 @@ bool ChunkSampler::FilmOnGround(int si, int ci, int cj, int ck, int sh, int kind
     if (sh > 0) return true;
     uint8_t fb, flb;
     return cellAt(si, ci, cj, ck - 1, fb, flb) && (flb & kSolid);
+}
+
+// (#4186 step B) Drawn terrain surface over the cell's bottom centre (the mesher's terrainRadius query), in cell
+// units, clamped; no query, or r <= 0: the sim share sh.
+int ChunkSampler::drawnShare(int si, int ci, int cj, int ck, int sh) const {
+    if (!terrainRadius) return sh;
+    const Site& s = *sites[si];
+    const float cs = CellSize();
+    const float a = (ci + 0.5f) * cs, b = (cj + 0.5f) * cs, c = ck * cs;
+    const Vector3 p = { s.origin.x + a * s.e.x + b * s.n.x + c * s.u.x,
+                        s.origin.y + a * s.e.y + b * s.n.y + c * s.u.y,
+                        s.origin.z + a * s.e.z + b * s.n.z + c * s.u.z };
+    const float r = terrainRadius(p);
+    if (r <= 0.0f) return sh;
+    // The terrain's height over the bed (r - |p|, m), in cell units, as fill units (0..255 of a cell).
+    return (int)std::lround(std::clamp((r - Vector3Length(p)) / cs * 255.0f, 0.0f, 255.0f));
 }
 
 float ChunkSampler::surface(int si, int ci, int cj, int ck, int kind) {
@@ -667,6 +684,44 @@ TEST(WaterField, FilmRuleIsPerCell) {
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
         EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
+    FilmDrapeForTest(-1);
+}
+
+// (#4186 step B) With a terrain query a ground-resting film drapes on the drawn terrain at true thickness; without
+// it, the #3420 drape over the sim share.
+TEST(WaterField, FilmDrapesOnDrawnTerrain) {
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; }
+                if (ci == 6 && cj == 6 && ck == 4) b->fill[i] = b->drawn[i] = 20;
+            }
+    b->kinds = 1;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
+    snap.sites.push_back(s);
+    FilmDrapeForTest(1);
+    auto at = [&](float h) { return Vector3{ 6.5f * cs, h * cs, 6.5f * cs }; };
+    float w = 0.0f;
+    ChunkSampler plain(&snap, 7, { 0, 0, 0 }, { side, side, side });
+    ASSERT_TRUE(plain.density(at(4.07f), 0, w));
+    EXPECT_GT(w, ISO_LEVEL) << "4 + 20/255 cells over the sim share";
+    ASSERT_TRUE(plain.density(at(4.10f), 0, w));
+    EXPECT_LT(w, ISO_LEVEL);
+    ChunkSampler draped(&snap, 7, { 0, 0, 0 }, { side, side, side });
+    draped.terrainRadius = [](Vector3 p) { return Vector3Length(p) + 0.05f; };
+    ASSERT_TRUE(draped.density(at(4.25f), 0, w));
+    EXPECT_GT(w, ISO_LEVEL) << "drawn terrain 5 cm over the bed: 4 + (51 + 20)/255 cells";
+    ASSERT_TRUE(draped.density(at(4.30f), 0, w));
+    EXPECT_LT(w, ISO_LEVEL) << "2 mm over it is air, not a 5 cm lift";
     FilmDrapeForTest(-1);
 }
 

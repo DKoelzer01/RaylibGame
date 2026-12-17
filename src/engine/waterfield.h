@@ -15,6 +15,7 @@
 #include <raylib.h>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -146,6 +147,7 @@ public:
     // The middle (body-local) of the published cell holding a point, if that cell is open and holds fluid of `kind` (#1773: the
     // mesher draws water near placed blocks only where such middles are).
     bool wetCellMiddle(Vector3 p, int kind, Vector3& mid) const;
+    std::function<float(Vector3)> terrainRadius;
 private:
     std::vector<const Site*> sites;
     uint8_t kindMask = 0;
@@ -169,6 +171,7 @@ private:
     float surface(int si, int ci, int cj, int ck, int kind);
     float openSurface(int si, int ci, int cj, int ck, int kind, int depth);
     bool FilmOnGround(int si, int ci, int cj, int ck, int sh, int kind) const; // (#2760) a wet cell resting on ground, not on water
+    int drawnShare(int si, int ci, int cj, int ck, int sh) const; // the ground share a film is draped over (#4186 step B)
 };
 
 } // namespace WaterField
