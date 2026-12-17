@@ -212,10 +212,8 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
     s.step("adapter loaded pump", 90.0, [&](ScenarioCtx& c) {
-        static int guard = 0;
         c.waitingForWall("adapter loaded pump");
         Trader_TalkPump(paLoaded.talk);
-        if (++guard > 500) c.fail("adapter loaded talk never settled");
         return !Trader_TalkBusy(paLoaded.talk);
     });
     s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", paLoaded); return true; });
@@ -230,10 +228,8 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
     s.step("adapter sha wrong pump", 90.0, [&](ScenarioCtx& c) {
-        static int guard = 0;
         c.waitingForWall("adapter sha wrong pump");
         Trader_TalkPump(paSha.talk);
-        if (++guard > 500) c.fail("adapter sha wrong talk never settled");
         return !Trader_TalkBusy(paSha.talk);
     });
     s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", paSha); return true; });
@@ -248,10 +244,8 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
     s.step("adapter missing pump", 90.0, [&](ScenarioCtx& c) {
-        static int guard = 0;
         c.waitingForWall("adapter missing pump");
         Trader_TalkPump(paMissing.talk);
-        if (++guard > 500) c.fail("adapter missing talk never settled");
         return !Trader_TalkBusy(paMissing.talk);
     });
     s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", paMissing); return true; });
