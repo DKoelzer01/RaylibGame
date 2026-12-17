@@ -102,6 +102,10 @@ struct SolverConfig {
     // (pass 3, #4210) DEFAULT settleXsph 1.3 and settleDampStar 0.6 (were 1.0 / 0.3): the resting floor's outliers (a surface
     // particle sliding along a wall) stayed over 5 cm/s on 32k pools with the pass h targets (IpbfRestMatrix)
     float settleXsph = 1.3f, settleEpsRel = 6.f, settleDampStar = 0.6f;
+    // (pass 3b) the targets with the fused XSPH (xsphMode 2, not a default): it damps less (its relative velocities lack
+    // the last correction), and with 1.3 / 0.6 its resting boxes creep 5.0-5.7 mm in 3-5 s (gate 5 mm); with the pass h
+    // 1.0 / 0.3 they creep 3.6-4.2 mm (RestingBoxAtRestCostKnobs, IpbfStudy.FusedCreep)
+    float fusedSettleXsph = 1.0f, fusedSettleDampStar = 0.3f;
     // (pass k) the trio phased in smoothly (pass i's settled trio switched abruptly): each particle carries a calm weight w
     // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
     // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
@@ -121,6 +125,10 @@ struct SolverConfig {
     // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate). DEFAULT 1/240: the settling slosh
     // of a deep pool (0.5-1.3 m/s rms in its first 2 s at 8 m) keeps the damping instead of switching it off
     float blendRateDown = 1.f / 240.f;
+    // (pass 3b) > 0: a particle faster than blendFastV loses its calm weights (blend and eps) at blendFastRate per step
+    // instead of blendRateDown / epsRateDown: a slosh keeps its damping, a falling or impacting body of water does not
+    float blendFastV = 0.f, blendFastRate = 1.f / 30.f;
+    bool blendFastEps = true;
     // (pass 3) a new particle's calm weights start at its speed's targets (not at 0): water added at rest is calm from its
     // first step (a pool seeded at rest no longer collapses undamped for 30 steps); the inflow (1 m/s) starts at the
     // blend's 0 as before. DEFAULT true

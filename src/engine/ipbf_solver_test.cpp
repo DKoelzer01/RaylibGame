@@ -1444,12 +1444,80 @@ TEST(IpbfStudy, FusedCreep) {
             for (const auto& d : { std::array<int, 3>{ 2, 2, 1 }, std::array<int, 3>{ 4, 4, 3 } }) {
                 SolverConfig c = q == 0 ? RestingPreset() : SolverConfig{};
                 c.search = 3; c.xsphMode = 2; c.laneSum = 1;
-                c.settleXsph = t[0]; c.settleDampStar = t[1];
+                c.fusedSettleXsph = t[0]; c.fusedSettleDampStar = t[1];
                 const RestRead r = RestBox(c, d[0], d[1], d[2]);
                 char w[96];
                 std::snprintf(w, sizeof w, "fused %s %dx%dx%d settle %.2f/%.2f", q ? "blend" : "preset", d[0], d[1], d[2], t[0], t[1]);
                 PrintRest(w, r);
             }
+}
+// (pass 3b) STUDY, report only: a fast fall of the calm weights above a speed (blendFastV), against the rest fix's cost
+// (the dropped 32k blob) and on the gate pools plus extra ones (not tuned to the gate pools only).
+namespace {
+struct FastV { const char* what; float v, rate; bool eps; };
+const FastV kFast[] = { { "fast off (defaults)", 0.f, 0.f, true }, { "fast 1.0 1/30", 1.0f, 1.f / 30, true },
+                        { "fast 1.5 1/30", 1.5f, 1.f / 30, true }, { "fast 2.0 1/30", 2.0f, 1.f / 30, true },
+                        { "fast 1.5 1/10", 1.5f, 1.f / 10, true }, { "fast 1.0 1/10", 1.0f, 1.f / 10, true },
+                        { "fast 1.5 1/30 blend only", 1.5f, 1.f / 30, false }, { "fast 2.0 1/10", 2.0f, 1.f / 10, true } };
+SolverConfig FastCfg(const FastV& f) {
+    SolverConfig c;
+    c.blendFastV = f.v; c.blendFastRate = f.rate > 0.f ? f.rate : c.blendFastRate; c.blendFastEps = f.eps;
+    return c;
+}
+void FastPools(int a, int b) {
+    JobSystem js4(4);
+    const int pools[][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 },
+                             { 10, 10, 4 }, { 11, 11, 5 }, { 12, 12, 2 }, { 6, 6, 4 }, { 16, 16, 2 }, { 5, 5, 7 } };
+    for (int v = a; v < b; ++v) {
+        int pass = 0, np = 0;
+        float worst = 0;
+        for (const auto& d : pools) {
+            float rr[4] = {};
+            const PoolRead r = RestPool(FastCfg(kFast[v]), d[0], d[1], d[2], &js4, rr);
+            const bool ok = r.vWin < 0.05f && r.comp < 0.2f && r.n == r.n0;
+            pass += ok; ++np; worst = std::max(worst, r.vWin);
+            std::printf("[ ipbf fast ] %-26s %2dx%2dx%d rms 2/4/6/8 s %.4f %.4f %.4f %.4f, max 7-8 s %.4f, comp %.1f%%%s\n",
+                        kFast[v].what, d[0], d[1], d[2], rr[0], rr[1], rr[2], rr[3], r.vWin, 100.0 * r.comp, ok ? " REST" : " FAIL");
+        }
+        std::printf("[ ipbf fast ] %-26s %d/%d pools rest, worst max %.4f\n", kFast[v].what, pass, np, worst);
+    }
+}
+} // namespace
+TEST(IpbfStudy, FastFallPoolsA) { FastPools(0, 4); }
+TEST(IpbfStudy, FastFallPoolsB) { FastPools(4, 8); }
+TEST(IpbfStudy, FastFallCost) {
+    JobSystem js4(4);
+    constexpr int nv = 9;
+    std::vector<Solver> warm;
+    for (int v = 0; v < nv; ++v) {
+        warm.push_back(MakeBlob32k(v == 0 ? PreRestFixConfig() : FastCfg(kFast[v - 1])));
+        warm.back().setJobs(&js4);
+        for (int t = 0; t < 60; ++t) warm.back().step();
+        warm.back().setJobs(nullptr);
+    }
+    double best[nv];
+    StepProf bp[nv];
+    for (int v = 0; v < nv; ++v) best[v] = 1e30;
+    for (int round = 0; round < 5; ++round)
+        for (int v = 0; v < nv; ++v) {
+            Solver s = warm[v];
+            s.setJobs(&js4);
+            StepProf p;
+            s.setProf(&p);
+            for (int t = 0; t < 10; ++t) s.step();
+            s.setProf(nullptr);
+            s.setJobs(nullptr);
+            if (p.msTotal / p.steps < best[v]) { best[v] = p.msTotal / p.steps; bp[v] = p; }
+        }
+    for (int v = 0; v < nv; ++v) {
+        const StepProf& p = bp[v];
+        const std::vector<float>& w = warm[v].calmWeights();
+        int big = 0;
+        for (float x : w) big += x > 0.02f;
+        std::printf("[ ipbf fastcost ] %-26s %6.2f ms/step (%+.1f%%), newton %.2f, nbrs/p %.1f, w>0.02 %.1f%%\n",
+                    v == 0 ? "pre-fix" : kFast[v - 1].what, best[v], 100.0 * (best[v] / best[0] - 1.0), p.msNewton / p.steps,
+                    (double)p.neighbours / std::max<int64_t>(1, p.particleSteps), 100.0 * big / std::max<size_t>(1, w.size()));
+    }
 }
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }

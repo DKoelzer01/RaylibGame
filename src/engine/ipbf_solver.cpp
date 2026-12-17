@@ -330,9 +330,12 @@ void Solver::step() {
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
-            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], cfg_.blendRateDown > 0.f ? -cfg_.blendRateDown : -cfg_.blendRate, cfg_.blendRate);
+            const bool fast = cfg_.blendFastV > 0.f && sp > cfg_.blendFastV; // (pass 3b) real flow drops the weights fast
+            const float down = fast ? cfg_.blendFastRate : cfg_.blendRateDown > 0.f ? cfg_.blendRateDown : cfg_.blendRate;
+            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], -down, cfg_.blendRate);
             if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
-                calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
+                const float downE = fast && cfg_.blendFastEps ? std::max(cfg_.blendFastRate, cfg_.epsRateDown) : cfg_.epsRateDown;
+                calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -downE, cfg_.epsRateUp);
             }
         }
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
@@ -365,6 +368,8 @@ void Solver::step() {
     const bool coefList = slotList && cfg_.search >= 3 && !cfg_.gradPoly6;
     const bool lanes = runs && cfg_.laneSum > 0 && !cfg_.gradPoly6, laneAvx = lanes && cfg_.laneSum == 1 && LanesAvx2Supported();
     const int xm = slotList && !sleepOn && !settleOn && !deepOn && (cfg_.xsph > 0.f || blendOn) ? cfg_.xsphMode : 0;
+    // (pass 3b) the fused XSPH keeps its own (the pass h) settle targets
+    const float sXsph = xm == 2 ? cfg_.fusedSettleXsph : cfg_.settleXsph, sDamp = xm == 2 ? cfg_.fusedSettleDampStar : cfg_.settleDampStar;
     const float h2 = kRadius * kRadius;
     const int parts = n > 0 ? partCount(n) : 1;
     if ((int)cand_.size() < parts) cand_.resize(parts);
@@ -639,8 +644,7 @@ void Solver::step() {
             const bool dampI = cfg_.paperDamp || isSettled(i) || wc > 0.f;
             if (damp && last && !dampI) xs_[i] = xn_[i]; // no damping: x* = x
             if (damp && last && dampI) { // the soft solve x* (the paper's alpha*): a stiffer pull back to the inertial guess
-                const float kStar = (cfg_.paperDamp ? cfg_.dampStarRel : isSettled(i) ? cfg_.settleDampStar
-                                     : wc * cfg_.settleDampStar) * hRef_;
+                const float kStar = (cfg_.paperDamp ? cfg_.dampStarRel : isSettled(i) ? sDamp : wc * sDamp) * hRef_;
                 const Vec3 ss = solve(g + (x_[i] - y_[i]) * kStar, dl0 + kStar);
                 xs_[i] = (ss.x == 0.f && ss.y == 0.f && ss.z == 0.f) ? x_[i] : project(x_[i] - ss);
             }
@@ -680,9 +684,9 @@ void Solver::step() {
         } else skinCheck(false);
         vn_.resize(n);
         auto coef = [&](int i) {
-            if (isSettled(i)) return cfg_.settleXsph;
+            if (isSettled(i)) return sXsph;
             const float wc = calmW(i);
-            return wc > 0.f ? cfg_.xsph + wc * (cfg_.settleXsph - cfg_.xsph) : cfg_.xsph;
+            return wc > 0.f ? cfg_.xsph + wc * (sXsph - cfg_.xsph) : cfg_.xsph;
         };
         if (xm == 2) { // (cost pass) summed in the last Gauss-Newton walk, in displacement units
             forParts(n, [&](int i) { vn_[i] = v_[i] + xsD_[i] * (inv * coef(i)); });
