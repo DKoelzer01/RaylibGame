@@ -1386,25 +1386,25 @@ TEST(IpbfSleep, HashOneFourEight) {
     EXPECT_GT(w1, 0) << "the impact wakes sleepers";
 }
 
-// The WAKE gate: a 6 x 6 m pool 2.5 m deep settles 4 s with the sleep and without it (from the same seeded lattice), then
-// a 1 x 1 x 0.5 m block falls onto both. Against the full solve, per 0.5 m column, the free surface's rms and max
+// The WAKE gate: a 6 x 6 m pool 3 m deep settles 5 s with the sleep and without it (from the same seeded lattice), then
+// a 1 x 1 x 0.5 m block falls onto both at 2 m/s. Against the full solve, per 0.5 m column, the free surface's rms and max
 // difference, the kinetic energy and the mean height, during the impact and the waves after it (3 s).
 TEST(IpbfSleep, WakeMatchesFullSolve) {
     JobSystem js4(4);
     constexpr int nx = 6, ny = 6;
-    Solver full(Tank(nx, ny, 4)), slp(Tank(nx, ny, 4), CellSleep());
+    Solver full(Tank(nx, ny, 5)), slp(Tank(nx, ny, 5), CellSleep());
     for (Solver* s : { &full, &slp }) {
         s->setJobs(&js4);
-        Fill(*s, 0, nx, 0, ny, 0, 2.5f);
-        for (int t = 0; t < 240; ++t) s->step();
+        Fill(*s, 0, nx, 0, ny, 0, 3.f);
+        for (int t = 0; t < 300; ++t) s->step();
     }
     const int asleep0 = slp.sleeping(), n0 = slp.count();
     const float surf0 = RmsDiff(SurfaceMap(full, nx, ny), SurfaceMap(slp, nx, ny));
-    std::printf("[ ipbf wake ] settled 4 s: %d of %d asleep (%d deep); surface rms difference to the full solve %.4f m, "
+    std::printf("[ ipbf wake ] settled 5 s: %d of %d asleep (%d deep); surface rms difference to the full solve %.4f m, "
                 "mean z %.4f / %.4f m, max speed %.4f / %.4f\n", asleep0, n0, slp.deepSleeping(), surf0, MeanZ(full), MeanZ(slp),
                 MaxSpeed(full), MaxSpeed(slp));
     for (Solver* s : { &full, &slp })
-        for (float z = 3.0f + kSpacing / 2; z < 3.5f; z += kSpacing)
+        for (float z = 3.25f + kSpacing / 2; z < 3.75f; z += kSpacing)
             for (float y = 2.5f + kSpacing / 2; y < 3.5f; y += kSpacing)
                 for (float x = 2.5f + kSpacing / 2; x < 3.5f; x += kSpacing) s->add({ x, y, z }, { 0, 0, -2.f });
     float worstRms = 0, worstMax = 0, worstKe = 0, worstZ = 0;
@@ -1525,8 +1525,9 @@ TEST(IpbfSleep, PoolBoilKnobs) {
 
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
-// are relative only). Scenes: a 16 x 16 m pool 2 m deep (32,768 particles) and a 10 x 10 m tank 5 m deep (32,000), each
-// settled 5 s with the sleep on; the 32k blob 1 s after its drop (the impact: the sleep's overhead).
+// are relative only). Scenes: a 13 x 13 m pool 3 m deep (32,448 particles) and an 8 x 8 x 3 m one (12,288), each settled
+// 5 s with the sleep on (2 m deep pools and the 10 x 10 x 5 m tank do not come to rest on the defaults: PoolBoilKnobs);
+// the 32k blob 1 s after its drop (the impact: the sleep's overhead).
 TEST(IpbfBench, Sleep32k) {
     JobSystem js4(4);
     struct Sc { const char* what; Solver warm; };
@@ -1542,11 +1543,16 @@ TEST(IpbfBench, Sleep32k) {
     blob.setJobs(&js4);
     for (int t = 0; t < 60; ++t) blob.step();
     blob.setJobs(nullptr);
-    Sc scs[3] = { { "pool 16x16x2 settled", pool(16, 16, 2.f) }, { "tank 10x10x5 settled", pool(10, 10, 5.f) },
+    Sc scs[3] = { { "pool 13x13x3 settled", pool(13, 13, 3.f) }, { "pool 8x8x3 settled", pool(8, 8, 3.f) },
                   { "blob 1 s after drop", blob } };
     struct V { const char* what; int mode, steps; bool walls; };
     const V vs[3] = { { "off (full solve)", 0, 0, true }, { "cell sleep, walls calm", 1, 30, true }, { "cell sleep, walls awake", 1, 30, false } };
     for (Sc& sc : scs) {
+        double v2 = 0;
+        for (const Vec3& v : sc.warm.velocities()) v2 += dot(v, v);
+        std::printf("[ ipbf sleep32k ] %-22s warm state: %d particles, rms speed %.4f m/s, max %.4f, %d asleep (%d deep)\n", sc.what,
+                    sc.warm.count(), std::sqrt(v2 / std::max(1, sc.warm.count())), MaxSpeed(sc.warm), sc.warm.sleeping(),
+                    sc.warm.deepSleeping());
         double best[3] = { 1e30, 1e30, 1e30 };
         StepProf bp[3];
         int asl[3] = {}, deep[3] = {};
