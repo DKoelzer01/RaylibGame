@@ -311,7 +311,7 @@ bool NetRead(NetReader& r, MsgTerrainEdit& m) {
     m.strength = r.f32();
     const uint64_t s = r.varu();
     m.session = (uint32_t)s; m.seq = r.u32();
-    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x1F) /* 16: a till (#1085, #1365) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
+    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x3F) /* 32: an unfill (#2789, #3010) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
     return Done(r);
 }
 
@@ -2125,9 +2125,9 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit tillBack;
     EXPECT_TRUE(RoundTrip(till, tillBack)) << "a till (flag 16, #1085) reaches the clients";
     EXPECT_EQ(tillBack.flags, 16);
-    MsgTerrainEdit all = till; all.flags = 1 | 2 | 4 | 8 | 16; all.hx = all.hy = all.hz = 0.5f; all.ax[0] = 1.0f; all.ay[1] = 1.0f;
+    MsgTerrainEdit all = till; all.flags = 1 | 2 | 4 | 8 | 16 | 32; all.hx = all.hy = all.hz = 0.5f; all.ax[0] = 1.0f; all.ay[1] = 1.0f;
     EXPECT_TRUE(RoundTrip(all, tillBack)) << "every edit flag at once";
-    MsgTerrainEdit beyond = till; beyond.flags = 32;
+    MsgTerrainEdit beyond = till; beyond.flags = 64;
     EXPECT_FALSE(RoundTrip(beyond, tillBack)) << "a flag nobody sends is still refused";
     MsgMachineAction fire; fire.body = 1; fire.plot = 3; fire.part = 0; fire.action = 10; fire.count = 1;
     MsgMachineAction fireBack;
@@ -2184,6 +2184,15 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     EXPECT_TRUE(RoundTrip(tradeBig, tradeBigBack)) << "the largest trade request reaches the host";
     EXPECT_EQ(tradeBigBack.reqId, 0xFFFFFFFFu); EXPECT_EQ(tradeBigBack.side, 1); EXPECT_EQ(tradeBigBack.item.size(), 64u);
     EXPECT_EQ(tradeBigBack.qty, 1000000); EXPECT_EQ(tradeBigBack.price, 1000000000);
+}
+
+TEST(NetProto, TerrainEditUnfillFlagRoundTrips) {
+    MsgTerrainEdit u; u.body = 1; u.center = { 10.0, 60000.0, -2.0 }; u.radius = 3.0f; u.flags = 32; u.session = 2; u.seq = 1; // (#3010) the host's unfill (flag 32, #2789)
+    MsgTerrainEdit uBack;
+    EXPECT_TRUE(RoundTrip(u, uBack)) << "the host's unfill edit (flag 32) reaches the clients";
+    EXPECT_EQ(uBack.flags, 32);
+    MsgTerrainEdit beyond = u; beyond.flags = 64;
+    EXPECT_FALSE(RoundTrip(beyond, uBack)) << "a flag nobody sends (64) is still refused";
 }
 
 TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its seat pose in the fly pose fields
