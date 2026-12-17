@@ -466,8 +466,9 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pvF & 2 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
-            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)wetOut * CbrtE4(wetOut) * 1000));
+        else if (pvF & 10 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
+            const int64_t R = pvF & 8 ? std::max<int64_t>(wetOut, e.head - e.bed) : wetOut;      // 8: the 2D column's depth
+            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)R * CbrtE4(R) * 1000));
             cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode

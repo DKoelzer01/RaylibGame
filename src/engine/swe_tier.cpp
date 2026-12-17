@@ -1258,34 +1258,40 @@ TEST(SweHybrid, SeamLakeHoldsLevel) {
 // Gate (#4176 S0, #4541): a lake whose level stands at a cell top (5.0 m: the top of layer 4 in 1 m cells), disturbed by
 // a 3 cm bump: the 2D head at the seam crosses the side ports' drowned threshold (2D head over the cell top, the cell
 // full to its suction limit) again and again. Switching there between the port's remembered free-surface inflow speed
-// and the drowned one (passFaces `port`) must not kick the box: its 1 s mean level follows the all-2D lake's (the
-// seiche itself moves the east half's mean ~3.6 mm) within 2 mm, and the max |vz| in the box changes by less than
-// 2 cm/s from one tick to the next. Before the momentum-consistent suction face (swe3d verticalAcc): box 37-63 mm off,
-// |vz| steps 0.07-0.5 m/s; after it 0.002 m/s with no blend at the threshold (a blend over a band under it was tried:
-// no change). Mass exact; the same hash on 1, 4 and 8 threads.
+// and the drowned one (passFaces `port`) must not kick the box. Before the momentum-consistent suction face (swe3d
+// verticalAcc) the box's 1 s mean stood 37-63 mm off the level and |vz| stepped 0.07-0.5 m/s per tick; after it 3.6 mm
+// (the seiche) and 0.002 m/s, with no blend at the threshold (a blend over a band under it was tried: no change).
+// The level is checked against the same lake all in 2D, in two ways that a kick fails and the seiche passes:
+// - the box's 1 s mean never stands further off the level than the all-2D lake's east half does, plus 2 mm (3.64 mm
+//   against the 2D's own 4.15 mm);
+// - the box's 20 s mean (about two seiche periods) follows the all-2D lake's within 2 mm.
+// Not the 1 s means one against the other: the 2D seiche runs as a sharp front (the east half's mean flips +3 -> -3 mm
+// within a second as it passes), the box's as a smoother wave arriving up to ~2 s apart, so second by second they
+// differ by up to 5.9 mm with no offset at all (the 20 s means agree within ~0.2 mm). |vz| in the box changes by less
+// than 2 cm/s from one tick to the next. Mass exact; the same hash on 1, 4 and 8 threads.
 TEST(SweHybrid, SeamPortToggle) {
     const SeamLakeResult r = SeamLake(30000, 120, nullptr, false, 5000000, true);
     const SeamLakeResult ref = SeamLake(30000, 120, nullptr, false, 5000000, true, true);
-    double off = 0;
-    for (size_t q = 0; q < r.series.size() && q < ref.series.size(); ++q)
+    const size_t n = std::min(r.series.size(), ref.series.size());
+    double off = 0, offAvg = 0;
+    for (size_t q = 0; q < n; ++q) {
         off = std::max(off, std::fabs(r.series[q] - ref.series[q]));
-    {   // TEMP diagnostic
-        const double lv = (5000000 + 30000 * 4.0 / 40) * 1e-6;
-        for (size_t q = 0; q < r.series.size() && q < ref.series.size(); ++q)
-            if (q < 40 || q % 10 == 0)
-                std::printf("  DIAG %3zu s: box %+.3f mm  2d %+.3f mm\n", q + 1, (r.series[q] - lv) * 1e3, (ref.series[q] - lv) * 1e3);
-        std::printf("  DIAG worstAvg box %.3f 2d %.3f late box %.3f 2d %.3f worstBox 2d %.3f\n", r.worstAvg * 1e3,
-                    ref.worstAvg * 1e3, r.lateAvg * 1e3, ref.lateAvg * 1e3, ref.worstBox * 1e3);
+        if (q + 1 < 20) continue;
+        double d = 0;
+        for (size_t w = q + 1 - 20; w <= q; ++w) d += r.series[w] - ref.series[w];
+        offAvg = std::max(offAvg, std::fabs(d / 20));
     }
-    std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off the all-2D lake's by at most %.3f "
-                "mm (off the lake's level %.3f mm, the all-2D lake's own %.3f mm), max |vz| %.4f m/s, worst tick-to-tick "
-                "change of |vz| %.4f m/s, %d crossings of the cell top\n", off * 1e3, r.worstBox * 1e3, ref.worstBox * 1e3,
-                r.vz, r.vzStep, r.crossings);
+    std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off the lake's level by at most %.3f mm "
+                "(the all-2D lake's own %.3f mm; 1 s means one against the other %.3f mm), 20 s mean off the all-2D lake's "
+                "%.3f mm, max |vz| %.4f m/s, worst tick-to-tick change of |vz| %.4f m/s, %d crossings of the cell top\n",
+                r.worstBox * 1e3, ref.worstBox * 1e3, off * 1e3, offAvg * 1e3, r.vz, r.vzStep, r.crossings);
     EXPECT_TRUE(r.held);
     EXPECT_TRUE(ref.held) << "the reference stays 2D";
     EXPECT_EQ(r.series.size(), ref.series.size());
     EXPECT_EQ(r.mass, 0);
-    EXPECT_LT(off, 0.002) << "the box's level follows the all-2D lake's within 2 mm (the seiche itself moves ~3 mm)";
+    EXPECT_GT(ref.worstBox, 0.001) << "the reference moves: the all-2D seiche";
+    EXPECT_LT(r.worstBox, ref.worstBox + 0.002) << "the box's 1 s mean stays within the all-2D seiche's swing plus 2 mm";
+    EXPECT_LT(offAvg, 0.002) << "the box's 20 s mean follows the all-2D lake's within 2 mm";
     EXPECT_LT(r.vzStep, 0.02) << "no kick: |vz| steps under 2 cm/s per tick";
     JobSystem js4(4), js8(8);
     const uint64_t h1 = SeamLake(30000, 20, nullptr, false, 5000000).hash;
