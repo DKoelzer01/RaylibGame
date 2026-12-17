@@ -1464,6 +1464,32 @@ TEST(IpbfSleep, ThresholdStudy) {
         }
 }
 
+// (2.8a) Report only: a wide pool on the defaults (full solve) is it at rest? max / rms speed, particles over 0.1 m/s and
+// where the fastest is, per second
+TEST(IpbfSleep, WidePoolRestDiag) {
+    JobSystem js4(4);
+    const int dims[2][3] = { { 8, 8, 2 }, { 6, 6, 3 } };
+    for (const auto& d : dims) {
+        Solver s(Tank(d[0], d[1], d[2] + 1));
+        s.setJobs(&js4);
+        Fill(s, 0, (float)d[0], 0, (float)d[1], 0, (float)d[2]);
+        for (int t = 1; t <= 480; ++t) {
+            s.step();
+            if (t % 60) continue;
+            double v2 = 0;
+            int over = 0, f = 0;
+            for (int i = 0; i < s.count(); ++i) {
+                const float q = dot(s.velocities()[i], s.velocities()[i]);
+                v2 += q; over += q > 0.01f;
+                if (q > dot(s.velocities()[f], s.velocities()[f])) f = i;
+            }
+            const Vec3 p = s.positions()[f];
+            std::printf("[ ipbf pool diag ] %dx%dx%d t %d s: max %.3f rms %.4f m/s, %d over 0.1 m/s, fastest at (%.2f %.2f %.2f), "
+                        "mean z %.4f\n", d[0], d[1], d[2], t / 60, MaxSpeed(s), std::sqrt(v2 / s.count()), over, p.x, p.y, p.z, MeanZ(s));
+        }
+    }
+}
+
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
 // are relative only). Scenes: a 16 x 16 m pool 2 m deep (32,768 particles) and a 10 x 10 m tank 5 m deep (32,000), each
