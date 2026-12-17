@@ -90,19 +90,20 @@ DVec3 Star_SunDirection(double t) { return Star_LightDirection({ 0.0, 0.0, 0.0 }
 #include "unit_helpers.h"
 
 TEST(StarMath, SunDirectionTurnsThroughTheYear) {
-    Star_Configure(1.0e6, 1.0, 2.0e8, 86400.0);
+    Star_Configure(1.0e6, 1.0, 2.0e8, 345600.0);
     EXPECT_NEAR(Star_SunDirection(0.0).x, 1.0, 1e-12);                  // today's start direction
-    EXPECT_NEAR(Star_SunDirection(86400.0 / 4.0).z, 1.0, 1e-12);        // a quarter year on
-    EXPECT_NEAR(Star_SunDirection(86400.0 / 2.0).x, -1.0, 1e-12);
-    EXPECT_NEAR(Star_SunDirection(86400.0).x, 1.0, 1e-9);               // the year closes
+    EXPECT_NEAR(Star_SunDirection(345600.0 / 4.0).z, 1.0, 1e-12);        // a quarter year on
+    EXPECT_NEAR(Star_SunDirection(345600.0 / 2.0).x, -1.0, 1e-12);
+    EXPECT_NEAR(Star_SunDirection(345600.0).x, 1.0, 1e-9);               // the year closes
     EXPECT_NEAR(Star_SunDirection(12345.0).length(), 1.0, 1e-12);
     Star_Clear();
     EXPECT_FALSE(Star_Active());
 }
 
 TEST(StarMath, TerraYearClosesAndMatchesGM) {
-    const double year = Star_YearSeconds(24.0, 3600.0); // Plan 13: ~24 game days of one hour
-    EXPECT_DOUBLE_EQ(year, 86400.0);
+    const double year = Star_YearSeconds(96.0, 3600.0); // #3328: 96 game days of one hour, four 24-day seasons
+    EXPECT_DOUBLE_EQ(year, 345600.0);
+    EXPECT_DOUBLE_EQ(year / 4.0, 24.0 * 3600.0); // one season is 24 days
     StarOrbit o{ 4.0e9, year, 0.3 };
     const DVec3 p0 = Star_OrbitPosition(o, 0.0), p1 = Star_OrbitPosition(o, year);
     EXPECT_LT((p1 - p0).length(), 1e-3) << "the orbit closes after one year";
