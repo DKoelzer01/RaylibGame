@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -1468,33 +1469,8 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
 // (2 m deep) boil (rms 0.27-0.48 m/s throughout, 85-99% of the particles over 10 cm/s), and so do 10x10x5 (0.56 m/s from
 // 4 s), 13x13x3 (0.44 m/s at 5 s) and 8x8x8 (1.09 m/s at 5 s). The legacy config and the pass h resting preset bring
 // 8x8x2 to rest (1.6 / 0.7 cm/s rms at 8 s). The sleep cannot help where the full solve never rests (nothing is calm).
-// (2.8a finding) Report only: which default knob keeps a 2 m deep pool from resting (4x4x2 and 4x4x5, 8 s, 4 threads)
-TEST(IpbfSleep, PoolBoilKnobs) {
-    JobSystem js4(4);
-    struct K { const char* what; void (*set)(SolverConfig&); };
-    const K ks[] = { { "defaults", [](SolverConfig&) {} }, { "blend off", [](SolverConfig& c) { c.blendRate = 0.f; } },
-                     { "xsphMode 0", [](SolverConfig& c) { c.xsphMode = 0; } }, { "laneSum 0", [](SolverConfig& c) { c.laneSum = 0; } },
-                     { "xsph 0 + lanes 0", [](SolverConfig& c) { c.xsphMode = 0; c.laneSum = 0; } },
-                     { "legacy", [](SolverConfig& c) { c = LegacyConfig(); } } };
-    for (int depth : { 2, 5 })
-        for (const K& k : ks) {
-            SolverConfig c;
-            k.set(c);
-            Solver s(Tank(4, 4, depth + 1), c);
-            s.setJobs(&js4);
-            Fill(s, 0, 4, 0, 4, 0, (float)depth);
-            float rms[4] = {};
-            for (int t = 1; t <= 480; ++t) {
-                s.step();
-                if (t % 120) continue;
-                double v2 = 0;
-                for (const Vec3& v : s.velocities()) v2 += dot(v, v);
-                rms[t / 120 - 1] = (float)std::sqrt(v2 / s.count());
-            }
-            std::printf("[ ipbf boil ] 4x4x%d %-18s rms speed at 2/4/6/8 s: %.4f %.4f %.4f %.4f m/s; max at 8 s %.3f\n", depth, k.what,
-                        rms[0], rms[1], rms[2], rms[3], MaxSpeed(s));
-        }
-}
+// (2.8a finding) IpbfSleep.PoolBoilKnobs (which default knob keeps a 2 m deep pool from resting; report only, no gate)
+// ran on a173815f and was then dropped from the suite (CI runs game_tests unfiltered).
 
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
@@ -1891,13 +1867,17 @@ TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, {
 // (pass 4) The plan's 32k drop test through its settle phase (MakeBlob32k: a 10 x 10 x 5 m block seeded at rest 1 m over
 // the floor of a 20 x 20 m tank), defaults against defaults + sleep, stepped in lockstep on 4 threads for 30 s. Per second:
 // ms/step of each, the sleepers, the max speed. Report only (-O1 ratios), plus the exact count.
+// CI runs game_tests unfiltered, so by default only the first 5 s (the impact) run; the 30 s figures above were measured
+// with RAYLIBGAME_IPBF_DROP_SECONDS=30 (any 1-60).
 TEST(IpbfBench, SleepDrop32k) {
+    int secs = 5;
+    if (const char* e = std::getenv("RAYLIBGAME_IPBF_DROP_SECONDS")) secs = std::clamp(std::atoi(e), 1, 60);
     JobSystem js4(4);
     Solver off = MakeBlob32k(), on = MakeBlob32k(CellSleep());
     off.setJobs(&js4);
     on.setJobs(&js4);
     double totOff = 0, totOn = 0;
-    for (int sec = 1; sec <= 30; ++sec) {
+    for (int sec = 1; sec <= secs; ++sec) {
         StepProf po, pn;
         off.setProf(&po);
         on.setProf(&pn);
@@ -1911,6 +1891,6 @@ TEST(IpbfBench, SleepDrop32k) {
                     on.deepSleeping(), MaxSpeed(off), MaxSpeed(on), MeanZ(off), MeanZ(on));
         EXPECT_EQ(on.added() - on.removed(), (int64_t)on.count());
     }
-    std::printf("[ ipbf sleepdrop ] 30 s total: off %.0f ms, sleep %.0f ms (x%.2f)\n", totOff, totOn, totOff / totOn);
+    std::printf("[ ipbf sleepdrop ] %d s total: off %.0f ms, sleep %.0f ms (x%.2f)\n", secs, totOff, totOn, totOff / totOn);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
