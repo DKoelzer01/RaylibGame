@@ -56,6 +56,10 @@ struct GameSettings {
     bool reduceFlashing = false;    // (#1162) lightning: a soft single glow, about a third as bright, no flicker
     int colorVision = 0;            // (#1432) 0 normal, 1 red-green, 2 blue-yellow: the colours that carry a meaning (uipalette.h)
     float uiScale = 0.0f;            // (#821) the interface size: 0 auto (by the screen's height), else 0.75-1.5
+    bool showHotbar = true;   // (#575) HUD widget toggles: all four default on
+    bool showVitals = true;
+    bool showMinimap = true;
+    bool showToasts = true;
     float tabWin[4] = { 0.15f, 0.15f, 0.7f, 0.7f }; // (#1080) the Tab window: x, y, width, height as fractions of the screen
     int keyHints = 0;                // (#827) the key hints line: 0 auto (fades after the first 2 hours played), 1 always, 2 off
     float xpRate = 1.0f;              // (#883) the last New World screen's skill XP rate (the next one's default)
