@@ -276,7 +276,7 @@ private:
 inline void ApplyDampingTrio(SolverConfig& c) { c.xsph = 1.0f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; }
 // (plan 2.8a) the sleeping-interior preset on top of a config (off by default: SolverConfig::sleepMode)
 inline void ApplyCellSleep(SolverConfig& c, bool walls = true) {
-    c.sleepMode = 1; c.sleepSteps = 30; c.sleepV = 0.03f; c.wakeV = 0.08f; c.sleepWalls = walls;
+    c.sleepMode = 1; c.sleepSteps = 30; c.sleepV = 0.05f; c.wakeV = 0.15f; c.sleepWalls = walls;
 }
 
 // (pass k) the 32k cost scene: a 10 x 10 x 5 m block (500 m^3, 32,000 particles) seeded at rest 1 m above the floor of a

@@ -1468,14 +1468,18 @@ TEST(IpbfSleep, ThresholdStudy) {
 // where the fastest is, per second
 TEST(IpbfSleep, WidePoolRestDiag) {
     JobSystem js4(4);
-    const int dims[2][3] = { { 8, 8, 2 }, { 6, 6, 3 } };
-    for (const auto& d : dims) {
-        Solver s(Tank(d[0], d[1], d[2] + 1));
+    struct D { int nx, ny, depth; int cfg; }; // cfg 0 defaults, 1 legacy (no blend), 2 the pass h resting preset, 3 defaults + cell sleep
+    const D ds[] = { { 8, 8, 2, 0 }, { 8, 8, 2, 1 }, { 8, 8, 2, 2 }, { 8, 8, 2, 3 }, { 4, 4, 2, 0 }, { 8, 8, 3, 0 },
+                     { 10, 10, 5, 0 }, { 16, 16, 2, 0 } };
+    const char* names[4] = { "defaults", "legacy", "resting preset", "cell sleep" };
+    for (const D& d : ds) {
+        SolverConfig c = d.cfg == 1 ? LegacyConfig() : d.cfg == 2 ? RestingPreset() : d.cfg == 3 ? CellSleep() : SolverConfig{};
+        Solver s(Tank(d.nx, d.ny, d.depth + 1), c);
         s.setJobs(&js4);
-        Fill(s, 0, (float)d[0], 0, (float)d[1], 0, (float)d[2]);
+        Fill(s, 0, (float)d.nx, 0, (float)d.ny, 0, (float)d.depth);
         for (int t = 1; t <= 480; ++t) {
             s.step();
-            if (t % 60) continue;
+            if (t % 120) continue;
             double v2 = 0;
             int over = 0, f = 0;
             for (int i = 0; i < s.count(); ++i) {
@@ -1484,8 +1488,9 @@ TEST(IpbfSleep, WidePoolRestDiag) {
                 if (q > dot(s.velocities()[f], s.velocities()[f])) f = i;
             }
             const Vec3 p = s.positions()[f];
-            std::printf("[ ipbf pool diag ] %dx%dx%d t %d s: max %.3f rms %.4f m/s, %d over 0.1 m/s, fastest at (%.2f %.2f %.2f), "
-                        "mean z %.4f\n", d[0], d[1], d[2], t / 60, MaxSpeed(s), std::sqrt(v2 / s.count()), over, p.x, p.y, p.z, MeanZ(s));
+            std::printf("[ ipbf pool diag ] %2dx%2dx%d %-14s t %d s: max %.3f rms %.4f m/s, %5d of %5d over 0.1 m/s, fastest at "
+                        "(%.2f %.2f %.2f), mean z %.4f, asleep %d\n", d.nx, d.ny, d.depth, names[d.cfg], t / 60, MaxSpeed(s),
+                        std::sqrt(v2 / s.count()), over, s.count(), p.x, p.y, p.z, MeanZ(s), s.sleeping());
         }
     }
 }
