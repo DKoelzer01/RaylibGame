@@ -1,6 +1,6 @@
 ---
 id: terrain.recipe-carved-crater
-title: A dug crater: a blast-shaped hole via one carved TerrainEdit
+title: "A dug crater: a blast-shaped hole via one carved TerrainEdit"
 kind: recipe
 area: terrain
 topics: [terrain-edits, meteor-impact]
