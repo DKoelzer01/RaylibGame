@@ -288,6 +288,8 @@ namespace Fluid {
         double awakeMean = 0.0;                    // awake bricks per tick, mean
         double volumeStart = 0.0, volumeEnd = 0.0; // m^3: first repeat's start, last repeat's end
         bool massOk = false;                       // every repeat ended with its own start's water
+        long long unitsStart = 0, unitsEnd = 0;    // exact fill units: first repeat's start, last repeat's end (#4166)
+        long long firstChangedTick = -1;           // 0-based tick where the total first moved (!steady only); -1 = never (#4166)
     };
     SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures = 0, bool steady = false);
 

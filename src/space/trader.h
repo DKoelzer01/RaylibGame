@@ -47,6 +47,14 @@ struct TraderTradeResult {
     int64_t price = 0;
     int64_t qty = 0;
 };
+// (#4032) One deal of an accepted trade. side "sell": the trader sells (the player pays price*qty copper,
+// gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
+// price*qty copper, stock += qty).
+struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
+// (#4032) Every deal-level check Trader_ApplyTrade makes, in one place, with no mutation. Same reasons,
+// in the same order, with the same strings as the checks they replace. A null pointer skips that check.
+TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDeal& deal,
+                                      const std::map<std::string, int64_t>* playerItems, int64_t* playerCopper);
 // Parses replyText (3-line trade text) via Ai_ParseTradeText ("llm/aischema.h"), applies the deal:
 // sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
