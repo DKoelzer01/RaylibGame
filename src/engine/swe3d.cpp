@@ -465,7 +465,7 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pt.dir != PortDir::Down && cIn > 0) {
+        else if (false && pt.dir != PortDir::Down && cIn > 0) {   // PROBE A/B: no advection
             // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
             // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
             // the water coming at the box: the 2D column's (on its far face; its face on the seam is the box's) plus
