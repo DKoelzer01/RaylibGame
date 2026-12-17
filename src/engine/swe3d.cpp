@@ -467,9 +467,19 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pvF & 16 && pt.dir != PortDir::Down && cIn > 0) {   // PROBE: the memory advected from the 2D column
+        else if (pvF & 48 && pt.dir != PortDir::Down && cIn > 0) {   // PROBE: the memory advected from the 2D column
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
-            const int64_t v2 = (int64_t)s * e.vel[a];
+            int64_t v2 = (int64_t)s * e.vel[a];
+            if (pvF & 32 && fcell > 0) {        // 32: the box column's shear profile about the 2D mean
+                const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
+                i128 sp = 0; int64_t sf = 0;
+                for (int kk = 0; kk < cfg.nz; ++kk) {
+                    const size_t q = c0 + (size_t)kk * lay;
+                    if (sol[q] || f[q] <= 0) continue;
+                    sp += p[a][q]; sf += f[q];
+                }
+                if (sf > 0) v2 += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+            }
             cIn = (int64_t)(((i128)cIn * D + L * v2) / (D + L));
         }
         else if (pvF & 10 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
