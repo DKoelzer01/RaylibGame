@@ -454,6 +454,9 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
 
 } // namespace
 
+// Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
+void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+
 // --- public API -----------------------------------------------------------------------
 
 LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
@@ -892,9 +895,6 @@ bool WarmUpModelLoaded() {
     return false;
 }
 } // namespace
-
-// Clear the process-wide engine-model cache between tests.
-void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 
 // #3598: the pool is opt-in, so an unset or any value other than "1" leaves every run on the serial path.
 TEST(Llm, EnginePoolSwitchDefaultsOffUnlessOne) {
