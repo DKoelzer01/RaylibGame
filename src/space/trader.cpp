@@ -1028,7 +1028,7 @@ TEST(TraderDeal, ValidateMatchesApplyTradeOnEveryRefusal) {
         { "offer warm\nToo many eggs.\nsell egg 40 120\n", "sell", "egg", 40, 120, 1000, { {"egg", 0} }, "not enough stock" },
         { "offer warm\nEggs cost more.\nsell egg 1 300\n", "sell", "egg", 1, 300, 1000, { {"egg", 0} }, "price outside band" },
         { "offer warm\nEggs cost less.\nsell egg 1 30\n", "sell", "egg", 1, 30, 1000, { {"egg", 0} }, "price outside band" },
-        { "counter wry\nNo shears.\nbuy shears 5 180\n", "buy", "shears", 5, 180, 1000, {}, "item not in stock" },
+        { "counter wry\nNo shears.\nbuy shears 5 180\n", "buy", "shears", 5, 180, 1000, {}, "player lacks item" },
         { "counter wry\nEggs cost more.\nbuy egg 3 300\n", "buy", "egg", 3, 300, 0, { {"egg", 5} }, "price outside band" },
         { "offer warm\nOnly a few.\nsell egg 2 120\n", "sell", "egg", 2, 120, 100, { {"egg", 0} }, "not enough copper" },
         { "offer warm\nNo grain.\nsell grain 1 10\n", "sell", "grain", 1, 10, 1000, { {"egg", 0} }, "item not in stock" },
