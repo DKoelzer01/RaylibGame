@@ -1,6 +1,6 @@
 ---
 id: terrain.contract-cutloose
-title: CutLoose_AfterCarve: flood-box geometry, caps, caller contract
+title: "CutLoose_AfterCarve: flood-box geometry, caps, caller contract"
 kind: contract
 area: terrain
 topics: [terrain-edit, voxels]
