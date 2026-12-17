@@ -69,6 +69,12 @@ on:
         default: "0"
         type: choice
         options: ["0", "1"]
+      planted:
+        description: "Also run the planted-failure check with tier=full (the weekly run does, #3715)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -681,6 +687,14 @@ jobs:
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
+        timeout-minutes: 20 # backstop only
+        run: |
+          set -o pipefail
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -719,6 +733,7 @@ jobs:
             ${{ env.RUN }}/scenarios-*.log
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
+            ${{ env.RUN }}/planted.log
           retention-days: 7
           if-no-files-found: ignore
       # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the
