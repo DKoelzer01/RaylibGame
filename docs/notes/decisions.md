@@ -1692,3 +1692,17 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tasks wait for the lane (user, 2026-12-16 ~19:25Z).
 - Local workers can always request review subagents for their batches, whatever the weekly spend brake says, until
   the tokens actually run out. Claude topic lanes stay under the hold (user, 2026-12-16 19:35Z).
+
+## Water option 3: authoritative coarse water + client-side particle detail (user, 2026-12-17, #4210; design note `docs/notes/water-option3-client-particles.md`, PR #4686)
+- **Direction:** the S0 hybrid (2D shallow water + S0 3D cells) stays the authoritative water: deterministic
+  lockstep, all mass, all gameplay. IPBF particles become a client-side, non-authoritative detail layer, seeded
+  from and anchored to the coarse surface, holding no authoritative mass, with a per-machine particle budget.
+- **Gameplay split, variant B:** the coarse layer decides everything lasting and shared: the factory, the
+  submerged state (drowning, swimming, damage), carried items and creatures, flooding. Particles add only bounded
+  local feel forces on the client's own player (splash push, drag, waterfall shove, buoyancy wobble), each
+  capped so host corrections stay invisible. Variant A (movement and drowning read the local particles) is rejected.
+- **Hash rule:** the 12-15 requirement that IPBF hashes match across machines is superseded for the
+  non-authoritative particle layer only. It applies again if particles ever gain authority. The 12-12 lockstep
+  rules and the 12-13 seam gates still bind the coarse layer unchanged.
+- **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
+  thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
