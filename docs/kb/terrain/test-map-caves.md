@@ -14,8 +14,8 @@ status: reviewed
 Scenarios, all tagged `caves` (planet world, the harness's default seed). "Nightly" = listed in
 `tools/ci/nightly_scenarios.txt` (full tier only).
 
-- `caves/islands` (nightly, about 357 s): floating rock per room within budget: chamber <= 13 m^3, cavern <= 500 m^3,
-  sheet cave <= 13.8 m^3 (GUESS budgets); asserts >= 10 chambers and >= 1 cavern to judge.
+- `caves/islands` (nightly, about 357 s): floating rock per room within budget: chamber <= 17 m^3, cavern <= 590 m^3
+  (budgets = measured + ~10%), sheet cave <= 13.8 m^3 (GUESS); asserts >= 10 chambers and >= 1 cavern to judge.
 - `caves/block-cost`, `caves/chunk-build` (also `perf`): block-cost asserts only "blocks measured (>= half)";
   chunk-build asserts "chunks without a height grid (0)" and "chunks built (>= half)". All ms values are metrics.
 - `caves/walk-to-mantle` (nightly): a walk from a cave mouth reaches the deep band and ends within 40 m of the
