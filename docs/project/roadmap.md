@@ -36,9 +36,9 @@ Milestones M1a (tier 0 scripted on the runner), M1b (tier 0 with the local model
 - Studies, all Backlog: #3074 (a local LLM as the slow intent layer for NPCs), #3075 (trained neural policies as the
   creature behaviour backbone), #3087 (fine-tune a small game-specific model), #3089 (creature mind stack, tracking).
 
-**Plan 11 body frames, #667** (In progress, XL; P1 since 2026-11-27). Frames are still off by default on staging
-(`RAYLIBGAME_FRAMES=1` turns them on, src/engine/frames.cpp). F8a (default on) was approved 2026-11-27 and waits for the
-coordinator's go after a playtest build (water.state, 2026-12-04). #2113 (F8b: delete the pre-frames paths) In progress;
+**Plan 11 body frames, #667** (In progress, XL; P1 since 2026-11-27). Frames are on by default since
+F8a (#2114, approved 2026-11-27); `RAYLIBGAME_FRAMES=0` turns them off (src/engine/frames.cpp). F8a must not reach
+develop until the user has played with it. #2113 (F8b: delete the pre-frames paths) In progress;
 #1412 (F4 cameras) and #1703 (rendering track, Lighting) open. Space steps 6-11 wait on frames.
 
 **Surface terrain, #2516** (one cohesive model for cliffs, overhangs, rivers, lakes and waterfalls; In progress).

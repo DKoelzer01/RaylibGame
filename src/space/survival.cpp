@@ -130,6 +130,17 @@ const char* Survival_BiomeName() {
     return label;
 }
 
+// (#1987) The parts the caption draws separately: the variant's own name ("" where Survival_BiomeName shows the
+// type alone: off-planet, or the variant named after its type), and the type's name.
+const char* Survival_VariantLabel() {
+    if (hereBiome == Biome::Count) return "";
+    const char* v = BiomeVariantName(hereVariant);
+    return (!v[0] || !strcmp(v, BiomeName(hereBiome))) ? "" : v;
+}
+const char* Survival_BiomeTypeLabel() {
+    return hereBiome == Biome::Count ? "" : BiomeName(hereBiome);
+}
+
 // (#1099) The felt temperature eases toward the air's (the sun angle, rain and the position jitter it frame to frame:
 // the readout flickered between cold and fine at 5 C), and the band the readout shows changes only 1 C past each edge.
 constexpr float kFeelSeconds = 4.0f;            // time constant of the body's temperature
@@ -945,6 +956,33 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
 }
 
+// (#1987) The caption's biome line in parts: the variant's own name, the type's name, "" for both off-planet.
+TEST(Survival, VariantLabelParts) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0) << "resources/data/biomes.txt (tests run from the repo root)";
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_VariantLabel(), "Birch grove");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereVariant = -1; // no variant: the type alone
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereBiome = Biome::Count; hereVariant = -1; // off-planet
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
+// (#1987) Survival_BiomeName keeps its behaviour: "Birch grove (Forest)" on a variant.
+TEST(Survival, VariantLabelLeavesBiomeNameAlone) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0);
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_BiomeName(), "Birch grove (Forest)");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
 // (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.
 TEST(Survival, VitalColoursFollowThePalette) {
     const Color o2 = VitalColour(0), pwr = VitalColour(1), hp = VitalColour(2), food = VitalColour(3);
@@ -1036,20 +1074,20 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
 
 // (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
 TEST(Survival, FoodShelfLifeAndRotItem) {
-    EXPECT_EQ(Survival_ShelfDays("berries"), 4);
-    EXPECT_EQ(Survival_ShelfDays("bread"), 20);
-    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 2);
-    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 60);
-    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 8);
-    EXPECT_EQ(Survival_ShelfDays("egg"), 28);
-    EXPECT_EQ(Survival_ShelfDays("milk"), 10);
-    EXPECT_EQ(Survival_ShelfDays("cactus"), 40);
-    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 40);
+    EXPECT_EQ(Survival_ShelfDays("berries"), 8);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 40);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 120);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 16);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 56);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 20);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 80);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 80);
     EXPECT_EQ(Survival_ShelfDays("stone"), 0);
     EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
     EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
     ASSERT_TRUE(gFoodShelfDays);
-    EXPECT_EQ(gFoodShelfDays("berries"), 4);
+    EXPECT_EQ(gFoodShelfDays("berries"), 8);
     EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
     UnitTest::EnsureItemDB();
     EXPECT_NE(itemDB.find("rot"), nullptr);

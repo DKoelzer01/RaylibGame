@@ -53,6 +53,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
 #include "gamesave.h"
@@ -407,9 +408,10 @@ struct PlayerGrid : SlotGrid {
             const bool fractions = container.type == PartType::Chest && !MachineAct_Remote();
             const int n = (int)(amount / 100), frac = fractions ? (int)(amount % 100) : 0;
             if (n <= 0 && frac <= 0) return;
+            const int64_t fr = c.freshLeft; // (#3802) capture before the slot mutates
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
-            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac);
+            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac, {}, fr);
             Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
             return;
         }
@@ -488,6 +490,7 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (s.empty()) return;
         const int have = (int)(s.centi / 100);
+        MagicDiscovery_TookCircle(n > 0 ? std::min(n, have) : have); // (#3771) hand-taken circle output
         const float strain = Transmute_HandStrain(s.id, n > 0 ? std::min(n, have) : have);
         if (strain <= 0.0f) return;
         MagicPlayerState& me = LocalSession().magic;
@@ -1443,7 +1446,9 @@ static void DrawContainer() {
             bool bound = false;
             for (int s = 0; s < 10; ++s) bound = bound || Hotbar_Slot(s) == kv.first;
             if (chest && bound) continue; // keep what's on the hotbar
-            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second); ++kinds; }
+            int64_t fr = -1, wsum = 0; // (#3802) the cells' freshness, averaged by amount (never the younger cell's)
+            for (const InvSlot& s : inventory.grid()) if (s.id == kv.first && s.freshLeft >= 0) { const int64_t amt = std::max<int64_t>(1, s.centi); fr = fr < 0 ? s.freshLeft : (fr * wsum + s.freshLeft * amt) / (wsum + amt); wsum += amt; }
+            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second, false, 0, {}, fr); ++kinds; }
         }
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
     }
@@ -1746,13 +1751,13 @@ static void DrawSkills() {
                 ImGui::TextDisabled("%s", p.text.c_str());
                 ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
                 ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
-                if (canLearn) ImGui::TextColored(ImVec4(0.9f, 0.7f, 0.25f, 1.0f), "Click to learn a rank");
+                if (canLearn) ImGui::TextColored(UiWarn(), "Click to learn a rank");
                 if (!p.needs.empty()) {
                     std::string n;
                     for (const std::string& q : p.needs) { const PerkDef* qd = Skills_FindPerk(q); n += (n.empty() ? "" : ", ") + (qd ? qd->name : q); }
                     ImGui::TextDisabled("Needs %s", n.c_str());
                 }
-                if (!canLearn && !full) ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.4f, 1.0f), "%s", why.c_str());
+                if (!canLearn && !full) ImGui::TextColored(UiWarn(), "%s", why.c_str());
                 ImGui::EndTooltip();
             }
             if (clicked && canLearn) { if (gSkillSpendRequest) gSkillSpendRequest(p.id); else Skills_Buy(st, p.id); } // (#920: joined, the server decides)
@@ -1922,7 +1927,7 @@ static void DrawTeam() {
     bool youOwn = false;
     for (const auto& m : t.members) youOwn = youOwn || (m.you && m.owner);
     if (!t.invite.empty()) { // an invite waiting
-        ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
+        ImGui::TextColored(UiGood(), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
                            ? "Joining adds your quest progress to the team's."
                            : "Joining shares that team's quest progress; your current team keeps its own.");
         if (ImGui::Button("Accept")) say("/team accept");
@@ -1982,7 +1987,7 @@ static void DrawTeam() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%.0f m across", 2.0f * cv.radius);
                 ImGui::TableNextColumn();
-                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "lets you in"); else ImGui::TextDisabled("closed to you"); }
+                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(UiGood(), "lets you in"); else ImGui::TextDisabled("closed to you"); }
             }
         ImGui::EndTable();
     }
@@ -2678,9 +2683,22 @@ void GameUI_DrawHUD(Scene& world) {
         }
         const char* mode = player.flyMode && terrainTool.creative ? "FLY (F)" : player.grounded ? "WALK" : player.hovering ? "HOVER (H)" : player.gravity >= 0.5f ? "AIR" : "SPACE"; // (#932: fly is creative only)
         line(TextFormat("%s   g %.1f   %.1f m/s", mode, player.gravity, Vector3Length(player.groundVelocity(world))), RAYWHITE);
-        const char* biome = Survival_BiomeName();
-        const bool weather = Weather_Here().kind != WeatherKind::Clear && biome[0];
-        if (biome[0]) { line(weather ? TextFormat("%s   %s", biome, Weather_Name(Weather_Here().kind)) : biome, Fade(RAYWHITE, 0.8f)); }
+        // (#1987) The variant's name at the caption size, its type in parentheses in smaller text behind it; the
+        // weather, when it is on, gets its own line.
+        const char* variant = Survival_VariantLabel();
+        const char* btype = Survival_BiomeTypeLabel();
+        const bool weather = Weather_Here().kind != WeatherKind::Clear && (variant[0] || btype[0]);
+        if (variant[0] && btype[0]) {
+            const int sfs = (int)(12 * GameUI_HudScale());
+            const std::string paren = std::string(" (") + btype + ")";
+            const int vw = MeasureText(variant, lfs), x = w - 20 - vw - 6 - MeasureText(paren.c_str(), sfs);
+            DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
+            DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
+            ly += lfs + 4;
+            if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f)); // (own line only beside a variant)
+        } else if (btype[0]) { // no variant: the type and the weather share the line, as before
+            line(weather ? TextFormat("%s   %s", btype, Weather_Name(Weather_Here().kind)) : btype, Fade(RAYWHITE, 0.8f));
+        }
         if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
             const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
             const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
@@ -2793,6 +2811,24 @@ TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
     EXPECT_FLOAT_EQ(UiGood().y, 228.0f / 255.0f);
     EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
     UiPalette_Set(ColorVision::Normal);
+}
+
+TEST(GameUiPalette, StatusHelpersFollowTheMode) {
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().y, 180.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().z, 233.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 240.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().y, 228.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().z, 66.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 213.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().y, 94.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().z, 0.0f);
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_FLOAT_EQ(UiGood().x, 0.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 255.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal); // restore the default mode
 }
 
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {

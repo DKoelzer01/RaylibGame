@@ -1033,7 +1033,8 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
                 else biome = f.biomeAt(dir, e);
             }
             const BiomeFlora flora = FloraOf(biome, vdef);
-            const float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes, pStone = pStoneBase * flora.stones;
+            float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes; const float pStone = pStoneBase * flora.stones;
+            if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; } // #1936: scale trees and bushes down so stones keep their share
             if (st) { st->pTree += pTree; st->pBush += pBush; st->pStone += pStone; st->variant = plantVariant; }
             const bool tree = roll < pTree;
             const bool stone = !tree && roll >= pTree + pBush && roll < pTree + pBush + pStone;
@@ -1795,16 +1796,21 @@ void TreeSystem::remove(uint64_t id, double when) {
     auto it = tiles.find(TileOfPlant(id));
     if (it == tiles.end()) return;
     TreeTile& t = it->second;
-    for (uint16_t v : t.draw->meshes) // by mesh (#1995)
-        for (size_t k = 0; k < t.draw->ids[v].size(); ++k)
-            if (t.draw->ids[v][k] == id) {
-                // A new copy (#2133): a batch sort on a job may be reading the old one.
-                auto copy = std::make_shared<TreeTileInstances>(*t.draw);
-                copy->ids[v].erase(copy->ids[v].begin() + k);
-                copy->inst[v].erase(copy->inst[v].begin() + k * 8, copy->inst[v].begin() + k * 8 + 8);
-                t.draw = std::move(copy);
-                break;
-            }
+    // (#3470) The loops read `cur`, not t.draw: replacing t.draw may free the old instances (no batch holds this tile), and
+    // the outer loop went on reading their mesh list. An id is in one mesh only, so both loops end at the first hit.
+    const auto cur = t.draw;
+    [&] {
+        for (uint16_t v : cur->meshes) // by mesh (#1995)
+            for (size_t k = 0; k < cur->ids[v].size(); ++k)
+                if (cur->ids[v][k] == id) {
+                    // A new copy (#2133): a batch sort on a job may be reading the old one.
+                    auto copy = std::make_shared<TreeTileInstances>(*cur);
+                    copy->ids[v].erase(copy->ids[v].begin() + k);
+                    copy->inst[v].erase(copy->inst[v].begin() + k * 8, copy->inst[v].begin() + k * 8 + 8);
+                    t.draw = std::move(copy);
+                    return;
+                }
+    }();
     t.plants.erase(std::remove_if(t.plants.begin(), t.plants.end(), [id](const Plant& p) { return p.id == id; }), t.plants.end());
     t.trunks.clear();
     for (const Plant& p : t.plants) if (p.tree()) t.trunks.push_back({ p.base, p.up, p.height, p.radius });

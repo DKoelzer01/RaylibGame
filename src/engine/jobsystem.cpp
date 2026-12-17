@@ -101,6 +101,7 @@ void JobSystem::workerLoop() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <chrono>
+#include <string>
 
 // (#1671) A pool job that fans out into parts must finish with a single worker (that worker is the job itself): the old
 // submit-and-spin pattern waited forever for helpers no thread could run.
@@ -190,18 +191,25 @@ TEST(JobSystem, ParallelPartsBarrierLateNotifier) {
 }
 
 // (#4052) The machine-wide cap: 2 hardware threads leave the main/render thread the only one.
+// (#4285) Hermetic: remove the runner's RAYLIBGAME_JOB_THREADS (selfhosted_env.sh:44), which outranks the cap.
 TEST(JobSystem, CpuThreadsCapsWorkerCount) {
+    const std::string jobWas = getenv("RAYLIBGAME_JOB_THREADS") ? getenv("RAYLIBGAME_JOB_THREADS") : "";
+    const std::string cpuWas = getenv("RAYLIBGAME_CPU_THREADS") ? getenv("RAYLIBGAME_CPU_THREADS") : "";
 #ifdef _WIN32
+    _putenv_s("RAYLIBGAME_JOB_THREADS", ""); // an empty value removes it
     _putenv_s("RAYLIBGAME_CPU_THREADS", "2");
 #else
+    unsetenv("RAYLIBGAME_JOB_THREADS");
     setenv("RAYLIBGAME_CPU_THREADS", "2", 1);
 #endif
     JobSystem js(0);
     EXPECT_EQ(js.threadCount(), 1u); // cap 2 -> one worker, one thread left for main
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CPU_THREADS", ""); // an empty value removes it
+    _putenv_s("RAYLIBGAME_JOB_THREADS", jobWas.c_str());
+    _putenv_s("RAYLIBGAME_CPU_THREADS", cpuWas.c_str());
 #else
-    unsetenv("RAYLIBGAME_CPU_THREADS");
+    if (!jobWas.empty()) setenv("RAYLIBGAME_JOB_THREADS", jobWas.c_str(), 1); else unsetenv("RAYLIBGAME_JOB_THREADS");
+    if (!cpuWas.empty()) setenv("RAYLIBGAME_CPU_THREADS", cpuWas.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
 #endif
 }
 

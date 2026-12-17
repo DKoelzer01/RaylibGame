@@ -753,7 +753,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     return h;
 }
 
-void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata) {
+void PlanetErosion::build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seedIn, const ErosionParams& p, int threads, const StrataFn& strata, const std::function<bool(const PlanetErosion::Pond&)>& pondKeep) {
     gBakeProgress.store(0.0f, std::memory_order_relaxed);
     struct BakingFlag { BakingFlag() { gBaking.store(true); ++gBakes; } ~BakingFlag() { gBaking.store(false); } } baking; // the loading screen tells a bake from a cache read (#505)
     paramsKey = ErosionParamsKey(p);
@@ -1076,6 +1076,11 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     if (fe > 0 && !BakeRiversOld()) routeFinal(T); // #547: drainage and channels on the final terrain
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
+    if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
+        std::vector<Pond> kept;
+        for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
+        pondList.swap(kept);
+    }
     computeHash();
     buildSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     {   // #605: where the time went (wall seconds; the faces' parts are summed over the faces = thread seconds)
@@ -1259,6 +1264,7 @@ void PlanetErosion::routeFinal(int threads) {
                     if (need <= kBreach && steps < 400) {
                         t = h[o];
                         for (p = c; p >= 0 && !outlet[p] && h[p] > (t -= 1e-3f); p = recv[p]) { breachCut[p] += h[p] - t; h[p] = hf[p] = t; }
+                        LOG_DEBUG("ErosionBreach", "#4589 breach: cell %d cut %d cells (%.0f m) to the outlet under the %.0f m cap\n", o, steps, steps * side, kBreach); // (#4589) the length the measuring loop above traced: the cut loop re-traces the same path
                         hf[o] = h[o]; recv[o] = c;
                         heap.push(RadixHeap::Key(hf[o], o));
                         continue;
@@ -1915,6 +1921,7 @@ float PlanetErosion::valleyDetail(float dist, float wet, const ValleyShape& v) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <cstring>
+#include "rivers.h"
 
 // #1905: the bake's transcendentals are within a float ulp of the C library's, and give the same bits on every platform.
 // The hash is over inputs like the bake's (drainage areas to a stream-power exponent, latitudes, wetness logs); hosted CI
@@ -2071,21 +2078,20 @@ TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
     PlanetErosion_ResetAbort();
 }
 
-// #2300: the game trims the bake's ponds per biome after the build (keepPonds, #1990) and then saves. The hash covers the
-// ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
+// #2300: the biome pond share (#1990) is applied inside the bake (#2526) and then the bake is saved. The hash covers
+// the ponds, so a trim that kept the build's hash wrote a cache its own load refused: every start baked again (minutes).
 TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
     const float R = 3000.0f;
     const ErosionParams p;
     PlanetErosion b;
     // Bumpy land (noise ~170 m across, 80 m tall) whose small basins the refinement leaves closed, as ponds (5 of them);
     // the sea in the south gives the routing its outlets (with none it floods nothing).
-    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2);
-    ASSERT_TRUE(b.ready());
-    const size_t before = b.ponds().size();
-    ASSERT_GE(before, 2u) << "the test planet needs ponds to trim";
+    size_t seen = 0;
     int k = 0;
-    b.keepPonds([&k](const PlanetErosion::Pond&) { return (k++ & 1) == 0; });
-    ASSERT_LT(b.ponds().size(), before);
+    b.build([](Vector3 d, float) { return 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u) - 500.0f * std::max(0.0f, -0.2f - d.y); }, R, 7u, p, 2, StrataFn(), [&](const PlanetErosion::Pond&) { ++seen; return (k++ & 1) == 0; });
+    ASSERT_TRUE(b.ready());
+    ASSERT_GE(seen, 2u) << "the test planet needs ponds to trim";
+    ASSERT_LT(b.ponds().size(), seen);
     const std::string path = ::testing::TempDir() + "test-2300.erosion";
     ASSERT_TRUE(b.save(path));
     PlanetErosion c;
@@ -2284,5 +2290,120 @@ TEST(ErosionLakes, DryBasinFixtureStaysDryInBakeAndReference) {
     printf("ErosionLakes: dry basin: %d cells, %d filled, wet %.3f m\n", cells, filledInPit, wet);
     EXPECT_EQ(filledInPit, 0) << "bake filled the dry basin";
     EXPECT_LE(wet, 0.15f) << "reference lake in the fixture's basin";
+}
+
+// #4589: the fixture above (~5 m pit, under the 8 m cap) has its rim breached, so the bake logs the breach's
+// length in its own category: at debug level at least one ErosionBreach line must appear.
+TEST(ErosionLakes, BreachLogsItsLengthAtDebugLevel) {
+    const LogLevel was = Log_Level();
+    Log_SetLevel(LogLevel::Debug);
+    const int before = Log_LinesIn("ErosionBreach");
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 pit = Vector3Normalize(Vector3{ -0.72f, 0.42f, 0.55f });
+    const auto land = [&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u)
+                 + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 5.0f * std::max(0.0f, 1.0f - Vector3Distance(d, pit) / 0.08f);
+        return h;
+    };
+    b.build(land, R, 7u, p, 2);
+    Log_SetLevel(was);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+    EXPECT_GT(Log_LinesIn("ErosionBreach") - before, 0) << "no breach length logged at debug level (#4589)";
+}
+
+// #2526 step 5c: the bake's lakes stand at their spill height - the lowest ground on their rim - so a plain flood's
+// level of a depression is that spill height, and the network (RAYLIBGAME_LAKE_SPILL=1) agrees with it. Bound = the
+// flood's jitter (at most 5e-3 m per step, erosion.cpp:1267) x the hops C from the deepest cell to an outlet, plus
+// 0.15 m of partial 0.1 m-grid residue (the dry-basin test's margin).
+TEST(ErosionLakes, BakeLakeLevelsStandAtTheReferenceSpill) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 bowl = Vector3Normalize(Vector3{ 0.3f, 0.75f, -0.6f });
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(Vector3{ 0.0f, 1.0f, 0.0f }, bowl));
+    const Vector3 saddle = Vector3Normalize(Vector3Add(Vector3Scale(bowl, 0.9689f), Vector3Scale(east, 0.2474f)));
+    b.build([&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u) + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 60.0f * std::max(0.0f, 1.0f - Vector3Distance(d, bowl) / 0.25f);
+        h -= 25.0f * std::max(0.0f, 1.0f - Vector3Distance(d, saddle) / 0.06f);
+        return h;
+    }, R, 7u, p, 2);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+
+    std::vector<float> h, refFill; std::vector<uint8_t> outlet;
+    LakeReferenceFlood(b, h, outlet, refFill);
+    // The reference's depressions: 8-neighbour components of the cells that are not outlets and stand more than 0.05 m
+    // under the reference fill - the bake's own fill threshold (erosion.cpp:1253). `comp` marks the cells of the
+    // component being walked, so a rim neighbour is ground the component does not hold.
+    const int G = b.flowCells();
+    std::vector<uint8_t> inDep(G, 0), comp(G, 0);
+    for (int g = 0; g < G; ++g) if (!outlet[g] && refFill[g] - h[g] > 0.05f) inDep[g] = 1;
+    int nb[8];
+    struct Depression { float refLevel, spill; int deepest, chain; }; // m, m, cell, hops to an outlet
+    std::vector<Depression> deps;
+    for (int g = 0; g < G; ++g) {
+        if (!inDep[g]) continue;
+        std::vector<int> stack{ g }, cells;
+        inDep[g] = 0;
+        for (size_t t = 0; t < stack.size(); ++t) {
+            const int c = stack[t];
+            cells.push_back(c);
+            b.flowNeighbours(c, nb);
+            for (int k = 0; k < 8; ++k) {
+                const int o = nb[k];
+                if (o < 0 || !inDep[o]) continue;
+                inDep[o] = 0;
+                stack.push_back(o);
+            }
+        }
+        for (const int c : cells) comp[c] = 1;
+        float lowest = 1e30f, refLevel = -1e30f, spill = 1e30f;
+        int deepest = cells[0];
+        for (const int c : cells) {
+            if (h[c] < h[deepest]) deepest = c;
+            lowest = std::min(lowest, h[c]);           // the basin's own floor, m
+            refLevel = std::max(refLevel, refFill[c]); // the water's level in a plain flood, m
+            b.flowNeighbours(c, nb);
+            for (int k = 0; k < 8; ++k) { // ground off the component: the rim it spills over
+                const int o = nb[k];
+                if (o >= 0 && !comp[o]) spill = std::min(spill, h[o]);
+            }
+        }
+        for (const int c : cells) comp[c] = 0;
+        // C: the hops from the deepest cell to an outlet along the bake's receivers.
+        int C = 0;
+        for (int c = deepest; c >= 0 && !outlet[c] && C <= G; c = b.flowReceiver(c)) ++C;
+        C = std::min(C, G);
+        // The bake's lake filter (rivers.cpp:717): deeper than params.lakeDepth (0.25 m of margin) and above 1.0 m
+        // (1.25 m of spill here: the lowest ground off the component, the rim it spills over).
+        if (spill - lowest <= RiverNetwork::Params{}.lakeDepth + 0.25f || spill <= 1.25f) continue;
+        deps.push_back(Depression{ refLevel, spill, deepest, C });
+    }
+    ASSERT_TRUE(!deps.empty()) << "no qualifying reference depression";
+    for (const auto& d : deps) {
+        // In a plain flood the water level of a depression is its spill height: the fill's 0.05 m of slack, + 0.01 m.
+        EXPECT_NEAR(d.refLevel, d.spill, 0.06f) << "cell " << d.deepest;
+    }
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_LAKE_SPILL", "1");
+#else
+    setenv("RAYLIBGAME_LAKE_SPILL", "1", 1);
+#endif
+    RiverNetwork net(b, R, RiverNetwork::Params{});
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_LAKE_SPILL=");
+#else
+    unsetenv("RAYLIBGAME_LAKE_SPILL");
+#endif
+    for (const auto& d : deps) {
+        float level = 0.0f, outside = 0.0f; int id = -1;
+        ASSERT_TRUE(net.lakeAt(b.flowDir(d.deepest), level, outside, id)) << "the reference depression is no bake lake";
+        EXPECT_NEAR(level, d.spill, d.chain * 5e-3f + 0.15f) << "cell " << d.deepest << " bake " << level << " ref " << d.spill << " chain " << d.chain;
+    }
 }
 #endif

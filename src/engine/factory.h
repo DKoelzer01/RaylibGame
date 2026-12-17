@@ -156,7 +156,7 @@ namespace Factory {
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
-    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it)
+    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
     // The same, into the fuel slot (Shift+click: an item that is both fuel and a recipe input goes to the inputs by default).
     void InsertFuel(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0);
     // (#1193) Research labs, between ticks: a machine's one output (as a miner's ore; "" any), and its output stacks whose
@@ -218,6 +218,7 @@ namespace Factory {
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
     std::vector<ConduitPortDef> DeclaredPorts(PartType type); // (#2559) its ports: the machines.txt 7th column, else the default from its power kind
+    std::vector<ConduitPortDef> DeclaredPorts(PartType type, int material); // (#3063) hatch ports by kind
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
     // Container screen: one slot's whole stack back to the inventory (next tick).
     // which: 0 inputs, 1 outputs, 2 the fuel slot.
@@ -296,6 +297,7 @@ namespace Factory {
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
     void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
     void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
+    void SetRemoteWorkRates(uint64_t bodyId, uint32_t plotId, const std::vector<int>& working, const std::vector<uint8_t>& rates); // (#4211) parallel to SetRemoteWorking's list
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)

@@ -88,6 +88,8 @@ std::vector<PendingLoot> pending;
 // part's slot (parts are never reused: a removed slot stays), with its origin and type to tell it from another part there.
 struct Breakable { std::string body; uint32_t plot; int part; Int3 origin; PartType type; std::string table; uint32_t seed; };
 std::vector<Breakable> breakables;
+std::vector<std::pair<std::string, int>> relicPieces; // (#3859) relic pieces that repair a rift end: gate_relics.txt, "piece <item> <count>"
+std::unordered_set<int> repairedEnds; // (#3859) which ends (0/1) of the world's rift pair are repaired: the saved truth; RiftPair.repaired derives from it
 std::vector<std::pair<uint32_t, int>> testFilled; // tests: the chests Structures_Test built (plot, part)
 double lastCheck = -10.0;
 const char* lastSkip = "";  // why the last site was not built (tests)
@@ -136,6 +138,21 @@ void LoadLoot() {
             cs >> e.chance;
             if (itemDB.find(e.item)) lootTables[table].push_back(e); // unknown items are left out
         }
+    }
+    fclose(f);
+}
+
+void LoadRelics() {
+    FILE* f = fopen("resources/data/gate_relics.txt", "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '#' || line[0] == 0) continue;
+        std::stringstream ss(line);
+        std::string cmd, item;
+        int n = 0;
+        if ((ss >> cmd) && cmd == "piece" && (ss >> item) && (ss >> n) && n > 0) relicPieces.push_back({ item, n });
     }
     fclose(f);
 }
@@ -235,6 +252,7 @@ void Ensure() {
     if (loaded) return;
     loaded = true;
     LoadLoot();
+    LoadRelics();
     std::error_code ec;
     std::vector<std::string> files;
     if (fs::exists("resources/structures", ec))
@@ -376,15 +394,21 @@ Site RingSite(const PlanetField& pf, Vector3 start, int k) {
     }
     return cache[key] = s;
 }
+// (#3859) The gate is fixed when both ends of the pair are repaired (GUESS: a jump needs the
+// destination arch standing too; a repaired gate stays repaired for good).
+bool RiftRepaired() { return repairedEnds.count(0) != 0 && repairedEnds.count(1) != 0; }
 // The seed-derived rift pair (#3804): the two ends of the rift, a "rift" set each, at least kRiftApart from each other.
-struct RiftPair { Site ends[2]; bool repaired = false; }; // (#3804) repaired: the gate is fixed; false = broken (default). Step 2 (#3859) sets it; nothing here reads or writes it.
+struct RiftPair { Site ends[2]; bool repaired = false; }; // (#3804) repaired: the gate is fixed; false = broken (default). (#3859) derived from repairedEnds: both ends repaired.
 RiftPair RiftPairFor(const PlanetField& pf, Vector3 start) {
     // Cached per world and start: every tile's check asks for the pair.
     static std::unordered_map<uint64_t, RiftPair> cache;
     // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined (the bits as before on x86)
     // The terrain's own seed, not foliageSeed: the pair is part of the planet, and foliageSeed changes with the trees.
     const uint64_t key = ((uint64_t)pf.terrainSeed() * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)(uint32_t)(int32_t)(start.x * 1e6f) * 31 + (uint64_t)(uint32_t)(int32_t)(start.z * 1e6f));
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    if (auto it = cache.find(key); it != cache.end()) {
+        it->second.repaired = RiftRepaired(); // (#3859) derived, not the cached value
+        return it->second;
+    }
     RiftPair pair;
     int set = -1;
     for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { set = i; break; }
@@ -407,6 +431,7 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start) {
         }
         if (s.any) pair.ends[k] = s;
     }
+    pair.repaired = RiftRepaired(); // (#3859)
     return cache[key] = pair;
 }
 Site RiftEnd(const PlanetField& pf, Vector3 start, int k) { return RiftPairFor(pf, start).ends[k]; }
@@ -1151,7 +1176,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1387,6 +1412,7 @@ void Structures_Save(FILE* f) {
     for (const PendingLoot& L : pending) fprintf(f, "structure_loot %s %u %d %s %u\n", L.body.c_str(), L.plot, L.part, L.table.c_str(), L.seed);
     for (const Breakable& b : breakables) fprintf(f, "structure_break %s %u %d %d %d %d %d %s %u\n", b.body.c_str(), b.plot, b.part, b.origin.x, b.origin.y, b.origin.z, (int)b.type, b.table.c_str(), b.seed); // (#1641 slice 2c)
     if (!foundKinds.empty()) { fprintf(f, "structure_kinds %zu", foundKinds.size()); for (const auto& k : foundKinds) fprintf(f, " %s", k.c_str()); fprintf(f, "\n"); }
+    if (!repairedEnds.empty()) { fprintf(f, "structure_rifts %zu", repairedEnds.size()); for (int k = 0; k < 2; ++k) if (repairedEnds.count(k)) fprintf(f, " %d", k); fprintf(f, "\n"); } // (#3859) repaired ends of the world's rift pair, 0 then 1
     // Built sites (where, which set) and the ones found (#164 discovery); the name is last (it has spaces).
     for (const BuiltSite& b : builtSites)
         fprintf(f, "structure_site %s %llu %.7f %.7f %.7f %s %s\n", b.body.c_str(), (unsigned long long)b.tile, b.dir.x, b.dir.y, b.dir.z, b.kind.empty() ? "-" : b.kind.c_str(), b.name.c_str());
@@ -1416,6 +1442,11 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "structure_kinds") == 0) {
         size_t n = 0; char k[32];
         if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) if (fscanf(f, " %31s", k) == 1) foundKinds.insert(k);
+        return true;
+    }
+    if (strcmp(tok, "structure_rifts") == 0) { // (#3859) the repaired ends (0/1) of the world's rift pair
+        size_t n = 0;
+        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) == 1 && (k == 0 || k == 1)) repairedEnds.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_found") == 0) {
@@ -1923,6 +1954,24 @@ TEST(Structures, RiftPairComesFromTheSeed) {
     Ensure();
     PlanetField pf(7u, 60000.0f, false);
     pf.foliageSeed = 4242u; // bare defaults to 0
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
     const Vector3 start = pf.findSpawnDir(7u);
     const Site a = RiftEnd(pf, start, 0), b = RiftEnd(pf, start, 1);
     ASSERT_TRUE(a.any);
@@ -1960,5 +2009,35 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     ASSERT_TRUE(Structures_NearestSite(body, local, 100.0f, at, set));
     EXPECT_EQ(set, "Rift arch");
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
+}
+
+// (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
+// round-trip and RiftPair.repaired derives from both ends (GUESS: one end is not fixed).
+TEST(Structures, RiftRepairStateSavesAndLoads) {
+    Ensure();
+    ASSERT_EQ(relicPieces.size(), 3u); // the GUESS list in resources/data/gate_relics.txt
+    ASSERT_EQ(relicPieces[0].first, "ancient_relic"); EXPECT_EQ(relicPieces[0].second, 1);
+    ASSERT_EQ(relicPieces[1].first, "relic_shard"); EXPECT_EQ(relicPieces[1].second, 4);
+    ASSERT_EQ(relicPieces[2].first, "relic_dust"); EXPECT_EQ(relicPieces[2].second, 8);
+    PlanetField pf(7u, 60000.0f, false);
+    const Vector3 start = Vector3{ 1.0f, 0.0f, 0.0f }; // any start: only the repaired flag is read
+    Structures_Reset(); // a clean world: the round-trip below saves this test's state alone
+    repairedEnds.insert(1);
+    EXPECT_FALSE(RiftPairFor(pf, start).repaired); // one end: the gate is not fixed
+    repairedEnds.insert(0);
+    EXPECT_TRUE(RiftPairFor(pf, start).repaired); // both ends (GUESS)
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    Structures_Save(f);
+    fflush(f);
+    rewind(f);
+    Structures_Reset(); // the load path's reset: the saved ends are gone before the lines come back
+    EXPECT_TRUE(repairedEnds.empty());
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(repairedEnds.size(), 2u);
+    EXPECT_TRUE(RiftPairFor(pf, start).repaired); // derived again after the load
+    repairedEnds.clear(); // leave no mark for later tests
 }
 #endif
