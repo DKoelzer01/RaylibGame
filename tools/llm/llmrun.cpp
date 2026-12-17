@@ -11,8 +11,10 @@
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
 #include "llm/llm_pool.h"
+#include "llm/llm_replystats.h"
 #include "llm/llm_sched.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_traindata.h"
 #include "llm/llm_trainfit.h"
 
 #include <algorithm>
@@ -535,6 +537,25 @@ int Train(const std::string& modelPath, const std::string& dataPath, const std::
     }
     std::printf("loaded %zu skippedBad %zu skippedLong %zu trained %zu firstLoss %.6f lastLoss %.6f -> %s (%zu bytes)\n",
                 rep.loaded, rep.skippedBad, rep.skippedLong, rep.trained, rep.firstLoss, rep.lastLoss, outPath.c_str(), rba.size());
+    // #3104: reply-length stats of the loaded training targets (the masked-in tokens). LlmTrainFit does not
+    // expose per-example lengths, so the data file is loaded a second time; a failed reload prints nothing.
+    std::vector<LlmTrainExample> statExamples;
+    size_t statSkipped = 0;
+    std::string statErr;
+    if (LlmTrainDataLoad(dataPath, tok, LlmTrainDataOptions{}, &statExamples, &statSkipped, &statErr)) {
+        std::vector<size_t> lens;
+        lens.reserve(statExamples.size());
+        for (const auto& ex : statExamples) {
+            size_t target = 0;
+            for (size_t i = 0; i < ex.mask.size(); ++i) {
+                if (ex.mask[i] != 0) ++target;
+            }
+            lens.push_back(target);
+        }
+        const LlmReplyStats rs = LlmReplyStatsCompute(lens, 44);  // shipped trader maxTokens, src/space/trader.cpp:288
+        std::printf("reply tokens: n=%zu p50=%.1f p95=%.1f max=%zu over44=%.1f%%\n",
+                    rs.n, rs.p50, rs.p95, rs.maxTokens, rs.overPct);
+    }
     return 0;
 }
 

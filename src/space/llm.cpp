@@ -2009,6 +2009,36 @@ TEST(Llm, EngineRunUsesTradeGrammarWithAdapter) {
     LlmEngineResetForTests();
 }
 
+// The patched ctx-512 fixture base finishes the real trade grammar; the unpatched ctx-128 base does not.
+TEST(Llm, EngineRunTradeGrammarFinishes) {
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    LlmEngineResetForTests();
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    EXPECT_FALSE(gtext.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = gtext;
+    // The longest "dealt" reply is 252 bytes (7+1+5+1+212+1+24+1), the fixture tokenizer is one token per
+    // byte plus 13 merges, so the reply is at most 253 tokens with eos; the prompt is ~34 ids and
+    // 34+256=290 <= 512, the patched base's ctx, so the check at llm.cpp:445 passes. On the unpatched
+    // ctx-128 base no maxTokens finishes: the check forces maxNew <= 94 and EngineRunUsesTradeGrammarWithAdapter
+    // shows the seed-0 reply does not finish in 94.
+    r.maxTokens = 256;
+    std::string text;
+    ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
+    EXPECT_FALSE(text.empty());
+    AiJson parsed;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(text, &parsed, &reason)) << reason;
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+}
+
 // An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
 // is right, so only Llm_AdapterLoad rejects it and the base still answers (#3104).
 TEST(Llm, EngineAdapterBaseHashMismatchSkipped) {

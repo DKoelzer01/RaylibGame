@@ -117,10 +117,19 @@ SCENARIO("magic/spell-bolt-join") {
             S.face = Vector3Normalize(Vector3CrossProduct(side, up));
             const Vector3 eye = Vector3Add(f, Vector3Scale(up, kSpellEyeHeightM));
             S.look = Vector3Normalize(Vector3Subtract(Vector3Add(S.at, Vector3Scale(Vector3Normalize(S.at), 1.0f)), eye));
+            // A hornhide from a previous run of this scenario is reloaded from the persistent host save
+            // (saves/scenario-magic-spell-bolt-join.sav): it wanders near S.at and can intercept this run's
+            // bolt (Animals_SegmentHit takes the nearest creature), leaving the dummy unhurt (#3535).
+            for (int i = Animals_Count() - 1; i >= 0; --i)
+                if (Animals_SpeciesOf(i).first == "hornhide") Animals_Despawn(Animals_NetId(i));
             const int before = Animals_Count();
             Animals_Spawn(c.world, *c.body, "hornhide", S.at, 1, false, 0.01f);
             if (!c.check("a hornhide for the target", Animals_Count() > before)) { c.fail("no hornhide"); return true; }
             S.net = Animals_NetId(Animals_Count() - 1);
+            int hornhides = 0;
+            for (int i = 0; i < Animals_Count(); ++i)
+                if (Animals_SpeciesOf(i).first == "hornhide") ++hornhides;
+            c.eq("exactly one hornhide in the world", hornhides, 1);
             c.between("the hornhide's distance from bob (m)", Vector3Distance(S.at, f), 14.0, 16.5);
             S.t0 = c.clock;
         }
