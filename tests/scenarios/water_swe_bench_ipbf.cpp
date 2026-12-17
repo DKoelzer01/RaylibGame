@@ -13,6 +13,9 @@
 #include "jobsystem.h"
 #include <raylib.h>
 #include <cstdio>
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
 
 namespace {
 // (cost pass, #4210) xsph: SolverConfig::xsphMode; lanes: SolverConfig::laneSum
@@ -105,6 +108,43 @@ SCENARIO("water/swe-bench-ipbf") {
         }
         c.note(TextFormat("IPBF ms per sim second, 4 threads: scene E %.1f (%d particles), resting block %.1f", msE, nE, msB));
         c.gt("scene E particles", (double)nE, 3000.0);
+        return true;
+    });
+}
+
+SCENARIO("water/swe-bench-threads") { // (#4210) thread sweep
+    s.tags = { "water", "bench", "perf" };
+    s.world = ScenarioWorld::Sandbox;
+    s.timeout = 900.0;
+    s.step("IPBF thread sweep: drops", 560.0, [](ScenarioCtx& c) {
+        std::vector<int> threads = { 1, 2, 4, 8, 12, 16 }; // JobSystem(T) per count
+        std::vector<int> blob = { 40, 40, 20, 40, 40, 10 }; // cx,cy,cz triples: 32,000 / 16,000 particles
+        int steps = 60; // profiled steps per config
+        if (getenv("RAYLIBGAME_IPBF_SWEEP_SMALL")) { threads = { 1 }; blob = { 16, 16, 4 }; steps = 5; } // reduced test config
+        using namespace Ipbf;
+        for (int T : threads) {
+            JobSystem js((unsigned)T);
+            for (size_t i = 0; i < blob.size() / 3; ++i) {
+                const int cx = blob[i * 3], cy = blob[i * 3 + 1], cz = blob[i * 3 + 2];
+                Domain d; d.nx = 20; d.ny = 20; d.nz = 10; // 20x20x10 m tank, as MakeBlob32k
+                Solver s(d);
+                for (int k = 0; k < cz; ++k)
+                    for (int j = 0; j < cy; ++j)
+                        for (int u = 0; u < cx; ++u)
+                            s.add({ 5.f + (u + 0.5f) * kSpacing, 5.f + (j + 0.5f) * kSpacing, 1.f + (k + 0.5f) * kSpacing }, { 0, 0, 0 });
+                s.setJobs(&js);
+                for (int t = 0; t < 60; ++t) s.step(); // 1 s after the drop
+                StepProf p;
+                s.setProf(&p);
+                for (int t = 0; t < steps; ++t) s.step();
+                s.setProf(nullptr);
+                s.setJobs(nullptr);
+                const int ps = std::max(1, p.steps), n = s.count();
+                std::printf("[ipbfBench] sweep: %d threads, drop %d: %.3f ms/step; density %.3f newton %.3f xsph %.3f; %.3f ms/tick (1.5 steps/tick)\n",
+                            T, n, p.msTotal / ps, p.msDensity / ps, p.msNewton / ps, p.msXsph / ps, 1.5 * p.msTotal / ps);
+                c.gt("sweep particles", (double)n, 0.0);
+            }
+        }
         return true;
     });
 }
