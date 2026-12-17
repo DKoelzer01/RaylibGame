@@ -2,6 +2,7 @@
 #include "ambience.h"
 #include "structures.h"
 #include "voxel.h"
+#include "biomevariants.h"
 #include "ores.h"
 #include "orefamilies.h"
 #include "world.h"
@@ -15,6 +16,17 @@ namespace {
 constexpr float kDeg = 57.29578f;
 
 std::string Lower(std::string s) { for (char& c : s) c = (char)tolower((unsigned char)c); return s; }
+
+// (#1987) The variant whose key ("forest.birch_grove", lower case) or whose display name ("Birch grove", matched
+// case-insensitively) is `name`; -1 when no variant in BiomeVariants() has it.
+int VariantByName(const std::string& name) {
+    const std::string low = Lower(name);
+    const BiomeVariantTable& t = BiomeVariants();
+    const int byKey = t.find(low);
+    if (byKey >= 0) return byKey;
+    for (size_t i = 0; i < t.defs.size(); ++i) if (Lower(t.defs[i].name) == low) return (int)i;
+    return -1;
+}
 
 Vector3 Ground(const PlanetField& pf, Vector3 dir) { return Vector3Scale(dir, pf.radius + pf.elevation(dir)); }
 
@@ -242,14 +254,22 @@ bool Locate_Find(const Planetoid& body, Vector3 from, const std::string& feature
         const std::string name = feature.substr(6);
         int b = -1;
         for (int k = 0; k < (int)Biome::Count; ++k) if (Lower(BiomeName((Biome)k)) == name) b = k;
-        if (b < 0) {
+        const int v = b < 0 ? VariantByName(name) : -1; // (#1987) a variant: by its key or display name
+        if (b < 0 && v < 0) {
             why = "Unknown biome '" + name + "': ";
             for (int k = 0; k < (int)Biome::Count; ++k) why += (k ? ", " : "") + Lower(BiomeName((Biome)k));
             return false;
         }
-        const Vector3 d = pf->nearestBiomeDir(home, (Biome)b);
-        if (Vector3Distance(d, home) < 1e-6f && pf->biomeAt(home, pf->elevation(home)) != (Biome)b) { why = "No " + name + " found"; return false; }
-        add(Ground(*pf, Vector3Normalize(d)), "biome: " + name);
+        Vector3 d; std::string what = "biome: " + name;
+        if (v >= 0) { // (#1987) the nearest ground of the variant itself
+            d = pf->nearestVariantDir(home, v);
+            if (Vector3Distance(d, home) < 1e-6f && pf->variantAt(home, pf->elevation(home)) != v) { why = "No " + name + " found"; return false; }
+            what = "biome: " + std::string(BiomeVariantName(v));
+        } else {
+            d = pf->nearestBiomeDir(home, (Biome)b);
+            if (Vector3Distance(d, home) < 1e-6f && pf->biomeAt(home, pf->elevation(home)) != (Biome)b) { why = "No " + name + " found"; return false; }
+        }
+        add(Ground(*pf, Vector3Normalize(d)), what);
     } else {
         why = "Unknown feature '" + featureIn + "'. Features: " + Locate_FeatureList();
         return false;
@@ -332,5 +352,17 @@ TEST(Locate, CompassPoints) {
     EXPECT_STREQ(Locate_CompassPoint(0.0f), "N"); EXPECT_STREQ(Locate_CompassPoint(359.0f), "N");
     EXPECT_STREQ(Locate_CompassPoint(44.0f), "NE"); EXPECT_STREQ(Locate_CompassPoint(90.0f), "E");
     EXPECT_STREQ(Locate_CompassPoint(181.0f), "S"); EXPECT_STREQ(Locate_CompassPoint(270.0f), "W");
+}
+
+// (#1987) /locate biome:<name> finds variants by key or display name, any case; a type name is not a variant.
+TEST(Locate, VariantNameLookup) {
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0) << "resources/data/biomes.txt (tests run from the repo root)";
+    EXPECT_EQ(VariantByName("forest.birch_grove"), birch);
+    EXPECT_EQ(VariantByName("Birch grove"), birch) << "the display name, as typed";
+    EXPECT_EQ(VariantByName("BIRCH GROVE"), birch) << "any case";
+    EXPECT_EQ(VariantByName("forest"), -1) << "a type name is not a variant";
+    EXPECT_EQ(VariantByName("forest.no_such_variant"), -1);
+    EXPECT_EQ(VariantByName(""), -1);
 }
 #endif
