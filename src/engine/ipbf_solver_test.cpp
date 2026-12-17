@@ -1559,6 +1559,9 @@ TEST(IpbfBench, Sleep32k) {
 // so the first step where the hashes differ must come no earlier than the first step that has a sleeper: then the pin
 // differs only because the pool sleeps. Then the sleep run again on 8 threads (thread-count check). Report: the sleepers
 // per second, in the pool (x >= 5 m) and in all.
+// Measured (13dfe3f5): the pool seeded at rest sleeps from step 43 (1932 asleep at 1 s), the jet wakes it by 4 s, and
+// from then on almost nothing sleeps (0-48 particles); the first hash difference is step 43, the first sleeper. 21 s:
+// e3b05460bbe5cb82 on 4 and 8 threads (off: 8f9a99ef1de835c2).
 TEST(IpbfSleep, SceneEWithSleep) {
     JobSystem js4(4), js8(8);
     SceneE off, on(CellSleep());
@@ -1873,11 +1876,18 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
     }
 }
 } // namespace
+// Measured (sandbox -O1, 13dfe3f5, box loaded 20-30; ratios only): max speed / compression / asleep of n / off -> sleep
+//   4x4x2   1.5 cm/s  9.4%   1692 of  2048 (82.6%)  x1.95      10x10x5  1.9 cm/s 10.7%  28494 of 32000 (89.0%)  x2.62
+//   4x4x5   1.0 cm/s 13.0%   4548 of  5120 (88.8%)  x2.33      13x13x3  1.0 cm/s  8.5%  29540 of 32448 (91.0%)  x3.86
+//   8x8x2   1.5 cm/s  8.1%   6488 of  8192 (79.2%)  x1.48      8x8x8    1.9 cm/s 13.9%  30105 of 32768 (91.9%)  x3.92
+//   8x8x3   0.9 cm/s  9.0%  11140 of 12288 (90.7%)  x2.88
 TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 
+// Measured (sandbox -O1, 13dfe3f5, box loaded): 0-14 s the sleep costs 2-14% per second (x0.94 overall); the blob spreads
+// into a 1.13 m sheet over the 20 x 20 m floor and still moves (max 11 cm/s at 14 s), so at most 388 of 32000 slept.
 // (pass 4) The plan's 32k drop test through its settle phase (MakeBlob32k: a 10 x 10 x 5 m block seeded at rest 1 m over
-// the floor of a 20 x 20 m tank), defaults against defaults + sleep, stepped in lockstep on 4 threads for 14 s. Per second:
+// the floor of a 20 x 20 m tank), defaults against defaults + sleep, stepped in lockstep on 4 threads for 30 s. Per second:
 // ms/step of each, the sleepers, the max speed. Report only (-O1 ratios), plus the exact count.
 TEST(IpbfBench, SleepDrop32k) {
     JobSystem js4(4);
@@ -1885,7 +1895,7 @@ TEST(IpbfBench, SleepDrop32k) {
     off.setJobs(&js4);
     on.setJobs(&js4);
     double totOff = 0, totOn = 0;
-    for (int sec = 1; sec <= 14; ++sec) {
+    for (int sec = 1; sec <= 30; ++sec) {
         StepProf po, pn;
         off.setProf(&po);
         on.setProf(&pn);
@@ -1899,6 +1909,6 @@ TEST(IpbfBench, SleepDrop32k) {
                     on.deepSleeping(), MaxSpeed(off), MaxSpeed(on), MeanZ(off), MeanZ(on));
         EXPECT_EQ(on.added() - on.removed(), (int64_t)on.count());
     }
-    std::printf("[ ipbf sleepdrop ] 14 s total: off %.0f ms, sleep %.0f ms (x%.2f)\n", totOff, totOn, totOff / totOn);
+    std::printf("[ ipbf sleepdrop ] 30 s total: off %.0f ms, sleep %.0f ms (x%.2f)\n", totOff, totOn, totOff / totOn);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
