@@ -610,6 +610,13 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     double vImpact = 0;
     RunScene(*sc, 240, 210, [&](int t) {
         if (t == 210 * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; tot0 = sc->c.totalUm(); }
+        if (std::getenv("SWE_E_Q") && t % 80 == 0 && t >= 200 * 40) {   // PROBE
+            std::printf("  E q %5.1f s eta/q row 6:", t / 40.0);
+            for (int i = 26; i < 56; i += 2) std::printf(" %d:%.3f/%.2f", i, sc->g.surfaceUm(i, 6) * 1e-6, sc->g.qxE9(i, 6) * 1e-9);
+            int64_t in = 0, out = 0;
+            for (int k = 0; k < 3; ++k) { const int64_t T = sc->c.transferXUm(8, 6, k); (T > 0 ? out : in) += T; }
+            std::printf(" | seam out %lld in %lld\n", (long long)out, (long long)in);
+        }
     }, &fr);
     for (int j = 0; j < 12; ++j)                                 // impact: the fastest downward water in layer 0-1
         for (int i = 3; i < 8; ++i)

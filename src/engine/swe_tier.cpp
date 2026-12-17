@@ -1299,6 +1299,82 @@ TEST(SweHybrid, SeamPortToggle) {
     EXPECT_EQ(SeamLake(30000, 20, &js8, false, 5000000).hash, h1) << "8 threads";
 }
 
+// The seam lake with the box in a corner (#4176 S0: scene G's corner slab): the box takes the north-east corner of the
+// 40 x 30 lake (the drop over 24..39 x 16..29 and a tile of halo: columns 20..39 x 12..29), so it has a west and a south
+// seam meeting at a corner; a 5 cm bump on the lake's west and south edges (4 columns or rows deep) runs a seiche
+// against both. Max |v| and kinetic energy (sum of v^2 / 2 * fill, m^3/s^2 per m^2 of cell) over the box, every second.
+struct CornerLakeResult {
+    double vLate = 0, keEarly = 0, keLate = 0, worstLate = 0; // max |v| and KE over the last half; KE over the first half
+    bool held = true;
+    int64_t mass = 0;
+    uint64_t hash = 0;
+};
+CornerLakeResult CornerLake(int seconds, JobSystem* js) {
+    Terrain3 t(40, 30, 8);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
+    h->setJobs(js);
+    const int64_t levelUm = 5200000, bumpUm = 50000;
+    int bumped = 0;
+    for (int j = 0; j < 30; ++j)
+        for (int i = 0; i < 40; ++i) {
+            const bool b = i < 4 || j < 4;
+            bumped += b;
+            h->setDepthUm(i, j, (int32_t)(levelUm + (b ? bumpUm : 0)));
+        }
+    h->evaluate();
+    h->receiveDrop(24, 16, 39, 29, 0);
+    const double level = (levelUm + bumpUm * (double)bumped / 1200) * 1e-6;
+    CornerLakeResult r;
+    for (int s = 1; s <= seconds; ++s) {
+        for (int q = 0; q < 40; ++q) h->tick();
+        r.held = r.held && h->boxCount() == 1 && h->boxX() == 20 && h->boxY() == 12;
+        if (!r.held) break;
+        const Cells& cc = *h->cells();
+        double vmax = 0, ke = 0, worst = 0;
+        for (int j = 0; j < cc.ny(); ++j)
+            for (int i = 0; i < cc.nx(); ++i) {
+                worst = std::max(worst, std::fabs(h->columnWaterUm(20 + i, 12 + j) * 1e-6 - level));
+                for (int k = 0; k < cc.nz(); ++k) {
+                    if (cc.solid(i, j, k) || cc.fillUm(i, j, k) == 0) continue;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = cc.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    vmax = std::max(vmax, std::sqrt(v2));
+                    ke += 0.5 * v2 * cc.fillUm(i, j, k) * 1e-6;
+                }
+            }
+        if (s > seconds / 2) { r.vLate = std::max(r.vLate, vmax); r.keLate = std::max(r.keLate, ke); r.worstLate = std::max(r.worstLate, worst); }
+        else r.keEarly = std::max(r.keEarly, ke);
+    }
+    r.mass = h->worstLedgerUm();
+    r.hash = h->stateHash();
+    return r;
+}
+
+// Gate (#4176 S0, the corner slab): the box in a corner of a 5.2 m lake (west and south seams), a 5 cm bump on the
+// lake's west and south edges, 120 s. The seiche passes through both seams and dies away; no surface cell runs away:
+// over the last 60 s the box's max |v| under 0.1 m/s and its kinetic energy smaller than over the first 60 s and under
+// 0.5 (m^3/s^2 summed over the box; a cell moving at 1 m/s alone is ~0.1), every column within 1 cm of the lake's level.
+// Before the side ports' inflow memory was advected from upwind (Cells::passFaces) a free-surface port took 2D water at
+// rest in at full speed, so a loop (in at the surface, out below) gained energy every turn: in auto scene G a surface
+// slab at the south seam ran at 3.6-4.0 m/s (box KE 250-306). Mass exact; the same hash on 1, 4 and 8 threads.
+TEST(SweHybrid, SeamCornerLakeStill) {
+    const CornerLakeResult r = CornerLake(120, nullptr);
+    std::printf("[ tier ] seam corner lake 5.2 m, 5 cm bump, 120 s: last 60 s max |v| %.4f m/s, KE %.4f (first 60 s %.4f), "
+                "worst column %.3f mm\n", r.vLate, r.keLate, r.keEarly, r.worstLate * 1e3);
+    EXPECT_TRUE(r.held) << "one box over columns 20..39 x 12..29";
+    EXPECT_LT(r.vLate, 0.1) << "no surface cell runs away";
+    EXPECT_LT(r.keLate, r.keEarly) << "the seiche dies away";
+    EXPECT_LT(r.keLate, 0.5);
+    EXPECT_LT(r.worstLate, 0.01);
+    EXPECT_EQ(r.mass, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = CornerLake(20, nullptr).hash;
+    EXPECT_EQ(CornerLake(20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
+}
+
 TEST(SweHybrid, HashesOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {
