@@ -984,6 +984,21 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
         if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
+        // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
+        // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
+        if (StillWater()) {
+            float lv = 0.0f, lout = 0.0f;
+            if (netAll->lakeAt(dir, lv, lout)) {
+                const float lw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
+                const float m = (lout <= 0.0f ? 1.0f : 1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                if (m > 0.0f) h -= (l.relief * keepR + l.detail * keepD) * m;
+                if (lout > 0.0f && lout < kStillMargin) {
+                    const float lo = lv + kStillFreeboard;
+                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                }
+            }
+        }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the

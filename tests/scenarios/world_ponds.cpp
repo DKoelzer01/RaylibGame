@@ -10,6 +10,7 @@
 #include "world.h"
 #include <raymath.h>
 #include <cstdlib>
+#include <algorithm>
 
 namespace {
 struct State {
@@ -64,6 +65,42 @@ SCENARIO("world/ponds") {
             S.at = Vector3Scale(S.up, pf->radius + pf->elevation(S.up, 0.0f));
             S.side = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
         }
+        return true;
+    });
+    s.step("lake shores", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        const PlanetField* pf = c.field;
+        const RiverNetwork* net = pf ? pf->rivers() : nullptr;
+        if (!net) { c.fail("no river network"); return true; }
+        std::vector<int> lakes; int dryFloor = 0, shoreLow = 0;
+        for (int i = 0; i < 64; ++i) for (int j = 0; j < 32; ++j) {
+            const float lat = (j + 0.5f) / 32.0f * PI - PI / 2.0f, lon = (i + 0.5f) / 64.0f * 2.0f * PI - PI;
+            const Vector3 dir = { cosf(lat) * cosf(lon), sinf(lat), cosf(lat) * sinf(lon) };
+            float lv, lout; int id = -1;
+            if (!net->lakeAt(dir, lv, lout, id) || id < 0 || std::find(lakes.begin(), lakes.end(), id) != lakes.end()) continue;
+            lakes.push_back(id);
+            const RiverNetwork::LakeInfo li = net->lakeInfo(id);
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(li.dir, fabsf(li.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(t1, li.dir);
+            for (int k = 0; k < 16; ++k) {
+                const float a = 2.0f * PI * k / 16.0f;
+                const Vector3 off = Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a)));
+                for (float q : { 0.25f, 0.5f, 0.75f }) {
+                    const Vector3 sdir = Vector3Normalize(Vector3Add(li.dir, Vector3Scale(off, li.r * q / pf->radius)));
+                    float l2, o2;
+                    if (!net->lakeAt(sdir, l2, o2) || o2 > 0.0f || net->riverNear(sdir, 40.0f)) continue;
+                    if (pf->elevation(sdir, 0.0f) > li.level + 0.05f) ++dryFloor;
+                }
+                const Vector3 sdir = Vector3Normalize(Vector3Add(li.dir, Vector3Scale(off, (li.r + 6.0f) / pf->radius)));
+                float l2, o2;
+                if (net->lakeAt(sdir, l2, o2) && o2 > 0.0f && o2 < 12.0f && pf->elevation(sdir, 0.0f) < li.level - 0.05f) ++shoreLow;
+            }
+        }
+        c.gt("lakes sampled", (double)lakes.size(), 0);
+        if (PlanetField::StillWater()) c.eq("lake dry floor", dryFloor, 0);
+        else c.metric("lake dry floor", dryFloor, "samples");
+        c.metric("lake shore below the level", shoreLow, "samples");
         return true;
     });
     s.step("look down on the nearest wet hollow", 90.0, [](ScenarioCtx& c) {
