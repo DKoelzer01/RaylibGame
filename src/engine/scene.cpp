@@ -1257,7 +1257,7 @@ void Scene::drawScene(int gamestate) {
             // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
-            static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            static const int filmDrape = EnvFlagOr("RAYLIBGAME_WATER_FILM_DRAPE", true) ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans; on by default with the mesher (#4186)
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;

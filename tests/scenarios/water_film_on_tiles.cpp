@@ -42,6 +42,8 @@ SCENARIO("water/film-on-tiles") {
     s.tags = { "fluid", "water", "build" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_FILM_DRAPE", "0" } }; // (#4186) the drape is the default now; the
+    // "surface >= 5 mm over their top" check (line 111) is the lifted legacy's.
     s.timeout = 120.0;
     s.step("build the pad", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

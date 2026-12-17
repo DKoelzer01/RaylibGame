@@ -1,10 +1,10 @@
 ---
 id: water.mesh-chunk-water
-title: Inside MeshChunkWater: density, marching, shore clip, culls, vertex data
+title: "Inside MeshChunkWater: density, marching, shore clip, culls, vertex data"
 kind: subsystem
 area: water
 topics: [rendering, mesher, lod]
-sources: [src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:GeneratedWaterOf, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:kSkin, src/engine/voxel.cpp:kWaterCoarse, src/engine/voxel.cpp:kFlowSurface, src/engine/voxel.h:ChunkWaterCache, src/engine/voxel.h:ChunkMeshData, src/engine/waterfield.cpp:ChunkSampler::density, src/engine/waterfield.cpp:ChunkSampler::surface, src/engine/waterfield.cpp:ChunkSampler::generatedColumn, src/engine/waterfield.cpp:ChunkSampler::ChunkSampler, src/engine/waterfield.cpp:ChunkSampler::simFlow, "#381", "#423", "#613", "#677", "#696", "#1091", "#1590", "#1773", "#2493", "#3417", "#3446"]
+sources: [src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:GeneratedWaterOf, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:kWaterCoarse, src/engine/voxel.cpp:kFlowSurface, src/engine/voxel.h:ChunkWaterCache, src/engine/voxel.h:ChunkMeshData, src/engine/waterfield.cpp:ChunkSampler::density, src/engine/waterfield.cpp:ChunkSampler::surface, src/engine/waterfield.cpp:ChunkSampler::generatedColumn, src/engine/waterfield.cpp:ChunkSampler::ChunkSampler, src/engine/waterfield.cpp:ChunkSampler::simFlow, "#381", "#423", "#613", "#677", "#696", "#1091", "#1590", "#1773", "#2493", "#3417", "#3446"]
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/waterfield.cpp, src/engine/waterfield.h, resources/water.vs]
 confidence: code-verified
 supersedes: []
@@ -28,9 +28,10 @@ the current snapshot.
 4. **Shore clip** (#423): triangles are cut where their edges cross the terrain's iso level in `dens`.
 5. **Placed blocks** (#1773, stride <= 1 m, simulated kinds): triangles are cut out of open 0.5 m plot cells beside a
    whole block when neither they nor their side and lower neighbours hold a wet fluid cell's middle.
-6. **Per-triangle culls** by its centre: under land; simulated water with ground within `kSkin` = 0.02 m below
-   (the same awake or asleep, #3420); generated water under original ground (caves) or steeper than about
-   45 degrees (#613). A kind other than water is never drawn outside published bricks.
+6. **Per-triangle culls** by its centre: under land; generated water under original ground (caves) or steeper
+   than about 45 degrees (#613). The 2 cm skin cull for simulated water is gone (user ruling 2026-12-13,
+   #4186): a thin sheet within 2 cm of the ground is drawn. A kind other than water is never drawn outside
+   published bricks.
 7. **Vertices** (16-bit indices: a kind that would pass 65535 vertices in the mesh is dropped alone):
    - position: chunk-local metres;
    - normal: radial for generated water; for simulated water the density gradient, replaced by the column
@@ -55,8 +56,7 @@ nothing between nodes: overlapping copies are hidden by the chunk clip and the w
 **A/B switches** ("0" = old): `RAYLIBGAME_WATER_COARSE`, `RAYLIBGAME_FLOW_SURFACE`,
 `RAYLIBGAME_WATER_HF_NORMAL`, `RAYLIBGAME_WATER_FLOW_MEAN`, `RAYLIBGAME_SETTLED_RIVER_FLOW`.
 
-**Why.** One density gives one seamless surface; each cull answers a seen artefact (spikes on drained ponds, water
-lining caves).
+**Why.** One density gives one seamless surface; each cull answers a seen artefact (water lining caves).
 
 **Do not:** change the texcoord or colour encoding without `resources/water.vs`; add a 9th kind (mask and loops stop
 at 8); change steps 1-6 without a capture; add locks or shared mutable state (`water.water-mesher-threads`).
