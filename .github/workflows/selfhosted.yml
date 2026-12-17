@@ -708,7 +708,7 @@ jobs:
       # kReleaseBuild gate paths in src/space/llm.cpp (WeightsInstallError, LlmEngineLoad,
       # Llm_WeightsStatus) are exercised on the self-hosted runner. Last step of the job on
       # purpose: it cannot hide the scenario, join-test or summary results above it.
-      - name: Release test build (game_tests, #3213)
+      - name: "Release test build (game_tests, #3213)"
         # Full tier only (the nightly, pushes to develop, tier=full dispatches); !cancelled() so an earlier red step does not skip it.
         if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
         timeout-minutes: 60
