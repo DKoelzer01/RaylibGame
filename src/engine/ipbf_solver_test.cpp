@@ -5,6 +5,7 @@
 #include "ipbf_solver.h"
 #include "ipbf_terrain.h"
 #include "jobsystem.h"
+#include "swe3d.h"
 #include "swe_scenes.h"
 #include "unit_helpers.h"
 
@@ -1654,6 +1655,55 @@ TEST(IpbfStudy, SplashCensus28c) {
             }
             a.print("dam", sec, s.count());
         }
+    }
+}
+// (2.8c) PROBE, report only: the same 32k drop (a 10 x 10 x 5 m block 1 m over the floor of a 20 x 20 x 10 m tank) as S0
+// voxel cells (1 m, swe3d.h), 25 ms ticks, 4 threads: cost per tick (-O1, relative), substeps, airborne cells, the
+// fastest cell, the wet footprint (columns holding over 1 cm), the mass error. Against the particle census above.
+TEST(IpbfStudy, SweCellsDrop28c) {
+    JobSystem js4(4);
+    swe::Config3 c;
+    c.nx = 20; c.ny = 20; c.nz = 10; c.cellMm = 1000;
+    swe::Cells cl(c);
+    cl.setJobs(&js4);
+    for (int k = 1; k <= 5; ++k)
+        for (int j = 5; j < 15; ++j)
+            for (int i = 5; i < 15; ++i) cl.setFillUm(i, j, k, cl.capUm());
+    const int64_t tot = cl.totalUm();
+    for (int sec = 1; sec <= 12; ++sec) {
+        double ms = 0, msMax = 0;
+        int64_t sub0 = cl.substeps();
+        int airMax = 0, wetCells = 0, foot = 0;
+        double vMax = 0;
+        for (int t = 0; t < 40; ++t) {
+            const auto t0 = std::chrono::steady_clock::now();
+            cl.step(25000);
+            const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ms += m; msMax = std::max(msMax, m);
+            int air = 0;
+            for (int k = 0; k < 10; ++k)
+                for (int j = 0; j < 20; ++j)
+                    for (int i = 0; i < 20; ++i)
+                        if (cl.fillUm(i, j, k) > 0 && !cl.supported(i, j, k)) ++air;
+            airMax = std::max(airMax, air);
+        }
+        wetCells = 0; foot = 0;
+        for (int j = 0; j < 20; ++j)
+            for (int i = 0; i < 20; ++i) {
+                int64_t col = 0;
+                for (int k = 0; k < 10; ++k) {
+                    col += cl.fillUm(i, j, k);
+                    wetCells += cl.fillUm(i, j, k) > 0;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = cl.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    vMax = std::max(vMax, std::sqrt(v2));
+                }
+                foot += col > 10000;
+            }
+        std::printf("[ swe 28c ] cells drop t %2d s: %.3f ms/tick (max %.3f), %.2f substeps/tick, airborne cells max %d, wet cells %d, "
+                    "footprint %d columns, fastest %.2f m/s, mass error %lld um (total %lld)\n", sec, ms / 40, msMax,
+                    (cl.substeps() - sub0) / 40.0, airMax, wetCells, foot, vMax, (long long)(cl.totalUm() - tot),
+                    (long long)cl.massErrorUm());
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
