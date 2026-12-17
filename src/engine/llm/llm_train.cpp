@@ -1709,9 +1709,9 @@ TEST(LlmTrain, AttnSeqFiniteDiff) {
     }
 }
 
-// DIAGNOSTIC ONLY: prints analytic vs central-difference gradients (dx, LoRA q/k a,b) through the QK-norm backward
-// for graded and all-ones norm weights, and counts mismatches, but asserts nothing (always passes).
-TEST(LlmTrain, QNormBackwardDiag) {
+// Prints analytic vs central-difference gradients (dx, LoRA q/k a,b) through the QK-norm backward
+// for graded and all-ones norm weights, and asserts no mismatch (5e-3 relative tolerance).
+TEST(LlmTrain, QNormBackwardMatchesFiniteDiff) {
     auto run = [&](const char* tag, float q1, float k1) {
         std::vector<uint8_t> rbm;
         std::string err;
@@ -1835,6 +1835,8 @@ TEST(LlmTrain, QNormBackwardDiag) {
 
         std::printf("DIAGSUMM %s nbad_dx=%d wrst_dx=%.4g nbad_w=%d wrst_w=%.4g\n", tag, nbad_dx, wrst_dx, nbad_w, wrst_w);
         std::printf("DIAGEND %s\n", tag);
+        EXPECT_EQ(nbad_dx, 0) << tag << " dx mismatches (worst rel " << wrst_dx << ")";
+        EXPECT_EQ(nbad_w, 0) << tag << " weight mismatches (worst rel " << wrst_w << ")";
     };
     run("graded", 0.1f, -0.05f);
     run("ones", 0.0f, 0.0f);
