@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -1528,4 +1529,143 @@ TEST(IpbfStudy, FastFallCost) {
 }
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+// (2.8b, #4210) STUDY, report only: how much of the 32k drop could move as affine clusters (plan 2.8b). Defaults, 4
+// threads, the blob of MakeBlob32k. Per step, from the states before and after (no solver change): each particle's
+// velocity change dv against what a cluster would give it, per 1 m cell (the cell of its position before the step):
+//   inert:  dv == g dt (the solve and the damping did nothing: skipping them would be exact)
+//   transl: dv == the cell's mean dv (a rigid translating cluster with one shared update)
+//   affine: dv == a + B (x - xc), the cell's least-squares affine fit (an affine cluster, APIC-style)
+// within a tolerance per step (0.2 / 1 / 5 cm/s), and a cell counts only when ALL its particles pass (one deviating member
+// breaks the cluster). "interior": an affine (1 cm/s) cell whose 26 neighbour cells are empty or affine too. "wall": a
+// particle within a kernel radius of a box face (wallDensityAt > 0). "unloaded": rho <= rhoRest after the step (no
+// pressure). Per second: the phases (ms/step, -O1: relative only) and the shares of particles (%). The drop's length:
+// RAYLIBGAME_IPBF_DROP_SECONDS (default 2: CI runs game_tests unfiltered).
+TEST(IpbfStudy, AffineEligible32k) {
+    int secs = 2;
+    if (const char* e = std::getenv("RAYLIBGAME_IPBF_DROP_SECONDS")) secs = std::clamp(std::atoi(e), 1, 60);
+    JobSystem js4(4);
+    Solver s = MakeBlob32k();
+    s.setJobs(&js4);
+    const Domain& dm = s.domain();
+    const int nc = dm.nx * dm.ny * dm.nz, n = s.count();
+    const SolverConfig cfg;
+    const Vec3 gdt = cfg.gravity * cfg.dt;
+    constexpr int kTol = 3;
+    const double tols[kTol] = { 0.002, 0.01, 0.05 };
+    std::vector<Vec3> x0(n), v0(n);
+    std::vector<int> cell(n), cnt(nc);
+    std::vector<double> S(nc * 16); // per cell: sum p (3), sum dv (3), sum p p^T (6), unused
+    std::vector<double> SB(nc * 9);  // sum dv p^T
+    std::vector<uint8_t> okI(nc), okT(nc), okA(nc * kTol);
+    std::vector<double> fitA(nc * 12), cen(nc * 3);
+    std::printf("[ ipbf affine ] %d particles, 4 threads; shares %% of particles; dv tolerances 0.2 / 1 / 5 cm/s per step\n", n);
+    for (int sec = 1; sec <= secs; ++sec) {
+        StepProf pr;
+        s.setProf(&pr);
+        double aI[kTol] = {}, aA[kTol] = {}, aT = 0, aCI = 0, aCT = 0, aIn = 0, aW = 0, aU = 0;
+        for (int st = 0; st < 60; ++st) {
+            for (int i = 0; i < n; ++i) {
+                x0[i] = s.positions()[i]; v0[i] = s.velocities()[i];
+                const int ci = std::clamp((int)std::floor(x0[i].x), 0, dm.nx - 1), cj = std::clamp((int)std::floor(x0[i].y), 0, dm.ny - 1),
+                          ck = std::clamp((int)std::floor(x0[i].z), 0, dm.nz - 1);
+                cell[i] = (ck * dm.ny + cj) * dm.nx + ci;
+            }
+            s.step();
+            ASSERT_EQ(s.count(), n);
+            std::fill(cnt.begin(), cnt.end(), 0);
+            std::fill(S.begin(), S.end(), 0.0);
+            std::fill(SB.begin(), SB.end(), 0.0);
+            for (int i = 0; i < n; ++i) { const int c = cell[i]; ++cnt[c]; S[c * 16 + 0] += x0[i].x; S[c * 16 + 1] += x0[i].y; S[c * 16 + 2] += x0[i].z; }
+            for (int c = 0; c < nc; ++c)
+                if (cnt[c]) for (int a = 0; a < 3; ++a) cen[c * 3 + a] = S[c * 16 + a] / cnt[c];
+            std::fill(S.begin(), S.end(), 0.0);
+            auto dvOf = [&](int i) { const Vec3 v = s.velocities()[i]; return Vec3{ v.x - v0[i].x, v.y - v0[i].y, v.z - v0[i].z }; };
+            for (int i = 0; i < n; ++i) {
+                const int c = cell[i];
+                const double p[3] = { x0[i].x - cen[c * 3], x0[i].y - cen[c * 3 + 1], x0[i].z - cen[c * 3 + 2] };
+                const Vec3 dv = dvOf(i);
+                const double d[3] = { dv.x, dv.y, dv.z };
+                double* q = &S[c * 16];
+                for (int a = 0; a < 3; ++a) q[3 + a] += d[a];
+                q[6] += p[0] * p[0]; q[7] += p[1] * p[1]; q[8] += p[2] * p[2]; q[9] += p[0] * p[1]; q[10] += p[0] * p[2]; q[11] += p[1] * p[2];
+                for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) SB[c * 9 + a * 3 + b] += d[a] * p[b];
+            }
+            for (int c = 0; c < nc; ++c) { // the affine fit of dv: a = mean, B = (sum dv p^T)(sum p p^T)^-1 (translation only if singular)
+                if (!cnt[c]) continue;
+                const double* q = &S[c * 16];
+                double* f = &fitA[c * 12];
+                for (int a = 0; a < 3; ++a) f[a] = q[3 + a] / cnt[c];
+                for (int a = 3; a < 12; ++a) f[a] = 0.0;
+                const double m00 = q[6], m11 = q[7], m22 = q[8], m01 = q[9], m02 = q[10], m12 = q[11];
+                const double A = m11 * m22 - m12 * m12, B = m02 * m12 - m01 * m22, C = m01 * m12 - m11 * m02;
+                const double det = m00 * A + m01 * B + m02 * C;
+                if (cnt[c] < 4 || !(det > 1e-9)) continue;
+                const double D = m00 * m22 - m02 * m02, E = m01 * m02 - m00 * m12, F = m00 * m11 - m01 * m01;
+                const double inv[9] = { A / det, B / det, C / det, B / det, D / det, E / det, C / det, E / det, F / det };
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) {
+                        double v = 0;
+                        for (int k = 0; k < 3; ++k) v += SB[c * 9 + a * 3 + k] * inv[k * 3 + b];
+                        f[3 + a * 3 + b] = v;
+                    }
+            }
+            std::fill(okI.begin(), okI.end(), 1);
+            std::fill(okT.begin(), okT.end(), 1);
+            std::fill(okA.begin(), okA.end(), 1);
+            double pI[kTol] = {};
+            int wall = 0, unl = 0;
+            for (int i = 0; i < n; ++i) {
+                const int c = cell[i];
+                const double* f = &fitA[c * 12];
+                const double p[3] = { x0[i].x - cen[c * 3], x0[i].y - cen[c * 3 + 1], x0[i].z - cen[c * 3 + 2] };
+                const Vec3 dv = dvOf(i);
+                const double d[3] = { dv.x, dv.y, dv.z }, g[3] = { gdt.x, gdt.y, gdt.z };
+                double eI = 0, eT = 0, eA = 0;
+                for (int a = 0; a < 3; ++a) {
+                    const double pa = f[a] + f[3 + a * 3] * p[0] + f[4 + a * 3] * p[1] + f[5 + a * 3] * p[2];
+                    eI += (d[a] - g[a]) * (d[a] - g[a]); eT += (d[a] - f[a]) * (d[a] - f[a]); eA += (d[a] - pa) * (d[a] - pa);
+                }
+                eI = std::sqrt(eI); eT = std::sqrt(eT); eA = std::sqrt(eA);
+                for (int k = 0; k < kTol; ++k) {
+                    if (eI < tols[k]) pI[k] += 1; else if (k == 1) okI[c] = 0;
+                    if (!(eA < tols[k])) okA[c * kTol + k] = 0;
+                }
+                if (!(eT < tols[1])) okT[c] = 0;
+                Vec3 gw;
+                if (s.wallDensityAt(s.positions()[i], &gw) > 0.f) ++wall;
+                if (s.density(i) <= s.restDensity()) ++unl;
+            }
+            double cA[kTol] = {}, cT = 0, cI = 0, cIn = 0;
+            for (int c = 0; c < nc; ++c) {
+                if (!cnt[c]) continue;
+                for (int k = 0; k < kTol; ++k) if (okA[c * kTol + k]) cA[k] += cnt[c];
+                if (okT[c]) cT += cnt[c];
+                if (okI[c]) cI += cnt[c];
+                if (!okA[c * kTol + 1]) continue;
+                const int ci = c % dm.nx, cj = (c / dm.nx) % dm.ny, ck = c / (dm.nx * dm.ny);
+                bool in = true;
+                for (int dk = -1; dk <= 1 && in; ++dk)
+                    for (int dj = -1; dj <= 1 && in; ++dj)
+                        for (int di = -1; di <= 1 && in; ++di) {
+                            const int a = ci + di, b = cj + dj, e = ck + dk;
+                            if (a < 0 || b < 0 || e < 0 || a >= dm.nx || b >= dm.ny || e >= dm.nz) continue;
+                            const int o = (e * dm.ny + b) * dm.nx + a;
+                            if (cnt[o] && !okA[o * kTol + 1]) in = false;
+                        }
+                if (in) cIn += cnt[c];
+            }
+            for (int k = 0; k < kTol; ++k) { aI[k] += pI[k] / n; aA[k] += cA[k] / n; }
+            aT += cT / n; aCI += cI / n; aIn += cIn / n; aW += (double)wall / n; aU += (double)unl / n;
+            (void)aCT;
+        }
+        s.setProf(nullptr);
+        const double k = 1.0 / pr.steps, q = 100.0 / 60;
+        std::printf("[ ipbf affine ] t %2d s: %6.2f ms/step (guess %.2f build %.2f density %.2f newton %.2f vel %.2f xsph %.2f) "
+                    "nbr %.1f | inert ptcl %.1f/%.1f/%.1f, inert cells(1) %.1f | transl cells(1) %.1f | affine cells %.1f/%.1f/%.1f, "
+                    "interior(1) %.1f | wall %.1f unloaded %.1f | max %.2f m/s\n", sec, pr.msTotal * k, pr.msGuess * k, pr.msBuild * k,
+                    pr.msDensity * k, pr.msNewton * k, pr.msVelocity * k, pr.msXsph * k, (double)pr.neighbours / std::max<int64_t>(1, pr.particleSteps),
+                    aI[0] * q, aI[1] * q, aI[2] * q, aCI * q, aT * q, aA[0] * q, aA[1] * q, aA[2] * q, aIn * q, aW * q, aU * q, MaxSpeed(s));
+        EXPECT_EQ(s.added() - s.removed(), (int64_t)s.count());
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS
