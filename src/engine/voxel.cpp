@@ -830,7 +830,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         e = { cx, cy, cz, this, p };
         return p;
     }
-    if (!moon && PondUnit(h) < 0.4f) {
+    if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
         const Vector3 c = { (cx + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cy + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cz + 0.2f + 0.6f * PondUnit(h)) * kPondCell };
         const float len = Vector3Length(c);
         if (len > 1.0f) {
@@ -6042,6 +6042,18 @@ TEST(PondShore, FitFollowsTheGroundAndBoundsTheLevel) {
         EXPECT_FLOAT_EQ(level, 51.0f);
         for (int k = 0; k < 16; ++k) EXPECT_FLOAT_EQ(shore[k], 18.0f) << k;
     }
+}
+
+TEST(PondNoBake, StillWaterGivesNoNoisePonds) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 8000.0f, false);
+    int n = 0;
+    for (int cx = -15; cx <= 15; ++cx)
+        for (int cy = -3; cy <= 3; ++cy)
+            for (int cz = -15; cz <= 15; ++cz)
+                if (f.testPondExists(cx, cy, cz)) ++n;
+    PlanetField::tIgnoreBake = false;
+    EXPECT_EQ(n, 0);
 }
 
 // (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed
