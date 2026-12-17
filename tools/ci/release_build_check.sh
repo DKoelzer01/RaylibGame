@@ -57,11 +57,15 @@ nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests
 
 # Run tests; allow synthetic-weights tests to pass without manifest/licence files
 rc=0
-RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 "./$BUILD_DIR/bin/game_tests" --gtest_brief=1 || rc=$?
+TEST_LOG="$(mktemp)"
+trap 'rm -f "$TEST_LOG"' EXIT
+RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 "./$BUILD_DIR/bin/game_tests" --gtest_brief=1 2>&1 | tee "$TEST_LOG" || rc=${PIPESTATUS[0]}
 
 if [[ "$rc" -eq 0 ]]; then
     echo "release_build_check: ok"
 else
+    # Show which tests failed so CI summaries are useful
+    grep -E '^\[  (FAILED|PASSED)  \]' "$TEST_LOG" || true
     echo "release_build_check: FAIL"
 fi
 
