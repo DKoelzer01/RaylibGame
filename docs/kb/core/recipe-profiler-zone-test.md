@@ -1,6 +1,6 @@
 ---
 id: core.recipe-profiler-zone-test
-title: Assert a PROFILE_SCOPE zone headlessly: enable, run, PROFILE_FRAME, read Profiler_ZoneMeanMs
+title: "Assert a PROFILE_SCOPE zone headlessly: enable, run, PROFILE_FRAME, read Profiler_ZoneMeanMs"
 kind: recipe
 area: core
 topics: [profiler, testing, perf]
@@ -8,7 +8,7 @@ sources: [src/engine/profiler.h, src/engine/profiler.cpp:Profiler_Enable, src/en
 paths: [src/engine/profiler.h, src/engine/profiler.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 342f5a56 kb-profiler-zone-cards-3893j review
+verified: 2026-12-15 81c9f940 kb-core-cards-3893zx
 status: draft
 ---
 
@@ -25,3 +25,5 @@ To assert a new zone is recorded, in a headless unit test:
 Working example: ZonesFromThreadsReachTheSummary in profiler.cpp's unit-test block (enable, reset, Prof::Frame, zones from two threads, Prof::Frame, read Profiler_SummaryJson); test zone names are prefixed "unit/".
 
 Traps: Profiler_Enable(true) busy-waits about 2 ms on the first enable to estimate the tick rate - never per frame. Never read a zone before a PROFILE_FRAME, and never confuse -1 (off/unseen) with a 0 ms zone. Gputimer passes appear as "cpu:NAME" / "gpu:NAME" zones (core.gotcha-gputimer-fluid-segment).
+
+The box and dirty maintenance methods of Plot (growBox, shrinkBox, rebuildBox, markDirty, updateMicro in src/engine/plots.h) are private, with `friend class PlotSet`: a test that calls them directly does not compile - the build fails with an access error. Tests reach these zones through the public callers: Plot::place and Plot::remove both call markDirty (zone "plot markDirty"), Plot::retype also calls markDirty, and Plot::remove calls shrinkBox per cell (zone "plot shrinkBox"). Plot::rebuildBox has no call site in src/, tests/ or tools/ - declaration, definition and comments only - so its zone "plot rebuildBox" records nothing. Plot::updateMicro (zone "plot micro") has a single caller, Plot::draw, so its zone is reached only through draw (the GL path), not headlessly.

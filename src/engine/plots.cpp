@@ -1688,10 +1688,11 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     material.shader = shader;
     const Texture2D tiles = PartTiles();
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
-    const double probeMicro0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
-    if (probeMicro0 > 0.0) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
@@ -1703,7 +1704,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
-    const double probeSubmit0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const double probeSubmit0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw sections");
         for (auto& kv : sections) {
@@ -1754,9 +1755,9 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             }
         }
     }
-    if (probeSubmit0 > 0.0) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
-    const double probeMicroDraw0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const double probeMicroDraw0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw micro");
         for (const auto& kv : microMeshes) {
@@ -1782,7 +1783,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
     }
-    if (probeMicroDraw0 > 0.0) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {

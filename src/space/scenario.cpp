@@ -557,6 +557,9 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     // RAYLIBGAME_SCENARIO_SEED: another world (a place a playtest saw, its save's seed); results then aren't comparable.
     const char* seedEnv = getenv("RAYLIBGAME_SCENARIO_SEED");
     const std::string seed = seedEnv && *seedEnv ? std::string(seedEnv) : std::to_string(R.def.seed);
+    // (#3133, by design) every scenario inherits --bench 0.1: bench mode flies the camera 40 m above the spawn feet and puts the
+    // player in fly mode at the camera eye (main.cpp:3029), so the first update after the loading hold pins the player +38.4 m
+    // radially up (grounded=0). A scenario that needs a grounded player can opt in later (--bench-walk / --test-walk S).
     std::vector<std::string> a = { argv[0], "--bench", "0.1", "--seed", seed, "--preload", "0", "--cache-verts", "1", "--window", "960", "540" };
     if (R.def.world == ScenarioWorld::Sandbox) a.push_back("--sandbox");
     if (R.record) {
@@ -583,8 +586,30 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
+// as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
+// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
+// re-derived, no globbing. Then put the shared erosion bake back beside it (the cache Scenario_Setup picks for the
+// scratch save), or each --host run rebakes erosion from scratch; the cache is keyed on its parameters.
+static void ClearHostSave(const std::vector<std::string>& args) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] != "--host") continue;
+        const std::string save = args[i + 1];
+        std::error_code ec;
+        fs::remove(save, ec);
+        fs::remove(save + ".erosion", ec);
+        fs::remove_all(save + ".regions", ec);
+        fs::remove_all(save + ".backups", ec);
+        fs::remove_all(save + ".players", ec);
+        const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
+        if (fs::exists(shared, ec)) fs::copy_file(shared, save + ".erosion", fs::copy_options::overwrite_existing, ec);
+        return;
+    }
+}
+
 void Scenario_Setup() {
     if (!R.active) return;
+    ClearHostSave(R.def.args);
     // The save in the run's scratch dir (a sandbox or bench save shared between processes made parallel runs flaky). A
     // planet's erosion bake is cached beside its save: the bench save's cache is borrowed when there is one (a stale one
     // is rebaked: the cache is keyed on its parameters).
@@ -1171,5 +1196,33 @@ TEST(ScenarioRegionHashes, TerrainTableIsSortedByRegionAndEqualForEqualEdits) {
     e.chunks[nearK] = std::make_shared<DeltaChunk>();
     e.chunks[farK] = std::make_shared<DeltaChunk>();
     EXPECT_EQ(TerrainRegionHashes(e), table) << "equal edits, equal table";
+}
+
+// (#4546) ClearHostSave deletes the five paths derived from the argument after --host and may replace .erosion
+// with the shared bake; the planted marker must be gone either way.
+TEST(Scenario, ClearHostSaveRemovesStalePaths) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_clearhostsave_test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string save = (dir / "x.sav").string();
+    auto plant = [&](const std::string& p) {
+        fs::create_directories(fs::path(p).parent_path(), ec);
+        FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs("stale", f); fclose(f);
+    };
+    plant(save); plant(save + ".erosion");
+    plant(save + ".regions/r.rgn"); plant(save + ".backups/b.bak"); plant(save + ".players/p.player");
+    ClearHostSave({ "--host", save });
+    EXPECT_FALSE(fs::exists(save, ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".regions", ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".backups", ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".players", ec)) << ec.message();
+    // .erosion may exist again: the shared bake copied over it. What must be gone is the planted marker.
+    if (fs::exists(save + ".erosion", ec)) {
+        FILE* f = fopen((save + ".erosion").c_str(), "rb"); ASSERT_TRUE(f);
+        char buf[16] = {}; fread(buf, 1, sizeof(buf) - 1, f); fclose(f);
+        EXPECT_STRNE(buf, "stale") << save + ".erosion";
+    }
+    fs::remove_all(dir, ec);
 }
 #endif

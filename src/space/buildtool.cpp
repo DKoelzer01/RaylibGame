@@ -499,6 +499,12 @@ static void RefreshLocalClaims() {
     Claims_SetMirror(list);
 }
 
+// (#3771) Quest a6 "Build a research table": the player's own placement, counted on the acting player's side
+// (BuildTool_Place runs where the player places), the pattern of MagicDiscovery_TookCircle.
+static void BuildTool_CountArcaneTable(const Part& part) {
+    if (part.type == PartType::ResearchTable) QuestBook_Count("arcane_table");
+}
+
 bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charge) {
     // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
     // never rides along)
@@ -543,6 +549,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
+    BuildTool_CountArcaneTable(part);
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
     if (IsMachine(part.type) && part.material > 0) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
@@ -1665,5 +1672,14 @@ TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {
         const bool magic = (m & 1) != 0, build = (m & 2) != 0, takes = (m & 4) != 0, focus = (m & 8) != 0;
         EXPECT_EQ(Focus_CastsRmbRule(magic, build, takes, focus), magic && !build && !takes && focus) << m;
     }
+}
+
+TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
+    QuestBookState book;
+    QuestBook_Select(&book);
+    BuildTool_CountArcaneTable(Part{ PartType::ResearchTable, { 0, 0, 0 }, 0, 0 });
+    BuildTool_CountArcaneTable(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 });
+    QuestBook_Select(nullptr);
+    EXPECT_DOUBLE_EQ(book.counts["arcane_table"], 1.0) << "a chest is not a research table";
 }
 #endif
