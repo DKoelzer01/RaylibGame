@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -2009,6 +2010,35 @@ TEST(Llm, EngineAdapterShaMismatchSkipped) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     EXPECT_TRUE(LlmEngineModel().adapters.empty());
     ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A valid-sha adapter is loaded from disk and applied: the logits move (#3104).
+TEST(Llm, EngineValidShaAdapterChangesLogits) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    // Synth_Rba's base_hash pins Synth_Rbm(1), so its manifest hash matches the unpatched base above.
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EngineModel& em = LlmEngineModel();
+    ASSERT_EQ(em.adapters.size(), 1u);
+    ASSERT_TRUE(em.adapters.at("trader").loaded);
+    std::vector<float> baseL, adL;
+    LlmKv kvB, kvA;
+    Llm_KvInit(em.model, &kvB);
+    Llm_KvInit(em.model, &kvA);
+    ASSERT_TRUE(Llm_ForwardToken(em.model, kLlmPathRef, &kvB, 259, &baseL, nullptr, nullptr)) << lerr;
+    ASSERT_TRUE(Llm_ForwardToken(em.model, kLlmPathRef, &kvA, 259, &adL, nullptr, &em.adapters.at("trader").ad)) << lerr;
+    ASSERT_EQ(baseL.size(), adL.size());
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < baseL.size(); ++i) maxDiff = std::max(maxDiff, std::fabs(baseL[i] - adL[i]));
+    EXPECT_GT(maxDiff, 1e-6f) << "the valid-sha file-loaded adapter did not change the logits";
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
