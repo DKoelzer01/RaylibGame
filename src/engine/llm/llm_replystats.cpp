@@ -1,7 +1,6 @@
 #include "llm/llm_replystats.h"
 
 #include <algorithm>
-#include <cmath>
 #include <vector>
 
 LlmReplyStats LlmReplyStatsCompute(const std::vector<size_t>& lengths, size_t cap) {
@@ -12,14 +11,16 @@ LlmReplyStats LlmReplyStatsCompute(const std::vector<size_t>& lengths, size_t ca
     std::vector<size_t> sorted = lengths;
     std::sort(sorted.begin(), sorted.end());
 
-    auto nearestRank = [&sorted](double p) -> double {
-        size_t idx = static_cast<size_t>(std::ceil(p * sorted.size())) - 1;
-        if (idx > 0 && idx < sorted.size()) return static_cast<double>(sorted[idx]);
-        return static_cast<double>(sorted[0]);
+    // Nearest rank: index ceil(pct/100*n)-1, integer arithmetic (no float rounding), clamped to [0, n-1].
+    auto nearestRank = [&sorted](size_t pct) -> double {
+        size_t rank = (pct * sorted.size() + 99) / 100;
+        if (rank < 1) rank = 1;
+        if (rank > sorted.size()) rank = sorted.size();
+        return static_cast<double>(sorted[rank - 1]);
     };
 
-    rs.p50 = nearestRank(0.50);
-    rs.p95 = nearestRank(0.95);
+    rs.p50 = nearestRank(50);
+    rs.p95 = nearestRank(95);
     rs.maxTokens = sorted.back();
 
     size_t over = 0;
