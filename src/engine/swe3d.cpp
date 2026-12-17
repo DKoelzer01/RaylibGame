@@ -378,8 +378,6 @@ void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const i128 tDen = (i128)kE9 * cap;
-    static const int pvF = std::getenv("SWE_PV") ? std::atoi(std::getenv("SWE_PV")) : 0; // PROBE
-    const int64_t kFricF = 981ll * cfg.manningE4 * cfg.manningE4;
 
     // An interior face between open cells b (behind) and c (ahead) along axis a with force acc: the donor is the side
     // the mass-weighted mean velocity (plus the force) comes from; it sends its water at its own velocity plus the force.
@@ -467,25 +465,27 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pvF & 48 && pt.dir != PortDir::Down && cIn > 0) {   // PROBE: the memory advected from the 2D column
+        else if (pt.dir != PortDir::Down && cIn > 0) {
+            // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
+            // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
+            // the water coming at the box: the 2D column's (on its far face; its face on the seam is the box's) plus
+            // this cell's shear about its column's mean (a surface roller drawn in over an outflow below is the box's
+            // own circulation, not 2D water accelerated from rest). Without it the memory gathered the face force with
+            // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
+            // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
-            int64_t v2 = (int64_t)s * e.vel[a];
-            if (pvF & 32 && fcell > 0) {        // 32: the box column's shear profile about the 2D mean
+            int64_t vRef = (int64_t)s * e.vel[a];
+            if (fcell > 0) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
-                for (int kk = 0; kk < cfg.nz; ++kk) {
+                for (int kk = 0; kk < nz; ++kk) {
                     const size_t q = c0 + (size_t)kk * lay;
                     if (sol[q] || f[q] <= 0) continue;
                     sp += p[a][q]; sf += f[q];
                 }
-                if (sf > 0) v2 += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
             }
-            cIn = (int64_t)(((i128)cIn * D + L * v2) / (D + L));
-        }
-        else if (pvF & 10 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
-            const int64_t R = pvF & 8 ? std::max<int64_t>(wetOut, e.head - e.bed) : wetOut;      // 8: the 2D column's depth
-            const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)R * CbrtE4(R) * 1000));
-            cIn = (int64_t)(((i128)cIn * 1000000000) / (1000000000 + ds));
+            cIn = (int64_t)(((i128)cIn * D + L * vRef) / (D + L));
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
@@ -810,7 +810,7 @@ void Cells::passCells(int j) {
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
-    for (External& e : exts) { e.net = 0; e.mOut[0] = e.mOut[1] = 0; }
+    for (External& e : exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
         size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
                   : pt.dir == PortDir::East ? fxi(cfg.nx, pt.j, pt.k)
@@ -830,7 +830,18 @@ void Cells::serialPortTotals() {
             const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
             e.mOut[0] -= s * m[0][fi];
             e.mOut[1] -= s * m[1][fi];
+            e.out -= pt.lastIn;
         }
+    }
+    // (#4176 S0, scene E's pool seam) a layered exchange with one column (out below, in at the surface: the box's own
+    // roller) hands the column only the through-flow's share of the outflow's momentum, net out / gross out (none when
+    // as much or more comes in): the recirculated part returns into the box and its momentum stays there. The 2D column
+    // holds a depth mean, so the whole outflow's momentum on the net mass drove a 2D jet (q 0.7-0.8 m^2/s downstream of
+    // a 0.25 outflow) that drew the seam column 89 mm under its neighbour.
+    for (External& e : exts) {
+        if (e.out <= 0 || e.net <= -e.out) continue;          // nothing out, or nothing in
+        for (int a = 0; a < 2; ++a)
+            e.mOut[a] = e.net >= 0 ? 0 : (int64_t)(((i128)e.mOut[a] * -e.net) / e.out);
     }
 }
 
