@@ -1329,10 +1329,10 @@ TEST(IpbfRestMatrix, BoilStudy) {
     struct K { const char* what; void (*set)(SolverConfig&); };
     auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; c.blendRateDown = 1.f / 240; };
     const K ks[] = {
-        { "E2 + dampStar 1.0", [](SolverConfig& c) { c.settleDampStar = 1.f; } },
-        { "E2 + dampStar 3.0", [](SolverConfig& c) { c.settleDampStar = 3.f; } },
-        { "E2 + settleXsph 1.2", [](SolverConfig& c) { c.settleXsph = 1.2f; } },
-        { "E2 + dampStar 1.0 + xsph 1.2", [](SolverConfig& c) { c.settleDampStar = 1.f; c.settleXsph = 1.2f; } },
+        { "E2 + xsph 1.2", [](SolverConfig& c) { c.settleXsph = 1.2f; } },
+        { "E2 + xsph 1.2 + dampStar 1.0", [](SolverConfig& c) { c.settleDampStar = 1.f; c.settleXsph = 1.2f; } },
+        { "E2 + xsph 1.2 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.2f; } },
+        { "E2 + xsph 1.4", [](SolverConfig& c) { c.settleXsph = 1.4f; } },
     };
     SceneEDyn("defaults", SolverConfig{}, &js4);
     for (const K& k : ks) {
@@ -1341,7 +1341,8 @@ TEST(IpbfRestMatrix, BoilStudy) {
         k.set(c);
         SceneEDyn(k.what, c, &js4);
     }
-    const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
+    const int pools[12][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 },
+                               { 9, 9, 5 }, { 11, 11, 5 }, { 10, 10, 4 }, { 12, 12, 4 }, { 6, 6, 6 } };
     for (const K& k : ks)
         for (const auto& d : pools) {
             SolverConfig c;
