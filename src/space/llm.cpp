@@ -2032,6 +2032,9 @@ TEST(Llm, EngineRunTradeGrammarFinishes) {
     std::string text;
     ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
     EXPECT_FALSE(text.empty());
+    AiJson parsed;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(text, &parsed, &reason)) << reason;
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
 }
