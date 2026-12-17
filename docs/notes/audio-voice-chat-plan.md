@@ -6,7 +6,7 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 
 - `AudioPcmRing` (src/engine/audiopcmsource.h, PR #4246): SPSC lock-free ring, mono float 44100 Hz, capacity 16384 (~0.37 s); Push from the producer, Pop zero-fills + counts underruns on the audio thread.
 - `Audio_PcmSource*` (src/engine/audio.h, PR #4293, #3206): Create/Push/SetPosition/Stop/Destroy; positional playback rides `ApplyVoice`/`Audio_Spatialize` (Steam Audio HRTF #1020, occlusion #1293).
-- `AudioBus` (src/engine/audiomixer.h): Master..UI + Count; `busVolume[7]` (src/space/menus.h) round-trips settings.txt; menus.cpp loops bound by `AudioBus::Count` - a new bus needs the array bumped in the same change.
+- `AudioBus` (src/engine/audiomixer.h): Master..UI + Count; `busVolume[7]` (src/space/menus.h) round-trips settings.txt; menus.cpp loops bound by `AudioBus::Count` and has a static_assert on the array size - a new bus needs the array bumped in the same change or the build fails.
 - No capture: raylib 5.5 (CMakeLists.txt fetch) is playback-only. Audio callbacks run on miniaudio's thread (docs/kb/ui-ux/audio.md): atomics only, never world state.
 
 ## Capture (microphone)
@@ -17,7 +17,7 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 
 ## Codec: Opus (libopus, BSD-3-Clause)
 
-- Licence: BSD-3 (Xiph.Org), fine under the no-GPL policy (docs/project/reference-licences.md).
+- Licence: BSD-3 (Xiph.Org), fine under the no-GPL policy (docs/project/reference-licences.md). Opus is not listed there yet; add a row in part 1.
 - Settings: 48 kHz (native; decoder cannot output 44.1 kHz), mono, 20 ms frames, 24 kbit/s default (tunable 12-32), DTX off.
 - Bandwidth per talker: 24 kbit/s = 60 B per 20 ms packet, 50 pkt/s; ~35-45 kbit/s on the wire; 8 talkers ~300 kbit/s worst case. #3134 asks to measure bandwidth and CPU for 4-8 players (expect ~1-2% of one core per stream).
 
@@ -31,7 +31,7 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 
 ## Net - what coordinator-16 (Multiplayer) must provide
 
-- `NetMsg::VoiceChat`: enumerator after the last; reserve the next kNetProtocol in tools/ci/protocol_reservations.txt, bump + history comment (manual edit; checklist ui-ux.recipe-add-a-netmsg; `LimitOf` ~{60, 120}/s).
+- `NetMsg::VoiceChat`: enumerator after the last; reserve the next kNetProtocol (121; kNetProtocol is 120 today) in tools/ci/protocol_reservations.txt, bump + history comment (manual edit; checklist ui-ux.recipe-add-a-netmsg; `LimitOf` ~{60, 120}/s).
 - `struct MsgVoiceChat`: `from` (sender session, as MsgChat), `seq` (per-sender monotonic), `talk` (0 continue, 1 start, 2 end), `opus` bytes (~60 B). No position.
 - Delivery: low-latency, droppable (unreliable - coordinator-16's call); host relays only inside the hearing radius (precedent SpellFx #2597); client sends only while PTT held, NetGuard drops the excess.
 
@@ -54,4 +54,4 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 3. Multiplayer - transport (coordinator-16; bases on 1's header): src/engine/netproto.h/.cpp, src/space/netguard.h/.cpp, src/space/hostserver.cpp, src/space/netclient.cpp, tools/ci/protocol_reservations.txt. Bump = reviewer manual edit.
 4. UI - settings/tools (coordinator-18; bases on 1-3): src/space/menus.cpp rows (enable, device, meter, PTT key, incoming volume), roster mute/block, HUD speaking indicator.
 
-Docs follow-up (rides with part 1): features.md (#3134-#3136) and design/voice-and-npc-dialogue.md say "not designed" - point them here.
+Docs follow-up (rides with part 1): docs/project/features.md (#3134-#3136) and docs/project/design/voice-and-npc-dialogue.md say "not designed" - point them here.
