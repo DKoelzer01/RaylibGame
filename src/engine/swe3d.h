@@ -69,15 +69,18 @@
 // - Port faces are ordinary faces of the box (so the cell side's limiter, forces and momentum treat them like any
 //   other face), with hydrostatic reconstruction over the face's bottom max(z_k, bed): a dry bank between two pools at
 //   different levels carries nothing. A port also keeps its own velocity (the 2D side has no momentum on that face), so
-//   inflow from the 2D side accelerates over substeps like a 2D face does; except through a side face drowned on both
-//   sides (2D surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an
-//   interior face (#4176 S0: the port's memory there pumped the 2D side into the box).
+//   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
+//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
+//   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
+//   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
+//   face (#4176 S0: the port's memory there pumped the 2D side into the box).
 // - Per coupled substep: the 2D grid steps (its faces toward the box are walls), the externals are set from its
 //   columns, the 3D box steps (an external never gives more than its column holds: a serial limiter scales its
 //   ports), then each column gets minus the net its ports moved, by Grid::exchangeSeamUm. One integer per port per
 //   substep, applied to both sides: 2D Ledger::seam + 3D Ledger3::ports == 0 exactly, every substep (unit test).
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
-//   column's open faces (Grid::addSeamMomentum), so a surge or a fall with sideways speed pushes the pool. Water that
+//   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
+//   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
 //   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.

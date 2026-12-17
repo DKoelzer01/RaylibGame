@@ -1361,15 +1361,11 @@ CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 520000
 // Before the side ports' inflow memory was advected from upwind (Cells::passFaces) a free-surface port took 2D water at
 // rest in at full speed, so a loop (in at the surface, out below) gained energy every turn: in auto scene G a surface
 // slab at the south seam ran at 3.6-4.0 m/s (box KE 250-306). Mass exact; the same hash on 1, 4 and 8 threads.
-TEST(SweHybrid, SeamCornerLakeProbe) {   // PROBE
-    for (int64_t lv : { 5050000ll, 5200000ll, 5600000ll })
-        for (int64_t bu : { 50000ll, 300000ll }) {
-            const CornerLakeResult r = CornerLake(120, nullptr, lv, bu);
-            std::printf("[ probe ] corner lake %.2f m bump %.2f: late max |v| %.4f KE %.4f (early %.4f) worst col %.2f mm mean %.2f mm held %d\n",
-                        lv * 1e-6, bu * 1e-6, r.vLate, r.keLate, r.keEarly, r.worstLate * 1e3, r.meanLate * 1e3, (int)r.held);
-        }
-}
-
+// This lake does not reproduce that runaway: without the advection it passes too (A/B, sandbox -O1: max |v| 0.053
+// against 0.052 m/s, KE 0.18 both; also at 5.05 and 5.6 m and with a 30 cm bump). The runaway needs the flood's
+// through-flow; SweScenesAuto.G_TwoStoreyFloodStudy's seam step gate guards it (42.0 mm before the advection and
+// the seam momentum's mixing, 3.8 mm after).
+// This one guards the corner itself (two seams meeting at a box corner stay quiet at rest).
 TEST(SweHybrid, SeamCornerLakeStill) {
     const CornerLakeResult r = CornerLake(120, nullptr);
     std::printf("[ tier ] seam corner lake 5.2 m, 5 cm bump, 120 s: last 60 s max |v| %.4f m/s, KE %.4f (first 60 s %.4f), "

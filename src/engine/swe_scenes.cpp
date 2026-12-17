@@ -23,7 +23,6 @@
 #include "swe_scenes.h"
 
 #include <algorithm>
-#include <cstdlib>
 
 namespace swe {
 namespace {
@@ -176,10 +175,7 @@ static std::unique_ptr<Hybrid> AutoG() {                         // the building
             }
     // 4 x 4 tiles: with 8 the door tile's halo reached the 30 m^3/s bed source at x 1, which then poured into a full
     // bottom cell under 5 m of water (overfill jets, airborne water, K1) and kept the whole floodplain 3D
-    Config3 c3 = Cfg3(1, 1, 1);
-    if (const char* e = std::getenv("SWE_G_SUBUS")) c3.maxSubstepUs = std::atoi(e);   // debug: the box's longest substep
-    if (std::getenv("SWE_G_NOSM")) c3.seamMomentum = false;                              // PROBE
-    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), c3, t, AutoTiers(4));
+    auto h = std::make_unique<Hybrid>(AutoCfg2(40, 30, 4), Cfg3(1, 1, 1), t, AutoTiers(4));
     for (int j = 13; j < 18; ++j) h->setSourceMm3s(1, j, 6000000000ll);
     h->evaluate();
     return h;
@@ -610,17 +606,6 @@ TEST(SweScenes, E_WaterfallIntoPool) {
     double vImpact = 0;
     RunScene(*sc, 240, 210, [&](int t) {
         if (t == 210 * 40) { src0 = sc->g.ledger().sourced; out0 = sc->g.ledger().leftEdges; tot0 = sc->c.totalUm(); }
-        if (std::getenv("SWE_E_Q") && t % 400 == 0) {   // PROBE
-            std::printf("  E q %5.1f s per row j: q(x30) q(x40) eta28 net(seam) |", t / 40.0);
-            for (int j = 0; j < 12; ++j) {
-                int64_t net = 0;
-                for (int k = 0; k < 3; ++k) net += sc->c.transferXUm(8, j, k);
-                std::printf(" %d:%.2f/%.2f/%.3f/%lld", j, sc->g.qxE9(30, j) * 1e-9, sc->g.qxE9(40, j) * 1e-9, sc->g.surfaceUm(28, j) * 1e-6, (long long)net);
-            }
-            std::printf(" | qy(x35):");
-            for (int j = 1; j < 12; ++j) std::printf(" %.2f", sc->g.qyE9(35, j) * 1e-9);
-            std::printf("\n");
-        }
     }, &fr);
     for (int j = 0; j < 12; ++j)                                 // impact: the fastest downward water in layer 0-1
         for (int i = 3; i < 8; ++i)
@@ -1025,23 +1010,6 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                     }
                     std::printf("\n");
                 }
-                // SWE_G_COLS=i,j;i,j...: those columns' cells too (f, support, head, velocity)
-                if (const char* cs = std::getenv("SWE_G_COLS"))
-                    for (const char* q = cs; *q;) {
-                        const int ci = std::atoi(q); while (*q && *q != ',') ++q; if (*q) ++q;
-                        const int cj = std::atoi(q); while (*q && *q != ';') ++q; if (*q) ++q;
-                        const int b = h->boxAt(ci, cj);
-                        if (b < 0) { std::printf("   (%d, %d) 2D: h %d surf %lld\n", ci, cj, h->g.depthUm(ci, cj), (long long)h->g.surfaceUm(ci, cj)); continue; }
-                        const Cells& cc = *h->cells(b);
-                        const int li = ci - h->boxX(b), lj = cj - h->boxY(b);
-                        std::printf("   (%d, %d):", ci, cj);
-                        for (int k = 0; k < cc.nz(); ++k)
-                            if (!cc.solid(li, lj, k))
-                                std::printf(" k%d f %d s%d H %lld v %.3f %.3f %.3f;", k, cc.fillUm(li, lj, k), (int)cc.supported(li, lj, k),
-                                            (long long)cc.headUm(li, lj, k), cc.velE9(li, lj, k, 0) * 1e-9, cc.velE9(li, lj, k, 1) * 1e-9,
-                                            cc.velE9(li, lj, k, 2) * 1e-9);
-                        std::printf("\n");
-                    }
                 for (int b = 0; b < h->boxCount(); ++b) {
                     const Cells& cc = *h->cells(b);
                     const int ci = cc.nx() / 2, cj = cc.ny() - 1;
@@ -1056,33 +1024,6 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                                     h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
                 }
             }
-        }
-        // SWE_G_TS: every 5 s the 2D mean, the box's mean volume level outside the building, its max speed and energy
-        if (std::getenv("SWE_G_TS") && t % 200 == 0 && h->hasBox()) {
-            const int b = h->boxAt(20, 15);
-            double lv = 0, vmax = 0, ke = 0; int n = 0, wi = -1, wj = -1, wk = -1, wa = -1, wf = 0;
-            if (b >= 0) {
-                const Cells& cc = *h->cells(b);
-                for (int j = 0; j < cc.ny(); ++j)
-                    for (int i = 0; i < cc.nx(); ++i) {
-                        const int gi = h->boxX(b) + i, gj = h->boxY(b) + j;
-                        if (gi >= 15 && gi < 25 && gj >= 10 && gj < 20) continue;
-                        lv += AutoLevel(*h, gi, gj) * 1e-6; ++n;
-                        for (int k = 0; k < cc.nz(); ++k) {
-                            if (cc.solid(i, j, k) || cc.fillUm(i, j, k) == 0) continue;
-                            double v2 = 0;
-                            for (int a = 0; a < 3; ++a) {
-                                const double v = cc.velE9(i, j, k, a) * 1e-9; v2 += v * v;
-                                if (std::fabs(v) > vmax) { vmax = std::fabs(v); wi = gi; wj = gj; wk = k; wa = a; wf = cc.fillUm(i, j, k); }
-                            }
-                            ke += 0.5 * v2 * cc.fillUm(i, j, k) * 1e-6;
-                        }
-                    }
-            }
-            std::printf("  G ts %5.1f s: 2D mean %.4f, box mean %.4f (%d cols), upstairs %.4f, box max |v| %.3f (%d,%d,%d axis %d f %d), KE %.1f, box x %d..%d y %d..%d\n",
-                        t / 40.0, outsideMean(), n ? lv / n : 0.0, n, AutoLevel(*h, 18, 16) * 1e-6, vmax, wi, wj, wk, wa, wf, ke,
-                        b >= 0 ? h->boxX(b) : -1, b >= 0 ? h->boxX(b) + h->cells(b)->nx() - 1 : -1,
-                        b >= 0 ? h->boxY(b) : -1, b >= 0 ? h->boxY(b) + h->cells(b)->ny() - 1 : -1);
         }
         static std::string lastBoxes;
         std::string bx;
@@ -1134,7 +1075,12 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // volume (an underfilled cell no longer hides the water above it) and the conditional shrink (a box shrinks only if
     // the columns it gives back stand within 1 cm of their neighbours; TierConfig::shrinkStepUm): 16.95 s, 13 changes.
     EXPECT_GE(minGap, 400) << "flip-flop gate: 10 s between two tier changes of one tile";
-    // Still a study, reported above, not gated: the seam step (< 1 cm in the hand G) and inside at the outside level.
+    // Gate (#4176 S0): the seam step over the building's still intervals in 240-400 s under 1 cm, time-averaged, as the
+    // hand G's. 3.8 mm (sandbox -O1) once a free-surface side port's inflow memory is advected from upwind (swe3d
+    // passFaces) and the seam momentum mixes into the 2D column (Grid::addSeamMomentum); 42.0 mm before, with a surface
+    // slab at the south seam running at 3.6-4.0 m/s. Still a study, not gated: inside at the outside level.
+    EXPECT_GT(measured, 0) << "at least one still interval of 10 s";
+    EXPECT_LT(worstMean, 10000) << "gate: the seam step under 1 cm, time-averaged";
     // G seam pass (sandbox -O1): worst still interval 350.9 mm (pass n 268.5). The step is not made by the demote
     // (rebuild already gives a column its cells' total water) or the shrink (it now happens only at <= 10 mm): a box
     // shrunk at a 1 cm step stands ~5 cm above the 2D side 18 s later and ~0.5 m 25 s later, K1 fires and it grows back.

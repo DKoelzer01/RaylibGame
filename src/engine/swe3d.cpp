@@ -440,7 +440,6 @@ void Cells::passFaces(int j) {
     // (SweHybrid.SeamLakeHoldsLevel). A face with a free surface (the surface layer, a door into a slab or a dry cell)
     // keeps the memory: the 2D side's approach accelerates the inflow over substeps (with the cell's velocity there
     // scene G's door and windows stood 25.9 mm over the inside, gate 10 mm).
-    static const int pvbAll = std::getenv("SWE_PVB") ? std::atoi(std::getenv("SWE_PVB")) : 0;   // PROBE
     auto port = [&](int pi, size_t ci, int k, int32_t& T, int64_t& A) {
         Port& pt = ports[pi];
         const External& e = exts[pt.ext];
@@ -466,7 +465,7 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
-        else if (pt.dir != PortDir::Down && cIn > 0 && !(pvbAll & 8)) {
+        else if (pt.dir != PortDir::Down && cIn > 0) {
             // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
             // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
             // the water coming at the box: the 2D column's (on its far face; its face on the seam is the box's) plus
@@ -475,26 +474,8 @@ void Cells::passFaces(int j) {
             // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
-            static const int pvb = std::getenv("SWE_PVB") ? std::atoi(std::getenv("SWE_PVB")) : 0;   // PROBE
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (pvb & 1) vRef /= 2;
-            if (pvb & 2) vRef = std::min<int64_t>(vRef, 0);
-            size_t cs = ci;
-            if (pvb & 4) {
-                const int n = a == 0 ? cfg.nx : cfg.ny;
-                if (n > 1) cs = (size_t)((int64_t)ci + s * (a == 0 ? 1 : (int64_t)cfg.nx));
-            }
-            if ((pvb & 4) && f[cs] > 0 && !sol[cs]) {
-                const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = cs - (size_t)k * lay;
-                i128 sp = 0; int64_t sf = 0;
-                for (int kk = 0; kk < nz; ++kk) {
-                    const size_t q = c0 + (size_t)kk * lay;
-                    if (sol[q] || f[q] <= 0) continue;
-                    sp += p[a][q]; sf += f[q];
-                }
-                if (sf > 0) vRef += (int64_t)s * (p[a][cs] / f[cs] - (int64_t)(sp / sf));
-            }
-            else if (!(pvb & 4) && fcell > 0) {
+            if (fcell > 0) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = 0; kk < nz; ++kk) {
@@ -1421,43 +1402,6 @@ DeepLakeResult DeepLake(JobSystem* js, int seconds) {
     }
     r.hash = c.stateHash();
     return r;
-}
-
-// PROBE (temporary): stability map, lake depth x fixed substep
-TEST(Swe3Probe, DepthDt) {
-    const int secs = std::getenv("SWE_SECS") ? std::atoi(std::getenv("SWE_SECS")) : 60;
-    for (int64_t lvl : { 5200000ll, 7200000ll, 10200000ll })
-        for (int dt : { 0, 8000 }) {
-            Config3 cf = C3(20, 12, 12);
-            if (std::getenv("SWE_PT")) cf.tensionPermille = std::atoi(std::getenv("SWE_PT"));
-            Cells c(cf);
-            c.fillToLevelUm(lvl);
-            for (int j = 0; j < 12; ++j)
-                for (int i = 0; i < 2; ++i) { int k = (int)(lvl / 1000000); c.setFillUm(i, j, k, c.fillUm(i, j, k) + 50000); }
-            double vz = 0, dev = 0, vzMax = 0, worstMean = 0; int64_t minDt = INT64_MAX; int onset = -1;
-            for (int s = 1; s <= secs * 40; ++s) {
-                if (dt == 0) { minDt = std::min<int64_t>(minDt, c.cflLimitUs()); c.step(25000); }
-                else for (int64_t r = 25000; r > 0; r -= dt) c.substep(std::min<int64_t>(r, dt));
-                if (s % 40) continue;
-                vz = 0; dev = 0;
-                double mean = 0;
-                for (int j = 0; j < 12; ++j)
-                    for (int i = 0; i < 20; ++i) {
-                        int64_t col = 0;
-                        for (int k = 0; k < 12; ++k) {
-                            col += std::min<int64_t>(c.fillUm(i, j, k), c.capUm());
-                            if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
-                        }
-                        dev = std::max(dev, std::fabs(col * 1e-6 - (lvl + 50000 / 10) * 1e-6));
-                        mean += col * 1e-6 / 240;
-                    }
-                worstMean = std::max(worstMean, std::fabs(mean - (lvl + 50000 / 10) * 1e-6));
-                vzMax = std::max(vzMax, vz);
-                if (onset < 0 && vz > 0.05) onset = s / 40;
-            }
-            std::printf("[ probe ] lake %.1f m dt %s %5d us: worst mean %.2f mm, end worst col %.4f m, |vz| end %.4f max %.4f, onset %d s\n",
-                        lvl * 1e-6, dt ? "fixed" : "cfl  ", dt ? dt : (int)minDt, worstMean * 1e3, dev, vz, vzMax, onset);
-        }
 }
 
 TEST(Swe3Deep, LakeHoldsLevel) {
