@@ -1455,10 +1455,13 @@ TEST(IpbfStudy, FusedCreep) {
 // (the dropped 32k blob) and on the gate pools plus extra ones (not tuned to the gate pools only).
 namespace {
 struct FastV { const char* what; float v, rate; bool eps; };
-const FastV kFast[] = { { "fast off (defaults)", 0.f, 0.f, true }, { "fast 1.0 1/30", 1.0f, 1.f / 30, true },
-                        { "fast 1.5 1/30", 1.5f, 1.f / 30, true }, { "fast 2.0 1/30", 2.0f, 1.f / 30, true },
-                        { "fast 1.5 1/10", 1.5f, 1.f / 10, true }, { "fast 1.0 1/10", 1.0f, 1.f / 10, true },
-                        { "fast 1.5 1/30 blend only", 1.5f, 1.f / 30, false }, { "fast 2.0 1/10", 2.0f, 1.f / 10, true } };
+// round 1 (e94c13a1+1): off 12/13 (10x10x4 6.1 cm/s), +13.2%; 1.0 1/30 11/13 (8x8x8 boils), +0.2%; 1.5 1/30 9/13, +4.6%;
+// 2.0 1/30 10/13, +6.0%; 1.5 1/10 9/13; 1.0 1/10 8/13; 1.5 1/30 blend only 8/13, +10.3%; 2.0 1/10 11/13 (10x10x4 5.9,
+// 11x11x5 7.1 cm/s), +3.1%. Round 2 (below): the higher thresholds.
+const FastV kFast[] = { { "fast off (defaults)", 0.f, 0.f, true }, { "fast 2.5 1/10", 2.5f, 1.f / 10, true },
+                        { "fast 3.0 1/10", 3.0f, 1.f / 10, true }, { "fast 2.5 1/5", 2.5f, 1.f / 5, true },
+                        { "fast 3.0 1/5", 3.0f, 1.f / 5, true }, { "fast 2.0 1/5", 2.0f, 1.f / 5, true },
+                        { "fast 3.5 1/5", 3.5f, 1.f / 5, true }, { "fast 2.5 1/20", 2.5f, 1.f / 20, true } };
 SolverConfig FastCfg(const FastV& f) {
     SolverConfig c;
     c.blendFastV = f.v; c.blendFastRate = f.rate > 0.f ? f.rate : c.blendFastRate; c.blendFastEps = f.eps;
@@ -1483,8 +1486,8 @@ void FastPools(int a, int b) {
     }
 }
 } // namespace
-TEST(IpbfStudy, FastFallPoolsA) { FastPools(0, 4); }
-TEST(IpbfStudy, FastFallPoolsB) { FastPools(4, 8); }
+TEST(IpbfStudy, FastFallPoolsA) { FastPools(1, 5); }
+TEST(IpbfStudy, FastFallPoolsB) { FastPools(5, 8); }
 TEST(IpbfStudy, FastFallCost) {
     JobSystem js4(4);
     constexpr int nv = 9;
