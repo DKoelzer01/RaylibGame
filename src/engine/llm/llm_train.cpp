@@ -1709,6 +1709,8 @@ TEST(LlmTrain, AttnSeqFiniteDiff) {
     }
 }
 
+// DIAGNOSTIC ONLY: prints analytic vs central-difference gradients (dx, LoRA q/k a,b) through the QK-norm backward
+// for graded and all-ones norm weights, and counts mismatches, but asserts nothing (always passes).
 TEST(LlmTrain, QNormBackwardDiag) {
     auto run = [&](const char* tag, float q1, float k1) {
         std::vector<uint8_t> rbm;
