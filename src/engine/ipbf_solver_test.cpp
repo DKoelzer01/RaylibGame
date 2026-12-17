@@ -39,6 +39,7 @@ SolverConfig PreRestFixConfig() {
     SolverConfig c;
     c.epsRateUp = 0.f; c.epsRateDown = 0.f; c.epsV0 = 0.f; c.epsV1 = 0.f; c.calmInit = false; c.blendRateDown = 0.f;
     c.settleXsph = 1.0f; c.settleDampStar = 0.3f;
+    c.blendFastV = 0.f;
     return c;
 }
 SolverConfig LegacyConfig() {
@@ -1368,6 +1369,7 @@ TEST(IpbfRestMatrix, BoilStudy) {
         { "no calmInit", [](SolverConfig& c) { c.calmInit = false; } },
         { "blend down 1/30", [](SolverConfig& c) { c.blendRateDown = 0.f; } },
         { "settle targets 1.0 / 0.3", [](SolverConfig& c) { c.settleXsph = 1.0f; c.settleDampStar = 0.3f; } },
+        { "no fast fall", [](SolverConfig& c) { c.blendFastV = 0.f; } },
     };
     const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
     for (const K& k : ks)
@@ -1457,7 +1459,9 @@ namespace {
 struct FastV { const char* what; float v, rate; bool eps; };
 // round 1 (e94c13a1+1): off 12/13 (10x10x4 6.1 cm/s), +13.2%; 1.0 1/30 11/13 (8x8x8 boils), +0.2%; 1.5 1/30 9/13, +4.6%;
 // 2.0 1/30 10/13, +6.0%; 1.5 1/10 9/13; 1.0 1/10 8/13; 1.5 1/30 blend only 8/13, +10.3%; 2.0 1/10 11/13 (10x10x4 5.9,
-// 11x11x5 7.1 cm/s), +3.1%. Round 2 (below): the higher thresholds.
+// 11x11x5 7.1 cm/s), +3.1%. Round 2 (72ee205d, below; cost against pre-fix): off 12/13, +17.5%; 2.5 1/10 10/13; 3.0 1/10
+// 11/13; 2.5 1/5 10/13; 3.0 1/5 10/13; 2.0 1/5 11/13; 3.5 1/5 12/13 (only 10x10x4 at 6.1 cm/s, as with it off; 11 pools
+// bit-identical to off), -1.2%; 2.5 1/20 12/13, -4.8%. Chosen: 3.5 1/5 (the fewest pools touched). Bench noise ~+-5%.
 const FastV kFast[] = { { "fast off (defaults)", 0.f, 0.f, true }, { "fast 2.5 1/10", 2.5f, 1.f / 10, true },
                         { "fast 3.0 1/10", 3.0f, 1.f / 10, true }, { "fast 2.5 1/5", 2.5f, 1.f / 5, true },
                         { "fast 3.0 1/5", 3.0f, 1.f / 5, true }, { "fast 2.0 1/5", 2.0f, 1.f / 5, true },

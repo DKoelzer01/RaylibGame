@@ -125,9 +125,14 @@ struct SolverConfig {
     // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate). DEFAULT 1/240: the settling slosh
     // of a deep pool (0.5-1.3 m/s rms in its first 2 s at 8 m) keeps the damping instead of switching it off
     float blendRateDown = 1.f / 240.f;
-    // (pass 3b) > 0: a particle faster than blendFastV loses its calm weights (blend and eps) at blendFastRate per step
-    // instead of blendRateDown / epsRateDown: a slosh keeps its damping, a falling or impacting body of water does not
-    float blendFastV = 0.f, blendFastRate = 1.f / 30.f;
+    // (pass 3b) > 0: a particle faster than blendFastV loses its calm weights (blend and eps; blendFastEps false: blend
+    // only) at blendFastRate per step instead of blendRateDown / epsRateDown: a slosh keeps its damping, a falling or
+    // impacting body of water does not. DEFAULT 3.5 m/s, 1/5: with calmInit and the slow fall alone, water seeded at rest
+    // and then dropped kept the settled damping and the soft regulariser through its impact (the 32k blob 1 s after its
+    // 1 m drop: 100% of particles calm, 9% more neighbours, +11-17% ms/step against the pre-fix defaults); with it the
+    // blob costs the same as before the rest fix. A resting pool's particles stay under 3.5 m/s, so 11 of 13 study pools
+    // are bit-identical to blendFastV 0 (IpbfStudy.FastFall*: lower thresholds or slower falls broke deep pools)
+    float blendFastV = 3.5f, blendFastRate = 1.f / 5.f;
     bool blendFastEps = true;
     // (pass 3) a new particle's calm weights start at its speed's targets (not at 0): water added at rest is calm from its
     // first step (a pool seeded at rest no longer collapses undamped for 30 steps); the inflow (1 m/s) starts at the
