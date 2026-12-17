@@ -670,6 +670,7 @@ bool Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32
 #include "llm/llm_convert.h"
 #include "llm/llm_lora.h"
 #include "llm/llm_format.h"
+#include <cstdio>
 
 // Backward of one layer's attention half (forward lines 187-255); hRow is the raw residual row h at position t,
 // the attn-norm input the cache does not store.
@@ -1706,6 +1707,137 @@ TEST(LlmTrain, AttnSeqFiniteDiff) {
                 << "slot " << slot << " gb[" << k << "] analytic " << grads.layers[0][slot].gb[k] << " fdR " << fdR;
         }
     }
+}
+
+// DIAGNOSTIC ONLY: prints analytic vs central-difference gradients (dx, LoRA q/k a,b) through the QK-norm backward
+// for graded and all-ones norm weights, and counts mismatches, but asserts nothing (always passes).
+TEST(LlmTrain, QNormBackwardDiag) {
+    auto run = [&](const char* tag, float q1, float k1) {
+        std::vector<uint8_t> rbm;
+        std::string err;
+        ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+        RbmFile file;
+        ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+        LlmModel model;
+        ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+
+        // Override layer-0 q/k norms with graded values before training init.
+        model.layers[0].qNorm.assign(model.headDim, 0.0f);
+        model.layers[0].kNorm.assign(model.headDim, 0.0f);
+        for (uint32_t d = 0; d < model.headDim; ++d) {
+            model.layers[0].qNorm[d] = 1.0f + q1 * static_cast<float>(d);
+            model.layers[0].kNorm[d] = 1.0f + k1 * static_cast<float>(d);
+        }
+
+        LlmTrainState st;
+        ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+        uint64_t x = 12345;
+        auto draw = [&x](float amp) -> float {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            return amp * static_cast<float>(static_cast<int32_t>(x >> 33)) / 2147483648.0f;
+        };
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                LlmTrainMat& mat = st.layers[l][s];
+                for (size_t i = 0; i < mat.b.size(); ++i) mat.b[i] = draw(0.005f);
+            }
+        }
+        const std::vector<int32_t> tokens = {3, 17, 42};
+        const uint32_t H = model.hidden;
+
+        LlmTrainLayerCache lc;
+        std::vector<float> hIn;
+        AttnTestReplay(model, st, tokens, &lc, &hIn);
+
+        std::vector<float> w(static_cast<size_t>(tokens.size()) * H);
+        for (size_t i = 0; i < w.size(); ++i) w[i] = draw(0.05f);
+
+        const size_t T = tokens.size();
+        auto totalLoss = [&](const std::vector<float>& hv) {
+            double s = 0;
+            for (uint32_t t = 0; t < 3; ++t) s += AttnTestLossD(model, st, hv, t, w.data() + static_cast<size_t>(t) * H);
+            return s;
+        };
+
+        std::vector<float> dx(static_cast<size_t>(T) * H, 0.0f);
+        LlmTrainGrads grads;
+        grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+        for (uint32_t l = 0; l < model.nLayers; ++l) {
+            for (uint32_t s = 0; s < 7; ++s) {
+                grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+                grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+            }
+        }
+        ASSERT_TRUE(TrainAttnSeqBackward(model, st, 0, lc, hIn.data(), w.data(), dx.data(), &grads));
+
+        // Track diagnostic metrics.
+        int nbad_dx = 0, nbad_w = 0;
+        double wrst_dx = 0, wrst_w = 0;
+
+        // 1. dx: perturb one raw residual entry and read the summed loss.
+        for (uint32_t p = 0; p < 3; ++p) {
+            for (size_t j : {size_t(0), static_cast<size_t>(H) / 2, static_cast<size_t>(H) - 1}) {
+                auto lossAt = [&](double d) {
+                    std::vector<float> hv = hIn;
+                    hv[static_cast<size_t>(p) * H + j] += static_cast<float>(d);
+                    return totalLoss(hv);
+                };
+                const double fdR = AttnTestFdR(lossAt);
+                std::printf("DIAG %s dx p=%u j=%zu a=%.8g f=%.8g\n", tag, p, j, dx[static_cast<size_t>(p) * H + j], fdR);
+                double diff = fabs(dx[static_cast<size_t>(p) * H + j] - fdR);
+                double rel = diff / (1.0 + fabs(fdR));
+                if (diff > 5e-3 * (1.0 + fabs(fdR))) ++nbad_dx;
+                if (rel > wrst_dx) wrst_dx = rel;
+            }
+        }
+
+        // 2. Weights: slots 0 and 1 only.
+        for (uint32_t slot = 0; slot <= 1; ++slot) {
+            LlmTrainMat& mm = st.layers[0][slot];
+            std::vector<size_t> ks = {0, mm.a.size() / 4, mm.a.size() / 2, 3 * (mm.a.size() / 4), mm.a.size() - 1};
+            std::sort(ks.begin(), ks.end());
+            ks.erase(std::unique(ks.begin(), ks.end()), ks.end());
+            for (size_t k : ks) {
+                const float sv = mm.a[k];
+                auto lossAt = [&](double d) {
+                    mm.a[k] = sv + static_cast<float>(d);
+                    const double v = totalLoss(hIn);
+                    mm.a[k] = sv;
+                    return v;
+                };
+                const double fdR = AttnTestFdR(lossAt);
+                std::printf("DIAG %s s%d ga k=%zu a=%.8g f=%.8g\n", tag, slot, k, grads.layers[0][slot].ga[k], fdR);
+                double diff = fabs(grads.layers[0][slot].ga[k] - fdR);
+                double rel = diff / (1.0 + fabs(fdR));
+                if (diff > 5e-3 * (1.0 + fabs(fdR))) ++nbad_w;
+                if (rel > wrst_w) wrst_w = rel;
+            }
+            std::vector<size_t> ks2 = {0, mm.b.size() / 4, mm.b.size() / 2, 3 * (mm.b.size() / 4), mm.b.size() - 1};
+            std::sort(ks2.begin(), ks2.end());
+            ks2.erase(std::unique(ks2.begin(), ks2.end()), ks2.end());
+            for (size_t k : ks2) {
+                const float sv = mm.b[k];
+                auto lossAt = [&](double d) {
+                    mm.b[k] = sv + static_cast<float>(d);
+                    const double v = totalLoss(hIn);
+                    mm.b[k] = sv;
+                    return v;
+                };
+                const double fdR = AttnTestFdR(lossAt);
+                std::printf("DIAG %s s%d gb k=%zu a=%.8g f=%.8g\n", tag, slot, k, grads.layers[0][slot].gb[k], fdR);
+                double diff = fabs(grads.layers[0][slot].gb[k] - fdR);
+                double rel = diff / (1.0 + fabs(fdR));
+                if (diff > 5e-3 * (1.0 + fabs(fdR))) ++nbad_w;
+                if (rel > wrst_w) wrst_w = rel;
+            }
+        }
+
+        std::printf("DIAGSUMM %s nbad_dx=%d wrst_dx=%.4g nbad_w=%d wrst_w=%.4g\n", tag, nbad_dx, wrst_dx, nbad_w, wrst_w);
+        std::printf("DIAGEND %s\n", tag);
+    };
+    run("graded", 0.1f, -0.05f);
+    run("ones", 0.0f, 0.0f);
 }
 
 TEST(LlmTrain, BackwardRejectsBadMask) {
