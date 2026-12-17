@@ -262,7 +262,19 @@ void Solver::step() {
     const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
                settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f, epsOwn = blendOn && cfg_.epsRateUp > 0.f;
     if (blendOn) calmW_.resize(x_.size(), 0.f);
-    if (epsOwn) calmE_.resize(x_.size(), 0.f);
+    // (pass 3) the regulariser's weight target from a speed: smoothstep(epsV1 -> epsV0) (epsV1 0: the blend's band)
+    auto epsTarget = [&](float sp) {
+        const float e0 = cfg_.epsV1 > 0.f ? cfg_.epsV0 : cfg_.blendV0, e1 = cfg_.epsV1 > 0.f ? cfg_.epsV1 : cfg_.blendV1;
+        const float es = e1 - e0;
+        float ue = es > 0.f ? std::clamp((e1 - sp) / es, 0.f, 1.f) : (sp <= e0 ? 1.f : 0.f);
+        return ue * ue * (3.f - 2.f * ue);
+    };
+    if (epsOwn) {
+        const size_t old = calmE_.size();
+        calmE_.resize(x_.size(), 0.f);
+        if (cfg_.epsInit)
+            for (size_t i = old; i < x_.size(); ++i) calmE_[i] = epsTarget(std::sqrt(dot(v_[i], v_[i])));
+    }
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
@@ -312,11 +324,7 @@ void Solver::step() {
             u = u * u * (3.f - 2.f * u);
             calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
             if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
-                const float e0 = cfg_.epsV1 > 0.f ? cfg_.epsV0 : cfg_.blendV0, e1 = cfg_.epsV1 > 0.f ? cfg_.epsV1 : cfg_.blendV1;
-                const float es = e1 - e0;
-                float ue = es > 0.f ? std::clamp((e1 - sp) / es, 0.f, 1.f) : (sp <= e0 ? 1.f : 0.f);
-                ue = ue * ue * (3.f - 2.f * ue);
-                calmE_[i] += std::clamp(ue - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
+                calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
             }
         }
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }

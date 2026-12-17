@@ -114,6 +114,7 @@ struct SolverConfig {
     // smoothstep(epsV1 -> epsV0) of the speed (epsV1 0: blendV0/V1) and falls by at most epsRateDown. 0: the shared weight.
     float epsRateUp = 0.f, epsRateDown = 0.f;
     float epsV0 = 0.f, epsV1 = 0.f;
+    bool epsInit = false;   // (pass 3) a new particle's regulariser weight starts at its speed's target (not at 0)
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
