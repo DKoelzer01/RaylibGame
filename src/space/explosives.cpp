@@ -108,7 +108,8 @@ TEST(Explosives, CraterCarvesGroundAndKeepsTheMantle) {
     const Vector3 far = Vector3Add(ground, Vector3Scale(dir, 500.0f)); // 500 m away: untouched
     EXPECT_FLOAT_EQ(f.density(far, d.get(), 0.0f), f.density(far, nullptr, 0.0f));
     // The mantle: PlanetField::editable refuses points inside it, so no chunk is created there at all.
-    TerrainDeltasBuilder b2(TerrainDeltas{});
+    TerrainDeltas mantleBase;
+    TerrainDeltasBuilder b2(mantleBase);
     b2.apply(Explosives_CraterEdit({ 0, 0, 0 }, 3.5f), f);
     EXPECT_TRUE(b2.finish()->chunks.empty());
     PlanetField::tIgnoreBake = false;
