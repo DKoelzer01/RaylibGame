@@ -41,8 +41,9 @@
 #  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
+#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18 and 19). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19 and 20). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -527,6 +528,23 @@ if [ -f docs/rules/limits.json ]; then
     [ "$rn_rc" -ne 0 ] && errors=$((errors + 1))
     sum ""; sum "**Rule numbers (check 19):** $(printf '%s\n' "$rn_out" | tail -1)"
 fi
+
+# ---- 20. (#3213) weights-pack self-tests (bundle, fetch): errors fail the job ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then wp_out="ok (skipped)"; wp_rc=0; else
+wp_out=$("$BASH" tools/ci/test_bundle_llm_pack.sh 2>&1); wp_rc=$?
+fi
+if [ "$wp_rc" -ne 0 ]; then
+    printf '%s\n' "$wp_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_bundle_llm_pack.sh::bundle test /'
+    errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then fw_out="ok (skipped)"; fw_rc=0; else
+fw_out=$("$BASH" tools/ci/test_fetch_weights.sh 2>&1); fw_rc=$?
+fi
+if [ "$fw_rc" -ne 0 ]; then
+    printf '%s\n' "$fw_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_weights.sh::fetch test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
