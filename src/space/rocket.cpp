@@ -19,6 +19,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "ring.h"
 #include "factory.h"
 #include "frames.h"
+#include "researchgate.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -36,6 +37,7 @@ namespace {
     }
     constexpr double kG0 = 9.80665;
     constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
+    constexpr double kSoundingRocketAltitude = 20000.0; // m above the dominant body: tiers.txt tier 7 'find sounding_rocket' (#4312)
     constexpr double kMaxStep = 1.0 / 120.0;
     constexpr float kTurnAccel = 1.2f, kTurnRate = 0.7f;   // rad/s^2, rad/s (per guidance computer, capped)
 
@@ -629,6 +631,10 @@ namespace {
         const float w = Vector3Length(angVel);
         if (w > 1e-7f) rot = QuaternionNormalize(QuaternionMultiply(QuaternionFromAxisAngle(Vector3Scale(angVel, 1.0f / w), w * h), rot));
         flightTime += h;
+        if (stepEnd) { // (#4312) 'find sounding_rocket': flown to 20 km and up (tiers.txt tier 7)
+            if (Planetoid* dom = Dominant(world, com))
+                if ((com - dom->worldPos).length() - dom->radius * dom->scale >= kSoundingRocketAltitude) ResearchGate_MarkFind("sounding_rocket");
+        }
         // Contacts: the rocket's bottom against the ground body below.
         if (flightTime < 1.0) return;
         static std::vector<Vector3> pts;
@@ -881,6 +887,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
+            ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) st.ready held: an assembled, fuelled rocket left its pad
             launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
@@ -1492,6 +1499,32 @@ TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
     terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
     const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
     EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+TEST(RocketSoundingRocket, HookIdMatchesTheTier7Milestone) {
+    EXPECT_EQ(kSoundingRocketAltitude, 20000.0);
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkFind("sounding_rocket");
+    const TierMilestone* m = ResearchGate_Milestone(7);
+    ASSERT_NE(m, nullptr);
+    int l = -1;
+    for (int i = 0; i < (int)m->lines.size(); ++i)
+        for (const MilestoneOption& o : m->lines[i].options)
+            if (o.kind == "find" && o.what == "sounding_rocket") l = i;
+    ASSERT_GE(l, 0) << "tiers.txt tier 7 has no 'find sounding_rocket' line";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 7, l }), 1u) << "the flight hook latched the shipped find line";
+    ResearchGate_MarkBuild("rocket_on_pad");
+    int b = -1;
+    for (int i = 0; i < (int)m->lines.size(); ++i)
+        for (const MilestoneOption& o : m->lines[i].options)
+            if (o.kind == "build" && o.what == "rocket_on_pad") b = i;
+    ASSERT_GE(b, 0) << "tiers.txt tier 7 has no 'build rocket_on_pad' line";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 7, b }), 1u) << "the pad launch latched the shipped build line";
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
 namespace {
