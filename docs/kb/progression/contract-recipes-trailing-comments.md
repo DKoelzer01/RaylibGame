@@ -1,6 +1,6 @@
 ---
 id: progression.contract-recipes-trailing-comments
-title: recipes.txt: a trailing comment on a recipe line parses safely; items.txt has no comment stripping
+title: "recipes.txt: a trailing comment on a recipe line parses safely; items.txt has no comment stripping"
 kind: contract
 area: progression
 topics: [recipes, data, items]
