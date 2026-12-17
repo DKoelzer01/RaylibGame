@@ -1287,6 +1287,7 @@ void ApplyLayout(const LayoutMsg& L) {
             size_t k = 0;
             auto num = [&]() { return k < s.size() ? atoi(s[k++].c_str()) : 0; };
             m.recipe = num(); m.progress = num(); m.energy = num(); m.fuelEU = num();
+            if (m.recipe < -1 || m.recipe >= (int)tables.recipes.size() || tables.recipes[m.recipe].machine != m.type) m.recipe = -1; // (#3001) a saved index out of range or another machine's recipe
             const int nin = num();
             for (int j = 0; j < nin && k + 1 < s.size(); ++j) {
                 const std::string tok = s[k]; const size_t bar = tok.find('|'); // (#1446 2b) "name|record": one item with its own data
@@ -7040,6 +7041,32 @@ TEST(Factory, AJoinedClientsWorkRateReadsTheRatesTheHostSent) { // (#4211, #1355
     Factory::SetRemoteWorking(7, 2, { 5 }); Factory::SetRemoteWorkRates(7, 2, { 5 }, { 25, 70 }); // extra rate dropped
     EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 5), 0.25f); EXPECT_FLOAT_EQ(Factory::WorkRate(7, 2, 3), 1.0f); // old rate gone
     Factory::SetRemote(false);
+}
+
+// (#3001) A loaded recipe index is checked against the machine it lands on: out of range or another machine's recipe loads
+// as none; a valid index of that machine's own stays.
+TEST(Factory, LoadedRecipeIndexIsCheckedOnLoad) {
+    LoadRecipes(); plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::Macerator, 0, 0 } }, {}, {}); ApplyLayout(layout); PlotSim* ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+    int mac = -1, other = -1; // (the first macerator's recipe, and the first of another machine's)
+    for (int i = 0; i < (int)tables.recipes.size(); ++i) {
+        if (mac < 0 && tables.recipes[i].machine == PartType::Macerator) mac = i;
+        if (other < 0 && tables.recipes[i].machine != PartType::Macerator) other = i;
+    }
+    ASSERT_GE(mac, 0); ASSERT_GE(other, 0);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear(); // out of range
+    Factory::LoadSaved(9, { "m 3 0 " + std::to_string((int)tables.recipes.size() + 5) + " 0 0 0 0 0" });
+    ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear(); // another machine's recipe
+    Factory::LoadSaved(9, { "m 3 0 " + std::to_string(other) + " 0 0 0 0 0" });
+    ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear(); // its own machine's recipe
+    Factory::LoadSaved(9, { "m 3 0 " + std::to_string(mac) + " 0 0 0 0 0" });
+    ApplyLayout(layout); ps = FindPlot(9, 3); ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, mac);
+    plots.clear(); plotIndexDirty = true;
 }
 
 TEST(Factory, FractionalInsertsKeepFreshness) {
