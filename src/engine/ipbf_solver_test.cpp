@@ -1884,8 +1884,10 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
 TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 
-// Measured (sandbox -O1, 13dfe3f5, box loaded): 0-14 s the sleep costs 2-14% per second (x0.94 overall); the blob spreads
-// into a 1.13 m sheet over the 20 x 20 m floor and still moves (max 11 cm/s at 14 s), so at most 388 of 32000 slept.
+// Measured (sandbox -O1, load 5-12): the blob spreads into a 1.13 m sheet over the 20 x 20 m floor. 0-14 s
+// (impact, spread, slosh) at most 388 of 32000 asleep, the sleep costs 1-8% per second; it settles at ~15 s (max 7 cm/s),
+// then ~50% sleep (only 2-5% deep: the sheet is 2.3 cells deep, its surface layer stays awake) and the sleep runs x1.18-1.27
+// faster; 30 s total x1.09 (off 48.1 s, sleep 44.2 s).
 // (pass 4) The plan's 32k drop test through its settle phase (MakeBlob32k: a 10 x 10 x 5 m block seeded at rest 1 m over
 // the floor of a 20 x 20 m tank), defaults against defaults + sleep, stepped in lockstep on 4 threads for 30 s. Per second:
 // ms/step of each, the sleepers, the max speed. Report only (-O1 ratios), plus the exact count.
