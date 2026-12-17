@@ -4220,6 +4220,7 @@ Fluid::Ledger Fluid::GetLedger() {
     l.poured = ledgerUnits[kLedgerPoured].load() * u; l.taken = ledgerUnits[kLedgerTaken].load() * u;
     l.takenFree = ledgerUnits[kLedgerTakenFree].load() * u; l.spring = ledgerUnits[kLedgerSpring].load() * u;
     l.dried = ledgerUnits[kLedgerDried].load() * u; l.displaced = ledgerUnits[kLedgerDisplaced].load() * u;
+    if (PlantedFault("fluid-ledger-doubles-taken")) l.taken *= 2.0; // (#3715) planted fault: the ledger counts what was taken twice
     return l;
 }
 
@@ -7677,5 +7678,25 @@ TEST(FluidSpringPrecision, Q20SpringEmitsAsTheFloatPathDoes) {
     EXPECT_TRUE(unscaled >= -1 && unscaled <= 1) << "unscaled spring, 1000 steps";
     long long scaled = emitted(1280, 1.25f, true) - emitted(1280, 1.25f, false);
     EXPECT_TRUE(scaled >= -1 && scaled <= 1) << "scaled spring, 1000 steps";
+}
+
+TEST(PlantedFault, FluidLedgerDoublesTakenUnderPlant) {
+    const long long save = ledgerUnits[kLedgerTaken].load();
+    ledgerUnits[kLedgerTaken].store(save + 100);
+    const double u = (double)WaterField::CellVolume() / 255.0;
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken", 1), 0);
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, 2.0 * (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+    ledgerUnits[kLedgerTaken].store(save);
 }
 #endif
