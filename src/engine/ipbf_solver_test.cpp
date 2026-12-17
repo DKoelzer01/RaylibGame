@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 namespace {
 using namespace Ipbf;
@@ -1282,4 +1283,76 @@ TEST(IpbfBench, Cost32k) {
     EXPECT_EQ(hs[2], hs[0]) << "search 2/3 are bit-identical to search 1";
     EXPECT_EQ(hs[7], hs[6]) << "lanes: AVX2 == twin";
 }
+// (pass 3, #4210) The resting-gate MATRIX on the DEFAULT config: pools of several footprints and depths seeded at rest on
+// the lattice, 8 s on 4 threads (the solver is thread-count independent). The original resting thresholds over the last
+// second: no particle over 5 cm/s on any step, mean height within 20% of the seeded one (compression). Pass 2 (#4586)
+// found the defaults (trio blend 1/30) boil every 2 m pool and several deep ones; the old gates tried 2x2x1 and 4x4x3 only.
+namespace {
+struct PoolRead { float vWin, rms, comp; int n0, n; };
+PoolRead RestPool(SolverConfig c, int nx, int ny, int depth, JobSystem* js, float rmsAt[4] = nullptr) {
+    Solver s(Tank(nx, ny, depth + 1), c);
+    s.setJobs(js);
+    Fill(s, 0, (float)nx, 0, (float)ny, 0, (float)depth);
+    const int n0 = s.count();
+    const float z0 = MeanZ(s);
+    float vWin = 0;
+    for (int t = 1; t <= 480; ++t) {
+        s.step();
+        if (t > 420) vWin = std::max(vWin, MaxSpeed(s));
+        if (rmsAt && t % 120 == 0) {
+            double v2 = 0;
+            for (const Vec3& v : s.velocities()) v2 += dot(v, v);
+            rmsAt[t / 120 - 1] = (float)std::sqrt(v2 / std::max(1, s.count()));
+        }
+    }
+    double v2 = 0;
+    for (const Vec3& v : s.velocities()) v2 += dot(v, v);
+    return { vWin, (float)std::sqrt(v2 / std::max(1, s.count())), 1.f - MeanZ(s) / z0, n0, s.count() };
+}
+void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
+    JobSystem js4(4);
+    for (const auto& d : pools) {
+        const PoolRead r = RestPool(SolverConfig{}, d[0], d[1], d[2], &js4);
+        char w[64];
+        std::snprintf(w, sizeof w, "pool %dx%dx%d (defaults)", d[0], d[1], d[2]);
+        std::printf("[ ipbf rest matrix ] %-26s %5d particles: 7-8 s max speed %.4f m/s, rms at 8 s %.4f, compression %.1f%%\n", w,
+                    r.n0, r.vWin, r.rms, 100.0 * r.comp);
+        EXPECT_EQ(r.n, r.n0) << w;
+        EXPECT_LT(r.vWin, 0.05f) << w << ": at rest, no particle over 5 cm/s in the last second";
+        EXPECT_LT(r.comp, 0.20f) << w << ": it holds its volume";
+    }
+}
+} // namespace
+// (pass 3) Report only: the boil's knobs, one at a time, on the small matrix (rms at 2/4/6/8 s, the last second's max).
+TEST(IpbfRestMatrix, BoilStudy) {
+    JobSystem js4(4);
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = {
+        { "defaults", [](SolverConfig&) {} },
+        { "blend off", [](SolverConfig& c) { c.blendRate = 0.f; } },
+        { "blend, no epsRel blend", [](SolverConfig& c) { c.settleEpsRel = c.epsRel; } },
+        { "blend, no paper damp", [](SolverConfig& c) { c.settleDampStar = 0.f; } },
+        { "blend, no xsph blend", [](SolverConfig& c) { c.settleXsph = c.xsph; } },
+        { "epsRel 6 all, blend", [](SolverConfig& c) { c.epsRel = 6.f; } },
+        { "epsRel 6 all, blend off", [](SolverConfig& c) { c.epsRel = 6.f; c.blendRate = 0.f; } },
+        { "blend 0.05-0.25", [](SolverConfig& c) { c.blendV0 = 0.05f; c.blendV1 = 0.25f; } },
+        { "blend rate 1/120", [](SolverConfig& c) { c.blendRate = 1.f / 120; } },
+        { "3 iterations", [](SolverConfig& c) { c.iterations = 3; } },
+        { "pass h preset (trio always)", [](SolverConfig& c) { ApplyDampingTrio(c); c.blendRate = 0.f; } },
+        { "no eps blend, trio xsph 1 always", [](SolverConfig& c) { c.settleEpsRel = c.epsRel; c.xsph = 1.f; } },
+    };
+    const int pools[4][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } };
+    for (const K& k : ks)
+        for (const auto& d : pools) {
+            SolverConfig c;
+            k.set(c);
+            float rr[4] = {};
+            const PoolRead r = RestPool(c, d[0], d[1], d[2], &js4, rr);
+            std::printf("[ ipbf boil ] %-32s %2dx%2dx%d rms 2/4/6/8 s %.4f %.4f %.4f %.4f, max 7-8 s %.4f, comp %.1f%%%s\n", k.what,
+                        d[0], d[1], d[2], rr[0], rr[1], rr[2], rr[3], r.vWin, 100.0 * r.comp,
+                        r.vWin < 0.05f && r.comp < 0.2f ? " REST" : "");
+        }
+}
+TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
+TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 #endif // RAYLIBGAME_UNIT_TESTS
