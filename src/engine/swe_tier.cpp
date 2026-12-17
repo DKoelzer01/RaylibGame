@@ -1158,8 +1158,8 @@ TEST(SweHybrid, ShrinkRefusedOverTheSeamStepGate) {
 struct SeamLakeResult {
     double worstAvg = 0, vz = 0, lateAvg = 0;
     int crossings = 0;                                  // ticks the 2D surface next to the seam crossed 5.0 m (a cell top)
-    double worstBox = 0, vzStep = 0;
-    std::vector<double> series;                         // the box's (twoD: columns 20..39) mean level, every second                    // worst 1 s box mean off the level; worst tick-to-tick change of |vz| max (m/s)
+    double worstBox = 0, vzStep = 0;                    // worst 1 s mean off the level; worst tick-to-tick change of |vz| max (m/s)
+    std::vector<double> series;                         // the box's (twoD: columns 20..39) mean level, every second
     bool held = true;                                   // one box over columns 20..39 at every sample
     int64_t mass = 0;
     uint64_t hash = 0;
@@ -1196,22 +1196,20 @@ SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose
             over = o;
         }
         double v3 = 0; int n3 = 0; int64_t vz = 0;
-        if (twoD) {                                               // the box's columns, 20..39, in 2D
+        if (twoD) {                                               // the box's columns, 20..39, in 2D (flat bed at 0)
             for (int j = 0; j < 30; ++j)
-                for (int i = 20; i < 40; ++i) { v3 += h->probe(i, j).surfUm() * 1e-6; ++n3; }
-            r.held = r.held && h->boxCount() == 0;
-            n3 = n3 ? n3 : 1;
-            box.push_back(v3 / n3);
-            continue;
+                for (int i = 20; i < 40; ++i) { v3 += h->columnWaterUm(i, j) * 1e-6; ++n3; }
+            r.held = r.held && h->boxCount() == 0 && n3 == 600;
+        } else {
+            for (int j = 0; j < 30; ++j)
+                for (int i = 0; i < 40; ++i)
+                    if (h->boxAt(i, j) >= 0) {
+                        v3 += h->columnWaterUm(i, j) * 1e-6; ++n3;
+                        vz = std::max<int64_t>(vz, h->probe(i, j).vzMaxMmS);
+                        r.held = r.held && i >= 20;
+                    }
+            r.held = r.held && n3 == 600 && h->boxCount() == 1;
         }
-        for (int j = 0; j < 30; ++j)
-            for (int i = 0; i < 40; ++i)
-                if (h->boxAt(i, j) >= 0) {
-                    v3 += h->columnWaterUm(i, j) * 1e-6; ++n3;
-                    vz = std::max<int64_t>(vz, h->probe(i, j).vzMaxMmS);
-                    r.held = r.held && i >= 20;
-                }
-        r.held = r.held && n3 == 600 && h->boxCount() == 1;
         box.push_back(n3 ? v3 / n3 : 0);
         if (stepStats) r.worstBox = std::max(r.worstBox, std::fabs(box.back() - level));
         if (s >= 20) {
@@ -1271,6 +1269,14 @@ TEST(SweHybrid, SeamPortToggle) {
     double off = 0;
     for (size_t q = 0; q < r.series.size() && q < ref.series.size(); ++q)
         off = std::max(off, std::fabs(r.series[q] - ref.series[q]));
+    {   // TEMP diagnostic
+        const double lv = (5000000 + 30000 * 4.0 / 40) * 1e-6;
+        for (size_t q = 0; q < r.series.size() && q < ref.series.size(); ++q)
+            if (q < 40 || q % 10 == 0)
+                std::printf("  DIAG %3zu s: box %+.3f mm  2d %+.3f mm\n", q + 1, (r.series[q] - lv) * 1e3, (ref.series[q] - lv) * 1e3);
+        std::printf("  DIAG worstAvg box %.3f 2d %.3f late box %.3f 2d %.3f worstBox 2d %.3f\n", r.worstAvg * 1e3,
+                    ref.worstAvg * 1e3, r.lateAvg * 1e3, ref.lateAvg * 1e3, ref.worstBox * 1e3);
+    }
     std::printf("[ tier ] seam lake 5.0 m (cell top), 3 cm bump, 120 s: box 1 s mean off the all-2D lake's by at most %.3f "
                 "mm (off the lake's level %.3f mm, the all-2D lake's own %.3f mm), max |vz| %.4f m/s, worst tick-to-tick "
                 "change of |vz| %.4f m/s, %d crossings of the cell top\n", off * 1e3, r.worstBox * 1e3, ref.worstBox * 1e3,
