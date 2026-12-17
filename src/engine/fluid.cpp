@@ -3117,12 +3117,20 @@ static void CpuTickPersistent(int n) {
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, cpuHigh);
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, cpuHigh, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, cpuHigh);
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3480,13 +3488,21 @@ void CpuTick(int n) {
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, S);
-    TickMark();
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, S, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, S);
+        TickMark();
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     TickMark();
     CpuFlowRead(g);
