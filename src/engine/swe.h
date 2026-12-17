@@ -149,8 +149,10 @@ public:
     // (T * v of what arrived), shared between the momentum control volumes of the column's open faces along each axis
     // (each face's volume holds half of each column beside it): two open faces each speed up by mom / (2 h), one open
     // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
-    // for a column under wetEps.
-    void addSeamMomentum(int i, int j, int64_t momX, int64_t momY);
+    // for a column under wetEps. outUm (#4176 S0): the depth that arrived with it (the gross outflow, um). The column
+    // already holds that water at its faces' own velocity u (exchangeSeamUm keeps u), so a face takes mom - outUm * u:
+    // the arrivals mix in, as an upwind face's momentum does (the column never runs faster than what came in).
+    void addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm = 0);
     // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
     // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);

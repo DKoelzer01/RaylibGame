@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -1897,6 +1898,38 @@ TEST(Llm, EngineAdapterClassLoads) {
     LlmEngineResetForTests();
 }
 
+// A wrong-sha adapter is skipped, so the reply is identical to the base without any adapter (#3104).
+TEST(Llm, EngineWrongShaAdapterReplyMatchesBase) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;   // right base, wrong sha
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + std::string(64, '0')));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EXPECT_TRUE(LlmEngineModel().adapters.empty());
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "sell?"});
+    r.grammar = "root ::= \"ok\" | \"no\" | \"hold\" | \"sell\"";   // several choices, not a single forced reply
+    r.maxTokens = 16;
+    r.adapterClass = "trader";
+    std::string textWrong;
+    ASSERT_TRUE(LlmEngineRun(r, &textWrong, &lerr)) << lerr;
+    EXPECT_FALSE(textWrong.empty());
+    std::remove("models/manifest.txt");
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    std::string textBase;
+    ASSERT_TRUE(LlmEngineRun(r, &textBase, &lerr)) << lerr;
+    EXPECT_FALSE(textBase.empty());
+    EXPECT_EQ(textWrong, textBase) << "the wrong-sha adapter changed the reply";
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
 // A broken or missing adapter entry is logged and skipped: the base still answers (#3104).
 TEST(Llm, EngineBadAdapterEntryKeepsBase) {
     std::string err;
@@ -2009,6 +2042,35 @@ TEST(Llm, EngineAdapterShaMismatchSkipped) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     EXPECT_TRUE(LlmEngineModel().adapters.empty());
     ASSERT_TRUE(EngineTradeRun(&err)) << err;
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// A valid-sha adapter is loaded from disk and applied: the logits move (#3104).
+TEST(Llm, EngineValidShaAdapterChangesLogits) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    std::vector<uint8_t> rba;
+    // Synth_Rba's base_hash pins Synth_Rbm(1), so its manifest hash matches the unpatched base above.
+    ASSERT_TRUE(Synth_Rba(1, 2, &rba, &err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size())));
+    ASSERT_TRUE(PtLlm_WriteFile("models/manifest.txt", "adapter trader.rba " + Llm_Sha256Hex(rba.data(), rba.size())));
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EngineModel& em = LlmEngineModel();
+    ASSERT_EQ(em.adapters.size(), 1u);
+    ASSERT_TRUE(em.adapters.at("trader").loaded);
+    std::vector<float> baseL, adL;
+    LlmKv kvB, kvA;
+    Llm_KvInit(em.model, &kvB);
+    Llm_KvInit(em.model, &kvA);
+    ASSERT_TRUE(Llm_ForwardToken(em.model, kLlmPathRef, &kvB, 259, &baseL, nullptr, nullptr)) << lerr;
+    ASSERT_TRUE(Llm_ForwardToken(em.model, kLlmPathRef, &kvA, 259, &adL, nullptr, &em.adapters.at("trader").ad)) << lerr;
+    ASSERT_EQ(baseL.size(), adL.size());
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < baseL.size(); ++i) maxDiff = std::max(maxDiff, std::fabs(baseL[i] - adL[i]));
+    EXPECT_GT(maxDiff, 1e-6f) << "the valid-sha file-loaded adapter did not change the logits";
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }

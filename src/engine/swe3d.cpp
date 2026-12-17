@@ -48,7 +48,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     size_t cells = (size_t)nx * ny * nz;
     sol.assign(cells, 0); sup.assign(cells, 0);
-    f.assign(cells, 0); fOut.assign(cells, 0); limRem.assign(cells, 0); limFace.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0);
+    f.assign(cells, 0); fOut.assign(cells, 0); limRem.assign(cells, 0); limFace.assign(cells, 0); H.assign(cells, 0); Hs.assign(cells, 0); ten.assign(cells, tension);
     size_t fx = (size_t)(nx + 1) * ny * nz, fy = (size_t)nx * (ny + 1) * nz, fz = (size_t)nx * ny * (nz + 1);
     for (int a = 0; a < 3; ++a) {
         p[a].assign(cells, 0); pN[a].assign(cells, 0);
@@ -185,9 +185,10 @@ int Cells::addExternal() {
     return (int)exts.size() - 1;
 }
 
-void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm) {
+void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9, int64_t velYE9) {
     External& e = exts[ext];
     availUm = std::max<int64_t>(0, availUm);
+    e.vel[0] = velXE9; e.vel[1] = velYE9;            // read by an inflowing port only (no wake of its own)
     if (e.head == headUm && e.bed == bedUm && e.avail == availUm) return;
     e.head = headUm; e.bed = bedUm; e.avail = availUm;
     for (int j : e.rows) wakeRow(j);                 // its ports' rows see a new neighbour
@@ -320,6 +321,16 @@ void Cells::passHeads(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK;
     for (int i = 0; i < nx; ++i) {
+        // (#4176 S0 deep water) the suction limit: tension, or deeper under water D / (K - 1) (D = the water above the
+        // cell's top in its column, up to the first dry or solid cell; at most half a cell), so the underfilled head's
+        // slope 1 + D / limit stays at most K: suction is never stiffer than overfill (95 at D = 4.7 m with a fixed 5 cm)
+        int64_t w = 0;
+        for (int k = nz - 1; k >= 0; --k) {
+            size_t c = idx(i, j, k);
+            if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
+            ten[c] = K > 1 ? (int32_t)std::min<int64_t>(cap / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
+            w += f[c];
+        }
         for (int k = 0; k < nz; ++k) {
             size_t c = idx(i, j, k);
             if (sol[c]) { sup[c] = 0; continue; }
@@ -329,9 +340,9 @@ void Cells::passHeads(int j) {
                 s = pd < 0 || exts[ports[pd].ext].head >= floorUm(0); // box floor, or 2D water up to the floor
             } else {
                 size_t b = idx(i, j, k - 1);
-                // under water, the cell below holds us down to its suction limit (cap - tension): a micrometre of
+                // under water, the cell below holds us down to its suction limit (cap - ten): a micrometre of
                 // rounding must not drop a whole column into free fall
-                s = sol[b] || (sup[b] && (f[b] >= cap || (f[c] > 0 && f[b] >= cap - tension)));
+                s = sol[b] || (sup[b] && (f[b] >= cap || (f[c] > 0 && f[b] >= cap - ten[b])));
             }
             sup[c] = s ? 1 : 0;
         }
@@ -347,11 +358,11 @@ void Cells::passHeads(int j) {
             if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
             else if (aboveConn && fc >= cap) { hs = hsAbove; H[c] = hs + K * (fc - cap); } // under water, full
             else if (aboveConn) {
-                // under water with a gap of d = cap - f (d <= tension): the head blends from the full column's (d = 0)
-                // to the bare slab's (d = tension, where the water above falls free): continuous at both ends
+                // under water with a gap of d = cap - f (d <= ten): the head goes from the full column's (d = 0) to
+                // the bare slab's (d = ten, where the water above falls free), linearly: continuous at both ends
                 hs = hsAbove;
-                int64_t d = cap - fc;
-                H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (tension - d), tension);
+                const int64_t d = cap - fc, t = ten[c];
+                H[c] = z + fc + RoundDiv((i128)(hs - z - cap) * (t - d), t);
             }
             else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
@@ -403,13 +414,18 @@ void Cells::passFaces(int j) {
     };
     auto horizontalAcc = [&](size_t b, size_t c) { return RoundDiv((i128)kG * (H[b] - H[c]) * dt, cap); };
     // t rests on b (sup[t] with b open: b full, or within its suction limit under t's water): pressure; else free
-    // fall. With a gap d in b the support blends to free fall: s = (tension - d) / tension of the full column's
-    // pressure force, (1 - s) of gravity.
+    // fall. (#4176 S0 deep water) An underfilled b pulls the water above with its own head, the head its floor face
+    // pushes with (one pressure per cell: what one face takes from the column the other gives), but its suction never
+    // pulls harder than free fall: g (H_b - H_t) / dx, at least g (Hs_b - H_t) / dx - g. The old law blended the face
+    // above from the full column's force to free fall over the gap (a suction stiffness dx / tension = 20) while the
+    // floor face felt the head's slope (1 + D / tension, 85 at a 5.2 m lake's floor): unequal forces on the two sides
+    // of one cell put momentum into the column, and lakes 6.2 m and deeper blew up at the default 12.5 ms substep
+    // (7.2 m even at 8 ms; Swe3Deep.TenMetreLakeHoldsLevel).
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
-        if (f[b] >= cap || f[t] == 0) return RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
-        int64_t d = cap - f[b];
-        return RoundDiv((i128)kG * dt * ((i128)(tension - d) * (Hs[b] - H[t]) - (i128)d * cap), (i128)tension * cap);
+        const int64_t a = RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
+        if (f[b] >= cap || f[t] == 0) return a;
+        return std::max<int64_t>(a, RoundDiv((i128)kG * (Hs[b] - H[t]) * dt, cap) - kG * dt);
     };
 
     // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
@@ -448,7 +464,29 @@ void Cells::passFaces(int j) {
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - tension) cIn = -cOut;  // drowned: as an interior face
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
+        else if (pt.dir != PortDir::Down && cIn > 0) {
+            // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
+            // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
+            // the water coming at the box: the 2D column's (on its far face; its face on the seam is the box's) plus
+            // this cell's shear about its column's mean (a surface roller drawn in over an outflow below is the box's
+            // own circulation, not 2D water accelerated from rest). Without it the memory gathered the face force with
+            // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
+            // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
+            const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
+            int64_t vRef = (int64_t)s * e.vel[a];
+            if (fcell > 0) {
+                const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
+                i128 sp = 0; int64_t sf = 0;
+                for (int kk = 0; kk < nz; ++kk) {
+                    const size_t q = c0 + (size_t)kk * lay;
+                    if (sol[q] || f[q] <= 0) continue;
+                    sp += p[a][q]; sf += f[q];
+                }
+                if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+            }
+            cIn = (int64_t)(((i128)cIn * D + L * vRef) / (D + L));
+        }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
@@ -680,8 +718,8 @@ void Cells::passLimit(int j) {
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
-        const int64_t fb = f[b], fc = f[c], full = cap - tension;
-        if (fb >= full && fc >= full) {
+        const int64_t fb = f[b], fc = f[c];
+        if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
             for (int q = 0; q < 3; ++q)
                 m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
@@ -760,7 +798,7 @@ void Cells::passCells(int j) {
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
             }
             if (fc > 0) {
-                int64_t d = !sup[c] ? 0 : fc >= cap - tension ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
                 int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
                 smax = std::max(smax, s);
             }
@@ -772,7 +810,7 @@ void Cells::passCells(int j) {
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
-    for (External& e : exts) { e.net = 0; e.mOut[0] = e.mOut[1] = 0; }
+    for (External& e : exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
         size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
                   : pt.dir == PortDir::East ? fxi(cfg.nx, pt.j, pt.k)
@@ -792,6 +830,7 @@ void Cells::serialPortTotals() {
             const std::vector<int64_t>* m = a == 0 ? mx : a == 1 ? my : mz;
             e.mOut[0] -= s * m[0][fi];
             e.mOut[1] -= s * m[1][fi];
+            e.out -= pt.lastIn;
         }
     }
 }
@@ -871,15 +910,23 @@ void Coupled::substepBox(int64_t dtUs) {
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), g.depthUm(i2, j2));
+        // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
+        const int64_t d = g.depthUm(i2, j2);
+        auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
+        const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+        const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
         // after the mass: the column's depth now includes what arrived
-        int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1);
-        if (c.config().seamMomentum && (mX != 0 || mY != 0)) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY);
+        // (seamMomentum off: what arrives comes at rest, mixed in all the same; the A/B against momentum handed over)
+        const bool sm = c.config().seamMomentum;
+        const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
+        const int64_t out = c.externalOutUm((int)e);
+        if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
 }
 
@@ -1371,6 +1418,70 @@ TEST(Swe3Deep, LakeHoldsLevel) {
     const uint64_t h1 = DeepLake(nullptr, 20).hash;
     EXPECT_EQ(DeepLake(&js4, 20).hash, h1) << "4 threads";
     EXPECT_EQ(DeepLake(&js8, 20).hash, h1) << "8 threads";
+}
+
+// Gate (#4176 S0 deep water): the suction (underfilled) head is never stiffer than the overfill. Under D of water a
+// cell underfilled by d has a head d * slope under the full column's, slope 1 + D / limit with the suction limit
+// max(tension, D / (K - 1)): at most K at any depth. With a fixed 5 cm limit it was 95 at D = 4.7 m.
+TEST(Swe3Deep, SuctionNoStifferThanOverfill) {
+    for (int64_t D : { 500000ll, 2000000ll, 4700000ll, 9000000ll }) {
+        Cells c(C3(1, 1, 12));
+        const int64_t cap = c.capUm(), lvl = cap + D;
+        c.fillToLevelUm(lvl);
+        c.substep(1);
+        const int64_t full = c.headUm(0, 0, 0), d = 2000;          // 2 mm under full, within any limit
+        Cells u(C3(1, 1, 12));
+        u.fillToLevelUm(lvl);
+        u.setFillUm(0, 0, 0, (int32_t)(cap - d));
+        u.substep(1);
+        const double slope = (double)(full - u.headUm(0, 0, 0)) / d;
+        std::printf("[ swe3 ] suction slope under %.1f m of water: %.1f (K %d)\n", D * 1e-6, slope, Config3{}.slotK);
+        EXPECT_LE(slope, Config3{}.slotK + 0.01) << D;
+        EXPECT_GE(slope, 1.0) << D;
+    }
+}
+
+// Gate (#4176 S0 deep water): a 10 m lake holds at the default substep (step(25000): the CFL's 12.5 ms). 20 x 12
+// columns, 12 layers, level 10.2 m, a 5 cm bump on two rows of columns, 120 s: the mean level (fill up to cap) within
+// 1 mm at every second, every column within 1 mm at the end, |vz| under 1 cm/s, mass exact. Before the momentum-
+// consistent face over an underfilled cell (verticalAcc) and the depth-scaled suction limit, 6.2 m blew up at 12.5 ms,
+// 7.2 m even at 8 ms, and this lake reached the 40 m/s speed cap within 1 s (mean level 1.15 m off).
+TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
+    Cells c(C3(20, 12, 12));
+    const int64_t lvl = 10200000, cap = c.capUm();
+    c.fillToLevelUm(lvl);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 2; ++i) c.setFillUm(i, j, 10, c.fillUm(i, j, 10) + 50000);
+    const double mean0 = (lvl + 50000 / 10) * 1e-6;
+    double worstMean = 0, worstCol = 0, vz = 0;
+    int64_t minLim = INT64_MAX, mass = 0;
+    for (int s = 1; s <= 120 * 40; ++s) {
+        minLim = std::min<int64_t>(minLim, c.cflLimitUs());
+        c.step(25000);
+        mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
+        if (s % 40) continue;
+        double mean = 0;
+        worstCol = 0; vz = 0;
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 20; ++i) {
+                int64_t col = 0;
+                for (int k = 0; k < 12; ++k) {
+                    col += std::min<int64_t>(c.fillUm(i, j, k), cap);
+                    if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                }
+                mean += col * 1e-6 / 240;
+                worstCol = std::max(worstCol, std::fabs(col * 1e-6 - mean0));
+            }
+        worstMean = std::max(worstMean, std::fabs(mean - mean0));
+    }
+    std::printf("[ swe3 ] 10.2 m lake, 120 s at step(25000) (CFL limit at least %lld us): mean level off by at most %.3f mm, "
+                "worst column at the end %.3f mm, |vz| at the end %.5f m/s\n", (long long)minLim, worstMean * 1e3,
+                worstCol * 1e3, vz);
+    EXPECT_GE(minLim, 12500) << "the default substep: 25 ms in two";
+    EXPECT_LT(worstMean, 0.001);
+    EXPECT_LT(worstCol, 0.001);
+    EXPECT_LT(vz, 0.01);
+    EXPECT_EQ(mass, 0);
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every

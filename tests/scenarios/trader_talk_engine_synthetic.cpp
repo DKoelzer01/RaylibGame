@@ -5,6 +5,8 @@
 #include "ptllm.h"
 #include "llm.h"
 #include "llm/llm_convert.h"
+#include "llm/llm_adapter.h"
+#include "llm/llm_sha256.h"
 #include <string>
 #include <map>
 #include <vector>
@@ -73,6 +75,47 @@ static bool WriteEngineFixture(std::string* err) {
         return false;
     }
     return true;
+}
+
+// Adapter-phase fixture (#3104): swaps the patched ctx-2048 base for the unpatched Synth_Rbm(1)
+// (Synth_Rba's base_hash pins that file), writes models/trader.rba and a manifest "adapter" line,
+// then resets the engine cache. kind 0: real sha256; 1: wrong sha (64 '0'); 2: no rba file.
+static bool WriteAdapterFixture(int kind, std::string* err) {
+    std::vector<uint8_t> rbm;
+    if (!Synth_Rbm(1, &rbm, err)) return false;
+    std::remove("models/trader_synth_engine.rbm");
+    if (!PtLlm_WriteFile("models/trader_synth_engine.rbm", std::string((const char*)rbm.data(), rbm.size()))) { *err = "cannot write unpatched base"; return false; }
+    std::string line;
+    if (kind != 2) {
+        std::vector<uint8_t> rba;
+        if (!Synth_Rba(1, 2, &rba, err)) return false;
+        if (!PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size()))) { *err = "cannot write models/trader.rba"; return false; }
+        line = "adapter trader.rba " + (kind == 0 ? Llm_Sha256Hex(rba.data(), rba.size()) : std::string(64, '0'));
+    } else {
+        std::remove("models/trader.rba");
+        line = "adapter trader.rba " + std::string(64, '0');
+    }
+    if (!PtLlm_WriteFile("models/manifest.txt", line)) { *err = "cannot write models/manifest.txt"; return false; }
+    LlmEngineResetForTests();
+    return true;
+}
+
+struct AdapterPhaseState {
+    TraderRecord rec; int64_t copper = 5000;
+    std::map<std::string, int64_t> items = {{"egg", 2}};
+    TraderTalk talk; Trader_Conversation conv;
+};
+
+static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, AdapterPhaseState& p) {
+    const std::string t = tag, eng = Llm_LastEngineError();
+    const int st = (int)p.talk.state;
+    c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed, "state=" + std::to_string(st) + " reason=\"" + p.talk.reply.reason + "\" engine=\"" + eng + "\"");
+    if (st == (int)TraderTalkState::Failed) {
+        c.check(t + " engine error set", !eng.empty());
+        c.check(t + " reason names engine error", p.talk.reply.reason.find("(engine: " + eng + ")") != std::string::npos);
+        const TraderStockEntry* egg = p.rec.Find("egg");
+        c.check(t + " state unchanged", p.copper == 5000 && p.items["egg"] == 2 && egg && egg->stock == 32 && p.conv.history.empty() && p.conv.round == 0);
+    } else c.check(t + " no fallback", !p.talk.reply.usedFallback);
 }
 
 SCENARIO("trader/talk-engine-synthetic") {
@@ -157,6 +200,56 @@ SCENARIO("trader/talk-engine-synthetic") {
         return true;
     });
 
+    static AdapterPhaseState paLoaded, paSha, paMissing;
+
+    s.step("adapter loaded fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(0, &err)) c.fail(err);
+        paLoaded.rec.name = "Otto";
+        paLoaded.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paLoaded.talk, paLoaded.rec, "Hello", &paLoaded.conv, &paLoaded.copper, &paLoaded.items);
+        c.check("adapter loaded -> busy", Trader_TalkBusy(paLoaded.talk));
+        return true;
+    });
+    s.step("adapter loaded pump", 90.0, [&](ScenarioCtx& c) {
+        c.waitingForWall("adapter loaded pump");
+        Trader_TalkPump(paLoaded.talk);
+        return !Trader_TalkBusy(paLoaded.talk);
+    });
+    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", paLoaded); return true; });
+
+    s.step("adapter sha wrong fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(1, &err)) c.fail(err);
+        paSha.rec.name = "Otto";
+        paSha.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paSha.talk, paSha.rec, "Hello", &paSha.conv, &paSha.copper, &paSha.items);
+        c.check("adapter sha wrong -> busy", Trader_TalkBusy(paSha.talk));
+        return true;
+    });
+    s.step("adapter sha wrong pump", 90.0, [&](ScenarioCtx& c) {
+        c.waitingForWall("adapter sha wrong pump");
+        Trader_TalkPump(paSha.talk);
+        return !Trader_TalkBusy(paSha.talk);
+    });
+    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", paSha); return true; });
+
+    s.step("adapter missing fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(2, &err)) c.fail(err);
+        paMissing.rec.name = "Otto";
+        paMissing.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paMissing.talk, paMissing.rec, "Hello", &paMissing.conv, &paMissing.copper, &paMissing.items);
+        c.check("adapter missing -> busy", Trader_TalkBusy(paMissing.talk));
+        return true;
+    });
+    s.step("adapter missing pump", 90.0, [&](ScenarioCtx& c) {
+        c.waitingForWall("adapter missing pump");
+        Trader_TalkPump(paMissing.talk);
+        return !Trader_TalkBusy(paMissing.talk);
+    });
+    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", paMissing); return true; });
+
     s.step("model off", 30.0, [&](ScenarioCtx& c) {
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "");
@@ -191,6 +284,8 @@ SCENARIO("trader/talk-engine-synthetic") {
 #endif
         }
         Trader_TalkSetDeadlineForTests(4.0);
+        std::remove("models/manifest.txt");
+        std::remove("models/trader.rba");
         std::remove("models/trader_synth_engine.rbm");
         if (g_modelsCreated) {
             std::error_code rmEc; // error_code overload: never throws (Windows w64devkit build)
