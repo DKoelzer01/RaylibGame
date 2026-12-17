@@ -1495,6 +1495,34 @@ TEST(IpbfSleep, WidePoolRestDiag) {
     }
 }
 
+// (2.8a finding) Report only: which default knob keeps a 2 m deep pool from resting (4x4x2 and 4x4x5, 8 s, 4 threads)
+TEST(IpbfSleep, PoolBoilKnobs) {
+    JobSystem js4(4);
+    struct K { const char* what; void (*set)(SolverConfig&); };
+    const K ks[] = { { "defaults", [](SolverConfig&) {} }, { "blend off", [](SolverConfig& c) { c.blendRate = 0.f; } },
+                     { "xsphMode 0", [](SolverConfig& c) { c.xsphMode = 0; } }, { "laneSum 0", [](SolverConfig& c) { c.laneSum = 0; } },
+                     { "xsph 0 + lanes 0", [](SolverConfig& c) { c.xsphMode = 0; c.laneSum = 0; } },
+                     { "legacy", [](SolverConfig& c) { c = LegacyConfig(); } } };
+    for (int depth : { 2, 5 })
+        for (const K& k : ks) {
+            SolverConfig c;
+            k.set(c);
+            Solver s(Tank(4, 4, depth + 1), c);
+            s.setJobs(&js4);
+            Fill(s, 0, 4, 0, 4, 0, (float)depth);
+            float rms[4] = {};
+            for (int t = 1; t <= 480; ++t) {
+                s.step();
+                if (t % 120) continue;
+                double v2 = 0;
+                for (const Vec3& v : s.velocities()) v2 += dot(v, v);
+                rms[t / 120 - 1] = (float)std::sqrt(v2 / s.count());
+            }
+            std::printf("[ ipbf boil ] 4x4x%d %-18s rms speed at 2/4/6/8 s: %.4f %.4f %.4f %.4f m/s; max at 8 s %.3f\n", depth, k.what,
+                        rms[0], rms[1], rms[2], rms[3], MaxSpeed(s));
+        }
+}
+
 // The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
 // build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
 // are relative only). Scenes: a 16 x 16 m pool 2 m deep (32,768 particles) and a 10 x 10 m tank 5 m deep (32,000), each
