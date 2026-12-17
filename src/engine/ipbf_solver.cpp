@@ -261,7 +261,19 @@ void Solver::step() {
     // (pass i) the carried per-particle state, padded for the particles added since the last step
     const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
                settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f, epsOwn = blendOn && cfg_.epsRateUp > 0.f;
-    if (blendOn) calmW_.resize(x_.size(), 0.f);
+    // (pass k) the blend's weight target from a speed: smoothstep(blendV1 -> blendV0)
+    auto blendTarget = [&](float sp) {
+        // (pass n) blendV1 <= blendV0 (no ramp): a step at blendV0, never a divide by zero
+        const float span = cfg_.blendV1 - cfg_.blendV0;
+        float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
+        return u * u * (3.f - 2.f * u);
+    };
+    if (blendOn) {
+        const size_t old = calmW_.size();
+        calmW_.resize(x_.size(), 0.f);
+        if (cfg_.calmInit)
+            for (size_t i = old; i < x_.size(); ++i) calmW_[i] = blendTarget(std::sqrt(dot(v_[i], v_[i])));
+    }
     // (pass 3) the regulariser's weight target from a speed: smoothstep(epsV1 -> epsV0) (epsV1 0: the blend's band)
     auto epsTarget = [&](float sp) {
         const float e0 = cfg_.epsV1 > 0.f ? cfg_.epsV0 : cfg_.blendV0, e1 = cfg_.epsV1 > 0.f ? cfg_.epsV1 : cfg_.blendV1;
@@ -272,7 +284,7 @@ void Solver::step() {
     if (epsOwn) {
         const size_t old = calmE_.size();
         calmE_.resize(x_.size(), 0.f);
-        if (cfg_.epsInit)
+        if (cfg_.calmInit)
             for (size_t i = old; i < x_.size(); ++i) calmE_[i] = epsTarget(std::sqrt(dot(v_[i], v_[i])));
     }
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
@@ -318,11 +330,7 @@ void Solver::step() {
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
-            // (pass n) blendV1 <= blendV0 (no ramp): a step at blendV0, never a divide by zero
-            const float span = cfg_.blendV1 - cfg_.blendV0;
-            float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
-            u = u * u * (3.f - 2.f * u);
-            calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
+            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
             if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
                 calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
             }

@@ -1328,12 +1328,11 @@ TEST(IpbfRestMatrix, BoilStudy) {
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
-        { "band .4-1 up 1/30 dn 1/120 init", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.epsInit = true; } },
-        { "band .4-1 up 1/30 dn 1/240 init", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 240; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.epsInit = true; } },
-        { "band .5-1.5 up 1/30 dn 1/120 init", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.5f; c.epsV1 = 1.5f; c.epsInit = true; } },
-        { "band .3-.8 up 1/30 dn 1/120 init", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.3f; c.epsV1 = 0.8f; c.epsInit = true; } },
-        { "epsRel 6 all, blend", [](SolverConfig& c) { c.epsRel = 6.f; } },
-        { "pass h preset (trio always)", [](SolverConfig& c) { ApplyDampingTrio(c); c.blendRate = 0.f; } },
+        { "band .4-1 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; } },
+        { "band .5-1.5 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.5f; c.epsV1 = 1.5f; c.calmInit = true; } },
+        { "band .4-1 up 1/30 dn 1/60 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 60; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; } },
+        { "band .3-.8 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.3f; c.epsV1 = 0.8f; c.calmInit = true; } },
+        { "defaults + init2 only", [](SolverConfig& c) { c.calmInit = true; } },
     };
     const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
     for (const K& k : ks)
