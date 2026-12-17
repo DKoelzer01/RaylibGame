@@ -86,7 +86,7 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   name)` first and again after every compaction; its state is what that returns. Work comes from `task_next`; lanes pull
   issues labelled `lane-ready` (not the PR label `ready`). Rules: "Coordinator lanes" in `sessions.md`.
 - **Lane coordinators are dispatchers (user, 2026-12-11, #3856):** they queue delegate envelopes, start subagents and update lane tasks; they never read diffs, CI logs or captures, and never edit, apply or push. A slot-held subagent per task reviews, applies and pushes. Details: "Lane coordinators are dispatchers" in `sessions.md`.
-- Work runs: user -> coordinators (Pilot 2; RaylibGame Local Work) -> one-off Sonnet subagents -> delegates (local model, write
+- Work runs: user -> Planner -> topic lanes (coordinator-N, sessions.md) -> one-off Sonnet subagents -> delegates (local model, write
   specs) -> code_worker (local model, writes code). A coordinator starts a subagent per task with a brief (goal, known,
   constraints, escalate when). **Subagent slots are shared and set by load and usage (user, 2026-12-10, one-day test):**
   before starting any subagent, call slot_acquire(coordinator, task); start it only on a lease, and call
@@ -95,8 +95,7 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   subagent. Numbers and
   reasons: slots_status. Coordinators list held leases in their handoff. **Register yourself at start and each subagent
   you start (#3608):** session_register(name, session_id), e.g. "pilot 2" and "pilot 2 / #N <task> (subagent)" with the
-  subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its
-  coordinator reviews and labels it. A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
+  subagent's agent id, so the idle check and the queue page see them; register again after a restart. A subagent opens its PR without `ready`; its lane labels it `ready` once the lane's review has passed and CI is green (a PR that touches `.github/workflows/` needs the Planner's review first). A subagent's final message is lost when it ends: results go in the PR, the issue or `Z:\claude-media\notes\`.
 - **One task per subagent (user, 2026-12-10, #3584):** the next task gets a NEW subagent, not a `SendMessage` continuation
   (every call re-reads the whole context). A subagent near 120K context writes a handoff (done, pending job ids, next) and
   stops; its parent starts a fresh subagent from that handoff.
@@ -117,8 +116,8 @@ part order, "don't wait", merge bot, plans), `code-worker.md` (the full code_wor
   exceptions): docs/notes/sessions.md ("Subagents").
 - **Restart thresholds (#1897, #3584):** subagent 120K handoff; topic session 180K, restarting itself at a task boundary
   (`tools/coord/cycle_session.sh check <name>`, write `build/session-handoff.md` with done, PRs, next, blocked, then
-  `tools/coord/cycle_session.sh self` and end the turn); **coordinators restart at 250K, between tasks only** (also the
-  backstop for topic sessions), with a handoff that also lists its running subagents (what each is doing, its pause or handoff
+  `tools/coord/cycle_session.sh self` and end the turn); **interactive coordinators (the Planner, Infra) restart at 250K, between tasks only; headless lane sessions compact in
+  place at 200K** (sessions.md), with a handoff that also lists its running subagents (what each is doing, its pause or handoff
   file), delegates and code_worker jobs, and says to re-create its CronCreate self-check timer. `--autocompact 300000` is only the
   safety net above all of them. Never `claude rm` a session whose cwd is a `.claude/worktrees/` folder.
 - **code_worker, STRICT (#2214, user, 2026-12-01):** every code edit goes through the deweyserver MCP `code_worker`, batched
