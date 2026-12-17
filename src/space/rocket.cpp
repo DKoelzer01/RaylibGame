@@ -35,7 +35,7 @@ namespace {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
     }
     constexpr double kG0 = 9.80665;
-    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the top matches "in orbit" (periapsis above 35 km)
+    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
     constexpr double kMaxStep = 1.0 / 120.0;
     constexpr float kTurnAccel = 1.2f, kTurnRate = 0.7f;   // rad/s^2, rad/s (per guidance computer, capped)
 
@@ -242,6 +242,15 @@ namespace {
     // The ground body nearest a world point (not the rocket).
     Planetoid* GroundBody(Scene& world, const DVec3& p) { return NearestPlanetoid(world, (p - world.renderOrigin).toFloat()); }
 
+    // #3503: Land's scan: solid ground or the sea surface; 0.0f = nothing in range (float).
+    float ScanGroundAt(const Planetoid& body, Vector3 o, Vector3 up, float seaR) {
+        for (float s = 30.0f; s > -60.0f; s -= 0.1f) {
+            const Vector3 q = Vector3Add(o, Vector3Scale(up, s));
+            if (body.densityAt(q) >= ISO_LEVEL || (seaR > 0.0f && Vector3Length(q) < seaR)) return s;
+        }
+        return 0.0f;
+    }
+
     // Turn the vehicle plot back into a plot on `body`, upright on its grid, standing on the ground.
     void Land(Scene& world, Planetoid& body) {
         Planetoid* veh = Vehicle();
@@ -254,9 +263,9 @@ namespace {
         const DVec3 originL = body.toLocalD(originW);
         const Vector3 up = Vector3Normalize(originL.toFloat());
         const Vector3 o = originL.toFloat();
-        float groundAt = 0.0f;
-        for (float s = 30.0f; s > -60.0f; s -= 0.1f)
-            if (body.densityAt(Vector3Add(o, Vector3Scale(up, s))) >= ISO_LEVEL) { groundAt = s; break; }
+        // #3503: the sea surface counts as ground too.
+        const float seaR = body.field ? body.field->seaLevelRadius() : 0.0f;
+        float groundAt = ScanGroundAt(body, o, up, seaR);
         const Vector3 base = Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize));
         std::unique_ptr<Plot> plot = veh->plots->release(plotPtr);
         plot->origin = DVec3(base);
@@ -542,9 +551,10 @@ namespace {
         if (Frames_On()) { // (Plan 11 F5, #1457) the flight in its body frame, in doubles
             const std::vector<Planetoid*>& bodies = Planetoid::All();
             const bool moved = !rfValid || (com - rfCom).length() > 1e-6 || Vector3Distance(vel, rfVel) > 1e-4f;
-            // Launched, bounced, loaded or placed by a test: that state belongs to the step's start, but advanceBodies has
-            // already moved the bodies to its end, so converting it now puts it a step of the frame body's motion off (7.5 m
-            // entering a station's frame, rocket/station-hold). This step flies the global path; the frame state is
+            // Launched, bounced, loaded or placed by a test: that state comes from the body pose at the step's END --
+            // advanceBodies has already moved the bodies there, and Launch (which Rocket_Undock also calls) builds com/vel
+            // from that pose. Converting it against the step's start pose puts it a step of the frame body's motion off
+            // (7.5 m entering a station's frame, rocket/station-hold). This step flies the global path; the frame state is
             // seeded after it (below), at the instant the bodies are at.
             if (moved) rfValid = false;
             if (rfValid) {
@@ -836,6 +846,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     // Aboard.
     Plot* plot = CurrentPlot();
     if (!plot) { state = RocketState::None; return; }
+    bool launched = false; // (#3504) Launch ran this tick: com/vel come from the body pose at the step's end already
     if (input) {
         if (in.down(Act::Sprint)) throttle = std::min(1.0f, throttle + dt * 0.6f);
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
@@ -852,13 +863,12 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         }
         if (in.hit(Act::WarpUp)) Rocket_SetWarp(warpLevel + 1);
         if (in.hit(Act::WarpDown)) Rocket_SetWarp(warpLevel - 1);
-        // Stations: K deploys the core (in orbit) or docks (near one); docked, T / Shift+T move fuel, U undocks.
-        if (in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
+        // Stations: docked, T / Shift+T move fuel, U undocks (K is handled after the flight step, below).
         if (in.hit(Act::Transfer) && Rocket_DockedAtStation()) {
             const float kg = Rocket_TransferFuel(in.down(Act::Sprint) ? -500.0f : 500.0f);
             GameUI_Toast(kg > 0.0f ? TextFormat("Took %.0f kg of fuel from the station", kg) : kg < 0.0f ? TextFormat("Gave the station %.0f kg of fuel", -kg) : "No fuel to move (or no room)");
         }
-        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) Rocket_Undock();
+        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) launched = Rocket_Undock();
         if (state == RocketState::OnPad && in.hit(Act::Use)) { Rocket_Exit(world); return; }
     }
     if (state == RocketState::OnPad) {
@@ -871,13 +881,16 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
+            launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
     if (state == RocketState::Flying) {
         SyncVehicle(world); // the simulated pose again (Rocket_View drew it between steps)
-        int steps = std::max(1, (int)ceil(dt / kMaxStep));
-        const float h = dt / steps;
-        for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        if (!launched) { // (#3504) not in the tick Launch ran
+            int steps = std::max(1, (int)ceil(dt / kMaxStep));
+            const float h = dt / steps;
+            for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        }
         if (state == RocketState::Flying) {
             SyncVehicle(world);
             if (Planetoid* b = FlightBody(world)) { // render interpolation (#315)
@@ -894,6 +907,9 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             player.velocity = vel;
         }
     }
+    // Stations: K docks (near one) or deploys the core (in orbit). (#3504) After the flight step: com/vel are at the step's
+    // end here, the instant advanceBodies and Station_Update already put the stations at (before it, a step of orbital motion apart).
+    if (input && in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
     // Warp only while coasting above the air: any burn, the air or leaving flight drops it to 1x.
     if (warpLevel > 0) {
         bool ok = state == RocketState::Flying && throttle <= 0.0f;
@@ -1111,7 +1127,7 @@ void Rocket_DrawHUD(Scene& world) {
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
     if (t.apoapsis < 0) DrawText(TextFormat("escaping   periapsis %.1f km", t.periapsis / 1000.0), x, y, 16, YELLOW);
-    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > 35000.0 ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > 35000.0 ? GREEN : RAYWHITE);
+    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > kRocketOrbitAltitude ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > kRocketOrbitAltitude ? GREEN : RAYWHITE);
     y += 20;
     DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
@@ -1158,7 +1174,7 @@ void Rocket_Save(FILE* f) {
     fprintf(f, "rocket flying %.6f %.6f %.6f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %.3f\n", com.x, com.y, com.z, vel.x, vel.y, vel.z,
             rot.x, rot.y, rot.z, rot.w, angVel.x, angVel.y, angVel.z, comLocal.x, comLocal.y, comLocal.z, throttle, plot->fuel, flightTime);
     Planetoid* v = Vehicle();
-    v->plots->save(f);
+    v->plots->save(f, v->netId);
     Factory::Save(f, v->id); // its machines' contents
     fprintf(f, "rocket_id %llu\n", (unsigned long long)v->netId); // its own line: older builds skip it (#317)
     // (Plan 11 F7a, #2074) The frame state the flight runs on, in double: without it a load re-seeded it from the float
@@ -1469,6 +1485,41 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
+    Planetoid terra("terra", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 42u, 60000.0f);
+    terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
+    const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
+    EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+namespace {
+    struct SeaTestField : DensityField { // rock below floorR, sea level at seaR
+        float seaR = 1000.0f, floorR = 985.0f;
+        float baseDensity(Vector3 p) const override { return Vector3Length(p) < floorR ? 1.0f : 0.0f; }
+        VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+        Vector3 fallbackUp(Vector3 p) const override { return Vector3Normalize(p); }
+        float maxRadius() const override { return seaR; }
+        float seaLevelRadius() const override { return seaR; }
+    };
+}
+
+TEST(RocketLandScan, StopsAtSeaSurfaceOverShallowWater) {
+    Planetoid b("seatest", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 1000.0f);
+    auto f = std::make_shared<SeaTestField>();
+    b.field = f;
+    const Vector3 o{ 0.0f, 1010.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }; // 10 m above sea level
+    // 15 m of water: sea surface s = -10, not the seabed s ~ -25.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), -10.0f, 0.3f);
+    // No sea: the seabed, as before.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 0.0f), -25.0f, 0.3f);
+    // Ground above sea level wins.
+    f->floorR = 1012.0f;
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), 2.0f, 0.3f);
+    // Deep water: 900 out of range: 0 = float.
+    f->floorR = 800.0f;
+    EXPECT_EQ(ScanGroundAt(b, o, up, 900.0f), 0.0f);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

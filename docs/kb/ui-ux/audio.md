@@ -20,14 +20,22 @@ status: reviewed
 
 **Positions** are global doubles (`DVec3`), and an emitter can be tied to a body's frame so it turns with the planet (#1239). Pure parts with unit tests: `audiomixer` (buses, ducking, voice stealing: `AudioMixer.*`), `audiospatial` (distance gain, pan, low-pass: `AudioSpatial.*`, `AudioEmitters.*`), `audiosynth` (procedural ambience loops, mono float 44.1 kHz), `audioscene` (#1293: rays against the density field and part cells for occlusion).
 
-**Steam Audio (#1020, `steamaudio.h`):** HRTF, occlusion and reflections reverb, loaded at run time from `phonon.dll` / `libphonon.so`; absent library = the fallback panner. Switches in `ui-ux.switch-audio-env`.
+**Steam Audio (#1020, `steamaudio.h`):** HRTF, occlusion and reflections reverb, loaded at run time from `phonon.dll` / `libphonon.so`; absent library = the fallback panner. Switches in `ui-ux.switch-audio-env`. The debug UI shows Audio_SpatialBackend() (audio.cpp): backend, occlusion-sim and reverb stats; Music_Status() (music.h) has no caller yet.
 
 **Game side (v2 only, each returns early without it):** `src/space/music` (#1245, `resources/data/music.txt`: rare pieces by place, a danger layer, stings), `soundscape` (#1241, beds by biome from `resources/data/ambience.txt`), `footsteps` (#1240, sounds named `step_<surface>`), `machinesounds` (#1243, the Machines bus), `creaturesounds` (#1246, `creature_<event>_<faction>`; telegraphs are Critical), `src/engine/subtitles` (#1244, `resources/data/subtitles.txt`; setting 0 off, 1 important (default), 2 all).
 
 **Multiplayer:** creature sound events reach joined clients in the `CreatureFx` message (#1364). **Tests:** `ui-ux.test-map-harness-audio`.
 
 **Threads:** each v2 voice is an `AudioStream` whose callback runs on miniaudio's audio thread (`audio.cpp`: `VoiceDsp` is shared with it through atomics; the reverb stream has `ReverbCallback`). Steam Audio adds a simulation thread (`steamaudio.cpp`: inputs under `inMutex`/`inCv`, results read by the audio thread through atomics). Never touch world or game state from a callback; pass values in through atomics as the existing code does.
+V2 voices pull samples in exactly two places in `audio.cpp`: `FillVoice` (no Steam Audio: mono, straight from
+`VoiceDsp::data`) and `RenderBlock` (Steam path: 256-frame blocks through `AudioBlockFifo`, likewise from
+`VoiceDsp::data`); `VoiceState::kind` (`VKind { None, Pcm, Stream }`) picks the path and `StartVoice` sets
+`VoiceDsp::data/len` from `SoundDef::pcm`. (#3206) The generated-PCM source (`Audio_PcmSource*`) (TTS, voice chat) is a further
+kind that pulls from a lock-free SPSC ring (`AudioPcmRing`, `src/engine/audiopcmsource.h`) instead of a clip — the
+producer thread pushes, the audio thread pops and zero-fills underruns (counted); positional sound rides
+`ApplyVoice`/`Audio_Spatialize` unchanged and the caption hook is `Subtitles_Event` (subtitles.h), not
+`Subtitles_OnSound`, which looks a sound name up in subtitles.txt.
 
-Voice chat is out of scope (plans.md). `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
+Voice chat is in scope (#3134, user 2026-12-08); the generated-PCM voice kind (#3206) is its audio-side hook. `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
 
-**Files.** `src/engine`: `audio` (API, device, both engines), `audiomixer`, `audiospatial`, `audioscene` (also converts the listener to body-local), `audiosynth`, `steamaudio`, `subtitles`. `src/space`: `music`, `soundscape`, `footsteps` (raises noise events for creature hearing, #1223, even with the old engine), `machinesounds`, `creaturesounds`. Callers in other areas' files: `weather.cpp`, `waterfalls.cpp`, `watercaves.cpp`, `menus.cpp` (volume rows), `src/engine/debugui.cpp`. Tool: `tools/fetch_steamaudio.sh` -> `deps/steamaudio`.
+**Files.** `src/engine`: `audio` (API, device, both engines), `audiomixer`, `audiospatial`, `audioscene` (also converts the listener to body-local), `audiosynth`, `steamaudio`, `subtitles`. `src/space`: `music`, `soundscape`, `footsteps` (raises noise events for creature hearing, #1223, even with the old engine), `machinesounds`, `creaturesounds`. Callers in other areas' files: `weather.cpp`, `waterfalls.cpp`, `watercaves.cpp`, `menus.cpp` (volume rows), `src/engine/debugui.cpp`. Cave audio itself lives in `src/space/watercaves.cpp` (`WaterCaves_Update`'s 1 Hz `Caves()` block): drips, mouth wind and the volcano rumble (#1242, #1063) and, since #1357, up to two `water` emitters on the nearest wet cave passages (`PlanetField::wetPassagesNear`); `soundscape.cpp` is biome beds only. Tool: `tools/fetch_steamaudio.sh` -> `deps/steamaudio`.

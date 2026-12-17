@@ -55,9 +55,9 @@ float Weapon_BaseDamage(const std::string& itemId, const std::string& data);
 // iron head and the default parts: (weight / that weight)^0.35, 0.85-1.2 (GUESS); 1 for anything else. Weapon_SpecOf: the
 // class's spec with its wind-up, hit window and recovery scaled by it (reach, arc and costs stay the class's).
 float Weapon_TimeScale(const std::string& itemId, const std::string& data);
-// (#1219, combat doc: gem sockets; GUESS effects) What a copy's set gems add to its hits: the first ruby, sapphire or amethyst
-// sets the hit's effect (burn, chill, shock; it replaces the type's own), each quartz x1.5 poise damage. (An emerald adds
-// durability: Composed_Stats.)
+// (#1219, #2232, combat doc: gem sockets; GUESS effects) What a copy's set gems add to its hits: the first gem whose
+// gems.txt status word is not "none" sets the hit's effect (burn, chill, shock, bleed, poison; it replaces the type's
+// own), each gem's poise x multiplies the hit's poise damage (quartz x1.5). (Durability and damage x: Composed_Stats.)
 struct GemEffect { StatusKind status = StatusKind::None; float poiseScale = 1.0f; };
 GemEffect Weapon_GemEffect(const std::string& itemId, const std::string& data);
 // (#3368) The copy's added elemental damage (the add_heat, add_cold or add_energy affix, flat points per light hit): its type and amount; amount 0 when it has none. The first of heat, cold, energy that is present.
@@ -71,7 +71,7 @@ constexpr float kKnifeBaseCrit = 0.05f; // GUESS (#3356)
 float Weapon_StaminaScale(const std::string& itemId, const std::string& data);
 // (#1509) A light melee hit with this item as the server builds it for a client's hit request: damage, type, poise and the
 // set gems' effect (heavy and from-behind don't come with the request yet).
-struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false); // (#1509) heavy: x1.8 damage, x2 poise
+struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false, CritStats skillCrit = CritStats{}); // (#1509) heavy: x1.8 damage, x2 poise; (#3433) skillCrit: the player's skill crit perks, added to the copy's crit stats before the roll
 WeaponSpec Weapon_SpecOf(const std::string& itemId, const std::string& data);
 
 enum class MeleePhase : uint8_t { Idle, WindUp, Hit, Recovery };
@@ -93,6 +93,7 @@ struct MeleeInput {
     bool block = false;          // a block started (cancels the first half of a wind-up)
     bool dodge = false;          // a dodge started (#1218: the first half of a wind-up, the last third of a recovery)
     bool interrupted = false;    // shocked this step
+    bool noHeavy = false;       // (#3433) keystone drawback: a held light wind-up does not grow into a heavy
     float stamina = 1e9f;        // what's left
 };
 

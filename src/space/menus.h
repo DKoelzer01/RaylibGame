@@ -41,6 +41,8 @@ struct GameSettings {
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)
     bool reduceMotion = false;      // eased walking starts/stops and a smoothed camera up (motion sickness)
+    int hitStop = 2; // (#3684) hit-stop intensity: 0 Off, 1 Low, 2 Normal (default), 3 High; scales the local view's pause on hits
+    int shakeIntensity = 2;         // (#3684) camera shake strength: 0 Off, 1 Low, 2 Normal (default), 3 High (trauma shake; Reduce motion still turns it off)
     bool holdToCast = false;        // (#2923) holding the cast key casts again each time the wait ends (accessibility; off: one cast a press)
     bool aimPreview = false;        // (#2918) a dotted arc shows where the held spell's first bolt will fly (off: nothing drawn)
     bool doubleTapDodge = true;     // (#1218) double-tapping a direction dodges

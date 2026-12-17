@@ -10,6 +10,7 @@
 #include "toolwear.h"
 #include "composed.h"
 #include "buildtool.h"
+#include "belttool.h" // (#1695) kTubeVariant
 #include "itemicons.h"
 #include "gameui.h"
 #include "inventory.h"
@@ -19,6 +20,9 @@
 #include "terraintool.h"
 #include "tools.h"
 #include "animals.h"
+#include "ability.h"
+#include "skills.h"
+#include "simclock.h"
 #include "flares.h"
 #include "telescope.h"
 #include "worldtypes.h"
@@ -138,6 +142,13 @@ namespace {
             if (!IsShape((PartType)buildTool.part)) buildTool.part = (int)PartType::Cube;
             return;
         }
+        if (id == "tube") { // (#1695) the tube item arms the belt tool's tube mode: no PartType is a tube, the variant says it
+            take();
+            buildTool.active = true;
+            buildTool.part = (int)PartType::Conveyor;
+            buildTool.variant = kTubeVariant;
+            return;
+        }
         int variantStep = 0;
         const PartType t = PartForItem(id, &variantStep);
         if (t != PartType::Count) {
@@ -233,7 +244,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         // mode's own action (build shape, terraform brush); the telescope keeps it for its zoom.
         const float wheel = in.wheel;
         const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
-        if (wheel != 0.0f && !mod && !piloting && !telescope.active) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
+        if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
     }
     // Food or feed really in hand (not just selected: the last one eaten or fed leaves bare hands): RMB
     // never places terrain with it (#201). Derived each frame so it cannot go stale.
@@ -339,6 +350,13 @@ void Hotbar_DrawHUD(bool piloting) {
         DrawRectangle(cx - bw / 2, cy + 22, (int)(bw * std::min(H().eatProgress, 1.0f)), 6, { 120, 200, 90, 255 });
         DrawText("eating", cx - MeasureText("eating", 14) / 2, cy + 32, 14, Fade(RAYWHITE, 0.8f));
     }
+    // (#3433) the held weapon family's ability and its cooldown, above the hotbar
+    const std::string abText = Ability_HudText(LocalSession().skills, Skills_WeaponSkill(terrainTool.heldTool), gAbility, SimTime());
+    if (!abText.empty()) {
+        const int fs = (int)(14 * sc);
+        const int tw = MeasureText(abText.c_str(), fs);
+        DrawText(abText.c_str(), (GetScreenWidth() - tw) / 2, y0 - (int)(20 * sc), fs, Fade(RAYWHITE, 0.85f));
+    }
 }
 
 void Hotbar_Save(FILE*) {} // the slots are inventory cells now (their "slot 45-54" lines, #209)
@@ -419,5 +437,52 @@ TEST(Hotbar, TheHandFollowsTheSelectedSlotWhenItsStackLeaves) {
     Hotbar_Update(world, PlayerInput::None(), false);
     EXPECT_EQ(terrainTool.heldTool, "stone_pickaxe") << "a tool set with no slot change is left be";
     inventory.clear(); terrainTool.heldTool.clear();
+}
+
+// (#1695) The tube item arms the belt tool's tube mode; the conveyor item still lays belts.
+TEST(Hotbar, TheTubeItemArmsTheBeltToolTubeMode) {
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (its first call resets the bindings)
+    const int slot = 3, cell = Inventory::kGrid + slot;
+    inventory.grid()[cell] = InvSlot{ "tube", 10 };
+    Hotbar_Press(slot, false);
+    Hotbar_Update(world, PlayerInput::None(), false);
+    EXPECT_TRUE(buildTool.active);
+    EXPECT_EQ(buildTool.part, (int)PartType::Conveyor);
+    EXPECT_EQ(buildTool.variant, kTubeVariant) << "the tube item arms the belt tool's tube mode";
+    inventory.grid()[cell] = InvSlot{ "conveyor", 10 };
+    Hotbar_Press(slot, false);
+    Hotbar_Update(world, PlayerInput::None(), false);
+    EXPECT_EQ(buildTool.part, (int)PartType::Conveyor);
+    EXPECT_EQ(buildTool.variant, 0) << "the conveyor item lays belts, not tubes";
+    inventory.clear();
+    Hotbar_Reset();
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+}
+
+// (#3997) no hotbar scroll on the wheel click that lifts a belt drag's end.
+TEST(Hotbar, WheelDoesNotScrollTheHotbarDuringABeltDrag) {
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (first call resets the bindings)
+    PlayerInput in; in.enabled = true; in.wheel = 1.0f; // bare wheel up, no Ctrl/Alt
+    const int before = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, (before + kHotbarSlots - 1) % kHotbarSlots) << "no drag: wheel scrolls the hotbar";
+    Plot plot;
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    BeltTool_BenchDrag(&body, &plot, { 0, 0, 24 }, { 24, 0, 24 }, true);
+    ASSERT_TRUE(BeltTool_Dragging());
+    const int held = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, held) << "drag on: hotbar must stay";
+    BeltTool_ForgetWorld();
+    inventory.clear();
+    Hotbar_Reset();
 }
 #endif

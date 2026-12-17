@@ -135,12 +135,16 @@ public:
     // lip; the river's water reaches its edge.
     struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f, depth = 0.0f; }; // t: the lip's fraction along its link of linkLen m; depth: the water's at the lip (m)
     std::vector<Fall> waterfalls() const;
+    // (#2528 part 1) Waterfalls near a point: fn once per fall whose lip lies within `reach` body-local
+    // metres of `dir` (the per-cell index of forEachPieceNearId), with waterfalls()'s Fall values.
+    void forEachFallNear(Vector3 dir, float reach, const std::function<void(const Fall&)>& fn) const;
     static constexpr float kMaxReach = 300.0f; // valley carving reaches at most this far from a centreline
     float reach() const { return reachM; }    // this network's reach (Params::maxReach)
 
     // River flow (#656, user: 'if a player fully dams up a river and diverts it elsewhere ... I want this to be possible'):
     // each link carries a share of its natural discharge (1: as generated). Less flow lowers and narrows its water (level
     // - depth x (1 - f^0.4), width x sqrt(f)); none leaves a dry bed (the channel stays: the terrain carve is unchanged).
+    // The shares are int32 Q10 internally (1024 = 1 share, 0..1536); the public API stays float and converts at the boundary (#4178).
     // A released reach's measured outflow sets the link at its downstream edge (setReachFlow); stepFlow carries changes
     // down the network at ~5 m/s, mixing at confluences by discharge; lakes keep their level (their whole basin feeds them).
     // Bake-native networks only. Lock-free for readers (nearest() reads a relaxed atomic per piece).
@@ -202,11 +206,13 @@ private:
     std::unordered_map<int, int> fineLake;  // bake cell -> lake id
     std::vector<int> nodeCell, nodeParent, nodePiece; // per node: its bake cell, the node it drains to (-1: the sea), its piece
     std::vector<float> nodeDisc; // per node: the discharge's half width (m), before the valley fill (#637); never shrinks downstream
-    // River flow (#656): per node its discharge (as an area at the default runoff), the order sources first, and the state.
+    // River flow (#656): per node its discharge (as an area at the default runoff), the order sources first, and the state
+    // (#4178: the shares are int32 Q10 - 1024 = 1 share - so the sim is deterministic integer math).
     std::vector<float> nodeQ, nodeChildQ; // discharge (as a drainage area), and its tributaries' together
     std::vector<int> nodeTopo;
-    std::unique_ptr<std::atomic<float>[]> flowCur; // per piece (nodes and pieces share the index)
-    mutable std::vector<float> flowSet, flowSent;       // override (< 0: none), the value last reported as changed
+    std::unique_ptr<std::atomic<int32_t>[]> flowCur; // per piece, Q10: 1024 = 1 share (#4178)
+    mutable std::vector<int32_t> flowSet, flowSent; // Q10; flowSet < 0: no override
+    mutable std::vector<int32_t> flowDen; // per piece max(1024, round(2*halfLen*1024)): stepFlow ease denominator (#4178)
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;

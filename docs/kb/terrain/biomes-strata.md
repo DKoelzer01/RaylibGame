@@ -8,7 +8,7 @@ sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/biomevariants.h, src/engine/strata.h, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Terrain
+verified: 2026-12-13 59939ba6 kb-cards-water-terrain-3893b
 status: reviewed
 ---
 **Biomes.** `enum class Biome`: Ocean 0, Jungle, Savanna, Desert, Badlands, Forest, Meadow, Swamp, Taiga, Tundra,
@@ -17,10 +17,15 @@ Alpine, Polar (12). `PlanetField::biomeAt` / `biomeOf` choose from `climateAt` (
 the bake's input, #2524).
 
 **Variants** (#1964): each biome type has variants (`BiomeVariantDef`: key, name, type, weight, elevation /
-temperature / moisture gates, flora, tints, and `bake` multipliers). `PlanetField::variantAt` picks one. Variants are
+temperature / moisture gates, flora, tints, `bake` multipliers, and the fog pair: `fogColor[3]` - key `fog`, three
+linear values 0..1, default -1 = not given - and `fogDensity` - key `fogDensity`, one multiplier 0..4 (#3713)).
+`PlanetField::variantAt` picks one. The frame fog reads the pair in `ApplyBiomeHaze` (scene.cpp; unit test suite
+`BiomeFog`, `DefaultsKeepTheFrameFogAndKeysBlend`); frame-fog side: `lighting.frame-fog`. Variants are
 CPU only: they are not in `gpuNoiseParams`, so they must not change base density except through the bake. The bake
 reads per-variant multipliers (`BiomeVariantTable::BakeMul`: k, talus, creep, glacial, ponds). The table is parsed by
 `BiomeVariants_Parse`; unit test `BiomeVariants.ShippedFileLoads`.
+
+**Looking a variant up under a position.** The recipe src/space/survival.cpp's `AirTemperature` uses: `player.nearest` (a `Planetoid*`); then `dynamic_cast<const PlanetField*>(p->field.get())` - skip when null or `pf->moon`; the cast matters because `NearestPlanetoid` (src/engine/world.cpp) ranks a `flat` body first (its distance is a large negative, "terrain is always under you") and skips only vehicles, so `player.nearest` need not be a round planet; then `p->toLocalOf(player.position, world.renderOrigin)` for the body-local vector, divided by its length for `up`; `pf->variantAt(up, pf->elevation(up))` gives the variant id, which is -1 when none: index `BiomeVariants().defs` only when it is `>= 0` (`AirTemperature` falls back to `pf->biomeAt`).
 
 **Strata** (`src/engine/strata.h`): `RockType` (Soft 0, Granite, Basalt, Sandstone, Limestone, Marble).
 `Strata_Column(s, continent, seed)` gives a column (province, beds, per-rock multipliers, caprock);

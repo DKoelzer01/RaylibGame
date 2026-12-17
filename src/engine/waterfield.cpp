@@ -1,4 +1,5 @@
 #include "waterfield.h"
+#include "envflag.h"
 #include "voxel.h"
 
 #include <raymath.h>
@@ -47,6 +48,16 @@ int FilmMinFill() {
     static const int v = std::max(1, (int)lroundf(1.275f / CellSize()));
     return v;
 }
+
+// #3420: the film-drape switch (off by default): on, thin films are drawn at true thickness, no cut, no lift.
+static int gFilmDrapeOverride = -1;
+bool FilmDrapeOn() {
+    if (gFilmDrapeOverride >= 0) return gFilmDrapeOverride != 0;
+    static const bool env = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE");
+    return env;
+}
+// #3420: the unit-test override (1 on, 0 off, -1 environment).
+void FilmDrapeForTest(int on) { gFilmDrapeOverride = on; }
 
 SnapshotPtr Current() {
     std::lock_guard<std::mutex> lock(mx);
@@ -98,7 +109,7 @@ ChunkSampler::ChunkSampler(const Snapshot* snap, uint64_t body, Vector3 lo, Vect
     blend = Vector3Distance(lo, hi) < 70.0f; // a box up to ~40 m across (levels 0-2): coarser samples are wider apart than a cell (#381)
     if (!snap) return;
     for (const Site& site : snap->sites) {
-        if (site.body != body || site.bricks.empty()) continue;
+        if (site.body != body || site.bricks->empty()) continue;
         if (hi.x < site.lo.x - 2 || hi.y < site.lo.y - 2 || hi.z < site.lo.z - 2 || lo.x > site.hi.x + 2 || lo.y > site.hi.y + 2 || lo.z > site.hi.z + 2) continue;
         // The box in site cells (its corners), one cell of margin: the bricks that may reach it.
         float mn[3] = { 1e30f, 1e30f, 1e30f }, mxv[3] = { -1e30f, -1e30f, -1e30f };
@@ -114,13 +125,13 @@ ChunkSampler::ChunkSampler(const Snapshot* snap, uint64_t body, Vector3 lo, Vect
         bool found = false;
         uint8_t kinds = 0;
         auto inRange = [&](int bi, int bj, int bk) { return bi >= b0[0] && bi <= b1[0] && bj >= b0[1] && bj <= b1[1] && bk >= b0[2] && bk <= b1[2]; };
-        if (count <= (long long)site.bricks.size()) {
+        if (count <= (long long)site.bricks->size()) {
             for (int bk = b0[2]; bk <= b1[2]; ++bk)
                 for (int bj = b0[1]; bj <= b1[1]; ++bj)
                     for (int bi = b0[0]; bi <= b1[0]; ++bi)
                         if (const Brick* b = site.brick(bi, bj, bk)) { found = true; kinds |= b->kinds; }
         } else {
-            for (const auto& kv : site.bricks) {
+            for (const auto& kv : *site.bricks) {
                 const int bi = (int)((kv.first >> 22) & 2047) - 1024, bj = (int)((kv.first >> 11) & 2047) - 1024, bk = (int)(kv.first & 2047) - 1024;
                 if (inRange(bi, bj, bk)) { found = true; kinds |= kv.second->kinds; }
             }
@@ -182,6 +193,7 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
             // sleeping one drew nothing under 15 cm: straight brick edges with bare ground over wet cells, and a drained
             // pond's resting films were hidden: the user ruled they show, 2026-12-09.)
             // Only a film that rests on ground (#2760): a thin layer over water is part of that water's surface, not a 5 cm column.
+            if (FilmDrapeOn()) return ck + (sh + f) / 255.0f;
             return f < FilmMinFill() ? kNone : ck + (sh + std::max(f, kFilmLift)) / 255.0f;
         }
         if (f < kShallow) {
@@ -212,8 +224,12 @@ float ChunkSampler::openSurface(int si, int ci, int cj, int ck, int kind, int de
     if (cellAt(si, ci, cj, ck - 1, fb, flb, shb) && !(flb & kSolid) && fb > 0 && CellKind(flb) == kind) {
         // The film below is drawn lifted (above): the row over it agrees, or the surface steps 5 cm at the row border (#2760).
         const bool film = fb < kShallow && FilmOnGround(si, ci, cj, ck - 1, shb, kind);
-        if (film && fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
-        return (ck - 1) + (shb + (film ? std::max<int>(fb, kFilmLift) : fb)) / 255.0f;
+        // #3420: draped, the film is at true thickness with no cut, so the row simply follows it.
+        if (film && !FilmDrapeOn()) {
+            if (fb < FilmMinFill()) return kNone; // an undrawn film: nothing to continue
+            return (ck - 1) + (shb + std::max<int>(fb, kFilmLift)) / 255.0f;
+        }
+        return (ck - 1) + (shb + fb) / 255.0f;
     }
     return kNone;
 }
@@ -394,6 +410,22 @@ bool ChunkSampler::moving(Vector3 p) const {
     return false;
 }
 
+bool ChunkSampler::handedOver(Vector3 p) const {
+    for (int si = 0; si < (int)sites.size(); ++si) {
+        float fx, fy, fz;
+        sites[si]->frame(p, fx, fy, fz);
+        const int ci = (int)floorf(fx), cj = (int)floorf(fy), ck = (int)floorf(fz);
+        const int col = (ci & 15) + 16 * (cj & 15);
+        const Brick* b = brickPtr(si, ci >> 4, cj >> 4, ck >> 4);
+        if (b && ((b->hand[col >> 5] >> (col & 31)) & 1u)) return true;
+        if (((ck - 1) >> 4) != (ck >> 4)) { // a surface at the top of a full cell reads the empty cell over it
+            b = brickPtr(si, ci >> 4, cj >> 4, (ck - 1) >> 4);
+            if (b && ((b->hand[col >> 5] >> (col & 31)) & 1u)) return true;
+        }
+    }
+    return false;
+}
+
 bool ChunkSampler::covered(Vector3 p) const {
     for (int si = 0; si < (int)sites.size(); ++si) {
         float fx, fy, fz;
@@ -513,8 +545,10 @@ TEST(WaterField, GeneratedSeaColumnsAreDrawnAsGeneratedWater) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { 2 * side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
-    s.bricks[BrickKey(1, 0, 0)] = pond;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    (*m)[BrickKey(1, 0, 0)] = pond;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { 2 * side, side, side });
     auto at = [&](int x) { return Vector3{ (x + 0.5f) * cs, (sea - 0.5f) * cs, 3.5f * cs }; }; // a sample just under the sea's surface
@@ -548,7 +582,9 @@ TEST(WaterField, SurfaceStopsAtADiagonalCorner) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
     auto cell = [&](float i, float j, float k) { return Vector3{ i * cs, k * cs, j * cs }; };
@@ -582,7 +618,9 @@ TEST(WaterField, MovingFilmLiftOnlyOnGround) {
     s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
     const float cs = CellSize(), side = kBrick * cs;
     s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-    s.bricks[BrickKey(0, 0, 0)] = b;
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
     snap.sites.push_back(s);
     ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
     auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 2.5f * cs }; };
@@ -613,7 +651,9 @@ TEST(WaterField, FilmRuleIsPerCell) {
         s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
         const float cs = CellSize(), side = kBrick * cs;
         s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
-        s.bricks[BrickKey(0, 0, 0)] = b;
+        auto m = std::make_shared<SiteMap>();
+        (*m)[BrickKey(0, 0, 0)] = b;
+        s.bricks = m;
         snap.sites.push_back(s);
         ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
         auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
@@ -623,6 +663,49 @@ TEST(WaterField, FilmRuleIsPerCell) {
         ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
         EXPECT_LT(w, ISO_LEVEL) << "a 3-unit film is not, moving=" << moving;
     }
+}
+
+// #3420: RAYLIBGAME_WATER_FILM_DRAPE draws thin films at true thickness: no cut under FilmMinFill(), no kFilmLift.
+TEST(WaterField, FilmDrapeDrawsThinFilmsAtTrueThickness) {
+    auto b = std::make_shared<Brick>();
+    for (int cj = 0; cj < kBrick; ++cj)
+        for (int ci = 0; ci < kBrick; ++ci)
+            for (int ck = 0; ck < 8; ++ck) {
+                const int i = CellIdx(ci, cj, ck);
+                if (ck < 4) { b->flags[i] = kSolid; continue; } // the ground
+                if (ci == 3 && ck == 4) b->fill[i] = b->drawn[i] = 2; // a film under FilmMinFill (5): undrawn today
+                if (ci == 9 && ck == 4) b->fill[i] = b->drawn[i] = 8; // a film over FilmMinFill: lifted by kFilmLift (52) today
+            }
+    b->kinds = 1;
+    b->moving = false;
+    Snapshot snap;
+    Site s;
+    s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
+    const float cs = CellSize(), side = kBrick * cs;
+    s.lo = { 0, 0, 0 }; s.hi = { side, side, side };
+    auto m = std::make_shared<SiteMap>();
+    (*m)[BrickKey(0, 0, 0)] = b;
+    s.bricks = m;
+    snap.sites.push_back(s);
+    auto cell = [&](float i, float k) { return Vector3{ i * cs, k * cs, 8.5f * cs }; };
+    float w = 0.0f;
+    FilmDrapeForTest(0);
+    {   // off, as today: a fresh sampler, the surfaces memoised from the override.
+        ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+        ASSERT_TRUE(sampler.density(cell(3.5f, 4.002f), 0, w));
+        EXPECT_LT(w, ISO_LEVEL) << "the 2-unit film is cut, under FilmMinFill";
+        ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
+        EXPECT_GT(w, ISO_LEVEL) << "the 8-unit film keeps its lift";
+    }
+    FilmDrapeForTest(1);
+    {   // on: a fresh sampler, the surfaces memoised from the override.
+        ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { side, side, side });
+        ASSERT_TRUE(sampler.density(cell(3.5f, 4.002f), 0, w));
+        EXPECT_GT(w, ISO_LEVEL) << "the 2-unit film is drawn, at its true 2/255 over the ground";
+        ASSERT_TRUE(sampler.density(cell(9.5f, 4.1f), 0, w));
+        EXPECT_LT(w, ISO_LEVEL) << "the 8-unit film is drawn at true thickness, no lift";
+    }
+    FilmDrapeForTest(-1);
 }
 
 // #1773: the same pen with walls two cells thick (0.5 m tiles), its open corner at cell (c, c) in a 2 x 2 brick site, at and
@@ -635,6 +718,7 @@ TEST(WaterField, SurfaceStopsAtADiagonalCornerOnBrickBorders) {
         s.body = 7; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 }; // cells: i = x, j = z, k = y
         const float cs = CellSize(), side = kBrick * cs;
         s.lo = { 0, 0, 0 }; s.hi = { 2 * side, side, 2 * side };
+        auto m = std::make_shared<SiteMap>();
         for (int bj = 0; bj < 2; ++bj)
             for (int bi = 0; bi < 2; ++bi) {
                 auto b = std::make_shared<Brick>();
@@ -648,8 +732,9 @@ TEST(WaterField, SurfaceStopsAtADiagonalCornerOnBrickBorders) {
                             if (ci >= c - 6 && ci < c && cj >= c - 6 && cj < c && ck < 6) b->fill[i] = b->drawn[i] = ck < 5 ? 255 : 200; // level 5.78
                         }
                 b->kinds = 1;
-                s.bricks[BrickKey(bi, bj, 0)] = b;
+                (*m)[BrickKey(bi, bj, 0)] = b;
             }
+        s.bricks = m;
         snap.sites.push_back(s);
         ChunkSampler sampler(&snap, 7, { 0, 0, 0 }, { 2 * side, side, 2 * side });
         auto cell = [&](float i, float j, float k) { return Vector3{ i * cs, k * cs, j * cs }; };

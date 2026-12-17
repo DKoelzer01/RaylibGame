@@ -7,6 +7,7 @@
 #include <memory>
 #include <random>
 #include <vector>
+#include <map>
 #include <mutex>
 #include <atomic>
 #include <unordered_set>
@@ -332,6 +333,9 @@ public:
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
     Vector3 findSpawnDir(unsigned int seed) const;
+    // (#1883) How good a start dir is, 0..~55 pts: flat dry land (25), fresh water near (20, up to 10 nearer), ores below
+    // (5 per tier kind: iron, copper, tin, coal). Weights are a GUESS (#2479).
+    float spawnScore(Vector3 dir) const;
     Vector3 nearestBiomeDir(Vector3 home, Biome b) const; // nearest deep patch of b (home if none)
     // Biomes (Plan 5 B): climate from latitude, height and regional noise (2-5 km patches); the biome
     // from it (Whittaker-style: temperature x moisture). biomeAt jitters the climate a little at a fine
@@ -389,7 +393,7 @@ public:
     // Rock outcrops and boulders near the surface: metres inside the nearest one (< 0 outside).
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
-    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
+    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
     // chunk meshing (#148) skips re-evaluating the height map at every vertex (~80% of the per-vertex cost).
     VoxelMaterial materialSkyHinted(Vector3 p, float base, float footprint, Vector3 normal, float& sky, const float* elevHint, const Column3D* colHint) const;
@@ -432,6 +436,9 @@ public:
     struct CaveEntrance { Vector3 at, out; int kind; };
     void caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& out) const;
     void caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntrance>& out) const;
+    // (#1357) The passages near a body-local point that carry water, nearest first: for the cave stream emitters.
+    struct WetPassage { Vector3 at; float radius; float wetness; float dist; };
+    void wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const;
     Vector3 uphillAt(Vector3 dir) const; // the eroded height's gradient (body frame, m per m; zero without the bake): benches face cliffs
     float terrain3D(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const;
 
@@ -601,10 +608,12 @@ struct ChunkMeshData {
     float buildMs = 0.0f;
     float sampleMs = 0.0f;                 // part of buildMs spent sampling the density field
     float priority = 0.0f;                 // as requested: < 0 edits (urgent), else distance / (1 + level) (#258 upload order)
+    uint64_t editRev = 0; // (#3679) edit-log revision when the build was requested
     // Water (#360): the snapshot the water was meshed from (newer water wins), a water-only rebuild, and the cache
     // a water-only rebuild needs (set when the chunk touches simulated water).
     uint64_t waterSeq = 0;
     bool waterOnly = false;
+    int waterHandVerts = 0; // vertices flagged as the top surface of a column the height surface draws (#3453; texcoord y + 0.125)
     std::shared_ptr<const ChunkWaterCache> waterCache;
 };
 

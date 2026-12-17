@@ -46,8 +46,8 @@ struct WorldProfile {
     bool erosion = true;
     bool foliage = true;
     bool planetPalette = true;
-    // Air (#1274: declared here; rocket.cpp drag and frames.cpp's "in orbit" altitude keep their own 35 km until
-    // Plan 11 F5 moves them onto this, see #667).
+    // Air (#1274: declared here; rocket.cpp drag and frames.cpp's frame line keep their own 35 km air top
+    // until Plan 11 F5 moves them onto this, see #667; "in orbit" is kRocketOrbitAltitude, 40 km, rocket.h, #3693).
     bool hasAir = true;
     float airTop = 35000.0f, airScaleHeight = 4000.0f, airDensity = 1.2f;
     // Sky (Scene::Atmosphere): drawn when hasSky.

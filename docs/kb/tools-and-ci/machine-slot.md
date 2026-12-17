@@ -4,11 +4,11 @@ title: The machine slot (tools/slot.sh) - one session runs the game at a time
 kind: subsystem
 area: tools-and-ci
 topics: [slot, machine, quiet-window, playtest]
-sources: [tools/slot.sh, .claude/hooks/machine-guard.ps1, CLAUDE.md#The machine slot, "#1477", "#2065", "#2880"]
-paths: [tools/slot.sh]
+sources: [tools/slot.sh, .claude/hooks/machine-guard.ps1, CLAUDE.md#The machine slot, "#1477", "#2065", "#2880", "#4012"]
+paths: [tools/slot.sh, tools/slot.tests.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-14 63e387ca Tools and CI
 status: reviewed
 ---
 The user's PC has one GPU and the user plays on it. `tools/slot.sh` is a cooperative lock that the machine guard
@@ -25,6 +25,13 @@ enforces (`tools-and-ci.machine-guard`).
 **Rules the script applies**
 - A hold is at most 15 minutes; only the names `playtest` and `regression` may hold longer.
 - A hold expires on its own 120 s after its end time, so a crashed session cannot block the queue.
+- A queued request line carries a trailing heartbeat field: epoch seconds the waiter last saw the line (line format
+  contract: `tools-and-ci.contract-slot-queue-line`). `queue_beat` in `tools/slot.sh`, run under the mutex by
+  `status` (via its sweep), `take`, `request` (at enqueue and on every pass of its wait loop), `free`, `queue-rm` and
+  `queue-top`, refreshes the caller's own line and drops lines whose heartbeat is stale beyond the limit stated in
+  `queue_beat`, so a live waiter drops a dead head on its next poll pass (every 10 s) once the line is stale. A line without the heartbeat field (an
+  older `slot.sh` line) is stamped fresh on first sight. `holds`, `holder-info`, `quiet-other`, `extend` and
+  `wait-quiet` do not sweep. Tests: `tools/slot.tests.sh` in a throwaway repo (`tools-and-ci.recipe-slot-throwaway-repo-test`).
 - The holder's name is the worktree folder, or `SLOT_NAME` when set (the coordinator uses `playtest`).
 - `free` by a session that holds nothing removes its own queued requests (#2880); `free --force` frees someone
   else's hold.

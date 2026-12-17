@@ -42,6 +42,47 @@ LLM_AVX2 float Llm_DotQ8_0_Avx2(const uint8_t* wrow, uint64_t n, const void* act
     }
     return sumf;
 }
+// Same dot for a batch of tokens: four tokens share the loaded weight block, one float accumulator per token, blocks
+// ascending, so y[t*yStride] stays bit-identical to Llm_DotRowsQ8_0_Scalar.
+LLM_AVX2 void Llm_DotRowsQ8_0_Avx2(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                                  uint64_t yStride) {
+    const LlmQ8Block* a = static_cast<const LlmQ8Block*>(acts);
+    const uint64_t nblocks = n / 32;
+    for (uint64_t t = 0; t < ntok; ++t) y[t * yStride] = 0.0f;
+    uint64_t t = 0;
+    for (; t + 4 <= ntok; t += 4) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            for (int j = 0; j < 4; ++j) {
+                const LlmQ8Block& at = a[(t + j) * nblocks + b];
+                __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+                __m256i sy = _mm256_sign_epi8(yq, x);
+                __m256i p16 = _mm256_maddubs_epi16(ax, sy);
+                __m256i p32 = _mm256_madd_epi16(p16, _mm256_set1_epi16(1));
+                int32_t isum = Hsum8(p32);
+                y[(t + j) * yStride] += (wd * at.d) * static_cast<float>(isum);
+            }
+        }
+    }
+    for (; t < ntok; ++t) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            const LlmQ8Block& at = a[t * nblocks + b];
+            __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+            __m256i sy = _mm256_sign_epi8(yq, x);
+            __m256i p16 = _mm256_maddubs_epi16(ax, sy);
+            __m256i p32 = _mm256_madd_epi16(p16, _mm256_set1_epi16(1));
+            int32_t isum = Hsum8(p32);
+            y[t * yStride] += (wd * at.d) * static_cast<float>(isum);
+        }
+    }
+}
 // Q6_K block (210 B): ql[128] at 0, qh[64] at 128, sc[16] int8 at 192, f16 d at 208.
 // act = LlmQ8KBlock*; bsums[g] is the sum of q[] over group g, so the -32 offset can be
 // folded into a scalar correction instead of per-lane bias.
@@ -136,6 +177,71 @@ TEST(LlmKernelAvx2, Q4_KTwin) {
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) GTEST_SKIP() << "no AVX2";
     LlmKt_CheckKernel(Llm_DotQ4_K_Avx2, 12);
+}
+TEST(LlmKernelAvx2, DotRowsQ8_0RaggedTokens) {
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) GTEST_SKIP() << "no AVX2";
+    const uint64_t ntokArr[] = {1, 3, 4, 5, 9};
+    const uint64_t nblocksArr[] = {1, 3, 5};
+    const uint64_t strideArr[] = {1, 3};
+    
+    for (int tIdx = 0; tIdx < 5; ++tIdx) {
+        const uint64_t ntok = ntokArr[tIdx];
+        for (int nbIdx = 0; nbIdx < 3; ++nbIdx) {
+            const uint64_t nblocks = nblocksArr[nbIdx];
+            const uint64_t n = nblocks * 32;
+            for (int sIdx = 0; sIdx < 2; ++sIdx) {
+                const uint64_t stride = strideArr[sIdx];
+                for (int seed = 0; seed <= 3; ++seed) {
+                    uint64_t lcg = static_cast<uint64_t>(seed) * 6364136223846793005ull + 1442695040888963407ull;
+                    
+                    // Build random weight row (34 bytes per block)
+                    std::vector<uint8_t> row(static_cast<size_t>(34 * nblocks));
+                    for (size_t i = 0; i < row.size(); ++i) {
+                        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                        row[i] = static_cast<uint8_t>(lcg >> 56);
+                    }
+                    
+                    // Overwrite f16 scale (bytes 0-1 per block) to keep them finite
+                    for (uint64_t b = 0; b < nblocks; ++b) {
+                        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                        uint16_t v = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
+                        row[b * 34] = static_cast<uint8_t>(v & 0xFF);
+                        row[b * 34 + 1] = static_cast<uint8_t>(v >> 8);
+                    }
+                    
+                    // Build quantised activations per token
+                    std::vector<LlmQ8Block> acts(static_cast<size_t>(ntok * nblocks));
+                    for (uint64_t t = 0; t < ntok; ++t) {
+                        std::vector<float> x(static_cast<size_t>(n));
+                        for (uint64_t i = 0; i < n; ++i) {
+                            lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                            x[static_cast<size_t>(i)] = static_cast<float>(static_cast<int64_t>(lcg) / 9223372036854775808.0);
+                        }
+                        Llm_QuantizeQ8_0(x.data(), n, acts.data() + t * nblocks);
+                    }
+                    
+                    // Run scalar and AVX2 kernels
+                    std::vector<float> yScalar(static_cast<size_t>(ntok * stride), -1.0f);
+                    std::vector<float> ySimd(static_cast<size_t>(ntok * stride), -1.0f);
+                    Llm_DotRowsQ8_0_Scalar(row.data(), n, ntok, acts.data(), yScalar.data(), stride);
+                    Llm_DotRowsQ8_0_Avx2(row.data(), n, ntok, acts.data(), ySimd.data(), stride);
+                    
+                    // Compare bit-for-bit
+                    for (uint64_t t = 0; t < ntok; ++t) {
+                        float f1 = yScalar[t * stride];
+                        float f2 = ySimd[t * stride];
+                        uint32_t u1, u2;
+                        std::memcpy(&u1, &f1, sizeof(u1));
+                        std::memcpy(&u2, &f2, sizeof(u2));
+                        SCOPED_TRACE("ntok=" + std::to_string(ntok) + " nblocks=" + std::to_string(nblocks) +
+                                     " stride=" + std::to_string(stride) + " seed=" + std::to_string(seed) + " t=" + std::to_string(t));
+                        EXPECT_EQ(u1, u2);
+                    }
+                }
+            }
+        }
+    }
 }
 #endif
 #endif

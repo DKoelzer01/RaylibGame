@@ -3,7 +3,7 @@
 State: Shipped (features.md, 2026-12-08: "Art pipeline and models"). Area: art. Flag: -.
 Tracking: #2450 (art overhaul and content workflow, tracking), #1996 (Blender refinement pass), #2452 (style-test
 slice), #2456 (local art model study), #1719 (static .glb pipeline); also #2454 (model pipeline), #2465 (parts with no
-model), #2550 (pixel tiles and tiered machine frames), #2559, #2685.
+model), #2550 (pixel tiles and tiered machine frames), #2559, #2685, #2672 (art coverage: every remaining model after the accepted first pass; open).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):
 - Art Pass Plan (web page): https://claude.ai/artifact/ExZH7LBnBqz7Nhak8P3kyg (2026-11-29)
@@ -118,8 +118,7 @@ Plan 5 (2026-11-12, the earlier art pass; mostly superseded)
 - Export check tools (glTF-Validator, gltfpack) need Dewey's tool permission (Art Pass Plan dependencies).
 - Several tinted materials per draw (suit plus tier accent): asked of Lighting and Graphics; the suit accent shows white
   until then.
-- The 2026-11-29 texture ruling and the 2026-11-30 first-pass acceptance are marked "for decisions.md" but are not in it
-  yet (upkeep).
+- The 2026-11-29 art rulings are in decisions.md ("Art overhaul and content workflow"); the 2026-11-30 first-pass acceptance ("cover all remaining", #2450 ruling, tracked by #2672) is still not recorded there (upkeep; checked 2026-12-11).
 
 ## Not reached
 - docs/art/local-model-study.md (named in #2456's comment as part of #2533): not present on this branch.

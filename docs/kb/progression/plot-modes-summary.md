@@ -4,11 +4,11 @@ title: Near, measuring and summary plots (the far-factory summary sim)
 kind: subsystem
 area: progression
 topics: [factory, performance, summary]
-sources: [src/engine/factory.cpp:StepOf, src/engine/factory.cpp:UpdateMode, src/engine/factory.cpp:BeginMeasuring, src/engine/factory.cpp:AdvanceSummary, src/engine/factory.cpp:CapOf, src/engine/factory.h:SetNearPoints, "#1261", "#1403", "#1763"]
+sources: [src/engine/factory.cpp:StepOf, src/engine/factory.cpp:UpdateMode, src/engine/factory.cpp:BeginMeasuring, src/engine/factory.cpp:AdvanceSummary, src/engine/factory.cpp:CapOf, src/engine/factory.h:SetNearPoints, "#1261", "#1403", "#1763", "src/engine/factory.cpp:SetNear", "src/engine/factory.cpp:MbStep"]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 59939ba6 delegate-p2-3893
 status: reviewed
 ---
 Each plot is in one of three modes:
@@ -25,7 +25,9 @@ Each plot is in one of three modes:
 - A player insert or take on a far plot, or a layout change, restarts measuring (pipe flows into tanks and out of
   pumps do not).
 - Leaving near after 30 s or more keeps the caps of the last 30-60 s near; measuring may only raise them (`SetNear`).
-- A plot with a formed multiblock (`hasStructures`) never enters summary: it keeps the measuring 20-tick step (#1763 (formed structures in the far summary sim) is open).
+- A plot with a formed structure DOES enter summary once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return, and a structure's summary nodes take power through its energy hatches (`Factory.APlotWithAFormedStructureEntersSummaryAfterMeasuring`, `...AFormedStructureSummaryNodeTakesEuThroughItsEnergyHatch`).
+- A formed controller's caps come only from the measuring window: `MbStep` counts crafts but never the near buckets (`nearCur` is filled only by `TickPlot`'s single-machine step), and its saved `cap` tokens are rejected on load - a token is kept only if the recipe still belongs to the saved machine type with that first output, and a structure's recipes belong to its `machine`, not to `MbController`; `SetNear` likewise rejects loaded caps for a `hasStructures` plot (#1763).
+- The summary sim skips a generator whose `euCap` is 0 (`SumGen`'s guard in `AdvanceSummary`). `euCap` is filled only by measuring: `UpdateMode` sets it to the larger of `nearEuCap` and the measuring window's `euWindow`, and a plot loaded in the summary copies `nearEuCap`. A summary unit test that wants power to scale its recipe sets `euCap` by hand, as the summary-generator test does. The saved `ecap` token loads into `nearEuCap` with no machine check.
 - The mode, caps and summary flag are saved (`sum`, `cap`, `ecap` tokens); a plot saved in summary continues in it when
   loaded far (`Factory.APlotSavedInTheSummaryGoesOnInItWhenLoadedFar`).
 
