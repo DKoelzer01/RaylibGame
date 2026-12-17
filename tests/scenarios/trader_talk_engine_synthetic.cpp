@@ -100,6 +100,24 @@ static bool WriteAdapterFixture(int kind, std::string* err) {
     return true;
 }
 
+struct AdapterPhaseState {
+    TraderRecord rec; int64_t copper = 5000;
+    std::map<std::string, int64_t> items = {{"egg", 2}};
+    TraderTalk talk; Trader_Conversation conv;
+};
+
+static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, AdapterPhaseState& p) {
+    const std::string t = tag, eng = Llm_LastEngineError();
+    const int st = (int)p.talk.state;
+    c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed);
+    if (st == (int)TraderTalkState::Failed) {
+        c.check(t + " engine error set", !eng.empty());
+        c.check(t + " reason names engine error", p.talk.reply.reason.find("(engine: " + eng + ")") != std::string::npos);
+        const TraderStockEntry* egg = p.rec.Find("egg");
+        c.check(t + " state unchanged", p.copper == 5000 && p.items["egg"] == 2 && egg && egg->stock == 32 && p.conv.history.empty() && p.conv.round == 0);
+    } else c.check(t + " no fallback", !p.talk.reply.usedFallback);
+}
+
 SCENARIO("trader/talk-engine-synthetic") {
     s.tags = { "trader", "trader-llm" }; // trader-llm: the trader-LLM runner lane, like trader/talk-seam (#3104).
     s.needsWorld = false;
@@ -181,6 +199,62 @@ SCENARIO("trader/talk-engine-synthetic") {
         c.check("partials observed", true, "partials=" + std::to_string(partials.size()) + (partials.size() < 2 ? "; chain check had nothing to compare" : "; chain check compared " + std::to_string(partials.size() - 1) + " pair(s)"));
         return true;
     });
+
+    static AdapterPhaseState paLoaded, paSha, paMissing;
+
+    s.step("adapter loaded fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(0, &err)) c.fail(err);
+        paLoaded.rec.name = "Otto";
+        paLoaded.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paLoaded.talk, paLoaded.rec, "Hello", &paLoaded.conv, &paLoaded.copper, &paLoaded.items);
+        c.check("adapter loaded -> busy", Trader_TalkBusy(paLoaded.talk));
+        return true;
+    });
+    s.step("adapter loaded pump", 90.0, [&](ScenarioCtx& c) {
+        static int guard = 0;
+        c.waitingForWall("adapter loaded pump");
+        Trader_TalkPump(paLoaded.talk);
+        if (++guard > 500) c.fail("adapter loaded talk never settled");
+        return !Trader_TalkBusy(paLoaded.talk);
+    });
+    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", paLoaded); return true; });
+
+    s.step("adapter sha wrong fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(1, &err)) c.fail(err);
+        paSha.rec.name = "Otto";
+        paSha.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paSha.talk, paSha.rec, "Hello", &paSha.conv, &paSha.copper, &paSha.items);
+        c.check("adapter sha wrong -> busy", Trader_TalkBusy(paSha.talk));
+        return true;
+    });
+    s.step("adapter sha wrong pump", 90.0, [&](ScenarioCtx& c) {
+        static int guard = 0;
+        c.waitingForWall("adapter sha wrong pump");
+        Trader_TalkPump(paSha.talk);
+        if (++guard > 500) c.fail("adapter sha wrong talk never settled");
+        return !Trader_TalkBusy(paSha.talk);
+    });
+    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", paSha); return true; });
+
+    s.step("adapter missing fixture", 60.0, [&](ScenarioCtx& c) {
+        std::string err;
+        if (!WriteAdapterFixture(2, &err)) c.fail(err);
+        paMissing.rec.name = "Otto";
+        paMissing.rec.stock = { { "egg", 120, 32 }, { "shears", 180, 4 } };
+        Trader_TalkBegin(paMissing.talk, paMissing.rec, "Hello", &paMissing.conv, &paMissing.copper, &paMissing.items);
+        c.check("adapter missing -> busy", Trader_TalkBusy(paMissing.talk));
+        return true;
+    });
+    s.step("adapter missing pump", 90.0, [&](ScenarioCtx& c) {
+        static int guard = 0;
+        c.waitingForWall("adapter missing pump");
+        Trader_TalkPump(paMissing.talk);
+        if (++guard > 500) c.fail("adapter missing talk never settled");
+        return !Trader_TalkBusy(paMissing.talk);
+    });
+    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", paMissing); return true; });
 
     s.step("model off", 30.0, [&](ScenarioCtx& c) {
 #ifdef _WIN32
