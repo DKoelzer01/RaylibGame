@@ -94,6 +94,21 @@ struct SolverConfig {
     int sleepSteps = 0;     // > 0: a particle slower than sleepV for sleepSteps steps sleeps (no gravity, no move, v = 0;
     float sleepV = 0.03f;   // it still adds density); it wakes when a neighbour is faster than wakeV (plan 2.8)
     float wakeV = 0.25f;
+    // (plan 2.8a, #4210) the sleep's form with sleepSteps > 0. 0: per particle (pass i: a sleeper holds but still walks its
+    // density; XSPH falls back to the grid walk). 1: sleeping interiors by cells (the 0.5 m grid of kRadius, domain-aligned;
+    // "greedy meshing for particles"): a cell is calm when every particle in it has been slower than sleepV for sleepSteps
+    // steps; a particle sleeps when its cell and all 26 neighbour cells are calm (so all its kernel neighbours are calm,
+    // and a cell by the free surface, which has an empty neighbour, stays awake). A sleeper holds (no gravity, no move,
+    // v = 0), skips Gauss-Newton and XSPH, and still walks its density for the awake particles that read its constraint;
+    // a DEEP sleeper (every neighbour cell asleep too: no awake particle within a kernel radius) also skips the density
+    // walk and keeps its last density. Wake: at the end of a step every particle with a particle faster than wakeV in its
+    // 27 cells has its count reset (the front spreads at least one cell per step, ahead of the moving particle). Per-step
+    // flags from serial cell passes and per-particle Jacobi updates: thread-count independent. Works with xsphMode 1
+    // (xsphMode 2 falls back to 0). ApplyCellSleep sets the measured preset.
+    int sleepMode = 0;
+    bool sleepWalls = true; // (sleepMode 1) a neighbour cell that is a closed box face, a solid cell or buried in the SDF
+                            // counts as calm, so water resting on a floor or against a wall can sleep (false: only cells
+                            // surrounded by calm water sleep; every boundary layer stays awake)
     // (pass i) the damping trio on settled water only (Planner board 2445 item 1b fallback): a particle that, with all its
     // neighbours, has been slower than settleV for settleSteps steps takes XSPH settleXsph, the regulariser settleEpsRel and
     // the paper's damping with settleDampStar; the others keep xsph / epsRel / paperDamp. 0: off
@@ -195,6 +210,8 @@ public:
     void setSpeedKnobs(bool cache, float skin, int reorderEvery) { cfg_.nbrCache = cache; cfg_.skin = skin; cfg_.reorderEvery = reorderEvery; }
     void setSearch(int search, float skin, bool skinReuse) { cfg_.search = search; cfg_.skin = skin; cfg_.skinReuse = skinReuse; } // (pass k)
     void setCostKnobs(int xsphMode, int laneSum) { cfg_.xsphMode = xsphMode; cfg_.laneSum = laneSum; } // (cost pass)
+    // (2.8a) the sleep knobs on a copied state (the bench's A/B): mode 0 with steps 0 is off
+    void setSleepKnobs(int mode, int steps, bool walls) { cfg_.sleepMode = mode; cfg_.sleepSteps = steps; cfg_.sleepWalls = walls; }
     // (pass 3b) the bench swaps the whole config on a copied state (the carried weights pad lazily); the blend weights read
     void setConfig(const SolverConfig& c) { cfg_ = c; }
     const std::vector<float>& calmWeights() const { return calmW_; }
@@ -203,7 +220,8 @@ public:
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
-    int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0)
+    int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0); sleepMode 1: in the last step
+    int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode == 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
     int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
     int64_t added() const { return added_; }
     int64_t removed() const { return removed_; }
@@ -228,6 +246,12 @@ public:
     float wallDensityAt(Vec3 p, Vec3* grad) const { return wallDensity(p, grad); }
     float wallRhoAt(float d, float* dRho) const { return wallRho(d, dRho); }
 private:
+    // (2.8a) the sleep cells: buildCells bins x_ into the domain's kRadius cells (pc_, cellN_, occ_); cellSleepStart sets
+    // asleep_ (1 asleep, 2 deep) from sleep_; cellSleepEnd updates sleep_ from the final velocities (wake by hot cells)
+    void buildCells(int n);
+    bool boundaryCalm(int a, int b, int c) const;
+    void cellSleepStart(int n);
+    void cellSleepEnd(int n);
     template <class F> void forParts(int n, F&& f);
     template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
     int partCount(int n) const;
@@ -245,6 +269,10 @@ private:
     std::vector<Vec3> corr_;
     std::vector<uint16_t> sleep_, sleepN_, calm_, calmN_;
     std::vector<uint8_t> deep_, asleep_, settled_;
+    // (2.8a) the sleep cells (domain cells of kRadius: cx_ * cy_ * cz_), cleared through occ_ (the occupied ones)
+    int cx_ = 0, cy_ = 0, cz_ = 0, lastAsleep_ = 0, lastDeep_ = 0;
+    std::vector<int> pc_, cellN_, occ_;
+    std::vector<uint8_t> cellF_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
     std::vector<std::vector<int>> cand_;
@@ -280,6 +308,10 @@ private:
 // head-to-head test (ipbf_solver_test.cpp) and the debug view's scenario water/swe-debug-e-ipbf (pass e).
 // (pass h/i) the damping trio of the pass h resting preset: XSPH 1.0, epsRel 6, the paper's damping with alpha* 0.3
 inline void ApplyDampingTrio(SolverConfig& c) { c.xsph = 1.0f; c.epsRel = 6.f; c.paperDamp = true; c.dampStarRel = 0.3f; }
+// (plan 2.8a) the sleeping-interior preset on top of a config (off by default: SolverConfig::sleepMode)
+inline void ApplyCellSleep(SolverConfig& c, bool walls = true) {
+    c.sleepMode = 1; c.sleepSteps = 30; c.sleepV = 0.05f; c.wakeV = 0.15f; c.sleepWalls = walls;
+}
 
 // (pass k) the 32k cost scene: a 10 x 10 x 5 m block (500 m^3, 32,000 particles) seeded at rest 1 m above the floor of a
 // 20 x 20 x 10 m tank, dropped
