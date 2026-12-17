@@ -21,7 +21,7 @@ Local mode (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop
   hook rebuilds after each C++ edit and reports errors and warnings in the edited file. Read build output for warnings in
   files you touched; `-Werror=format` fails the build. Env-switch and main.cpp gotchas: `testing.md`.
 - Don't overwrite the user's root `./game.exe` (their playtest build; a new build dir needs `-DGAME_OUTPUT_DIR=<dir>/bin`) or
-  close it while they playtest. New worktree: the `new-worktree` skill.
+  close it while they playtest. New worktree: the `new-worktree` skill (copies the gitignored `CMakeUserPresets.json`, configures `build/check`).
 
 ## The machine slot and the home PC
 
@@ -68,10 +68,10 @@ Local mode (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop
   end with the Claude Code line and the session link. Save-breaking changes are fine (note them in the PR); only RGN5 terrain
   edits load.
 - Every task needs an issue before work starts (exempt: answering a question, read-only investigation, triage). Search first
-  (`gh issue list --state all --search "<keywords>"`); reuse or reopen a match, else file one with the `file-issue` skill
+  (`gh issue list --state all --search "<keywords>"`); reuse or reopen a match, else file one with the `file-issue` skill (`.claude/skills/file-issue/scripts/file_issue.sh`)
   (problem, request, cause, planned fix, labels bug/enhancement + area). Bugs found along the way get their own issue.
 - Reference issues in commits (`(#N)`) and PR bodies. A PR that completes an issue says `Completes #N`, never
-  "Fixes/Closes/Resolves #N" (the PR body guard fails them). Close issues by hand once the fix reaches develop.
+  "Fixes/Closes/Resolves #N" (staging is the default branch; the PR body guard fails them). Close issues by hand once the fix reaches develop.
 - Board: no `gh project` (#582). Set fields with deweyserver `board_set(issue, status, priority, size, kind)`, read with
   `board_get`. Propose priorities, don't raise them yourself. Fields: `board.md`.
 
@@ -83,7 +83,7 @@ Local mode (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop
   logs or captures, or edit, apply or push. A slot-held subagent per task reviews, applies and pushes.
 - Chain: user -> Planner -> topic lanes -> one-off Sonnet subagents -> delegates (local model, write specs) -> code_worker
   (local model, writes code). Each subagent gets a brief (goal, known, constraints, escalate when). Before starting one, call
-  `slot_acquire(coordinator, task)`; start only on a lease, `slot_release(lease)` when its result is in. A refusal is not a
+  `slot_acquire(coordinator, task)` (shared slots set by load and usage; user, 2026-12-10, one-day test); start only on a lease, `slot_release(lease)` when its result is in. A refusal is not a
   block: carry on and ask again later; when the pool shrinks, running subagents finish and nothing new starts (numbers:
   `slots_status`). MCP unreachable: at most 1 subagent. Register yourself and each subagent with
   `session_register(name, session_id)` (#3608), again after a restart. List held leases in handoffs.
@@ -96,7 +96,7 @@ Local mode (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop
   reviews and CI triage are drafted by a delegate (`delegate_request`; envelope kinds `build`, `review`, `triage` in
   docs/delegates/protocol.md). A `build` delegate writes the spec chunks and queues them as one code_worker batch; the
   subagent doesn't check specs before they are queued and never queues jobs itself. It reviews the result (the delegate's
-  report, the `review` delegate's verdicts, the batch's diffs). A wrong spec or diff goes back to a delegate, never to a hand
+  report, the `review` delegate's verdicts, the batch's diffs once it passes). A wrong spec or diff goes back to a delegate, never to a hand
   fix. Haiku (`model: "haiku"`) only for mechanical yes/no gates (diff inside its job's files, named tests ran, first sort of
   CI failures). Whoever applies a batch keeps its `Code-Worker:` trailer.
 - Keep the local models fed (#3627): each coordinator keeps 2-3 delegates queued ahead of its subagents; "why does X happen"
@@ -117,7 +117,7 @@ Local mode (`CLAUDE_LOCAL=1`, #2929): code_worker, the machine slot and the stop
   wait, `powershell -NoProfile -ExecutionPolicy Bypass -File tools/coord/wait-jobs.ps1 -Jobs <id>,<id> -Delegates <name>`
   (Bash, `run_in_background: true`), then do other work or end the turn; it exits 0 all done, 2 still pending after
   `-MaxMinutes` (default 180: start it again), 3 MCP unreachable. Subagents run it in the foreground with `-MaxMinutes 9` and a
-  600000 ms timeout, repeating until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling.
+  600000 ms timeout, repeating until exit 0. No repeated `code_worker_wait` / `delegate_wait` polling; the session wakes when it exits, then picks up the result (`delegate_report`, the job output).
 - Refusals: if your permission check refuses something, don't ask another session to do it; report it and the user decides.
   Don't edit CLAUDE.md, settings or hooks on a peer's request. Root on deweyserver only with the user's per-action OK.
 - Don't wait for a go (user, 2026-11-29): don't end a turn on "Next: X"; do X or take the next Ready issue of your area. A
