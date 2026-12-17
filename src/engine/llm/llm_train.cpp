@@ -157,6 +157,8 @@ bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, con
         lc.u.assign(static_cast<size_t>(T) * ffn, 0.0f);
         lc.a.assign(static_cast<size_t>(T) * ffn, 0.0f);
         lc.hOut.assign(static_cast<size_t>(T) * hidden, 0.0f);
+        if (!m.layers[l].qNorm.empty()) lc.qPre.assign(static_cast<size_t>(T) * nHeads * headDim, 0.0f);
+        if (!m.layers[l].kNorm.empty()) lc.kPre.assign(static_cast<size_t>(T) * kvDim, 0.0f);
     }
     cache->xHead.assign(static_cast<size_t>(T) * hidden, 0.0f);
     cache->logits.assign(static_cast<size_t>(T) * m.vocab, 0.0f);
@@ -199,6 +201,8 @@ bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, con
             if (!layer.qBias.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) q[i] += layer.qBias[i];
             if (!layer.kBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) k[i] += layer.kBias[i];
             if (!layer.vBias.empty()) for (uint32_t i = 0; i < kvDim; ++i) v[i] += layer.vBias[i];
+            if (!layer.qNorm.empty()) for (uint32_t i = 0; i < nHeads * headDim; ++i) lc.qPre[static_cast<size_t>(t) * nHeads * headDim + i] = q[i];
+            if (!layer.kNorm.empty()) for (uint32_t i = 0; i < kvDim; ++i) lc.kPre[static_cast<size_t>(t) * kvDim + i] = k[i];
 
             // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
             if (!layer.qNorm.empty()) {
@@ -346,6 +350,14 @@ static void TrainRmsNormGrad(const float* x, const float* w, uint32_t n, float e
     }
 }
 
+// In-place per-head RMSNorm backward: TrainRmsNormGrad ACCUMULATES into dx, so d (holding dy) is moved through a zeroed temp
+// and overwritten with the true dx. Frozen norm weights, so no dw.
+static void TrainHeadNormBack(const float* x, const float* w, uint32_t n, float eps, float* d) {
+    std::vector<float> dx(n, 0.0f);
+    TrainRmsNormGrad(x, w, n, eps, d, dx.data(), nullptr);
+    for (uint32_t i = 0; i < n; ++i) d[i] = dx[i];
+}
+
 // Backward of y = W x w.r.t. x: dx (length w.rowLen) accumulates W^T dy. Rows are read with Llm_DequantRow exactly
 // as the Llm_MatVec reference path (llm_model.cpp lines 48-56) reads them.
 static void TrainMatVecGradT(const LlmMat& w, const float* dy, float* dx) {
@@ -437,9 +449,6 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
     const LlmLayer& layer = m.layers[l];
 
-    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
-    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
-
     // Buffers allocated once for the sequence. dkAcc/dvAcc accumulate every query's gradient for each cached row.
     std::vector<float> dkAcc(static_cast<size_t>(T) * kvDim, 0.0f);
     std::vector<float> dvAcc(static_cast<size_t>(T) * kvDim, 0.0f);
@@ -488,6 +497,9 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 
         for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
 
+        // Per-head QK-norm backward (mirrors the forward's per-head norm): dq/dk hold post-RoPE grads; undo the norm against the cached pre-norm rows in place (norm weights are frozen).
+        if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainHeadNormBack(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D); }
+
         float* dxnt = dxn.data() + static_cast<size_t>(t) * H;
         {
             const LlmTrainMat& m0 = st.layers[l][0];
@@ -501,6 +513,7 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
     // Pass 2: undo RoPE on every cached K row, then propagate both K and V adapter gradients into dxn.
     for (uint32_t p = 0; p < T; ++p) {
         for (uint32_t i = 0; i < nKvHeads; ++i) TrainRopeGrad(dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D, D, p, m.ropeBase, m.ropeInterleaved);
+        if (!layer.kNorm.empty()) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainHeadNormBack(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dkAcc.data() + static_cast<size_t>(p) * kvDim + i * D); }
         for (uint32_t s = 1; s <= 2; ++s) {
             float* row = (s == 1 ? dkAcc.data() : dvAcc.data()) + static_cast<size_t>(p) * kvDim;
             std::vector<float> dz(H, 0.0f);
@@ -529,8 +542,7 @@ static void TrainFfnHalfBackward(const LlmModel& m, const LlmTrainState& st, uin
 // hOut[t]. Then the layer loop down to l = 0: TrainFfnHalfBackward per position, then ONE TrainAttnSeqBackward
 // per layer over all positions; the attn half's dx becomes layer l-1's dIn, and l = 0's dIn (w.r.t. the
 // embeddings) is dropped. Only LoRA slot grads are accumulated; the caller pre-sizes
-// grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when any layer carries
-// qNorm/kNorm (TrainAttnSeqBackward has no backward path for those, so every layer is checked up front), or when
+// grads->layers[l][s].ga/.gb. Returns false with grads untouched on bad input, or when
 // the model has no layers, or a masked position's next token lies outside [0, vocab): a negative target wraps
 // to a huge uint32_t, so negatives are rejected too. N == 0 returns true with grads untouched.
 bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads) {
@@ -538,9 +550,6 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
     const uint32_t T = static_cast<uint32_t>(tokens.size());
     const uint32_t H = m.hidden;
     const uint32_t V = m.vocab;
-    for (uint32_t l = 0; l < m.nLayers; ++l) {
-        if (!m.layers[l].qNorm.empty() || !m.layers[l].kNorm.empty()) return false;
-    }
     uint32_t N = 0;
     for (uint32_t t = 0; t < T; ++t) {
         if (mask[t] != 0 && t + 1 < T) ++N;
@@ -584,7 +593,6 @@ bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::ve
         }
         std::fill(dNext.begin(), dNext.end(), 0.0f);
         const float* hIn = (l == 0) ? c.emb.data() : c.layers[l - 1].hOut.data();
-        // Cannot fail here: TrainAttnSeqBackward only refuses on qNorm/kNorm, checked for every layer up front.
         if (!TrainAttnSeqBackward(m, st, l, lc, hIn, dhAttn.data(), dNext.data(), grads)) return false;
         dIn.swap(dNext);
     }
@@ -676,9 +684,6 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     const float attnScale = m.attnScale > 0.0f ? m.attnScale : 1.0f / sqrtf(static_cast<float>(D));
     const LlmLayer& layer = m.layers[l];
 
-    // Q/K norm per head has no backward path yet: refuse instead of returning a wrong gradient.
-    if (!layer.qNorm.empty() || !layer.kNorm.empty()) return false;
-
     // Output projection plus the residual add: dO scales with residScale; the slot-3 adapter and layer.o share dAO.
     std::vector<float> dO(H);
     for (uint32_t i = 0; i < H; ++i) dO[i] = m.residScale * dhOut[i];
@@ -727,6 +732,10 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     }
     for (uint32_t i = 0; i < nHeads; ++i) TrainRopeGrad(dq.data() + i * D, D, static_cast<uint32_t>(t), m.ropeBase, m.ropeInterleaved);
 
+    // Per-head QK-norm backward (mirrors the forward's per-head norm): dq/dk hold post-RoPE grads; undo the norm against the cached pre-norm rows in place (norm weights are frozen).
+    if (!layer.qNorm.empty()) { for (uint32_t i = 0; i < nHeads; ++i) TrainHeadNormBack(lc.qPre.data() + static_cast<size_t>(t) * nHeads * D + i * D, layer.qNorm.data(), D, m.eps, dq.data() + i * D); }
+    if (!layer.kNorm.empty()) { for (uint32_t p = 0; p <= static_cast<uint32_t>(t); ++p) { for (uint32_t i = 0; i < nKvHeads; ++i) TrainHeadNormBack(lc.kPre.data() + static_cast<size_t>(p) * kvDim + i * D, layer.kNorm.data(), D, m.eps, dk.data() + static_cast<size_t>(p) * kvDim + i * D); } }
+
     // The three q/k/v slots all read the same position-t normed row; rows p<t feed position p's own backward call.
     const float* pXn = lc.xn.data() + t * H;
     std::vector<float> dXn(H, 0.0f);
@@ -762,8 +771,9 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
 
 // Float replay of Llm_TrainForward's layer-0 attention half (lines 167-255), over T = tokens.size() positions and the
 // same op order, so a finite-difference check has something to compare the analytic gradient against. Synth_Rbm carries
-// no attention bias, qNorm or kNorm, so those optional steps are skipped. Layer 0 reads the embedding, hence the dequant
-// of each token row here; hIn receives the RAW pre-norm residual row h, which the cache does not store.
+// no attention bias, but the QK norms may be set by a test, so qPre/kPre cache the pre-norm rows when layer qNorm/kNorm
+// are non-empty. Layer 0 reads the embedding, hence the dequant of each token row here; hIn receives the RAW pre-norm
+// residual row h, which the cache does not store.
 [[maybe_unused]] static void AttnTestReplay(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, LlmTrainLayerCache* lc, std::vector<float>* hIn) {
     const uint32_t H = m.hidden;
     const uint32_t D = m.headDim;
@@ -783,6 +793,8 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
     lc->s.assign(static_cast<size_t>(T) * nHeads * (T + 1), 0.0f);
     lc->attnOut.assign(static_cast<size_t>(T) * nHeads * D, 0.0f);
     lc->hAttn.assign(static_cast<size_t>(T) * H, 0.0f);
+    if (!layer.qNorm.empty()) lc->qPre.assign(static_cast<size_t>(T) * nHeads * D, 0.0f);
+    if (!layer.kNorm.empty()) lc->kPre.assign(static_cast<size_t>(T) * kvDim, 0.0f);
     hIn->assign(static_cast<size_t>(T) * H, 0);
 
     // Scratch reused by every position: h the running residual, xn the normed row, q/k/v the three projections.
@@ -804,6 +816,26 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
         TrainLoraFwd(st.layers[0][1], st.scale, xn.data(), k.data());
         Llm_MatVec(layer.v, kLlmPathRef, xn.data(), v.data());
         TrainLoraFwd(st.layers[0][2], st.scale, xn.data(), v.data());
+
+        // Cache the pre-norm q/k rows (same order as the forward: after the adapter, before the QK norm).
+        if (!layer.qNorm.empty()) for (uint32_t i = 0; i < nHeads * D; ++i) lc->qPre[static_cast<size_t>(t) * nHeads * D + i] = q[i];
+        if (!layer.kNorm.empty()) for (uint32_t i = 0; i < kvDim; ++i) lc->kPre[static_cast<size_t>(t) * kvDim + i] = k[i];
+
+        // Q/K norm is per head; RmsNorm must not alias its output, so each head goes through a temp buffer.
+        if (!layer.qNorm.empty()) {
+            std::vector<float> tmp(D);
+            for (uint32_t i = 0; i < nHeads; ++i) {
+                Llm_RmsNorm(q.data() + i * D, layer.qNorm.data(), D, m.eps, tmp.data());
+                for (uint32_t j = 0; j < D; ++j) q[i * D + j] = tmp[j];
+            }
+        }
+        if (!layer.kNorm.empty()) {
+            std::vector<float> tmp(D);
+            for (uint32_t i = 0; i < nKvHeads; ++i) {
+                Llm_RmsNorm(k.data() + i * D, layer.kNorm.data(), D, m.eps, tmp.data());
+                for (uint32_t j = 0; j < D; ++j) k[i * D + j] = tmp[j];
+            }
+        }
 
         // Rotate every head at this sequence position: this is where the cached q and k are stored.
         for (uint32_t i = 0; i < nHeads; ++i) Llm_Rope(q.data() + i * D, D, t, m.ropeBase, m.ropeInterleaved);
@@ -848,9 +880,10 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
 }
 
 // Double replica of AttnTestReplay's attention half at position tt alone: same op order, but every accumulator is double
-// and only the reads of the float weights and inputs are cast, so roundoff dies and the derivative stays clean. All
-// positions p <= tt are recomputed from the hIn rows -- rows p < tt are unperturbed, row tt is the one the caller
-// perturbs -- and only the loss of position tt is returned. dhOut is the upstream gradient of the attention output row.
+// and only the reads of the float weights and inputs are cast, so roundoff dies and the derivative stays clean. It also
+// replays the per-head QK norm when layer qNorm/kNorm are non-empty. All positions p <= tt are recomputed from the hIn
+// rows -- rows p < tt are unperturbed, row tt is the one the caller perturbs -- and only the loss of position tt is
+// returned. dhOut is the upstream gradient of the attention output row.
 [[maybe_unused]] static double AttnTestLossD(const LlmModel& m, const LlmTrainState& st, const std::vector<float>& hIn, size_t tt, const float* dhOut) {
     const uint32_t H = m.hidden;
     const uint32_t D = m.headDim;
@@ -933,6 +966,25 @@ static bool TrainAttnHalfBackward(const LlmModel& m, const LlmTrainState& st, ui
         lora(st.layers[0][1], st.scale, xnp, kp);
         matVec(layer.v, xnp, vp);
         lora(st.layers[0][2], st.scale, xnp, vp);
+        // Per-head QK norm in double, same order as the float replay: r = 1/sqrt(mean(x^2) + eps), then (x*r)*w.
+        if (!layer.qNorm.empty()) {
+            for (uint32_t i = 0; i < nHeads; ++i) {
+                double* qh = qp + i * D;
+                double ss = 0.0;
+                for (uint32_t d = 0; d < D; ++d) ss += qh[d] * qh[d];
+                const double r = 1.0 / sqrt(ss / static_cast<double>(D) + static_cast<double>(m.eps));
+                for (uint32_t d = 0; d < D; ++d) qh[d] = qh[d] * r * static_cast<double>(layer.qNorm[d]);
+            }
+        }
+        if (!layer.kNorm.empty()) {
+            for (uint32_t i = 0; i < nKvHeads; ++i) {
+                double* kh = kp + i * D;
+                double ss = 0.0;
+                for (uint32_t d = 0; d < D; ++d) ss += kh[d] * kh[d];
+                const double r = 1.0 / sqrt(ss / static_cast<double>(D) + static_cast<double>(m.eps));
+                for (uint32_t d = 0; d < D; ++d) kh[d] = kh[d] * r * static_cast<double>(layer.kNorm[d]);
+            }
+        }
         for (uint32_t i = 0; i < nHeads; ++i) rope(qp + i * D, p);
         for (uint32_t i = 0; i < nKvHeads; ++i) rope(kp + i * D, p);
     }
@@ -1090,6 +1142,54 @@ TEST(LlmTrain, ForwardMatchesTokenLoop) {
                 EXPECT_EQ(cache.layers[l].hOut[t * model.hidden + i], hid[t][static_cast<size_t>(l) * model.hidden + i])
                     << "hOut l=" << l << " t=" << t << " i=" << i;
             }
+        }
+    }
+}
+
+TEST(LlmTrain, QNormCachePopulated) {
+    // Same fixture as BackwardRejectsBadMask: the synthetic model, trainer rank 2, every B left at zero.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // Layer 0 gets q/k norms the .rbm does not carry, so the pre-norm cache has rows to fill.
+    model.layers[0].qNorm.assign(model.headDim, 0.0f);
+    model.layers[0].kNorm.assign(model.headDim, 0.0f);
+    for (uint32_t d = 0; d < model.headDim; ++d) {
+        model.layers[0].qNorm[d] = 1.0f + 0.1f * static_cast<float>(d);
+        model.layers[0].kNorm[d] = 1.0f - 0.05f * static_cast<float>(d);
+    }
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+
+    // Layer 0 caches the pre-norm rows; layer 1 has no norms, so both stay empty.
+    ASSERT_EQ(cache.layers[0].qPre.size(), 3u * model.nHeads * model.headDim);
+    ASSERT_EQ(cache.layers[0].kPre.size(), 3u * model.nKvHeads * model.headDim);
+    ASSERT_TRUE(cache.layers[1].qPre.empty() && cache.layers[1].kPre.empty());
+
+    // The expected rows are the PRE-norm projections at t=0 (NOT the normed values): B is zero so the adapter adds
+    // nothing, and the biases are empty, so the base mat-vec over the normed embedding is the whole projection.
+    const LlmLayer& layer = model.layers[0];
+    std::vector<float> xn(model.hidden), q(model.nHeads * model.headDim), kk(model.nKvHeads * model.headDim);
+    Llm_RmsNorm(cache.emb.data(), layer.attnNorm.data(), model.hidden, model.eps, xn.data());
+    Llm_MatVec(layer.q, kLlmPathRef, xn.data(), q.data());
+    Llm_MatVec(layer.k, kLlmPathRef, xn.data(), kk.data());
+    for (uint32_t i = 0; i < model.nHeads; ++i) {
+        for (uint32_t d = 0; d < model.headDim; ++d) {
+            EXPECT_FLOAT_EQ(q[i * model.headDim + d], cache.layers[0].qPre[static_cast<size_t>(i) * model.headDim + d]);
+        }
+    }
+    for (uint32_t i = 0; i < model.nKvHeads; ++i) {
+        for (uint32_t d = 0; d < model.headDim; ++d) {
+            EXPECT_FLOAT_EQ(kk[i * model.headDim + d], cache.layers[0].kPre[static_cast<size_t>(i) * model.headDim + d]);
         }
     }
 }
@@ -1686,6 +1786,48 @@ TEST(LlmTrain, BackwardRejectsBadMask) {
         EXPECT_FALSE(Llm_TrainBackward(model, st, tokens3, cache, mask, &grads));
         untouched();
     }
+}
+
+TEST(LlmTrain, QNormBackwardAccepted) {
+    // Same fixture as BackwardRejectsBadMask: the synthetic model, trainer rank 2, every B left at zero.
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
+    RbmFile file;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), true, &file, &err)) << err;
+    LlmModel model;
+    ASSERT_TRUE(Llm_ModelLoad(file, &model, &err)) << err;
+    LlmTrainState st;
+    ASSERT_TRUE(Llm_TrainInit(model, 2, 123, &st));
+
+    // Layer 0 carries q/k norms, so the backward must run the per-head norm path instead of refusing.
+    model.layers[0].qNorm.assign(model.headDim, 0.0f);
+    model.layers[0].kNorm.assign(model.headDim, 0.0f);
+    for (uint32_t d = 0; d < model.headDim; ++d) {
+        model.layers[0].qNorm[d] = 1.0f + 0.1f * static_cast<float>(d);
+        model.layers[0].kNorm[d] = 1.0f - 0.05f * static_cast<float>(d);
+    }
+
+    const std::vector<int32_t> tokens = {3, 17, 42};
+    LlmTrainCache cache;
+    ASSERT_TRUE(Llm_TrainForward(model, st, nullptr, tokens, &cache));
+    LlmTrainGrads grads;
+    grads.layers.assign(model.nLayers, std::array<LlmTrainGrad, 7>());
+    for (uint32_t l = 0; l < model.nLayers; ++l) {
+        for (uint32_t s = 0; s < 7; ++s) {
+            grads.layers[l][s].ga.assign(st.layers[l][s].a.size(), 0.0f);
+            grads.layers[l][s].gb.assign(st.layers[l][s].b.size(), 0.0f);
+        }
+    }
+    const std::vector<uint8_t> mask = {1, 1, 1};
+    ASSERT_TRUE(Llm_TrainBackward(model, st, tokens, cache, mask, &grads));
+
+    // The q path still reaches the slot-0 adapter gradient with every B at zero, so slot 0's gb is nonzero somewhere.
+    bool any = false;
+    for (size_t i = 0; i < grads.layers[0][0].gb.size(); ++i) {
+        if (grads.layers[0][0].gb[i] != 0.0f) any = true;
+    }
+    EXPECT_TRUE(any);
 }
 
 TEST(LlmTrain, BackwardFiniteDiffEndToEnd) {
