@@ -1,6 +1,6 @@
 ---
 id: terrain.invariant-density-null-deltas
-title: DensityField::density accepts null deltas: gameplay modules sample terrain without a Planetoid
+title: "DensityField::density accepts null deltas: gameplay modules sample terrain without a Planetoid"
 kind: invariant
 area: terrain
 topics: [density, terrain-edits, cutloose]
