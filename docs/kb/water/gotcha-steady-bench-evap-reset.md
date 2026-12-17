@@ -7,6 +7,7 @@ topics: [fluids, bench, evaporation, testing]
 sources: [src/engine/fluid.cpp:RunSteadyBench, src/engine/fluid.cpp:CpuTick, src/space/main.cpp, "#4166", "#3681", "#747"]
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-17 d1cae81e lw23-kb-card-1706
 status: draft
 ---
