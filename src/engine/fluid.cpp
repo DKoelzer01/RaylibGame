@@ -6134,6 +6134,29 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
 }
 
+// (#4166) The river + structures rig conserves every fill unit over 600 ticks, with and without structures.
+TEST(FluidCpuBench, RiverStructuresRigConservesUnitsExactly) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false;
+    for (int structures : { 0, 1 }) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(true, structures != 0, false);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        ASSERT_GT(start, 0);
+        for (int t = 0; t < 600; ++t) {
+            for (auto& kv : sp->bricks) kv.second->changed = false;
+            cpuEvapTick = 0;
+            CpuTick(3);
+        }
+        const long long end = BenchVolume(*sp);
+        EXPECT_EQ(end, start) << "conserves every fill unit (structures=" << structures << ")";
+        sites.pop_back();
+        CpuSlotTableClear();
+    }
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
 // (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
 // scene's summed fill units over CellVolume() m^3, the same conversion PourDropped (3299) uses - not 255x that.
 TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
