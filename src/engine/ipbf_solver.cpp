@@ -260,8 +260,9 @@ void Solver::step() {
     // (pass g, A1) the Morton reorder of the state (x, v, rho) before the step
     // (pass i) the carried per-particle state, padded for the particles added since the last step
     const bool warm = cfg_.warmStart > 0, sleepOn = cfg_.sleepSteps > 0, deepOn = cfg_.deepIters > 0,
-               settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f;
+               settleOn = cfg_.settleSteps > 0, blendOn = cfg_.blendRate > 0.f, epsOwn = blendOn && cfg_.epsRateUp > 0.f;
     if (blendOn) calmW_.resize(x_.size(), 0.f);
+    if (epsOwn) calmE_.resize(x_.size(), 0.f);
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
@@ -276,6 +277,7 @@ void Solver::step() {
         if (sleepOn) ApplyPerm(sleep_, perm_, sleepN_);
         if (settleOn) ApplyPerm(calm_, perm_, calmN_);
         if (blendOn) ApplyPerm(calmW_, perm_, tmpF_);
+        if (epsOwn) ApplyPerm(calmE_, perm_, tmpF_);
         skinValid_ = false;
     }
     ++stepNo_;
@@ -309,6 +311,13 @@ void Solver::step() {
             float u = span > 0.f ? std::clamp((cfg_.blendV1 - sp) / span, 0.f, 1.f) : (sp <= cfg_.blendV0 ? 1.f : 0.f);
             u = u * u * (3.f - 2.f * u);
             calmW_[i] += std::clamp(u - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
+            if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
+                const float e0 = cfg_.epsV1 > 0.f ? cfg_.epsV0 : cfg_.blendV0, e1 = cfg_.epsV1 > 0.f ? cfg_.epsV1 : cfg_.blendV1;
+                const float es = e1 - e0;
+                float ue = es > 0.f ? std::clamp((e1 - sp) / es, 0.f, 1.f) : (sp <= e0 ? 1.f : 0.f);
+                ue = ue * ue * (3.f - 2.f * ue);
+                calmE_[i] += std::clamp(ue - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
+            }
         }
         if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
         v_[i] = v_[i] + cfg_.gravity * dt;
@@ -590,8 +599,8 @@ void Solver::step() {
                     row(gradW(d, dot(d, d)) * -gradScale_ * cp_[j], c_[j]); // grad_xi C_j = C' (m / rho) grad_xi W
                 });
             }
-            const float wc = calmW(i);
-            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : wc > 0.f ? cfg_.epsRel + wc * (cfg_.settleEpsRel - cfg_.epsRel) : cfg_.epsRel;
+            const float wc = calmW(i), we = epsOwn ? calmE_[i] : wc;
+            const float epsRel = isSettled(i) ? cfg_.settleEpsRel : we > 0.f ? cfg_.epsRel + we * (cfg_.settleEpsRel - cfg_.epsRel) : cfg_.epsRel;
             const float tr = H[0] + H[1] + H[2], dl0 = cfg_.lm * tr / 3.f + epsRel * hRef_ / 3.f + 1e-12f;
             // dx = H^-1 g with H's diagonal + dl: the inverse of the symmetric 3x3 by cofactors
             auto solve = [&](Vec3 gg, float dl) -> Vec3 {
@@ -758,6 +767,7 @@ void Solver::step() {
             if (sleepOn) sleep_[w] = sleep_[i];
             if (settleOn) calm_[w] = calm_[i];
             if (blendOn) calmW_[w] = calmW_[i];
+            if (epsOwn) calmE_[w] = calmE_[i];
         }
         ++w;
     }
@@ -766,6 +776,7 @@ void Solver::step() {
     if (sleepOn) sleep_.resize(w);
     if (settleOn) calm_.resize(w);
     if (blendOn) calmW_.resize(w);
+    if (epsOwn) calmE_.resize(w);
     if (w != n) skinValid_ = false;
     lap(&StepProf::msCompact);
     if (prof_) {
@@ -792,7 +803,7 @@ size_t Solver::workingSetBytes() const {
     auto v = [&](const auto& a) { b += a.capacity() * sizeof(a[0]); };
     v(x_); v(v_); v(x0_); v(xn_); v(gs_); v(vn_); v(y_); v(xs_); v(rho_); v(c_); v(cp_); v(nbr_); v(corr_);
     v(sleep_); v(sleepN_); v(calm_); v(calmN_); v(deep_); v(asleep_); v(settled_); v(candOff_); v(candCnt_); v(nbgOff_);
-    v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(vS_); v(xBuild_);
+    v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(calmE_); v(vS_); v(xBuild_);
     for (const auto& c : cand_) v(c);
     for (const auto& c : nbg_) v(c);
     for (const auto& c : nbs_) v(c);

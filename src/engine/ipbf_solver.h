@@ -107,6 +107,13 @@ struct SolverConfig {
     // (calm at or under it). DEFAULT 1/30 (board 3012): the trio blend is on; blendRate 0 turns it off for the A/B.
     float blendRate = 1.f / 30.f;
     float blendV0 = 0.1f, blendV1 = 0.4f;
+    // (pass 3, #4210) the regulariser's own calm weight. The blended epsRel moves a 2-iteration column's equilibrium
+    // compression (eps 3 -> 6: 8.5% -> 10.4% at 2 m), so a speed-driven switch of it is an energy pump: soften, the column
+    // sinks and speeds up, the weight drops, the stiffer solve pushes it back up, it slows, softens again (the 2 m pools
+    // boiled at 0.3-0.5 m/s rms). epsRateUp > 0: epsRel follows a separate weight that rises by epsRateUp per step toward
+    // smoothstep(epsV1 -> epsV0) of the speed (epsV1 0: blendV0/V1) and falls by at most epsRateDown. 0: the shared weight.
+    float epsRateUp = 0.f, epsRateDown = 0.f;
+    float epsV0 = 0.f, epsV1 = 0.f;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
@@ -219,7 +226,7 @@ private:
     Grid gridSkin_;
     std::vector<int> perm_;
     // (pass k) sorted runs: c_, cp_ by grid slot; XSPH's v and rho by slot. Skin reuse: where the list was built
-    std::vector<float> cS_, cpS_, rhoS_, calmW_;
+    std::vector<float> cS_, cpS_, rhoS_, calmW_, calmE_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots

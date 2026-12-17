@@ -1328,20 +1328,15 @@ TEST(IpbfRestMatrix, BoilStudy) {
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
     const K ks[] = {
-        { "defaults", [](SolverConfig&) {} },
-        { "blend off", [](SolverConfig& c) { c.blendRate = 0.f; } },
-        { "blend, no epsRel blend", [](SolverConfig& c) { c.settleEpsRel = c.epsRel; } },
-        { "blend, no paper damp", [](SolverConfig& c) { c.settleDampStar = 0.f; } },
-        { "blend, no xsph blend", [](SolverConfig& c) { c.settleXsph = c.xsph; } },
-        { "epsRel 6 all, blend", [](SolverConfig& c) { c.epsRel = 6.f; } },
-        { "epsRel 6 all, blend off", [](SolverConfig& c) { c.epsRel = 6.f; c.blendRate = 0.f; } },
-        { "blend 0.05-0.25", [](SolverConfig& c) { c.blendV0 = 0.05f; c.blendV1 = 0.25f; } },
+        { "eps own 1/30 up, 1/240 down", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 240; } },
+        { "eps own 1/120 both", [](SolverConfig& c) { c.epsRateUp = 1.f / 120; c.epsRateDown = 1.f / 120; } },
+        { "eps own 1/240 both", [](SolverConfig& c) { c.epsRateUp = 1.f / 240; c.epsRateDown = 1.f / 240; } },
+        { "eps own band 0.4-1.0, 1/30", [](SolverConfig& c) { c.epsRateUp = c.epsRateDown = 1.f / 30; c.epsV0 = 0.4f; c.epsV1 = 1.f; } },
+        { "eps own band 0.4-1.0, 1/30 up 1/120 dn", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; } },
+        { "eps own 1/60 up, 1/600 down", [](SolverConfig& c) { c.epsRateUp = 1.f / 60; c.epsRateDown = 1.f / 600; } },
         { "blend rate 1/120", [](SolverConfig& c) { c.blendRate = 1.f / 120; } },
-        { "3 iterations", [](SolverConfig& c) { c.iterations = 3; } },
-        { "pass h preset (trio always)", [](SolverConfig& c) { ApplyDampingTrio(c); c.blendRate = 0.f; } },
-        { "no eps blend, trio xsph 1 always", [](SolverConfig& c) { c.settleEpsRel = c.epsRel; c.xsph = 1.f; } },
     };
-    const int pools[4][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } };
+    const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
     for (const K& k : ks)
         for (const auto& d : pools) {
             SolverConfig c;
