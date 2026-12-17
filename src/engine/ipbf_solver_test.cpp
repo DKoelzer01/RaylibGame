@@ -1329,10 +1329,10 @@ TEST(IpbfRestMatrix, BoilStudy) {
     struct K { const char* what; void (*set)(SolverConfig&); };
     auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; c.blendRateDown = 1.f / 240; };
     const K ks[] = {
-        { "E2 + xsph 1.2", [](SolverConfig& c) { c.settleXsph = 1.2f; } },
-        { "E2 + xsph 1.2 + dampStar 1.0", [](SolverConfig& c) { c.settleDampStar = 1.f; c.settleXsph = 1.2f; } },
-        { "E2 + xsph 1.2 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.2f; } },
-        { "E2 + xsph 1.4", [](SolverConfig& c) { c.settleXsph = 1.4f; } },
+        { "E2 + xsph 1.2 + dampStar 0.5", [](SolverConfig& c) { c.settleDampStar = 0.5f; c.settleXsph = 1.2f; } },
+        { "E2 + xsph 1.3 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.3f; } },
+        { "E2 + xsph 1.2 + ds 0.6 + bdn 1/120", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.2f; c.blendRateDown = 1.f / 120; } },
+        { "E2 + xsph 1.1 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.1f; } },
     };
     SceneEDyn("defaults", SolverConfig{}, &js4);
     for (const K& k : ks) {
