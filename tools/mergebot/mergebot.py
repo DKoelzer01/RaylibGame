@@ -66,21 +66,21 @@ def save_state(s):
     os.replace(STATE + ".tmp", STATE)
 
 
-def board_post(subject, body):
+def board_post(subject, body, to="dewey"):
     """Same store board_post in server.py writes: messages + message_reads in the MCP sqlite db."""
     if DRY:
-        log("would post to board:", subject)
+        log("would post to board:", subject, "->", to)
         return
     c = sqlite3.connect(BOARD_DB, timeout=10)
     try:
         with c:
             now = time.time()
             cur = c.execute("INSERT INTO messages(sender,recipient,subject,body,reply_to,created) VALUES (?,?,?,?,?,?)",
-                            ("mergebot", "dewey", subject, body, None, now))
+                            ("mergebot", to, subject, body, None, now))
             c.execute("INSERT OR IGNORE INTO message_reads VALUES (?,?,?)", (cur.lastrowid, "mergebot", now))
     finally:
         c.close()
-    log("posted to board:", subject)
+    log("posted to board:", subject, "->", to)
 
 
 def merge_method():
@@ -137,8 +137,11 @@ def branch_pass_rate(scenario):
     for jd in glob.glob("/ci/*/*/*"):
         try:
             with open(os.path.join(jd, "meta.json")) as f:
-                if json.load(f).get("branch") not in FLAKY_BRANCHES:
-                    continue
+                m = json.load(f)
+            if m.get("branch") not in FLAKY_BRANCHES:
+                continue
+            if m.get("pc_stop"):
+                continue  # (#3648) killed by the PC game guard: not a scenario result
             with open(os.path.join(jd, "scenarios.tsv")) as f:
                 for l in f:
                     s = l.rstrip("\n").split("\t")
@@ -220,20 +223,20 @@ def evidence_shas(sha, base, depth=12):
     return out
 
 
-def runner_state(sha, base=None, pr=None):
+def runner_state(sha, base=None, pr=None, state=None):
     """('pass'|'wait', why) for the newest selfhosted.yml run on this head SHA, else on the newest ancestor head that has
     one when only merges of the base came after it."""
-    st, why = runner_state_sha(sha, base, pr)
+    st, why = runner_state_sha(sha, base, pr, state)
     if why != NO_RUN or not base:
         return st, why
     for s in evidence_shas(sha, base)[1:]:
-        st, why = runner_state_sha(s, base, pr)
+        st, why = runner_state_sha(s, base, pr, state)
         if why != NO_RUN:
             return st, "%s (ancestor head %s: only merges of %s since)" % (why, s[:8], base)
     return "wait", NO_RUN
 
 
-def runner_state_sha(sha, base=None, pr=None):
+def runner_state_sha(sha, base=None, pr=None, state=None):
     runs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=20" % (REPO, sha))["workflow_runs"]
     if not runs:
         return "wait", NO_RUN
@@ -243,6 +246,10 @@ def runner_state_sha(sha, base=None, pr=None):
         return "wait", "run %s %s" % (newest["id"], newest["status"])
     if newest["conclusion"] == "success":
         return "pass", "run %s success" % newest["id"]
+    if newest["conclusion"] in ("cancelled", "failure") and pc_stop_killed(newest["id"]):
+        if state is not None:
+            rerun_pc_stop(newest["id"], state)
+        return "wait", "run %s %s killed by pc stop (#3648)" % (newest["id"], newest["conclusion"])
     ok, flaky = ci_known_ok(newest["id"], base, pr)
     if ok:
         return "pass", "run %s only known failures%s" % (
@@ -300,10 +307,49 @@ def handle_stack(pr, state):
     log("#%s: update-branch done" % n)
 
 
-def post_once(state, key, subject, body):
+# (#4055) a lane post wakes that lane's coordinator (sessions.md "Board delivery"); "dewey" wakes nobody.
+LANE_RE = re.compile(r"(?:^|-)p([1-4])-")  # e.g. "p2-122", "delegate-p2-3893"
+
+
+def lane_owner(pr, task_lanes=()):
+    """Recipient of a notice about pr (#4055): 1. a lane task linking it; 2. branch prefix p1-..p4- -> coordinator-N; 3. else "dewey"."""
+    for lane in task_lanes:
+        if lane:
+            return lane
+    m = LANE_RE.search((pr.get("head") or {}).get("ref") or "")
+    return "coordinator-" + m.group(1) if m else "dewey"
+
+
+def task_lanes_for(pr_number):
+    """Lanes of the BOARD_DB lane_tasks rows whose links carry pr=pr_number (#4055); open tasks first, then newest (id DESC); [] when none or unreadable (read-only: never creates it)."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % BOARD_DB, uri=True, timeout=10)
+        try:
+            rows = c.execute("SELECT lane, links FROM lane_tasks ORDER BY done IS NOT NULL, id DESC").fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return []
+    lanes = []
+    for lane, links in rows:
+        try:
+            d = json.loads(links) if isinstance(links, str) else (links or {})
+        except (ValueError, TypeError, AttributeError):
+            continue
+        prs = d.get("prs") if isinstance(d.get("prs"), list) else [d.get("prs")]
+        nums = {m[-1] for v in [d.get("pr")] + prs if v for m in [re.findall(r"\d+", str(v))] if m}
+        if lane and str(pr_number) in nums and lane not in lanes:
+            lanes.append(lane)
+    return lanes
+
+
+def post_once(state, key, subject, body, to=None):
     if key in state["posted"]:
         return
-    board_post(subject, body)
+    if to is None:  # existing tests patch a 2-arg board_post
+        board_post(subject, body)
+    else:
+        board_post(subject, body, to)
     if not DRY:
         state["posted"].append(key)
 
@@ -342,7 +388,7 @@ def cycle(method, state):
                 if "runner-evidence" in labels and TRAIN and base in TRAIN_BASES:
                     log("#%s: runner-evidence is advice on a train base: the batch run tests it after the merge" % n)
                 elif "runner-evidence" in labels:
-                    st, why = runner_state(sha, base, n)
+                    st, why = runner_state(sha, base, n, state)
                     if st != "pass":
                         log("#%s: hold, runner evidence: %s" % (n, why))
                         ok = False
@@ -369,13 +415,20 @@ def cycle(method, state):
                             else:
                                 req("PUT", "/repos/%s/pulls/%s/merge" % (REPO, n), {"merge_method": method.lower(), "sha": sha})
                                 log("#%s: merged now (%s, %s, CI ok green) into %s" % (n, method, st, base))
+            owner = lane_owner(pr, task_lanes_for(n))  # (#4055)
             names, ci_failed = failing_checks(sha)
             if ci_failed:
+                rs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=1" % (REPO, sha))["workflow_runs"]
+                if rs and rs[0]["status"] == "completed" and rs[0]["conclusion"] in ("cancelled", "failure") and pc_stop_killed(rs[0]["id"]):
+                    rerun_pc_stop(rs[0]["id"], state)
+                    log("#%s: pc stop kill: rerun issued, no red post (#3648)" % n)
+                    ci_failed = False
+            if ci_failed:
                 post_once(state, "%s:%s:ci" % (n, sha), "mergebot: #%s %s: CI red (%s)" % (n, pr["title"], ", ".join(names)),
-                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)))
+                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)), owner)
             if req("GET", "/repos/%s/pulls/%s" % (REPO, n)).get("mergeable_state") == "dirty":
                 post_once(state, "%s:%s:conflict" % (n, sha), "mergebot: #%s %s: conflicts with %s" % (n, pr["title"], base),
-                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]))
+                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]), owner)
         except Exception as e:
             log("#%s: error %s" % (n, e))
 
@@ -465,6 +518,36 @@ def summary_saved(run_id):
     return any(os.path.exists(os.path.join(jd, "meta.json")) for jd in glob.glob("/ci/*/%s/*" % run_id))
 
 
+def pc_stop_killed(run_id):
+    """(#3648) True when a saved summary job of the run was killed during a gaming stop (its meta.json has "pc_stop": true)."""
+    for jd in glob.glob("/ci/*/%s/*" % run_id):
+        try:
+            with open(os.path.join(jd, "meta.json")) as f:
+                if json.load(f).get("pc_stop") is True:
+                    return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def rerun_pc_stop(run_id, state):
+    """(#3648) Rerun a pc-stop-killed run's failed jobs at most once per run (state key "reruns"). True when issued."""
+    seen = state.setdefault("reruns", {})
+    if seen.get(str(run_id)):
+        return False
+    seen[str(run_id)] = 1
+    if DRY:
+        log("would rerun failed jobs of run %s (pc stop)" % run_id)
+        return True
+    try:
+        req("POST", "/repos/%s/actions/runs/%s/rerun-failed-jobs" % (REPO, run_id))
+    except RuntimeError as e:
+        log("rerun of run %s failed (%s): leaving it pending" % (run_id, e))
+        return False
+    log("reran failed jobs of run %s (pc stop)" % run_id)
+    return True
+
+
 def revert_pr(n, base, run):
     pr = req("GET", "/repos/%s/pulls/%s" % (REPO, n))
     out = gql("mutation($id:ID!,$t:String!){revertPullRequest(input:{pullRequestId:$id,title:$t}){revertPullRequest{number url}}}",
@@ -518,7 +601,12 @@ def train(state):
                 if r["head_branch"] == base]
         runs.sort(key=lambda r: r["created_at"])
         for r in runs:
-            if r["status"] == "completed" and r["conclusion"] in ("success", "failure") and r["id"] not in ts["judged"]:
+            if r["status"] != "completed":
+                continue
+            if r["conclusion"] in ("failure", "cancelled") and pc_stop_killed(r["id"]):
+                rerun_pc_stop(r["id"], state)  # (#3648) once per run; a second kill leaves it pending, not red
+                continue
+            if r["conclusion"] in ("success", "failure") and r["id"] not in ts["judged"]:
                 if r["conclusion"] == "failure" and not summary_saved(r["id"]):
                     continue  # the runner saves its summary a little after the run ends: judge it next cycle
                 judge_batch(base, r, ts, state)

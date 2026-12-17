@@ -12,6 +12,7 @@
 // fluid site takes it (SiteFor). The scene is laid out in that frame.
 #include "scenario.h"
 #include "fluid.h"
+#include "gpucompute.h"
 #include "player.h"
 #include "voxel.h"
 #include "world.h"
@@ -23,6 +24,7 @@ namespace {
 struct State {
     Vector3 feet{}, up{ 0, 1, 0 }, out{ 0, 0, 1 }, side{ 1, 0, 0 }; // up: from the body's centre; out, side: along the ground
     Fluid::TileStats mid{}; bool midTaken = false;
+    bool skip = false;
     // A point `along` m out from the player on the ground and `depth` m under it.
     Vector3 at(float along, float depth, float aside = 0.0f) const {
         return Vector3Add(Vector3Add(feet, Vector3Scale(out, along)), Vector3Add(Vector3Scale(side, aside), Vector3Scale(up, -depth)));
@@ -39,10 +41,16 @@ void Build(ScenarioDef& s, bool cpu) {
     s.timeout = 180.0;
     s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" } };
     if (cpu) s.env.push_back({ "FLUID_CPU", "1" });
+    // (#3537) needs the GPU fluid step: the cpu job skips it, the GPU fluid step runs it.
+    if (!cpu) s.needsGpuFluid = true;
     s.step("carve a pit and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
+        if (!Compute_Available()) { // (#4041) a null-GL runner has no compute: no tile buffer exists, so the tile checks below cannot run (the harness has no SKIP verdict: one passing check, said plainly)
+            c.check("SKIP: no compute (null GL): the tile-buffer checks do not run here", true);
+            S.skip = true; return true;
+        }
         S.feet = c.body->toLocalD(player.position).toFloat();
         S.up = Vector3Normalize(S.feet);
         S.out = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -59,6 +67,7 @@ void Build(ScenarioDef& s, bool cpu) {
         return true;
     });
     s.step("pour into the pit and at the groove's top", 30.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
         c.waitingFor("the pit built (an idle world)");
         S.look(c);
         if (c.t < 1.0 || !WorldIdle()) return false;
@@ -67,6 +76,7 @@ void Build(ScenarioDef& s, bool cpu) {
         return true;
     });
     s.step("compare every tile on every tick for 20 s", 40.0, [cpu](ScenarioCtx& c) {
+        if (S.skip) return true;
         S.look(c);
         c.waitingFor("20 s of water");
         if (!S.midTaken && c.t >= 3.0) { S.mid = Fluid::GetTileStats(); S.midTaken = true; } // while the pour still runs down the groove

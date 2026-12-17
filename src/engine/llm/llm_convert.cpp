@@ -14,7 +14,7 @@ bool Rbm_ConvertGguf(const uint8_t* gguf, size_t size, std::vector<uint8_t>* rbm
     uint32_t arch = kRbmArchUnspecified;
     const GgufKv* archKv = Gguf_FindKv(g, "general.architecture");
     if (archKv && archKv->type == 8) {
-        if (archKv->s == "qwen3" || archKv->s == "qwen2" || archKv->s == "llama")
+        if (archKv->s == "qwen3" || archKv->s == "qwen2" || archKv->s == "llama" || archKv->s == "granite")
             arch = kRbmArchPlainGqa;
     }
 
@@ -44,6 +44,20 @@ bool Rbm_ConvertGguf(const uint8_t* gguf, size_t size, std::vector<uint8_t>* rbm
                 m.kind = kRbmMetaString;
                 m.s.reserve(kv.ints.size());
                 for (const int64_t v : kv.ints) m.s.push_back(static_cast<char>(v >= 0 && v <= 255 ? (uint8_t)v : 1));
+                build.meta.push_back(std::move(m));
+            } else if (kv.key.size() >= 24 && kv.key.compare(kv.key.size() - 24, 24, ".attention.head_count_kv") == 0) {
+                // head_count_kv is one value per layer; every layer must agree, so it becomes a single u64 meta.
+                if (kv.ints.size() != kv.arrCount) continue;
+                for (const int64_t v : kv.ints) {
+                    if (v != kv.ints[0]) {
+                        if (err) *err = kv.key + " differs between layers";
+                        return false;
+                    }
+                }
+                RbmMeta m;
+                m.key = kv.key;
+                m.kind = kRbmMetaU64;
+                m.u = static_cast<uint64_t>(kv.ints[0]);
                 build.meta.push_back(std::move(m));
             }
             continue;

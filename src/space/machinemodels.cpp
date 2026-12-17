@@ -16,6 +16,7 @@
 #include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -664,14 +665,22 @@ namespace {
     }
 }
 
+static std::shared_ptr<const art::ArtModel> PartArt(const Part& p, const art::ModelEntry** entry);
+
 int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max) {
     MachineSpot s;
     if (max <= 0 || part >= plot.parts.size() || !SpotOf(plot, part, s)) return 0;
     Stack st[4];
     const int n = Stacks(s.type, s.f, st);
+    // (#2685) A .glb turns with the part's facing and carries its chimney: its stacks turn too (x along R, z along the
+    // front F; R = (F.z, 0, -F.x), the turn Machines_SubmitArt gives the model). The code model's chimneys stay put.
+    const bool turned = n > 0 && PartArt(plot.parts[part], nullptr) != nullptr;
+    const Vector3 F = s.f.front, R = { F.z, 0.0f, -F.x };
     int k = 0;
-    for (int i = 0; i < n && k < max; ++i) // the chimney tops (#220: the smoke came off the wrong corner, in the air)
-        outBody[k++] = plot.toBody({ s.floorPlot.x + st[i].x, s.floorPlot.y + s.f.h + st[i].h + 0.06f, s.floorPlot.z + st[i].z });
+    for (int i = 0; i < n && k < max; ++i) { // the chimney tops (#220: the smoke came off the wrong corner, in the air)
+        const float dx = turned ? st[i].x * R.x + st[i].z * F.x : st[i].x, dz = turned ? st[i].x * R.z + st[i].z * F.z : st[i].z;
+        outBody[k++] = plot.toBody({ s.floorPlot.x + dx, s.floorPlot.y + s.f.h + st[i].h + 0.06f, s.floorPlot.z + dz });
+    }
     if (k == 0 && n == 0 && StacksAll(s.type, s.f, st) > 0) return 0; // chimneys capped by a block above: no smoke (#221)
     if (s.type == PartType::Torch) { // the flame's foot, just over the head on the stick (#558)
         outBody[0] = plot.toBody({ s.floorPlot.x - s.f.w * 0.5f + kTorchStick, s.floorPlot.y + s.f.h + 0.05f, s.floorPlot.z - s.f.d * 0.5f + kTorchStick });
@@ -690,6 +699,8 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     if (pc.version != plot.version) {
         pc.version = plot.version;
         pc.spots.clear();
+        const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+        const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
@@ -708,6 +719,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             }
             pc.spots.push_back(s);
         }
+        if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     }
     return pc;
 }

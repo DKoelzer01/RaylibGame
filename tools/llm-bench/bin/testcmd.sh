@@ -12,8 +12,14 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 # (#2706) builds hold one of deweyserver's machine-wide compile slots (/compile-slots, tools/ci/compile_slot.sh) when mounted
 CSLOT=""; [ -f /compile-slots/compile_slot.sh ] && CSLOT="bash /compile-slots/compile_slot.sh --"
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
+# (#4612) cached-build shortcut only for commands that run no game: a unit-kind job whose test command also runs
+# $GAME --scenario needs the game built from this checkout, so it takes the full build_linux.sh path (re-runs cmake configure)
+skip_fast_build() {
+  { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ] \
+    && ! printf '%s' "$TEST_CMD" | grep -qE 'GAME|--scenario'
+}
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
-elif { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ]; then
+elif skip_fast_build; then
   # unit tests need only game_tests (the game's libraries, not the game program); cmake re-configures by itself
   : > /run/build-last.log; rc=0
 else $CSLOT bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi
@@ -35,7 +41,8 @@ if [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; then exec 9>> /gpulock/gpu.loc
 timeout 600 bash -c "$TEST_CMD" > /run/test-last.log 2>&1
 trc=$?
 if { [ "$KIND" = scenario ] || [ "$KIND" = mixed ]; } && [ $trc = 0 ]; then
-  # (#2137) a single-name scenario run exits 0 even when its verdict is FAIL: the verdict in results.json decides
+  # (#2137) a FAIL verdict now exits 1, but the test command's exit code is not the verdict's: a test_cmd that
+  # runs the game more than once (the last code wins) or pipes it can exit 0 while a run failed - the verdicts decide
   n=0; bad=0
   for f in $(find /run/scenario-out -name results.json 2>/dev/null); do
     n=$((n + 1)); [ "$(jq -r .verdict "$f")" = PASS ] || bad=$((bad + 1))

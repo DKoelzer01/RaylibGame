@@ -76,6 +76,12 @@ of item:copper_ore   | metal 2, earth 1
 of item:iron_ingot   | metal 3, order 1
 of item:copper_ingot | metal 3, storm 1
 of item:steel_ingot  | metal 4, order 2
+# GUESS (#3667): rarity shards; crystal scales with rarity, epic adds motion, mythic and ancient add void.
+of item:shard_uncommon | crystal 1
+of item:shard_rare     | crystal 2
+of item:shard_epic     | crystal 3, motion 1
+of item:shard_mythic   | crystal 4, void 1
+of item:shard_ancient  | crystal 5, void 2
 of item:oak_log      | plant 2
 of item:birch_log    | plant 2
 of item:pine_log     | plant 2

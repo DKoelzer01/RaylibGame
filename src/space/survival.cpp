@@ -60,7 +60,7 @@ int Difficulty_MenuSlot(int d) { return d == 0 ? 0 : d == 3 ? 1 : d == 1 ? 2 : d
 // ---------------------------------------------------------------------------------------------
 
 namespace {
-    struct Food { float value = 0.0f; bool raw = false; bool cure = false; }; // cure (#1374): cures poison, eaten even when full
+    struct Food { float value = 0.0f; bool raw = false; bool cure = false; int shelfDays = 0; }; // cure (#1374): cures poison, eaten even when full
     std::unordered_map<std::string, Food> foods;
     bool foodsLoaded = false;
 
@@ -74,8 +74,9 @@ namespace {
             if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
             char id[64] = {}, flag[32] = {};
             float v = 0.0f;
-            // "id | value | raw/cure" (the third column optional)
-            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n]", id, &v, flag) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0 };
+            // "id | value | raw/cure | shelf days" (the third column optional; #3802: the fourth column is the shelf days)
+            int days = 0;
+            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n] | %d", id, &v, flag, &days) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0, days > 0 ? days : 0 };
         }
         fclose(f);
     }
@@ -159,6 +160,8 @@ float Survival_HeatStep(float heat, int level, int rating, float dt) {
 }
 bool Survival_IsFood(const std::string& id) { LoadFoods(); return foods.count(id) > 0; }
 float Survival_FoodValue(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0.0f : it->second.value; }
+int Survival_ShelfDays(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0 : it->second.shelfDays; }
+namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDays; } } gShelfHook; } // (#3802)
 
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
@@ -415,6 +418,13 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
 }
 
 static float hudS = 1.0f; // (#827) the interface size, for the vitals
+
+// (#1017) The vitals bar colours follow the colour vision setting: 0 O2, 1 PWR, 2 HP, 3 FOOD.
+static Color VitalColour(int role) {
+    const RolePalette& r = UiRoles();
+    return role == 0 ? r.o2 : role == 1 ? r.pwr : role == 2 ? r.hp : r.food;
+}
+
 static void Bar(int x, int y, int w, const char* label, float value, Color c, bool warn) {
     const int bh = (int)(16 * hudS);
     DrawRectangle(x, y, w, bh, Fade(BLACK, 0.55f));
@@ -432,10 +442,10 @@ void Survival_DrawHUD() {
     const int wO2 = (int)((180.0f + 80.0f * std::min(Suit_Stats().oxygen, 2.5f)) * s), wPwr = (int)((180.0f + 80.0f * std::min(Suit_Stats().power, 2.5f)) * s), w260 = (int)(260 * s);
     // Full oxygen in breathable air (#277): no O2 bar and no "BREATHABLE AIR" label; the rows close up from the bottom.
     const bool showO2 = !(survival.oxygen >= 99.9f && survival.breathable && !survival.underwater);
-    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, { 90, 200, 255, 255 }, survival.oxygen < 20.0f);
-    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, { 250, 210, 70, 255 }, survival.power < 15.0f); // hidden with no battery pack (#217)
-    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, { 230, 70, 70, 255 }, survival.health < 30.0f);
-    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, { 120, 200, 90, 255 }, survival.food < 15.0f);
+    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, VitalColour(0), survival.oxygen < 20.0f);
+    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, VitalColour(1), survival.power < 15.0f); // hidden with no battery pack (#217)
+    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, VitalColour(2), survival.health < 30.0f);
+    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, VitalColour(3), survival.food < 15.0f);
     // Stamina (#165): spent by blocks; only while it is below full, under the others.
     const bool showSta = survival.stamina < 99.9f;
     if (showSta) Bar(x, y + (int)(88 * s), w260, "STA", survival.stamina, { 235, 235, 235, 255 }, survival.stamina < 20.0f);
@@ -511,6 +521,10 @@ namespace {
         return cols;
     }
 
+    // (#3770) A tier header: 4+ columns and not a line ResearchGate_LoadMilestonesText owns ("task", "milestone" -- which
+    // gained the optional track column -- or "gate").
+    bool IsTierHeader(const std::vector<std::string>& cols) { return cols.size() >= 4 && cols[0] != "task" && cols[0] != "milestone" && cols[0] != "gate"; }
+
     void LoadTiers() {
         if (!tiers.empty()) return;
         FILE* f = fopen("resources/data/tiers.txt", "r");
@@ -533,7 +547,7 @@ namespace {
                 t.n = got >= 3 ? n : 1.0;
                 t.text = cols[2];
                 tiers.back().tasks.push_back(t);
-            } else if (cols.size() >= 4) {
+            } else if (IsTierHeader(cols)) { // (#3770)
                 tiers.push_back({ cols[1], cols[2], cols[3], {} });
             }
         }
@@ -563,7 +577,7 @@ namespace {
 void Objectives_MarkVisitedBody(int i) { Q().visitedBodies.insert(i); }
 
 void Objectives_Update(Scene& world) {
-    if (Rocket_Telemetry(world).periapsis > 35000.0 && Rocket_Boarded()) Q().reachedOrbit = true;
+    if (Rocket_Telemetry(world).periapsis > kRocketOrbitAltitude && Rocket_Boarded()) Q().reachedOrbit = true;
     // Visiting: within 2 radii of any body other than the start one.
     const Vector3 pr = (player.position - world.renderOrigin).toFloat();
     int index = 0;
@@ -641,7 +655,8 @@ void QuestBook_Update() {
     while (Q().tier < (int)tiers.size()) {
         Tier& t = tiers[Q().tier];
         bool open;
-        if (t.tasks.empty()) {
+        if (gQuestTierOnMilestones && gQuestTierOnMilestones(Q().tier)) open = true; // (#3770) a milestones tier: gQuestTierGate below decides
+        else if (t.tasks.empty()) {
             open = t.gate != "-" && (ObtainedTotal(t.gate) > 0.0 || (!Q().ownObtained && inventory.count(t.gate) > 0) || Q().placed.count(t.gate));
         } else {
             open = true;
@@ -929,6 +944,21 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(10.0f, 55.0f), 2);
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
 }
+
+// (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.
+TEST(Survival, VitalColoursFollowThePalette) {
+    const Color o2 = VitalColour(0), pwr = VitalColour(1), hp = VitalColour(2), food = VitalColour(3);
+    const RolePalette& r = UiRoles();
+    EXPECT_EQ(o2.r, r.o2.r); EXPECT_EQ(o2.g, r.o2.g); EXPECT_EQ(o2.b, r.o2.b); EXPECT_EQ(o2.a, r.o2.a);
+    EXPECT_EQ(pwr.r, r.pwr.r); EXPECT_EQ(pwr.g, r.pwr.g); EXPECT_EQ(pwr.b, r.pwr.b); EXPECT_EQ(pwr.a, r.pwr.a);
+    EXPECT_EQ(hp.r, r.hp.r); EXPECT_EQ(hp.g, r.hp.g); EXPECT_EQ(hp.b, r.hp.b); EXPECT_EQ(hp.a, r.hp.a);
+    EXPECT_EQ(food.r, r.food.r); EXPECT_EQ(food.g, r.food.g); EXPECT_EQ(food.b, r.food.b); EXPECT_EQ(food.a, r.food.a);
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_EQ(VitalColour(2).r, 213); EXPECT_EQ(VitalColour(2).g, 94); // the vermillion hp
+    EXPECT_EQ(VitalColour(3).r, 86); // the sky food
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_EQ(VitalColour(2).r, 230); EXPECT_EQ(VitalColour(2).g, 70); EXPECT_EQ(VitalColour(2).b, 70); EXPECT_EQ(VitalColour(2).a, 255);
+}
 TEST(Survival, HeatBarFillsIn3MinOneShortAnd30sTwoShortAndCoolsTwiceAsFast) {
     auto run = [](float heat, int level, int rating, float seconds) {
         for (int f = 0; f < (int)(seconds * 60.0f + 0.5f); ++f) heat = Survival_HeatStep(heat, level, rating, 1.0f / 60.0f);
@@ -1002,5 +1032,63 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
     QuestBook_NoteMade("unit_test_nothing_asks", 5.0);
     EXPECT_DOUBLE_EQ(team.made["unit_test_nothing_asks"], 0.0) << "nobody asks for it: not recorded";
     QuestBook_Select(nullptr);
+}
+
+// (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
+TEST(Survival, FoodShelfLifeAndRotItem) {
+    EXPECT_EQ(Survival_ShelfDays("berries"), 8);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 40);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 120);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 16);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 56);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 20);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 80);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 80);
+    EXPECT_EQ(Survival_ShelfDays("stone"), 0);
+    EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
+    EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
+    ASSERT_TRUE(gFoodShelfDays);
+    EXPECT_EQ(gFoodShelfDays("berries"), 8);
+    EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("rot"), nullptr);
+}
+
+// (#3770) The book's tiers.txt reader must not read a milestone's track column or a gate line as a tier header.
+TEST(Survival, TierHeaderCheckSkipsMilestoneAndGateLines) {
+    EXPECT_TRUE(IsTierHeader({ "3", "Steam", "vacuum_tube", "text" }));
+    EXPECT_FALSE(IsTierHeader({ "milestone", "deliver steel_plate 50", "text", "TEC" }));
+    EXPECT_FALSE(IsTierHeader({ "gate", "milestones" }));
+    EXPECT_FALSE(IsTierHeader({ "task", "get coal 1", "text" }));
+}
+
+// (#3693) The tier-7 orbit task names the new 40 km orbit threshold, not the old 35 km air top.
+TEST(Survival, TierSevenOrbitTaskTextNamesFortyKm) {
+    LoadTiers();
+    const Tier* rocketry = nullptr;
+    for (const Tier& tier : tiers) if (tier.name == "Rocketry") rocketry = &tier;
+    ASSERT_NE(rocketry, nullptr) << "resources/data/tiers.txt has no tier named Rocketry";
+    for (const Task& t : rocketry->tasks) {
+        if (t.kind != "orbit") continue;
+        EXPECT_NE(t.text.find("40 km"), std::string::npos) << "the tier-7 orbit task text: " << t.text;
+        EXPECT_EQ(t.text.find("35 km"), std::string::npos) << "the tier-7 orbit task text still says 35 km";
+        return;
+    }
+    FAIL() << "tier Rocketry has no orbit task";
+}
+
+// (#3219) The tier-0 guide text names the item ids the game actually ships (legacy targets stay).
+TEST(Survival, Tier0TaskTextNamesCraftableIds) {
+    LoadTiers();
+    ASSERT_FALSE(tiers.empty());
+    EXPECT_EQ(tiers[0].tasks.size(), 7);
+    EXPECT_NE(tiers[0].text.find("clay"), std::string::npos) << "the tier-0 hint: " << tiers[0].text;
+    EXPECT_EQ(tiers[0].tasks[3].target, "stone_pickaxe");
+    EXPECT_NE(tiers[0].tasks[3].text.find("stone_pick_head"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_NE(tiers[0].tasks[3].text.find("tool_pickaxe"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
+    EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+    EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
 }
 #endif

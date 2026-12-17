@@ -49,6 +49,10 @@ $cases = @(
     @('',      'Bash', 'ls -la src/engine'),
     @('',      'Bash', 'tools/quiet.sh -- tools/sandbox.sh "`$TESTS --gtest_brief=1"'),
     @('',      'Bash', 'git status --short | head -30'),
+    # false positives seen 2026-12-10 (#3584): "agent-runs" read as a -r flag; a grep of notes on the share
+    @('',      'Bash', 'git -C C:/Users/dewey/RaylibGame-p2-scale log --oneline -8 origin/staging..HEAD; ls Z:/claude-media/agent-runs/p2-scale 2>&1 | head'),
+    @('',      'Bash', 'grep -rn -i -E "foo|bar" Z:/claude-media/notes/2026-12-09-claude-md-audit.md Z:/claude-media/notes/tools-and-ci/*2026-12-10*'),
+    @('whole', 'Bash', 'ls -R | xargs grep Foo'),
     @('',      'PowerShell', 'Get-ChildItem -Recurse tools\ci | Select-String FAIL'),
     @('',      'Grep', @{ pattern = 'Foo'; path = 'build/logs' }),
     @('',      'Grep', @{ pattern = 'Foo'; glob = '*.md' }),

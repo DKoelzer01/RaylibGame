@@ -10,6 +10,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -17,7 +18,7 @@
 
 namespace {
 
-using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileNbr; using Fluid::kNoTile;
+using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileTick; using Fluid::kTileNbr; using Fluid::kNoTile;
 constexpr int kColumns = 256, kTileVertices = kColumns * 6; // two triangles a column
 constexpr int kTilesUnit = 18; // the buffer texture's unit: past the SSR's (16, 17), the haze LUT (15) and the local lights (13, 14)
 // How far out a tile is drawn (m, to its centre): where level-0 chunks are (GUESS, user 2026-12-10: "about 40-56 m"). The
@@ -35,7 +36,12 @@ constexpr float kSheetDeep = 0.08f, kSheetRise = 0.02f;
 // ---------------------------------------------------------------------------------------------
 struct Tiles {
     const uint32_t* w; int cap;
+    bool prev = false; uint32_t tickNow = 0; // phase 3: the snapshot of a tick before (water_surface.vs `previous`, recAt)
     uint32_t word(uint32_t t, int i) const { return t < (uint32_t)cap ? w[(size_t)t * kTileWords + i] : 0u; }
+    // The first word of tile t's records of the snapshot read: the previous words of a tile written in tickNow, else the current ones.
+    int recAt(uint32_t t) const { return prev && word(t, kTileTick) == tickNow ? 0 : kTileCur; }
+    uint32_t rec(uint32_t t, int c) const { return word(t, recAt(t) + 2 * c); }
+    Tiles Previous(uint32_t now) const { Tiles p = *this; p.prev = true; p.tickNow = now; return p; }
     uint32_t step(uint32_t t, int face) const { return t == kNoTile || t >= (uint32_t)cap ? kNoTile : word(t, kTileNbr + face); }
     uint32_t lateral(uint32_t t, int dx, int dy) const {
         const int fx = dx < 0 ? 0 : 1, fy = dy < 0 ? 2 : 3;
@@ -58,14 +64,14 @@ inline bool Simple(uint32_t r) { return ((r >> 27) & 3u) == 1u; }
 inline bool FilmRecord(uint32_t r) { return r != 0u && ((r >> 27) & 3u) == 0u && ((r >> 30) & 1u) == 0u; }
 
 Col ColOf(const Tiles& T, uint32_t t, int c, float lift, float cellSize, int is = kSimple) {
-    const uint32_t r = T.word(t, kTileCur + 2 * c);
+    const uint32_t r = T.rec(t, c);
     float bed = (float)((r >> 12) & 0xFFFu);
     if ((r >> 29) & 1u) {
         const uint32_t td = T.step(t, 4);
-        const uint32_t rd = td != kNoTile ? T.word(td, kTileCur + 2 * c) : 0u;
+        const uint32_t rd = td != kNoTile ? T.rec(td, c) : 0u;
         bed = rd != 0u ? (float)((rd >> 12) & 0xFFFu) - kBrickUnits : -kBrickUnits;
     }
-    const uint32_t f = T.word(t, kTileCur + 2 * c + 1);
+    const uint32_t f = T.word(t, T.recAt(t) + 2 * c + 1);
     const float m = cellSize / 255.0f;
     Col o;
     o.is = is; o.bed = (bed + lift) * m; o.top = ((float)(r & 0xFFFu) + lift) * m;
@@ -78,19 +84,19 @@ Col ColumnAt(const Tiles& T, uint32_t base, int x, int y, float cellSize) {
     const int dx = x < 0 ? -1 : (x > 15 ? 1 : 0), dy = y < 0 ? -1 : (y > 15 ? 1 : 0);
     const int c = (x - 16 * dx) + 16 * (y - 16 * dy);
     const uint32_t t0 = T.lateral(base, dx, dy);
-    const uint32_t r = t0 != kNoTile ? T.word(t0, kTileCur + 2 * c) : 0u;
+    const uint32_t r = t0 != kNoTile ? T.rec(t0, c) : 0u;
     const uint32_t cls = (r >> 27) & 3u;
     if (cls == 1u) return ColOf(T, t0, c, 0.0f, cellSize);
     Col none;
     none.is = kOther;
     if (cls != 0u) return none;
     const uint32_t tu = T.tileAt(base, dx, dy, 1);
-    const uint32_t ru = tu != kNoTile ? T.word(tu, kTileCur + 2 * c) : 0u;
+    const uint32_t ru = tu != kNoTile ? T.rec(tu, c) : 0u;
     if (Simple(ru)) return ColOf(T, tu, c, kBrickUnits, cellSize);
     uint32_t td = kNoTile, rd = 0u;
     if (((r >> 30) & 1u) == 0u) {
         td = T.tileAt(base, dx, dy, -1);
-        rd = td != kNoTile ? T.word(td, kTileCur + 2 * c) : 0u;
+        rd = td != kNoTile ? T.rec(td, c) : 0u;
         if (Simple(rd)) return ColOf(T, td, c, -kBrickUnits, cellSize);
     }
     if (FilmRecord(r)) return ColOf(T, t0, c, 0.0f, cellSize, kFilm);
@@ -203,6 +209,7 @@ Around SheetCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own
             const float under = A.cols[n].top >= A.cols[m].top ? A.cols[n].bed - A.cols[m].top : A.cols[m].bed - A.cols[n].top;
             drop = std::max(drop, Smoothstep(kDropFrom * cellSize, kDropFull * cellSize, under));
         }
+    if (count < 0.5f) { A.top = -1e9f; return A; } // only in the previous snapshot: no water round the corner then
     const float level = Mix(sumTop / count, lip, drop);
     const float meanDeep = sumDeep / count;
     const float ground = level - meanDeep;
@@ -233,6 +240,24 @@ Around SheetCorner(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own
 
 inline Around CornerOf(const Tiles& T, uint32_t tile, int cx, int cy, const Col& own, float cellSize, bool joinRule) {
     return joinRule ? AroundCorner(T, tile, cx, cy, own, cellSize) : SheetCorner(T, tile, cx, cy, own, cellSize);
+}
+
+// Phase 3 (#3452): the corner as the shader blends it, the same corner in the snapshot of a tick before mixed in by
+// (1 - alpha). Where the previous snapshot has no water round the corner (or, with the join rule, the column was not simple
+// then) the current corner stands alone. `col`: the column (x + 16 y) whose corner it is.
+inline Around BlendedCorner(const Tiles& T, uint32_t tile, int col, int cx, int cy, const Col& own, float cellSize, bool joinRule, uint32_t tickNow, float alpha) {
+    Around a = CornerOf(T, tile, cx, cy, own, cellSize, joinRule);
+    if (alpha >= 1.0f) return a;
+    const Tiles P = T.Previous(tickNow);
+    Around p{};
+    p.top = -1e9f;
+    if (!joinRule) p = SheetCorner(P, tile, cx, cy, own, cellSize);
+    else if (Simple(P.rec(tile, col))) p = AroundCorner(P, tile, cx, cy, ColOf(P, tile, col, 0.0f, cellSize), cellSize);
+    if (p.top <= -1e8f) return a;
+    a.top = Mix(p.top, a.top, alpha); a.deep = Mix(p.deep, a.deep, alpha);
+    a.slope = { Mix(p.slope.x, a.slope.x, alpha), Mix(p.slope.y, a.slope.y, alpha) };
+    a.flow = { Mix(p.flow.x, a.flow.x, alpha), Mix(p.flow.y, a.flow.y, alpha) };
+    return a;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -309,45 +334,77 @@ bool MakeProbeProgram() {
 
 bool WaterHF::JoinRuleOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF_JOIN"); return on; }
 
-WaterHF::Corner WaterHF::CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule) {
+WaterHF::Corner WaterHF::CornerAt(const uint32_t* tiles, int capacity, int tile, int col, int kx, int ky, float cellSize, bool joinRule, uint32_t tickNow, float alpha) {
     Corner out;
     const Tiles T{ tiles, capacity };
-    if (tile < 0 || tile >= capacity || !Simple(T.word((uint32_t)tile, kTileCur + 2 * col))) return out;
+    if (tile < 0 || tile >= capacity || !Simple(T.rec((uint32_t)tile, col))) return out;
     const Col own = ColOf(T, (uint32_t)tile, col, 0.0f, cellSize);
-    const Around a = CornerOf(T, (uint32_t)tile, (col & 15) + kx, (col >> 4) + ky, own, cellSize, joinRule);
+    const Around a = BlendedCorner(T, (uint32_t)tile, col, (col & 15) + kx, (col >> 4) + ky, own, cellSize, joinRule, tickNow, alpha);
     out.drawn = true; out.top = a.top; out.deep = a.deep; out.slope = a.slope; out.flow = a.flow;
     return out;
 }
 
 WaterHF::Totals WaterHF::GetTotals() { Totals t = G.totals; t.rangeMetres = (int)kRange; return t; }
 
-void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4]) {
-    if (!ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return;
+// The body's tiles in range and in view, nearest first. They are placed from an anchor (the first tile's low corner), whose
+// render-space position the body works out in doubles; a tile's offset from it (a site reaches 256 m) is a float.
+static std::vector<std::pair<float, int>> gOrder; // (distance squared to the tile's centre, index in the draw list)
+static DVec3 gAnchor{};
+static Matrix gModel{};
+
+float WaterHF::HandOverRange() { return kRange; }
+
+static std::atomic<int> gTileLimit{ -1 };
+static WaterHF::HandOverCounts gHandOverCounts;
+void WaterHF::SetTileLimit(int n) { gTileLimit.store(n, std::memory_order_relaxed); }
+WaterHF::HandOverCounts WaterHF::GetHandOverCounts() { return gHandOverCounts; }
+void WaterHF::NoteHandOver(int held, int tiles) { ++gHandOverCounts.frames; gHandOverCounts.held += held; gHandOverCounts.tiles += tiles; }
+
+int WaterHF::Prepare(const Planetoid& body, const RenderContext& ctx) {
+    gOrder.clear();
+    if (!ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return 0;
     const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
-    if (!st.buffer || !st.tiles || st.tiles->empty()) return;
+    if (!st.buffer || !st.tiles || st.tiles->empty()) return 0;
+    if (G.maxTexels < 0) { G.maxTexels = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &G.maxTexels); }
+    if ((long long)st.capacity * kTileWords > (long long)G.maxTexels) return 0; // BindTiles logs it when a draw asks
     const std::vector<Fluid::SurfaceTile>& tiles = *st.tiles;
-    const float cs = WaterField::CellSize(), half = 8.0f * cs;
-    // The body's tiles in range and in view, nearest first. They are placed from an anchor (the first tile's low corner),
-    // whose render-space position the body works out in doubles; a tile's offset from it (a site reaches 256 m) is a float.
-    static std::vector<std::pair<float, int>> order;
-    order.clear();
-    DVec3 anchor{};
-    Matrix model{};
+    const float half = 8.0f * WaterField::CellSize();
     bool have = false;
     for (int i = 0; i < (int)tiles.size(); ++i) {
         const Fluid::SurfaceTile& t = tiles[i];
         if (t.body != body.id) continue;
-        if (!have) { have = true; anchor = t.origin; model = body.localModel(anchor, ctx.renderOrigin); }
-        const Vector3 off = (t.origin - anchor).toFloat();
-        const Vector3 centre = Vector3Transform(Vector3Add(off, Vector3Scale(Vector3Add(Vector3Add(t.e, t.n), t.u), half)), model);
+        if (!have) { have = true; gAnchor = t.origin; gModel = body.localModel(gAnchor, ctx.renderOrigin); }
+        const Vector3 off = (t.origin - gAnchor).toFloat();
+        const Vector3 centre = Vector3Transform(Vector3Add(off, Vector3Scale(Vector3Add(Vector3Add(t.e, t.n), t.u), half)), gModel);
         const float r = half * 1.7320508f * body.scale;
         const float d2 = Vector3DistanceSqr(centre, ctx.cameraPos);
         if (d2 > (kRange + r) * (kRange + r)) continue;
         if (frustumCullingEnabled && ctx.frustum && !ctx.frustum->sphereVisible(centre, r)) continue;
-        order.push_back({ d2, i });
+        gOrder.push_back({ d2, i });
     }
-    if (order.empty()) return;
-    std::sort(order.begin(), order.end());
+    std::sort(gOrder.begin(), gOrder.end());
+    const int limit = gTileLimit.load(std::memory_order_relaxed);
+    if (limit >= 0 && (int)gOrder.size() > limit) gOrder.resize(limit);
+    return (int)gOrder.size();
+}
+
+float WaterHF::TileDist2(int i) { return gOrder[i].first; }
+
+void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4]) {
+    const int n = Prepare(body, ctx);
+    if (n > 0) DrawTiles(body, ctx, sunOccluder, 0, n);
+}
+
+void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const float sunOccluder[4], int first, int last) {
+    (void)body;
+    last = std::min(last, (int)gOrder.size());
+    if (first >= last || !ctx.waterSurfaceShader || !ctx.waterSurfaceShader->id) return;
+    const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
+    if (!st.buffer || !st.tiles || st.tiles->empty()) return;
+    const std::vector<Fluid::SurfaceTile>& tiles = *st.tiles;
+    const float cs = WaterField::CellSize();
+    const DVec3 anchor = gAnchor;
+    const Matrix model = gModel;
     MakeGrid();
     if (!BindTiles(st)) { UnbindTiles(); return; }
 
@@ -361,6 +418,11 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     rlSetUniform(rlGetLocationUniform(sh.id, "cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
     const int joinRule = JoinRuleOn() ? 1 : 0;
     rlSetUniform(rlGetLocationUniform(sh.id, "joinRule"), &joinRule, RL_SHADER_UNIFORM_INT, 1);
+    const Fluid::SurfaceBlendState blend = Fluid::SurfaceBlend(); // phase 3: alpha is 1 without the switch
+    const int blendOn = Fluid::SurfaceBlendOn() ? 1 : 0, blendTick = (int)blend.tick;
+    rlSetUniform(rlGetLocationUniform(sh.id, "blendOn"), &blendOn, RL_SHADER_UNIFORM_INT, 1);
+    rlSetUniform(rlGetLocationUniform(sh.id, "tickNow"), &blendTick, RL_SHADER_UNIFORM_INT, 1);
+    rlSetUniform(rlGetLocationUniform(sh.id, "blendAlpha"), &blend.alpha, RL_SHADER_UNIFORM_FLOAT, 1);
     const float noClip[3] = { 1e9f, 1e9f, 1e9f }; // water.fs's overlap clip is the chunks': none here
     rlSetUniform(rlGetLocationUniform(sh.id, "chunkClipMax"), noClip, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(rlGetLocationUniform(sh.id, "sunOccluder"), sunOccluder, RL_SHADER_UNIFORM_VEC4, 1);
@@ -371,8 +433,8 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
     const auto wrap = [period](double v) { return (float)(fmod(fmod(v, period) + period, period)); };
     rlEnableVertexArray(G.vao);
-    for (const auto& o : order) {
-        const Fluid::SurfaceTile& t = tiles[o.second];
+    for (int k = first; k < last; ++k) {
+        const Fluid::SurfaceTile& t = tiles[gOrder[k].second];
         const Vector3 off = (t.origin - anchor).toFloat();
         const Vector3 tex = { wrap(t.origin.x), wrap(t.origin.y), wrap(t.origin.z) };
         rlSetUniform(locTile, &t.tile, RL_SHADER_UNIFORM_INT, 1);
@@ -387,14 +449,16 @@ void WaterHF::Draw(const Planetoid& body, const RenderContext& ctx, const float 
     glActiveTexture(GL_TEXTURE0 + kTilesUnit);
     UnbindTiles();
     rlDisableShader();
-    if (ctx.drawCalls) *ctx.drawCalls += (int)order.size();
-    ++G.totals.frames;
-    G.totals.tiles += (long long)order.size();
-    G.totals.vertices += (long long)order.size() * kTileVertices;
+    if (ctx.drawCalls) *ctx.drawCalls += last - first;
+    if (first == 0) ++G.totals.frames;
+    G.totals.tiles += last - first;
+    G.totals.vertices += (long long)(last - first) * kTileVertices;
 }
 
-WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float radius) {
+WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float radius, float alpha, bool keepTops) {
     Probe P;
+    const uint32_t tickNow = Fluid::SurfaceBlend().tick;
+    const bool blended = alpha < 1.0f;
     const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
     if (!Compute_Available() || !st.buffer || !st.tiles || st.tiles->empty() || !MakeProbeProgram()) return P;
     const float cs = WaterField::CellSize();
@@ -427,6 +491,9 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
     glUniform1f(glGetUniformLocation(gProbeProgram, "cellSize"), cs);
     const bool joinRule = JoinRuleOn();
     glUniform1i(glGetUniformLocation(gProbeProgram, "joinRule"), joinRule ? 1 : 0);
+    glUniform1i(glGetUniformLocation(gProbeProgram, "blendOn"), blended ? 1 : 0);
+    glUniform1i(glGetUniformLocation(gProbeProgram, "tickNow"), (int)tickNow);
+    glUniform1f(glGetUniformLocation(gProbeProgram, "blendAlpha"), alpha);
     glUniform3f(glGetUniformLocation(gProbeProgram, "tileOrigin"), 0.0f, 0.0f, 0.0f);
     glUniform3f(glGetUniformLocation(gProbeProgram, "chunkTexOrigin"), 0.0f, 0.0f, 0.0f);
     glUniform3f(glGetUniformLocation(gProbeProgram, "siteE"), 1.0f, 0.0f, 0.0f);
@@ -457,6 +524,8 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
     const auto drawn = [&](int slot, int col, int kx, int ky) { return &got[((size_t)slot * kTileVertices + (size_t)col * 6 + kVertexOf[kx][ky]) * kFloats]; };
     const Tiles T{ words.data(), st.capacity };
     P.ran = true;
+    P.tick = tickNow;
+    if (keepTops) P.tops.assign((size_t)st.capacity * 1024, std::nanf(""));
     P.tiles = (int)list.size();
     double regionSum = 0.0; int regionCorners = 0;
     P.regionMin = 1e9f; P.regionMax = -1e9f;
@@ -478,11 +547,13 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
             for (int ky = 0; ky < 2; ++ky)
                 for (int kx = 0; kx < 2; ++kx) {
                     const float* g = drawn((int)i, col, kx, ky);
-                    const Around a = CornerOf(T, (uint32_t)t.tile, x + kx, y + ky, own, cs, joinRule);
+                    const Around a = BlendedCorner(T, (uint32_t)t.tile, col, x + kx, y + ky, own, cs, joinRule, tickNow, alpha);
                     ++P.vertices;
                     P.maxTwinDiff = std::max(P.maxTwinDiff, fabsf(g[2] - a.top));
                     const Vector3 nrm = Vector3Normalize({ -a.slope.x, -a.slope.y, cs });
                     P.maxTwinSlopeDiff = std::max({ P.maxTwinSlopeDiff, fabsf(g[3] - nrm.x), fabsf(g[4] - nrm.y), fabsf(g[5] - nrm.z) });
+                    if (keepTops) P.tops[(size_t)t.tile * 1024 + (size_t)col * 4 + ky * 2 + kx] = g[2];
+                    if (blended) continue; // the shape checks below are of the current snapshot
                     float lo = 1e9f, hi = -1e9f, loAll = 1e9f, hiAll = -1e9f, deepest = 0.0f;
                     int simples = 0, known = 0; // known: simple or a film (a bed and a surface are in the record)
                     bool dry = false;
@@ -517,6 +588,7 @@ WaterHF::Probe WaterHF::RunProbe(const Planetoid& body, Vector3 centre, float ra
                         P.regionMaxTilt = std::max(P.regionMaxTilt, acosf(std::clamp(g[5], -1.0f, 1.0f)) * RAD2DEG);
                     }
                 }
+            if (blended) continue;
             // Its +x and +y neighbours, where simple and of its kind: the two corners they share.
             for (int side = 0; side < 2; ++side) {
                 const Col nb = ColumnAt(T, (uint32_t)t.tile, x + (side == 0 ? 1 : 0), y + (side == 1 ? 1 : 0), cs);

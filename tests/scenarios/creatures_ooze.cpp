@@ -7,6 +7,7 @@
 #include "combat.h"
 #include "creatures.h"
 #include "damage.h"
+#include "gameui.h"
 #include "hotbar.h"
 #include "terraintool.h"
 #include "inventory.h"
@@ -19,7 +20,7 @@
 #include <string>
 
 namespace {
-struct St { uint64_t net = 0; int wear0 = 0; float health0 = 0.0f; int count0 = 0, splits0 = 0; std::string ore; int ore0 = 0; } S;
+struct St { uint64_t net = 0; int wear0 = 0; int toasts0 = 0; float health0 = 0.0f; int count0 = 0, splits0 = 0; std::string ore; int ore0 = 0; } S;
 Vector3 FeetLocal(ScenarioCtx& c) { return c.body->toLocal((player.position - c.world.renderOrigin).toFloat()); }
 int Idx() { return Animals_FindNet(S.net); }
 }
@@ -53,6 +54,7 @@ SCENARIO("creatures/arena-ooze") {
         if (!c.check("spawned", Animals_Count() > before)) { c.fail("no ooze"); return true; }
         S.net = Animals_NetId(Animals_Count() - 1);
         S.wear0 = ToolWear_Used("stone_axe");
+        S.toasts0 = GameUI_TestToastCount(); // (#4024)
         S.health0 = survival.health = 100.0f;
         return true;
     });
@@ -62,6 +64,7 @@ SCENARIO("creatures/arena-ooze") {
         survival.health = std::max(survival.health, 50.0f);
         if (ToolWear_Used("stone_axe") - S.wear0 < 15) { c.waitingFor("its touch on the axe"); return false; }
         c.eq("15 strokes of wear from one touch", ToolWear_Used("stone_axe") - S.wear0, 15);
+        c.check("no narration toast for the corrode", GameUI_TestToastCount() == S.toasts0); // (#4024)
         return true;
     });
     s.step("a cut splits it; blunt and burning don't", 3.0, [](ScenarioCtx& c) {

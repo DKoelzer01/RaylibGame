@@ -11,10 +11,11 @@ supersedes: []
 verified: 2026-12-04 b86e3ffe Tools and CI
 status: reviewed
 ---
-`.claude/hooks/lookup-hint.ps1` is registered three ways in `.claude/settings.json`: PreToolUse for Bash, PowerShell
-and Grep; PostToolUse and PostToolUseFailure for the deweyserver `code_find`, `code_grep`, `code_outline`,
-`code_refs`, `code_body`, `code_search` tools (there it only logs a miss: telemetry; since #2266 an empty lookup no
-longer opens shell searches).
+`.claude/hooks/lookup-hint.ps1` is registered in the user settings by the installer (#3742 removed the project-settings
+PreToolUse entry for Bash and PowerShell): PreToolUse for Bash, PowerShell and Grep; PostToolUse and PostToolUseFailure
+for the deweyserver `code_find`, `code_grep`, `code_outline`, `code_refs`, `code_body`, `code_search` tools (there it
+only logs a miss: telemetry; since #2266 an empty lookup no longer opens shell searches). The project file keeps the
+PostToolUse/PostToolUseFailure telemetry entries.
 
 **What it refuses** (a PreToolUse answer with `permissionDecision: deny`, text "LOOKUP REQUIRED"): a shell command or
 Grep call that reads or searches under `src/`, `tests/` or `resources/`, or searches a whole checkout recursively
@@ -31,8 +32,8 @@ Grep call that reads or searches under `src/`, `tests/` or `resources/`, or sear
 
 Log: `~/.claude/lookup-gate.log`. Tests: `.claude/hooks/lookup-gate.tests.ps1`.
 
-A user-level copy exists outside the repository (`~/.claude/hooks/rg-lookup-gate.ps1`); when it carries the
-gate's marker the project copy stands down, so the rule holds in checkouts whose branch predates the hook.
+The guard for Bash and PowerShell calls now runs only through the user-level runner (`tools-and-ci.hooks-user-level-runner`);
+the old hand copy `~/.claude/hooks/rg-lookup-gate.ps1` is meant to be deleted (#3584).
 
 `.claude/hooks/lookups-first.ps1` is the SessionStart note that tells a session to load the lookup tools.
 

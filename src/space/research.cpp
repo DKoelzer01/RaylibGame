@@ -1,6 +1,7 @@
 #include "research.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -20,6 +21,23 @@ std::vector<std::string> Words(const std::string& s) {
     std::istringstream in(s);
     for (std::string w; in >> w;) if (w != "-") out.push_back(w);
     return out;
+}
+// (#3770) "T<tier>-<TRACK>-<n>" (TRACK: TEC, MAG, EXP, CIV); false: not an id.
+bool MilestoneIdParse(const std::string& s, int& tier, int& line) {
+    if (s.empty() || s[0] != 'T') return false;
+    const size_t first = s.find('-');
+    if (first == std::string::npos) return false;
+    const size_t second = s.find('-', first + 1);
+    if (second == std::string::npos || s.find('-', second + 1) != std::string::npos) return false; // exactly two '-'
+    const std::string track = s.substr(first + 1, second - first - 1);
+    if (track != "TEC" && track != "MAG" && track != "EXP" && track != "CIV") return false;
+    const std::string tierPart = s.substr(1, first - 1), linePart = s.substr(second + 1);
+    if (tierPart.empty() || linePart.empty()) return false;
+    for (char c : tierPart) if (!std::isdigit((unsigned char)c)) return false;
+    for (char c : linePart) if (!std::isdigit((unsigned char)c)) return false;
+    tier = atoi(tierPart.c_str());
+    line = atoi(linePart.c_str());
+    return true;
 }
 }
 
@@ -125,7 +143,11 @@ std::string ResearchState::Text() const {
     if (!queue.empty()) { s += "queue"; for (const std::string& q : queue) s += " " + q; s += "\n"; }
     for (const auto& [id, units] : progress) if (units > 0) s += "progress " + id + " " + std::to_string(units) + "\n";
     if (insight > 0.0) { char b[64]; snprintf(b, sizeof b, "insight %.3f\n", insight); s += b; }
-    for (const auto& [tier, line] : milestoneDone) s += "milestone " + std::to_string(tier) + " " + std::to_string(line) + "\n"; // (#1271)
+    for (const auto& [tier, line] : milestoneDone) { // (#1271) lines met; (#3770) trailing fields via gMilestoneSaveFields (""/unset: old form)
+        s += "milestone " + std::to_string(tier) + " " + std::to_string(line);
+        if (gMilestoneSaveFields) s += gMilestoneSaveFields(tier, line);
+        s += "\n";
+    }
     if (ladderMigrated) s += "ladder_migrated\n"; // (#1272)
     return s;
 }
@@ -141,7 +163,14 @@ bool ResearchState::FromText(const std::string& text) {
         else if (key == "queue") { for (std::string w; ls >> w;) queue.push_back(w); any = true; }
         else if (key == "progress") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { progress[id] = u; any = true; } }
         else if (key == "insight") { ls >> insight; any = true; }
-        else if (key == "milestone") { int t = 0, l = 0; if (ls >> t >> l) { milestoneDone.insert({ t, l }); any = true; } } // (#1271)
+        else if (key == "milestone") { // (#1271) (#3770)
+            int t = 0, l = 0;
+            if (ls >> t >> l) {
+                std::string id;
+                for (std::string w; ls >> w;) if (id.empty() && MilestoneIdParse(w, t, l)) id = w;
+                milestoneDone.insert({ t, l }); any = true;
+            }
+        }
         else if (key == "ladder_migrated") { ladderMigrated = true; any = true; } // (#1272)
     }
     return any;
@@ -231,6 +260,7 @@ void Research_SetTeamText(int team, const std::string& text) { teams[team].FromT
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1030): the node table, the state's save lines, sight and the join rule ----
 #include <gtest/gtest.h>
+#include "researchgate.h"
 
 TEST(Research, TheShippedTableLoadsAndValidates) {
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
@@ -278,6 +308,22 @@ TEST(Research, StateRoundTripsThroughItsSaveLines) {
     Research_Reset();
     Research_SetTeamText(7, s.Text());
     EXPECT_EQ(Research_TeamText(7), s.Text()) << "a team's block survives the record";
+}
+
+// (#3770) A milestone save line carries its id and latch flag; a line without them (an old save) loads as before.
+TEST(Research, MilestoneIdsRoundTripAndOldSavesLoad) {
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | deliver steel_plate 50 | p\n    milestone | build lab_node | b | TEC | persistent\n", error)) << error;
+    ResearchState s; s.milestoneDone = { { 3, 0 }, { 3, 1 } };
+    const std::string text = s.Text();
+    EXPECT_NE(text.find("milestone 3 0 T3-TEC-0 latch\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("milestone 3 1 T3-TEC-1 persistent\n"), std::string::npos) << text;
+    ResearchState back; ASSERT_TRUE(back.FromText(text)); EXPECT_EQ(back.milestoneDone, s.milestoneDone);
+    ResearchState old; ASSERT_TRUE(old.FromText("milestone 3 0\nmilestone 3 1\n")); EXPECT_EQ(old.milestoneDone, s.milestoneDone) << "an old save loads as before";
+    ResearchState moved; ASSERT_TRUE(moved.FromText("milestone 3 0 T3-TEC-1 latch\n")); EXPECT_EQ(moved.milestoneDone, (std::set<std::pair<int, int>>{ { 3, 1 } })) << "the id wins over the fields";
+    ResearchState junk; ASSERT_TRUE(junk.FromText("milestone 3 1 T3-XXX-9 xyz\n")); EXPECT_EQ(junk.milestoneDone, (std::set<std::pair<int, int>>{ { 3, 1 } })) << "an unparseable id leaves the fields";
+    Research_Reset(); Research_SetTeamText(6, text); EXPECT_EQ(Research_TeamText(6), text);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
 TEST(Research, StartSightAndTheJoinRule) {

@@ -3,6 +3,7 @@
 // frictionless bed: the front runs at 2 sqrt(g h0), the depth at the dam is 4/9 h0 and the discharge (8/27) sqrt(g) h0^1.5
 // per metre of width. Measured in the first 3 s (the wave reflected off the reservoir's back reaches the dam at ~4.5 s).
 // PASS (as the flag): the reservoir filled over 1.5 m and the mean front speed to 10 m is 0.4-1.3 of theory.
+// fluid/dam-break-cpu (#747): the twin on the CPU kernel (FLUID_CPU=1), generous bounds (5 m within 1.0 s, 10 m within 2.5 s).
 #include "scenario.h"
 #include "fluid.h"
 #include "waterfield.h"
@@ -34,7 +35,7 @@ struct State {
 } S;
 }
 
-SCENARIO("fluid/dam-break") {
+static void Build(ScenarioDef& s, bool cpu) {
     s.tags = { "fluid", "water", "physics-reference" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
@@ -89,7 +90,7 @@ SCENARIO("fluid/dam-break") {
         c.metric("past the wall before the break", beyond, "m^3");
         return true;
     });
-    s.step("flow", 10.0, [](ScenarioCtx& c) {
+    s.step("flow", 10.0, [cpu](ScenarioCtx& c) {
         S.camera(c);
         const double t = c.t;
         const float dist[3] = { 5.0f, 10.0f, 20.0f };
@@ -111,10 +112,20 @@ SCENARIO("fluid/dam-break") {
         c.metric("depth at the dam / theory", S.depthDam / std::max(dTheory, 0.01f), "", false);
         c.metric("discharge / theory", S.qDam / std::max(qTheory, 0.01f), "", false);
         c.metric("discharge by volume / theory", (S.vol2 - S.vol1) / std::max(qTheory, 0.01f), "", false);
-        // The legacy verdict: h0 > 1.5, the front reached 10 m, its mean speed 0.4-1.3 of theory.
-        c.gt("reservoir depth (m)", S.h0, 1.5);
-        c.check("front reached 10 m", S.front[1] > 0.0);
-        c.between("front speed / theory", speed / ct, 0.4, 1.3);
+        if (cpu) {
+            // (#747) CPU twin: generous bounds - the front reaches 5 m within 1.0 s and 10 m within 2.5 s of sim
+            // time (theory 2 sqrt(g h0): 0.56 / 1.13 s); a CPU speed regression fails here.
+            c.check("front reached 5 m within 1.0 s", S.front[0] > 0.0 && S.front[0] <= 1.0);
+            c.check("front reached 10 m within 2.5 s", S.front[1] > 0.0 && S.front[1] <= 2.5);
+        } else {
+            // The legacy verdict: h0 > 1.5, the front reached 10 m, its mean speed 0.4-1.3 of theory.
+            c.gt("reservoir depth (m)", S.h0, 1.5);
+            c.check("front reached 10 m", S.front[1] > 0.0);
+            c.between("front speed / theory", speed / ct, 0.4, 1.3);
+        }
         return true;
     });
 }
+
+SCENARIO("fluid/dam-break") { Build(s, false); }
+SCENARIO("fluid/dam-break-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s, true); }

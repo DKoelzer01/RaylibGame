@@ -15,6 +15,7 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,11 +24,13 @@
 #include "conduit.h" // ConduitRun (#1735 belts)
 #include "dvec3.h"
 #include "microcell.h" // MicroCell (#3405 microblocks)
+#include "plotfar.h" // (#3564 B) FarTileCache, FarCell and FarFrame: the plot's far LOD
 #include "voxel.h" // Int3
 
 class Planetoid;
 class PlanetField;
 struct RenderContext;
+struct Frustum;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
 struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
 struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
@@ -86,6 +89,9 @@ enum class PartType : uint8_t {
     TransmutationChamberLv, TransmutationChamberMv,                  // (#2392 P9) the circle's powered successors: 75% / 85% of the aspect points, no burden (transmute.txt chamber_lv / chamber_mv)
     Hatch,                                                           // (#1275) a station door, 1 m square: shut it seals the room's air, open it is walked through (Part::material bit 0 = open)
     Airlock,                                                         // (#1275) a hatch that will not open while another airlock within 3 m is open: two of them 1 m apart make a lock
+    Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
+    Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
+    ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -95,6 +101,10 @@ constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
 inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
+// (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
+inline bool IsContraptionDrive(PartType t) { return t == PartType::Piston; }
+// (#3004) the pumps that push water into pipes: Alchemy_Update refuses an essence run on one, Waterworks_Update flood-fills it.
+inline bool IsWaterPump(PartType t) { return t == PartType::WaterPump || t == PartType::HandPump || t == PartType::RotaryPump; }
 // (#1269) drawn turning by the rotation models, not in the plot's static mesh (its cell still collides and is hit)
 inline bool IsSpinningPart(PartType t) { return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::HandCrank || t == PartType::WaterWheel || t == PartType::Windmill; }
 // (#2452) Set by the game: true when an art model (.glb, models.txt "part:<save name>") draws this part type, so the
@@ -144,7 +154,10 @@ struct Part {
     Int3 origin;        // plot cell of the part's origin cell
     uint8_t orient;     // 0..23
     uint8_t material = 0; // shapes: BuildMaterial index
+    uint8_t tint = 0; // (#3726) per-part tint; 0 = none
 };
+static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
+float PartTintFactor(uint8_t tint);
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -166,6 +179,7 @@ struct CellShape {
     int planes = 0;
     Vector3 n[2];
     float d[2];
+    bool unioned = false; // (#3727) true: the solid is the cube cut by the UNION of the half-spaces, not their intersection
 };
 
 // (#3405) The bits (1/16 cell) of a cell that a part's shape fills: bit (x,y,z)'s centre ((x+.5)/16 ...) is solid.
@@ -177,10 +191,18 @@ struct MicroEdit { Int3 lo, hi; uint8_t material = 0; bool add = true; int onlyM
 struct MicroResult { bool ok = true; int added = 0, skipped = 0; std::vector<std::pair<uint8_t,int>> removed; bool changed = false; };
 constexpr int kMicroEditMax = 64; // bits per axis in one edit
 
+// (#3652) Section change ring: readers (fluid sync now; far tiles and grass later) follow which sections changed since
+// their own cursor. Runtime only: never saved, never sent. Main thread only.
+constexpr size_t kSectionRingCapacity = 1024; // entries held; the oldest is overwritten
+struct SectionChange { uint32_t plotVersion = 0; Int3 key{ 0, 0, 0 }; };
+struct SectionCursor { uint32_t seen = 0; }; // plot version the reader last saw; 0 = fresh reader: everything (reads lost)
+struct SectionRead { size_t delivered = 0; bool lost = false; };
+
 class Plot {
 public:
     uint32_t id = 0;
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
+    uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
     Vector3 east, up, north;            // body-local unit axes: plot x, y, z
 
@@ -201,17 +223,21 @@ public:
     void microBoxProbes(const NetMicro& m, const NetMicroBox& b, Vector3 out[9]) const;
     bool microBlocks(Int3 cell, const CellShape& s) const; // any bit of the cell inside the shape
     std::unordered_set<Int3> microDirty; // (#3405) sections whose micro mesh must be rebuilt (section keys)
+    std::unordered_set<Int3> farSkipTiles; // (#3564 B) tile keys whose sections skip the opaque draw this frame; PlotSet::farUpdate fills it
     bool microAllDirty = true;           // a fresh or loaded plot: the first draw marks every section holding bits
     void markMicroDirty(Int3 cell); // (#3405) the cell's section, and the neighbours' when it sits on a section face
     bool microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& out) const; // (#3405) main thread: the section's mesh input
     // (#3405 M12) The open share (0..1) of the sky above a micro cell: the same rays buildSection probes a part face with,
     // from the cell's centre, so bits under a roof read dim. Cached per cell; markDirty drops the entries a part edit shades.
-    mutable std::unordered_map<Int3, float> microSkyCache;
+    mutable std::unordered_map<uint64_t, std::unordered_map<int, float>> microSkyCache; // (#3564) sky probes per (x,z) column: SkyColKey(x,z) -> (y -> share)
+    mutable uint64_t microSkyVisitCount = 0; // (#3564) entries markDirty visited: the tests read it
     mutable int microProbeCount = 0; // probes made since the plot was made: the cache's hit rate, and what the tests read
     float microCellSky(Int3 cell) const; // main thread only
     // (#1735 PR 3) thin belts: conduit runs of kind Belt (slot coordinates, ids unique in the plot; saved). The factory moves
     // items along them; addBelt / removeBelt bump the version so it resyncs. Placement rules are the placer's (Conduit_CheckPlace).
+    // (#3812) Tube runs are placed here too, through addRun.
     std::vector<ConduitRun> belts;
+    int addRun(ConduitRun run);           // Belt or Tube; next free id, 0 if invalid
     int addBelt(ConduitRun run);        // gives it the next free id; returns it, or 0 when the run is not a valid belt
     bool removeBelt(int id);
 
@@ -242,10 +268,39 @@ public:
     bool retype(int partIndex, PartType t);
     int partAt(Int3 cell) const;
     int partCount() const { return livePartCount; }
+    int sectionCount() const;      // (#3564) sections the plot has (built or not)
+    int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
+    int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
+    void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+
+    // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
+    // has no section under the key. Main-thread readers.
+    const std::vector<Int3>* sectionCells(Int3 key) const;
+
+    // (#3652) Calls visit(Int3 key) once per distinct section changed since c.seen (entries with plotVersion > c.seen),
+    // then sets c.seen = version. lost = true, nothing visited, when c.seen is 0, below ringFloor, or older than the
+    // oldest entry the ring still holds: the reader must treat everything as changed once.
+    template <class F>
+    SectionRead readSections(SectionCursor& c, F&& visit) const {
+        SectionRead out;
+        if (c.seen == 0 || c.seen < ringFloor) { out.lost = true; c.seen = version; return out; }
+        if (ringCount > kSectionRingCapacity) { // wrapped: a cursor older than the oldest entry held lost everything
+            const SectionChange& oldest = sectionRing[(size_t)((ringCount - kSectionRingCapacity) % kSectionRingCapacity)];
+            if (c.seen < oldest.plotVersion) { out.lost = true; c.seen = version; return out; }
+        }
+        std::unordered_set<Int3> done;
+        for (const SectionChange& e : sectionRing)
+            if (e.plotVersion > c.seen && done.insert(e.key).second) { visit(e.key); ++out.delivered; }
+        c.seen = version;
+        return out;
+    }
 
     // Rendering (main thread): section meshes rebuilt lazily when dirty.
     // (#3405) The micro LOD for a view distance in metres: 0 the near mesh, 1 the far one, 2 none.
     static int MicroLodFor(float distM);
+    // (#3564) The section LOD for a view distance in metres: 0 the patterned mesh, 1 the shader's solid-colour switch.
+    static int SectionLodFor(float distM);
     void draw(const Planetoid& body, const RenderContext& ctx, Shader shader);
     void drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth);
     int meshTriangles() const; // (#2451) triangles in the built section meshes (the art inventory)
@@ -282,15 +337,27 @@ public:
     // body, so a step's cost grew with the plot count (54 meteorite plots tripled the player's step, #2691).
     Int3 cellMin() const { return boxMin; }
     Int3 cellMax() const { return boxMax; }
+    // (#3564) The sphere over every occupied and micro cell, in plot metres; false when the plot holds none.
+    bool bounds(Vector3& centre, float& radius) const;
 
 private:
     Int3 boxMin{ 1, 1, 1 }, boxMax{ 0, 0, 0 };
+    // (#3564) per-axis occupied-coord counts: the box bound of an axis is the map's first / last key, so remove()
+    // shrinks the box in O(log n) per cell instead of walking every cell (rebuildBox).
+    std::map<int, int> axisX, axisY, axisZ;
     void growBox(Int3 c);
+    void shrinkBox(Int3 c); // (#3564) the incremental counterpart of growBox, called per removed cell
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = true; }; // glass: the section's glass cells, drawn in the translucent queue (#2581)
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; uint32_t version = 0; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
     std::unordered_map<Int3, Section> sections;
+    std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
+    std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
+    uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
+    uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
+    void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
     int livePartCount = 0;
     void markDirty(Int3 cell);
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
@@ -322,10 +389,26 @@ public:
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f) const;
+    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
     bool load(FILE* f);
+    void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
     uint32_t nextId = 1;
+    std::shared_ptr<FarTileCache> far; // (#3564 B) lazy, like Plot::microJobs
+    struct FarJobState; // add PlotSet::FarJobState
+    std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
+
+// (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+PlotStats& Plot_Stats();
+
+// (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
+// passes run per section. A null frustum culls nothing.
+Vector3 PlotSectionCentre(Int3 key);
+constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
+bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
+
+bool PartsProbe_On(); // (#3564)
 
 #endif

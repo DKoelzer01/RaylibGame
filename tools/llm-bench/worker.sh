@@ -51,6 +51,23 @@ model_rules() {
   printf '%s\n' "$r" | tr -d '\r' | sed -n '/<!-- model-rules:start -->/,/<!-- model-rules:end -->/p' | sed '1d;$d'
 }
 
+# (#3943) true when every editable file of the job is under docs/ (empty list: no): such a job gets no rules block.
+docs_only() {  # <job.json>
+  local f
+  f=$(jq -r '.files[]' "$1" 2>/dev/null)
+  [ -n "$f" ] && ! echo "$f" | grep -qvE '^docs/'
+}
+
+job_kind() {  # <test_cmd>: build KIND for a job (#4612); mixed when it runs both $TESTS and a scenario (as batch_check
+  # always did: a mixed command needs the game binary too), else unit / scenario / game / plain
+  local tc=$1
+  if echo "$tc" | grep -q 'TESTS' && echo "$tc" | grep -q -- '--scenario'; then echo mixed
+  elif echo "$tc" | grep -q 'TESTS'; then echo unit
+  elif echo "$tc" | grep -q -- '--scenario'; then echo scenario
+  elif echo "$tc" | grep -q 'GAME'; then echo game
+  else echo plain; fi
+}
+
 WARM_REFS="staging ladder"   # the shared branches with their own build folder (out-<ref>), kept warm while idle
 build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branch the commit is fewest commits ahead of
   local r best="" n bestn=
@@ -129,7 +146,10 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   b=$(jq -r '.batch // empty' "$jd/job.json")
   if { [ -n "$b" ] && batch_running "$b"; } || ! mkdir "$jd/.claim" 2>/dev/null; then flock -u 9; continue; fi
   status "$id" running "started (lane $LANE)"; flock -u 9
-  job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"; rm -rf "$T"; mkdir -p "$T"
+  job="$jd/job.json"; tid="job-$id"; T="$B/tasks/$tid"
+  # (#4061) keep each attempt's spec.md and task.json in the job folder: $T is recreated on every run
+  if [ -f "$T/spec.md" ]; then n=$(( $(ls -d "$jd/attempts"/*/ 2>/dev/null | wc -l) + 1 )); mkdir -p "$jd/attempts/$n"; cp "$T/spec.md" "$jd/attempts/$n/spec.md"; [ -f "$T/task.json" ] && cp "$T/task.json" "$jd/attempts/$n/task.json"; fi
+  rm -rf "$T"; mkdir -p "$T"
   base_ref=$(jq -r .base "$job")
   # a branch or a commit on GitHub (GitHub serves any commit by its hash). (#2214) The commit is pinned in job.json
   # (base_sha) the first time, by the MCP at submission or here, so a re-run uses the same base, not a moved branch tip.
@@ -176,15 +196,17 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   key=$( [ -n "$BD" ] && cat "$BD/key" 2>/dev/null ); [ -n "$key" ] || key=$(build_key "$base_ref" "$sha")
   [ -n "$BD" ] && echo "$key" > "$BD/key"
   # unit: runs $TESTS; scenario: runs $GAME --scenario (the verdict is read from results.json); game: other $GAME runs;
-  # plain: anything else (scripts, static checks), no game build
+  # plain: anything else (scripts, static checks), no game build; mixed: $TESTS and --scenario in one command (#4612)
   tc=$(jq -r .test_cmd "$job")
-  if echo "$tc" | grep -q 'TESTS'; then kind=unit
-  elif echo "$tc" | grep -q -- '--scenario'; then kind=scenario
-  elif echo "$tc" | grep -q 'GAME'; then kind=game
-  else kind=plain; fi
+  kind=$(job_kind "$tc")
   jq --arg sha "$sha" --arg kind "$kind" '{id: ("job-" + .id), base: $sha, kind: $kind, difficulty: "job", subject: .name,
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
-  { jq -r .spec "$job"; echo; model_rules; } > "$T/spec.md"
+  if docs_only "$job"; then
+    jq -r .spec "$job" > "$T/spec.md"   # (#3943) docs-only job: no rules block in the prompt
+  else
+    # (#4061) model_rules strips the marker lines; re-wrap the block so mini_agent's rules_block() can find it for the invariants hash
+    { jq -r .spec "$job"; echo; echo '<!-- model-rules:start -->'; model_rules; echo '<!-- model-rules:end -->'; } > "$T/spec.md"
+  fi
   : > "$T/test.patch"; : > "$T/ref.patch"
   mf=$( [ "$(jq -r '.must_fail // false' "$job")" = true ] && echo 1 || echo 0 )
   MUST_FAIL=$mf BUILD_KEY=$key CTX_CHARS=80000 timeout 3600 "$B/run.sh" "$tid" job > "$jd/run.log" 2>&1
@@ -225,11 +247,17 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
     git -C "$W" bundle create -q "$PUB/batch-$batch.bundle" "batch-$batch" "^$(cat "$BD/base")"
     rm -f "$BD/check.json"   # the batch changed: its combined check is due again
   elif [ -n "$BD" ]; then echo "$id $s" >> "$BD/left_out"; fi
+  # (#4061) the commit this job produced and whether it landed, so a dataset builder need not match patch-ids
+  commit=""; landed=""
+  [ -n "$bundle" ] && commit=$(git -C "$W" rev-parse "job-$id" 2>/dev/null || true)
+  if [ -n "$BD" ]; then if [ "$s" = tests_pass ] && [ -n "$bundle" ]; then landed=true; echo "$id $commit" >> "$BD/landed"; else landed=false; fi; fi
   test_tail=$(tail -25 "$R/test-last.log" 2>/dev/null; grep -E 'error' "$R/build-last.log" 2>/dev/null | head -10)
-  jq -n --arg id "$id" --arg s "$s" --argjson row "$row" --arg base "$sha" --arg bundle "$bundle" --arg patch "$URL/$id.patch" \
+  jq -n --arg id "$id" --arg s "$s" --argjson row "$row" --arg base "$sha" --arg bundle "$bundle" --arg patch "$URL/$id.patch" --arg commit "$commit" --arg landed "$landed" \
      --arg batch "$batch" \
      --rawfile diff <(head -250 "$R/model.diff") --arg tail "$test_tail" --rawfile agent <(cat "$R/agent.json" 2>/dev/null || echo '{}') \
-     '{id: $id, status: $s, base: $base, rounds: $row.rounds, steps: $row.steps, wall_s: $row.wall_s,
+     '{id: $id, status: $s, base: $base, commit: (if $commit == "" then null else $commit end),
+       landed: (if $landed == "" then null else ($landed == "true") end),
+       rounds: $row.rounds, steps: $row.steps, wall_s: $row.wall_s,
        lines_changed: $row.lines_changed, out_of_scope: $row.scope_violations, new_warnings: $row.new_warnings,
        debug_lines: $row.debug_lines,
        fails_on_base: ({"0": "yes: the new tests fail without the fix", "10": "build only: the tests need code the fix adds (check they assert the behaviour)",

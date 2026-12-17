@@ -32,23 +32,23 @@ inline void LlmKt_CheckKernel(LlmDotKernelFn fn, uint32_t quant) {
                 if (quant == 8) {
                     // Q8_0: bytes 0-1
                     lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                    uint16_t v = static_cast<uint16_t>(0x2000 + (static_cast<uint8_t>(lcg >> 56) % 0x400));
+                    uint16_t v = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
                     w[0] = static_cast<uint8_t>(v & 0xFF);
                     w[1] = static_cast<uint8_t>(v >> 8);
                 } else if (quant == 14) {
                     // Q6_K: bytes 208-209
                     lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                    uint16_t v = static_cast<uint16_t>(0x2000 + (static_cast<uint8_t>(lcg >> 56) % 0x400));
+                    uint16_t v = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
                     w[208] = static_cast<uint8_t>(v & 0xFF);
                     w[209] = static_cast<uint8_t>(v >> 8);
                 } else {
                     // Q4_K: bytes 0-1 (d) and 2-3 (dmin)
                     lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                    uint16_t v1 = static_cast<uint16_t>(0x2000 + (static_cast<uint8_t>(lcg >> 56) % 0x400));
+                    uint16_t v1 = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
                     w[0] = static_cast<uint8_t>(v1 & 0xFF);
                     w[1] = static_cast<uint8_t>(v1 >> 8);
                     lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
-                    uint16_t v2 = static_cast<uint16_t>(0x2000 + (static_cast<uint8_t>(lcg >> 56) % 0x400));
+                    uint16_t v2 = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
                     w[2] = static_cast<uint8_t>(v2 & 0xFF);
                     w[3] = static_cast<uint8_t>(v2 >> 8);
                 }

@@ -12,7 +12,7 @@ std::string Tok_SanitizeUtf8(const std::string& s) {
     return out;
 }
 
-void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<size_t, size_t>>* pieces) {
+void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<size_t, size_t>>* pieces, bool digitGroups) {
     pieces->clear();
 
     std::vector<size_t> off;
@@ -79,7 +79,11 @@ void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<siz
         }
         // 3 N(cp[i])
         if (!done && Uni_IsNumber(cp[i])) {
-            e = i + 1;
+            size_t e2 = i + 1;
+            if (digitGroups) {
+                while (e2 < n && e2 - i < 3 && Uni_IsNumber(cp[e2])) e2++;
+            }
+            e = e2;
             done = true;
         }
 
@@ -136,9 +140,9 @@ void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<siz
 #include <gtest/gtest.h>
 #include <sstream>
 
-static std::vector<std::string> Split(const std::string& str, bool marks) {
+static std::vector<std::string> Split(const std::string& str, bool marks, bool digitGroups = false) {
     std::vector<std::pair<size_t, size_t>> pieces;
-    Tok_PreSplit(str, marks, &pieces);
+    Tok_PreSplit(str, marks, &pieces, digitGroups);
     
     std::vector<std::string> result;
     std::string concat;
@@ -194,6 +198,15 @@ TEST(TokPre, Edge) {
     // Emoji
     std::string emoji = "\xF0\x9F\x98\x80" "\xF0\x9F\x98\x80";
     EXPECT_EQ(Split(emoji, false), (std::vector<std::string>{emoji}));
+}
+
+TEST(TokPre, DbrxDigitGroups) {
+    EXPECT_EQ(Split("1234567", false, true), (std::vector<std::string>{"123", "456", "7"}));
+    EXPECT_EQ(Split("1234", false, true), (std::vector<std::string>{"123", "4"}));
+    EXPECT_EQ(Split("abc123def", false, true), (std::vector<std::string>{"abc", "123", "def"}));
+    EXPECT_EQ(Split("a 12 345", false, true), (std::vector<std::string>{"a", " ", "12", " ", "345"}));
+    // Without digitGroups the qwen2 rule is unchanged: every digit is its own piece.
+    EXPECT_EQ(Split("1234567", false), (std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7"}));
 }
 
 TEST(TokPre, Sanitize) {

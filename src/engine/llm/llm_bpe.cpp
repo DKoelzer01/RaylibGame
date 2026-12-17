@@ -34,7 +34,7 @@ static void Tok_EncodePlainSegment(const LlmTokenizer& t, const std::string& seg
     
     // Pre-split into pieces.
     std::vector<std::pair<size_t, size_t>> pieces;
-    Tok_PreSplit(segment, t.marks, &pieces);
+    Tok_PreSplit(segment, t.marks, &pieces, t.digitGroups);
     
     for (auto& piece : pieces) {
         size_t start = piece.first;

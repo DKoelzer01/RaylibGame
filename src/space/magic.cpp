@@ -70,7 +70,7 @@ namespace {
     }
 }
 
-bool Magic_Enabled() { static const bool on = EnvFlag("RAYLIBGAME_MAGIC"); return on; }
+bool Magic_Enabled() { return EnvFlagOr("RAYLIBGAME_MAGIC", true); } // (#3792) on by default; RAYLIBGAME_MAGIC=0 (or "false"/"off") turns it off
 
 const ManaField* Magic_Field(Scene& world) {
     if (!Magic_Enabled()) return nullptr;
@@ -322,5 +322,33 @@ TEST(Magic, LeyGroundGlowIsFaintByDayAndBrightAtNight) {
     EXPECT_NEAR(Magic_LeyGroundGlow(-0.8f), 0.30f, 1e-4f) << "at night";
     float last = Magic_LeyGroundGlow(1.0f);
     for (float up = 1.0f; up >= -1.0f; up -= 0.01f) { const float g = Magic_LeyGroundGlow(up); EXPECT_GE(g, last - 1e-6f) << up; last = g; }
+}
+
+// _putenv_s is the native MSVC name; setenv/unsetenv come from <stdlib.h> on POSIX.
+static void SetMagicEnv(const char* v) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", v);
+#else
+    setenv("RAYLIBGAME_MAGIC", v, 1);
+#endif
+}
+static void UnsetMagicEnv() {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", "");
+#else
+    unsetenv("RAYLIBGAME_MAGIC");
+#endif
+}
+
+TEST(Magic, OnByDefaultAndOffWithEnvSwitch) { // (#3792) magic is on unless RAYLIBGAME_MAGIC says off
+    UnsetMagicEnv();
+    EXPECT_TRUE(Magic_Enabled()) << "unset: on by default (#3792)";
+    SetMagicEnv("1");
+    EXPECT_TRUE(Magic_Enabled());
+    SetMagicEnv("0");
+    EXPECT_FALSE(Magic_Enabled()) << "\"0\": explicit off";
+    SetMagicEnv("off");
+    EXPECT_FALSE(Magic_Enabled()) << "\"off\": explicit off";
+    UnsetMagicEnv(); // leave the env as found
 }
 #endif

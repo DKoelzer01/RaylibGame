@@ -28,6 +28,7 @@ enum class Act : int {
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
     Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
     SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
+    Ability, // (#3433) ' (apostrophe): the held weapon family's bound ability
     Count
 };
 

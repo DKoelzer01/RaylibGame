@@ -14,7 +14,7 @@ status: reviewed
 ---
 **Terrain promises water:**
 - Every terrain edit calls `Fluid::OnTerrainEdit(body, localCentre, radius, adds)` from `ApplyTerrainEdits`
-  (world.cpp), with `adds = !carve && strength > 0`. A new edit path that skips it leaves water standing in rock or a
+  (world.cpp), with `adds = !carve && strength > 0`, but for a large batch only for every max(1, count/64)-th edit (every edit under 128 edits; about 64-127 calls above that; unverified against staging, proposal #3). Do not assume a call per stroke. A new edit path that skips it leaves water standing in rock or a
   dry hole beside a river.
 - `PlanetField::waterSourceAt(dir)` and `seaLevelRadius()` are pure and safe on workers (Classify runs in parallel).
 - The planet field and its edit list can be snapshotted per tick (`refs`: the edit list is copied on write).
