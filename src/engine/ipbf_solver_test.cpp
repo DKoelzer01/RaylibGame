@@ -1354,6 +1354,46 @@ TEST(IpbfRestMatrix, BoilStudy) {
                         r.vWin < 0.05f && r.comp < 0.2f ? " REST" : "");
         }
 }
+// (pass 3) Report only: where the last second's fastest particles are in a settled pool (the outliers the max gate sees).
+TEST(IpbfRestMatrix, OutlierStudy) {
+    JobSystem js4(4);
+    SolverConfig e;
+    e.epsRateUp = 1.f / 30; e.epsRateDown = 1.f / 120; e.epsV0 = 0.4f; e.epsV1 = 1.f; e.calmInit = true; e.blendRateDown = 1.f / 240;
+    SolverConfig pre;
+    ApplyDampingTrio(pre);
+    pre.blendRate = 0.f;
+    struct V { const char* what; SolverConfig c; int nx, ny, d; };
+    const V vs[] = { { "E dn 1/240", e, 10, 10, 5 }, { "E dn 1/240", e, 13, 13, 3 }, { "preset", pre, 10, 10, 5 } };
+    for (const V& v : vs) {
+        Solver s(Tank(v.nx, v.ny, v.d + 1), v.c);
+        s.setJobs(&js4);
+        Fill(s, 0, (float)v.nx, 0, (float)v.ny, 0, (float)v.d);
+        int lines = 0, over = 0, wall = 0, surf = 0, floor = 0;
+        for (int t = 1; t <= 480; ++t) {
+            s.step();
+            if (t <= 420) continue;
+            int f = 0;
+            int nOver = 0;
+            for (int i = 0; i < s.count(); ++i) {
+                const float a = dot(s.velocities()[i], s.velocities()[i]), b = dot(s.velocities()[f], s.velocities()[f]);
+                if (a > b) f = i;
+                nOver += a > 0.05f * 0.05f;
+            }
+            const Vec3 p = s.positions()[f], u = s.velocities()[f];
+            const float sp = std::sqrt(dot(u, u));
+            if (sp < 0.04f) continue;
+            ++over;
+            const float dw = std::min({ p.x, v.nx - p.x, p.y, v.ny - p.y });
+            wall += dw < 0.5f; floor += p.z < 0.5f; surf += p.z > v.d * 0.9f - 0.5f;
+            if (lines++ < 12)
+                std::printf("[ ipbf outlier ] %-10s %dx%dx%d step %d: %d over 5 cm/s, fastest %.4f m/s v (%+.3f %+.3f %+.3f) at (%.2f %.2f %.2f) "
+                            "wall dist %.2f rho/rho0 %.3f\n", v.what, v.nx, v.ny, v.d, t, nOver, sp, u.x, u.y, u.z, p.x, p.y, p.z, dw,
+                            s.density(f) / s.restDensity());
+        }
+        std::printf("[ ipbf outlier ] %-10s %dx%dx%d: %d of 60 steps with a particle over 4 cm/s: by a wall %d, floor %d, surface %d\n",
+                    v.what, v.nx, v.ny, v.d, over, wall, floor, surf);
+    }
+}
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 #endif // RAYLIBGAME_UNIT_TESTS
