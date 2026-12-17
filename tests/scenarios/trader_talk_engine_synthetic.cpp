@@ -5,6 +5,8 @@
 #include "ptllm.h"
 #include "llm.h"
 #include "llm/llm_convert.h"
+#include "llm/llm_adapter.h"
+#include "llm/llm_sha256.h"
 #include <string>
 #include <map>
 #include <vector>
@@ -72,6 +74,29 @@ static bool WriteEngineFixture(std::string* err) {
         *err = "cannot write models/trader_synth_engine.rbm";
         return false;
     }
+    return true;
+}
+
+// Adapter-phase fixture (#3104): swaps the patched ctx-2048 base for the unpatched Synth_Rbm(1)
+// (Synth_Rba's base_hash pins that file), writes models/trader.rba and a manifest "adapter" line,
+// then resets the engine cache. kind 0: real sha256; 1: wrong sha (64 '0'); 2: no rba file.
+static bool WriteAdapterFixture(int kind, std::string* err) {
+    std::vector<uint8_t> rbm;
+    if (!Synth_Rbm(1, &rbm, err)) return false;
+    std::remove("models/trader_synth_engine.rbm");
+    if (!PtLlm_WriteFile("models/trader_synth_engine.rbm", std::string((const char*)rbm.data(), rbm.size()))) { *err = "cannot write unpatched base"; return false; }
+    std::string line;
+    if (kind != 2) {
+        std::vector<uint8_t> rba;
+        if (!Synth_Rba(1, 2, &rba, err)) return false;
+        if (!PtLlm_WriteFile("models/trader.rba", std::string((const char*)rba.data(), rba.size()))) { *err = "cannot write models/trader.rba"; return false; }
+        line = "adapter trader.rba " + (kind == 0 ? Llm_Sha256Hex(rba.data(), rba.size()) : std::string(64, '0'));
+    } else {
+        std::remove("models/trader.rba");
+        line = "adapter trader.rba " + std::string(64, '0');
+    }
+    if (!PtLlm_WriteFile("models/manifest.txt", line)) { *err = "cannot write models/manifest.txt"; return false; }
+    LlmEngineResetForTests();
     return true;
 }
 
@@ -191,6 +216,8 @@ SCENARIO("trader/talk-engine-synthetic") {
 #endif
         }
         Trader_TalkSetDeadlineForTests(4.0);
+        std::remove("models/manifest.txt");
+        std::remove("models/trader.rba");
         std::remove("models/trader_synth_engine.rbm");
         if (g_modelsCreated) {
             std::error_code rmEc; // error_code overload: never throws (Windows w64devkit build)
