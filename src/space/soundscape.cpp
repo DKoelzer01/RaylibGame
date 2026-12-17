@@ -1,6 +1,7 @@
 #include "soundscape.h"
 
 #include "audio.h"
+#include "biomevariants.h"
 #include "player.h"
 #include "profiler.h"
 #include "scene.h"
@@ -42,6 +43,13 @@ bool Ambience_Parse(const std::string& text, AmbienceTable& t, std::string* erro
             else if (key == "@leaves") t.leaves = a;
             else if (key == "@wind") t.wind = a;
             else return fail("unknown layer (@rain, @leaves, @wind)");
+            continue;
+        }
+        if (key.find('.') != std::string::npos) { // (#1987) variant line: "forest.birch_grove day night volume"
+            if (!(ls >> a >> b >> vol)) return fail("expected: variant-key day night volume");
+            const int vid = BiomeVariants().find(key);
+            if (vid < 0) { const std::string msg = "unknown variant '" + key + "'"; return fail(msg.c_str()); }
+            t.variant.push_back({ vid, (int)BiomeVariants().defs[vid].type, a, b, std::clamp(vol, 0.0f, 2.0f) });
             continue;
         }
         int b0 = -1;
@@ -251,6 +259,22 @@ TEST(Soundscape, ShippedTableParsesAndNamesEveryBiome) {
     EXPECT_FALSE(Ambience_Parse("forest bed_a\n", bad, &err));
     EXPECT_FALSE(Ambience_Parse("narnia a b 1\n", bad, &err));
     EXPECT_FALSE(Ambience_Parse("@thunder x\n", bad, &err));
+}
+
+TEST(Soundscape, VariantLineParsesAndRejectsUnknownKey) {
+    AmbienceTable t;
+    std::string err;
+    ASSERT_TRUE(Ambience_Parse("forest fday fnight 1\nforest.birch_grove bday bnight 0.7\n", t, &err)) << err;
+    ASSERT_EQ(t.variant.size(), 1u);
+    EXPECT_EQ(t.variant[0].variant, BiomeVariants().find("forest.birch_grove"));
+    EXPECT_EQ(t.variant[0].type, (int)Biome::Forest);
+    EXPECT_EQ(t.variant[0].day, "bday");
+    EXPECT_EQ(t.variant[0].night, "bnight");
+    EXPECT_FLOAT_EQ(t.variant[0].volume, 0.7f);
+    AmbienceTable bad;
+    EXPECT_TRUE(Ambience_Parse("forest.birch_grove a b 1\n", bad, &err)) << err;
+    EXPECT_FALSE(Ambience_Parse("forest.nothere a b 1\n", bad, &err)); // unknown variant key
+    EXPECT_FALSE(Ambience_Parse("forest.birch_grove a\n", bad, &err)); // missing day night volume
 }
 
 TEST(Soundscape, DayNightUndergroundAndVacuum) {

@@ -18,6 +18,8 @@ class Scene;
 struct AmbienceTable {
     struct Bed { std::string day, night; float volume = 0.0f; };
     Bed biome[(int)Biome::Count];
+    struct VariantBed { int variant = -1; int type = 0; std::string day, night; float volume = 0.0f; }; // (#1987)
+    std::vector<VariantBed> variant; // one per "variant-key day night volume" line, in file order
     std::string rain = "bed_rain", leaves = "bed_rain_leaves", wind = "wind";
 };
 // Parses ambience.txt; false (and the line in `error`) on a malformed line. Unknown biomes are errors too.
