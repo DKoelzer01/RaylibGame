@@ -380,13 +380,6 @@ namespace {
         });
         add("dig 90 stone (any rock, #587)", [] { return DigFor("any_stone", 90, 5.0f); });
         add("dig 44 clay (#206: found, not crafted); craft a crucible mould and a campfire", [] { return DigClay(44) && Craft("crucible_mold", 1) && Craft("campfire", 1); });
-        add("place the campfire and fire the crucible", [] {
-            static bool started = false;
-            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
-            static bool fed = false;
-            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "any_log", 1); }
-            return Collect("campfire", "fired_crucible", 1);
-        });
         // Tier 1: eat; a kiln; ores; ingots; bronze.
         add("harvest bushes for berries and eat them", [] {
             while (inventory.count("berries") < 1) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
@@ -444,6 +437,14 @@ namespace {
         });
         // Tier 2 (#1271): charcoal, a bloomery, ingots at the anvil; a windmill turns a press.
         add("mine 33 coal for the campfire charcoal", [] { return MineOre("coal", 33); });
+        // (#4678) fired after the coal is mined, with coal as the fuel: a leftover log in the fuel slot would refuse the charcoal step's coal
+        add("place the campfire and fire the crucible", [] {
+            static bool started = false;
+            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
+            static bool fed = false;
+            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "coal", 1); }
+            return Collect("campfire", "fired_crucible", 1);
+        });
         add("burn 198 logs into charcoal in the campfire (coal under them)", [] {
             static bool fed = false;
             if (!fed) { fed = true; Give("campfire", "coal", 30); Give("campfire", "any_log", 198); }
