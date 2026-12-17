@@ -85,9 +85,10 @@ Ipbf::ContactGapStats CellGaps(const swe::Cells& cells, const Ipbf::Heightfield&
 }
 
 void NoteGap(ScenarioCtx& c, const char* what, const Ipbf::ContactGapStats& g) {
-    c.note(TextFormat("%s: %d columns, |gap| median %.3f p95 %.3f max %.3f m (%.2f / %.2f spacings of %.2f m; %.2f / %.2f of "
-                      "0.25 m)", what, g.columns, g.median, g.p95, g.max, g.median / 0.12f, g.p95 / 0.12f, 0.12f,
-                      g.median / 0.25f, g.p95 / 0.25f));
+    // Both spacings, labelled: 0.12 m is the report's reference spacing, Ipbf::kSpacing (0.25 m) the particle spacing
+    c.note(TextFormat("%s: %d columns, |gap| median %.3f p95 %.3f max %.3f m; over 0.12 m: %.2f / %.2f; over 0.25 m "
+                      "(Ipbf::kSpacing): %.2f / %.2f", what, g.columns, g.median, g.p95, g.max, g.median / 0.12f,
+                      g.p95 / 0.12f, g.median / Ipbf::kSpacing, g.p95 / Ipbf::kSpacing));
 }
 
 struct CSt {
@@ -187,6 +188,7 @@ void DefineContact(ScenarioDef& s, Spot sp, bool ipbf) {
         c.check("RAYLIBGAME_SWE_DEBUG is on", swedbg::Active());
         c.gt("contact columns reported", (double)g.columns, 0.0);
         c.gt("water reported", cov, 0.0);
+        c.check("gap p95 finite and under 2 m", std::isfinite((double)g.p95) && g.p95 < 2.0);
         if (ipbf) {
             swedbg::LoadParticles(nullptr, 0, 0, 0.f);
             C.solver.reset();
