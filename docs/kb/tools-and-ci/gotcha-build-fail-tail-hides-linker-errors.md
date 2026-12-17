@@ -7,6 +7,7 @@ topics: [code_worker, build_fail, linker, test_output_tail]
 sources: ["proposal #1670", "tools/llm-bench/worker.sh", "job 20261217-002356193-47fa"]
 paths: [tools/llm-bench/worker.sh]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-17 0d272892 lw23-kb-card-1670
 status: draft
 ---
