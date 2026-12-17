@@ -8,7 +8,7 @@ sources: [src/space/scenario.cpp:Finish, .github/workflows/selfhosted.yml, docs/
 paths: [src/space/scenario.cpp, .github/workflows/selfhosted.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-15 bc21a8c7 kb-bake-must-hit-fix-3893
 status: reviewed
 ---
 Read with `EnvFlag("RAYLIBGAME_BAKE_MUST_HIT")` in `scenario.cpp:Finish`. **Default: off.**
@@ -16,8 +16,8 @@ Read with `EnvFlag("RAYLIBGAME_BAKE_MUST_HIT")` in `scenario.cpp:Finish`. **Defa
 When on, a scenario that would PASS is turned into FAIL "unexpected cold bake: ..." if its start-up bake phase
 reported a cache MISS. A scenario with the tag `bakes` is exempt (it changes world generation on purpose).
 
-Who sets it: the GPU job sets `1` for the whole job. Its warm-up step (one planet scenario,
-`world/stones-per-biome`, #2294) runs first with `0`, so the bake is made once and every later scenario must load it.
+Who sets it: job-level `1` in the linux-gpu, linux-cpu and perf jobs of selfhosted.yml; linux-cpu and perf add a warm-up step first
+(`0`, one planet scenario, `world/stones-per-biome`); linux-gpu has no warm-up, its drawing step sets `0`.
 
 Why (#2434): a cache that silently stops matching makes every planet scenario bake again, about 25 minutes lost per
 part, and looks like slow scenarios. The stale shared bake cache (#2300) is the incident behind it.

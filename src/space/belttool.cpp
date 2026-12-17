@@ -162,7 +162,7 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
@@ -587,6 +587,7 @@ void BeltTool_DrawHUD() {
 // ---------------------------------------------------------------------------------------------
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "multiblock.h"
 
 TEST(BeltTool, RoutesStraightOrWithOneCorner) {
     EXPECT_TRUE(BeltTool_Route({ 0, 0, 0 }, { 0, 0, 0 }, true).empty());
@@ -817,6 +818,24 @@ TEST(BeltTool, TubeItemArmsTheToolEvenWithBeltModeOff) {
     EXPECT_TRUE(BeltTool_On());
     buildTool.active = false; buildTool.part = 0; buildTool.variant = 0; beltMode = true;
     BeltTool_ForgetWorld();
+}
+
+// (#3063) An energy hatch: a PowerIn port on each of its six faces, not the default item-side four.
+TEST(BeltTool, EnergyHatchDeclaresPowerPorts) {
+    PartType t = PartType::Count;
+    int material = -1;
+    ASSERT_TRUE(Multiblock_ItemPart("lv_energy_hatch", t, material)) << "the multiblock catalog names the hatch";
+    ASSERT_EQ(t, PartType::MbHatch);
+    Plot plot;
+    Part hatch;
+    hatch.type = PartType::MbHatch;
+    hatch.origin = Int3{ 0, 0, 0 };
+    hatch.orient = 0;
+    hatch.material = (uint8_t)material;
+    ASSERT_GE(plot.place(hatch), 0) << "a bare plot holds the one-cell hatch";
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    ASSERT_EQ(ports.size(), 6u) << "an energy hatch has a port on each of its six faces";
+    for (const ConduitPortAt& p : ports) EXPECT_EQ(p.kind, ConduitPortKind::PowerIn);
 }
 
 #endif
