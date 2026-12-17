@@ -1253,6 +1253,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
     struct Restore {
         const char* s;
         ~Restore() {
+            Trader_TalkSetDeadlineForTests(4.0);
 #ifdef _WIN32
             _chdir(s);
 #else
@@ -1264,6 +1265,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
             LlmEngineResetForTests();
         }
     } restore{saved};
+    Trader_TalkSetDeadlineForTests(30.0); // #3104: the 4.0 s production deadline would fail the talk with an empty reason before the engine thread settles
 #ifdef _WIN32
     ASSERT_EQ(_chdir(UnitTest::ScratchDir().c_str()), 0);
     _mkdir("models");
@@ -1281,7 +1283,13 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
     std::map<std::string, int64_t> items = { {"egg", 1} };
     TraderTalk t;
     Trader_TalkBegin(t, trader, "Hello", nullptr, &copper, &items);
-    for (int i = 0; i < 2000 && Trader_TalkBusy(t); ++i) Trader_TalkPump(t);
+    // #3104: the engine runs on a detached std::thread; on a slow runner the 2000-iteration loop
+    // ends after a few ms with state still Waiting, so pump on wall clock (cap 20 s < 30 s deadline).
+    const auto pumpEnd = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (Trader_TalkBusy(t) && std::chrono::steady_clock::now() < pumpEnd) {
+        Trader_TalkPump(t);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     EXPECT_EQ((int)t.state, (int)TraderTalkState::Failed);
     EXPECT_NE(t.reply.reason.find("engine:"), std::string::npos) << t.reply.reason;
 }
