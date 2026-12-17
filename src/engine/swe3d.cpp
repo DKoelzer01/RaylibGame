@@ -922,9 +922,11 @@ void Coupled::substepBox(int64_t dtUs) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
         // after the mass: the column's depth now includes what arrived
-        const int64_t mX = c.externalOutMomentum((int)e, 0), mY = c.externalOutMomentum((int)e, 1), out = c.externalOutUm((int)e);
-        if (c.config().seamMomentum && (mX != 0 || mY != 0 || out != 0))
-            g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
+        // (seamMomentum off: what arrives comes at rest, mixed in all the same; the A/B against momentum handed over)
+        const bool sm = c.config().seamMomentum;
+        const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
+        const int64_t out = c.externalOutUm((int)e);
+        if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
 }
 

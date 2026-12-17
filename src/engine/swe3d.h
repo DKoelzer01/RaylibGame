@@ -82,7 +82,8 @@
 //   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
 //   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
 //   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
-//   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B.
+//   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B (the
+//   water arrives at rest).
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
 //
 // Not in this milestone: air (an enclosed pocket below the water fills).
@@ -115,7 +116,8 @@ struct Config3 {
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
-    bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled)
+    bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
+                                 // off: it arrives at rest (an A/B)
     bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 
