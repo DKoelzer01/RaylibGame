@@ -298,3 +298,14 @@ SCENARIO("water/shallow-coverage-probe") {
     s.timeout = 120.0;
     AddProbeSteps(s, false);
 }
+
+// Drape off: the comparison variant for #4186, so kFilmLift applies and the drawn film sits at ck + (sh + max(fill, kFilmLift))/255
+// (openSurface, waterfield.cpp).
+SCENARIO("water/shallow-coverage-probe-drapeoff") {
+    s.tags = { "fluid", "water", "build" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_WATER_FILM_DRAPE", "0" } };
+    s.timeout = 120.0;
+    AddProbeSteps(s, true);
+}
