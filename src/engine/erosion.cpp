@@ -1264,6 +1264,7 @@ void PlanetErosion::routeFinal(int threads) {
                     if (need <= kBreach && steps < 400) {
                         t = h[o];
                         for (p = c; p >= 0 && !outlet[p] && h[p] > (t -= 1e-3f); p = recv[p]) { breachCut[p] += h[p] - t; h[p] = hf[p] = t; }
+                        LOG_DEBUG("ErosionBreach", "#4589 breach: cell %d cut %d cells (%.0f m) to the outlet under the %.0f m cap\n", o, steps, steps * side, kBreach); // (#4589) the length the measuring loop above traced: the cut loop re-traces the same path
                         hf[o] = h[o]; recv[o] = c;
                         heap.push(RadixHeap::Key(hf[o], o));
                         continue;
@@ -2289,6 +2290,29 @@ TEST(ErosionLakes, DryBasinFixtureStaysDryInBakeAndReference) {
     printf("ErosionLakes: dry basin: %d cells, %d filled, wet %.3f m\n", cells, filledInPit, wet);
     EXPECT_EQ(filledInPit, 0) << "bake filled the dry basin";
     EXPECT_LE(wet, 0.15f) << "reference lake in the fixture's basin";
+}
+
+// #4589: the fixture above (~5 m pit, under the 8 m cap) has its rim breached, so the bake logs the breach's
+// length in its own category: at debug level at least one ErosionBreach line must appear.
+TEST(ErosionLakes, BreachLogsItsLengthAtDebugLevel) {
+    const LogLevel was = Log_Level();
+    Log_SetLevel(LogLevel::Debug);
+    const int before = Log_LinesIn("ErosionBreach");
+    const float R = 3000.0f;
+    const ErosionParams p;
+    PlanetErosion b;
+    const Vector3 pit = Vector3Normalize(Vector3{ -0.72f, 0.42f, 0.55f });
+    const auto land = [&](Vector3 d, float) {
+        float h = 60.0f + 80.0f * ValueNoise(Vector3Scale(d, 18.0f), 3u)
+                 + 20.0f * ValueNoise(Vector3Scale(d, 3.0f), 9u);
+        h -= 500.0f * std::max(0.0f, -0.2f - d.y);
+        h -= 5.0f * std::max(0.0f, 1.0f - Vector3Distance(d, pit) / 0.08f);
+        return h;
+    };
+    b.build(land, R, 7u, p, 2);
+    Log_SetLevel(was);
+    ASSERT_TRUE(b.ready() && b.hasFlow());
+    EXPECT_GT(Log_LinesIn("ErosionBreach") - before, 0) << "no breach length logged at debug level (#4589)";
 }
 
 // #2526 step 5c: the bake's lakes stand at their spill height - the lowest ground on their rim - so a plain flood's
