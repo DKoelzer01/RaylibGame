@@ -1543,6 +1543,7 @@ void PlanetErosion::computeHash() {
     for (const Pond& pd : pondList) for (float v : { pd.dir.x, pd.dir.y, pd.dir.z, pd.r, pd.level, pd.depth }) { uint32_t b; memcpy(&b, &v, 4); hv = (hv ^ b) * 1099511628211ull; }
     for (uint8_t q : flow) hv = (hv ^ q) * 1099511628211ull; // #547
     for (int16_t q : cut) hv = (hv ^ (uint16_t)q) * 1099511628211ull; // #1989
+    for (const CliffBand& q : cliff) { hv = (hv ^ q.bed) * 1099511628211ull; hv = (hv ^ q.strength) * 1099511628211ull; } // #2527: the cliff field (#2300: a cache saved without it fails its own load)
     for (const auto& fc : filled) { uint32_t b; memcpy(&b, &fc.second, 4); hv = ((hv ^ (uint32_t)fc.first) * 1099511628211ull ^ b) * 1099511628211ull; }
     hashValue = hv;
 }
@@ -1619,6 +1620,14 @@ bool PlanetErosion::save(const std::string& path) const {
         std::vector<unsigned char> cr(cut.size() * 2);
         int16_t pv = 0;
         for (size_t k = 0; k < cut.size(); ++k) { const uint16_t dq = (uint16_t)(cut[k] - pv); pv = cut[k]; cr[k] = (unsigned char)(dq & 0xFF); cr[cut.size() + k] = (unsigned char)(dq >> 8); }
+        const int total = (int)cr.size();
+        fwrite(&total, sizeof(total), 1, f);
+        WritePieces(f, cr);
+    }
+    {   // ERO10 (#2527): the cliff-band field: the bed index delta (low byte then high), then the strengths, deflated in pieces
+        std::vector<unsigned char> cr(cliff.size() * 3);
+        int32_t pv = 0;
+        for (size_t k = 0; k < cliff.size(); ++k) { const uint32_t dq = (uint32_t)(cliff[k].bed - pv); pv = cliff[k].bed; cr[k] = (unsigned char)(dq & 0xFF); cr[cliff.size() + k] = (unsigned char)((dq >> 8) & 0xFF); cr[2 * cliff.size() + k] = cliff[k].strength; }
         const int total = (int)cr.size();
         fwrite(&total, sizeof(total), 1, f);
         WritePieces(f, cr);
@@ -1704,9 +1713,22 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
             for (size_t k = 0; k < m; ++k) { pv = (int16_t)(pv + (int16_t)(d[k] | (d[m + k] << 8))); ct[k] = pv; }
         }
     }
+    std::vector<CliffBand> cb;                     // ERO10 (#2527)
+    if (ok) {
+        int total = 0;
+        std::vector<unsigned char> d;
+        ok = fread(&total, sizeof(total), 1, f) == 1 && total >= 0 && (total == 0 || (size_t)total == 18 * (size_t)NF * NF) && ReadPieces(f, d, (size_t)total);
+        if (ok && total > 0) {
+            const size_t m = (size_t)total / 3;
+            cb.resize(m);
+            int32_t pv = 0;
+            for (size_t k = 0; k < m; ++k) { pv += (int32_t)((uint32_t)d[k] | ((uint32_t)d[m + k] << 8)); cb[k].bed = (uint16_t)pv; cb[k].strength = d[2 * m + k]; }
+        }
+        if (!ok) tLoadWhy = "the cliff band field";
+    }
     fclose(f);
     if (!ok) return fail(*tLoadWhy ? tLoadWhy : "the cut grid");
-    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct);
+    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct); cliff = std::move(cb);
     const size_t nc = (size_t)6 * N * N, fe2 = NF > 0 ? (size_t)NF + 2 * FM : 0, nfine = (size_t)6 * fe2 * fe2;
     size_t rawSize = 0;
     for (int len : rawLen) rawSize += (size_t)len;
@@ -1740,7 +1762,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     n = N; nf = NF; fm = FM; fe = (int)fe2; fineMetres = fmet; R = r; seed = s; paramsKey = key; heightScale = hs;
     pondList = std::move(pl);
     computeHash();
-    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
+    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
     return true;
 }
@@ -2084,6 +2106,31 @@ TEST(ErosionBake, CliffBandMarkedOnSteepHardBeds) {
     EXPECT_GT(channels, 0);
     PlanetErosion c; // deterministic: the same bake gives the same field (#605)
     c.build(height, R, 5u, p, 2, strata);
+    for (int g = 0; g < b.flowCells(); ++g) {
+        const auto q = b.bandAt(b.flowDir(g)), r = c.bandAt(c.flowDir(g));
+        ASSERT_EQ((int)q.bed, (int)r.bed);
+        ASSERT_EQ((int)q.strength, (int)r.strength);
+    }
+}
+
+TEST(ErosionBake, CliffBandCacheRoundTrip) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; };
+    auto height = [](Vector3 d, float) {
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    const std::string path = ::testing::TempDir() + "test-2527.erosion";
+    ASSERT_TRUE(b.save(path));
+    PlanetErosion c;
+    ASSERT_TRUE(c.load(path, R, 5u, ErosionParamsKey(p))) << ErosionCacheRejectReason();
+    std::remove(path.c_str());
+    EXPECT_EQ(c.hash(), b.hash()); // the hash covers the field (#2300)
     for (int g = 0; g < b.flowCells(); ++g) {
         const auto q = b.bandAt(b.flowDir(g)), r = c.bandAt(c.flowDir(g));
         ASSERT_EQ((int)q.bed, (int)r.bed);
