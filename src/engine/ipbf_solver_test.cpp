@@ -33,6 +33,14 @@ Domain Tank(int nx, int ny, int nz) { Domain d; d.nx = nx; d.ny = ny; d.nz = nz;
 
 // (defaults, #4210, board 3012) the config before xsphMode 1, laneSum 1 and the trio blend became the defaults: the grid-walk XSPH,
 // the sequential density sum, no blend. The tests that pin the pass i hashes (54aef0bb85546a65, 436a04f9e0bd186d) run it.
+// (pass 3, #4210) the defaults before the rest fix (the trio blend of #4537 with the shared weight from 0, ramp 1/30 both
+// ways, the pass i settle targets): the 2 m and several deep pools boil on it (IpbfRestMatrix)
+SolverConfig PreRestFixConfig() {
+    SolverConfig c;
+    c.epsRateUp = 0.f; c.epsRateDown = 0.f; c.epsV0 = 0.f; c.epsV1 = 0.f; c.calmInit = false; c.blendRateDown = 0.f;
+    c.settleXsph = 1.0f; c.settleDampStar = 0.3f;
+    return c;
+}
 SolverConfig LegacyConfig() {
     SolverConfig c;
     c.xsphMode = 0; c.laneSum = 0; c.blendRate = 0.f;
@@ -1323,77 +1331,55 @@ void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
     }
 }
 } // namespace
-// (pass 3) Report only: the boil's knobs, one at a time, on the small matrix (rms at 2/4/6/8 s, the last second's max).
+// (pass 3) The rest fix's cost: the 32k blob 1 s after its drop, 4 threads, the pre-fix defaults (PreRestFixConfig) against
+// the defaults, each warmed with its own config, then the best of 5 interleaved rounds of 10 steps. Report only.
+TEST(IpbfBench, RestFix32k) {
+    JobSystem js4(4);
+    Solver warm[2] = { MakeBlob32k(PreRestFixConfig()), MakeBlob32k() };
+    for (Solver& w : warm) {
+        w.setJobs(&js4);
+        for (int t = 0; t < 60; ++t) w.step();
+        w.setJobs(nullptr);
+    }
+    double best[2] = { 1e30, 1e30 };
+    for (int round = 0; round < 5; ++round)
+        for (int v = 0; v < 2; ++v) {
+            Solver s = warm[v];
+            s.setJobs(&js4);
+            StepProf p;
+            s.setProf(&p);
+            for (int t = 0; t < 10; ++t) s.step();
+            s.setProf(nullptr);
+            s.setJobs(nullptr);
+            best[v] = std::min(best[v], p.msTotal / p.steps);
+        }
+    std::printf("[ ipbf restfix32k ] %d particles, 4 threads: pre-fix defaults %.2f ms/step, defaults %.2f ms/step (%+.1f%%)\n",
+                warm[1].count(), best[0], best[1], 100.0 * (best[1] / best[0] - 1.0));
+}
+// (pass 3) Report only: the rest fix's parts, one off at a time, on the gate matrix (rms at 2/4/6/8 s, the last second's
+// max). The full sweep (9 rounds, 12 pools, scene E's dynamics per candidate) is in the PR (#4210).
 TEST(IpbfRestMatrix, BoilStudy) {
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
-    auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; c.blendRateDown = 1.f / 240; };
     const K ks[] = {
-        { "E2 + xsph 1.2 + dampStar 0.5", [](SolverConfig& c) { c.settleDampStar = 0.5f; c.settleXsph = 1.2f; } },
-        { "E2 + xsph 1.3 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.3f; } },
-        { "E2 + xsph 1.2 + ds 0.6 + bdn 1/120", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.2f; c.blendRateDown = 1.f / 120; } },
-        { "E2 + xsph 1.1 + dampStar 0.6", [](SolverConfig& c) { c.settleDampStar = 0.6f; c.settleXsph = 1.1f; } },
+        { "pre-fix defaults", [](SolverConfig& c) { c = PreRestFixConfig(); } },
+        { "defaults", [](SolverConfig&) {} },
+        { "no own eps weight", [](SolverConfig& c) { c.epsRateUp = 0.f; } },
+        { "no calmInit", [](SolverConfig& c) { c.calmInit = false; } },
+        { "blend down 1/30", [](SolverConfig& c) { c.blendRateDown = 0.f; } },
+        { "settle targets 1.0 / 0.3", [](SolverConfig& c) { c.settleXsph = 1.0f; c.settleDampStar = 0.3f; } },
     };
-    SceneEDyn("defaults", SolverConfig{}, &js4);
-    for (const K& k : ks) {
-        SolverConfig c;
-        base(c);
-        k.set(c);
-        SceneEDyn(k.what, c, &js4);
-    }
-    const int pools[12][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 },
-                               { 9, 9, 5 }, { 11, 11, 5 }, { 10, 10, 4 }, { 12, 12, 4 }, { 6, 6, 6 } };
+    const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
     for (const K& k : ks)
         for (const auto& d : pools) {
             SolverConfig c;
-            base(c);
             k.set(c);
             float rr[4] = {};
             const PoolRead r = RestPool(c, d[0], d[1], d[2], &js4, rr);
-            std::printf("[ ipbf boil ] %-32s %2dx%2dx%d rms 2/4/6/8 s %.4f %.4f %.4f %.4f, max 7-8 s %.4f, comp %.1f%%%s\n", k.what,
+            std::printf("[ ipbf boil ] %-26s %2dx%2dx%d rms 2/4/6/8 s %.4f %.4f %.4f %.4f, max 7-8 s %.4f, comp %.1f%%%s\n", k.what,
                         d[0], d[1], d[2], rr[0], rr[1], rr[2], rr[3], r.vWin, 100.0 * r.comp,
                         r.vWin < 0.05f && r.comp < 0.2f ? " REST" : "");
         }
-}
-// (pass 3) Report only: where the last second's fastest particles are in a settled pool (the outliers the max gate sees).
-TEST(IpbfRestMatrix, OutlierStudy) {
-    JobSystem js4(4);
-    SolverConfig e;
-    e.epsRateUp = 1.f / 30; e.epsRateDown = 1.f / 120; e.epsV0 = 0.4f; e.epsV1 = 1.f; e.calmInit = true; e.blendRateDown = 1.f / 240;
-    SolverConfig pre;
-    ApplyDampingTrio(pre);
-    pre.blendRate = 0.f;
-    struct V { const char* what; SolverConfig c; int nx, ny, d; };
-    const V vs[] = { { "E dn 1/240", e, 10, 10, 5 }, { "E dn 1/240", e, 13, 13, 3 }, { "preset", pre, 10, 10, 5 } };
-    for (const V& v : vs) {
-        Solver s(Tank(v.nx, v.ny, v.d + 1), v.c);
-        s.setJobs(&js4);
-        Fill(s, 0, (float)v.nx, 0, (float)v.ny, 0, (float)v.d);
-        int lines = 0, over = 0, wall = 0, surf = 0, floor = 0;
-        for (int t = 1; t <= 480; ++t) {
-            s.step();
-            if (t <= 420) continue;
-            int f = 0;
-            int nOver = 0;
-            for (int i = 0; i < s.count(); ++i) {
-                const float a = dot(s.velocities()[i], s.velocities()[i]), b = dot(s.velocities()[f], s.velocities()[f]);
-                if (a > b) f = i;
-                nOver += a > 0.05f * 0.05f;
-            }
-            const Vec3 p = s.positions()[f], u = s.velocities()[f];
-            const float sp = std::sqrt(dot(u, u));
-            if (sp < 0.04f) continue;
-            ++over;
-            const float dw = std::min({ p.x, v.nx - p.x, p.y, v.ny - p.y });
-            wall += dw < 0.5f; floor += p.z < 0.5f; surf += p.z > v.d * 0.9f - 0.5f;
-            if (lines++ < 12)
-                std::printf("[ ipbf outlier ] %-10s %dx%dx%d step %d: %d over 5 cm/s, fastest %.4f m/s v (%+.3f %+.3f %+.3f) at (%.2f %.2f %.2f) "
-                            "wall dist %.2f rho/rho0 %.3f\n", v.what, v.nx, v.ny, v.d, t, nOver, sp, u.x, u.y, u.z, p.x, p.y, p.z, dw,
-                            s.density(f) / s.restDensity());
-        }
-        std::printf("[ ipbf outlier ] %-10s %dx%dx%d: %d of 60 steps with a particle over 4 cm/s: by a wall %d, floor %d, surface %d\n",
-                    v.what, v.nx, v.ny, v.d, over, wall, floor, surf);
-    }
 }
 TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }

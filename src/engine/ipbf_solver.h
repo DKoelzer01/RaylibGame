@@ -99,7 +99,9 @@ struct SolverConfig {
     // the paper's damping with settleDampStar; the others keep xsph / epsRel / paperDamp. 0: off
     int settleSteps = 0;
     float settleV = 0.3f;
-    float settleXsph = 1.0f, settleEpsRel = 6.f, settleDampStar = 0.3f;
+    // (pass 3, #4210) DEFAULT settleXsph 1.3 and settleDampStar 0.6 (were 1.0 / 0.3): the resting floor's outliers (a surface
+    // particle sliding along a wall) stayed over 5 cm/s on 32k pools with the pass h targets (IpbfRestMatrix)
+    float settleXsph = 1.3f, settleEpsRel = 6.f, settleDampStar = 0.6f;
     // (pass k) the trio phased in smoothly (pass i's settled trio switched abruptly): each particle carries a calm weight w
     // in [0, 1] that moves toward smoothstep(blendV1 -> blendV0) of its own speed by at most blendRate per step; XSPH,
     // epsRel and the paper's damping alpha* are blended between the plain values and the settle* targets by w (alpha* =
@@ -112,10 +114,17 @@ struct SolverConfig {
     // sinks and speeds up, the weight drops, the stiffer solve pushes it back up, it slows, softens again (the 2 m pools
     // boiled at 0.3-0.5 m/s rms). epsRateUp > 0: epsRel follows a separate weight that rises by epsRateUp per step toward
     // smoothstep(epsV1 -> epsV0) of the speed (epsV1 0: blendV0/V1) and falls by at most epsRateDown. 0: the shared weight.
-    float epsRateUp = 0.f, epsRateDown = 0.f;
-    float epsV0 = 0.f, epsV1 = 0.f;
-    float blendRateDown = 0.f; // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate)
-    bool calmInit = false;  // (pass 3) a new particle's calm weights start at its speed's targets (not at 0)
+    // DEFAULT (pass 3): its own band 0.4-1.0 m/s (only real flow stiffens it; the resting jitter cannot reach it), up 1/30,
+    // down 1/120. Off (epsRateUp 0) the 2 m pools boil again (PreRestFixConfig in the tests).
+    float epsRateUp = 1.f / 30.f, epsRateDown = 1.f / 120.f;
+    float epsV0 = 0.4f, epsV1 = 1.0f;
+    // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate). DEFAULT 1/240: the settling slosh
+    // of a deep pool (0.5-1.3 m/s rms in its first 2 s at 8 m) keeps the damping instead of switching it off
+    float blendRateDown = 1.f / 240.f;
+    // (pass 3) a new particle's calm weights start at its speed's targets (not at 0): water added at rest is calm from its
+    // first step (a pool seeded at rest no longer collapses undamped for 30 steps); the inflow (1 m/s) starts at the
+    // blend's 0 as before. DEFAULT true
+    bool calmInit = true;
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
                             // instead of walking the grid again (same values in the same order: bit-identical results)
