@@ -2093,4 +2093,65 @@ TEST(Structures, RiftRepairResultHasBuildFailed) {
     EXPECT_EQ((int)RiftRepairResult::AlreadyRepaired, 3);
     EXPECT_EQ((int)RiftRepairResult::BuildFailed, 4);
 }
+
+TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
+    Ensure();
+    Planetoid body("riftfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene(); // BuildSite uses the Scene only for set guards; rift_arch.st has none
+    Inventory inv;
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second); // pieces, no materials yet
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
+    EXPECT_EQ(inv.count("ancient_relic"), 1); // consumed nothing
+    int riftSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+    ASSERT_GE(riftSet, 0);
+    std::unordered_map<std::string, int> need;
+    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+    for (const auto& nv : need) inv.add(nv.first, nv.second);
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
+    for (const auto& nv : need) EXPECT_EQ(inv.count(nv.first), 0);
+    EXPECT_TRUE(repairedEnds.count("riftfix") == 1);
+    EXPECT_FALSE(RiftPairFor(*pf, start, "riftfix").repaired); // one end is not the gate
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::AlreadyRepaired);
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    for (const auto& nv : need) inv.add(nv.first, nv.second);
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 1, inv), RiftRepairResult::Repaired);
+    EXPECT_TRUE(RiftPairFor(*pf, start, "riftfix").repaired); // both ends: the gate is fixed
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    Structures_Save(f); fflush(f); rewind(f);
+    Structures_Reset();
+    EXPECT_TRUE(repairedEnds.empty());
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(repairedEnds.size(), 1u);
+    EXPECT_EQ(repairedEnds["riftfix"].size(), 2u);
+    repairedEnds.clear();
+}
 #endif
