@@ -1327,17 +1327,25 @@ void RestMatrix(const std::vector<std::array<int, 3>>& pools) {
 TEST(IpbfRestMatrix, BoilStudy) {
     JobSystem js4(4);
     struct K { const char* what; void (*set)(SolverConfig&); };
+    auto base = [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; };
     const K ks[] = {
-        { "band .4-1 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; } },
-        { "band .5-1.5 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.5f; c.epsV1 = 1.5f; c.calmInit = true; } },
-        { "band .4-1 up 1/30 dn 1/60 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 60; c.epsV0 = 0.4f; c.epsV1 = 1.f; c.calmInit = true; } },
-        { "band .3-.8 up 1/30 dn 1/120 init2", [](SolverConfig& c) { c.epsRateUp = 1.f / 30; c.epsRateDown = 1.f / 120; c.epsV0 = 0.3f; c.epsV1 = 0.8f; c.calmInit = true; } },
-        { "defaults + init2 only", [](SolverConfig& c) { c.calmInit = true; } },
+        { "E + blend dn 1/120", [](SolverConfig& c) { c.blendRateDown = 1.f / 120; } },
+        { "E + blend dn 1/240", [](SolverConfig& c) { c.blendRateDown = 1.f / 240; } },
+        { "E + blend band .2-.8", [](SolverConfig& c) { c.blendV0 = 0.2f; c.blendV1 = 0.8f; } },
+        { "E + blend band .4-1 dn 1/120", [](SolverConfig& c) { c.blendV0 = 0.4f; c.blendV1 = 1.f; c.blendRateDown = 1.f / 120; } },
     };
+    SceneEDyn("defaults", SolverConfig{}, &js4);
+    for (const K& k : ks) {
+        SolverConfig c;
+        base(c);
+        k.set(c);
+        SceneEDyn(k.what, c, &js4);
+    }
     const int pools[7][3] = { { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 }, { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } };
     for (const K& k : ks)
         for (const auto& d : pools) {
             SolverConfig c;
+            base(c);
             k.set(c);
             float rr[4] = {};
             const PoolRead r = RestPool(c, d[0], d[1], d[2], &js4, rr);

@@ -330,7 +330,7 @@ void Solver::step() {
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
-            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], -cfg_.blendRate, cfg_.blendRate);
+            calmW_[i] += std::clamp(blendTarget(sp) - calmW_[i], cfg_.blendRateDown > 0.f ? -cfg_.blendRateDown : -cfg_.blendRate, cfg_.blendRate);
             if (epsOwn) { // (pass 3) the regulariser's own weight: its own band and an asymmetric ramp
                 calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -cfg_.epsRateDown, cfg_.epsRateUp);
             }

@@ -114,6 +114,7 @@ struct SolverConfig {
     // smoothstep(epsV1 -> epsV0) of the speed (epsV1 0: blendV0/V1) and falls by at most epsRateDown. 0: the shared weight.
     float epsRateUp = 0.f, epsRateDown = 0.f;
     float epsV0 = 0.f, epsV1 = 0.f;
+    float blendRateDown = 0.f; // (pass 3) > 0: the blend weight falls by at most this per step (rises by blendRate)
     bool calmInit = false;  // (pass 3) a new particle's calm weights start at its speed's targets (not at 0)
     // (pass g) speed knobs, measured A/B in IpbfBench.AB:
     bool nbrCache = true;   // the density pass stores each neighbour's index and kernel gradient; Gauss-Newton reads them
