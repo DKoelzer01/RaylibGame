@@ -20,6 +20,7 @@
 #include "player.h"
 #include "playerrecord.h"
 #include "teamquests.h"
+#include "townquests.h"
 #include "world.h"
 #include "ship.h"
 #include "survival.h"
@@ -453,6 +454,7 @@ void GameSave_Register() {
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
+        TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
@@ -522,6 +524,7 @@ void GameSave_Register() {
         Teams_Reset();
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
+        TownQuests_Reset(); // #3818
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -548,6 +551,7 @@ void GameSave_Register() {
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
+            if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers

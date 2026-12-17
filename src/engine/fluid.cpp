@@ -4220,6 +4220,7 @@ Fluid::Ledger Fluid::GetLedger() {
     l.poured = ledgerUnits[kLedgerPoured].load() * u; l.taken = ledgerUnits[kLedgerTaken].load() * u;
     l.takenFree = ledgerUnits[kLedgerTakenFree].load() * u; l.spring = ledgerUnits[kLedgerSpring].load() * u;
     l.dried = ledgerUnits[kLedgerDried].load() * u; l.displaced = ledgerUnits[kLedgerDisplaced].load() * u;
+    if (PlantedFault("fluid-ledger-doubles-taken")) l.taken *= 2.0; // (#3715) planted fault: the ledger counts what was taken twice
     return l;
 }
 
@@ -6134,6 +6135,29 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
 }
 
+// (#4166) The river + structures rig conserves every fill unit over 600 ticks, with and without structures.
+TEST(FluidCpuBench, RiverStructuresRigConservesUnitsExactly) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false;
+    for (int structures : { 0, 1 }) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(true, structures != 0, false);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        ASSERT_GT(start, 0);
+        for (int t = 0; t < 600; ++t) {
+            for (auto& kv : sp->bricks) kv.second->changed = false;
+            cpuEvapTick = 0;
+            CpuTick(3);
+        }
+        const long long end = BenchVolume(*sp);
+        EXPECT_EQ(end, start) << "conserves every fill unit (structures=" << structures << ")";
+        sites.pop_back();
+        CpuSlotTableClear();
+    }
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
+}
+
 // (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
 // scene's summed fill units over CellVolume() m^3, the same conversion PourDropped (3299) uses - not 255x that.
 TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
@@ -7677,5 +7701,25 @@ TEST(FluidSpringPrecision, Q20SpringEmitsAsTheFloatPathDoes) {
     EXPECT_TRUE(unscaled >= -1 && unscaled <= 1) << "unscaled spring, 1000 steps";
     long long scaled = emitted(1280, 1.25f, true) - emitted(1280, 1.25f, false);
     EXPECT_TRUE(scaled >= -1 && scaled <= 1) << "scaled spring, 1000 steps";
+}
+
+TEST(PlantedFault, FluidLedgerDoublesTakenUnderPlant) {
+    const long long save = ledgerUnits[kLedgerTaken].load();
+    ledgerUnits[kLedgerTaken].store(save + 100);
+    const double u = (double)WaterField::CellVolume() / 255.0;
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken", 1), 0);
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, 2.0 * (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+    ledgerUnits[kLedgerTaken].store(save);
 }
 #endif

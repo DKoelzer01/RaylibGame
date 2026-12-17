@@ -7,6 +7,7 @@
 #include "textsafe.h"
 #include "tome.h"
 #include "spellhost.h"
+#include "trader.h"
 #include "focusbooks.h"
 #include "foci.h"
 #include "fluid.h"
@@ -188,6 +189,7 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -1241,6 +1243,7 @@ namespace {
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
+    static TraderRecord gTradeStock; static bool gTradeStockLoaded = false; // (#4032) the trader the host validates against: the stand-in stock file, loaded on the first request
     int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
@@ -3091,6 +3094,28 @@ namespace {
                 if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
                 ++gearBenchActs;
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
+                return;
+            }
+            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+                MsgTradeRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Remote& rm = rit->second;
+                if (q.reqId <= rm.lastTradeReq) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, "replay" }); return; }
+                rm.lastTradeReq = q.reqId;
+                if (!gTradeStockLoaded) { gTradeStockLoaded = true; std::string err; Trader_LoadStock("resources/data/trader_stock.txt", &gTradeStock, &err); }
+                TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
+                std::map<std::string, int64_t> items;
+                for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
+                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
+                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
+                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
+                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
+                else rm.inventory.remove(deal.item, (int)deal.qty);
+                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
+                SendChangedItems(m.conn, rm.inventory, before);
+                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)

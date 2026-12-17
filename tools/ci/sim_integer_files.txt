@@ -19,3 +19,5 @@ src/engine/rotationplot.cpp
 src/engine/rotationplot.h
 src/engine/signalsim.cpp
 src/engine/signalsim.h
+src/engine/wirenet.cpp
+src/engine/wirenet.h

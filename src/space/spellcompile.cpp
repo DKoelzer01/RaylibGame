@@ -1009,6 +1009,22 @@ TEST(SpellCompile, BurstTakesNoOnHitAndABoltMayHeal) {
     EXPECT_EQ(r.plan.steps[0].costTenths, 180);
 }
 
+TEST(SpellCompile, ModifiersDoNotCrossATrigger) {   // (#3695, user 2026-12-11) each trigger starts a fresh shot state
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result r = Compile("g1/rt,pw,rg,bo,bu,oh,br,bu/0.0-1,1.0-2,2.0-3,3.0-4,3.1-5,5.0-6,6.0-7");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 2u);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[0].carrier].code), "bo");
+    EXPECT_EQ(r.plan.nodes[0].mods.size(), 2u) << "the bolt wears the modifiers";
+    EXPECT_EQ(r.plan.nodes[0].powerPermille, 1500);
+    EXPECT_EQ(r.plan.nodes[1].parent, 0);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[1].carrier].code), "br");
+    EXPECT_TRUE(r.plan.nodes[1].mods.empty()) << "the on_hit payload starts a fresh shot state";
+    EXPECT_EQ(r.plan.nodes[1].powerPermille, 1000);
+    EXPECT_EQ(r.plan.nodes[1].reachDm, 40) << "the burst keeps its own reach, unmodified";
+}
+
 // (#2820; decisions.md 2026-11-30, question 6) The shipped touch finds players, so Touch -> Heal on a friend is legal.
 TEST(SpellCompile, ATouchMayHeal) {
     LoadAll();

@@ -239,6 +239,7 @@ gas_sensor         | Gas sensor         |  tool | 170,220,120 | Suit module: war
 servo_legs         | Servo legs         |  tool | 150,150,170 | Suit module: +20% walk speed, safer landings.
 grip_boots         | Grip boots         |  tool | 110,90,70   | Suit module: walk up steeper ground.
 food_pouch         | Food pouch         |  tool | 160,120,80  | Suit module: hunger 25% slower.
+pressure_seal_module | Pressure seal module | tool | 210,200,225 | Suit module: rated for vacuum (no vacuum damage).
 # Hoes (plan 2, milestone 14): till soil into farmland (RMB, a brush where you aim; #1085); iron and better till a wide patch at once.
 stone_hoe          | Stone hoe          |  tool | 150,140,120 | Tills soil into farmland where you aim (RMB).
 iron_hoe           | Iron hoe           |  tool | 175,165,155 | Tills a wide patch of farmland at once (RMB).
@@ -450,3 +451,9 @@ shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive modul
 diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
 survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).
 rot | Rot | 999 | 122, 100, 62 | Rotten leftovers. (#3802)
+# (#4235, #3797) Explosives: the five items behind the research unlocks. Colours, kinds, wording GUESS; no blast behaviour yet.
+gunpowder | Gunpowder | 999 | 60, 60, 62 | Black powder: sulfur, nitre and charcoal. Burns fast.
+blasting_charge | Blasting charge | 999 | 90, 80, 70 | Wrapped gunpowder for mining charges.
+dynamite | Dynamite | 999 | 170, 60, 50 | Sticks of blasting charge. Blasts a ~5 m crater.
+tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
+detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.
