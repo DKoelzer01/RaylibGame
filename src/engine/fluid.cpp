@@ -2896,6 +2896,8 @@ double kFarMetres = 96.0; // GUESS (#3757): metres from the focus beyond which a
 long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests and a debug readout
 long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
 long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
+long long cpuScanVisits = 0; // bricks the CPU tick's list scan visited since start (#747 lane 202): tests and a debug readout
+long long cpuScanSleep = 0;  // of those visits, bricks that were not ready or asleep (#747 lane 202)
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
     if (!gCpuFar) return false;
@@ -2953,9 +2955,11 @@ struct FluidCensus {
     long long stable1Flow, stable10Flow, stable40Flow; // of those, the ones with a nonzero flow vector
     long long stable1Film, stable10Film, stable40Film; // of those, the ones with any film cell (0 < fill < FilmMinFill)
     long long roleChanged[5]; // (#747) changed cells by role
+    long long scanVisits, scanSleep;           // (#747 lane 202) bricks visited / passed over asleep by the tick's scans
+    long long scanPrev = 0, scanSleepPrev = 0; // cumulative counters when the census last collected
     long long ringProc[kCensusRing], ringS1[kCensusRing], ringS10[kCensusRing], ringS40[kCensusRing]; // (#747) per-tick stable counts
     int ringPos = 0, ringN = 0; // (#747) ring write position and entries written so far
-    void Reset() { *this = FluidCensus{}; gCensusPrev.clear(); }
+    void Reset() { *this = FluidCensus{}; gCensusPrev.clear(); scanPrev = cpuScanVisits; scanSleepPrev = cpuScanSleep; } // deltas start at the reset, not process start
 };
 FluidCensus gCensus{};
 
@@ -2974,6 +2978,7 @@ constexpr int kCensusPrintEvery = 100; // GUESS: ticks between periodic census p
 
 static void CpuTickPersistent(int n) {
     ++cpuTickNo;
+    const bool awakeSkip = EnvFlagOr("RAYLIBGAME_FLUID_AWAKE_SKIP", false); // (#747) perf A/B, default off; merges pass 1 only while both skip switches are off, never toggled mid-run (#333).
     n *= SubstepScale();
     std::vector<int> list;
     std::vector<Brick*> skipped;
@@ -3009,7 +3014,17 @@ static void CpuTickPersistent(int n) {
     };
     // Pass 1: active bricks and their running neighbours. A quiet brick (#3650) keeps its slot but stays out of the list
     // - g.processed 0, so the kernel treats it as sleeping and raises wake flags instead of planning flow into it.
+    if (awakeSkip && !gCpuLod && !gCpuFar) {
+        // Bit-identical: switches off => skip flags false everywhere; add(b, s, true) is what the list loop did; ++cpuFarAge stays (StateHash reads it).
+        for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
+            ++cpuScanVisits; ++b->cpuFarAge; // (#3757)
+            add(b, s.get(), true);
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), true);
+        }
+    } else {
     for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
+        ++cpuScanVisits;
         if (b->ready && b->active) ++b->cpuFarAge; // (#3757)
         const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
         b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
@@ -3018,11 +3033,13 @@ static void CpuTickPersistent(int n) {
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
-            if (!b->ready || !b->active) continue;
+            ++cpuScanVisits;
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
             if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
             add(b, s.get(), !b->cpuLodSkip);
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
         }
+    }
     const int processedCount = (int)list.size();
     // Pass 2: read-only ring (neighbours of processed bricks)
     for (int li = 0; li < processedCount; ++li)
@@ -3117,12 +3134,20 @@ static void CpuTickPersistent(int n) {
     // The dry-cell skip (#747). FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, cpuHigh);
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, cpuHigh, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, cpuHigh);
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     // Unpack, as the GPU readback (GpuTick 1.).
     static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -3206,6 +3231,8 @@ void CensusCollect(const std::vector<Brick*>& slots, const std::vector<int>& lis
     if (!gFluidCensus) return;
     const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } }; // nbr[0..5] = -x +x -y +y -z +z
     ++gCensus.ticks;
+    gCensus.scanVisits += cpuScanVisits - gCensus.scanPrev; gCensus.scanPrev = cpuScanVisits;   // (#747 lane 202)
+    gCensus.scanSleep += cpuScanSleep - gCensus.scanSleepPrev; gCensus.scanSleepPrev = cpuScanSleep;
     gCensus.processed += (long long)list.size();
     gCensus.ringOnly += (long long)slots.size() - ringStart;
     for (int i = 0; i < ringStart; ++i) if (skip[i]) slots[i]->cpuFarSkip ? ++gCensus.farSkipped : ++gCensus.lodSkipped;
@@ -3347,6 +3374,7 @@ void FluidCensusPrint(const char* label) {
     const auto pct = [](double v, double n) { return n > 0.0 ? 100.0 * v / n : 0.0; }; // %, guarded against a zero divisor
     printf("fluid census [%s]: %lld ticks, %.1f bricks processed/tick\n", label, gCensus.ticks, gCensus.ticks > 0 ? (double)gCensus.processed / (double)gCensus.ticks : 0.0);
     printf("  bricks: processed %lld  ring-only %lld  lod-skipped %lld  far-skipped %lld\n", gCensus.processed, gCensus.ringOnly, gCensus.lodSkipped, gCensus.farSkipped);
+    printf("  scan: %.1f bricks visited/tick, %.1f passed over asleep (%lld visited, %lld asleep)\n", gCensus.ticks > 0 ? (double)gCensus.scanVisits / (double)gCensus.ticks : 0.0, gCensus.ticks > 0 ? (double)gCensus.scanSleep / (double)gCensus.ticks : 0.0, gCensus.scanVisits, gCensus.scanSleep);
     printf("  classes (%% of processed): solid %6.1f  dry %6.1f  no-flow %6.1f  steady %6.1f  settled %6.1f  deep-calm %6.1f  thin %6.1f  other %6.1f\n",
            pct((double)gCensus.clsSolid, (double)gCensus.processed), pct((double)gCensus.clsDry, (double)gCensus.processed),
            pct((double)gCensus.clsNoFlow, (double)gCensus.processed), pct((double)gCensus.clsSteady, (double)gCensus.processed),
@@ -3411,7 +3439,8 @@ void CpuTick(int n) {
     for (auto& s : sites)
         for (auto& kv : s->bricks) {
             Brick* b = kv.second.get();
-            if (!b->ready || !b->active) continue;
+            ++cpuScanVisits;
+            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
             ++b->cpuFarAge; // (#3757)
             const bool quiet = gCpuLod && LodQuiet(*b); // #3650: keeps its slot, g.processed 0, out of the list
             b->cpuFarSkip = !quiet && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b); // (#3757)
@@ -3480,13 +3509,21 @@ void CpuTick(int n) {
     // The dry-cell skip (#747): slots are new this tick. FLUID_CPU_FULLFIRST=1: its first substep runs every cell (the old
     // way, A/B); else the kernel clears the slots' scratch and seeds the wet groups from the cells, and every substep skips.
     static const bool fullFirst = EnvFlag("FLUID_CPU_FULLFIRST");
-    if (fullFirst) g.groupsFull = true;
-    else FluidKernel::BeginTick(g, list, S);
-    TickMark();
-    for (int k = 0; k < n; ++k) {
-        p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
-        p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
-        FluidKernel::Substep(g, p, list);
+    const bool oneFan = EnvFlag("RAYLIBGAME_FLUID_ONEFANOUT"); // (#747) default off
+    if (oneFan) {
+        FluidKernel::TickFused(g, list, S, n, fullFirst, p, [&](int, FluidKernel::Params& q) {
+            q.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            q.filmEvap = q.evaporate && filmEvapOn;
+        });
+    } else {
+        if (fullFirst) g.groupsFull = true;
+        else FluidKernel::BeginTick(g, list, S);
+        TickMark();
+        for (int k = 0; k < n; ++k) {
+            p.evaporate = !noEvap && ++cpuEvapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0;
+            p.filmEvap = p.evaporate && filmEvapOn; // (#3681) the same fire schedule
+            FluidKernel::Substep(g, p, list);
+        }
     }
     TickMark();
     CpuFlowRead(g);
@@ -4003,8 +4040,11 @@ Fluid::SteadyBenchResult Fluid::RunSteadyBench(bool river, int ticks, int repeat
             const auto t1 = std::chrono::steady_clock::now();
             res.ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
             awakeSum += awake; awake = 0; ++ticksRun;
+            if (!steady && res.firstChangedTick < 0 && BenchVolume(*sp) != start) res.firstChangedTick = ticksRun - 1; // (#4166) 0-based tick
         }
         const long long end = BenchVolume(*sp);
+        if (r == 0) res.unitsStart = start;
+        if (r + 1 == repeats) res.unitsEnd = end;
         if (steady && gFluidCensus) FluidCensusPrint("steady"); // the window after the settle only (the census was reset at its start)
         if (steady) { if (std::abs(end - start) * 20 > start) massOk = false; }
         else { if (end != start) massOk = false; }
@@ -5994,6 +6034,20 @@ TEST(FluidCpuLod, QuietBrickIsSkippedYetWokenByWaterPressingOnIt) {
     }
 }
 
+// (#747 lane 202): the scan counters count every brick visited and every one passed over as asleep.
+TEST(FluidCpuAwakeSkip, ScanCountersTrackVisitedAndAsleepBricks) {
+    for (bool p : { false, true }) {
+        gCpuSlots = p; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+        cpuScanVisits = 0; cpuScanSleep = 0;
+        LodRig rig;
+        rig.bs[2]->active = false; // dry and asleep: the scan passes over it, nothing wakes it
+        rig.Run(20);
+        EXPECT_EQ(cpuScanVisits, p ? 120 : 60) << "3 bricks a tick: 2 scans persistent, 1 old, persistent=" << p;
+        EXPECT_EQ(cpuScanSleep, 20) << "the sleeper passed over every tick, persistent=" << p;
+        gCpuLod = false; gCpuFar = false; gCpuSlots = false; CpuSlotTableClear();
+    }
+}
+
 TEST(FluidCpuFar, FarDamBreakConservesMass) {
     gCpuSlots = true; gCpuFar = true; cpuFarSkipped = 0;
     gCpuFoci = { { 0, DVec3(200, 0, 0) } }; // metres, body-local: 200 m east of the rig
@@ -6938,6 +6992,32 @@ TEST(FluidRingTrim, DryBrickAboveIsTrimmedAndTheStateHashIsUnchanged) {
     EXPECT_GT(tOn, 0) << "the dry brick above was trimmed";
 }
 
+TEST(FluidCpuAwakeSkip, MergedPass1HashesTheSameAndVisitsFewer) {
+    uint64_t hash[2] = {}; long long v[2] = {}, s[2] = {}, t[2] = {}; // [0] off, [1] on
+    for (int i = 0; i < 2; ++i) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_AWAKE_SKIP", i ? "1" : "0");
+#else
+        setenv("RAYLIBGAME_FLUID_AWAKE_SKIP", i ? "1" : "0", 1);
+#endif
+        gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+        LodRig rig; rig.Wet(0); rig.bs[1]->active = false; rig.bs[2]->active = false; // dam break, two sleepers
+        cpuScanVisits = 0; cpuScanSleep = 0;
+        rig.Run(20);
+        hash[i] = Fluid::StateHash(); v[i] = cpuScanVisits; s[i] = cpuScanSleep; t[i] = rig.Total();
+        gCpuSlots = false; CpuSlotTableClear(); // before the rig dtor pops sites
+    }
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_FLUID_AWAKE_SKIP=");
+#else
+    unsetenv("RAYLIBGAME_FLUID_AWAKE_SKIP");
+#endif
+    EXPECT_EQ(hash[0], hash[1]) << "state hash equal after 20 ticks";
+    EXPECT_EQ(t[0], t[1]) << "the water is equal";
+    EXPECT_GT(v[1], 0); EXPECT_LT(v[1], v[0]) << "one scan visits fewer than two";
+    EXPECT_GT(s[0], 0); EXPECT_GT(s[1], 0) << "the sleepers are counted in both paths";
+}
+
 // (#747) census is read-only: the same 30-tick rig run with RAYLIBGAME_FLUID_CENSUS off and on hashes the same.
 // 30 ticks stay under kCensusPrintEvery, so no census print fires.
 TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
@@ -6965,6 +7045,19 @@ TEST(FluidCensus, CensusLeavesStateHashUnchangedOnAShortRun) {
         return h;
     };
     EXPECT_EQ(run(false), run(true)) << "the census leaves the StateHash unchanged";
+}
+
+// (#747 lane 202) the census adds the tick's scan counters: every brick the scan visits, every one passed over as asleep.
+TEST(FluidCensus, ScanVisitsCountEveryBrickTheTickScans) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0;
+    cpuScanVisits = 0; cpuScanSleep = 0;
+    LodRig rig;
+    for (int bi = 0; bi < 3; ++bi) rig.bs[bi]->active = false; // all asleep: the scan passes over every brick
+    gFluidCensus = true; gCensus.Reset();
+    rig.Run(10);
+    EXPECT_EQ(gCensus.scanVisits, 30) << "three bricks scanned a tick, ten ticks";
+    EXPECT_EQ(gCensus.scanSleep, 30) << "every one passed over as asleep";
+    gFluidCensus = false; gCensus.Reset();
 }
 
 // (#747) stable-fill measure: a pool at rest records its hash every tick, so its streak counts up to the tick count.
@@ -7322,7 +7415,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     static const char* kNonSim[] = {
         "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
-        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
+        "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_AWAKE_SKIP", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",

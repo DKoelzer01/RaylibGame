@@ -314,6 +314,7 @@ struct PlanetField::ErosionState {
 
 bool PlanetField::caveBaked() const { return erosion() != nullptr; }
 uint64_t PlanetField::erosionHash() const { const PlanetErosion* e = erosion(); return e ? e->hash() : 0; }
+float PlanetField::strataHeightScale() const { const PlanetErosion* e = erosion(); return e && e->heightScale > 0.0f ? e->heightScale : 1.0f; }
 const PlanetErosion* PlanetField::erosion() const {
     if (tIgnoreBake) return nullptr;
     return erosionState && erosionState->active.load(std::memory_order_acquire) ? &erosionState->bake : nullptr;
@@ -2909,6 +2910,27 @@ static unsigned CaveBandMask(const PlanetField& f, Vector3 lo, Vector3 hi, float
     return mask;
 }
 
+// (#2528 step 7) The alcove record at a fall's lip; roofBase/poolLevel are m above sea level.
+static bool AlcoveSegRecord(const RiverNetwork::Fall& f, float roofBase, float poolLevel, float planetRadius, float s[24]) {
+    const float upRise = roofBase - f.top, downDrop = f.top - (poolLevel + 2.0f);
+    if (upRise < 0.5f || downDrop < 0.5f) return false;
+    const float depth = std::clamp(6.0f + 0.25f * f.drop, 10.0f, 20.0f); // m (surface-model.md:83-87: 10-20)
+    const Vector3 up = Vector3Normalize(f.lip);
+    const Vector3 tg = Vector3Subtract(f.down, Vector3Scale(up, Vector3DotProduct(f.down, up)));
+    const float tl = Vector3Length(tg);
+    if (tl < 1e-3f) return false; // vertical plunge: no into-rock direction
+    const Vector3 axis = Vector3Scale(tg, -1.0f / tl), side = Vector3Normalize(Vector3CrossProduct(up, axis));
+    const Vector3 lipW = Vector3Scale(f.lip, planetRadius + f.top);
+    const Vector3 a = Vector3Subtract(lipW, Vector3Scale(axis, 0.5f * depth)), b = Vector3Add(lipW, Vector3Scale(axis, 0.5f * depth));
+    const float W = std::max(4.0f, 2.0f * f.halfWidth + 0.5f * f.poolRadius), rr = 1.5f * depth + 4.0f;
+    const Vector3 slo = Vector3SubtractValue(Vector3Min(a, b), rr), shi = Vector3AddValue(Vector3Max(a, b), rr);
+    const float e[24] = { a.x, a.y, a.z, upRise, b.x, b.y, b.z, W, up.x, up.y, up.z, downDrop,
+                          slo.x, slo.y, slo.z, (float)CaveKind::Alcove, shi.x, shi.y, shi.z, 0.0f,
+                          side.x, side.y, side.z, 0.0f };
+    for (int k = 0; k < 24; ++k) s[k] = e[k];
+    return true;
+}
+
 static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vector3 hi, float reach, std::vector<float>& out) {
     out.clear();
     // The box's radial range: the nearest point of the box to the centre (it never holds the centre) and the farthest corner.
@@ -2975,6 +2997,37 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
             for (int y = clo[1]; y <= chi[1]; ++y)
                 for (int x = clo[0]; x <= chi[0]; ++x)
                     for (const CaveSeg& s : CaveCell(f, seed, x, y, z, band)->segs) emit(s);
+    }
+    // (#2528 step 7) Placed alcoves at fall sites: a recess behind each lip with a plunge pool (kind Alcove), so the
+    // player can walk behind the falls. Roof = base of the first hard bed >= 12 m above the lip (walk up to 8 beds);
+    // floor = pool water level + 2 m ledge; depth 10-20 m. RAYLIBGAME_ALCOVES=0: none (A/B).
+    static const bool alcoves = !(getenv("RAYLIBGAME_ALCOVES") && getenv("RAYLIBGAME_ALCOVES")[0] == '0');
+    if (alcoves && !f.moon) {
+        if (const RiverNetwork* net = f.rivers()) {
+            const Vector3 mid = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+            const float ml = Vector3Length(mid);
+            if (ml > 1.0f) {
+                const float pad = 0.5f * Vector3Length(Vector3Subtract(hi, lo)) + 80.0f + reach;
+                net->forEachFallNear(Vector3Scale(mid, 1.0f / ml), pad, [&](const RiverNetwork::Fall& fl) {
+                    if (fl.poolRadius <= 0.0f || fl.drop <= 0.0f) return;
+                    const float scl = f.strataHeightScale(); // #587: the strata walk is in simulation heights; the same conversion as voxel.cpp:954
+                    const StrataColumn col = f.strataColumn(fl.lip);
+                    float h = (fl.top + 12.0f) / scl, roofBase = 0.0f;
+                    bool found = false;
+                    for (int k = 0; k < 8 && !found; ++k) {
+                        const StrataBed bd = Strata_BedAt(col, h, f.terrainSeed());
+                        if (bd.hard) { roofBase = (h - bd.frac * bd.thick) * scl; found = true; }
+                        else h += (1.0f - bd.frac) * bd.thick;
+                    }
+                    float s[24];
+                    if (found && AlcoveSegRecord(fl, roofBase, fl.top - fl.drop, f.radius, s)) {
+                        const Vector3 slo = { s[12], s[13], s[14] }, shi = { s[16], s[17], s[18] };
+                        if (!(shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z))
+                            out.insert(out.end(), s, s + 24);
+                    }
+                });
+            }
+        }
     }
     // (#1474) Geodes: the gem formations of shape geode (gem_formations.txt) carve a small round hollow, a segment of kind
     // geode (cavekinds.h) at the formation's centre. Through this list both the CPU density and the GPU's block list get
@@ -3306,6 +3359,15 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
             const float la = sqrtf(la2);
             const float rr = r * (1.0f + 0.3f * rub);
             solid = std::max(solid, rr - la);
+            continue;
+        }
+        if (ki == (int)CaveKind::Alcove) { // (#2528) Alcove: recess behind a fall's lip, plain box, no noise
+            if (den < 1e-6f) continue;
+            const float depth = sqrtf(den);
+            const float along = num / depth;
+            const float dv = std::max(-s[11] - hv, hv - s[3]);
+            const float cand = std::max(std::max(-along, along - depth), std::max(dv, fabsf(hs) - s[7]));
+            m = std::min(m, cand);
             continue;
         }
         const float bk = K.outline;                                 // the large-scale term (mouths: a noise-cut outline)
@@ -6329,6 +6391,32 @@ TEST(Voxel, FaultFissuresFollowTheFaultLines) {
     EXPECT_GE(5 * open, 4 * segsSeen) << "four fifths or more of the segments are open at their middle";
     EXPECT_EQ(offRegionFissures, 0);
 }
+// (#2528) An alcove is a plain box recess: open inside its roof/floor/width band, solid beyond each face, and never open
+// past its ends. The five noises differ from the alcove branch (no noise is read), so they only stand in for real ones.
+TEST(Voxel, AlcoveRecessReadsSolidBehindRoofAndOpenAtFloor) {
+    const SimplexNoise n0(0.01f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 33.0f);
+    const SimplexNoise n1(0.01f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 44.0f);
+    const SimplexNoise n2(0.01f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 55.0f);
+    const SimplexNoise n3(0.01f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 66.0f);
+    const SimplexNoise n4(0.01f, 1.0f, 2.0f, 0.5f, 11.0f, 22.0f, 77.0f);
+    CaveNoises N{ n0, n1, n2, n3, n4 };
+    const float segs[24] = { 0.0f, 0.0f, 0.0f, 4.0f, 15.0f, 0.0f, 0.0f, 6.0f, 0.0f, 1.0f, 0.0f, 3.0f,
+                             -20.0f, -20.0f, -20.0f, 8.0f, 35.0f, 20.0f, 20.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+    auto dist = [&](const Vector3& q) {
+        float sol = 0.0f;
+        const float d = CaveGraphDistance(N, q, segs, 1, sol);
+        EXPECT_FALSE(std::isnan(d)) << q.x << "," << q.y << "," << q.z; // (q is a Vector3, not streamable)
+        return d;
+    };
+    EXPECT_LT(dist({ 7.0f, -1.0f, 2.0f }), 0.0f) << "inside the recess, between roof and floor";
+    EXPECT_GT(dist({ 7.0f, 6.0f, 0.0f }), 0.0f) << "above the roof: rock";
+    const float dFloor = dist({ 7.0f, -4.0f, 0.0f }), dDeep = dist({ 7.0f, -8.0f, 0.0f });
+    EXPECT_GT(dFloor, 0.0f) << "below the floor: rock";
+    EXPECT_GT(dDeep, 0.0f);
+    EXPECT_GT(dDeep, dFloor) << "deeper under the floor reads farther";
+    EXPECT_GT(dist({ 20.0f, 0.0f, 0.0f }), 0.0f) << "past the far end";
+    EXPECT_GT(dist({ 7.0f, 0.0f, 8.0f }), 0.0f) << "beyond the half-width";
+}
 // (#2070 step 2) A box gathers the middle and deep bands' cells only where its depth comes within kCaveBandReach of them:
 // a block at the surface or in the shallow band reads band 0 alone (its gather costs what it did), a middle one band 0 and
 // 1, a deep one all three. Band 0's key hashes as before the band was in it (its random numbers stay).
@@ -6758,5 +6846,36 @@ TEST(Voxel, SpawnScoringABSwitchMovesTheSeed42Start) {
     EXPECT_GE(ea, 8.0f);
     EXPECT_LE(ea, 400.0f);
     EXPECT_TRUE(scored.biomeAt(a, ea) == Biome::Forest || scored.biomeAt(a, ea) == Biome::Meadow) << "the start left its temperate biome";
+}
+
+TEST(Voxel, AlcoveSegRecordLayout) {
+    RiverNetwork::Fall fl;
+    fl.lip = { 1, 0, 0 };
+    fl.down = Vector3Normalize(Vector3{ 0, -1, 0.6 });
+    fl.top = 300.0f;
+    fl.drop = 40.0f;
+    fl.halfWidth = 5.0f;
+    fl.poolRadius = 12.0f;
+    float s[24] = {};
+    EXPECT_TRUE(AlcoveSegRecord(fl, 315.0f, 260.0f, 32000.0f, s));
+    EXPECT_EQ(s[15], 8.0f);
+    const Vector3 up = { s[8], s[9], s[10] };
+    EXPECT_NEAR(Vector3Length(up), 1.0f, 1e-4f);
+    EXPECT_NEAR(Vector3DotProduct(up, fl.lip), 1.0f, 1e-4f);
+    const Vector3 a = { s[0], s[1], s[2] }, b = { s[4], s[5], s[6] };
+    EXPECT_GT(s[3], 0.0f);
+    EXPECT_GT(s[11], 0.0f);
+    const Vector3 ab = Vector3Subtract(b, a);
+    const float depth = Vector3Length(ab);
+    EXPECT_GE(depth, 10.0f);
+    EXPECT_LE(depth, 20.0f);
+    const Vector3 centre = { 0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z) };
+    const Vector3 expectedCentre = Vector3Scale(fl.lip, 32000.0f + fl.top);
+    EXPECT_NEAR(centre.x, expectedCentre.x, 1e-2f);
+    EXPECT_NEAR(centre.y, expectedCentre.y, 1e-2f);
+    EXPECT_NEAR(centre.z, expectedCentre.z, 1e-2f);
+    EXPECT_LT(std::abs(Vector3DotProduct(Vector3Scale(ab, 1.0f / depth), up)), 1e-3f);
+    EXPECT_FALSE(AlcoveSegRecord(fl, 300.0f, 260.0f, 32000.0f, s));
+    EXPECT_FALSE(AlcoveSegRecord(fl, 315.0f, 299.0f, 32000.0f, s));
 }
 #endif
