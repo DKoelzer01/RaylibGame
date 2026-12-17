@@ -32,6 +32,7 @@ struct AmbienceInputs {
     float air = 1.0f;            // 0 vacuum .. 1 sea level
     float rain = 0.0f, snow = 0.0f; // 0..1
     float wind = 0.0f;           // m/s
+    int variant = -1;             // (#1987) PlanetField::variantAt at the listener's spot; -1 off a planet
     bool underwater = false;
 };
 // The target volume of every sound named by the table (pure).
