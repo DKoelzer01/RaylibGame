@@ -733,7 +733,12 @@ struct Pass {
                 const int giver = cellAtRow(aGives ? gi : nb, giverRow), taker = cellAtRow(aGives ? nb : gi, takerRow);
                 if (giver < 0 || taker < 0) continue; // can't happen: the plan walked these cells
                 const uint32_t demG = g.dem[giver], demT = g.dem[taker], capG = g.cap[giver], capT = g.cap[taker];
-                const int out = (int)(demG >> 16), in = (int)(demT & 0xFFFFu), av = (int)(capG >> 16), rm = (int)(capT & 0xFFFFu);
+                const int out = (int)(demG >> 16), in = (int)(demT & 0xFFFFu), av = (int)(capG >> 16);
+                int rm = (int)(capT & 0xFFFFu);
+                // (#4166) a taker over which headRoom counted headroom claims it itself: subtract its inflow.
+                bool paUp;
+                const int up = stepZ(taker, 1, paUp);
+                if (up >= 0 && paUp) { const int upIn = (int)(g.dem[up] & 0xFFFFu); if (upIn > 0) rm = std::max(0, rm - upIn); }
                 int units = planned;
                 if (out > av) units = std::min(units, planned * av / out);
                 if (in > rm) units = std::min(units, planned * rm / in);

@@ -238,6 +238,11 @@ Rulings 2026-11-23 (user)
   speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
   every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
   when several want to speak; **overhearing is on, with no icon or indicator**.
+  Voice chat rulings (user, 2026-12-17, #3134): the default gate is **push-to-talk**; hearing and relay radius **50 m**;
+  **mic OFF** until the player turns it on, with a visible indicator while it transmits (the player's own transmitting
+  light); **incoming voice ON** in multiplayer with a mute switch; NPCs still overhear player voice with **no icon or
+  indicator** for that (2026-12-08 unchanged). Planner ruling: **Opus (BSD-3)** approved as a dependency; ship its
+  copyright notice, and add a line to `reference-licences.md` and the third-party notices when it is vendored.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -1261,6 +1266,8 @@ Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 3
    makes the rest faster.
 4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
    0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
 
 ## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
 Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.

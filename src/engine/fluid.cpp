@@ -4220,6 +4220,7 @@ Fluid::Ledger Fluid::GetLedger() {
     l.poured = ledgerUnits[kLedgerPoured].load() * u; l.taken = ledgerUnits[kLedgerTaken].load() * u;
     l.takenFree = ledgerUnits[kLedgerTakenFree].load() * u; l.spring = ledgerUnits[kLedgerSpring].load() * u;
     l.dried = ledgerUnits[kLedgerDried].load() * u; l.displaced = ledgerUnits[kLedgerDisplaced].load() * u;
+    if (PlantedFault("fluid-ledger-doubles-taken")) l.taken *= 2.0; // (#3715) planted fault: the ledger counts what was taken twice
     return l;
 }
 
@@ -5242,7 +5243,8 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                     const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
                     if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
                     s->springs.push_back(sp);
-                } }
+                } else break; // a damaged count must not spin to 2^31 failing reads (#3549)
+                }
             }
         int nr = 0; // released river reaches (#361; older saves have none)
         if (fscanf(f, " releases %d", &nr) == 1)
@@ -5254,7 +5256,7 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                     else { r.natQm = (int64_t)std::llround((double)tmpQ * 1000.0); r.shareQ = (int32_t)std::lroundf(tmpShare * 1024.0f);
                     const long at = ftell(f); if (fscanf(f, " u %d", &r.upPiece) != 1) { r.upPiece = -1; fseek(f, at, SEEK_SET); } else { const long at2 = ftell(f); if (fscanf(f, " b %d", &r.peakBlocked) != 1) { r.peakBlocked = 0; fseek(f, at2, SEEK_SET); } } } // b: the most ground the dam put in the river (#656 follow-up)
                     s->releases.push_back(r);
-                }
+                } else break; // #3549: same as the springs loop
             }
         for (size_t j = 0; j < nb; ++j) {
             int bi, bj, bk;
@@ -6132,6 +6134,29 @@ TEST(FluidCpuBench, SceneVolumeConservedOver50Ticks) {
         }
     }
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the FluidCpuLod tests clean up (4607)
+}
+
+// (#4166) The river + structures rig conserves every fill unit over 600 ticks, with and without structures.
+TEST(FluidCpuBench, RiverStructuresRigConservesUnitsExactly) {
+    gCpuSlots = false; gCpuLod = false; gCpuFar = false;
+    for (int structures : { 0, 1 }) {
+        CpuSlotTableClear();
+        std::unique_ptr<Site> scene = BenchCanalScene(true, structures != 0, false);
+        Site* sp = scene.get();
+        sites.push_back(std::move(scene));
+        const long long start = BenchVolume(*sp);
+        ASSERT_GT(start, 0);
+        for (int t = 0; t < 600; ++t) {
+            for (auto& kv : sp->bricks) kv.second->changed = false;
+            cpuEvapTick = 0;
+            CpuTick(3);
+        }
+        const long long end = BenchVolume(*sp);
+        EXPECT_EQ(end, start) << "conserves every fill unit (structures=" << structures << ")";
+        sites.pop_back();
+        CpuSlotTableClear();
+    }
+    gCpuSlots = false; gCpuLod = false; CpuSlotTableClear();
 }
 
 // (#472, #3650) The publish bench runs and reports a scene, and the CPU bench's volumes are cubic metres: the lake
@@ -7697,5 +7722,47 @@ TEST(FluidSpringPrecision, Q20SpringEmitsAsTheFloatPathDoes) {
     EXPECT_TRUE(unscaled >= -1 && unscaled <= 1) << "unscaled spring, 1000 steps";
     long long scaled = emitted(1280, 1.25f, true) - emitted(1280, 1.25f, false);
     EXPECT_TRUE(scaled >= -1 && scaled <= 1) << "scaled spring, 1000 steps";
+}
+
+TEST(PlantedFault, FluidLedgerDoublesTakenUnderPlant) {
+    const long long save = ledgerUnits[kLedgerTaken].load();
+    ledgerUnits[kLedgerTaken].store(save + 100);
+    const double u = (double)WaterField::CellVolume() / 255.0;
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "fluid-ledger-doubles-taken", 1), 0);
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, 2.0 * (double)(save + 100) * u);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_DOUBLE_EQ(Fluid::GetLedger().taken, (double)(save + 100) * u);
+    ledgerUnits[kLedgerTaken].store(save);
+}
+
+namespace {
+double LoadMs(const char* text) { // #3549: wall-clock ms Fluid::Load takes on this input
+    FILE* f = std::tmpfile();
+    if (!f) return 1e9;
+    fwrite(text, 1, strlen(text), f);
+    rewind(f);
+    const auto t0 = std::chrono::steady_clock::now();
+    Fluid::Load(f, 0);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    fclose(f);
+    return ms;
+}
+}
+TEST(FluidSave, ADamagedSpringCountDoesNotStallTheLoad) { // #3549: count 1e8, no spring lines
+    EXPECT_LT(LoadMs("water 1 cell 1.0\nsite 1 2 3 1 0 0 0 1 0 0 0\nsprings 100000000\n"), 2000.0)
+        << "springs loop spun past the damaged count";
+}
+TEST(FluidSave, ADamagedReleaseCountDoesNotStallTheLoad) { // #3549: count 1e8, no release lines
+    EXPECT_LT(LoadMs("water 1 cell 1.0\nsite 1 2 3 1 0 0 0 1 0 0 0\nsprings 0\nreleases 100000000\n"), 2000.0)
+        << "releases loop spun past the damaged count";
 }
 #endif
