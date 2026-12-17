@@ -185,9 +185,10 @@ int Cells::addExternal() {
     return (int)exts.size() - 1;
 }
 
-void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm) {
+void Cells::setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9, int64_t velYE9) {
     External& e = exts[ext];
     availUm = std::max<int64_t>(0, availUm);
+    e.vel[0] = velXE9; e.vel[1] = velYE9;            // read by an inflowing port only (no wake of its own)
     if (e.head == headUm && e.bed == bedUm && e.avail == availUm) return;
     e.head = headUm; e.bed = bedUm; e.avail = availUm;
     for (int j : e.rows) wakeRow(j);                 // its ports' rows see a new neighbour
@@ -466,6 +467,11 @@ void Cells::passFaces(int j) {
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
+        else if (pvF & 16 && pt.dir != PortDir::Down && cIn > 0) {   // PROBE: the memory advected from the 2D column
+            const i128 L = (i128)Abs64(pt.u) * dt, D = (i128)cap * 1000000000;
+            const int64_t v2 = (int64_t)s * e.vel[a];
+            cIn = (int64_t)(((i128)cIn * D + L * v2) / (D + L));
+        }
         else if (pvF & 10 && pt.dir != PortDir::Down && cIn > 0 && wetOut > 0 && kFricF > 0) {  // PROBE: Manning on the memory
             const int64_t R = pvF & 8 ? std::max<int64_t>(wetOut, e.head - e.bed) : wetOut;      // 8: the 2D column's depth
             const int64_t ds = (int64_t)(((i128)kFricF * dt * (cIn / 1000)) / ((i128)R * CbrtE4(R) * 1000));
@@ -893,7 +899,8 @@ void Coupled::substepBox(int64_t dtUs) {
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), g.depthUm(i2, j2));
+        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), g.depthUm(i2, j2), g.velXMmS(i2, j2) * 1000000ll,
+                     g.velYMmS(i2, j2) * 1000000ll);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {

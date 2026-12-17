@@ -150,7 +150,7 @@ public:
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
-    void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm);
+    void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
     int portCount() const { return (int)ports.size(); }
@@ -225,7 +225,7 @@ private:
         int64_t lastIn = 0;  // last substep's transfer, + into the box
     };
     struct External {
-        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 };
+        int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
 
