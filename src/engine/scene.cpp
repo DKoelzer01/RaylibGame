@@ -452,6 +452,12 @@ static void ApplyBiomeHaze(Vector3* fog, float* density, const BiomeVariantDef& 
         *density += d.fogDensity * atmDensity / 35000.0f; // base haze scale: ~35 km to fade a third
 }
 
+// (#3713) Aerial-perspective view-distance scale (Unreal SkyAtmosphere): scales the atmosphere's haze
+// share of the frame fog, so it reads thicker from altitude. 1 = today's picture (bit-identical).
+static float AerialHazeShare(float atmDensity, float viewScale) {
+    return atmDensity * std::clamp(viewScale, 0.0f, 8.0f) / 35000.0f; // base haze scale: ~35 km to fade a third
+}
+
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
@@ -775,7 +781,7 @@ void Scene::drawScene(int gamestate) {
         const float glow = expf(-(s * s) / (2.0f * 0.07f * 0.07f)); // the twilight glow: the haze takes some of its warmth
         skyHorizon = Vector3Lerp(Vector3Scale({ 0.35f, 0.53f, 0.83f }, day), Vector3Scale({ 0.62f, 0.36f, 0.22f }, std::max(day, 0.35f)), 0.35f * glow); // linear horizon sky
         effFog = Vector3Add(effFog, Vector3Scale(skyHorizon, atmDensity));
-        effFogDensity += atmDensity / 35000.0f;                    // ~35 km to fade a third of the way
+        effFogDensity += AerialHazeShare(atmDensity, atmosphere.hazeViewScale); // (#3713) aerial scale on the atmosphere share
         effAmbient = Vector3Add(effAmbient, Vector3Scale(skyHorizon, 0.06f * atmDensity));
         // Moonlight (#369): a cool moonlit-sky ambient that fades in as the sun goes down (the hemisphere ambient makes it
         // come from above; fragSky keeps it out of buried ground). User 2026-11-14: the first strength (1.0) read almost as
@@ -1503,6 +1509,14 @@ TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
     fog = base; d = dens;
     ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
     EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
+}
+
+TEST(SkyArt, AerialScaleOneIsTodaysShareAndLargerIsThicker) {
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 1.0f), 1.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 2.0f), 2.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 0.0f), 0.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 99.0f), 8.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(0.0f, 3.0f), 0.0f);
 }
 
 TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
