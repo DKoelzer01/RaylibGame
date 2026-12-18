@@ -77,7 +77,9 @@ std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis,
         const int haxis = a.x == b.x ? 2 : a.z == b.z ? 0 : (xFirst ? 0 : 2);
         if (firstAxis) *firstAxis = haxis;
         if (lastAxis) *lastAxis = 1;
-        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : a.z == b.z ? CInt3{ b.x, a.y, a.z } : (xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z });
+        if (a.x != b.x && a.z != b.z) // both horizontal axes differ: two horizontal segments on the start's layer, then the climb at b's x and z
+            return { a, xFirst ? CInt3{ b.x, a.y, a.z } : CInt3{ a.x, a.y, b.z }, CInt3{ b.x, a.y, b.z }, b };
+        const CInt3 corner = a.x == b.x ? CInt3{ a.x, a.y, b.z } : CInt3{ b.x, a.y, a.z };
         return { a, corner, b };
     }
     b.y = a.y; // one floor layer
@@ -120,7 +122,14 @@ std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst
     int fa = 0, la = 0;
     std::vector<CInt3> pts = BeltTool_Route(a, b, xFirst, &fa, &la, lift);
     if (pts.size() < 2) return pts;
-    if (lift && a.y != b.y) return pts; // (#3997) a lift route: no machine snapping (SnapEnd is x/z only); a lifted end on a machine is a later step
+    if (lift && a.y != b.y) { // (#3997) a lift route: only the start snaps (SnapEnd is x/z only); the lifted
+        // end stays where the drag left it (BeltEnd::None)
+        if (fa == 1) return pts;
+        const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
+        const CInt3 a2 = BeltTool_SnapEnd(plot, pts[0], fa, s0, true);
+        if (a2 == pts[0]) return pts;
+        return BeltTool_Route(a2, b, xFirst, nullptr, nullptr, true);
+    }
     const size_t n = pts.size();
     const int s0 = Get(pts[1], fa) > Get(pts[0], fa) ? 1 : -1;
     const int s1 = Get(pts[n - 1], la) > Get(pts[n - 2], la) ? 1 : -1;
@@ -153,7 +162,7 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
@@ -167,11 +176,17 @@ ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const
     ConduitOccupancy occ;
     std::map<int, ConduitRun> runs;
     for (const ConduitRun& r : plot.belts) { occ.add(r); runs[r.id] = r; }
+    int lowY = INT32_MAX; // (#3997) the run's lowest cell layer
+    for (const CInt3& p : run.points) lowY = std::min(lowY, FloorDiv8(p.y));
+
     std::map<CInt3, bool> solid; // per cell: Conduit_CheckPlace asks per slot
     auto solidCell = [&](CInt3 c) {
         const auto it = solid.find(c);
         if (it != solid.end()) return it->second;
-        const bool s = plot.partAt({ c.x, c.y, c.z }) >= 0 || (ground && ground(c));
+        const int pi = plot.partAt({ c.x, c.y, c.z });
+        // (#3997 through-wall) part cells block only above the run's lowest layer, and only machines do;
+        // parts below it are support. Machines stay solid: run ends dock on their ports.
+        const bool s = pi >= 0 ? (c.y < lowY || MachineType(plot.parts[pi].type)) : (ground && ground(c));
         solid[c] = s;
         return s;
     };
@@ -266,7 +281,7 @@ const ConduitPlaceResult& BeltTool_PlannedCheck() { return plannedCheck; }
 // The tool
 // ---------------------------------------------------------------------------------------------
 
-bool BeltTool_On() { return buildTool.active && beltMode && buildTool.part == (int)PartType::Conveyor; }
+bool BeltTool_On() { return buildTool.active && (beltMode || TubeMode()) && buildTool.part == (int)PartType::Conveyor; } // (#1695) tube mode arms the tool even when the wheel turned belt mode off: the tube item is a tool of its own, not a belt
 
 bool BeltTool_Dragging() { return drag.on; } // (#3997)
 
@@ -572,6 +587,7 @@ void BeltTool_DrawHUD() {
 // ---------------------------------------------------------------------------------------------
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "multiblock.h"
 
 TEST(BeltTool, RoutesStraightOrWithOneCorner) {
     EXPECT_TRUE(BeltTool_Route({ 0, 0, 0 }, { 0, 0, 0 }, true).empty());
@@ -651,6 +667,24 @@ TEST(BeltTool, LiftRoutesKeepTheRaisedEnd) {
     EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 24 }, true), (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 } })); // without the flag: the old flattening
 }
 
+// (#3997) A lift whose end differs in both x and z: two horizontal segments, then the climb. The old 3-point
+// route ended diagonal and Conduit_ValidRun refused it.
+TEST(BeltTool, LiftRouteTurnsInBothAxesThenClimbs) {
+    int fa = 0, la = 0;
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, &fa, &la, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(fa, 0);
+    EXPECT_EQ(la, 1);
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, false, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 0, 0, 40 }, { 24, 0, 40 }, { 24, 8, 40 } }));
+    EXPECT_EQ(BeltTool_Route({ 0, 0, 24 }, { 24, -8, 40 }, true, nullptr, nullptr, true),
+              (std::vector<CInt3>{ { 0, 0, 24 }, { 24, 0, 24 }, { 24, 0, 40 }, { 24, -8, 40 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = BeltTool_Route({ 0, 0, 24 }, { 24, 8, 40 }, true, nullptr, nullptr, true);
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(run, &why)) << why;
+}
+
 TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
     TwoChests t;
     ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
@@ -663,6 +697,20 @@ TEST(BeltTool, LiftCheckValidatesRaisedAndRefusesLowered) {
     ASSERT_EQ(run.points.size(), 3u);
     const ConduitPlaceResult down = BeltTool_Check(t.plot, run, nullptr);
     EXPECT_FALSE(down.ok) << "lowered below the cube floor: nothing supports it";
+}
+
+// (#3997) A lift drag started inside chest A: the start snaps to A's east face and the run places; off a
+// machine, unchanged.
+TEST(BeltTool, LiftStartOnAChestSnapsToItsFace) {
+    TwoChests t;
+    const std::vector<CInt3> pts = BeltTool_Plan(t.plot, { 4, 0, 4 }, { 24, 8, 4 }, true, true);
+    EXPECT_EQ(pts, (std::vector<CInt3>{ { 14, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = pts;
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    EXPECT_EQ(res.portIdx.size(), 1u) << "the snapped start docks on chest A's east face; the lifted end docks nowhere";
+    EXPECT_EQ(BeltTool_Plan(t.plot, { 20, 0, 4 }, { 24, 8, 4 }, true, true),
+              (std::vector<CInt3>{ { 20, 0, 4 }, { 24, 0, 4 }, { 24, 8, 4 } }));
 }
 
 // (#3997 step 2b) The bare wheel during a drag: one cell per click, clamped to +-8; the plan keeps the raised end.
@@ -694,10 +742,10 @@ TEST(BeltTool, WheelLiftMovesThePlannedEnd) {
 }
 
 // (#1695) TwoChests (548-561) floors cells x -2..10, z -3..5 with Cubes at y -1. The tube row at z 56 (cells z 6-7)
-// clears it: a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and Conduit_CheckPlace's
-// floor exemption is belt-only, so on the floor a tube is blocked (the first batch's tests failed that way). The belt
-// row at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is
-// below ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
+// clears the cubes; on a floored cell a tube's size-2 block reaches the cell under its centreline (slots y -1,0) and
+// its y=-1 slot grazes the solid cell's top layer, which Conduit_CheckPlace exempts for tubes (#1695). The belt row
+// at z 40 (cells z 4-5) sits ON the floor: a belt's floor layer needs the solid cell under it. EmptyField is below
+// ISO_LEVEL everywhere: BeltTool_Ground is false everywhere.
 TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
     TwoChests t;
@@ -737,6 +785,57 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
     buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
     BeltTool_ForgetWorld();
+}
+
+// (#3997) a belt run crosses a Cube wall (blocked on base); a machine still blocks.
+TEST(BeltTool, WallCellsPassThroughForBeltRuns) {
+    TwoChests t;
+    for (int y = 0; y <= 1; ++y) ASSERT_GE(t.plot.place({ PartType::Cube, { 4, y, 3 }, 0, 0 }), 0); // a two-cell wall at cell (4, 3)
+    ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic";
+    run.points = { { 0, 0, 24 }, { 40, 0, 24 } }; // x 0..5 at z slot 24, through the wall
+    const ConduitPlaceResult res = BeltTool_Check(t.plot, run, nullptr);
+    EXPECT_TRUE(res.ok) << res.why;
+    run.points = { { -8, 0, 4 }, { 40, 0, 4 } }; // straight through chest A: a machine still blocks
+    EXPECT_FALSE(BeltTool_Check(t.plot, run, nullptr).ok);
+}
+
+// (#1695) The tube item arms the tool even when the wheel turned belt mode off.
+TEST(BeltTool, TubeItemArmsTheToolEvenWithBeltModeOff) {
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    beltMode = false;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    EXPECT_TRUE(BeltTool_On()) << "the tube item arms the tool even with belt mode off";
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    EXPECT_EQ(t.plot.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(t.plot.belts[0].size, kTubeWidth);
+    EXPECT_EQ(t.plot.belts[0].material, kTubeMaterial);
+    buildTool.variant = 0;
+    EXPECT_FALSE(BeltTool_On()) << "with belt mode off the conveyor item still places one cell conveyor";
+    beltMode = true;
+    EXPECT_TRUE(BeltTool_On());
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0; beltMode = true;
+    BeltTool_ForgetWorld();
+}
+
+// (#3063) An energy hatch: a PowerIn port on each of its six faces, not the default item-side four.
+TEST(BeltTool, EnergyHatchDeclaresPowerPorts) {
+    PartType t = PartType::Count;
+    int material = -1;
+    ASSERT_TRUE(Multiblock_ItemPart("lv_energy_hatch", t, material)) << "the multiblock catalog names the hatch";
+    ASSERT_EQ(t, PartType::MbHatch);
+    Plot plot;
+    Part hatch;
+    hatch.type = PartType::MbHatch;
+    hatch.origin = Int3{ 0, 0, 0 };
+    hatch.orient = 0;
+    hatch.material = (uint8_t)material;
+    ASSERT_GE(plot.place(hatch), 0) << "a bare plot holds the one-cell hatch";
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    ASSERT_EQ(ports.size(), 6u) << "an energy hatch has a port on each of its six faces";
+    for (const ConduitPortAt& p : ports) EXPECT_EQ(p.kind, ConduitPortKind::PowerIn);
 }
 
 #endif

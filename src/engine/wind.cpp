@@ -1,6 +1,7 @@
 #include "wind.h"
 #include "voxel.h"
 #include "worldtypes.h"
+#include "envflag.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -77,7 +78,7 @@ namespace {
         swing = 0.35f * (s[2] * 2.0f - 1.0f);
     }
     bool ReadEnv() {
-        if (!envRead) { envRead = true; if (const char* e = getenv("RAYLIBGAME_WIND")) enabled = e[0] != '0'; }
+        if (!envRead) { envRead = true; enabled = EnvFlagOr("RAYLIBGAME_WIND", true); } // #3042
         return enabled;
     }
     void Basis(Vector3 up) {

@@ -135,4 +135,28 @@ TEST(Forms, OneLinePerShapeGivesEveryMetalItsRecipe) {
     EXPECT_EQ(has("", "zinc_screw"), nullptr) << "no screw form";
     EXPECT_GE(Forms_Shapes().size(), 6u) << "a test's generate leaves the game's shapes alone (it emptied them on Windows' test order)";
 }
+
+TEST(Forms, MagicMetalsGetHandRecipes) {
+    const std::string formsText = ReadFile("resources/data/forms.txt");
+    const std::string materialsText = ReadFile("resources/data/materials.txt");
+    ASSERT_FALSE(formsText.empty()) << "resources/data/forms.txt";
+    ASSERT_FALSE(materialsText.empty()) << "resources/data/materials.txt";
+    const auto r = Forms_Generate(formsText, materialsText); // (no shapesOut: leave the game's shapes alone)
+    auto hand = [&](const std::string& output) {
+        for (const FormRecipe& f : r) if (f.machine.empty() && f.output == output) return &f;
+        return (const FormRecipe*)nullptr;
+    };
+    for (const std::string& m : { std::string("meteoric_iron"), std::string("mana_steel") }) {
+        const FormRecipe* plate = hand(m + "_plate");
+        ASSERT_NE(plate, nullptr) << m << ": no hand plate recipe";
+        EXPECT_EQ(plate->outCount, 1);
+        EXPECT_EQ(plate->inputs[0], (std::pair<std::string, int>{ m + "_ingot", 2 }));
+        const FormRecipe* rod = hand(m + "_rod");
+        ASSERT_NE(rod, nullptr) << m << ": no hand rod recipe";
+        EXPECT_EQ(rod->inputs[0], (std::pair<std::string, int>{ m + "_ingot", 1 }));
+        const FormRecipe* wire = hand(m + "_wire");
+        ASSERT_NE(wire, nullptr) << m << ": no hand wire recipe";
+        EXPECT_EQ(wire->outCount, 2);
+    }
+}
 #endif

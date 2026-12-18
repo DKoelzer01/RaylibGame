@@ -1,6 +1,8 @@
 #include "llm/aischema.h"
+#include "llm/aivalidate_plan.h"
 #include "llm/aigrammar.h"
 #include <cstdio>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,15 @@ std::string Trim(const std::string& s) {
 bool IdOk(const std::string& s) {
     if (s.empty()) return false;
     for (char c : s) if (!((c>='a'&&c<='z') || (c>='0'&&c<='9') || c=='_')) return false;
+    return true;
+}
+// layout_hints_building_v1 (#4124): parse the plan-hints reply text; ctx unused (clamping is Ai_ClampPlanHints' job).
+bool Ai_ValidatePlanHints(const AiJson& out, const AiJson& ctx, std::string* reason) {
+    (void)ctx;
+    if (out.kind != AiJson::Str) { Fail(reason, "not a string"); return false; }
+    PlanHints h;
+    std::string why;
+    if (!Ai_ParsePlanText(out.s, &h, &why)) { Fail(reason, why.empty() ? "bad reply" : why); return false; }
     return true;
 }
 }  // namespace
@@ -83,6 +94,7 @@ bool AiSchema_Load(const std::string& id, AiSchema* out, std::string* err) {
 bool AiSchema_Validate(const std::string& validatorId, const AiJson& output, const AiJson& ctx, std::string* reason) {
     if (validatorId == "trade_reply_v1") return Ai_ValidateTradeReply(output, ctx, reason);
     if (validatorId == "goal_lines_v1") return Ai_ValidateGoalLines(output, ctx, reason);
+    if (validatorId == "layout_hints_building_v1") return Ai_ValidatePlanHints(output, ctx, reason);
     Fail(reason, "unknown validator " + validatorId);
     return false;
 }
@@ -150,6 +162,7 @@ int AiSchema_CheckText(const AiSchema& s, const std::string& text, std::string* 
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "llm/aieval.h"
 
 namespace {
 // The five keys, all present: every rejection test removes or repeats one line of this.
@@ -258,5 +271,89 @@ TEST(AiSchema, TraderEvalFallbacksPass) {
         if (line.size() >= 4 && line.compare(line.size() - 4, 4, ": OK") == 0) ++oks;
     }
     EXPECT_EQ(oks, 200);
+}
+TEST(AiSchema, LoadPlanHintsId) {
+    AiSchema s;
+    std::string err;
+    ASSERT_TRUE(AiSchema_Load("layout_hints_building", &s, &err)) << err;
+    EXPECT_EQ(s.id, "layout_hints_building");
+    EXPECT_EQ(s.grammar, "layout_hints_building_v1");
+    std::string why;
+    EXPECT_TRUE(AiSchema_FallbackValid(s, &why)) << why;
+}
+
+// resources/ai/evals/plan-building-v1.jsonl: 40 plan-hints cases; every line must survive the eval loader,
+// since the eval runner drops a case on the floor when the parse fails.
+TEST(AiSchema, PlanEvalFileLinesParse) {
+    FILE* f = fopen("resources/ai/evals/plan-building-v1.jsonl", "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::string text;
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, got);
+    fclose(f);
+
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        if (pos == text.size()) break;
+        size_t nl = text.find('\n', pos);
+        std::string line = nl == std::string::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = nl == std::string::npos ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        lines.push_back(line);
+    }
+    ASSERT_EQ(lines.size(), 40u);
+
+    std::vector<std::string> ids;
+    std::string err;
+    int n = 0;
+    for (const std::string& line : lines) {
+        ++n;
+        AiJson j;
+        ASSERT_TRUE(AiJson_Parse(line, &j, &err)) << n << ": " << err;
+        ASSERT_EQ(j.kind, AiJson::Obj);
+        const AiJson* id = j.Get("id");
+        ASSERT_TRUE(id != nullptr && id->kind == AiJson::Str);
+        ASSERT_FALSE(id->s.empty()) << n;
+        ASSERT_TRUE(std::find(ids.begin(), ids.end(), id->s) == ids.end()) << n << ": " << id->s;
+        ids.push_back(id->s);
+        const AiJson* ctx = j.Get("ctx");
+        ASSERT_TRUE(ctx != nullptr && ctx->kind == AiJson::Obj) << n;
+        // the five vocabularies: each an array with at least one string element.
+        const char* const lists[] = {"purposes", "sizes", "eras", "buildings", "slots"};
+        for (const char* key : lists) {
+            const AiJson* v = ctx->Get(key);
+            ASSERT_TRUE(v != nullptr && v->kind == AiJson::Arr) << n << ": " << key;
+            ASSERT_FALSE(v->arr.empty()) << n << ": " << key;
+            for (const AiJson& e : v->arr) ASSERT_EQ(e.kind, AiJson::Str) << n << ": " << key;
+        }
+        const char* const nums[] = {"maxStoreys", "sizeBudget"};
+        for (const char* key : nums) {
+            const AiJson* v = ctx->Get(key);
+            ASSERT_TRUE(v != nullptr && v->kind == AiJson::Num) << n << ": " << key;
+            ASSERT_TRUE(v->IsInt()) << n << ": " << key;
+            ASSERT_GT(v->n, 0) << n << ": " << key;
+        }
+        const AiJson* schema = j.Get("schema");
+        ASSERT_TRUE(schema != nullptr && schema->kind == AiJson::Str) << n;
+        EXPECT_EQ(schema->s, "layout_hints_building") << n;
+        const AiJson* player = j.Get("player");
+        ASSERT_TRUE(player != nullptr && player->kind == AiJson::Str);
+        ASSERT_FALSE(player->s.empty()) << n;
+        AiEvalCase c;
+        EXPECT_TRUE(AiEval_ParseCase(line, &c, &err)) << n << ": " << err;
+    }
+    // the generation rules, at the ends of the file: i=1 -> 3 storeys/400, i=40 -> 2 storeys/300.
+    AiEvalCase first, last;
+    ASSERT_TRUE(AiEval_ParseCase(lines[0], &first, &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(lines[39], &last, &err)) << err;
+    EXPECT_EQ(first.id, "p001");
+    EXPECT_EQ(first.ctx.Get("maxStoreys")->n, 3);
+    EXPECT_EQ(first.ctx.Get("sizeBudget")->n, 400);
+    EXPECT_EQ(last.id, "p040");
+    EXPECT_EQ(last.ctx.Get("maxStoreys")->n, 2);
+    EXPECT_EQ(last.ctx.Get("sizeBudget")->n, 300);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

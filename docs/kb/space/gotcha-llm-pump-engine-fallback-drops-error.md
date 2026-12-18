@@ -1,14 +1,14 @@
 ---
 id: space.gotcha-llm-pump-engine-fallback-drops-error
-title: The engine-backend fallback in Llm_Pump delivers Ok and drops the error
+title: "Engine fallback reaches the trader as a rejected scripted reply; its cause reads back only from Llm_LastEngineError"
 kind: gotcha
 area: space
 topics: [llm, async, testing]
-sources: ["src/space/llm.cpp:Llm_Pump", "src/space/llm.cpp:LlmEngineRun"]
-paths: [src/space/llm.cpp]
+sources: ["kb proposal #1567", "src/space/llm.cpp:Llm_Pump", "src/space/llm.cpp:ScriptedReply", "src/space/llm.cpp:Llm_Submit", "src/space/llm.cpp:Llm_LastEngineError", "src/space/trader.cpp:Trader_TalkBegin", "src/space/scenario.h:Scenario::check"]
+paths: [src/space/llm.cpp, src/space/trader.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 75a02bd6 kbcards-llm-3893-b2
+verified: 2026-12-17 90474789 lw23-kb-card-1567
 status: draft
 ---
-When the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND, weights present) fails, the dev-done branch of Llm_Pump in src/space/llm.cpp - `if (!ok && it->engine)` - delivers LlmStatus::Ok with text = ScriptedReply(), and the error string LlmEngineRun fills in *err ("generation failed", "generation did not finish") is dropped: the pump reads done/ok/text/ms from DevState under the mutex but never error. Test and CI output cannot tell an engine failure from a scripted success - the text just reads "scripted reply N". To see the real cause, call LlmEngineRun directly (it returns the error via std::string* err); Llm_Submit / Llm_Pump never expose it.
+When the engine backend fails, Llm_Pump (src/space/llm.cpp) delivers the pending request as LlmStatus::Ok with text = ScriptedReply() and stores the engine error in g_lastEngineError, read back by Llm_LastEngineError(); Llm_Submit clears that string on every engine-backend submit, so status and text alone cannot tell the failure from a success. With RAYLIBGAME_LLM_SCRIPTED_FILE unset, ScriptedReply() returns "scripted reply N" - not a trade reply - so the Trader_TalkBegin callback (src/space/trader.cpp) rejects it: trade {false, "trader refused", 0, 0}, state Failed, reason = validator reason (or "invalid reply") plus " (engine: <err>)". Engine partials streamed via onPartial before the failure stay in TraderTalk::partial while the final text is the fallback rejection: a prefix assertion over the partials holds only when the engine succeeded. Scenario::check (src/space/scenario.h) shows a compared value only through its detail argument; a bool check without one never surfaces the engine error text.

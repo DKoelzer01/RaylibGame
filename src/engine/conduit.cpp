@@ -284,7 +284,9 @@ bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt&
 
 bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
     if (!PortKindFits(run.kind, port.kind)) return false;
-    return run.kind == ConduitKind::Belt ? Conduit_BeltEndAtPort(end, next, port) : Conduit_PipeEndAtPort(end, next, run.size, port);
+    // (#1695) a tube is the belt's replacement: it docks with the belt-end geometry, only a pipe takes the pipe end.
+    return (run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube) ? Conduit_BeltEndAtPort(end, next, port)
+        : Conduit_PipeEndAtPort(end, next, run.size, port);
 }
 
 std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports) {
@@ -308,6 +310,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
     if (!Conduit_ValidRun(run, &res.why)) return res;
 
     const bool belt = run.kind == ConduitKind::Belt;
+    const bool tube = run.kind == ConduitKind::Tube;
     auto compatible = [&](int id) {
         auto it = runs.find(id);
         if (it == runs.end() || it->second.kind != run.kind) return false;
@@ -366,6 +369,9 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
         if (solidCell && solidCell(cell)) {
             bool exempt = false;
             for (const End& e : ends) if (e.portOk && e.cap.count(s)) exempt = true;
+            // (#1695) a tube centred on a cell floor reaches one slot into the solid cell under
+            // it (slots y -1,0 at y=0): its bottom slot grazes that cell's top layer.
+            if (!exempt && tube && s.y == cell.y * 8 + 7) exempt = true;
             if (!exempt) blocked.insert(s);
         }
         // A belt lies on something: only the cell under its lowest cell's floor layer is solid (the ground or a part's top).
@@ -595,7 +601,7 @@ TEST(Conduit, TheGameFileParses) {
     EXPECT_EQ(cat.find("iron")->item, "pipe");
     ASSERT_NE(cat.find("tube"), nullptr) << "(#3812) the game file declares the tube material";
     EXPECT_TRUE(cat.find("tube")->kind == ConduitKind::Tube);
-    EXPECT_EQ(cat.find("tube")->speed, 4);
+    EXPECT_EQ(cat.find("tube")->speed, 8); // (#1695) tubes outrun the fastest belt (6)
 }
 
 TEST(Conduit, ParseTubeMaterial) {
@@ -1304,5 +1310,29 @@ TEST(Conduit, TubePortFitsLikeBelt) {
     EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::PowerIn));
     EXPECT_FALSE(PortKindFits(tube, ConduitPortKind::FluidIn));
     EXPECT_TRUE(PortKindFits(ConduitKind::Belt, ConduitPortKind::ItemIn));
+}
+
+TEST(Conduit, TubeFloorPlaceOnSolidGround) {
+    // (#1695) a tube centred at y=0 reaches slots y -1,0; the y=-1 slot lies in the solid ground cell
+    Plot plot;
+    const ConduitRun tube = MakeRun(1, ConduitKind::Tube, "tube", 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rTube = Conduit_CheckPlace(tube, plot.occ, plot.runs, kGround, {});
+    EXPECT_TRUE(rTube.ok) << rTube.why;
+    const ConduitRun pipe = Pipe(1, 2, { {0, 0, 4}, {24, 0, 4} });
+    const ConduitPlaceResult rPipe = Conduit_CheckPlace(pipe, plot.occ, plot.runs, kGround, {});
+    EXPECT_FALSE(rPipe.ok) << "the floor exemption is tube-only";
+    EXPECT_TRUE(Has(rPipe.blocked, { 5, -1, 3 }));
+}
+
+TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
+    // the W-face item port of a machine in cell (5, 0, 0) at its face centre, as in BeltPorts: slot (40, 4, 4)
+    ConduitPortDef def; def.face = 3; def.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt w; w.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); w.face = 3; w.kind = ConduitPortKind::ItemIn;
+    ASSERT_EQ(w.slot, (CInt3{ 40, 4, 4 }));
+    const std::vector<CInt3> pts = { { 10, 0, 4 }, { 40, 0, 4 } };
+    ConduitRun tube; tube.id = 1; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2; tube.points = pts;
+    ConduitRun belt = tube; belt.kind = ConduitKind::Belt; belt.size = kBeltWidth;
+    EXPECT_TRUE(Conduit_EndAtPort(belt, pts[1], pts[0], w)) << "the belt end docks";
+    EXPECT_TRUE(Conduit_EndAtPort(tube, pts[1], pts[0], w)) << "#1695: a floor-level tube end docks like a belt end";
 }
 #endif

@@ -936,4 +936,39 @@ TEST(LlmModel, MatMatPooledEqualsSerial) {
     }
     pool.Stop();
 }
+
+TEST(LlmModel, MatMatEqualsMatVecKFamily) {
+    // K-family weights (12 Q4_K 144-byte block, 14 Q6_K 210): raw LCG bytes, f16 scales
+    // overwritten finite, as LlmPool.MatVecEqualsSerial does.
+    struct Case { uint32_t quant; uint64_t rowBytes; uint64_t dOff; };
+    const Case cases[] = { { 12, 144, 0 }, { 14, 210, 208 } };
+    const uint64_t rows = 8, rowLen = 256;  // one 256-element block per row
+    for (const Case& c : cases) {
+        uint64_t s = 42;
+        auto nextByte = [&s]() -> uint8_t { s = s * 6364136223846793005ULL + 1442695040888963407ULL; return static_cast<uint8_t>(s >> 56); };
+        std::vector<uint8_t> wbuf(static_cast<size_t>(rows * c.rowBytes));
+        for (uint8_t& b : wbuf) b = nextByte();
+        for (uint64_t r = 0; r < rows; ++r) {
+            uint8_t* blk = wbuf.data() + static_cast<size_t>(r * c.rowBytes);
+            blk[c.dOff] = 0x00; blk[c.dOff + 1] = 0x24;  // f16 scale 0x2400 LE
+            if (c.quant == 12) { blk[2] = 0x00; blk[3] = 0x24; }  // Q4_K dmin
+        }
+        LlmMat w = { wbuf.data(), c.quant, rowLen, rows, c.rowBytes };
+        for (uint64_t n : { uint64_t(1), uint64_t(3) }) {
+            std::vector<float> x;
+            MatMat_SynthX(rowLen, n, &x);
+            for (LlmPath path : { kLlmPathRef, kLlmPathTwin }) {
+                std::vector<float> yMatMat(n * rows), yMatVec(n * rows);
+                Llm_MatMat(w, path, 0, rows, n, x.data(), yMatMat.data());
+                for (uint64_t t = 0; t < n; ++t)
+                    Llm_MatVec(w, path, x.data() + t * rowLen, yMatVec.data() + t * rows);
+                float maxAbs = 0.0f;
+                for (float v : yMatVec) maxAbs = std::max(maxAbs, std::fabs(v));
+                for (uint64_t i = 0; i < n * rows; ++i)
+                    EXPECT_LE(std::fabs(yMatMat[i] - yMatVec[i]), 1e-4f * maxAbs + 1e-6f)
+                        << "quant=" << c.quant << " n=" << n << " path=" << (int)path << " i=" << i;
+            }
+        }
+    }
+}
 #endif // RAYLIBGAME_UNIT_TESTS

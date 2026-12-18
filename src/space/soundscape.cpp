@@ -1,6 +1,7 @@
 #include "soundscape.h"
 
 #include "audio.h"
+#include "biomevariants.h"
 #include "player.h"
 #include "profiler.h"
 #include "scene.h"
@@ -44,6 +45,13 @@ bool Ambience_Parse(const std::string& text, AmbienceTable& t, std::string* erro
             else return fail("unknown layer (@rain, @leaves, @wind)");
             continue;
         }
+        if (key.find('.') != std::string::npos) { // (#1987) variant line: "forest.birch_grove day night volume"
+            if (!(ls >> a >> b >> vol)) return fail("expected: variant-key day night volume");
+            const int vid = BiomeVariants().find(key);
+            if (vid < 0) { const std::string msg = "unknown variant '" + key + "'"; return fail(msg.c_str()); }
+            t.variant.push_back({ vid, (int)BiomeVariants().defs[vid].type, a, b, std::clamp(vol, 0.0f, 2.0f) });
+            continue;
+        }
         int b0 = -1;
         for (int i = 0; i < (int)Biome::Count; ++i) if (key == kBiomeKeys[i]) b0 = i;
         if (b0 < 0) return fail("unknown biome");
@@ -67,10 +75,13 @@ void Ambience_Targets(const AmbienceTable& t, const AmbienceInputs& in, std::vec
     const float air = std::clamp(in.air, 0.0f, 1.0f);
     const float wet = in.underwater ? 0.15f : 1.0f;
     const float bedGain = outside * lowEnough * air * wet * (1.0f - 0.5f * std::clamp(in.snow, 0.0f, 1.0f)); // snow hushes
+    const AmbienceTable::VariantBed* vb = nullptr; // (#1987) the listener's variant bed, if the table has one
+    for (const auto& v : t.variant) if (v.variant == in.variant) { vb = &v; break; }
     for (int b = 0; b < (int)Biome::Count; ++b) {
-        const float w = in.biomeWeight[b] * t.biome[b].volume * bedGain;
-        add(t.biome[b].day, w * day);
-        add(t.biome[b].night, w * (1.0f - day));
+        const bool isV = vb && vb->type == b;
+        const float w = in.biomeWeight[b] * (isV ? vb->volume : t.biome[b].volume) * bedGain;
+        add(isV ? vb->day : t.biome[b].day, w * day);
+        add(isV ? vb->night : t.biome[b].night, w * (1.0f - day));
     }
     const float leafy = in.biomeWeight[(int)Biome::Forest] + in.biomeWeight[(int)Biome::Jungle] +
                         in.biomeWeight[(int)Biome::Taiga] + in.biomeWeight[(int)Biome::Swamp];
@@ -127,6 +138,7 @@ namespace {
         if (!pf) {
             for (float& b : inputs.biomeWeight) b = 0.0f;
             inputs.heightAboveGround = 1e6f;
+            inputs.variant = -1;
             return;
         }
         const Vector3 local = p->toLocalD(cam).toFloat();
@@ -134,6 +146,7 @@ namespace {
         if (r < 1.0f) return;
         const Vector3 dir = Vector3Scale(local, 1.0f / r);
         inputs.heightAboveGround = r - (pf->radius + pf->elevation(dir));
+        inputs.variant = pf->variantAt(dir, pf->elevation(dir)); // (#1987)
         if (GetTime() < nextBiomeSample) return;
         nextBiomeSample = GetTime() + 0.5;
         // The biome here and at six points 80 m around: neighbouring biomes blend in near a border (a shore's surf too).
@@ -253,6 +266,22 @@ TEST(Soundscape, ShippedTableParsesAndNamesEveryBiome) {
     EXPECT_FALSE(Ambience_Parse("@thunder x\n", bad, &err));
 }
 
+TEST(Soundscape, VariantLineParsesAndRejectsUnknownKey) {
+    AmbienceTable t;
+    std::string err;
+    ASSERT_TRUE(Ambience_Parse("forest fday fnight 1\nforest.birch_grove bday bnight 0.7\n", t, &err)) << err;
+    ASSERT_EQ(t.variant.size(), 1u);
+    EXPECT_EQ(t.variant[0].variant, BiomeVariants().find("forest.birch_grove"));
+    EXPECT_EQ(t.variant[0].type, (int)Biome::Forest);
+    EXPECT_EQ(t.variant[0].day, "bday");
+    EXPECT_EQ(t.variant[0].night, "bnight");
+    EXPECT_FLOAT_EQ(t.variant[0].volume, 0.7f);
+    AmbienceTable bad;
+    EXPECT_TRUE(Ambience_Parse("forest.birch_grove a b 1\n", bad, &err)) << err;
+    EXPECT_FALSE(Ambience_Parse("forest.nothere a b 1\n", bad, &err)); // unknown variant key
+    EXPECT_FALSE(Ambience_Parse("forest.birch_grove a\n", bad, &err)); // missing day night volume
+}
+
 TEST(Soundscape, DayNightUndergroundAndVacuum) {
     AmbienceTable t;
     ASSERT_TRUE(Ambience_Parse("forest fday fnight 1\nmeadow mday fnight 0.5\n@rain r\n@leaves l\n@wind w\n", t));
@@ -287,6 +316,23 @@ TEST(Soundscape, DayNightUndergroundAndVacuum) {
     EXPECT_FLOAT_EQ(Ambience_Muffle(in), 0.0f);
     in.underwater = true;
     EXPECT_GT(Ambience_Muffle(in), 0.0f);
+}
+
+TEST(Soundscape, VariantBedReplacesTypeBed) {
+    AmbienceTable t;
+    ASSERT_TRUE(Ambience_Parse("forest fday fnight 1\nforest.birch_grove bday bnight 1\n", t));
+    AmbienceInputs in;
+    std::vector<std::pair<std::string, float>> out;
+    in.biomeWeight[(int)Biome::Forest] = 1.0f;
+    in.sunElevation = 40.0f;
+    in.variant = BiomeVariants().find("forest.birch_grove");
+    Ambience_Targets(t, in, out);
+    EXPECT_GT(TargetOf(out, "bday"), 0.0f);
+    EXPECT_FLOAT_EQ(TargetOf(out, "fday"), 0.0f);
+    in.variant = -1;
+    Ambience_Targets(t, in, out);
+    EXPECT_GT(TargetOf(out, "fday"), 0.0f);
+    EXPECT_FLOAT_EQ(TargetOf(out, "bday"), 0.0f);
 }
 
 TEST(Soundscape, RainOnLeavesInForestsAndWindWithHeight) {

@@ -7,6 +7,7 @@
 #include "textsafe.h"
 #include "tome.h"
 #include "spellhost.h"
+#include "trader.h"
 #include "focusbooks.h"
 #include "foci.h"
 #include "fluid.h"
@@ -188,6 +189,7 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -639,6 +641,7 @@ namespace {
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStalledSent, machineUnpoweredSent; // (#3914) (session, (body, plot)) -> the stalled / unpowered lists last sent
+    std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<uint8_t>> machineRatesSent; // (#4211) (session, (body, plot)) -> rates last sent
     // (#3913) Whether a plot's MachineStates go out again: its working parts or its anvil workpieces changed since the last
     // message to that player. When it says yes, `sent` and `last` become what the message carries.
     bool StatesOut(std::vector<int>& sent, const std::vector<int>& parts, std::vector<std::pair<int, std::string>>& last, const std::vector<std::pair<int, std::string>>& now) {
@@ -647,6 +650,7 @@ namespace {
         return true;
     }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
+    bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
     constexpr float kChestRange = 10.0f;
     long long lastChestViews = 0;
@@ -751,16 +755,19 @@ namespace {
                     if (Vector3Distance(o, me) > kMachineRange) continue;
                     std::vector<int> parts = Factory::WorkingParts(b->id, pl->id);
                     std::sort(parts.begin(), parts.end());
+                    std::vector<uint8_t> rates; rates.reserve(parts.size()); // (#4211) each working part's percent, parallel to parts
+                    for (int p : parts) rates.push_back((uint8_t)std::lround(Factory::WorkRate(b->id, pl->id, p) * 100.0f));
                     auto& sent = machineStatesSent[{ p.session, { b->id, pl->id } }];
                     std::vector<std::pair<int, std::string>> anvils = Factory::AnvilWorkpieces(b->id, pl->id); // (#3913)
                     auto& lastAnvils = machineAnvilsSent[{ p.session, { b->id, pl->id } }];
                     std::vector<int> stalled = Factory::StalledParts(b->id, pl->id); std::sort(stalled.begin(), stalled.end()); // (#3914)
                     std::vector<int> unpowered = Factory::UnpoweredParts(b->id, pl->id); std::sort(unpowered.begin(), unpowered.end());
-                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }];
-                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); if (!workOut && !stalledOut && !unpoweredOut) continue;
+                    auto& sentStalled = machineStalledSent[{ p.session, { b->id, pl->id } }]; auto& sentUnpowered = machineUnpoweredSent[{ p.session, { b->id, pl->id } }]; auto& sentRates = machineRatesSent[{ p.session, { b->id, pl->id } }];
+                    const bool workOut = StatesOut(sent, parts, lastAnvils, anvils); const bool stalledOut = ListOut(sentStalled, stalled); const bool unpoweredOut = ListOut(sentUnpowered, unpowered); const bool ratesOut = RatesOut(sentRates, rates); if (!workOut && !stalledOut && !unpoweredOut && !ratesOut) continue;
                     MsgMachineStates s; s.body = b->netId; s.plot = pl->id; s.working.assign(parts.begin(), parts.end());
                     s.anvils = anvils; // (#3913) the whole list every time: a client replaces its plot's with it
                     s.stalled.assign(stalled.begin(), stalled.end()); s.unpowered.assign(unpowered.begin(), unpowered.end()); // (#3914) the whole lists every time: a client replaces its plot's with them
+                    s.rates = rates; // (#4211) the whole list every time: a client replaces its plot's with it
                     SendMsg(conn, s);
                 }
             }
@@ -992,6 +999,27 @@ namespace {
                 if (!say.empty()) SendMsg(conn, MsgChat{ 0, say });
                 break;
             }
+            case kMachineActHandIn: { // (#3907) milestone hand-in at a lab, run on the requester's inventory and team
+                if (type != PartType::SteamLab && !(type >= PartType::LvLab && type <= PartType::HvLab)) { refuse("That isn't a lab"); return; }
+                std::vector<std::string> lines;
+                int done = 0;
+                if (const int team = TeamOfSession(session)) { // (#3907) as the craft check at :3130
+                    QuestBookState& book = TeamQuests_Book(team);
+                    QuestBook_Select(&book); ResearchGate_SelectTeam(team);
+                    done = ResearchGate_HandIn(inv, &lines);
+                    QuestBook_Select(nullptr); ResearchGate_SelectTeam(0);
+                }
+                if (done <= 0) { // (the ruling) no milestone met: everything the lab takes, as case 2 (:953-959) does
+                    const auto all = inv.all();
+                    for (const auto& [item, n] : all) {
+                        if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
+                        if (inv.remove(item, n)) Factory::Insert(b->id, plot->id, a.part, item, n, session);
+                    }
+                    break;
+                }
+                for (const std::string& line : lines) SendMsg(conn, MsgChat{ 0, line }); // (#3907) completed lines back to the requester
+                break;
+            }
             default: return;
         }
         SendChangedItems(conn, inv, before);
@@ -1215,6 +1243,7 @@ namespace {
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
+    static TraderRecord gTradeStock; static bool gTradeStockLoaded = false; // (#4032) the trader the host validates against: the stand-in stock file, loaded on the first request
     int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
@@ -3065,6 +3094,28 @@ namespace {
                 if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
                 ++gearBenchActs;
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
+                return;
+            }
+            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+                MsgTradeRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Remote& rm = rit->second;
+                if (q.reqId <= rm.lastTradeReq) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, "replay" }); return; }
+                rm.lastTradeReq = q.reqId;
+                if (!gTradeStockLoaded) { gTradeStockLoaded = true; std::string err; Trader_LoadStock("resources/data/trader_stock.txt", &gTradeStock, &err); }
+                TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
+                std::map<std::string, int64_t> items;
+                for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
+                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
+                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
+                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
+                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
+                else rm.inventory.remove(deal.item, (int)deal.qty);
+                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
+                SendChangedItems(m.conn, rm.inventory, before);
+                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)

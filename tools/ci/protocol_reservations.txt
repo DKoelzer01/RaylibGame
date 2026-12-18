@@ -56,6 +56,7 @@ erosion 35 | staging         | #1989 | the bake fields for the biome: + the cut 
 erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed beds, pinch-outs, fault throw (#2064)
 erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input ground (was pulled down after the bake)
 erosion 38 | staging         | #3850 | the B faces' filled levels flood the stored surface h0, not the worn h
+erosion 39 | staging         | #2526 | the pond biome share is applied inside the bake, before the hash
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
@@ -82,3 +83,8 @@ erosion 38 | staging         | #3850 | the B faces' filled levels flood the stor
 110 | fix/wire-batch-3907 | #3907 | InventoryDelta.fresh and MachineView.inFresh (#3906), TrapFx NetMsg 67 (#3945): one PR, one bump
 112 | wire-parity-3907 | #3907 | ArmourOp and ArmourWorn (NetMsg 68, 69), CaveGasBlast (NetMsg 70); MsgDamage gains dealt, type, extraType, extraAmount, outcome and knockX, knockY, knockZ, hitFx: one PR, one bump
 113 | wire-status-fx-4021 | #4021 | MsgDamage gains a trailing status byte (the StatusKind a creature hit brings to a joined player; #3907)
+116 | p3770-handin-host-authority | #3770 | MachineAction 19: a milestone hand-in at a lab, the host runs it on the requester's inventory and team (#3907)
+117 | p3971-tube-sim-build-2 | #1695 | BeltSnapshot decoder bound rises from Belt to Tube: a tube run crosses the wire (the encoder and the wire layout are unchanged)
+120 | mp-stall-cues-1355 | #1355 | MsgMachineStates carries each working part's work-rate percent (0..100), parallel to working (#4211 hum on clients)
+121 | mp-trade-cmd-4032 | #4032 | TradeRequest and TradeResult: a joined player's trade command to the host and its answer (NetMsg 71, 72)
+123 | fluid-stamp-wire-redo-139c | #333 | the fluid lockstep wire: FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction (NetMsg 73-77; renumbered after #4233's trade messages took 71, 72) and MsgTerrainEdit.fluidTick (122 is #3340's)

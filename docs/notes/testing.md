@@ -175,6 +175,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 - `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
 - Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
 - GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
+- Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
 - `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
 - `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
 
@@ -200,7 +201,9 @@ Every line a session reads stays in its context and is re-read on each later tur
 - **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
   labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
 - Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
-- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing.
+- Perf numbers are invalid while another session compiles or runs: take a quiet slot for timing. Request it whenever a
+  bench or timing run needs one, without asking the user (user, 2026-12-13); the only guards are the user's slot freeze
+  and the PC showing as gaming or playtest (decisions.md, "Quiet slots need no ask").
 
 ### The machine slot: disk, notes on the share, sandbox
 

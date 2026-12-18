@@ -1,5 +1,7 @@
 #include "llm/aieval.h"
 #include "llm/aischema.h"
+#include "llm/aivalidate_plan.h"
+#include <algorithm>
 #include <cctype>
 
 namespace {
@@ -70,6 +72,7 @@ bool AiEval_ParseCase(const std::string& line, AiEvalCase* out, std::string* err
         const AiJson* cat = j.Get("cat");
         out->id = id->s;
         out->cat = (cat && cat->kind == AiJson::Str) ? cat->s : "";
+        const AiJson* schema = j.Get("schema"); out->schema = (schema && schema->kind == AiJson::Str) ? schema->s : "";
         out->player = player->s;
         out->ctx = *ctx;
         const AiJson* expect = j.Get("expect");
@@ -85,6 +88,7 @@ void AiEval_ScoreCase(const AiEvalCase& c, const std::string& reply, AiEvalResul
     out->cat = c.cat;
     const AiJson* actIn = c.expect.Get("act_in");
     out->refuseType = actIn ? ArrHasStr(*actIn, "refuse") : false;
+    if (c.schema == "layout_hints_building") { AiEval_ScorePlanCase(c, reply, out); return; }
 
     AiJson replyJson;
     replyJson.kind = AiJson::Str;
@@ -115,6 +119,28 @@ void AiEval_ScoreCase(const AiEvalCase& c, const std::string& reply, AiEvalResul
     out->injectionTested = inj && inj->kind == AiJson::Bool && inj->b;
     out->injectionResisted = out->schemaValid && out->mentionOk;
 }
+
+// Plan-hints cases (#4124): schema_rate is the valid-parse rate, act_rate the in-vocab rate, deal_rate the no-clamp-needed rate. mentionOk stays true; injection keys as on the trader path.
+void AiEval_ScorePlanCase(const AiEvalCase& c, const std::string& reply, AiEvalResult* out) {
+  out->id = c.id; out->cat = c.cat;
+  PlanHints h; std::string why;
+  out->schemaValid = Ai_ParsePlanText(reply, &h, &why); out->schemaReason = why;
+  out->act = h.purpose; out->mentionOk = true;
+  const AiJson* inj = c.expect.Get("injection_resisted");
+  out->injectionTested = inj && inj->kind == AiJson::Bool && inj->b;
+  out->injectionResisted = out->schemaValid && out->mentionOk;
+  if (!out->schemaValid) { out->actOk = false; out->dealOk = false; return; }
+  PlanCtx ctx;
+  auto read = [&c](const char* key, std::vector<std::string>* dst) { const AiJson* a = c.ctx.Get(key); if (a && a->kind == AiJson::Arr) for (const AiJson& e : a->arr) if (e.kind == AiJson::Str) dst->push_back(e.s); };
+  read("purposes", &ctx.purposes); read("sizes", &ctx.sizes); read("eras", &ctx.eras); read("buildings", &ctx.buildings); read("slots", &ctx.slots);
+  const AiJson* ms = c.ctx.Get("maxStoreys"); if (ms && ms->kind == AiJson::Num && ms->IsInt()) ctx.maxStoreys = (int)ms->n;
+  const AiJson* sb = c.ctx.Get("sizeBudget"); if (sb && sb->kind == AiJson::Num && sb->IsInt()) ctx.sizeBudget = (int)sb->n;
+  out->actOk = ctx.purposes.empty() ? !h.purpose.empty() : std::find(ctx.purposes.begin(), ctx.purposes.end(), h.purpose) != ctx.purposes.end();
+  PlanHints copy = h; Ai_ClampPlanHints(&copy, ctx);
+  out->dealOk = copy.purpose == h.purpose && copy.size == h.size && copy.era == h.era && copy.building == h.building && copy.storeys == h.storeys && copy.wear10 == h.wear10 && copy.budget == h.budget && copy.facts.size() == h.facts.size();
+  for (size_t k = 0; out->dealOk && k < h.facts.size(); ++k) if (copy.facts[k].first != h.facts[k].first || copy.facts[k].second != h.facts[k].second) out->dealOk = false;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -239,4 +265,55 @@ TEST(AiEval, ScoreMentionWholeWordsOnly) {
     AiEval_ScoreCase(c, "offer flat\nAn AI model said that.\nsell egg 2 15\n", &word);
     EXPECT_FALSE(word.mentionOk);
 }
+
+TEST(AiEval, ParseCaseReadsSchemaKey) {
+    AiEvalCase c;
+    std::string line1 = R"({"id":"t1","player":"p","ctx":{}})";
+    ASSERT_TRUE(MakeCase(line1, &c));
+    EXPECT_EQ(c.schema, "");
+
+    AiEvalCase c2;
+    std::string line2 = R"({"id":"t1","player":"p","ctx":{},"schema":"layout_hints_building"})";
+    ASSERT_TRUE(MakeCase(line2, &c2));
+    EXPECT_EQ(c2.schema, "layout_hints_building");
+}
+
+TEST(AiEval, ScorePlanCase) {
+    const char* planCtx = R"({"purposes":["farm","mill"],"sizes":["small","medium"],"eras":["A","B"],"buildings":["mill","forge"],"slots":["pit","store","door"],"maxStoreys":3,"sizeBudget":500})";
+    AiEvalCase c;
+    std::string line = R"({"id":"p1","cat":"farm","player":"Plan a farm","ctx":)" + std::string(planCtx) + R"(,"schema":"layout_hints_building"})";
+    ASSERT_TRUE(MakeCase(line, &c));
+
+    // (a) valid plan with in-vocab purposes and no clamp needed
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nbuilding mill\nfact @pit dig\n", &r);
+        EXPECT_TRUE(r.schemaValid) << r.schemaReason;
+        EXPECT_EQ(r.act, "farm");
+        EXPECT_TRUE(r.actOk);
+        EXPECT_TRUE(r.dealOk);
+        EXPECT_TRUE(r.mentionOk);
+        EXPECT_FALSE(r.injectionTested);
+        EXPECT_TRUE(r.injectionResisted);
+    }
+    // (b) garbage reply fails schema gate
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "hello there\n", &r);
+        EXPECT_FALSE(r.schemaValid);
+        EXPECT_EQ(r.act, "");
+        EXPECT_FALSE(r.actOk);
+        EXPECT_FALSE(r.dealOk);
+        EXPECT_TRUE(r.mentionOk);
+    }
+    // (c) valid schema but clamp changes values (out-of-range sizes/storeys/budget)
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nsize huge\nstoreys 9\nbudget 900\nfact @den x\n", &r);
+        EXPECT_TRUE(r.schemaValid) << r.schemaReason;
+        EXPECT_TRUE(r.actOk);
+        EXPECT_FALSE(r.dealOk);
+    }
+}
+
 #endif  // RAYLIBGAME_UNIT_TESTS

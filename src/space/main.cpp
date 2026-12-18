@@ -41,6 +41,7 @@
 #include "scene.h"
 #include "object.h"
 #include "utils/logger.h"
+#include "utils/cputhreads.h" // (#4089) CpuThreads(): the play loading budgets scale with the CPU cap
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
@@ -79,6 +80,7 @@
 #include "loadcancel.h"
 #include "newworld.h"
 #include "seedsurvey.h"
+#include "llm.h"
 #include "hotbar.h"
 #include "itemicons.h"
 #include "spellicons.h"
@@ -91,6 +93,7 @@
 #include "lightlevel.h"
 #include "flares.h"
 #include "waterfalls.h"
+#include "swedbg.h" // (#4339) S0 swe debug view; Draw3D no-ops unless RAYLIBGAME_SWE_DEBUG
 #include "gpumem.h"
 #include "scenetarget.h" // (#1610) SceneTarget_ForceAntiAliasing
 #include "structures.h"
@@ -151,6 +154,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "skillplay.h"
 #include "gearbenchplay.h"
 #include "fluid.h"
+#include "contraption.h"
 #include "fluidkernel.h" // --test-half (#968): FluidKernel::HalfRound
 #include "watersurface.h"
 #include "waterfield.h"
@@ -606,6 +610,7 @@ int main(int argc, char** argv)
             else printf("--log-level: unknown level '%s' (trace, debug, info, warn, error, fatal, off)\n", argv[i + 1]);
         }
     Log_StartupChecks();
+    Llm_WarmUp(); // (#3104) start loading the engine model at startup so the first request does not pay it
     // --to-slide <in.png> <out.jpg> [width]: a screenshot made into a menu slide (#386): scaled to the width (1600 px), JPEG.
     if (argc >= 4 && std::string(argv[1]) == "--to-slide") {
         Image img = LoadImage(argv[2]);
@@ -648,7 +653,7 @@ int main(int argc, char** argv)
     int benchFluidCpuBricks = 36; // target awake bricks (#747)
     bool benchFluidCpuAsleep = false; // --bench-fluid-cpu-asleep [TICKS=600] [REPEATS=3] [STILL=0|1] (#747): the asleep-scene CPU bench, headless
     int benchFluidCpuAsleepStill = 0; // the STILL argument: 1 runs the asleep-still scene (no ripple), 0 the rippled one
-    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
+    int benchFluidSteady = 0; // 0: off, 1: canal, 2: river, 3: canal steady (--bench-fluid-cpu-canal / --bench-fluid-cpu-river, #747)
     int benchFluidSteadyTicks = 600, benchFluidSteadyRepeats = 1;
     int benchFluidSteadyStructures = 0; // 1: the scene's structure bricks (#747)
     bool benchFluidPublish = false; // --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300] (#472): the publish section's cost per tick, headless
@@ -1042,8 +1047,8 @@ int main(int argc, char** argv)
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidCpuRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidCpuAsleepStill = atoi(argv[i + 3]);
         }
-        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river") {
-            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : 1;
+        if (std::string(argv[i]) == "--bench-fluid-cpu-canal" || std::string(argv[i]) == "--bench-fluid-cpu-river" || std::string(argv[i]) == "--bench-fluid-cpu-canal-steady") {
+            benchFluidSteady = std::string(argv[i]) == "--bench-fluid-cpu-river" ? 2 : std::string(argv[i]) == "--bench-fluid-cpu-canal-steady" ? 3 : 1;
             if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0])) benchFluidSteadyTicks = atoi(argv[i + 1]);
             if (i + 2 < argc && isdigit((unsigned char)argv[i + 2][0])) benchFluidSteadyRepeats = atoi(argv[i + 2]);
             if (i + 3 < argc && isdigit((unsigned char)argv[i + 3][0])) benchFluidSteadyStructures = atoi(argv[i + 3]);
@@ -1480,12 +1485,13 @@ int main(int argc, char** argv)
     if (benchFluidSteady) {
         if (benchFluidSteadyTicks < 1) benchFluidSteadyTicks = 1;
         if (benchFluidSteadyRepeats < 1) benchFluidSteadyRepeats = 1;
-        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
-        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
+        const Fluid::SteadyBenchResult r = Fluid::RunSteadyBench(benchFluidSteady == 2, benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures, benchFluidSteady == 3);
+        printf("bench: cpu-fluid %s: %d ticks x %d repeats, structures=%d\n", benchFluidSteady == 3 ? "canal-steady" : benchFluidSteady == 2 ? "river" : "canal", benchFluidSteadyTicks, benchFluidSteadyRepeats, benchFluidSteadyStructures);
         double sum = 0.0; for (double x : r.ms) sum += x;
         printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
-        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
+        if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
@@ -2053,7 +2059,7 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
+    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
@@ -6035,11 +6041,14 @@ int main(int argc, char** argv)
                     for (const ItemDef& d : itemDB.items()) // wildcards: any planks (any log) is had once one kind is
                         for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
                     { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
+                    { Rule u; u.in = { "bucket" }; u.out = { "lava_bucket" }; rules.push_back(u); } // (#1469) RMB scoops lava: the empty bucket becomes the full one (terraintool.cpp:186)
                     // (#1449 T1) an old per-material tool (stone_shovel) is its class with that head now: had with the class
                     for (const ItemDef& d : itemDB.items()) { std::string cls, data; if (Composed_FromLegacy(d.id, cls, data)) { Rule u; u.in = { cls }; u.out = { d.id }; rules.push_back(u); } }
                     // Plan 5 biome resources: oil seeps (a bucket), desert scrub, jungle trees, swamp digging.
                     { Rule u; u.in = { "bucket" }; u.out = { "crude_oil" }; rules.push_back(u); }
                     { Rule u; u.in = {}; u.out = { "cactus", "rubber", "peat" }; rules.push_back(u); }
+                    { Rule u; u.in = {}; u.out = { "salt", "nitre" }; rules.push_back(u); } // (#1471) dug from the salt_crust / nitre_crust terrain materials (terrain_materials.txt:44-45), no recipe yet
+                    { Rule u; u.in = {}; u.out = { "resonant_crystal" }; rules.push_back(u); } // (#1549) found in rock on a ley line (magic world-gen); the wand/staff/scepter recipes of magic_items.txt need it
                     { Rule u; u.in = { "fishing_rod" }; u.out = { "raw_cod", "raw_trout", "raw_catfish" }; rules.push_back(u); } // fishing (#176)
                     char buf[1024];
                     if (FILE* f = fopen("resources/data/machine_recipes.txt", "r")) {
@@ -6123,8 +6132,23 @@ int main(int argc, char** argv)
                     // exist only as old saves' refunds, never made
                     std::set<std::string> retired;
                     for (int t = 0; t < 256; ++t) if (LadderMigrate_IsRemovedMachine(t)) if (const char* it = PartCostItem((PartType)t)) retired.insert(it);
+                    // (#1549) items whose only source is a code system the bench does not model; each with its source.
+                    std::set<std::string> codeSourced;
                     for (const ItemDef& d : itemDB.items()) {
-                        if (!have.count(d.id) && !retired.count(d.id)) missing.push_back(d.id);
+                        // Alchemy (#1254): essence_/phial_<aspect> (aspects.txt), potion_* (alchemy.txt): the distillery/cauldron/mana-mixer
+                        // Factory recipes (Alchemy_Recipes, alchemy.cpp:187, gFactoryExtraRecipes :391) the bench never reads; phials fill by
+                        // RMB on a vessel (alchemy.h:94).
+                        if (!Alchemy_AspectOfItem(d.id).empty() || Alchemy_PotionOfItem(d.id) != nullptr) codeSourced.insert(d.id);
+                        // jar_<mana kind> (magic_items.txt:13-21): filled from ley nodes by the mana siphon (code), never crafted.
+                        if (d.id.rfind("jar_", 0) == 0) codeSourced.insert(d.id);
+                        // rot: fresh food turns to it as it spoils (factory.cpp:2041, #3802).
+                        if (d.id == "rot") codeSourced.insert(d.id);
+                        // shard_*: salvaged from rarity gear at the gear bench (GearBench_Salvage, gearbench.cpp:147, #3353);
+                        // ancient_essence: reforging a Mythic copy to Ancient pays it (gearbench.cpp:332, #3329).
+                        if (d.id.rfind("shard_", 0) == 0 || d.id == "ancient_essence") codeSourced.insert(d.id);
+                    }
+                    for (const ItemDef& d : itemDB.items()) {
+                        if (!have.count(d.id) && !retired.count(d.id) && !codeSourced.count(d.id)) missing.push_back(d.id);
                         const bool consumed = used.count(d.id) || BuildMaterialForItem(d.id.c_str()) >= 0 || Survival_IsFood(d.id) || Survival_IsUsable(d.id) || Suit_IsSuit(d.id) || Suit_IsModule(d.id) ||
                                               ToolOf(d.id).type != ToolType::Hands || KindOf(d.id) == ItemKind::Block || KindOf(d.id) == ItemKind::Tool;
                         if (!consumed) unused.push_back(d.id);
@@ -11350,7 +11374,7 @@ int main(int argc, char** argv)
         const int simState = gameState == 2 && !paused ? 1 : gameState;
         if (!paused) gGameClock += frameDt;
         // A spawn or teleport: the loading screen until the terrain there is built (play and tests pause).
-        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } }
+        if (player.spawns != seenSpawns) { seenSpawns = player.spawns; SceneTarget_ResetHistory(); if (gameState == 1) { if (!loading) entryLoad = false; /* a teleport from play: no Cancel (#2249) */ loading = true; spawnLoad = true; loadStart = GetTime(); loadFrames = 0; } } // (#4223 B3) a spawn or teleport: the frames from the old place are not history
         GpuTimer_CpuMark("bench-logic");
         MainBudget_SetLoading(loading || gameState != 1); // (#2437) overruns count in play only (not loading screens, not menus)
         // Benches that place the camera themselves (shots, tours): take that as the pose the fly-follow carries, or the
@@ -11569,6 +11593,7 @@ int main(int argc, char** argv)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
+            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world, simDt); } // (#3839 C1) assembled bodies' pistons
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
@@ -14836,6 +14861,7 @@ int main(int argc, char** argv)
                 requestedLoad = false;
                 loading = realLoad; loadStart = GetTime(); // the loading screen until the terrain around you is in
                 entryLoad = loading; // (#2249) entering a world: its loading screen offers Cancel
+                SceneTarget_ResetHistory(); // (#4223 B3) entering a world (a load, a new world, a join): no history from before
                 if (fresh && realLoad) BeginSpawnPreload(); // a new or loaded world: the ring around the spawn first (#294)
             };
             auto toMenu = [&] {
@@ -15172,7 +15198,10 @@ int main(int argc, char** argv)
                     static const double kLoadTimeoutEnv = getenv("RAYLIBGAME_LOAD_TIMEOUT_S") ? atof(getenv("RAYLIBGAME_LOAD_TIMEOUT_S")) : -1.0;
                     // (#2586) A scenario waits up to 120 s (GUESS) for readiness: the timeout is wall clock, and a loaded runner
                     // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : preparing ? 90.0 : 20.0;
+                    // (#4089) A low RAYLIBGAME_CPU_THREADS cap stretches the foreground build, so the two play budgets
+                    // scale with the cap: unchanged at 8 threads or more, doubled at 4.
+                    const double capScale = LoadBudgetScale(CpuThreads());
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : (preparing ? 90.0 : 20.0) * capScale;
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {

@@ -1,6 +1,6 @@
 ---
 id: lighting.hdr-scene-target
-title: The scene target: reverse-Z, HDR, exposure, tonemap, bloom and their switches
+title: "The scene target: reverse-Z, HDR, exposure, tonemap, bloom and their switches"
 kind: subsystem
 area: lighting
 topics: [rendering, hdr, tonemap, depth, post, switch]

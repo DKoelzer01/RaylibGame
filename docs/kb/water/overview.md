@@ -39,7 +39,8 @@ The Water area owns two unrelated things: **water** (everything wet) and **Plan 
 kernel, publish). Chunk workers read snapshots without locks. See `water.sim-state-ownership`.
 
 **Body frames (Plan 11, #667).** `src/engine/frames.h`: every simulated thing near a body lives in that body's frame, in
-doubles. Behind `RAYLIBGAME_FRAMES=1`, off by default on staging. See `water.body-frames`, `water.switch-frames`.
+doubles. On by default since F8a (#2114); `RAYLIBGAME_FRAMES=0` turns it off. See `water.body-frames`,
+`water.switch-frames`.
 
 **Traps for a spec writer.**
 - The comment at the top of `fluid.h` still says "1 m cells", "512 m", "3 a tick at 20 Hz": stale. The constants in

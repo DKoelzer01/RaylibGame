@@ -25,10 +25,12 @@ namespace {
         uint32_t version = 0;
         std::vector<AirRoom> rooms;
         std::vector<float> pressure;
+        bool hasCore = false; // the plot carries a StationCore: rooms refill (#1275)
     };
     // A two-body orbit around the parent: elements from the state at founding (or at a load).
     struct Station {
         std::unordered_map<uint32_t, PlotAir> air; // by plot id
+        double lastAirStep = 0.0; // WorldTime() of the last air step (#1275)
         uint64_t body = 0, parent = 0;
         std::string parentName;
         double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0;
@@ -105,6 +107,20 @@ namespace {
         const float az = atan2f(r01, r00), ax = atan2f(r12, r22);
         return { -ax * RAD2DEG, -ay * RAD2DEG, -az * RAD2DEG };
     }
+
+    PlotAir& EnsureAir(Station& s, Plot& plot) { // the plot's air, rebuilt when plot.version changed
+        PlotAir& pa = s.air[plot.id];
+        if (!pa.seen || pa.version != plot.version) {
+            std::vector<AirRoom> rooms = Station_FindRooms(plot);
+            pa.pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+            pa.rooms = std::move(rooms);
+            pa.hasCore = false;
+            for (const Part& part : plot.parts) if (part.type == PartType::StationCore) { pa.hasCore = true; break; }
+            pa.seen = true;
+            pa.version = plot.version;
+        }
+        return pa;
+    }
 }
 
 Planetoid* Station_Create(Scene& world, Planetoid& parent, DVec3 pos, Vector3 vel, Quaternion rot, float extent) {
@@ -129,12 +145,22 @@ Planetoid* Station_Create(Scene& world, Planetoid& parent, DVec3 pos, Vector3 ve
 }
 
 void Station_Update(Scene& world) {
+    const double now = WorldTime();
     bool moved = false;
     for (auto it = stations.begin(); it != stations.end();) {
         Planetoid* b = Body(it->body);
         if (!b) { it = stations.erase(it); continue; }
         Place(world, *it);
         moved = true;
+        if (b->plots) { // (#1275) sealed rooms refill toward 1 atm while the plot carries a StationCore
+            const double dt = std::clamp(now - it->lastAirStep, 0.0, 0.25);
+            it->lastAirStep = now;
+            for (auto& plot : b->plots->plots) {
+                PlotAir& pa = EnsureAir(*it, *plot);
+                for (size_t i = 0; i < pa.pressure.size(); ++i)
+                    Station_StepRoomAir(pa.pressure[i], (float)dt, pa.hasCore);
+            }
+        }
         ++it;
     }
     if (moved) world.syncRenderPositions();
@@ -146,14 +172,7 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
         if (s.body != body.id) continue;
         const DVec3 local = body.toLocalD(worldPos);
         for (auto& plot : body.plots->plots) {
-            PlotAir& pa = s.air[plot->id];
-            if (!pa.seen || pa.version != plot->version) { // a plot built or changed since the last look: new rooms, air carried over
-                std::vector<AirRoom> rooms = Station_FindRooms(*plot);
-                pa.pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
-                pa.rooms = std::move(rooms);
-                pa.seen = true;
-                pa.version = plot->version;
-            }
+            PlotAir& pa = EnsureAir(s, *plot);
             const Int3 cell = plot->cellAt(plot->toPlot(local));
             for (size_t i = 0; i < pa.rooms.size(); ++i)
                 for (const Int3& m : pa.rooms[i].members)
@@ -209,7 +228,7 @@ void Station_Save(FILE* f) {
         State(s, WorldTime(), r, v); // the state now: elements rebuilt from it at the load
         fprintf(f, "station %s %.4f %.4f %.4f %.6f %.6f %.6f %.4f %.4f %.4f %.2f\n", s.parentName.c_str(), r.x, r.y, r.z, v.x, v.y, v.z,
                 s.rotation.x, s.rotation.y, s.rotation.z, b->radius);
-        b->plots->save(f);
+        b->plots->save(f, b->netId);
         Factory::Save(f, b->id);
         fprintf(f, "station_id %llu\n", (unsigned long long)b->netId); // its own line: older builds skip it (#317)
     }
@@ -311,6 +330,23 @@ TEST(StationAir, UnknownModuleIsZeroAndUnknownDoorsAreIgnored) {
     a.step(0.1f);
     EXPECT_EQ(a.pressureOf(99), 0.0f);
     EXPECT_EQ(a.pressureOf(1), 1.0f);
+}
+
+TEST(StationAirStep, EnsureAirScansRoomsAndCore) {
+    Plot p;
+    for (int z = 0; z < 5; ++z)
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 5; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+    Station s;
+    PlotAir& pa = EnsureAir(s, p); // fresh scan
+    EXPECT_TRUE(pa.seen);
+    EXPECT_FALSE(pa.hasCore); // no StationCore: not supplied
+    ASSERT_EQ(pa.rooms.size(), 1u);
+    EXPECT_FLOAT_EQ(pa.pressure[0], 1.0f); // a fresh scan starts at 1 atm
+    ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0); // 2x2x2 core inside the room
+    PlotAir& again = EnsureAir(s, p); // version bumped: rescanned
+    EXPECT_TRUE(again.hasCore);
 }
 
 TEST(DockAid, HeadOnApproach) {
