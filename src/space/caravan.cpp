@@ -148,4 +148,26 @@ TEST(Caravan, VisitWindowAndTimer) {
     EXPECT_FALSE(Caravan_VisitActive());
     EXPECT_FALSE(Caravan_BarterOpen());
 }
+
+TEST(Caravan, BarterSeam) {
+    Caravan_Reset();
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f); // as cavegas.cpp:408
+    Planetoid* saved = player.nearest;
+    DVec3 savedPos = player.position;
+    player.nearest = &body;
+    player.position = DVec3{ 0, 0, 0 };
+    Caravan_SetVisitForTests(WorldTime() - 5.0, WorldTime() + 300.0, 1, WorldTime() + 4000.0);
+    Caravan_SetStandForTests(body.id, DVec3{ 0, 0, 0 });
+    EXPECT_TRUE(Caravan_BarterAvailable());
+    EXPECT_TRUE(Caravan_RequestBarter());
+    EXPECT_TRUE(Caravan_BarterOpen());
+    Caravan_CloseBarter();
+    EXPECT_FALSE(Caravan_BarterOpen());
+    player.position = DVec3{ 100.0, 0, 0 }; // out of the 12 m reach
+    EXPECT_FALSE(Caravan_BarterAvailable());
+    EXPECT_FALSE(Caravan_RequestBarter());
+    player.position = savedPos;
+    player.nearest = saved;
+    Caravan_Reset();
+}
 #endif // RAYLIBGAME_UNIT_TESTS
