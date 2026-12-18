@@ -3,6 +3,7 @@
 #include "utils/logger.h"
 #include "profiler.h"
 #include "envflag.h"
+#include "inflate_safe.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -1488,12 +1489,10 @@ bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
         if (cs == 0) { if (rl != 0) return false; continue; }
         std::vector<unsigned char> buf(cs);
         if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
-        int got = 0;
-        unsigned char* d = DecompressData(buf.data(), cs, &got);
-        const bool good = d && got == rl;
-        if (good) memcpy(out.data() + at, d, (size_t)rl);
-        if (d) MemFree(d);
-        if (!good) return false;
+        std::vector<unsigned char> piece;
+        const int got = InflateChecked(buf.data(), cs, rl, piece); // #3550: cap at rl; a 0-byte result is rejected, not double-freed
+        if (got != rl) return false;
+        memcpy(out.data() + at, piece.data(), (size_t)rl);
         at += (size_t)rl;
     }
     return at == total;
@@ -1642,11 +1641,10 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
             if (!ok || cs == 0) continue;
             std::vector<unsigned char> buf(cs);
             ok = fread(buf.data(), 1, cs, f) == (size_t)cs;
-            int got = 0;
-            unsigned char* d = ok ? DecompressData(buf.data(), cs, &got) : nullptr;
-            ok = ok && d && got == rl;
-            if (ok) memcpy(fl.data() + at, d, (size_t)rl);
-            if (d) MemFree(d);
+            std::vector<unsigned char> piece;
+            const int got = ok ? InflateChecked(buf.data(), cs, rl, piece) : -1; // #3550
+            ok = ok && got == rl;
+            if (ok) memcpy(fl.data() + at, piece.data(), (size_t)rl);
             at += (size_t)rl;
         }
         int nfill = 0;
@@ -1682,10 +1680,9 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         for (size_t k = 0; k < comp.size(); ++k) {
             pool.emplace_back([&, k, at] {
                 if (rawLen[k] == 0) return;
-                int got = 0;
-                unsigned char* d = DecompressData(comp[k].data(), (int)comp[k].size(), &got);
-                if (!d || got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, d, (size_t)got);
-                if (d) MemFree(d);
+                std::vector<unsigned char> piece;
+                const int got = InflateChecked(comp[k].data(), (int)comp[k].size(), rawLen[k], piece); // #3550
+                if (got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, piece.data(), (size_t)got);
             });
             at += (size_t)rawLen[k];
         }
@@ -1970,6 +1967,27 @@ TEST(DetMath, TrigCloseToLibmAndTheSameBitsEverywhere) {
     EXPECT_LT(worst[2], 6.0e-8) << "Tanf";
     EXPECT_LT(worst[3], 1.2e-7) << "Atanf"; // |atan| <= pi/2
     EXPECT_EQ(h, 0x5ebe982caa1a1756ull) << std::hex << "the bits differ from the other platforms': got 0x" << h;
+}
+
+// #3550: a damaged cache stream is rejected, not crashed on: a stream inflating to 0 bytes makes raylib
+// return an already-freed pointer, which ReadPieces used to MemFree (double free, abort).
+TEST(ErosionCache, ReadPiecesRejectsADamagedStream) {
+    const std::string path = "readpieces_damaged_3550.tmp";
+    {
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f != nullptr);
+        const int rl = 512, cs = 1;
+        fwrite(&rl, sizeof(int), 1, f); fwrite(&cs, sizeof(int), 1, f);
+        const unsigned char bad[1] = { 0x07 }; // BFINAL=1, BTYPE=11: inflates to 0 bytes (#3550)
+        fwrite(bad, 1, 1, f);
+        fclose(f);
+    }
+    FILE* f = fopen(path.c_str(), "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::vector<unsigned char> out;
+    EXPECT_FALSE(ReadPieces(f, out, 512));
+    fclose(f);
+    std::remove(path.c_str());
 }
 
 // #1989: the bake fields the biome reads. A small planet (3 km) bakes in moments: every field in its range, filled cells
