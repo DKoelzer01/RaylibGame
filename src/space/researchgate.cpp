@@ -184,12 +184,21 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 std::istringstream os(spec.substr(at, orAt == std::string::npos ? std::string::npos : orAt - at));
                 std::vector<std::string> w;
                 for (std::string x; os >> x;) w.push_back(x);
-                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
+                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core" || w[0] == "settlers-housed" || w[0] == "room-role" || w[0] == "settlers-fed" || w[0] == "needs-met" || w[0] == "settlers-working" || w[0] == "caravan-trades" || w[0] == "mill-fed" || w[0] == "harvest")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
                 if (kind.empty() || (w.empty() && kind != "core")) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': deliver, build, find or core what?"; return false; } // (#3770)
                 if (kind == "core" && !w.empty()) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': core takes no argument"; return false; } // (#3770)
                 MilestoneOption o;
                 o.kind = kind; o.what = w.empty() ? "" : w[0]; // (#3770) core takes no argument
                 if (kind == "deliver") o.count = w.size() > 1 ? atoi(w[1].c_str()) : 0;
+                // (#3782) the civ kinds: how many of what, and for how many days (the minutes field reused)
+                if (kind == "settlers-housed") { o.what = ""; o.count = atoi(w[0].c_str()); }
+                else if (kind == "caravan-trades") { o.what = ""; o.count = atoi(w[0].c_str()); }
+                else if (kind == "harvest") { o.what = ""; o.count = atoi(w[0].c_str()); }
+                else if (kind == "room-role") o.count = w.size() > 1 ? atoi(w[1].c_str()) : 0; // (what stays the role)
+                else if (kind == "settlers-fed") { o.what = ""; o.count = atoi(w[0].c_str()); o.minutes = w.size() > 1 ? atoi(w[1].c_str()) : 0; }
+                else if (kind == "needs-met") { o.what = ""; o.count = atoi(w[0].c_str()); o.minutes = w.size() > 1 ? atoi(w[1].c_str()) : 0; }
+                else if (kind == "mill-fed") { o.what = ""; o.minutes = atoi(w[0].c_str()); }
+                // (settlers-working: what stays the machine name)
                 if (kind == "build" && o.what == "throughput") {
                     o.item = w.size() > 1 ? w[1] : "";
                     o.count = w.size() > 2 ? atoi(w[2].c_str()) : 0;
@@ -265,7 +274,7 @@ int ResearchGate_MilestoneNeed(int tier) { return tier <= 3 ? 2 : tier <= 6 ? 3 
 std::string ResearchGate_ValidateMilestones() {
     std::string out;
     for (const auto& [tier, m] : milestones)
-        if ((tier < kFirstMilestoneTier || tier > kLastMilestoneTier) && !ResearchGate_TierGatesOnMilestones(tier)) out += "tier " + std::to_string(tier) + ": a milestone (tiers 3-8 always; other tiers only with 'gate | milestones')\n";
+        if ((tier < kFirstMilestoneTier || tier > kLastMilestoneTier) && !ResearchGate_TierGatesOnMilestones(tier) && !(tier < kFirstMilestoneTier && std::all_of(m.lines.begin(), m.lines.end(), [](const MilestoneLine& l) { return l.track == "CIV"; }))) out += "tier " + std::to_string(tier) + ": a milestone (tiers 3-8 always; other tiers only with 'gate | milestones')\n"; // (#3782) a tier below the first with only CIV lines takes its milestone without the switch
     for (int tier = kFirstMilestoneTier; tier <= kRequiredMilestoneTier; ++tier) if (!ResearchGate_Milestone(tier)) out += "tier " + std::to_string(tier) + ": no milestone\n"; // (tiers 3-7 are required; tier 8 and switched tiers are optional)
     for (const auto& [tier, m] : milestones) {
         bool deliver = false, build = false, find = false;
@@ -278,6 +287,16 @@ std::string ResearchGate_ValidateMilestones() {
                     if (o.what == "throughput") { if (o.item.empty() || o.count <= 0 || o.minutes <= 0) out += where + "throughput needs <item> <per minute> <minutes>\n"; }
                     else if (o.what != "lab_node" && o.what != "rocket_on_pad") out += where + "no such build (lab_node, throughput, rocket_on_pad)\n";
                 } else if (o.kind == "find") { find = true; if (!KnownFind(o.what)) out += where + "no such find\n"; }
+                else if (o.kind == "room-role") { // (#3782)
+                    if (o.what != "bedroom" && o.what != "workshop" && o.what != "kitchen" && o.what != "library" && o.what != "storage" && o.what != "council") out += where + "no such room role (bedroom, workshop, kitchen, library, storage, council)\n";
+                    if (o.count < 1) out += where + "room-role how many?\n";
+                } else if (o.kind == "settlers-working") { if (o.what.empty()) out += where + "settlers-working which machine?\n"; } // (#3782)
+                else if (o.kind == "settlers-housed") { if (o.count < 1) out += where + "settlers-housed how many?\n"; } // (#3782)
+                else if (o.kind == "caravan-trades") { if (o.count < 1) out += where + "caravan-trades how many?\n"; }
+                else if (o.kind == "harvest") { if (o.count < 1) out += where + "harvest how many?\n"; }
+                else if (o.kind == "settlers-fed") { if (o.count < 1) out += where + "settlers-fed how many settlers?\n"; if (o.minutes < 1) out += where + "settlers-fed how many days?\n"; }
+                else if (o.kind == "needs-met") { if (o.count < 1) out += where + "needs-met how many settlers?\n"; if (o.minutes < 1) out += where + "needs-met how many days?\n"; }
+                else if (o.kind == "mill-fed") { if (o.minutes < 1) out += where + "mill-fed how many days?\n"; } // (#3782)
             }
         if (!ResearchGate_TierGatesOnMilestones(tier) && tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier) { // (#3770) a milestones tier takes any mix of lines
             if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
@@ -331,6 +350,14 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
         if (o.kind == "core") s += "research the tier's core"; // (#3770)
         else if (o.kind == "deliver") s += "deliver " + std::to_string(o.count) + " " + o.what;
         else if (o.kind == "build" && o.what == "throughput") s += "make " + std::to_string(o.count) + " " + o.item + " a minute for " + std::to_string(o.minutes) + " minutes";
+        else if (o.kind == "settlers-housed") s += "house " + std::to_string(o.count) + " settlers"; // (#3782)
+        else if (o.kind == "room-role") s += "have " + std::to_string(o.count) + " " + o.what + " rooms";
+        else if (o.kind == "settlers-fed") s += "feed " + std::to_string(o.count) + " settlers for " + std::to_string(o.minutes) + " days";
+        else if (o.kind == "needs-met") s += "meet " + std::to_string(o.count) + " settlers' needs for " + std::to_string(o.minutes) + " days";
+        else if (o.kind == "settlers-working") s += "a settler runs a " + o.what;
+        else if (o.kind == "caravan-trades") s += "carry out " + std::to_string(o.count) + " caravan trades";
+        else if (o.kind == "mill-fed") s += "a mill feeds the settlement for " + std::to_string(o.minutes) + " days";
+        else if (o.kind == "harvest") s += "bring in " + std::to_string(o.count) + " harvests";
         else s += o.kind + " " + o.what;
     }
     return s;
@@ -368,6 +395,17 @@ void ResearchGate_MarkBuild(const std::string& what) {
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
+void ResearchGate_MarkCiv(const std::string& kind, const std::string& what, int count, int days) { // (#3782)
+    ResearchState& s = TeamMut();
+    for (int tier = 1; tier <= kLastMilestoneTier; ++tier) { // (#3782) civ lines mark wherever they are, tier 1 up
+        const TierMilestone* m = ResearchGate_Milestone(tier);
+        if (!m) continue;
+        for (int l = 0; l < (int)m->lines.size(); ++l)
+            for (const MilestoneOption& o : m->lines[l].options)
+                if (o.kind == kind && o.what == what && o.count <= count && o.minutes <= days) Mark(s, tier, l, m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
+    }
 }
 
 void ResearchGate_MarkFind(const std::string& what) {
@@ -942,5 +980,108 @@ TEST(ResearchGate, HandInOverloadConsumesTheGivenInventoryNotTheLocalOne) {
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
     inventory.clear();
+}
+
+// (#3782) The civ kinds parse into their counts and windows and label exactly.
+TEST(ResearchGate, CivKindsParseAndLabel) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "1 | Copper | - | text\n"
+        "    milestone | settlers-housed 3 | x | CIV\n"
+        "    milestone | room-role workshop 2 | y | CIV\n"
+        "    milestone | settlers-fed 5 4 | z | CIV\n"
+        "    milestone | needs-met 6 3 | w | CIV\n"
+        "    milestone | settlers-working pumpjack | v | CIV\n"
+        "    milestone | caravan-trades 7 | u | CIV\n"
+        "    milestone | mill-fed 9 | t | CIV\n"
+        "    milestone | harvest 8 | s | CIV\n", error)) << error;
+    const TierMilestone* t1 = ResearchGate_Milestone(1);
+    ASSERT_NE(t1, nullptr);
+    ASSERT_EQ(t1->lines.size(), 8u);
+    EXPECT_EQ(t1->lines[0].options[0].what, ""); EXPECT_EQ(t1->lines[0].options[0].count, 3); EXPECT_EQ(t1->lines[0].options[0].minutes, 0);
+    EXPECT_EQ(t1->lines[1].options[0].what, "workshop"); EXPECT_EQ(t1->lines[1].options[0].count, 2);
+    EXPECT_EQ(t1->lines[2].options[0].what, ""); EXPECT_EQ(t1->lines[2].options[0].count, 5); EXPECT_EQ(t1->lines[2].options[0].minutes, 4);
+    EXPECT_EQ(t1->lines[3].options[0].what, ""); EXPECT_EQ(t1->lines[3].options[0].count, 6); EXPECT_EQ(t1->lines[3].options[0].minutes, 3);
+    EXPECT_EQ(t1->lines[4].options[0].what, "pumpjack"); EXPECT_EQ(t1->lines[4].options[0].count, 0);
+    EXPECT_EQ(t1->lines[5].options[0].what, ""); EXPECT_EQ(t1->lines[5].options[0].count, 7);
+    EXPECT_EQ(t1->lines[6].options[0].what, ""); EXPECT_EQ(t1->lines[6].options[0].minutes, 9);
+    EXPECT_EQ(t1->lines[7].options[0].what, ""); EXPECT_EQ(t1->lines[7].options[0].count, 8);
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[0]), "house 3 settlers");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[1]), "have 2 workshop rooms");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[2]), "feed 5 settlers for 4 days");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[3]), "meet 6 settlers' needs for 3 days");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[4]), "a settler runs a pumpjack");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[5]), "carry out 7 caravan trades");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[6]), "a mill feeds the settlement for 9 days");
+    EXPECT_EQ(ResearchGate_LineLabel(t1->lines[7]), "bring in 8 harvests");
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3782) The civ option checks, and a bare settlers-working line refused at parse.
+TEST(ResearchGate, CivValidationCatchesBadArgs) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | room-role pantry 1 | a | CIV\n"
+        "    milestone | settlers-housed 0 | b | CIV\n"
+        "    milestone | settlers-fed 0 2 | c | CIV\n"
+        "    milestone | mill-fed 0 | d | CIV\n", error)) << error;
+    const std::string v = ResearchGate_ValidateMilestones();
+    EXPECT_NE(v.find("no such room role"), std::string::npos) << v;
+    EXPECT_NE(v.find("how many"), std::string::npos) << v;
+    EXPECT_NE(v.find("how many settlers"), std::string::npos) << v;
+    EXPECT_NE(v.find("how many days"), std::string::npos) << v;
+    ASSERT_FALSE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    milestone | settlers-working | bare | CIV\n", error)) << error;
+    EXPECT_NE(error.find("what?"), std::string::npos) << error;
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3782) A tier below the first takes its milestone when every line is CIV, without the gate switch.
+TEST(ResearchGate, CivLineAllowedOnUnswitchedLowTier) {
+    ASSERT_TRUE(Research_Load());
+    GateOn gate;
+    ResearchGate_SetOn(false);
+    std::ifstream f("resources/data/tiers.txt");
+    ASSERT_TRUE(f.good()) << "tests run from the repo root";
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string shipped = ss.str(); // (the table keeps its required tiers 3-7)
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "1 | Copper | - | text\n"
+        "    milestone | settlers-housed 3 | x | CIV\n", error)) << error;
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "1 | Copper | - | text\n"
+        "    milestone | deliver copper_ingot 5 | x | TEC\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("tier 1: a milestone"), std::string::npos);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3782) MarkCiv latches civ lines at the count the event reached, once.
+TEST(ResearchGate, MarkCivMarksAndLatches) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 3 | x | CIV\n"
+        "    milestone | room-role workshop 1 | y | CIV\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkCiv("settlers-housed", "", 2);
+    EXPECT_EQ(Research_Team(7).milestoneDone.size(), 0u) << "2 housed of 3";
+    ResearchGate_MarkCiv("settlers-housed", "", 3);
+    EXPECT_EQ(Research_Team(7).milestoneDone.size(), 1u);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 1u);
+    ResearchGate_MarkCiv("settlers-housed", "", 3);
+    EXPECT_EQ(Research_Team(7).milestoneDone.size(), 1u) << "the latch keeps one entry";
+    ResearchGate_MarkCiv("room-role", "workshop", 1);
+    EXPECT_EQ(Research_Team(7).milestoneDone.size(), 2u);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 1 }), 1u);
+    ResearchGate_MarkCiv("room-role", "kitchen", 1);
+    EXPECT_EQ(Research_Team(7).milestoneDone.size(), 2u) << "another role marks nothing";
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 #endif
