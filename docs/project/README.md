@@ -15,6 +15,8 @@ the vision, design and status spread over seven places that contradicted each ot
 | sources.md | Where older material lives and what still needs moving here | The 2026-12-08 audit |
 | audio-plan.md | Audio status and roadmap (#1003 audio plan): what exists, open issues, proposed order | Draft for review; design text in design/audio.md |
 
+Design plans for open issues: [research-insight-sources.md](design/research-insight-sources.md) (#3666).
+
 ## How sessions read it
 - Coordinator: README, vision.md, roadmap.md and features.md at start.
 - Topic subagent: its features' rows in features.md, their design/ files, then `kb_for_paths` for the files it touches.
