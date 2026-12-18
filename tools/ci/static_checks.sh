@@ -38,7 +38,7 @@
 #      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
 #  18. docs/kb card front matter of cards added or changed against BASE (#3893, #4729): closing `---`, required fields,
 #      the whole front matter parses as YAML (python3 -I + PyYAML; skipped with one ::warning when python3 or
-#      PyYAML is missing): an error; existing cards are not scanned.
+#      PyYAML is missing): an error; existing cards are not scanned. Its own tests (tools/ci/test_kb_frontmatter.sh, #4729) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16 (the test runs this script itself).
 #  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
@@ -525,6 +525,18 @@ if [ -n "$BASE" ]; then
     done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
     sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
 fi
+
+# ---- 18's own tests (#4729) tools/ci/test_kb_frontmatter.sh: every FAIL is an error. ----
+# STATIC_SKIP_SELFTESTS gates it like checks 13-16: the test runs this script itself (its inner runs set
+# STATIC_SKIP_SELFTESTS=1), so with the gate on this step must be skipped or the run recurses.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then kbt_out="ok (skipped)"; kbt_rc=0; else
+kbt_out=$("$BASH" tools/ci/test_kb_frontmatter.sh 2>&1); kbt_rc=$?
+fi
+if [ "$kbt_rc" -ne 0 ]; then
+    printf '%s\n' "$kbt_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_kb_frontmatter.sh::kb front matter test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**kb front matter tests (check 18):** $(printf '%s\n' "$kbt_out" | grep -c '^ok') ok, $(printf '%s\n' "$kbt_out" | grep -c '^FAIL') failed"
 
 # 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
 if [ -f docs/rules/limits.json ]; then
