@@ -5,7 +5,7 @@ Design plan, 2026-12-18, verified against staging 9a41a1ce.
 ## What exists (verified)
 - `ResearchState::insight` (src/space/research.h:46) is the pool: saved, merged with max on join (research.cpp:224). No code adds to it and none spends it; only tests write it. The #3666 claim is confirmed.
 - Units reach nodes only from labs (`Research_AddUnits`, research.cpp:235; researchlabs.cpp:48) and ruin-cache boosts (cacherewards.cpp:13-23), which write `progress` directly with no cap.
-- Kill XP rides the `gSkillEvent` -> `Skills_Event` bus (skills.cpp:1103-1109). Magic study counts per type (`MagicPlayerState::studied`, magicsight.h:28). No civ-deed hook exists (townsfolk v0 #3818 is unbuilt).
+- Kill XP rides the `gSkillEvent` -> `Skills_Event` bus (bus defined at terraintool.h:46). Magic study counts per type (`MagicPlayerState::studied`, magicsight.h:28). No civ-deed hook exists (townsfolk v0 #3818 is unbuilt).
 
 Missing: producers (kills, magic study, civ deeds -> insight), a consumer (insight -> units) and the shared cap.
 
