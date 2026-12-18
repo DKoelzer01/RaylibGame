@@ -69,6 +69,12 @@ on:
         default: "0"
         type: choice
         options: ["0", "1"]
+      planted:
+        description: "Also run the planted-failure check with tier=full (the weekly run does, #3715)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -298,14 +304,14 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
           full=0
           if [ "$TIER" != affected ] && [ "$WEEKLY" != 1 ] && [ "$DRAWING" != 1 ]; then echo "drawing scenarios: weekly run (Thursday) or drawing=1 only (#3902)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
-          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
+          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,perf/preload-cap4"; fi
           if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           sel=$("$OUT/bin/game" --scenario-list "$src" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' | paste -sd, - || true)
           # The whole selection always holds drawing scenarios: none means the listing broke, not "nothing to run"
@@ -313,7 +319,10 @@ jobs:
           if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           plan=$(echo "$sel" | tr ',' '\n' | wc -l)
           echo "scenarios-gpudraw.log started $plan" > rc-gpudraw.txt # (#2468, #2724) as the cpu job's parts
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          # (#3519) warm the erosion bake from the newest sibling slot's cache (never deletes; a stale copy re-bakes),
+          # and gate the launch on a quiet box like the join step (#2720) and the shard step (#4058).
+          bash "$GITHUB_WORKSPACE/tools/ci/warm_bake_cache.sh" "$(dirname "$(dirname "$RUN")")" "$RUN/saves" || true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
             > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-gpudraw.log $rc $plan" > rc-gpudraw.txt
@@ -681,6 +690,14 @@ jobs:
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
+        timeout-minutes: 20 # backstop only
+        run: |
+          set -o pipefail
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -719,6 +736,7 @@ jobs:
             ${{ env.RUN }}/scenarios-*.log
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
+            ${{ env.RUN }}/planted.log
           retention-days: 7
           if-no-files-found: ignore
       # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the

@@ -1,6 +1,6 @@
 ---
 id: water.mesh-chunk-water
-title: Inside MeshChunkWater: density, marching, shore clip, culls, vertex data
+title: "Inside MeshChunkWater: density, marching, shore clip, culls, vertex data"
 kind: subsystem
 area: water
 topics: [rendering, mesher, lod]

@@ -14,6 +14,7 @@ the vision, design and status spread over seven places that contradicted each ot
 | questions.md | Everything waiting on Dewey, one list | Replaces the scattered question lists and #2479's unanswered rows |
 | sources.md | Where older material lives and what still needs moving here | The 2026-12-08 audit |
 | audio-plan.md | Audio status and roadmap (#1003 audio plan): what exists, open issues, proposed order | Draft for review; design text in design/audio.md |
+| design/progression-walkthrough.md | Estimated player minutes per milestone, bare hands to the first EBF (#1694); report-only | Design note; the pacing rulings in docs/notes/decisions.md win |
 
 ## How sessions read it
 - Coordinator: README, vision.md, roadmap.md and features.md at start.

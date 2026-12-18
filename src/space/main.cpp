@@ -71,6 +71,7 @@
 #include "ruincache.h" // (#2072)
 #include "recorder.h"
 #include "scenario.h"
+#include "startphases.h"
 #include "cliptelemetry.h"
 #include "shaderprogress.h"
 #include "slideshow.h"
@@ -15230,6 +15231,15 @@ int main(int argc, char** argv)
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
                         Slideshow_Unload(); // (#1603) its textures (4 MB each) until the next menu or loading screen loads one again
+                        // (#2433) The world-start phase line on a non-scenario start too: the same [Load] line a scenario
+                        // prints (scenario.cpp's Scenario_Frame), so every start leaves a timing line in the log.
+                        if (entryLoad && !Scenario_Active()) {
+                            StartPhases::Add("first-frame", (GetTime() - loadStart) * 1000.0, "world ready");
+                            printf("[Load] phases: %s\n", StartPhases::Line().c_str());
+#ifdef RAYLIBGAME_O1_BUILD
+                            printf("[Load] (timings not valid: -O1 build)\n");
+#endif
+                        }
                         loading = false; spawnLoad = false; entryLoad = false;
                     }
                 }

@@ -32,6 +32,7 @@ conveyor        | Conveyor        | 999 |  60, 62, 66 | Moves items between mach
 # (#3812) tube: GUESS - stack and colour mirror conveyor; the tube conduit item (docs/notes/plans/tubes-build-steps.md step 2).
 tube | Tube | 999 | 150,150,160 | Moves item packets between machines (build part).
 cable           | Copper cable    | 999 | 184,110, 60 | Carries power between machines (build part).
+copper_cable | Copper cable | 999 | 184,110, 60 | Drawn copper cable: the wire-drawing product; the build part that carries power is cable.
 pipe            | Water pipe      | 999 |  96,116,140 | Carries water from a water pump to outlets (build part: join them face to face).
 water_outlet    | Water outlet    | 999 |  60,120,190 | Pours out the water a pump sends down its pipes (build part).
 campfire        | Campfire        |  20 | 200, 90, 40 | Burns logs and planks: bakes charcoal, fires clay.
@@ -74,6 +75,7 @@ mv_hull         | MV machine hull |  20 | 150,155,165 | Steel and copper casing 
 hv_hull         | HV machine hull |  20 | 175,185,200 | Aluminium and steel casing for HV machines.
 good_circuit    | Good circuit    | 200 |  60,170, 90 | MV circuit: a basic circuit on polyethylene.
 advanced_circuit | Advanced circuit | 200 | 60,200,140 | HV circuit: gold contacts on aluminium.
+overclocker | Overclocker | 200 | 240,180, 60 | Efficiency component of the overclocking research: a tuned circuit stack; its machine effect is not implemented yet.
 hydrogen        | Hydrogen cell   | 200 | 200,220,255 | From electrolysis.
 oxygen          | Oxygen cell     | 200 | 140,200,255 | From electrolysis.
 polyethylene    | Polyethylene    | 200 | 230,230,230 | Plastic sheet.
@@ -84,6 +86,7 @@ stone_pickaxe    | Stone pickaxe    | tool | 140,135,130 | Mines stone, ice and 
 stone_shovel     | Stone shovel     | tool | 150,130,110 | Digs dirt, sand, gravel and snow faster and wider than bare hands.
 stone_axe        | Stone axe        | tool | 150,120,100 | Fells trees in half the swings.
 wooden_shield    | Wooden shield    | tool | 160,115, 70 | Put it in the off-hand cell (inventory) and hold RMB to block: stops three quarters of a hit from the front, for stamina.
+steel_shield | Steel shield | tool | 125,128,140 | Forged steel shield: put it in the off-hand cell and hold RMB to block, like the wooden shield.
 # (#1220) Armour pieces (composed classes): a plate, a lining and fittings in its parts; the stats come from armour_materials.txt.
 armour_head      | Armour helm      | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
 armour_chest     | Armour cuirass   | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
@@ -336,6 +339,9 @@ cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlan
 rubber           | Rubber           | 200 | 66, 58, 46  | Latex from jungle trees, set. A chemical reactor makes plastic of it.
 peat             | Peat             | 999 | 72, 52, 36  | Dug from swamp ground. Burns slowly in campfires, kilns, boilers and generators.
 ancient_relic    | Ancient relic    | 20  | 196,168, 92 | A carved idol from the deepest room of a dungeon. Found nowhere else.
+# (#3859) gate repair pieces (gate_relics.txt, #3804): rare loot; kind 20 mirrors ancient_relic; names/colours GUESS.
+relic_shard | Relic shard | 20 | 205,185,120 | A fragment of an ancient idol's carving, pried from a ruin cache.
+relic_dust | Relic dust | 20 | 220,205,160 | Ground relic dust sifted from digging and hunting caches in remote places.
 dungeon_key      | Dungeon key      | 20  | 214,184, 72 | Opens the locked vault door of a dungeon, once. Lies in a chest on the floor above the vault.
 # Research (#1193, #1030): packs (labs turn them into research for the team's queue; hand-crafted slowly, the assembler
 # comes later), the labs, and the labs' research units (counted by the game, never carried).
@@ -396,6 +402,7 @@ chromite_ore    | Chromite        | 999 |  50, 45, 42 | Chromium ore, deep in ba
 wolframite_ore  | Wolframite      | 999 |  70, 58, 50 | Tungsten ore in deep granite veins with tin. An arc furnace with coke makes tungsten, the hardest metal.
 gold_ore        | Native gold     | 999 | 230,190, 60 | Gold in quartz veins and copper porphyries. Smelts to gold in a kiln; for circuits and alchemy.
 sulfur      | Sulfur          | 999 | 220,200, 60 | Yellow, from the sulfide ores (galena, sphalerite, acanthite, pentlandite, cinnabar) in a centrifuge. For chemistry later.
+sulfuric_acid | Sulfuric acid | 200 | 210,190, 50 | Corrosive acid: sulfur, water and oxygen in a chemical reactor. Acid-washing research needs it.
 # (#1471) Dug from the seams and crusts of salt caverns under dry ground; no recipes yet.
 salt        | Salt            | 999 | 235,228,222 | White rock salt from the seams of salt caverns. For chemistry and preserving, later.
 nitre       | Nitre           | 999 | 205,205,188 | A pale powdery crust from dry cave walls. For chemistry and preserving, later.

@@ -1266,6 +1266,8 @@ Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 3
    makes the rest faster.
 4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
    0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
 
 ## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
 Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
@@ -1711,3 +1713,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   rules and the 12-13 seam gates still bind the coarse layer unchanged.
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
+
+## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
+- Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
+  #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
+- #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
+  values stay GUESS for tuning.
