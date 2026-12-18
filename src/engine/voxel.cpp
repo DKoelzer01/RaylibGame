@@ -830,7 +830,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         e = { cx, cy, cz, this, p };
         return p;
     }
-    if (!moon && PondUnit(h) < 0.4f) {
+    if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
         const Vector3 c = { (cx + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cy + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cz + 0.2f + 0.6f * PondUnit(h)) * kPondCell };
         const float len = Vector3Length(c);
         if (len > 1.0f) {
@@ -984,6 +984,21 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
         if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
+        // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
+        // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
+        if (StillWater()) {
+            float lv = 0.0f, lout = 0.0f;
+            if (netAll->lakeAt(dir, lv, lout)) {
+                const float lw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
+                const float m = (lout <= 0.0f ? 1.0f : 1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                if (m > 0.0f) h -= (l.relief * keepR + l.detail * keepD) * m;
+                if (lout > 0.0f && lout < kStillMargin) {
+                    const float lo = lv + kStillFreeboard;
+                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                }
+            }
+        }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
@@ -6042,6 +6057,18 @@ TEST(PondShore, FitFollowsTheGroundAndBoundsTheLevel) {
         EXPECT_FLOAT_EQ(level, 51.0f);
         for (int k = 0; k < 16; ++k) EXPECT_FLOAT_EQ(shore[k], 18.0f) << k;
     }
+}
+
+TEST(PondNoBake, StillWaterGivesNoNoisePonds) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 8000.0f, false);
+    int n = 0;
+    for (int cx = -15; cx <= 15; ++cx)
+        for (int cy = -3; cy <= 3; ++cy)
+            for (int cz = -15; cz <= 15; ++cz)
+                if (f.testPondExists(cx, cy, cz)) ++n;
+    PlanetField::tIgnoreBake = false;
+    EXPECT_EQ(n, 0);
 }
 
 // (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed
