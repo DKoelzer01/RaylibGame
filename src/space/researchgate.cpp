@@ -52,7 +52,7 @@ std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
-const char* const kFinds[] = { "coal_seam", "crystal_sample", "vent_sample", "seafloor_survey", "moon_survey", "sounding_rocket" };
+const char* const kFinds[] = { "coal_seam", "crystal_sample", "vent_sample", "seafloor_survey", "moon_survey", "sounding_rocket", "luna_sample" };
 bool KnownFind(const std::string& f) { for (const char* k : kFinds) if (f == k) return true; return false; }
 } // namespace
 
@@ -366,8 +366,8 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines) {
 
 void ResearchGate_MarkBuild(const std::string& what) {
     ResearchState& s = TeamMut();
-    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-7
-        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-8
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
@@ -376,7 +376,7 @@ void ResearchGate_MarkBuild(const std::string& what) {
 void ResearchGate_MarkFind(const std::string& what) {
     ResearchState& s = TeamMut();
     for (const auto& [tier, m] : milestones)
-        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "find" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
@@ -522,6 +522,23 @@ TEST(ResearchGate, ATier8MilestoneIsAllowedAndOptionalAndTier9IsNot) {
     ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "\n9 | Beyond | - | text\n" + milestone, error)) << error;
     EXPECT_NE(ResearchGate_ValidateMilestones().find("tier 9: a milestone"), std::string::npos);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, TheShippedTier8MilestoneLoadsAndValidates) {
+    ASSERT_TRUE(ResearchGate_LoadMilestones());
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
+    const TierMilestone* m = ResearchGate_Milestone(8);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->lines.size(), 3u);
+    ASSERT_EQ(m->lines[0].options.size(), 1u);
+    EXPECT_EQ(m->lines[0].options[0].kind, "deliver");
+    EXPECT_EQ(m->lines[0].options[0].what, "anorthite");
+    EXPECT_EQ(m->lines[0].options[0].count, 16);
+    EXPECT_EQ(m->lines[1].options[0].kind, "build");
+    EXPECT_EQ(m->lines[1].options[0].what, "rocket_on_pad");
+    EXPECT_EQ(m->lines[2].options[0].kind, "find");
+    EXPECT_EQ(m->lines[2].options[0].what, "luna_sample");
+    EXPECT_TRUE(KnownFind("luna_sample"));
 }
 
 // (#3770) A switched tier outside the old bounds takes milestone lines, and every tier's lines get the option checks.
