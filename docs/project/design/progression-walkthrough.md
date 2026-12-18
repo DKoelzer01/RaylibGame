@@ -17,7 +17,7 @@ Player time only (the Method's charges); machine time overlaps.
 | Step | Inputs (critical path) | Player min | Assumptions |
 |---|---|---|---|
 | T0 Primitive: stone pick, campfire, fired crucible | 2 logs, 2 fibre, 12 stone, clay | 60 | scripted (#2870) |
-| T1 Bronze: kiln, mould, cast pick head, anvil, bronze pickaxe | 4 copper, 2 tin, 8+ bronze ingots | 41 | scripted; unverified (#2869) |
+| T1 Bronze: kiln, mould, cast pick head, anvil, bronze pickaxe | 6 copper, 2 tin, 8+ bronze ingots | 41 | scripted; unverified (#2869) |
 | T2 Iron and rotation: bloomery, 4 blooms, press on a windmill | 4+ iron ore, charcoal | 1 | scripted; the 5-min press run overlaps |
 | T3 Steam and steel: boiler, engine, coke oven, blast furnace, vacuum tube, steam lab; milestone 50 steel plates, 20 gears, 10 tubes, a find | 50+ steel plates, 2 coke, 2 glass, 4 wire | 14.5 | scripted; lab units overlap |
 | T4 LV: circuit, hull, generator, electric furnace, macerator, assembler; milestone 40 circuits, 100 cable | 40 circuits, 100 cable | 3 | scripted |
