@@ -42,6 +42,14 @@ int64_t PipeTankNet_IntakeRemainder(int64_t units);  // units * kPipeTankCellUni
 // the outlet's free capacity. Pure.
 int64_t PipeTankNet_PourUnits(const PipeTank& tank, int64_t residue);
 
+// Decision 1 (#3682): credit world fill units; `residue` (int64&, 1/255 ml, >= 0) keeps the remainder.
+// Decision 6: an empty tank takes `fluid`; mixed kind credits 0.
+int64_t PipeTankNet_ApplyIntake(PipeTank& tank, int fluid, int64_t& residue, int64_t units);
+
+// Decision 2 (#3682): pour `units` out, debiting amount * 255 + residue exactly; pour then intake of the same
+// units restores both. Returns ml debited.
+int64_t PipeTankNet_ApplyPour(PipeTank& tank, int64_t& residue, int64_t units);
+
 // Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
 // spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
 // recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries

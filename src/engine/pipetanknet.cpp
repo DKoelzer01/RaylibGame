@@ -242,6 +242,36 @@ int64_t PipeTankNet_PourUnits(const PipeTank& tank, int64_t residue) {
     return (tank.amount * kPipeTankFillUnitsPerCell + residue) / kPipeTankCellUnitMl;
 }
 
+// Decision 1 (#3682): credit world fill units to the network tank. `residue` (1/255 ml) accumulates the remainder;
+// once it reaches 255 (one whole cell = 15625 ml worth of fractions) it converts to 1 ml while free capacity remains.
+// An empty tank takes `fluid`; mixed kinds credit 0; units <= 0 credits 0. Returns ml credited.
+int64_t PipeTankNet_ApplyIntake(PipeTank& tank, int fluid, int64_t& residue, int64_t units) {
+    if (units <= 0 || !PipeTank_MixOk(tank.fluid, fluid)) return 0;
+    int64_t free = tank.capacity - tank.amount;
+    if (free < 0) free = 0;
+    int64_t credit = std::min(PipeTankNet_IntakeCreditMl(units), free);
+    tank.amount += credit;
+    if (tank.fluid == kPipeTankEmpty) tank.fluid = fluid;
+    residue += PipeTankNet_IntakeRemainder(units);
+    while (residue >= kPipeTankFillUnitsPerCell && tank.amount < tank.capacity) {
+        tank.amount++;
+        residue -= kPipeTankFillUnitsPerCell;
+    }
+    return credit;
+}
+
+// Decision 2 (#3682): pour `units` out, debiting amount * 255 + residue exactly. Pour then intake of the same units
+// restores both. Returns ml debited.
+int64_t PipeTankNet_ApplyPour(PipeTank& tank, int64_t& residue, int64_t units) {
+    if (units <= 0) return 0;
+    int64_t total = tank.amount * kPipeTankFillUnitsPerCell + residue;
+    int64_t debit = std::min(units * kPipeTankCellUnitMl, total);
+    int64_t remain = total - debit;
+    tank.amount = remain / kPipeTankFillUnitsPerCell;
+    residue = remain % kPipeTankFillUnitsPerCell;
+    return debit / kPipeTankFillUnitsPerCell;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -534,6 +564,57 @@ TEST(PipeTankNet, PourUnitsFloorFormula) {
     EXPECT_EQ(PipeTankNet_PourUnits(t, 15624), 0);
     t.amount = 20000;
     EXPECT_EQ(PipeTankNet_PourUnits(t, 0), 326);
+}
+
+TEST(PipeTankNet, IntakePourRoundTripConservesExactly) {
+    PipeTank tank;
+    tank.capacity = 1000000;
+    tank.fluid = kPipeTankEmpty;
+    tank.amount = 0;
+    int64_t residue = 0;
+
+    // Intake 1000 units: 1000 * 15625 / 255 = 61274 ml credited, remainder 1000 * 15625 % 255 = 130
+    EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, 1000), 61274);
+    EXPECT_EQ(tank.fluid, 0);
+    EXPECT_EQ(tank.amount, 61274);
+    EXPECT_EQ(residue, 130);
+
+    // Pour then intake of the same units must conserve exactly
+    for (int64_t u : {(int64_t)1, (int64_t)500, (int64_t)999, (int64_t)1000}) {
+        EXPECT_EQ(PipeTankNet_ApplyPour(tank, residue, u), u * 15625 / 255);
+        EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, u), u * 15625 / 255);
+    }
+    EXPECT_EQ(tank.amount, 61274);
+    EXPECT_EQ(residue, 130);
+}
+
+TEST(PipeTankNet, IntakeClampsAndRefusesMixedKind) {
+    // Intake clamped by capacity
+    PipeTank tank;
+    tank.capacity = 100;
+    tank.fluid = kPipeTankEmpty;
+    tank.amount = 0;
+    int64_t residue = 0;
+    EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, 1000), 100);
+    EXPECT_EQ(tank.amount, 100);
+    EXPECT_EQ(residue, 130);
+
+    // Mixed kind credits 0
+    PipeTank t2;
+    t2.fluid = 0;
+    t2.amount = 500;
+    t2.capacity = 1000;
+    int64_t residue2 = 0;
+    EXPECT_EQ(PipeTankNet_ApplyIntake(t2, 3, residue2, 10), 0);
+    EXPECT_EQ(t2.amount, 500);
+    EXPECT_EQ(residue2, 0);
+
+    // Pour on empty tank returns 0
+    PipeTank t3;
+    t3.fluid = kPipeTankEmpty;
+    t3.amount = 0;
+    int64_t residue3 = 0;
+    EXPECT_EQ(PipeTankNet_ApplyPour(t3, residue3, 5), 0);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
