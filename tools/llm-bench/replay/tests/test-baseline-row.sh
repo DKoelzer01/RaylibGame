@@ -51,9 +51,9 @@ row true 100 2 g1.json; printf '{"g_identical":true,"t_median_toks":100}\n' > "$
 run invalid-row '' 2 -- "$tmp/g1.json" "$tmp/g2.json"
 
 # The generated baseline feeds gate.sh. The two (true,100,2) rows give a median of 100 and a floor of
-# 0, so gate's threshold is its 2% floor. t_median_toks is tokens per second: higher is better, and
-# gate.sh keeps a candidate whose t is at least baseline*(1+max(2%, floor%)). So the candidate at
-# 110 is kept and the candidate at 100 (at the baseline time, below the 2% margin) rolls back.
+# 0. t_median_toks is tokens per second: higher is better, and gate.sh keeps a candidate within 2% below
+# the baseline or better (#4220). So the candidate at 110 is kept and the candidate at 100 (the baseline
+# time) is kept too.
 row true 100 2 b1.json; row true 100 2 b2.json
 if ! bash "$SCRIPT" "$tmp/b1.json" "$tmp/b2.json" > "$tmp/baseline.json" 2>/dev/null; then
     fails=$((fails + 1))
@@ -67,6 +67,14 @@ if [ "$out" = "keep" ] && [ "$rc" -eq 0 ]; then echo "ok gate-consume-keep"; els
     echo "FAIL gate-consume-keep: rc $rc want 0; out '$out' want 'keep'"
 fi
 printf '{"g_identical":true,"t_median_toks":100,"q_pass":2}\n' > "$tmp/cand.json"
+out=$(bash "$GATE" "$tmp/baseline.json" "$tmp/cand.json" 2>/dev/null | head -1); rc=${PIPESTATUS[0]}
+cases=$((cases + 1))
+if [ "$out" = "keep" ] && [ "$rc" -eq 0 ]; then echo "ok gate-consume-same-keep"; else
+    fails=$((fails + 1))
+    echo "FAIL gate-consume-same-keep: rc $rc want 0; out '$out' want 'keep'"
+fi
+
+printf '{"g_identical":true,"t_median_toks":90,"q_pass":2}\n' > "$tmp/cand.json"
 out=$(bash "$GATE" "$tmp/baseline.json" "$tmp/cand.json" 2>/dev/null | head -1); rc=${PIPESTATUS[0]}
 cases=$((cases + 1))
 if [ "$out" = "rollback" ] && [ "$rc" -eq 0 ]; then echo "ok gate-consume-rollback"; else
