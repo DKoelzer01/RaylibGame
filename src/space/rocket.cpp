@@ -1130,10 +1130,16 @@ void Rocket_DrawHUD(Scene& world) {
         Plot* plot = body && body->plots ? body->plots->byId(aimPlot) : nullptr;
         if (!plot) return;
         const RocketStats s = Rocket_Stats(*plot, body);
-        DrawRectangle(x - 8, y - 8, w, 150 + 20 * (int)s.missing.size(), Fade(BLACK, 0.55f));
+        const int panelH = 150 + 20 * (int)s.missing.size() + (s.stageDeltaV.empty() ? 0 : 20);
+        DrawRectangle(x - 8, y - 8, w, panelH, Fade(BLACK, 0.55f));
         DrawText("ROCKET  launch check", x, y, 20, SKYBLUE); y += 26;
         DrawText(TextFormat("mass %.1f t (dry %.1f t)   thrust %.0f kN   TWR %.2f", (s.dryMass + s.fuel) / 1000.0f, s.dryMass / 1000.0f, s.thrust / 1000.0f, s.twr), x, y, 16, RAYWHITE); y += 20;
         DrawText(TextFormat("fuel %.0f / %.0f kg   delta-v %.0f m/s (orbit needs ~%.0f)", s.fuel, s.fuelCapacity, s.deltaV, s.deltaVNeeded), x, y, 16, RAYWHITE); y += 20;
+        if (!s.stageDeltaV.empty()) {
+            std::string line = "stages, bottom first: ";
+            for (size_t i = 0; i < s.stageDeltaV.size(); ++i) line += TextFormat("%s%.0f", i ? " + " : "", s.stageDeltaV[i]);
+            DrawText(TextFormat("%s m/s (each burns in turn)", line.c_str()), x, y, 16, RAYWHITE); y += 20;
+        }
         DrawText(TextFormat("%d engine(s), %d tank(s), %d landing leg(s)", s.engines, s.tanks, s.legs), x, y, 16, RAYWHITE); y += 24;
         if (s.damagedParts > 0) { DrawText(TextFormat("DAMAGE: %d part(s), %.0f%% overall%s - repair kits mend them (hotbar)", s.damagedParts, s.damage * 100.0f, s.leak > 0.0f ? ", tanks leaking" : ""), x, y, 16, ORANGE); y += 22; }
         if (s.airCapacity > 0.0f) { DrawText(TextFormat("Air: %.0f of %.0f min (oxygen canisters, I) - %d seat(s)", plot->air, s.airCapacity, s.seats), x, y, 16, plot->air > 0.0f ? RAYWHITE : ORANGE); y += 22; }
@@ -1144,7 +1150,12 @@ void Rocket_DrawHUD(Scene& world) {
     }
     if (mapView) { DrawOrbitMap(world); return; }
     const RocketTelemetry t = Rocket_Telemetry(world);
-    DrawRectangle(x - 8, y - 8, w, 190, Fade(BLACK, 0.55f));
+    float dvLeft = 0.0f; // m/s left on the current stack, KSP-style
+    if (Plot* vp = VehiclePlot()) {
+        const RocketStats st = Rocket_Stats(*vp, FlightBody(world));
+        if (st.isp > 0.0f) dvLeft = StageDeltaV(st.dryMass, t.fuel, st.isp);
+    }
+    DrawRectangle(x - 8, y - 8, w, 190 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
     DrawText(state == RocketState::OnPad ? "ROCKET  on the ground" : "ROCKET  flying", x, y, 20, SKYBLUE); y += 26;
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
@@ -1152,6 +1163,7 @@ void Rocket_DrawHUD(Scene& world) {
     else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > kRocketOrbitAltitude ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > kRocketOrbitAltitude ? GREEN : RAYWHITE);
     y += 20;
     DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
+    if (dvLeft > 0.0f) { DrawText(TextFormat("delta-v left ~%.0f m/s", dvLeft), x, y, 16, RAYWHITE); y += 20; }
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
     // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
@@ -1163,7 +1175,7 @@ void Rocket_DrawHUD(Scene& world) {
             const DockAid aid = ComputeDockAid(part - com, DVec3(st->linearVelocity) - DVec3(vel), DVec3(0, 0, 0), DVec3(0, 0, 0));
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
             const bool ready = aid.range <= kDockRange && rel <= kDockSpeed;
-            const int by = 290 + 190; // under the flight box
+            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
