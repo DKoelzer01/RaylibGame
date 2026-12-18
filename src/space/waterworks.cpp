@@ -160,7 +160,8 @@ void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
 #include "unit_helpers.h"
 
 TEST(Waterworks, UnchangedPlotIsNotRescanned) {
-    Scene& world = UnitTest::FieldOnlyScene(); // reads objects only
+    Scene& world = UnitTest::FieldOnlyScene(); // shared static Scene: isolate its objects
+    auto saved = std::move(world.objects); // earlier tests leave bodies in it
     auto body = std::make_unique<Planetoid>("scan", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
     body->plots = std::make_unique<PlotSet>();
     Plot* pl = body->plots->createAt(1, { 0, 40, 0 }); // up = radial
@@ -181,5 +182,6 @@ TEST(Waterworks, UnchangedPlotIsNotRescanned) {
     EXPECT_EQ(scanned, (long)N + (long)(N + 1));
     world.objects.pop_back();
     accum = 0.0;
+    world.objects = std::move(saved); // leave the shared scene as it was
 }
 #endif
