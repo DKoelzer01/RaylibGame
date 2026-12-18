@@ -370,6 +370,15 @@ void ResearchGate_MarkBuild(const std::string& what) {
                     if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
 }
 
+void ResearchGate_MarkFind(const std::string& what) {
+    ResearchState& s = TeamMut();
+    for (const auto& [tier, m] : milestones)
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "find" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
 bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int minutes) {
     if (perMinute <= 0 || minutes <= 0 || (int)b.size() < minutes) return false;
     double sum = 0.0;
@@ -851,6 +860,32 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine) {
     EXPECT_EQ(Research_Team(7).milestoneDone.count({ 1, 0 }), 0u) << "unswitched tier 1 not marked";
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#4312) MarkFind latches find lines like MarkBuild latches build lines.
+TEST(ResearchGate, MarkFindLatchesFindLines) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | find moon_survey | a survey\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkFind("sounding_rocket");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 0u);
+    ResearchGate_MarkFind("moon_survey");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 1u);
+    ResearchGate_LoadMilestones();
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkFind("sounding_rocket");
+    const TierMilestone* m = ResearchGate_Milestone(7);
+    ASSERT_NE(m, nullptr);
+    int l = -1;
+    for (int i = 0; i < (int)m->lines.size(); ++i)
+        for (const MilestoneOption& o : m->lines[i].options)
+            if (o.kind == "find" && o.what == "sounding_rocket") l = i;
+    ASSERT_GE(l, 0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 7, l }), 1u);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones();
 }
 
 // (#3770) HandIn accepts a switched tier outside the old bounds; an unswitched tier 1 is not looked at.

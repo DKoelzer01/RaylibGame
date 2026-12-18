@@ -8,7 +8,8 @@
 //
 // Local axes (before the part's orientation): shafts, cogs, the gearbox, the hand crank and the stress gauge turn about
 // their local z (a beam's length); the millstone about its local y (a vertical stone); the saw and the press about their
-// local x. A machine takes rotation through every outer face of its cells along that axis.
+// local x. A machine takes rotation through every outer face of its cells along that axis; the millstone, steam lab and
+// steam assembler (#3016) also take rotation through every outer face across their axis (a side shaft port).
 
 #include "plots.h"
 #include "rotationparts.h"

@@ -1,6 +1,6 @@
 ---
 id: lighting.streaming-lod
-title: Terrain streaming and LOD: settings, the launch budget and its switches
+title: "Terrain streaming and LOD: settings, the launch budget and its switches"
 kind: subsystem
 area: lighting
 topics: [streaming, lod, terrain, performance, switches]

@@ -1688,10 +1688,11 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     material.shader = shader;
     const Texture2D tiles = PartTiles();
     if (tiles.id) material.maps[MATERIAL_MAP_DIFFUSE].texture = tiles;
-    const double probeMicro0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeMicro0 = probeOn ? GetTime() : 0.0; // (#3564)
     rebuildDirty(dynamic_cast<const PlanetField*>(body.field.get()));
     updateMicro(dynamic_cast<const PlanetField*>(body.field.get()));
-    if (probeMicro0 > 0.0) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot micro", (GetTime() - probeMicro0) * 1000.0); // (#3564)
     const Matrix view = rlGetMatrixModelview();
     const Matrix inv = MatrixInvert(view);
     const Vector3 eye = { inv.m12, inv.m13, inv.m14 }; // render space
@@ -1703,7 +1704,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
     const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
-    const double probeSubmit0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const double probeSubmit0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw sections");
         for (auto& kv : sections) {
@@ -1754,9 +1755,9 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             }
         }
     }
-    if (probeSubmit0 > 0.0) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot submit", (GetTime() - probeSubmit0) * 1000.0); // (#3564)
     // (#3405) The micro meshes, culled and drawn like the sections'. Past kMicroFarM they are not drawn at all.
-    const double probeMicroDraw0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const double probeMicroDraw0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw micro");
         for (const auto& kv : microMeshes) {
@@ -1782,7 +1783,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             if (ctx.drawCalls) ++*ctx.drawCalls;
         }
     }
-    if (probeMicroDraw0 > 0.0) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:plot micro draw", (GetTime() - probeMicroDraw0) * 1000.0); // (#3564)
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
@@ -2803,6 +2804,26 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_EQ(PartPalette_MapWith(shifted, 4), PartType::Count);
     EXPECT_EQ(PartPalette_MapWith({}, (int)PartType::Chest), PartType::Chest); // no palette: identity
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
+}
+
+// ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+TEST(FuzzSaves, PlotSetLoad) {
+    const std::string seeds[2] = {
+        "plots7 2\nplot 1 -51872.7500 28941.1387 -8817.6279 3 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\n4 0 2 0 1 1\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+        "plot 2 10.0 60000.0 5.0 2 0.5\n-1\n0 1 1 1 0 0\nwear 0 0.00\nformed 0\nbelts 0\n",
+        "plots5 1\nplot 1 -51872.7500 28941.1387 -8817.6279 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 0 0.00\n" };
+    const std::string dir = UnitTest::ScratchDir();
+    Fuzz::RunFile("PlotSet::load", dir, 3000, 35263, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(seeds[rng() % 2], rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            PlotSet set;
+            if (!set.load(f)) return;
+            if (FILE* out = fopen((dir + "/out.txt").c_str(), "w")) { Close c2{ out }; set.save(out); } // what loaded can be written
+        });
 }
 
 TEST(PartPiston, PistonHasItemAndRecipe) {

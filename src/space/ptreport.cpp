@@ -69,6 +69,20 @@ static std::string PtFix1(double v) {
   return buf;
 }
 
+// Labels for one turn, joined with "," and "" when the turn used neither. "assist": the scaffold appended a
+// stall hint or a scripted tip to the result line (ptrun.cpp), which this turn's obs shows after "LAST ".
+// "shortcut": the turn's own result text says travel was charged or the ore oracle found the material.
+static std::string PtTurn_Labels(const PtTurnLog& TL) {
+  std::string s;
+  if (TL.obs.find("| STALL ") != std::string::npos || TL.obs.find("| TIP ") != std::string::npos) s = "assist";
+  if (TL.resultText.find("travel charged") != std::string::npos ||
+      TL.resultText.find("oracle found it") != std::string::npos) {
+    if (!s.empty()) s += ",";
+    s += "shortcut";
+  }
+  return s;
+}
+
 // One JSON object per turn, one line each, so the playtester log stays machine-readable.
 static std::string PtReport_Jsonl(const PtRunLog& log) {
   std::string s;
@@ -93,7 +107,7 @@ static std::string PtReport_Jsonl(const PtRunLog& log) {
     s += std::to_string(TL.promptTokens);
     s += ",\"completion_tokens\":";
     s += std::to_string(TL.completionTokens);
-    s += "}\n";
+    s += ",\"labels\":\"" + PtTurn_Labels(TL) + "\"}\n";
   }
   return s;
 }
@@ -157,6 +171,23 @@ static std::string PtReport_Report(const PtRunLog& log) {
   for (const PtStallRec& r : log.stalls) {
     s += "| " + r.rule + " | " + std::to_string(r.turn) + " | " + r.task + " | " + r.tried + " | ";
     s += r.assist + " |\n";
+  }
+  s += "\n";
+
+  // #3086 Q6: the scaffold's assists and the M1 shortcuts (charged travel, the ore oracle), counted and
+  // listed per turn; the labels come from what the loop recorded (the obs and the result text).
+  s += "## Assists\n\n";
+  int assistTurns = 0, shortcutTurns = 0;
+  for (const PtTurnLog& TL : log.turns) {
+    const std::string lab = PtTurn_Labels(TL);
+    if (lab.find("assist") != std::string::npos) ++assistTurns;
+    if (lab.find("shortcut") != std::string::npos) ++shortcutTurns;
+  }
+  s += "assisted turns: " + std::to_string(assistTurns) + "\n";
+  s += "shortcut turns: " + std::to_string(shortcutTurns) + "\n";
+  for (const PtTurnLog& TL : log.turns) {
+    const std::string lab = PtTurn_Labels(TL);
+    if (!lab.empty()) s += "- turn " + std::to_string(TL.t.turn) + ": " + lab + "\n";
   }
   s += "\n";
 
@@ -274,11 +305,36 @@ TEST(PtReport, Jsonl) {
   const std::string want =
       "{\"turn\":1,\"game_s\":46.5,\"obs\":\"line1\\nline2\",\"reply\":\"ACT: gather tree 4\","
       "\"action\":\"gather tree 4\",\"code\":\"\",\"result\":\"ok +4 stone\","
-      "\"model_ms\":1234.5,\"prompt_tokens\":900,\"completion_tokens\":40}\n"
+      "\"model_ms\":1234.5,\"prompt_tokens\":900,\"completion_tokens\":40,\"labels\":\"\"}\n"
       "{\"turn\":2,\"game_s\":90.0,\"obs\":\"\",\"reply\":\"\",\"action\":\"craft kiln\","
       "\"code\":\"unknown_item\",\"result\":\"craft kiln -> unknown_item\","
-      "\"model_ms\":0.0,\"prompt_tokens\":0,\"completion_tokens\":0}\n";
+      "\"model_ms\":0.0,\"prompt_tokens\":0,\"completion_tokens\":0,\"labels\":\"\"}\n";
   EXPECT_EQ(PtReport_Jsonl(log), want);
+}
+
+TEST(PtReport, Labels) {
+  PtRunLog log;
+  PtTurnLog TL1;  // charged travel: a shortcut
+  TL1.t.turn = 1; TL1.obs = "TURN 1  day 1\nYOU  at 0, 0"; TL1.resultText = "goto tree: travel charged 42 m";
+  PtTurnLog TL2;  // the stall hint in LAST: an assist
+  TL2.t.turn = 2;
+  TL2.obs = "TURN 2\nLAST T1 goto tree: travel charged 42 m | STALL repeat_fail: chop the oak with LMB";
+  TL2.resultText = "craft kiln: missing parts";
+  PtTurnLog TL3;  // the scripted tip in LAST: an assist
+  TL3.t.turn = 3;
+  TL3.obs = "TURN 3\nLAST T2 craft kiln: missing parts | TIP craft a stone pickaxe first";
+  TL3.resultText = "craft kiln: missing parts";
+  PtTurnLog TL4;  // neither
+  TL4.t.turn = 4; TL4.obs = "TURN 4"; TL4.resultText = "waited 5 s";
+  log.turns = {TL1, TL2, TL3, TL4};
+
+  const std::string j = PtReport_Jsonl(log);
+  EXPECT_NE(j.find("\"labels\":\"shortcut\"}"), std::string::npos) << j;
+  EXPECT_NE(j.find("\"labels\":\"assist\"}"), std::string::npos) << j;
+  EXPECT_NE(j.find("\"labels\":\"\"}"), std::string::npos) << j;
+  const std::string r = PtReport_Report(log);
+  EXPECT_NE(r.find("## Assists\n\nassisted turns: 2\nshortcut turns: 1\n"
+                    "- turn 1: shortcut\n- turn 2: assist\n- turn 3: assist\n"), std::string::npos) << r;
 }
 
 TEST(PtReport, Stalls) {

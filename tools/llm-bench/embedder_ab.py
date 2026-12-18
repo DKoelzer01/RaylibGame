@@ -39,12 +39,13 @@ def _number_list(value):
     return [_number(item) for item in value]
 
 
-def embed_endpoint(url, texts, timeout=10):
+def embed_endpoint(url, texts, timeout=10, api_key=None):
     """Embed texts through an OpenAI-compatible JSON endpoint."""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
     payload = json.dumps({"input": texts}).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=payload, headers={"Content-Type": "application/json"}
-    )
+    request = urllib.request.Request(url, data=payload, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
@@ -87,6 +88,19 @@ def embed_command(argv, texts, timeout=30):
         raise BackendUnreachable(str(err)) from err
 
 
+def load_queries(path):
+    """Read a JSONL corpus: one {"query": ..., "target": ...} object per line."""
+    queries = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            queries.append({"query": obj["query"], "target": obj["target"]})
+    return queries
+
+
 def cosine_rank(doc_vecs, q_vec):
     """Rank document indices by descending cosine similarity."""
     q_norm = math.sqrt(sum(x * x for x in q_vec)) or 1.0
@@ -116,11 +130,12 @@ def score_backend(embed_fn, card_ids, card_vecs, queries):
     return recall_sum / len(queries), mrr_sum / len(queries)
 
 
-def _run_backend(name, kb, limit, embed_fn):
+def _run_backend(name, kb, limit, embed_fn, queries=None):
     cards = embedder_eval.load_cards(kb)
     if not cards:
         return
-    queries = embedder_eval.build_query_set(cards, limit)
+    if queries is None:
+        queries = embedder_eval.build_query_set(cards, limit)
     card_ids = [card["id"] for card in cards]
     card_vecs = embed_fn([card["text"] for card in cards])
     recall, mrr = score_backend(embed_fn, card_ids, card_vecs, queries)
@@ -135,7 +150,16 @@ def run(argv=None):
     parser.add_argument("--kb", default=default_kb)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--backend", action="append", default=[])
+    parser.add_argument("--queries", default=None,
+                        help='JSONL file of {"query": ..., "target": ...} lines')
+    parser.add_argument("--auth-env", default=None,
+                        help="name of an env var holding the API key")
+    parser.add_argument("--api-key", default=None,
+                        help="API key from the command line")
     args = parser.parse_args(argv)
+    queries = load_queries(args.queries) if args.queries else None
+
+    api_key = args.api_key or (os.environ.get(args.auth_env) if args.auth_env else None)
 
     print("backend recall@10 mrr")
     for backend in args.backend:
@@ -144,8 +168,8 @@ def run(argv=None):
             if target.startswith("cmd:"):
                 embed_fn = lambda texts, argv=target[4:].split(): embed_command(argv, texts)
             else:
-                embed_fn = lambda texts, url=target: embed_endpoint(url, texts)
-            _run_backend(name, args.kb, args.limit, embed_fn)
+                embed_fn = lambda texts, url=target: embed_endpoint(url, texts, api_key=api_key)
+            _run_backend(name, args.kb, args.limit, embed_fn, queries)
         except BackendUnreachable as err:
             print("BACKEND %s UNREACHABLE: %s" % (name, err))
     return 0

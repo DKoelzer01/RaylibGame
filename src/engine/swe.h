@@ -37,7 +37,8 @@
 // Determinism and threads
 // - A substep is five passes (face velocity, face momentum, column outflow sum, face transfer, column update). Each
 //   pass reads only what earlier passes wrote and writes disjoint data, so the parts can run on any thread in any
-//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them.
+//   order: the state and its hash are the same for 1 or N threads (unit test). The engine's ParallelParts runs them: one
+//   job per thread, pulling chunks of the tile list (pass e; see forParts).
 //
 // Sleep (per tile of tileSize x tileSize columns)
 // - A tile is *active* after a substep in which any of its columns changed depth, any face it owns carries a discharge,
@@ -56,7 +57,8 @@
 //   3 m/s flow CFL 0.45 allows 45 ms at 1 m, so one substep per tick; at 0.25 m columns it is three.
 //
 // Not in S0 (later stages): weir law at free overfalls (the reconstruction above already lets water fall off a step,
-// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow, a 3D cell model and its seam.
+// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
+// it are in swe3d.h.
 
 #include <cstdint>
 #include <vector>
@@ -83,17 +85,44 @@ struct Config {
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
+    bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
+    // (#4176 m) Sponge (relaxation zone) at open edges: off (0) by default; see Grid::applySponge. The spongeCols[side]
+    // columns next to that side relax their depth and face velocities toward their own running means (time constant
+    // spongeTauMs) at spongeRateE3 / 1000 per second at the edge column, falling off as ((n - d) / n)^2 with the distance
+    // d (0 at the edge). It absorbs the waves the open edges send and reflect; the mean flow passes. Every micrometre it
+    // adds or takes is in Ledger::spongeIn / spongeOut.
+    int spongeCols[4] = { 0, 0, 0, 0 };
+    int spongeRateE3 = 1000;     // 1 / s * 1000 at the edge column
+    int spongeTauMs = 20000;     // the running means' time constant
 };
 
 // Integer volume book-keeping, in "column micrometres": 1 unit = 1 um of depth over one column (dx^2 * 1e-6 m^3).
-// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges.
+// Invariant, exact at every substep: totalUm() == edits + sourced - sunk - leftEdges + seam + spongeIn - spongeOut.
 struct Ledger {
     int64_t edits = 0;      // net depth set by setDepth / fillToLevel / clear
     int64_t sourced = 0;    // added by positive sources
     int64_t sunk = 0;       // taken by negative sources (never more than a column holds)
     int64_t leftEdges = 0;  // carried out through Free/Manning outflow edges
+    int64_t seam = 0;       // net in from 3D cells through the seam (swe3d.h Coupled; equal and opposite there)
+    int64_t spongeIn = 0;   // (#4176 m) added by the sponge (Config::spongeCols): an explicit inflow term
+    int64_t spongeOut = 0;  // taken by the sponge: an explicit outflow term
+};
+
+// (#4176 e) Optional timing of a grid's stepping, for the thread-scaling study (Grid::setProf; nullptr = off, one branch
+// a pass). Per pass k (0 velocity, 1 momentum, 2 outflow, 3 transfer, 4 columns), summed over substeps, nanoseconds:
+// wall from the pass's start to its return; busy = the parts' own run times summed over threads; maxPart the longest
+// part; startLag the time until the first part started (the helper jobs' submits); join from the last part's end to
+// the return (the barrier's wake-up). Waiting at the barrier = wall * threads - busy.
+struct StepProf {
+    int64_t steps = 0, substeps = 0, forkJoins = 0, partsRun = 0, tilesProc = 0, threadsUsed = 0;
+    int64_t wallNs[5] = {}, busyNs[5] = {}, maxPartNs[5] = {}, startLagNs[5] = {}, joinNs[5] = {};
+    int64_t buildNs = 0;     // buildProcessedList
+    int64_t ledgerNs = 0;    // the tileLeft ledger loop + applySources
+    int64_t cflNs = 0;       // step(): the CFL speed scans
+    int64_t stepNs = 0;      // whole step() calls
+    void add(const StepProf& o);
 };
 
 class Grid {
@@ -102,6 +131,8 @@ public:
 
     // Threads: parts run on this pool (and the calling thread). nullptr = all on the calling thread. Same results.
     void setJobs(JobSystem* js) { jobs = js; }
+    void setFixedParts(bool on) { cfg.fixedParts = on; } // (pass e) bench A/B: see Config::fixedParts
+    void setProf(StepProf* p) { prof = p; } // (#4176 e) timing (see StepProf); the state is the same with or without
 
     // ---- Set-up and edits (each wakes the tiles it touches) ----
     void setBedUm(int i, int j, int32_t bedUm);       // keeps the column's depth (volume), so its surface moves
@@ -111,6 +142,20 @@ public:
     // A source (rate > 0) or sink (rate < 0) in one column, in mm^3 per second (1 m^3/s = 1e9). 0 removes it.
     // Fractions of a micrometre carry over between substeps, so the long-run volume matches the rate exactly.
     void setSourceMm3s(int i, int j, int64_t rateMm3s);
+    // (#4176 c) The seam to 3D cells: add (or with a negative delta take) depth in one column, counted in Ledger::seam.
+    // The coupler (swe3d.h) never takes more than the column holds; it applies the same integer to the 3D side.
+    void exchangeSeamUm(int i, int j, int64_t deltaUm);
+    // (#4176 c) Momentum that 3D water brought into column (i, j) through the seam, depth um * 1e-9 m/s along x and y
+    // (T * v of what arrived), shared between the momentum control volumes of the column's open faces along each axis
+    // (each face's volume holds half of each column beside it): two open faces each speed up by mom / (2 h), one open
+    // face takes it all, mom / h. Faces toward a wall, a bank above the surface or a closed edge take none; nothing
+    // for a column under wetEps. outUm (#4176 S0): the depth that arrived with it (the gross outflow, um). The column
+    // already holds that water at its faces' own velocity u (exchangeSeamUm keeps u), so a face takes mom - outUm * u:
+    // the arrivals mix in, as an upwind face's momentum does (the column never runs faster than what came in).
+    void addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm = 0);
+    // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
+    // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
+    void setFaceVelE9(int axis, int i, int j, int64_t vE9);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -135,7 +180,9 @@ public:
     int32_t speedMmS(int i, int j) const;           // |(u, v)|, integer square root
     int64_t totalUm() const;                        // sum of depths, column micrometres (see Ledger)
     const Ledger& ledger() const { return led; }
-    int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges); }
+    int64_t massErrorUm() const {
+        return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam + led.spongeIn - led.spongeOut);
+    }
     uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
@@ -149,16 +196,20 @@ private:
     int tileOf(int i, int j) const { return (j / cfg.tileSize) * tilesX + i / cfg.tileSize; }
     void wake(int i, int j);
     void buildProcessedList();
-    template <class F> void forParts(F&& perTile);
+    template <class F> void forParts(int pass, F&& perTile);
     void passVelocity(int t);
     void passMomentum(int t);
     void passOutflow(int t);
     void passTransfer(int t);
     void passColumns(int t);
     void applySources();
+    void initSponge();
+    void applySponge();
 
     Config cfg;
     JobSystem* jobs = nullptr;
+    StepProf* prof = nullptr;
+    std::vector<int64_t> partT;         // prof: per part start, end, thread
     int tilesX = 0, tilesY = 0;
     std::vector<int32_t> b, h;
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
@@ -173,12 +224,21 @@ private:
     struct Source { int64_t col; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;        // sorted by column
     Ledger led;
+    // (#4176 m) the sponge: its columns (ascending), their rate (1e-6 / s) and running means (depth um << 16; the west and
+    // south face velocities E9 << 16; the east / north edge faces are the edges' own)
+    struct SpongeCol { int64_t col; int64_t rateE6; int64_t hRef, uxRef, uyRef; };
+    std::vector<SpongeCol> sponge;
+    bool spongeInit = false;
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
     __int128 kPress = 0, kT = 0;
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
+
+// (#4176 e) Steps independent grids by dtUs at once on one pool: each grid's step() is a part, and its own passes nest
+// inside (ParallelParts is safe to call from a pool job). The states are the same as stepping them one after another.
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js);
 
 // Integer helpers (exposed for the tests)
 uint64_t ISqrt(uint64_t x);             // floor(sqrt(x))

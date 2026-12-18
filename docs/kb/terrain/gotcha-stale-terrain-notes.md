@@ -4,12 +4,12 @@ title: Notes and comments that no longer match the terrain code
 kind: gotcha
 area: terrain
 topics: [docs, stale, comments]
-sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:ReadRegion, src/engine/rivers.h, resources/compute/terrain_density.comp, "docs/notes/architecture.md"]
-paths: [docs/notes/architecture.md, src/engine/erosion.h, src/engine/voxel.h, src/engine/rivers.h, src/engine/world.cpp]
+sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:ReadRegion, src/engine/rivers.h, resources/compute/terrain_density.comp, "docs/notes/architecture.md", src/engine/rivers.cpp, src/engine/voxel.cpp:RiverCacheKey, "#1697", "#2876"]
+paths: [docs/notes/architecture.md, src/engine/erosion.h, src/engine/voxel.h, src/engine/rivers.h, src/engine/world.cpp, docs/kb/terrain/river-network.md, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Terrain
-status: reviewed
+verified: 2026-12-17 d1cae81e lw23-kb-card-1697
+status: draft
 ---
 Checked against staging b5be3c6c; the code is right in each case.
 
@@ -22,6 +22,5 @@ Checked against staging b5be3c6c; the code is right in each case.
   `gTerrain3D = true` (the game turns it off, `terrain.density-field`).
 - `rivers.h`'s opening comment (420 m cells) describes the old network; rivers are bake-native on 50 m cells.
 - `terrain_density.comp`: "5 per segment" (6 vec4), second grid vec4 "unused" (x = river weight).
-- `RAYLIBGAME_RIVER_PROFILE` and `RAYLIBGAME_STILL_WATER` (Terrain handoff) are not on staging.
-
-Look a value up before citing any of these.
+- `river-network.md` still calls the rock-hardness profile open work (`PR #2876`, dated 2026-12-04); the
+  profile and `RAYLIBGAME_STILL_WATER` are read in `src/engine/rivers.cpp`.

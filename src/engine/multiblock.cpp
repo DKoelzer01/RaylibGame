@@ -1,6 +1,7 @@
 #include "multiblock.h"
 #include "plots.h"
 #include "utils/logger.h"
+#include "plantedfault.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -263,6 +264,7 @@ MbCatalog Multiblock_Parse(const std::string& text, std::vector<std::string>* er
 }
 
 bool Multiblock_ItemPart(const std::string& item, PartType& type, int& material) {
+    if (PlantedFault("multiblock-item-part-unknown")) return false; // (#3715) planted fault: no part reads as a catalog id
     const MbCatalog& c = Multiblock_All();
     const struct { const std::vector<std::string>& list; PartType t; } roles[3] = { { c.controllers, PartType::MbController }, { c.casings, PartType::MbCasing }, { c.hatchIds, PartType::MbHatch } };
     for (const auto& r : roles) {
@@ -1450,5 +1452,22 @@ TEST(MultiblockForming, SavesAsPlots6AndOldSavesLoadUnformed) {
     EXPECT_TRUE(older.plots[0]->formed.empty());
     EXPECT_GE(older.plots[0]->partAt({ 10, 5, 10 }), 0);
     std::remove(path);
+}
+
+TEST(PlantedFault, MultiblockItemPartUnknownUnderPlant) {
+    PartType t; int m = -1;
+    ASSERT_TRUE(Multiblock_ItemPart("bronze_casing", t, m));
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "multiblock-item-part-unknown");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "multiblock-item-part-unknown", 1), 0);
+#endif
+    EXPECT_FALSE(Multiblock_ItemPart("bronze_casing", t, m));
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_TRUE(Multiblock_ItemPart("bronze_casing", t, m));
 }
 #endif

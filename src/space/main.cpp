@@ -93,6 +93,7 @@
 #include "lightlevel.h"
 #include "flares.h"
 #include "waterfalls.h"
+#include "swedbg.h" // (#4339) S0 swe debug view; Draw3D no-ops unless RAYLIBGAME_SWE_DEBUG
 #include "gpumem.h"
 #include "scenetarget.h" // (#1610) SceneTarget_ForceAntiAliasing
 #include "structures.h"
@@ -1489,7 +1490,8 @@ int main(int argc, char** argv)
         double sum = 0.0; for (double x : r.ms) sum += x;
         printf("bench: cpu-fluid: mean %.3f ms/tick over %zu ticks\n", sum / (double)r.ms.size(), r.ms.size());
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
-        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
+        if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
@@ -2057,7 +2059,7 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world);
+    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
@@ -6039,11 +6041,14 @@ int main(int argc, char** argv)
                     for (const ItemDef& d : itemDB.items()) // wildcards: any planks (any log) is had once one kind is
                         for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
                     { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
+                    { Rule u; u.in = { "bucket" }; u.out = { "lava_bucket" }; rules.push_back(u); } // (#1469) RMB scoops lava: the empty bucket becomes the full one (terraintool.cpp:186)
                     // (#1449 T1) an old per-material tool (stone_shovel) is its class with that head now: had with the class
                     for (const ItemDef& d : itemDB.items()) { std::string cls, data; if (Composed_FromLegacy(d.id, cls, data)) { Rule u; u.in = { cls }; u.out = { d.id }; rules.push_back(u); } }
                     // Plan 5 biome resources: oil seeps (a bucket), desert scrub, jungle trees, swamp digging.
                     { Rule u; u.in = { "bucket" }; u.out = { "crude_oil" }; rules.push_back(u); }
                     { Rule u; u.in = {}; u.out = { "cactus", "rubber", "peat" }; rules.push_back(u); }
+                    { Rule u; u.in = {}; u.out = { "salt", "nitre" }; rules.push_back(u); } // (#1471) dug from the salt_crust / nitre_crust terrain materials (terrain_materials.txt:44-45), no recipe yet
+                    { Rule u; u.in = {}; u.out = { "resonant_crystal" }; rules.push_back(u); } // (#1549) found in rock on a ley line (magic world-gen); the wand/staff/scepter recipes of magic_items.txt need it
                     { Rule u; u.in = { "fishing_rod" }; u.out = { "raw_cod", "raw_trout", "raw_catfish" }; rules.push_back(u); } // fishing (#176)
                     char buf[1024];
                     if (FILE* f = fopen("resources/data/machine_recipes.txt", "r")) {
@@ -6127,8 +6132,23 @@ int main(int argc, char** argv)
                     // exist only as old saves' refunds, never made
                     std::set<std::string> retired;
                     for (int t = 0; t < 256; ++t) if (LadderMigrate_IsRemovedMachine(t)) if (const char* it = PartCostItem((PartType)t)) retired.insert(it);
+                    // (#1549) items whose only source is a code system the bench does not model; each with its source.
+                    std::set<std::string> codeSourced;
                     for (const ItemDef& d : itemDB.items()) {
-                        if (!have.count(d.id) && !retired.count(d.id)) missing.push_back(d.id);
+                        // Alchemy (#1254): essence_/phial_<aspect> (aspects.txt), potion_* (alchemy.txt): the distillery/cauldron/mana-mixer
+                        // Factory recipes (Alchemy_Recipes, alchemy.cpp:187, gFactoryExtraRecipes :391) the bench never reads; phials fill by
+                        // RMB on a vessel (alchemy.h:94).
+                        if (!Alchemy_AspectOfItem(d.id).empty() || Alchemy_PotionOfItem(d.id) != nullptr) codeSourced.insert(d.id);
+                        // jar_<mana kind> (magic_items.txt:13-21): filled from ley nodes by the mana siphon (code), never crafted.
+                        if (d.id.rfind("jar_", 0) == 0) codeSourced.insert(d.id);
+                        // rot: fresh food turns to it as it spoils (factory.cpp:2041, #3802).
+                        if (d.id == "rot") codeSourced.insert(d.id);
+                        // shard_*: salvaged from rarity gear at the gear bench (GearBench_Salvage, gearbench.cpp:147, #3353);
+                        // ancient_essence: reforging a Mythic copy to Ancient pays it (gearbench.cpp:332, #3329).
+                        if (d.id.rfind("shard_", 0) == 0 || d.id == "ancient_essence") codeSourced.insert(d.id);
+                    }
+                    for (const ItemDef& d : itemDB.items()) {
+                        if (!have.count(d.id) && !retired.count(d.id) && !codeSourced.count(d.id)) missing.push_back(d.id);
                         const bool consumed = used.count(d.id) || BuildMaterialForItem(d.id.c_str()) >= 0 || Survival_IsFood(d.id) || Survival_IsUsable(d.id) || Suit_IsSuit(d.id) || Suit_IsModule(d.id) ||
                                               ToolOf(d.id).type != ToolType::Hands || KindOf(d.id) == ItemKind::Block || KindOf(d.id) == ItemKind::Tool;
                         if (!consumed) unused.push_back(d.id);

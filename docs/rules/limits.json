@@ -1,0 +1,86 @@
+{
+  "_about": "The workflow's numbers and names in one place (#4510, Planner rulings 2026-12-15, workflow review item 5). The deweyserver MCP and scripts read this file from staging; tools/ci/check_rule_numbers.py fails CI when protocol.md, sessions.md or a CLAUDE.md states one of these numbers differently. Prose lives in docs/delegates/protocol.md (delegate and worker rules) and docs/notes/sessions.md (sessions, lanes, PR flow). Change a number here first, then the prose that states it, in the same PR.",
+  "envelope": {
+    "budget_default": 3,
+    "budget_cap": 3,
+    "chunks_per_batch_cap": 3,
+    "split_parts_max": 4,
+    "chars_min": 200,
+    "chars_max": 16000,
+    "plan_doc_kb_max": 8,
+    "required_header_fields": [
+      "base",
+      "budget",
+      "reviewer"
+    ],
+    "budget_warn_until": "2026-12-22",
+    "budget_warn_max": 6,
+    "_budget_grace": "until budget_warn_until, budgets over budget_cap up to budget_warn_max are accepted with a warning; after it, refused"
+  },
+  "chunk": {
+    "spec_chars_target": 2500,
+    "spec_chars_refused": 6000,
+    "files_max": 3,
+    "diff_lines_target": 100,
+    "diff_lines_refused": 300
+  },
+  "direct": {
+    "_about": "delegate kind: direct, the small-work trial (user 2026-12-15, coordinator-6, one week)",
+    "owns_files_max": 2,
+    "diff_lines_max": 100,
+    "tries_max": 5
+  },
+  "queue": {
+    "lane_ahead_target_min": 2,
+    "lane_ahead_target_max": 3,
+    "lane_cap": 6,
+    "focus_lane_cap": 10,
+    "_about": "caps on a lane's delegates queued or running: 6, or 10 for a focus (priority 1) lane; no total cap (the local-model ledger throttles the shared model)"
+  },
+  "jobs": {
+    "waiting_total_cap": 30,
+    "waiting_per_batch_cap": 6
+  },
+  "review": {
+    "verdicts": [
+      "ok",
+      "nit",
+      "wrong",
+      "unsure"
+    ],
+    "kinds": [
+      "logic",
+      "scope",
+      "format"
+    ],
+    "verdict_aliases": {
+      "unclear": "unsure"
+    },
+    "verdict_aliases_until": "2026-12-22"
+  },
+  "labels": {
+    "issue_ready": "lane-ready",
+    "pr_ready": "ready",
+    "workflow_paths_need_planner_review": [
+      ".github/workflows/"
+    ]
+  },
+  "roster": {
+    "planner": "planner",
+    "topic_lanes": "coordinator-5..coordinator-22",
+    "other_lanes": [
+      "coordinator-3"
+    ],
+    "retired": [
+      "coordinator-1",
+      "coordinator-2",
+      "coordinator-4"
+    ]
+  },
+  "context": {
+    "interactive_restart_tokens": 250000,
+    "headless_autocompact_tokens": 200000,
+    "subagent_handoff_tokens": 120000,
+    "delegate_autocompact_tokens": 110000
+  }
+}
