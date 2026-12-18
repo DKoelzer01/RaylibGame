@@ -59,6 +59,41 @@ void Caravan_Reset() {
     LoadStock();
 }
 
+// The visit as the world file holds it (#3781): the window, its id, the body and body-local spot it stands on, the
+// next visit's time and what it traded; one line per good it carries.
+void Caravan_Save(FILE* f) {
+    fprintf(f, "caravan_visit %.3f %.3f %u %llu %.3f %.3f %.3f\n", visitStart, visitEnd, visitId, (unsigned long long)standBody, standLocal.x, standLocal.y, standLocal.z);
+    fprintf(f, "caravan_next %.3f\n", nextVisit);
+    fprintf(f, "caravan_trades %lld\n", (long long)tradesDone);
+    for (const TradeGoodsEntry& e : goods.goods) fprintf(f, "caravan_good %s %lld\n", e.item.c_str(), (long long)e.stock);
+}
+bool Caravan_LoadLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "caravan_visit") == 0) {
+        double s, e, sx, sy, sz; unsigned id; unsigned long long body;
+        if (fscanf(f, " %lf %lf %u %llu %lf %lf %lf", &s, &e, &id, &body, &sx, &sy, &sz) == 7) {
+            visitStart = s; visitEnd = e; visitId = id; standBody = body; standLocal = DVec3(sx, sy, sz);
+        }
+        return true;
+    }
+    if (strcmp(tok, "caravan_next") == 0) {
+        double t; if (fscanf(f, " %lf", &t) == 1) nextVisit = t;
+        return true;
+    }
+    if (strcmp(tok, "caravan_trades") == 0) {
+        long long n; if (fscanf(f, " %lld", &n) == 1) tradesDone = n;
+        return true;
+    }
+    if (strcmp(tok, "caravan_good") == 0) {
+        char line[128] = {};
+        if (fgets(line, sizeof line, f)) {
+            char item[64] = {}; long long st = 0;
+            if (sscanf(line, " %63s %lld", item, &st) == 2) if (TradeGoodsEntry* ge = const_cast<TradeGoodsEntry*>(goods.Find(item))) ge->stock = st;
+        }
+        return true;
+    }
+    return false;
+}
+
 bool Caravan_VisitActive() { return visitEnd > WorldTime(); }
 double Caravan_VisitEnd() { return visitEnd; }
 uint32_t Caravan_VisitId() { return visitId; }
@@ -103,6 +138,7 @@ void Caravan_SetStandForTests(uint64_t bodyId, DVec3 local) { standBody = bodyId
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(Caravan, StockFromTier1Only) {
     Caravan_Reset();
@@ -168,6 +204,38 @@ TEST(Caravan, BarterSeam) {
     EXPECT_FALSE(Caravan_RequestBarter());
     player.position = savedPos;
     player.nearest = saved;
+    Caravan_Reset();
+}
+
+TEST(Caravan, SaveLoadRoundTrip) {
+    Caravan_Reset();
+    Caravan_SetVisitForTests(-5.0, 300.0, 9, 5000.0);
+    Caravan_SetStandForTests(1234u, DVec3{ 1.0, 2.0, 3.0 });
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items;
+    ASSERT_TRUE(Caravan_Deal(&copper, &items, "sell", "stone", 3).ok);
+    const std::string path = UnitTest::ScratchDir() + "/caravan.sav";
+    FILE* f = fopen(path.c_str(), "w");
+    ASSERT_NE(f, nullptr);
+    Caravan_Save(f);
+    fclose(f);
+    Caravan_Reset();
+    EXPECT_FALSE(Caravan_VisitActive());
+    f = fopen(path.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(Caravan_LoadLine(tok, f)) << tok;
+    fclose(f);
+    EXPECT_TRUE(Caravan_VisitActive());
+    EXPECT_EQ(Caravan_VisitId(), 9u);
+    EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
+    EXPECT_DOUBLE_EQ(Caravan_NextVisit(), 5000.0);
+    EXPECT_EQ(Caravan_StandBody(), 1234u);
+    EXPECT_DOUBLE_EQ(Caravan_StandPoint().x, 1.0);
+    EXPECT_DOUBLE_EQ(Caravan_StandPoint().y, 2.0);
+    EXPECT_DOUBLE_EQ(Caravan_StandPoint().z, 3.0);
+    EXPECT_EQ(Caravan_TradesCompleted(), 1);
+    EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
 }
 #endif // RAYLIBGAME_UNIT_TESTS

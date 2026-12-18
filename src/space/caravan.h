@@ -21,6 +21,8 @@ class Scene;
 
 void Caravan_Update(Scene& world, float dt);   // the authority's visit timer
 void Caravan_Reset();
+void Caravan_Save(FILE* f);
+bool Caravan_LoadLine(const char* tok, FILE* f);
 bool Caravan_VisitActive();
 double Caravan_VisitEnd();
 uint32_t Caravan_VisitId();

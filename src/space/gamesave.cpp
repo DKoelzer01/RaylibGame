@@ -8,6 +8,7 @@
 #include "combat.h"
 #include "claims.h"
 #include "events.h"
+#include "caravan.h"
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -454,6 +455,7 @@ void GameSave_Register() {
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
+        Caravan_Save(f);   // #3781 caravan visit
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
         Station_Save(f);
@@ -525,6 +527,7 @@ void GameSave_Register() {
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
+        Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -551,6 +554,7 @@ void GameSave_Register() {
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
+            if (Caravan_LoadLine(tok, f)) continue; // #3781
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Station_LoadLine(tok, f)) continue;
@@ -1104,5 +1108,23 @@ TEST_F(SaveTest, PlayerRecordKeepsFreshness) {
     EXPECT_EQ(inv2.grid()[berryCell].freshLeft, 123456);
     EXPECT_EQ(inv2.grid()[stoneCell].freshLeft, -1);
     EXPECT_EQ(m2.kept.find("slot_fresh"), std::string::npos);
+}
+
+TEST_F(SaveTest, CaravanRoundTrip) {
+    Caravan_Reset();
+    Caravan_SetVisitForTests(-5.0, 300.0, 9, 5000.0);
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items;
+    ASSERT_TRUE(Caravan_Deal(&copper, &items, "sell", "stone", 3).ok);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("caravan_visit"), std::string::npos);
+    Caravan_Reset();
+    EXPECT_FALSE(Caravan_VisitActive());
+    ReadExtras(text);
+    EXPECT_TRUE(Caravan_VisitActive());
+    EXPECT_EQ(Caravan_VisitId(), 9u);
+    EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
+    EXPECT_EQ(Caravan_StockOf("stone"), 17);
+    Caravan_Reset();
 }
 #endif
