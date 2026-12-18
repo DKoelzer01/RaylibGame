@@ -503,12 +503,38 @@ TEST(ResearchGate, TubeRecipeIsGatedByTheFiltersNode) {
 TEST(ResearchGate, TheShippedMilestonesLoadAndValidate) {
     ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
     EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
-    for (int t = 0; t <= 2; ++t) EXPECT_EQ(ResearchGate_Milestone(t), nullptr) << "tiers 0-2 end on tasks";
+    EXPECT_EQ(ResearchGate_Milestone(0), nullptr) << "tier 0 ends on tasks";
+    for (int t = 1; t <= 2; ++t) { // (#3782) low tiers may hold CIV milestone lines, nothing else
+        const TierMilestone* m = ResearchGate_Milestone(t);
+        if (!m) continue;
+        for (const MilestoneLine& l : m->lines) EXPECT_EQ(l.track, "CIV") << "tier " << t;
+    }
     const TierMilestone* t4 = ResearchGate_Milestone(4);
     ASSERT_NE(t4, nullptr);
     bool alternatives = false;
     for (const MilestoneLine& l : t4->lines) if (l.options.size() == 2 && l.options[1].what == "throughput") alternatives = true;
     EXPECT_TRUE(alternatives) << "T4's throughput target: circuits or LV packs";
+}
+
+TEST(ResearchGate, ShippedCivRowsParseAndValidate) { // (#3782) phase I CIV rows
+    ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
+    for (int t : {1, 2}) {
+        const TierMilestone* m = ResearchGate_Milestone(t);
+        ASSERT_NE(m, nullptr) << "tier " << t;
+        ASSERT_EQ(m->lines.size(), 3u);
+        for (const MilestoneLine& l : m->lines) EXPECT_EQ(l.track, "CIV");
+    }
+    const TierMilestone* t3 = ResearchGate_Milestone(3);
+    ASSERT_NE(t3, nullptr);
+    ASSERT_EQ(t3->lines.size(), 9u); // the 5 TEC lines, then the 4 CIV lines
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(t3->lines[i].track, "TEC") << "line " << i;
+    for (int i = 5; i < 9; ++i) EXPECT_EQ(t3->lines[i].track, "CIV") << "line " << i;
+    EXPECT_EQ(t3->lines[5].options[0].kind, "room-role");
+    EXPECT_EQ(t3->lines[5].options[0].what, "council");
+    EXPECT_EQ(t3->lines[6].options[0].kind, "settlers-working");
+    EXPECT_EQ(t3->lines[6].options[0].what, "steam");
+    for (int t = 0; t <= 8; ++t) EXPECT_FALSE(ResearchGate_TierGatesOnMilestones(t)) << "no gate line is shipped";
 }
 
 TEST(ResearchGate, ParsingAndValidationCatchBadMilestones) {
@@ -730,7 +756,7 @@ TEST(ResearchGate, ShippedTiersStayTasksAndTec) {
     for (int t = 0; t <= 8; ++t) {
         const TierMilestone* m = ResearchGate_Milestone(t);
         if (!m) continue;
-        for (const MilestoneLine& l : m->lines) EXPECT_EQ(l.track, "TEC") << "tier " << t;
+        for (const MilestoneLine& l : m->lines) EXPECT_TRUE(l.track == "TEC" || (t >= 1 && t <= 3 && l.track == "CIV")) << "tier " << t; // (#3782) phase I CIV rows on tiers 1-3
     }
 }
 
