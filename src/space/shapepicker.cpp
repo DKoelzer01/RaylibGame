@@ -1,6 +1,8 @@
 // (#3406 slice 1, shape picker chunk 2) The panel's data model: pure session state over plots.h's shape list.
 #include "shapepicker.h"
 #include "plots.h" // kShapes, kShapeCount, PartType, PartName
+#include "imgui.h"
+#include "buildtool.h" // extern BuildToolState& buildTool; int part
 #include <algorithm>
 #include <cstring>
 #include <cctype>
@@ -166,6 +168,69 @@ void NotePicked(int shapeIndex) {
     if (recent.size() > 8) recent.pop_back();
 }
 
+int Pick(int shapeIndex) { NotePicked(shapeIndex); return (int)kShapes[shapeIndex]; }
+
+void Draw() {
+    if (!IsOpen()) return;
+
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::Begin("Shapes", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+    // Chip row
+    for (int c = 0; c < (int)Cat::Count; ++c) {
+        if (c == (int)Category()) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
+            if (ImGui::SmallButton(CatName((Cat)c))) SetCategory((Cat)c);
+            ImGui::PopStyleColor();
+        } else {
+            if (ImGui::SmallButton(CatName((Cat)c))) SetCategory((Cat)c);
+        }
+        if (c < (int)Cat::Count - 1) ImGui::SameLine();
+    }
+
+    // Search box
+    static char buf[64];
+    static bool synced = false, wasOpen = false;
+    if (IsOpen() && !wasOpen) synced = false;
+    wasOpen = IsOpen();
+    if (!synced) {
+        std::strncpy(buf, Search(), 63);
+        buf[63] = 0;
+        synced = true;
+    }
+    ImGui::InputTextWithHint("##shapesearch", "search shapes", buf, sizeof(buf));
+    SetSearch(buf);
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter) && !Visible().empty())
+        buildTool.part = Pick(Visible().front());
+
+    // Tiles, 6 per row
+    auto vis = Visible();
+    for (int n = 0, i = 0; n < (int)vis.size(); ++n, ++i) {
+        int idx = vis[n];
+        const char* label = PartName((PartType)idx);
+        if ((int)kShapes[idx] == buildTool.part) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
+            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+            ImGui::PopStyleColor();
+        } else {
+            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+        }
+        ImGui::SameLine();
+        char lbl[32];
+        snprintf(lbl, sizeof(lbl), "%s##fav%d", IsFavourite(idx) ? "star on" : "star", idx);
+        if (IsFavourite(idx)) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.5f, 0.1f, 1.0f));
+            if (ImGui::SmallButton(lbl)) ToggleFavourite(idx);
+            ImGui::PopStyleColor();
+        } else {
+            if (ImGui::SmallButton(lbl)) ToggleFavourite(idx);
+        }
+        if (n % 6 != 5) ImGui::SameLine();
+    }
+
+    ImGui::End();
+}
+
 } // namespace ShapePicker
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -231,5 +296,15 @@ TEST(ShapePickerState, TapPinsLongHoldCloses) {
     EXPECT_TRUE(IsOpen());
     Frame(PlayerInput(), false, 0.0f); // build mode off closes it
     EXPECT_FALSE(IsOpen());
+}
+
+TEST(ShapePickerPick, PickReturnsThePartTypeAndRecordsRecent) {
+    Reset();
+    EXPECT_EQ(Pick(7), (int)PartType::Slab);  // kShapes[7] is Slab
+    EXPECT_EQ(Pick(2), (int)PartType::Slope); // kShapes[2] is Slope
+    std::vector<int> r = Recent();
+    ASSERT_EQ(r.size(), 2u);
+    EXPECT_EQ(r[0], 2);
+    EXPECT_EQ(r[1], 7);
 }
 #endif

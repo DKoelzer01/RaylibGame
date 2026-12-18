@@ -27,6 +27,8 @@ bool ToggleFavourite(int shapeIndex);
 bool IsFavourite(int shapeIndex);
 std::vector<int> Recent();
 void NotePicked(int shapeIndex);
+int Pick(int shapeIndex); // NotePicked(shapeIndex), then return (int)kShapes[shapeIndex]
+void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
 } // namespace ShapePicker
 
