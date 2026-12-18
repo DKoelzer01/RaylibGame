@@ -50,6 +50,18 @@ int64_t PipeTankNet_ApplyIntake(PipeTank& tank, int fluid, int64_t& residue, int
 // units restores both. Returns ml debited.
 int64_t PipeTankNet_ApplyPour(PipeTank& tank, int64_t& residue, int64_t units);
 
+// One tick's exchange inputs for one network (#3682 decisions 1-2): each vector is in part-index order.
+struct PipeTankNetTick {
+    std::vector<int64_t> pumpUnits;   // decision 1: world fill units each pump on this network intakes
+    std::vector<int64_t> outletUnits; // decision 2: whole units each outlet pours
+    std::vector<int64_t> drawMl;      // machine draws (sinks), ml each; not a ledger cause
+};
+
+// Runs the tick in the fixed order: every pump intake, then every outlet pour, then every machine draw.
+// ledger->pumped += ml the pump intakes credited (#1885 cause "pumped"); pours and draws are not ledger
+// causes. Returns the ml the pump intakes credited.
+int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, const PipeTankNetTick& tick, PipeTankLedger* ledger = nullptr);
+
 // Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
 // spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
 // recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries

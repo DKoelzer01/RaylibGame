@@ -272,6 +272,27 @@ int64_t PipeTankNet_ApplyPour(PipeTank& tank, int64_t& residue, int64_t units) {
     return debit / kPipeTankFillUnitsPerCell;
 }
 
+// Runs the tick in the fixed order: every pump intake, then every outlet pour, then every machine draw.
+// ledger->pumped += ml the pump intakes credited (#1885 cause "pumped"); pours and draws are not ledger
+// causes. Returns the ml the pump intakes credited.
+int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, const PipeTankNetTick& tick, PipeTankLedger* ledger) {
+    int64_t credited = 0;
+    for (int64_t u : tick.pumpUnits) {
+        credited += PipeTankNet_ApplyIntake(tank, fluid, residue, u);
+    }
+    if (ledger) ledger->pumped += credited;
+    for (int64_t u : tick.outletUnits) {
+        PipeTankNet_ApplyPour(tank, residue, u);
+    }
+    for (int64_t w : tick.drawMl) {
+        int64_t E = tank.amount * kPipeTankFillUnitsPerCell + residue;
+        int64_t deb = (w <= 0) ? 0 : std::min(w * kPipeTankFillUnitsPerCell, E);
+        tank.amount = (E - deb) / kPipeTankFillUnitsPerCell;
+        residue = (E - deb) % kPipeTankFillUnitsPerCell;
+    }
+    return credited;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -615,6 +636,69 @@ TEST(PipeTankNet, IntakeClampsAndRefusesMixedKind) {
     t3.amount = 0;
     int64_t residue3 = 0;
     EXPECT_EQ(PipeTankNet_ApplyPour(t3, residue3, 5), 0);
+}
+
+TEST(PipeTankNet, ExchangeTickFixedOrderAndLedger) {
+    // Main case: pump 1000 units, outlet 500 units, draw 1000 ml
+    {
+        PipeTank tank;
+        tank.capacity = 1000000;
+        tank.fluid = kPipeTankEmpty;
+        tank.amount = 0;
+        int64_t residue = 0;
+        PipeTankLedger ledger;
+
+        PipeTankNetTick tick;
+        tick.pumpUnits = {1000};
+        tick.outletUnits = {500};
+        tick.drawMl = {1000};
+
+        int64_t ret = PipeTankNet_ExchangeTick(tank, 0, residue, tick, &ledger);
+        EXPECT_EQ(ret, 61274);
+        EXPECT_EQ(tank.amount, 29637);
+        EXPECT_EQ(residue, 65);
+        EXPECT_EQ(ledger.pumped, 61274);
+        EXPECT_EQ(ledger.bucket, 0);
+    }
+
+    // Same tick with fluid 3 against a tank holding fluid 0: returns 0, ledger.pumped unchanged
+    {
+        PipeTank tank;
+        tank.capacity = 1000000;
+        tank.fluid = 0;
+        tank.amount = 61274;
+        int64_t residue = 130;
+        PipeTankLedger ledger;
+        ledger.pumped = 5000;
+
+        PipeTankNetTick tick;
+        tick.pumpUnits = {1000};
+        tick.outletUnits = {500};
+        tick.drawMl = {1000};
+
+        int64_t ret = PipeTankNet_ExchangeTick(tank, 3, residue, tick, &ledger);
+        EXPECT_EQ(ret, 0);
+        EXPECT_EQ(ledger.pumped, 5000);
+    }
+
+    // Empty tank, tick {pumpUnits {}, outletUnits {5}, drawMl {}}: returns 0, tank unchanged
+    {
+        PipeTank tank;
+        tank.capacity = 1000000;
+        tank.fluid = kPipeTankEmpty;
+        tank.amount = 0;
+        int64_t residue = 0;
+
+        PipeTankNetTick tick;
+        tick.pumpUnits = {};
+        tick.outletUnits = {5};
+        tick.drawMl = {};
+
+        int64_t ret = PipeTankNet_ExchangeTick(tank, 0, residue, tick);
+        EXPECT_EQ(ret, 0);
+        EXPECT_EQ(tank.amount, 0);
+        EXPECT_EQ(residue, 0);
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
