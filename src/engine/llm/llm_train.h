@@ -15,6 +15,7 @@ struct LlmTrainGrad { std::vector<float> ga, gb; };
 struct LlmTrainLayerCache {
     std::vector<float> xn, xf;    // [T*hidden] attn-norm output (q/k/v input) and ffn-norm output (gate/up input)
     std::vector<float> q, k, v;   // [T*nHeads*headDim], [T*kvDim], [T*kvDim]; q and k AFTER RoPE, v raw
+    std::vector<float> qPre, kPre;  // [T*nHeads*headDim], [T*kvDim]: q/k after projection+bias, BEFORE the per-head QK norm; empty when the layer has no qNorm/kNorm
     std::vector<float> s;         // [T*nHeads*(T+1)] softmax probs; (t,hq) row at (t*nHeads+hq)*(T+1), entries 0..t used
     std::vector<float> attnOut;   // [T*nHeads*headDim]
     std::vector<float> hAttn;     // [T*hidden] residual h after the attn add
@@ -35,5 +36,8 @@ bool Llm_TrainInit(const LlmModel& m, uint32_t rank, uint64_t seed, LlmTrainStat
 float Llm_TrainCrossEntropy(const float* logits, uint32_t vocab, int32_t target);
 void Llm_TrainAdam(std::vector<float>& x, const std::vector<float>& g, std::vector<float>& m, std::vector<float>& v, uint64_t t, float lr);
 bool Llm_TrainForward(const LlmModel& m, const LlmTrainState& st, LlmKv* kv, const std::vector<int32_t>& tokens, LlmTrainCache* cache);
-bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, LlmTrainGrads* grads);
-float Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32_t>& tokens, float lr);
+bool Llm_TrainBackward(const LlmModel& m, const LlmTrainState& st, const std::vector<int32_t>& tokens, const LlmTrainCache& c, const std::vector<uint8_t>& mask, LlmTrainGrads* grads);
+// One Adam step on one example: forward, masked mean CE (next-token), backward, Adam on every A and B.
+// Loss is the mean over trained positions at the PRE-update weights; 0.0 and true when no position is masked.
+bool Llm_TrainStep(const LlmModel& m, LlmTrainState& st, const std::vector<int32_t>& tokens,
+                   const std::vector<uint8_t>& mask, float lr, double* lossOut);

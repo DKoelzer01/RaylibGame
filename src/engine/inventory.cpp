@@ -965,6 +965,25 @@ TEST(ItemDBData, TubeItemAndRecipeLoad) {
     EXPECT_EQ(glass, 1);
 }
 
+TEST(ItemDBData, GateRelicItemsResolveAndAppearInLoot) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("relic_shard"), nullptr) << "(#3859) relic_shard loads";
+    ASSERT_NE(db.find("relic_dust"), nullptr) << "(#3859) relic_dust loads";
+    EXPECT_EQ(db.find("relic_shard")->kind, ItemKind::Resource);
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line;
+    bool shard = false, dust = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        shard |= line.find("relic_shard") != std::string::npos;
+        dust |= line.find("relic_dust") != std::string::npos;
+    }
+    EXPECT_TRUE(shard) << "(#3859) relic_shard is in a loot table";
+    EXPECT_TRUE(dust) << "(#3859) relic_dust is in a loot table";
+}
+
 TEST(ItemDBData, ClayTextNamesMouldIds) {
     ItemDB db;
     ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));

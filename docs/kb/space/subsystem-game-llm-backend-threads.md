@@ -1,14 +1,18 @@
 ---
 id: space.subsystem-game-llm-backend-threads
-title: The game LLM backend runs one generation at a time on its own detached thread, unbonded from the pool and scheduler
+title: The game LLM backend runs one generation at a time; the shared pool is opt-in and the KV prefix cache defaults on
 kind: subsystem
 area: space
 topics: [llm, threading, engine-backend]
-sources: ["src/space/llm.cpp:Llm_Submit", "src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_pool.h", "src/engine/jobsystem.cpp", "docs/project/design/model-runtime.md"]
+sources: ["src/space/llm.cpp:LlmEngineRun", "src/space/llm.cpp:LlmEngineWarmPrefix", "src/engine/llm/llm_model.h", "#1666"]
 paths: [src/space/llm.cpp, src/engine/llm/llm_pool.h, src/engine/jobsystem.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8d1bcd14 kbcards-llm-3893-b3
+verified: 2026-12-17 d1cae81e lw23-kb-card-1666
 status: draft
 ---
-Llm_Submit (src/space/llm.cpp) spawns a detached std::thread per request in both async branches: the dev backend (PtLlm_Call with a 10 s transport timeout) and the engine backend, which runs when RAYLIBGAME_LLM_ENGINE_BACKEND is set to something other than empty or "0" and Llm_WeightsPresent() holds. Each thread's state lives in a shared_ptr DevState with its own mutex, so the request outlives the submit call. LlmEngineRun then serialises everything with a function-local static mutex: one generation at a time per process. It fails with "no messages" or "no grammar" when either is empty, encodes the last message with Tok_Encode, compiles the grammar, builds the mask trie, seeds the sampler with a fixed 0, and calls Llm_GenerateMasked on kLlmPathRef directly: single-threaded, no pool, then Tok_Decode. The engine side of src/space never touches LlmPool (the dedicated inference pool of src/engine/llm; the only creator and starter is tools/llm/llmrun.cpp, and the pool is only passed by llmrun, since #3598 added an optional LlmPool to the forward pass; model-runtime.md's #3567 section predates that) nor LlmSched (the request scheduler of #3122; its defaults live in infrastructure.invariant-llmsched-defaults). The game job system is separate again: src/engine/jobsystem.cpp defaults to one thread per core minus one, "leave a core for the main/render thread" (env switches RAYLIBGAME_JOB_THREADS and RAYLIBGAME_JOB_PRIORITY). Net effect: the game backend is unbonded from the inference pool and scheduler, and one process serves at most one concurrent generation.
+Llm_Submit (src/space/llm.cpp) spawns a detached std::thread per request in both async branches: the dev backend (PtLlm_Call, 10 s transport timeout) and the engine backend, which runs when RAYLIBGAME_LLM_ENGINE_BACKEND is non-empty and not "0" and Llm_WeightsPresent() holds. Each thread's state lives in a shared_ptr DevState with its own mutex. LlmEngineRun serialises everything with the process-wide static mutex g_engineMu: one generation at a time per process; it fails on empty messages or grammar.
+
+LlmEngineRun tokenises persona plus all messages with Tok_ChatML (EngineChatMessages). The KV prefix cache is on unless RAYLIBGAME_LLM_PREFIX=0 (EnginePrefixEnabled): the request's sharedPrefix, else the whole persona, is split off as a prefix; an LlmKvPrefix keyed by EnginePrefixKey (model id, base weightsHash, adapter base hash and rank, prefix tokens) is reused or built once via Llm_KvPrefixBuild; at most 8 entries, smallest insertion seq evicted, prefixes over 1024 tokens used but never cached. The shared pool is opt-in: RAYLIBGAME_LLM_ENGINE_POOL=1 (EnginePoolEnabled) passes Llm_SharedPool() with kLlmPathTwin, otherwise nullptr with kLlmPathRef. With a caller sink an onToken callback streams Tok_Decode of the tokens so far; the request's cancel flag goes to Llm_GenerateMasked (src/engine/llm/llm_model.h). Llm_WarmUp loads the engine at start, then pre-builds the trader prefix KV entry via LlmEngineWarmPrefix(Trader_SharedPrefixText(), "trader").
+
+The engine side of src/space never touches LlmSched (defaults in infrastructure.invariant-llmsched-defaults); the game job system (src/engine/jobsystem.cpp) is separate. Net effect: one process serves at most one concurrent generation.

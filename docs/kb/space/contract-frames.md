@@ -13,7 +13,7 @@ verified: 2026-12-04 1223afdc Space
 status: reviewed
 ---
 Body frames (Plan 11, #667) are Water's: `water.body-frames`, `water.frames-doubles-netid`, `water.switch-frames`
-(`RAYLIBGAME_FRAMES`, off by default). This card is the boundary.
+(`RAYLIBGAME_FRAMES`, on by default since F8a #2114; `=0` escapes). This card is the boundary.
 
 **Water (frames.cpp) promises:**
 - `Frames_On()`; `Frames_Acceleration(bodies, frame)` (gravity in a frame); `Frames_Choose` and `Frames_Convert`

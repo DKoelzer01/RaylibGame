@@ -238,6 +238,11 @@ Rulings 2026-11-23 (user)
   speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
   every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
   when several want to speak; **overhearing is on, with no icon or indicator**.
+  Voice chat rulings (user, 2026-12-17, #3134): the default gate is **push-to-talk**; hearing and relay radius **50 m**;
+  **mic OFF** until the player turns it on, with a visible indicator while it transmits (the player's own transmitting
+  light); **incoming voice ON** in multiplayer with a mute switch; NPCs still overhear player voice with **no icon or
+  indicator** for that (2026-12-08 unchanged). Planner ruling: **Opus (BSD-3)** approved as a dependency; ship its
+  copyright notice, and add a line to `reference-licences.md` and the third-party notices when it is vendored.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -1261,6 +1266,8 @@ Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 3
    makes the rest faster.
 4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
    0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
 
 ## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
 Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
@@ -1584,3 +1591,125 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
   and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
+
+## S0 water hybrid: focus and a dedicated Opus worker (user, 2026-12-15, #4176)
+
+- Speed S0 up; up to about 2x the Water lane's recent spend is approved.
+- The Water lane works on S0 only until it passes or fails its gates. It finishes its open PRs, then pauses lockstep,
+  cut-loose (#215), perf (#697) and lake-spill (#2526) work.
+- One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
+  (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
+  staging, never force-pushes, and the lane reviews each pass before `ready`.
+- Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
+  bench, then the -O3 timing.
+- **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
+  the hybrid's 3D half. It's a head-to-head with the S0 3D cells on scenes E-H under the same gates, and the Opus worker
+  exception covers the `ipbf*` files.
+- **Particles (IPBF or similar) are a serious candidate for the 3D half (user, 2026-12-15, #4210):** the world isn't a
+  fixed voxel grid, and grid-cell water meets the terrain badly. Cube or octahedron water floating near the terrain and
+  never meshing with it was part of the user's "visual issues". So the 3D half is judged on how its water meets the
+  real terrain surface as well as on speed, and IPBF or a similar meshless method gets real optimisation work, not
+  just a pass/fail bench. Consequences:
+  - Boundaries come from the real terrain surface (an SDF or mesh density term), not from 1 m solid cells.
+  - The fluid surface is rendered as a mesh that sits on the terrain (screen-space or a reconstructed surface), with
+    captures beside the S0 3D cells.
+  - The cost target is reached by optimisation: coarser or adaptive spacing, particles only where the 3D detail shows,
+    -O3 and SIMD, all on the CPU. A GPU sim path is out under "Water: CPU only, lockstep" (12-12) and would need a new ruling. The 2D shallow-water half stays.
+- **Particle budget: 32k live particles (user, 2026-12-15, #4210):** up to 32,000 particles active at once, inside the
+  water's 8 ms per tick gate at -O3 on the 4c/8t minimum machine, together with the 2D half. The user asked for adaptive
+  interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
+  interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
+  store and neighbour iteration.
+
+## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
+- **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
+  review marked "wrong", unless it is called with override=<reason>. The reason is logged, and the PR body states it
+  ("Local review override: <chunk>: <reason>"), so the Claude reviewer has to answer the flag in writing. Why: in the
+  48 h before this ruling, 39 of 49 batches flagged "wrong" were applied anyway and 17 merged, some with real defects.
+  False alarms, such as a line-wrap difference, cost one override sentence.
+
+## Hybrid water: automatic 2D/3D switching (user, 2026-12-15, #4176; design `Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md`)
+- **Blasts and edits switch first, then apply 4 ticks later:** an edit or explosion near water promotes its tiles to 3D
+  when the command arrives and applies 4 ticks (100 ms) later, using the lockstep input delay, so the new 3D water
+  settles out of sight.
+- **Coarse first seconds are acceptable:** in a griefer-scale event (such as a 20 m dam breach) the first ~3 s may use
+  coarse 0.5-1 m particles, with mass and timing exact. The sim keeps real time instead of falling behind.
+- **Floating budget split, 8 ms in total:** all water stays within 8 ms per tick at -O3 on the 4c/8t floor. Particles
+  get 8 ms minus the measured 2D cost of the tick, with a 4 ms floor. This replaces a fixed 5 ms particle share.
+- **Caves are layered 2D by default:** flooded and steady caves are 2D columns with layers under the roof. Only falling
+  or splashing water under a roof is promoted to 3D.
+
+## In-game LLM weights store (user, 2026-12-15, #3213)
+- **Location:** one versioned directory per model and quant on the share (`rbm-weights/<model>-<quant>/<version>/`),
+  never overwritten. The manifest names the version.
+- **Delivery:** the weight pack (~0.6-0.7 GB) ships in the build and its depots. There is no fetch-by-hash step.
+- **Manifest required:** a missing or mismatched manifest is a clear install error on release builds, with a
+  dev-machine bypass flag. The manifest names the exact base file.
+- **Licence:** ship the base model's Apache-2.0 LICENSE and NOTICE, plus a PROVENANCE.txt naming the base model and its
+  source, the quantization, and our adapters with what they were trained on.
+
+## RSI loop A: Basalt knob allowlist (user, 2026-12-15, #4220)
+- **Approved as drafted:** loop A may change the 19 Basalt start settings in
+  `Z:\claude-media\notes\tools\2026-12-15-rsi-basalt-allowlist.md`, within the listed ranges, on the PC's 5070 only.
+  Frozen: the model, its quantization, `--kv` (moved to A2), sampling and reasoning defaults, safety and serving
+  flags. Thread pinning is out (the start script stays out of scope).
+- **Guards:** a restart only in a free PC window. The config is snapshotted before every round and restored on any
+  failure. Production llm-small on the server is never touched.
+
+## Workflow review (user, 2026-12-15)
+- **Outcome metric first, merge gate later:** make the staging nightly complete reliably, and track "merged and
+  still green after the nightly" per week and per dollar. A merge gate (a nightly gate or a merge queue) is decided
+  with about a week of numbers. Staging merges are not gated now.
+- **Small-work trial:** for one week, coordinator-6 (In-game LLM) may have a delegate write and test a change of 1-2
+  files and about 100 lines itself, without the spec, code_worker, review and apply chain. A Claude review before
+  `ready` stays. Everything else keeps the full pipeline.
+- **Planner as a service:** the Planner runs as a systemd user service with restart, so it resumes after a reboot.
+- **Standing approvals:** agents may, without asking the user:
+  - restart a lane, service or container between jobs;
+  - rerun flaky CI, and re-queue jobs lost to a crash or outage;
+  - roll back their own change that broke something;
+  - close a PR whose content already merged through another, with a pointer.
+
+  The Planner may also turn lanes on or off and change their priorities. Everything else goes into one daily
+  decision list kept by the Planner.
+
+## IPBF defaults and the 3D vertical-stability fix (user, 2026-12-15, #4210, #4176)
+- **IPBF defaults:** the compact neighbour list, `xsphMode 1`, `laneSum 1` (AVX2) and the per-particle trio blend
+  become the defaults (#4533; 32k at about 11.75 ms per step on the server). Folded XSPH stays off: its resting
+  margin is too thin.
+- **Cross-machine hashes are a must, not a gate:** the AVX2 path builds with no FMA contraction and a fixed reduction
+  order, and the PC and server hashes are compared once the PC is back. A difference is a bug, fixed before any
+  multiplayer use of IPBF.
+- **Next:** the swe3d vertical-stability fix (deep open 3D columns drift), before the scene G seam.
+
+## Local workers and the `high-impact` label (user, 2026-12-16)
+
+- Local-model workers (lanes coordinator-23..26) stay off hard topics. The GitHub label `high-impact` is the boundary:
+  an issue with it, or a task under an epic with it, stays with the topic's own Claude lane.
+- Workers are reassigned dynamically by Infra's queue (`lanes/autoassign.py`, at session breaks) to topics with queued
+  eligible tasks; a topic with high-impact work is shared (the worker takes the ordinary tasks).
+- First set tagged: #4176, #4210, #4220, #3104, #3089, #3146, #3181, #1262, #1412, #2833. Sliceable epics stay open to
+  workers: #3907, #3774, #1695, #3808.
+- The Planner does high-level planning (epics, priorities, tagging); per-draft checks are `local-review.py`'s.
+- Keep a large queue of ordinary (not high-impact) tasks in every topic lane so the workers stay busy (user,
+  2026-12-16 ~19:15Z).
+- A Claude budget hold applies to Claude sessions only; local workers (PC, no Claude budget) are not under it. Water's
+  parked non-S0 work is open to local workers; the Water Claude lane stays on S0 (user, 2026-12-16 ~19:20Z).
+- Workers may serve paused topics. A topic's PAUSE file still stops its own Claude lane, so that topic's high-impact
+  tasks wait for the lane (user, 2026-12-16 ~19:25Z).
+- Local workers can always request review subagents for their batches, whatever the weekly spend brake says, until
+  the tokens actually run out. Claude topic lanes stay under the hold (user, 2026-12-16 19:35Z).
+
+## Water option 3: authoritative coarse water + client-side particle detail (user, 2026-12-17, #4210; design note `docs/notes/water-option3-client-particles.md`, PR #4686)
+- **Direction:** the S0 hybrid (2D shallow water + S0 3D cells) stays the authoritative water: deterministic
+  lockstep, all mass, all gameplay. IPBF particles become a client-side, non-authoritative detail layer, seeded
+  from and anchored to the coarse surface, holding no authoritative mass, with a per-machine particle budget.
+- **Gameplay split, variant B:** the coarse layer decides everything lasting and shared: the factory, the
+  submerged state (drowning, swimming, damage), carried items and creatures, flooding. Particles add only bounded
+  local feel forces on the client's own player (splash push, drag, waterfall shove, buoyancy wobble), each
+  capped so host corrections stay invisible. Variant A (movement and drowning read the local particles) is rejected.
+- **Hash rule:** the 12-15 requirement that IPBF hashes match across machines is superseded for the
+  non-authoritative particle layer only. It applies again if particles ever gain authority. The 12-12 lockstep
+  rules and the 12-13 seam gates still bind the coarse layer unchanged.
+- **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
+  thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.

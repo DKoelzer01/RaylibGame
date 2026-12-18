@@ -21,10 +21,12 @@ mkdir -p "$tmp/fix/w/sub"
 printf 'alpha' > "$tmp/fix/w/a.bin"
 printf 'beta' > "$tmp/fix/w/sub/b.bin"
 printf 'gamma' > "$tmp/fix/w/ad.rba"
+printf 'delta' > "$tmp/fix/w/x.rbm"
 
 sha_a="$(sha "$tmp/fix/w/a.bin")"
 sha_b="$(sha "$tmp/fix/w/sub/b.bin")"
 sha_ad="$(sha "$tmp/fix/w/ad.rba")"
+sha_x="$(sha "$tmp/fix/w/x.rbm")"
 
 cat > "$tmp/manifest.txt" <<EOF
 # c
@@ -169,6 +171,39 @@ if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest.txt" "$tmp/target9" >
   fails=$((fails + 1))
 else
   echo "ok   adapter-missing"
+fi
+
+# Case 10: base-kind
+cases=$((cases + 1))
+cat > "$tmp/manifest-base.txt" <<EOF
+# base case
+schema 1
+base w/x.rbm $sha_x
+EOF
+rm -rf "$tmp/target10"
+if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-base.txt" "$tmp/target10" > /dev/null 2>&1; then
+  if [ "$(cat "$tmp/target10/w/x.rbm")" = "delta" ]; then
+    if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest-base.txt" "$tmp/target10" > /dev/null 2>&1; then
+      echo "ok   base-kind"
+    else
+      echo "FAIL base-kind (check rerun failed)"
+      fails=$((fails + 1))
+    fi
+  else
+    echo "FAIL base-kind (content mismatch)"
+    fails=$((fails + 1))
+  fi
+else
+  echo "FAIL base-kind (fetch exit code)"
+  fails=$((fails + 1))
+fi
+
+rm -rf "$tmp/target10b"
+mkdir -p "$tmp/target10b/w"
+printf 'TAMPERED' > "$tmp/target10b/w/x.rbm"
+if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest-base.txt" "$tmp/target10b" > /dev/null 2>&1; then
+  echo "FAIL base-kind (tampered check passed)"
+  fails=$((fails + 1))
 fi
 
 echo "test_fetch_weights: $cases cases, $fails failures"

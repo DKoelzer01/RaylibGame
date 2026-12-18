@@ -18,7 +18,7 @@ differently:
 - `EnvFlag("X")` (envflag.h): off when unset, "", "0", "false", "off"; else on. `EnvFlagOr("X", def)`: unset or empty
   gives `def`. `RAYLIBGAME_MAGIC` is an `EnvFlagOr(..., true)`: on by default since #3792 (2026-12-11); "0"/"false"/"off" turn it off.
 - First character only: `RAYLIBGAME_EROSION` (on unless it starts with `0`), `RAYLIBGAME_3D` (on only if it starts
-  with `1`, `RAYLIBGAME_STALL_LOG` (on only if it starts with `1`; #1778: a frame over 100 ms prints its size and its 3 biggest zones once a second; it needs `RAYLIBGAME_PROFILE=1` too - zones are only recorded when the profiler is on)
+  with `1`), `RAYLIBGAME_STALL_LOG` (on only if it starts with `1`; #1778: a frame over 100 ms prints its size and its 3 biggest zones once a second; it needs `RAYLIBGAME_PROFILE=1` too - zones are only recorded when the profiler is on)
 - Exact string: `RAYLIBGAME_GL_LIMIT` must be `43`.
 - By context: `RAYLIBGAME_PROFILE` is on in play only when it starts with `1`, on in a scenario unless it starts
   with `0`.

@@ -28,6 +28,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::ArmourOp: return "armour op"; // (#3345)
         case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
         case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
+        case NetMsg::TradeRequest: return "trade request";
+        case NetMsg::TradeResult: return "trade result"; // (#4032)
         default: return "?";
     }
 }
@@ -309,7 +311,7 @@ bool NetRead(NetReader& r, MsgTerrainEdit& m) {
     m.strength = r.f32();
     const uint64_t s = r.varu();
     m.session = (uint32_t)s; m.seq = r.u32();
-    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x1F) /* 16: a till (#1085, #1365) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
+    if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x3F) /* 32: an unfill (#2789, #3010) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
     return Done(r);
 }
 
@@ -675,6 +677,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SkillState: { MsgSkillState m; return NetRead(r, m); }
         case NetMsg::SkillSpend: { MsgSkillSpend m; return NetRead(r, m); }
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
+    case NetMsg::TradeRequest: { MsgTradeRequest m; return NetRead(r, m); } // (#4032)
+    case NetMsg::TradeResult: { MsgTradeResult m; return NetRead(r, m); } // (#4032)
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
     case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
     case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
@@ -816,6 +820,8 @@ bool NetProto_Test() {
         samples.push_back(s);
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
+    { MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.reqId == 7 && b.side == 1 && b.item == "egg" && b.qty == 2 && b.price == 120, "trade request"); samples.push_back(s); }
+    { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
     {
         MsgSyncIndex a, b; a.snapshot = 7; a.page = 1; a.pages = 3; a.total = 600;
         a.entries = { { NetSyncKind::Region, 2, 0x123456789ABCull, 0xDEADBEEFCAFEull, 40000 }, { NetSyncKind::Plots, 2, 0, 42, 900 } };
@@ -971,8 +977,8 @@ bool NetProto_Test() {
             MsgMachineView o = a, ob; o.view.outSlots = { { "", 0 }, { "weapon_sword", 1 } }; o.view.outData = { "", "h=steel;q=106" }; std::vector<uint8_t> so; // (#1446 2c)
             check(RoundTrip(o, ob, &so) && ob.view.outData.size() == 2 && ob.view.outData[0].empty() && ob.view.outData[1] == "h=steel;q=106" && ob.view.inData[1] == "head=bronze;w=4", "machine view: output data"); samples.push_back(so);
         }
-        MsgMachineStates sa{ 9, 2, { 3, 5, 8 } }, sb; std::vector<uint8_t> s12;
-        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8, "machine states"); samples.push_back(s12);
+        MsgMachineStates sa{ 9, 2, { 3, 5, 8 }, {}, { 3, 8 }, { 8 }, { 100, 50, 0 } }, sb; std::vector<uint8_t> s12;
+        check(RoundTrip(sa, sb, &s12) && sb.working.size() == 3 && sb.working[2] == 8 && sb.stalled.size() == 2 && sb.unpowered.size() == 1 && sb.rates.size() == 3 && sb.rates[1] == 50 && sb.rates[2] == 0, "machine states"); samples.push_back(s12);
         { // (#1735) belts
             MsgBeltSnapshot ba, bb; ba.body = 9; ba.plot = 2; ba.snap.epoch = 7; ba.snap.step = 12345;
             ConduitRun run; run.id = 4; run.kind = ConduitKind::Belt; run.material = "basic"; run.size = kBeltWidth; run.points = { { 0, 8, 2 }, { 40, 8, 2 }, { 40, 8, -6 } };
@@ -1392,6 +1398,9 @@ void NetWrite(NetWriter& w, const MsgMachineStates& m) {
     const size_t na = std::min<size_t>(m.anvils.size(), 256); // (#3913) at most 256 anvils of one plot
     w.varu(na);
     for (size_t i = 0; i < na; ++i) { w.vari(m.anvils[i].first); w.str(m.anvils[i].second.substr(0, 64)); }
+    const size_t nr = std::min<size_t>(m.rates.size(), 4096); // (#4211) parallel to working
+    w.varu(nr);
+    for (size_t i = 0; i < nr; ++i) w.u8(m.rates[i]);
 }
 bool NetRead(NetReader& r, MsgMachineStates& m) {
     m.body = r.varu(); m.plot = r.u32();
@@ -1411,6 +1420,10 @@ bool NetRead(NetReader& r, MsgMachineStates& m) {
     const uint64_t na = r.varu();
     if (na > 256) { r.ok = false; return false; }
     for (uint64_t i = 0; i < na && r.ok; ++i) { const int64_t p = r.vari(); std::string n = r.str(64); if (p < 0 || p > 1000000) { r.ok = false; break; } m.anvils.push_back({ (int32_t)p, std::move(n) }); }
+    m.rates.clear(); // (#4211)
+    const uint64_t nr = r.varu();
+    if (nr > 4096) { r.ok = false; return false; }
+    for (uint64_t i = 0; i < nr && r.ok; ++i) m.rates.push_back(r.u8());
     return Done(r);
 }
 // (#1735) Belts replayed on clients. Caps: lines per plot, points per run, items per line, steps per message, events per
@@ -1723,6 +1736,13 @@ bool NetRead(NetReader& r, MsgCaveGasBlast& m) {
     if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a pocket radius in m; bigger is garbage)
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgTradeRequest& m) { Id(w, NetMsg::TradeRequest); w.u32(m.reqId); w.u8(m.side); w.str(m.item.substr(0, 64)); w.vari(m.qty); w.vari(m.price); }
+bool NetRead(NetReader& r, MsgTradeRequest& m) {
+    m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari(); m.price = r.vari();
+    return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000 && m.price >= 1 && m.price <= 1000000000;
+}
+void NetWrite(NetWriter& w, const MsgTradeResult& m) { Id(w, NetMsg::TradeResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); }
+bool NetRead(NetReader& r, MsgTradeResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); return Done(r) && on <= 1; }
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
@@ -1853,6 +1873,32 @@ TEST(NetProto, CaveGasBlastRoundTrips) {
     EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
 }
 
+TEST(NetProto, TradeRequestAndResultRoundTrip) {
+    MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; // (#4032) a client's buy command, field by field
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.reqId, 7u); EXPECT_EQ(b.side, 1); EXPECT_EQ(b.item, "egg"); EXPECT_EQ(b.qty, 2); EXPECT_EQ(b.price, 120);
+    MsgTradeResult ra{ 7, false, "price outside band" }, rb;
+    EXPECT_TRUE(RoundTrip(ra, rb));
+    EXPECT_EQ(rb.reqId, 7u); EXPECT_FALSE(rb.applied); EXPECT_EQ(rb.reason, "price outside band");
+    MsgTradeResult ok{ 7, true, "" }, ob;
+    EXPECT_TRUE(RoundTrip(ok, ob));
+    EXPECT_TRUE(ob.applied); EXPECT_TRUE(ob.reason.empty());
+    const MsgTradeRequest good = a; // one bad field at a time on an otherwise valid request
+    MsgTradeRequest out;
+    MsgTradeRequest side2 = good; side2.side = 2;
+    EXPECT_FALSE(RoundTrip(side2, out));
+    MsgTradeRequest qty0 = good; qty0.qty = 0;
+    EXPECT_FALSE(RoundTrip(qty0, out));
+    MsgTradeRequest qtyBig = good; qtyBig.qty = 1000001;
+    EXPECT_FALSE(RoundTrip(qtyBig, out));
+    MsgTradeRequest price0 = good; price0.price = 0;
+    EXPECT_FALSE(RoundTrip(price0, out));
+    MsgTradeRequest priceBig = good; priceBig.price = 1000000001;
+    EXPECT_FALSE(RoundTrip(priceBig, out));
+    MsgTradeRequest emptyItem = good; emptyItem.item.clear();
+    EXPECT_FALSE(RoundTrip(emptyItem, out));
+}
+
 TEST(NetProto, MachineStatesAnvilsRoundTrip) {
     MsgMachineStates a{ 9, 2, { 3, 5 }, { { 7, "iron_bloom" }, { 11, "tool_pickaxe" } } }, b;
     EXPECT_TRUE(RoundTrip(a, b));
@@ -1884,6 +1930,16 @@ TEST(NetProto, MachineStatesStalledAndUnpoweredRoundTrip) {
     EXPECT_TRUE(RoundTrip(bare, bb));
     EXPECT_TRUE(bb.stalled.empty());
     EXPECT_TRUE(bb.unpowered.empty());
+}
+
+TEST(NetProto, MachineStatesRatesRoundTrip) {
+    MsgMachineStates a{ 9, 2, { 3, 5, 8 }, { { 7, "iron_bloom" } }, { 3, 8 }, { 8 }, { 100, 50, 0 } }, b; // working, anvils, stalled, unpowered, rates
+    EXPECT_TRUE(RoundTrip(a, b));
+    ASSERT_EQ(b.rates.size(), 3u);
+    EXPECT_EQ(b.rates[0], 100); EXPECT_EQ(b.rates[1], 50); EXPECT_EQ(b.rates[2], 0);
+    MsgMachineStates bare{ 9, 2, {}, {}, {}, {}, {} }, bb;
+    EXPECT_TRUE(RoundTrip(bare, bb));
+    EXPECT_TRUE(bb.rates.empty());
 }
 
 TEST(NetProto, UnknownIdsAreRejected) {
@@ -2069,9 +2125,9 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     MsgTerrainEdit tillBack;
     EXPECT_TRUE(RoundTrip(till, tillBack)) << "a till (flag 16, #1085) reaches the clients";
     EXPECT_EQ(tillBack.flags, 16);
-    MsgTerrainEdit all = till; all.flags = 1 | 2 | 4 | 8 | 16; all.hx = all.hy = all.hz = 0.5f; all.ax[0] = 1.0f; all.ay[1] = 1.0f;
+    MsgTerrainEdit all = till; all.flags = 1 | 2 | 4 | 8 | 16 | 32; all.hx = all.hy = all.hz = 0.5f; all.ax[0] = 1.0f; all.ay[1] = 1.0f;
     EXPECT_TRUE(RoundTrip(all, tillBack)) << "every edit flag at once";
-    MsgTerrainEdit beyond = till; beyond.flags = 32;
+    MsgTerrainEdit beyond = till; beyond.flags = 64;
     EXPECT_FALSE(RoundTrip(beyond, tillBack)) << "a flag nobody sends is still refused";
     MsgMachineAction fire; fire.body = 1; fire.plot = 3; fire.part = 0; fire.action = 10; fire.count = 1;
     MsgMachineAction fireBack;
@@ -2124,6 +2180,19 @@ TEST(NetProto, TheLargestValueEachSenderWritesReadsBack) {
     mvBig.view.inFresh = { std::numeric_limits<int64_t>::max() };
     EXPECT_TRUE(RoundTrip(mvBig, mvBigBack)) << "machine view with max inFresh round-trips";
     EXPECT_EQ(mvBigBack.view.inFresh[0], std::numeric_limits<int64_t>::max());
+    MsgTradeRequest tradeBig{ 0xFFFFFFFFu, 1, std::string(64, 'x'), 1000000, 1000000000 }, tradeBigBack; // (#4032) the largest a sender may write
+    EXPECT_TRUE(RoundTrip(tradeBig, tradeBigBack)) << "the largest trade request reaches the host";
+    EXPECT_EQ(tradeBigBack.reqId, 0xFFFFFFFFu); EXPECT_EQ(tradeBigBack.side, 1); EXPECT_EQ(tradeBigBack.item.size(), 64u);
+    EXPECT_EQ(tradeBigBack.qty, 1000000); EXPECT_EQ(tradeBigBack.price, 1000000000);
+}
+
+TEST(NetProto, TerrainEditUnfillFlagRoundTrips) {
+    MsgTerrainEdit u; u.body = 1; u.center = { 10.0, 60000.0, -2.0 }; u.radius = 3.0f; u.flags = 32; u.session = 2; u.seq = 1; // (#3010) the host's unfill (flag 32, #2789)
+    MsgTerrainEdit uBack;
+    EXPECT_TRUE(RoundTrip(u, uBack)) << "the host's unfill edit (flag 32) reaches the clients";
+    EXPECT_EQ(uBack.flags, 32);
+    MsgTerrainEdit beyond = u; beyond.flags = 64;
+    EXPECT_FALSE(RoundTrip(beyond, uBack)) << "a flag nobody sends (64) is still refused";
 }
 
 TEST(NetProto, AboardStepRoundTrips) { // (#3701) a rider's step carries its seat pose in the fly pose fields
@@ -2229,5 +2298,49 @@ TEST(NetProto, DamageKnockAndHitFxRoundTrip) { // (#3907)
     MsgDamage g, h;
     g.amount = 4.0f; g.hitFx = 4;
     EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 4 is refused";
+}
+
+// ---- Fuzz (#3526): a message of a few hundred bytes never makes a reader throw or ask for 16 MB at once ----
+#include "fuzz_util.h"
+namespace {
+std::string FuzzHex(const std::vector<uint8_t>& b) {
+    std::string s; char h[4];
+    for (size_t i = 0; i < b.size() && i < 96; ++i) { snprintf(h, sizeof h, "%02x", b[i]); s += h; }
+    return b.size() > 96 ? s + "..." : s;
+}
+}
+TEST(FuzzNet, JunkBodiesForEveryIdStayBounded) {
+    static const uint8_t edge[] = { 0x00, 0x01, 0x02, 0x7F, 0x80, 0xFF };
+    const int iters = Fuzz::Iterations(40000);
+    const uint32_t seed = Fuzz::Seed(3526);
+    int failures = 0;
+    for (int iter = 0; iter < iters && failures < 5; ++iter) {
+        std::mt19937 rng = Fuzz::RngFor(seed, iter);
+        std::vector<uint8_t> b(1 + rng() % 600);
+        for (uint8_t& x : b) x = (rng() & 1) ? edge[rng() % 6] : (uint8_t)(rng() & 255);
+        if (rng() & 1) b = Fuzz::MutateBytes(b, rng);
+        if (b.empty()) b.push_back(0);
+        b[0] = (uint8_t)(1 + iter % ((int)NetMsg::Count - 1));
+        const std::string why = Fuzz::Guarded((size_t)16 << 20, [&] { ParseAny(b); });
+        if (!why.empty()) { ++failures; ADD_FAILURE() << "iter " << iter << " seed " << seed << " " << NetMsgName((NetMsg)b[0]) << ": " << why << "\nbytes: " << FuzzHex(b); }
+    }
+}
+TEST(FuzzNet, MutatedRealMessagesStayBounded) {
+    std::vector<std::vector<uint8_t>> samples;
+    { MsgHello m{ kNetProtocol, "build", "name", "pw", "0f0f0f0f-1234-4abc-8def-0123456789ab" }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgChat m{ 3, "hello" }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgSyncData m; m.snapshot = 1; m.entry = 2; m.offset = 0; m.size = 300; m.bytes.assign(300, 7); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgGraves m; m.graves.push_back({ 1, "terra", DVec3{ 1, 2, 3 }, "a", "b", 1, 5 }); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgTeamState m; m.team = 1; m.name = "t"; m.members = { { "x", true, false, true, 50.0f } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    const int iters = Fuzz::Iterations(20000);
+    const uint32_t seed = Fuzz::Seed(3527);
+    int failures = 0;
+    for (int iter = 0; iter < iters && failures < 5; ++iter) {
+        std::mt19937 rng = Fuzz::RngFor(seed, iter);
+        const std::vector<uint8_t> m = Fuzz::MutateBytes(samples[iter % samples.size()], rng);
+        if (m.empty()) continue;
+        const std::string why = Fuzz::Guarded((size_t)16 << 20, [&] { ParseAny(m); });
+        if (!why.empty()) { ++failures; ADD_FAILURE() << "iter " << iter << " seed " << seed << " " << NetMsgName(NetPeek(m)) << ": " << why << "\nbytes: " << FuzzHex(m); }
+    }
 }
 #endif
