@@ -55,6 +55,11 @@ private:
 extern ItemDB itemDB;
 
 extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of food id, 0 = not food; survival.cpp assigns it at static init
+// (#3802) Ward hook: scales how fast tracked food stacks spoil. Return 1.0 = normal, 0.0 = stopped,
+// between = slower. nullptr = no ward (normal). The stasis ward (#2409) and the tidy-and-keep ward
+// (#3798) - not built yet - will assign it; Inventory::spoil and the chest food aging in factory.cpp
+// consult it.
+extern double (*gSpoilRateScale)();
 
 // What mining a voxel material yields.
 // `soil`: a living world (a planet, not a moon or an asteroid): its regolith is dirt.

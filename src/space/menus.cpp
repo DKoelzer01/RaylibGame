@@ -247,9 +247,9 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
 
     // The settings page (shared by both menus), in tabs (#512: one long list ran its Back button off a 720p screen).
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
-    enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
+    enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
-    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 5 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
         if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
@@ -257,7 +257,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
         // Tabs under the menu's title (the main menu's at 18%, the pause menu's at 20% of the height).
-        const char* tabNames[] = { "Graphics", "Controls", "Keys", "Audio", "Gameplay" };
+        const char* tabNames[] = { "Graphics", "Controls", "Keys", "Audio", "Gameplay", "Interface" };
         const float tabW = 200 * s, tabH = 46 * s, tabGap = 10 * s, tabY = sh * 0.30f;
         const float tabsX = (sw - ((int)SettingsTab::Count * tabW + ((int)SettingsTab::Count - 1) * tabGap)) * 0.5f;
         for (int t = 0; t < (int)SettingsTab::Count; ++t) {
@@ -311,6 +311,9 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // Camera smoothing (#168): how much the eye's small bumps (collision push-out on rough ground) are filtered.
             static const char* smoothing[] = { "Off", "Low", "Default", "High" };
             changed |= Choice({ x, y, w, h }, "Camera smoothing", smoothing, 4, settings.cameraSmoothing); next();
+            break;
+        }
+        case SettingsTab::Interface: {
             // Interface size (#821): the game window and panels; Auto follows the screen's height (1080 p is 100%).
             static const float sizes[] = { 0.0f, 0.75f, 1.0f, 1.25f, 1.5f };
             static const char* sizeNames[] = { "Auto", "75%", "100%", "125%", "150%" };
@@ -318,6 +321,11 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             for (int k = 0; k < 5; ++k) if (fabsf(settings.uiScale - sizes[k]) < 0.01f) sz = k;
             if (Choice({ x, y, w, h }, "Interface size", sizeNames, 5, sz)) { settings.uiScale = sizes[sz]; changed = true; }
             next();
+            // (#575) HUD widget visibility (honoured in a later change).
+            changed |= Toggle({ x, y, w, h }, "Show hotbar", settings.showHotbar); next();
+            changed |= Toggle({ x, y, w, h }, "Show vitals bars", settings.showVitals); next();
+            changed |= Toggle({ x, y, w, h }, "Show minimap", settings.showMinimap); next();
+            changed |= Toggle({ x, y, w, h }, "Show toasts", settings.showToasts); next();
             break;
         }
         case SettingsTab::Keys: {
@@ -452,6 +460,10 @@ void Settings_Load() {
             else if (!strcmp(key, "fpscap")) settings.fpsCap = std::max(0, (int)v);
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
+            else if (!strcmp(key, "showhotbar")) settings.showHotbar = v != 0.0f; // (#575)
+            else if (!strcmp(key, "showvitals")) settings.showVitals = v != 0.0f;
+            else if (!strcmp(key, "showminimap")) settings.showMinimap = v != 0.0f;
+            else if (!strcmp(key, "showtoasts")) settings.showToasts = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
             else if (!strcmp(key, "hitstop")) settings.hitStop = std::clamp((int)v, 0, 3); // (#3684)
             else if (!strcmp(key, "shakeintensity")) settings.shakeIntensity = std::clamp((int)v, 0, 3); // (#3684) a missing line stays 2
@@ -509,6 +521,8 @@ void Settings_Save() {
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
     fprintf(f, "uiscale %.2f\n", settings.uiScale); // (#821)
+    fprintf(f, "showhotbar %d\nshowvitals %d\nshowminimap %d\nshowtoasts %d\n", // (#575)
+            settings.showHotbar ? 1 : 0, settings.showVitals ? 1 : 0, settings.showMinimap ? 1 : 0, settings.showToasts ? 1 : 0);
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
     fprintf(f, "keyhints %d\n", settings.keyHints); // (#827)
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
@@ -927,6 +941,7 @@ MenuResult Menu_Pause() {
 #include "unit_helpers.h"
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
+TEST(Menus, HudWidgetTogglesDefaultToOn) { EXPECT_TRUE(GameSettings{}.showHotbar); EXPECT_TRUE(GameSettings{}.showVitals); EXPECT_TRUE(GameSettings{}.showMinimap); EXPECT_TRUE(GameSettings{}.showToasts); } // (#575)
 TEST(Menus, HitStopSettingDefaultsToNormal) { EXPECT_EQ(GameSettings{}.hitStop, 2); } // (#3684)
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";

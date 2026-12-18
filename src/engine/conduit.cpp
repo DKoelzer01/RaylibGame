@@ -256,11 +256,13 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
     // (#2559) Across, any end whose whole belt width fits in the face's cell connects, not only the face centre: the belt
     // spans [c - 2, c + 1], so c is 2..6 within the cell.
+    // (#3997) axis == faceAxis: a vertical end (axis 1) matches no side face's normal axis.
     const int axis = AxisOf(end, next);
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
     const int across = Get(end, cross) - Get(cell, cross) * 8;
-    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+    const int faceAxis = port.face % 2 == 1 ? 0 : 2; // (#3997) the face's normal axis: E and W faces take belts along x, N and S along z
+    return port.face < 4 && axis == faceAxis
         && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
         && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
@@ -1084,6 +1086,15 @@ TEST(Conduit, BeltPorts) {
     EXPECT_TRUE(r.portIdx.empty()) << "slot 8 is the next cell: no port";
     r = Conduit_CheckPlace(Belt(1, { {70, 0, 4}, {44, 0, 4} }), plot.occ, plot.runs, solid, es);
     EXPECT_FALSE(r.ok) << "past the face, into the machine";
+    // (#3997) A v=0 N-face port sits on the cell floor (slot 43, 0, 0); a descending vertical belt end one cell away in
+    // z must not dock to it: axis 1 is no side face's normal axis.
+    ConduitPortDef lowDef; lowDef.face = 0; lowDef.u = 4; lowDef.v = 0; lowDef.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt lowN; lowN.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, lowDef); lowN.face = 0; lowN.kind = ConduitPortKind::ItemIn;
+    EXPECT_EQ(lowN.slot, (CInt3{ 43, 0, 0 }));
+    const std::vector<ConduitPortAt> lowPorts = { lowN };
+    r = Conduit_CheckPlace(Belt(3, { {44, 8, -8}, {44, 0, -8} }), plot.occ, plot.runs, solid, lowPorts);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "a vertical end never docks to a side face";
 }
 
 TEST(Conduit, PipePorts) {

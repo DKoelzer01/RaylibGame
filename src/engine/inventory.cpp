@@ -16,6 +16,7 @@
 
 ItemDB itemDB;
 int (*gFoodShelfDays)(const std::string&) = nullptr; // (#3802)
+double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 // (inventory: the local PlayerSession's, src/space/playersession.cpp, #313)
 
 namespace {
@@ -314,6 +315,9 @@ void Inventory::cool(float dt) {
 }
 
 void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
+    if (rate <= 0.0) return;
+    if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 
@@ -959,6 +963,25 @@ TEST(ItemDBData, TubeItemAndRecipeLoad) {
     for (const auto& in : r->inputs) { if (in.first == "steel_plate") steel = in.second; if (in.first == "glass") glass = in.second; }
     EXPECT_EQ(steel, 2);
     EXPECT_EQ(glass, 1);
+}
+
+TEST(ItemDBData, GateRelicItemsResolveAndAppearInLoot) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_NE(db.find("relic_shard"), nullptr) << "(#3859) relic_shard loads";
+    ASSERT_NE(db.find("relic_dust"), nullptr) << "(#3859) relic_dust loads";
+    EXPECT_EQ(db.find("relic_shard")->kind, ItemKind::Resource);
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line;
+    bool shard = false, dust = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        shard |= line.find("relic_shard") != std::string::npos;
+        dust |= line.find("relic_dust") != std::string::npos;
+    }
+    EXPECT_TRUE(shard) << "(#3859) relic_shard is in a loot table";
+    EXPECT_TRUE(dust) << "(#3859) relic_dust is in a loot table";
 }
 
 TEST(ItemDBData, ClayTextNamesMouldIds) {

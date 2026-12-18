@@ -28,7 +28,7 @@ using StrataFn = std::function<StrataColumn(Vector3, float)>; // #587: the rock 
 
 // Bump with any change to the bake's code (Simulate, SetRock, the refinement, the pond extraction): a cache from
 // another version or other parameters is baked again rather than loaded (#355 review).
-constexpr uint32_t kErosionBakeVersion = 38; // 38: the B faces' filled levels flood the stored surface h0, not the corner-worn h (#3850); 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
+constexpr uint32_t kErosionBakeVersion = 39; // 39: the pond biome share is applied inside the bake, before the hash (#2526); 38: the B faces' filled levels flood the stored surface h0, not the corner-worn h (#3850); 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
 struct ErosionParams {
     float cell = 100.0f;      // m (#1988: 200 -> 100, option B), coarse cell at a face centre (gnomonic cells shrink toward the face edges)
     int steps = 400;
@@ -64,9 +64,13 @@ float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in 
 
 class PlanetErosion {
 public:
+    // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
+    // spill level (m above sea level) and depth. Water levels come from these; PlanetField places its ponds here.
+    struct Pond { Vector3 dir; float r, level, depth; };
     // height(dir, footprint): the input height (m above sea level), thread-safe. `threads` for sampling and faces.
     // strata (#587): the rock column per cell (layer hardness and erodibility); empty: the old hardness noise and bands.
-    void build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seed, const ErosionParams& p, int threads, const StrataFn& strata = StrataFn());
+    // pondKeep (#2526): the biome pond share (#1990's rule) applied to the ponds inside the bake, before the hash; empty: every pond kept.
+    void build(const std::function<float(Vector3, float)>& height, float planetRadius, unsigned int seed, const ErosionParams& p, int threads, const StrataFn& strata = StrataFn(), const std::function<bool(const Pond&)>& pondKeep = std::function<bool(const Pond&)>());
     // The baked height (m above sea level) at dir for a sample footprint (m): fine grid under 2 fine cells, else coarse.
     float heightAt(Vector3 dir, float footprint) const;
     // The height and its uphill gradient (m per m, in the tangent plane at dir): central differences one cell apart, so
@@ -102,14 +106,7 @@ public:
     static float valleyDetail(float dist, float wet, const ValleyShape& s);
     int fineCells() const { return 6 * fe * fe; }
     float fineCell() const { return fe > 0 ? fineMetres : 0.0f; }
-    // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
-    // spill level (m above sea level) and depth. Water levels come from these; PlanetField places its ponds here.
-    struct Pond { Vector3 dir; float r, level, depth; };
     const std::vector<Pond>& ponds() const { return pondList; }
-    // #1990: drop the bake's ponds `keep` refuses (the biome's pond share), before the cache is written.
-    // Rehashes (#2300): the hash covers the ponds, and a cache saved with the pre-trim hash failed its own load, so
-    // every start baked again.
-    template <class F> void keepPonds(F keep) { std::vector<Pond> k; for (const Pond& q : pondList) if (keep(q)) k.push_back(q); pondList.swap(k); computeHash(); }
 
     // Drainage on the final terrain (#547, bake-native rivers): after the faces, one priority flood over every face's own
     // 50 m cells (a single grid across the face edges) gives each cell its receiver (steepest descent on the filled

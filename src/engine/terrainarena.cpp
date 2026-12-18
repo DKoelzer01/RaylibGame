@@ -334,12 +334,20 @@ namespace {
         return true;
     }
 
+    // (#3040) A fenced staging span is retired when its copy is done, or when its fence failed or was never
+    // created (GL_WAIT_FAILED / a lost context): retire it so a dead fence cannot wedge the staging ring.
+    bool FenceRetired(GLsync fence, GLenum r) {
+        if (!fence) return true;
+        return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED || r == GL_WAIT_FAILED;
+    }
+
     // Room for `bytes` in the ring (16-byte aligned start), or SIZE_MAX if the GPU still reads what is there.
     size_t StagingAlloc(size_t bytes) {
-        while (!St.pending.empty()) { // spans the GPU has finished copying
-            const GLenum r = glClientWaitSync(St.pending.front().fence, 0, 0);
-            if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) break;
-            glDeleteSync(St.pending.front().fence);
+        while (!St.pending.empty()) { // spans the GPU has finished copying, or whose fence failed (#3040)
+            const GLsync f = St.pending.front().fence;
+            const GLenum r = f ? glClientWaitSync(f, 0, 0) : GL_INVALID_OPERATION;
+            if (!FenceRetired(f, r)) break;
+            glDeleteSync(f); // no-op for a null fence
             St.pending.pop_front();
         }
         if (bytes > St.cap / 2) return SIZE_MAX;
@@ -500,7 +508,9 @@ ArenaAlloc TerrainArena_Upload(const ChunkMeshData& d) {
         glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)oIdx, (GLintptr)a.iFirst * sizeof(uint16_t), (GLsizeiptr)idxBytes);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        St.pending.push_back({ at, oIdx + idxBytes, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) });
+        const GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!f) LOG_WARN("Arena", "glFenceSync failed: the staging span retires on its first check (#3040)\n");
+        St.pending.push_back({ at, oIdx + idxBytes, f });
         ++St.staged;
     } else {
         glBindBuffer(GL_ARRAY_BUFFER, S.pos);
@@ -744,3 +754,15 @@ bool TerrainArena_CompactForTest() {
     if (!S.ok) return false;
     return CompactArena(std::max(kV0, S.verts.used + S.verts.used / 2), std::max(kI0, S.idx.used + S.idx.used / 2));
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+// (#3040) The staging fence state machine, headless: no GL calls.
+TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
+    EXPECT_TRUE(FenceRetired(nullptr, GL_INVALID_OPERATION));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_WAIT_FAILED));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_ALREADY_SIGNALED));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_CONDITION_SATISFIED));
+    EXPECT_FALSE(FenceRetired((GLsync)1, GL_TIMEOUT_EXPIRED));
+}
+#endif

@@ -30,12 +30,12 @@ status: reviewed
 V2 voices pull samples in exactly two places in `audio.cpp`: `FillVoice` (no Steam Audio: mono, straight from
 `VoiceDsp::data`) and `RenderBlock` (Steam path: 256-frame blocks through `AudioBlockFifo`, likewise from
 `VoiceDsp::data`); `VoiceState::kind` (`VKind { None, Pcm, Stream }`) picks the path and `StartVoice` sets
-`VoiceDsp::data/len` from `SoundDef::pcm`. (#3206, planned) The generated-PCM source (TTS, voice chat) is a further
+`VoiceDsp::data/len` from `SoundDef::pcm`. (#3206) The generated-PCM source (`Audio_PcmSource*`) (TTS, voice chat) is a further
 kind that pulls from a lock-free SPSC ring (`AudioPcmRing`, `src/engine/audiopcmsource.h`) instead of a clip — the
 producer thread pushes, the audio thread pops and zero-fills underruns (counted); positional sound rides
 `ApplyVoice`/`Audio_Spatialize` unchanged and the caption hook is `Subtitles_Event` (subtitles.h), not
 `Subtitles_OnSound`, which looks a sound name up in subtitles.txt.
 
-Voice chat is out of scope (plans.md). `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
+Voice chat is in scope (#3134, user 2026-12-08); the generated-PCM voice kind (#3206) is its audio-side hook. `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
 
 **Files.** `src/engine`: `audio` (API, device, both engines), `audiomixer`, `audiospatial`, `audioscene` (also converts the listener to body-local), `audiosynth`, `steamaudio`, `subtitles`. `src/space`: `music`, `soundscape`, `footsteps` (raises noise events for creature hearing, #1223, even with the old engine), `machinesounds`, `creaturesounds`. Callers in other areas' files: `weather.cpp`, `waterfalls.cpp`, `watercaves.cpp`, `menus.cpp` (volume rows), `src/engine/debugui.cpp`. Cave audio itself lives in `src/space/watercaves.cpp` (`WaterCaves_Update`'s 1 Hz `Caves()` block): drips, mouth wind and the volcano rumble (#1242, #1063) and, since #1357, up to two `water` emitters on the nearest wet cave passages (`PlanetField::wetPassagesNear`); `soundscape.cpp` is biome beds only. Tool: `tools/fetch_steamaudio.sh` -> `deps/steamaudio`.

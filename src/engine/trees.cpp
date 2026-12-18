@@ -977,6 +977,12 @@ float TreeChanceFromForest(float forest, float biomeTrees) {
     return (0.55f * Smooth(0.48f, 0.72f, forest) + 0.015f) * biomeTrees;
 }
 
+// (#1936) A cell's three bands - tree [0, pTree), bush, stone - share one roll in [0, 1). Where trees and bushes
+// fill past 1 - pStone, scale both down proportionally so the stone band keeps its share. Pure: no planet, no RNG.
+static void ScatterBands(float& pTree, float& pBush, float pStone) {
+    if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; }
+}
+
 uint64_t PlantId(const TreeTileKey& k, int cell) {
     return ((uint64_t)k.face << 56) | ((uint64_t)(k.i & 0xFFFFFF) << 32) | ((uint64_t)(k.j & 0xFFFFFF) << 8) | (uint64_t)(cell & 0xFF);
 }
@@ -1034,7 +1040,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             }
             const BiomeFlora flora = FloraOf(biome, vdef);
             float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes; const float pStone = pStoneBase * flora.stones;
-            if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; } // #1936: scale trees and bushes down so stones keep their share
+            ScatterBands(pTree, pBush, pStone); // #1936: dense cells scale down so stones keep their share
             if (st) { st->pTree += pTree; st->pBush += pBush; st->pStone += pStone; st->variant = plantVariant; }
             const bool tree = roll < pTree;
             const bool stone = !tree && roll >= pTree + pBush && roll < pTree + pBush + pStone;
@@ -1796,16 +1802,21 @@ void TreeSystem::remove(uint64_t id, double when) {
     auto it = tiles.find(TileOfPlant(id));
     if (it == tiles.end()) return;
     TreeTile& t = it->second;
-    for (uint16_t v : t.draw->meshes) // by mesh (#1995)
-        for (size_t k = 0; k < t.draw->ids[v].size(); ++k)
-            if (t.draw->ids[v][k] == id) {
-                // A new copy (#2133): a batch sort on a job may be reading the old one.
-                auto copy = std::make_shared<TreeTileInstances>(*t.draw);
-                copy->ids[v].erase(copy->ids[v].begin() + k);
-                copy->inst[v].erase(copy->inst[v].begin() + k * 8, copy->inst[v].begin() + k * 8 + 8);
-                t.draw = std::move(copy);
-                break;
-            }
+    // (#3470) The loops read `cur`, not t.draw: replacing t.draw may free the old instances (no batch holds this tile), and
+    // the outer loop went on reading their mesh list. An id is in one mesh only, so both loops end at the first hit.
+    const auto cur = t.draw;
+    [&] {
+        for (uint16_t v : cur->meshes) // by mesh (#1995)
+            for (size_t k = 0; k < cur->ids[v].size(); ++k)
+                if (cur->ids[v][k] == id) {
+                    // A new copy (#2133): a batch sort on a job may be reading the old one.
+                    auto copy = std::make_shared<TreeTileInstances>(*cur);
+                    copy->ids[v].erase(copy->ids[v].begin() + k);
+                    copy->inst[v].erase(copy->inst[v].begin() + k * 8, copy->inst[v].begin() + k * 8 + 8);
+                    t.draw = std::move(copy);
+                    return;
+                }
+    }();
     t.plants.erase(std::remove_if(t.plants.begin(), t.plants.end(), [id](const Plant& p) { return p.id == id; }), t.plants.end());
     t.trunks.clear();
     for (const Plant& p : t.plants) if (p.tree()) t.trunks.push_back({ p.base, p.up, p.height, p.radius });
@@ -1956,6 +1967,22 @@ TEST(Trees, ClearingReachesATileStillBuilding) {
     EXPECT_FALSE(TreeClearingReaches(key, building, R, Vector3Scale(at, -1.0f), 20.0f)); // the far side of the planet
     TreeTile built; built.ready = true; built.centre = at;
     EXPECT_TRUE(TreeClearingReaches(key, built, R, at, 5.0f));
+}
+
+// (#1936) A dense cell scales trees and bushes down so the stone band keeps its share; a sparse cell is unchanged.
+TEST(Trees, ScatterKeepsStoneShare) {
+    float pT = 0.9f, pB = 0.3f; // dense jungle odds, pTree + pBush > 1 - pStone
+    const float pS = 0.05f;
+    ScatterBands(pT, pB, pS);
+    EXPECT_LE(pT + pB + pS, 1.0f + 1e-6f); // the bands now fit the roll
+    EXPECT_GT(pT, 0.0f); EXPECT_GT(pB, 0.0f);
+    EXPECT_NEAR(pT / pB, 3.0f, 1e-4f);     // proportional: tree:bush ratio kept
+    float sT = 0.2f, sB = 0.1f;            // sparse: unchanged
+    ScatterBands(sT, sB, pS);
+    EXPECT_FLOAT_EQ(sT, 0.2f); EXPECT_FLOAT_EQ(sB, 0.1f);
+    float bT = 0.6f, bB = 0.35f;           // boundary, exactly 1 - pStone: unchanged
+    ScatterBands(bT, bB, pS);
+    EXPECT_FLOAT_EQ(bT, 0.6f); EXPECT_FLOAT_EQ(bB, 0.35f);
 }
 
 // (#3256) Plant existence is the generated world's: a rock mined away re-seats the tile but never adds a plant.

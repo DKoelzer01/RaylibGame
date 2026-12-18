@@ -15,6 +15,7 @@
 #include "worldtypes.h"
 #include "world.h"
 #include "scenetarget.h"
+#include "splatrender.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -1257,6 +1258,10 @@ void Scene::drawScene(int gamestate) {
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
             static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            // (#411) Animated Voronoi caustics on the bed through clear shallow water (water.fs). Default OFF
+            // until the capture gate passes (12-13 ruling); RAYLIBGAME_WATER_CAUSTICS=1 turns them on for the A/B capture.
+            static const bool causticsAllowed = getenv("RAYLIBGAME_WATER_CAUSTICS") && getenv("RAYLIBGAME_WATER_CAUSTICS")[0] == '1';
+            const int causticsOn = causticsAllowed ? 1 : 0;
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1272,6 +1277,7 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
@@ -1325,6 +1331,19 @@ void Scene::drawScene(int gamestate) {
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
+        if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation
+            static bool splatInit = false;
+            static DVec3 splatOrigin{}; // the render origin the test cloud's positions are relative to
+            if (!splatInit) {
+                splatInit = true;
+                if (SplatRender_Init()) {
+                    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+                    splatOrigin = renderOrigin;
+                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                }
+            }
+            SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
+        }
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
@@ -1376,6 +1395,7 @@ Scene::~Scene() {
     MemFree(terrainMaterial.maps);
     MemFree(depthMaterial.maps);
     lighting.unload();
+    SplatRender_Shutdown();
     depth.unload();
     water.unload();
     waterSurface.unload();

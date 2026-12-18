@@ -718,7 +718,13 @@ void main() {
             int giver = cellAtRow(aGives ? g : nb, giverRow), taker = cellAtRow(aGives ? nb : g, takerRow);
             if (giver < 0 || taker < 0) continue;
             uint demG = col[giver].dem, demT = col[taker].dem, capG = col[giver].cap, capT = col[taker].cap;
-            int outD = int(demG >> 16), inD = int(demT & 0xFFFFu), av = int(capG >> 16), rm = int(capT & 0xFFFFu);
+            int outD = int(demG >> 16), inD = int(demT & 0xFFFFu), av = int(capG >> 16);
+            int rm = int(capT & 0xFFFFu);
+            // (#4166, twin of fluidkernel.cpp) headRoom counts the cell over a taker as headroom; when that
+            // cell is itself a taker this substep (dem in-bits > 0) its inflow claims that room too.
+            bool paUp;
+            int up = stepZ(taker, 1, paUp);
+            if (up >= 0 && paUp) { int upIn = int(col[up].dem & 0xFFFFu); if (upIn > 0) rm = max(0, rm - upIn); }
             int units = planned;
             if (outD > av) units = min(units, planned * av / outD);
             if (inD > rm) units = min(units, planned * rm / inD);
