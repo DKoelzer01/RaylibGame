@@ -691,7 +691,8 @@ bool Combat_HitStop(const PlayerSession& s, bool reduceMotion) {
     const double t = SimTime() - s.survival.lastHitAt, dealt = SimTime() - s.survival.lastDealtAt; // (#1216)
     const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
     // (#3684) Hit landed: held weapon's damage and mass; hit taken: strength (20 damage = 1, survival.h:75).
-    const float durDealt = HitStopSeconds(Weapon_BaseDamage(h.id, h.data), HeldMassKg(s), settings.hitStop);
+    const float rec = s.survival.lastDealtDamage; // (#3758) the damage actually dealt; 0 means none recorded
+    const float durDealt = HitStopSeconds(rec > 0.0f ? rec : Weapon_BaseDamage(h.id, h.data), HeldMassKg(s), settings.hitStop);
     const float durTaken = HitStopSeconds(s.survival.lastHitStrength * 20.0f, 0.0f, settings.hitStop);
     return (t >= 0.0 && t < durTaken && s.survival.lastHitStrength > 0.0f) || (dealt >= 0.0 && dealt < durDealt);
 }
@@ -1700,6 +1701,19 @@ TEST(Combat, HitStopLongerPause) { // (#3684) heavy weapon pause outlives the ol
     EXPECT_FALSE(Combat_HitStop(s, false)); // empty hands: 77 ms, over
     s.inventory.grid()[Inventory::kGrid + s.hotbar.selected] = InvSlot{ "iron_hammer", 1 };
     EXPECT_TRUE(Combat_HitStop(s, false));  // hammer: 2.0 kg (Mace poise 20); 111 ms, still in
+    settings.hitStop = saved;
+}
+
+TEST(Combat, HitStopUsesRecordedDealtDamage) {
+    UnitTest::EnsureItemDB();
+    const int saved = settings.hitStop;
+    settings.hitStop = 2; // Normal
+    PlayerSession s; // empty hands: bare-hands damage 2.0, mass 0.5 kg -> 40 + 4 + 7.5 = 51.5 ms
+    s.survival.lastDealtAt = SimTime() - 0.08; // 80 ms ago
+    s.survival.lastDealtDamage = 0.0f;
+    EXPECT_FALSE(Combat_HitStop(s, false)); // nothing recorded: fallback ends at 51.5 ms, 80 ms elapsed, over
+    s.survival.lastDealtDamage = 40.0f; // a crit: 40 + 80 + 7.5 = 127.5 ms
+    EXPECT_TRUE(Combat_HitStop(s, false)); // 80 ms < 127.5 ms: the recorded damage lengthens the pause
     settings.hitStop = saved;
 }
 
