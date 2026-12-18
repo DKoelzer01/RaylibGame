@@ -3889,12 +3889,27 @@ std::vector<std::string> Factory::ReadSaved(FILE* f) {
     std::vector<std::string> lines;
     int n = 0;
     if (fscanf(f, " machines %d", &n) != 1) return lines; // none here (older saves)
-    char line[4096];
-    if (!fgets(line, sizeof line, f)) return lines; // rest of the header line
-    for (int i = 0; i < n; ++i) {
-        if (!fgets(line, sizeof line, f)) break;
-        std::string s = line;
+    // (#3469) read each line whole: one fgets returns at most 4095 chars, so a longer
+    // line (a chest with a record in many slots) was counted as two lines and the
+    // block's rest misread. Append the pieces until the newline or EOF.
+    auto readLine = [f](bool& eof) -> std::string {
+        std::string s;
+        char piece[4096];
+        bool done = false;
+        while (!done && fgets(piece, sizeof piece, f)) {
+            const std::string frag(piece);
+            s += frag;
+            done = !frag.empty() && frag.back() == '\n';
+        }
+        eof = feof(f) != 0;
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        return s;
+    };
+    bool eof = false;
+    readLine(eof); // rest of the header line
+    for (int i = 0; i < n; ++i) {
+        const std::string s = readLine(eof);
+        if (s.empty() && eof) break;
         lines.push_back(s);
     }
     return lines;
@@ -7152,5 +7167,19 @@ TEST(Factory, SavedRecipeNameChecksTheIndexOnLoad) {
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
     plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, ReadSavedJoinsLinesOver4095Chars) { // (#3469)
+    const std::string big = "m 1 2 " + std::string(6000, 'x'); // over one 4095-char fgets piece
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "machines 2\n%s\nm 3 4\n", big.c_str());
+    fflush(f);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], big);
+    EXPECT_EQ(lines[1], "m 3 4");
 }
 #endif

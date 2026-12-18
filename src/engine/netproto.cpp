@@ -30,6 +30,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
         case NetMsg::TradeRequest: return "trade request";
         case NetMsg::TradeResult: return "trade result"; // (#4032)
+        case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         default: return "?";
     }
 }
@@ -303,7 +304,7 @@ void NetWrite(NetWriter& w, const MsgTerrainEdit& m) {
     Id(w, NetMsg::TerrainEdit);
     w.varu(m.body); w.pos(m.center); w.f32(m.radius); w.u8(m.flags); w.u8((uint8_t)m.paint);
     if (m.flags & 4) { w.f32(m.hx); w.f32(m.hy); w.f32(m.hz); w.unit(m.ax[0], m.ax[1], m.ax[2]); w.unit(m.ay[0], m.ay[1], m.ay[2]); }
-    w.f32(m.strength); w.varu(m.session); w.u32(m.seq);
+    w.f32(m.strength); w.varu(m.session); w.u32(m.seq); w.u32(m.fluidTick);
 }
 bool NetRead(NetReader& r, MsgTerrainEdit& m) {
     m.body = r.varu(); m.center = r.pos(); m.radius = r.f32(); m.flags = r.u8(); m.paint = (int8_t)r.u8();
@@ -311,6 +312,7 @@ bool NetRead(NetReader& r, MsgTerrainEdit& m) {
     m.strength = r.f32();
     const uint64_t s = r.varu();
     m.session = (uint32_t)s; m.seq = r.u32();
+    m.fluidTick = r.u32();
     if (m.radius < 0.0f || m.radius > 64.0f || (m.flags & ~0x3F) /* 32: an unfill (#2789, #3010) */ || !(std::fabs(m.strength) <= 4.0f) || s > 0xFFFFFFFFull) r.ok = false; // a dig is metres, not a planet
     return Done(r);
 }
@@ -696,6 +698,11 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
         case NetMsg::CaveGasBlast: { MsgCaveGasBlast m; return NetRead(r, m); } // (#3907)
+        case NetMsg::FluidStamp: { MsgFluidStamp m; return NetRead(r, m); } // (#333)
+        case NetMsg::FluidMismatch: { MsgFluidMismatch m; return NetRead(r, m); } // (#333)
+        case NetMsg::FluidResyncWant: { MsgFluidResyncWant m; return NetRead(r, m); } // (#333)
+        case NetMsg::FluidState: { MsgFluidState m; return NetRead(r, m); } // (#333)
+        case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         default: return false;
     }
 }
@@ -760,10 +767,10 @@ bool NetProto_Test() {
     }
     {
         MsgTerrainEdit a; a.body = 1; a.center = { 100.25, 59950.5, -3.75 }; a.radius = 1.5f; a.flags = 1 | 4; a.hx = 0.25f; a.hy = 0.5f; a.hz = 0.25f;
-        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.strength = 0.6f; a.session = 4; a.seq = 77;
+        a.ay[0] = 0.0f; a.ay[1] = 0.6f; a.ay[2] = 0.8f; a.paint = 3; a.strength = 0.6f; a.session = 4; a.seq = 77; a.fluidTick = 4242;
         MsgTerrainEdit b; std::vector<uint8_t> s;
         check(RoundTrip(a, b, &s) && b.body == 1 && std::fabs(b.center.y - a.center.y) < 0.001 && b.radius == a.radius && b.flags == a.flags &&
-              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.strength == 0.6f && b.session == 4 && b.seq == 77, "terrain edit (box)");
+              b.hy == a.hy && fabsf(b.ay[2] - 0.8f) < 1e-3f && b.paint == 3 && b.strength == 0.6f && b.session == 4 && b.seq == 77 && b.fluidTick == 4242, "terrain edit (box)");
         samples.push_back(s);
     }
     { MsgShower a{ 3600.5, 3900.25, 17 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.start == a.start && b.end == a.end && b.id == 17, "shower"); samples.push_back(s); }
@@ -1093,6 +1100,13 @@ bool NetProto_Test() {
       MsgGearBench empty{ 1, "", "h=bronze;g=wood;b=bronze", "" }, be; check(!RoundTrip(empty, be), "gear bench: an empty item is malformed (#3353)");
       MsgGearBench noaffix{ 2, "weapon_sword", "h=bronze;g=wood;b=bronze", "" }, ba; check(!RoundTrip(noaffix, ba), "gear bench: op 2 with an empty affix is malformed (#3353)"); }
     { MsgLoadout a{ 3, "stone_pickaxe", true, 2, 0xD04A2Fu }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.session == 3 && b.held == "stone_pickaxe" && b.headlamp && b.suitTier == 2 && b.suitColor == 0xD04A2Fu, "loadout"); samples.push_back(s); }
+    { // (#333) the fluid lockstep wire
+        MsgFluidStamp a{ 4242, 0x1234567890abcdefull }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.tick == 4242 && b.hash == 0x1234567890abcdefull, "fluid stamp"); samples.push_back(s);
+        MsgFluidMismatch ma{ 4242, 0xfedcba9876543210ull }, mb; std::vector<uint8_t> ms; check(RoundTrip(ma, mb, &ms) && mb.tick == 4242 && mb.localHash == 0xfedcba9876543210ull, "fluid mismatch"); samples.push_back(ms);
+        MsgFluidResyncWant wa{ 99 }, wb; std::vector<uint8_t> ws; check(RoundTrip(wa, wb, &ws) && wb.tick == 99, "fluid resync want"); samples.push_back(ws);
+        MsgFluidState st{ 1234567890123ull, 4242, 64, 200, { 1, 2, 3, 4 } }, stb; std::vector<uint8_t> ss; check(RoundTrip(st, stb, &ss) && stb.body == 1234567890123ull && stb.tick == 4242 && stb.offset == 64 && stb.total == 200 && stb.bytes.size() == 4, "fluid state"); samples.push_back(ss);
+        MsgFluidAction ac{ 4242, 7, 2, { 9, 8, 7 } }, acb; std::vector<uint8_t> as; check(RoundTrip(ac, acb, &as) && acb.tick == 4242 && acb.seq == 7 && acb.kind == 2 && acb.payload.size() == 3, "fluid action"); samples.push_back(as);
+    }
     // Every message cut short anywhere must not read as valid; garbage must never crash a reader.
     int truncValid = 0, truncTotal = 0;
     for (const auto& s : samples)
@@ -1743,6 +1757,33 @@ bool NetRead(NetReader& r, MsgTradeRequest& m) {
 }
 void NetWrite(NetWriter& w, const MsgTradeResult& m) { Id(w, NetMsg::TradeResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgTradeResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); return Done(r) && on <= 1; }
+// (#333) the fluid lockstep wire
+void NetWrite(NetWriter& w, const MsgFluidStamp& m) { Id(w, NetMsg::FluidStamp); w.u32(m.tick); w.u64(m.hash); }
+bool NetRead(NetReader& r, MsgFluidStamp& m) { m.tick = r.u32(); m.hash = r.u64(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgFluidMismatch& m) { Id(w, NetMsg::FluidMismatch); w.u32(m.tick); w.u64(m.localHash); }
+bool NetRead(NetReader& r, MsgFluidMismatch& m) { m.tick = r.u32(); m.localHash = r.u64(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgFluidResyncWant& m) { Id(w, NetMsg::FluidResyncWant); w.u32(m.tick); }
+bool NetRead(NetReader& r, MsgFluidResyncWant& m) { m.tick = r.u32(); return Done(r); }
+void NetWrite(NetWriter& w, const MsgFluidState& m) {
+    Id(w, NetMsg::FluidState);
+    w.varu(m.body); w.u32(m.tick); w.varu(m.offset); w.varu(m.total); w.blob(m.bytes.data(), m.bytes.size());
+}
+bool NetRead(NetReader& r, MsgFluidState& m) {
+    m.body = r.varu(); m.tick = r.u32(); m.offset = r.varu(); m.total = r.varu();
+    if (m.offset > m.total) r.ok = false;
+    m.bytes = r.blob(kNetFluidStatePiece);
+    if (m.offset + m.bytes.size() > m.total) r.ok = false;
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgFluidAction& m) {
+    Id(w, NetMsg::FluidAction);
+    w.u32(m.tick); w.u32(m.seq); w.u8(m.kind); w.blob(m.payload.data(), m.payload.size());
+}
+bool NetRead(NetReader& r, MsgFluidAction& m) {
+    m.tick = r.u32(); m.seq = r.u32(); m.kind = r.u8();
+    m.payload = r.blob(kNetFluidActionPayloadMax);
+    return Done(r); // an unknown kind is left to the receiver, like SpellFx
+}
 void NetWrite(NetWriter& w, const MsgSkillSpend& m) { Id(w, NetMsg::SkillSpend); w.str(m.perk.substr(0, 64)); }
 bool NetRead(NetReader& r, MsgSkillSpend& m) { m.perk = r.str(64); return Done(r) && !m.perk.empty(); }
 void NetWrite(NetWriter& w, const MsgSkillSlot& m) { Id(w, NetMsg::SkillSlot); w.str(m.perk.substr(0, 64)); w.varu(m.slot ? 1 : 0); } // (#3377)
@@ -1871,6 +1912,25 @@ TEST(NetProto, CaveGasBlastRoundTrips) {
     EXPECT_FLOAT_EQ(b.radius, 5.0f);
     MsgCaveGasBlast bad = a; bad.radius = 1000.0f; MsgCaveGasBlast badOut;
     EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
+}
+
+TEST(NetProto, FluidMessagesRoundTrip) {
+    MsgFluidStamp sa{ 4242, 0x1234567890abcdefull }, sb;
+    EXPECT_TRUE(RoundTrip(sa, sb)); EXPECT_EQ(sb.tick, 4242u); EXPECT_EQ(sb.hash, 0x1234567890abcdefull);
+    MsgFluidMismatch ma{ 4242, 0xfedcba9876543210ull }, mb;
+    EXPECT_TRUE(RoundTrip(ma, mb)); EXPECT_EQ(mb.localHash, 0xfedcba9876543210ull);
+    MsgFluidResyncWant wa{ 99 }, wb;
+    EXPECT_TRUE(RoundTrip(wa, wb)); EXPECT_EQ(wb.tick, 99u);
+    MsgFluidState st{ 1234567890123ull, 4242, 64, 200, { 1, 2, 3, 4 } }, stb;
+    EXPECT_TRUE(RoundTrip(st, stb)); EXPECT_EQ(stb.body, 1234567890123ull); EXPECT_EQ(stb.total, 200u); ASSERT_EQ(stb.bytes.size(), 4u);
+    MsgFluidState over = st; over.offset = 201; MsgFluidState ob;
+    EXPECT_FALSE(RoundTrip(over, ob)); // an offset past the end is malformed
+    MsgFluidAction ac{ 4242, 7, 2, { 9, 8, 7 } }, acb;
+    EXPECT_TRUE(RoundTrip(ac, acb)); EXPECT_EQ(acb.kind, 2); ASSERT_EQ(acb.payload.size(), 3u);
+    MsgFluidAction big{ 1, 1, 0, std::vector<uint8_t>(kNetFluidActionPayloadMax + 1, 5) }, bigb;
+    EXPECT_FALSE(RoundTrip(big, bigb)); // a payload over the cap is malformed
+    MsgTerrainEdit te; te.body = 1; te.center = { 10.0, 20.0, 30.0 }; te.radius = 1.0f; te.flags = 1; te.fluidTick = 4242; MsgTerrainEdit teb;
+    EXPECT_TRUE(RoundTrip(te, teb)); EXPECT_EQ(teb.fluidTick, 4242u);
 }
 
 TEST(NetProto, TradeRequestAndResultRoundTrip) {

@@ -8,6 +8,10 @@ usage() {
   exit 1
 }
 
+# Run id: when RSI_RUN_ID is set, append stamps it on each row and caps/summary
+# count only rows carrying that id. Unset = legacy behaviour (all rows count).
+RUN_ID="${RSI_RUN_ID:-}"
+
 # global temp file variable
 tmpfile=""
 
@@ -92,7 +96,8 @@ cmd_append() {
     --argjson t "$(jq -c '.t_median_toks' "$row_file")" \
     --argjson q "$(jq -c '.q_pass' "$row_file")" \
     --argjson g "$(jq -c '.g_identical' "$row_file")" \
-    '{round:$round,ts_utc:$ts_utc,config_hash:$config_hash,verdict:$verdict,reason:$reason,t_median_toks:$t,q_pass:$q,g_identical:$g}') || {
+    --arg run_id "$RUN_ID" \
+    '{round:$round,ts_utc:$ts_utc,config_hash:$config_hash,verdict:$verdict,reason:$reason,t_median_toks:$t,q_pass:$q,g_identical:$g} + (if $run_id == "" then {} else {run_id:$run_id} end)') || {
     echo "append: bad row file: expected exactly one JSON object" >&2
     exit 1
   }
@@ -148,7 +153,7 @@ cmd_caps() {
   local row_count=0
   local ledger="$state_dir/ledger.jsonl"
   if [ -f "$ledger" ]; then
-    row_count=$(jq -s 'length' "$ledger" 2>/dev/null) || row_count=0
+    row_count=$(jq -s --arg rid "$RUN_ID" '[.[] | select($rid == "" or .run_id == $rid)] | length' "$ledger" 2>/dev/null) || row_count=0
   fi
   
   # check stop-rounds first
@@ -188,10 +193,12 @@ cmd_summary() {
   local best="-"
   
   if [ -f "$ledger" ]; then
-    rounds=$(jq -s 'length' "$ledger" 2>/dev/null) || rounds=0
-    keeps=$(jq -s '[.[] | select(.verdict == "keep")] | length' "$ledger" 2>/dev/null) || keeps=0
-    rollbacks=$(jq -s '[.[] | select(.verdict == "rollback")] | length' "$ledger" 2>/dev/null) || rollbacks=0
-    best=$(jq -s -r '[.[] | select(.verdict == "keep")] | sort_by(.t_median_toks) | if length == 0 then "-" else .[0].config_hash end' "$ledger" 2>/dev/null) || best="-"
+    local sel='[.[] | select($rid == "" or .run_id == $rid)]'
+    rounds=$(jq -s --arg rid "$RUN_ID" "$sel | length" "$ledger" 2>/dev/null) || rounds=0
+    keeps=$(jq -s --arg rid "$RUN_ID" "$sel | [.[] | select(.verdict == \"keep\")] | length" "$ledger" 2>/dev/null) || keeps=0
+    rollbacks=$(jq -s --arg rid "$RUN_ID" "$sel | [.[] | select(.verdict == \"rollback\")] | length" "$ledger" 2>/dev/null) || rollbacks=0
+    # best = highest-T keep; ties broken by higher q_pass
+    best=$(jq -s -r --arg rid "$RUN_ID" "$sel | [.[] | select(.verdict == \"keep\")] | sort_by([-.t_median_toks, -.q_pass]) | if length == 0 then \"-\" else .[0].config_hash end" "$ledger" 2>/dev/null) || best="-"
   fi
   
   echo "rounds=$rounds keeps=$keeps rollbacks=$rollbacks best=$best"

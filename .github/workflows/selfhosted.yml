@@ -304,7 +304,7 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
@@ -319,7 +319,10 @@ jobs:
           if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           plan=$(echo "$sel" | tr ',' '\n' | wc -l)
           echo "scenarios-gpudraw.log started $plan" > rc-gpudraw.txt # (#2468, #2724) as the cpu job's parts
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          # (#3519) warm the erosion bake from the newest sibling slot's cache (never deletes; a stale copy re-bakes),
+          # and gate the launch on a quiet box like the join step (#2720) and the shard step (#4058).
+          bash "$GITHUB_WORKSPACE/tools/ci/warm_bake_cache.sh" "$(dirname "$(dirname "$RUN")")" "$RUN/saves" || true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
             > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-gpudraw.log $rc $plan" > rc-gpudraw.txt

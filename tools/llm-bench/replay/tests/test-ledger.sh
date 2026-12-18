@@ -124,7 +124,7 @@ else
   fails=$((fails + 1))
 fi
 
-# 7. ok-summary: three rows -> summary line with best hash
+# 7. ok-summary: three rows -> summary line; best is the keep with the highest T (aaa, 120)
 dir="$tmp/d7"; mkdir -p "$dir"
 printf '%s\n' "$(row 1 "$TS" "aaa" "keep" "ok" 120 1 true)" >"$tmp/r7a.json"
 printf '%s\n' "$(row 2 "$TS" "bbb" "keep" "ok" 100 1 true)" >"$tmp/r7b.json"
@@ -135,7 +135,7 @@ bash "$LEDGER" append "$dir" "$tmp/r7c.json" >"$tmp/out7" 2>"$tmp/err7"
 out="$tmp/out7"; err="$tmp/err7"
 bash "$LEDGER" summary "$dir" >"$out" 2>"$err"; rc=$?
 cases=$((cases + 1))
-if [ "$rc" -eq 0 ] && [ "$(cat "$out")" = 'rounds=3 keeps=2 rollbacks=1 best=bbb' ] && [ ! -s "$err" ]; then
+if [ "$rc" -eq 0 ] && [ "$(cat "$out")" = 'rounds=3 keeps=2 rollbacks=1 best=aaa' ] && [ ! -s "$err" ]; then
   echo "ok ok-summary"
 else
   echo "FAIL ok-summary: rc=$rc, output='$(cat "$out")'"
@@ -153,6 +153,25 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$out")" = "rounds=0 keeps=0 rollbacks=0 best=-" 
 else
   echo "FAIL ok-summary-empty: rc=$rc, output='$(cat "$out")'"
   [ -s "$err" ] && echo "  stderr: $(cat "$err")"
+  fails=$((fails + 1))
+fi
+
+# 9. run-id: with RSI_RUN_ID set, a fresh id starts at round count 0 and summary counts only that run
+dir="$tmp/d9"; mkdir -p "$dir"
+printf '%s\n' "$(row 1 "$TS" "old1" "keep" "ok" 300 1 true)" >"$tmp/r9a.json"
+printf '%s\n' "$(row 1 "$TS" "new1" "keep" "ok" 100 1 true)" >"$tmp/r9b.json"
+RSI_RUN_ID=run-a bash "$LEDGER" append "$dir" "$tmp/r9a.json" >/dev/null 2>&1
+RSI_RUN_ID=run-b bash "$LEDGER" append "$dir" "$tmp/r9b.json" >/dev/null 2>&1
+sa="$(RSI_RUN_ID=run-a bash "$LEDGER" summary "$dir" 2>/dev/null)"
+sb="$(RSI_RUN_ID=run-b bash "$LEDGER" summary "$dir" 2>/dev/null)"
+sc="$(RSI_RUN_ID=run-c bash "$LEDGER" summary "$dir" 2>/dev/null)"
+sall="$(bash "$LEDGER" summary "$dir" 2>/dev/null)"
+cases=$((cases + 1))
+if [ "$sa" = 'rounds=1 keeps=1 rollbacks=0 best=old1' ] && [ "$sb" = 'rounds=1 keeps=1 rollbacks=0 best=new1' ] \
+  && [ "$sc" = 'rounds=0 keeps=0 rollbacks=0 best=-' ] && [ "$sall" = 'rounds=2 keeps=2 rollbacks=0 best=old1' ]; then
+  echo "ok run-id-reset"
+else
+  echo "FAIL run-id-reset: a='$sa' b='$sb' c='$sc' all='$sall'"
   fails=$((fails + 1))
 fi
 
