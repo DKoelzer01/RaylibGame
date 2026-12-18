@@ -1102,6 +1102,18 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (in.hit(Act::Extract)) Farm_Harvest(*body, th.local);
         return;
     }
+    // (#3859 slice 3) Nothing aimed at: near an end of this body's rift pair, RMB (outside build mode) or E repairs it.
+    if (machineAim.part < 0 && in.enabled && ((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) {
+        std::string missing;
+        const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+        switch (Structures_InteractRift(world, *body, me, 30.0f, inventory, missing)) {
+        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
+        case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
+        }
+    }
     if (machineAim.part < 0 || !in.enabled) return;
     if (machineAim.type == PartType::MbController) { // (#1429 PR 3) the wrench (RMB, outside build mode) forms the structure around a controller; it opens nothing
         Planetoid* mb = Planetoid::find(machineAim.body);
