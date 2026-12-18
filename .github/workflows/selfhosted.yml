@@ -311,7 +311,7 @@ jobs:
           full=0
           if [ "$TIER" != affected ] && [ "$WEEKLY" != 1 ] && [ "$DRAWING" != 1 ]; then echo "drawing scenarios: weekly run (Thursday) or drawing=1 only (#3902)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
-          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
+          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,perf/preload-cap4"; fi
           if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           sel=$("$OUT/bin/game" --scenario-list "$src" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' | paste -sd, - || true)
           # The whole selection always holds drawing scenarios: none means the listing broke, not "nothing to run"
