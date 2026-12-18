@@ -44,6 +44,14 @@ float MachineSound_RpmPitch(float rpm) {
     return std::clamp(fabsf(rpm) / 64.0f, 0.5f, 2.0f); // the loops are made at 64 RPM: slower turning plays them slower
 }
 
+float MachineSound_RatePitch(float rate) {
+    return 0.85f + 0.15f * std::clamp(rate, 0.0f, 1.0f); // (#1356) full speed plays the loop as made; a slow machine lower
+}
+
+float MachineSound_WorkVolume(float rate) {
+    return 0.8f * (0.5f + 0.5f * std::clamp(rate, 0.0f, 1.0f)); // (#1356) the working hum's volume: 0.8 at full speed
+}
+
 bool MachineSound_IdleHums(PartType t) {
     const char* h = MachineSound_Hum(t);
     return h && (!strcmp(h, "hum_lv") || !strcmp(h, "hum_mv") || !strcmp(h, "hum_hv") || !strcmp(h, "hum_ev")) && t != PartType::Generator &&
@@ -79,7 +87,7 @@ namespace {
     struct Spot { int part; PartType type; Vector3 centre; }; // centre in plot metres
     struct PlotCache { uint32_t version = ~0u; std::vector<Spot> spots; };
     std::unordered_map<uint64_t, PlotCache> cache;
-    struct Live { uint64_t key; uint64_t body; uint32_t plot; int part; PartType type; DVec3 pos; float dist; int state; float pitch = 1.0f; };
+    struct Live { uint64_t key; uint64_t body; uint32_t plot; int part; PartType type; DVec3 pos; float dist; int state; float pitch = 1.0f; float rate = 1.0f; };
     std::vector<Live> live;
     std::unordered_map<uint64_t, int> lastState;
     std::unordered_map<uint64_t, double> nextClick;
@@ -112,6 +120,8 @@ namespace {
             if (pc.version != plot.version) {
                 pc.version = plot.version;
                 pc.spots.clear();
+                const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+                const double probeScan0 = probeOn ? GetTime() : 0.0; // (#3564)
                 for (size_t i = 0; i < plot.parts.size(); ++i) {
                     const Part& part = plot.parts[i];
                     if (part.type == PartType::Count || !MachineSound_Hum(part.type)) continue;
@@ -121,6 +131,7 @@ namespace {
                     if (!cells.empty()) c = Vector3Scale(c, kCellSize / (float)cells.size());
                     pc.spots.push_back({ (int)i, part.type, c });
                 }
+                if (probeOn) Profiler_Sample("probe:machinesounds scan", (GetTime() - probeScan0) * 1000.0); // (#3564)
             }
             if (pc.spots.empty()) continue;
             const std::vector<int> stalled = Factory::StalledParts(p.id, plot.id);
@@ -147,7 +158,8 @@ namespace {
                 }
                 const bool working = Factory::Working(p.id, plot.id, s.part);
                 const bool stall = !working && std::find(stalled.begin(), stalled.end(), s.part) != stalled.end();
-                live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, working ? 1 : stall ? 2 : 0 });
+                const float rate = working ? std::clamp(Factory::WorkRate(p.id, plot.id, s.part), 0.0f, 1.0f) : 1.0f; // (#1356)
+                live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, working ? 1 : stall ? 2 : 0, MachineSound_RatePitch(rate), rate });
             }
             if (gearN > 0) {
                 const Vector3 at = Vector3Scale(gearSum, 1.0f / gearN);
@@ -233,8 +245,8 @@ void MachineSounds_Update(Scene& world, float dt) {
         for (const Live& l : live) if (l.key == s.key) { m = &l; break; }
         if (!m) { Audio_EmitterSetPlaying(s.emitter, false); continue; }
         Audio_EmitterSetPosition(s.emitter, m->pos);
-        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? 0.8f : 0.2f); // idle: a quiet hum
-        Audio_EmitterSetPitch(s.emitter, m->state == 1 ? m->pitch : 0.97f); // (rotation: by its RPM)
+        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? MachineSound_WorkVolume(m->rate) : 0.2f); // (#1356) a slowed machine is quieter; idle: a quiet hum
+        Audio_EmitterSetPitch(s.emitter, m->state == 1 ? m->pitch : 0.97f); // (rotation: by its RPM; #1356: working pitch by its work rate)
         Audio_EmitterSetPlaying(s.emitter, true);
     }
     // The bed: every other working machine in range, at their middle.
@@ -298,6 +310,18 @@ TEST(MachineSounds, CuesOnStateChanges) {
     EXPECT_EQ(MachineSound_Cue(2, 0), MachineCue::None);   // a stall cleared by taking the outputs: no chime
     EXPECT_EQ(MachineSound_Cue(0, 1), MachineCue::None);
     EXPECT_EQ(MachineSound_Cue(1, 1), MachineCue::None);
+}
+
+TEST(MachineSounds, RateScalesPitchAndVolume) {
+    EXPECT_FLOAT_EQ(MachineSound_RatePitch(1.0f), 1.0f);
+    EXPECT_FLOAT_EQ(MachineSound_RatePitch(0.0f), 0.85f);
+    EXPECT_FLOAT_EQ(MachineSound_RatePitch(0.625f), 0.94375f);
+    EXPECT_FLOAT_EQ(MachineSound_RatePitch(2.0f), 1.0f) << "clamped";
+    EXPECT_FLOAT_EQ(MachineSound_RatePitch(-1.0f), 0.85f) << "clamped";
+    EXPECT_FLOAT_EQ(MachineSound_WorkVolume(1.0f), 0.8f) << "full speed: the volume it had";
+    EXPECT_FLOAT_EQ(MachineSound_WorkVolume(0.5f), 0.6f);
+    EXPECT_FLOAT_EQ(MachineSound_WorkVolume(0.0f), 0.4f);
+    EXPECT_LT(MachineSound_WorkVolume(0.0f), MachineSound_WorkVolume(1.0f));
 }
 
 TEST(MachineSounds, TheBedStaysTameAndThePickIsNearestFirst) {

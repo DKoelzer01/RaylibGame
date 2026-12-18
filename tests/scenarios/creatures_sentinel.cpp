@@ -59,9 +59,12 @@ SCENARIO("creatures/arena-sentinel") {
         survival.health = std::max(survival.health, 40.0f); survival.dead = false;
         if (Vector3Distance(FeetLocal(c), S.stand) > 0.5f) player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Add(S.stand, Vector3Scale(Vector3Normalize(S.stand), 0.05f))));
         if (c.t < 0.2) { S.d0 = Vector3Distance(Animals_Position(Idx()), FeetLocal(c)); return false; }
-        if (c.t < 9.0) return false;
+        // State-based, not a fixed 9 s sim window (#4303): wind-up 1.2 s, rate 2.5 s, so darts land at
+        // wind-up+1.2, +4.9, +8.6. Wait for the second dart (two throws = it reloaded and fired again at
+        // its own rate); a slow host delays the first wind-up, and the step's 12 s deadline is the bound.
+        if (Animals_ProjectilesThrown() - S.thrown0 < 2) return false;
         c.gt("charge-ups (telegraphs)", Creature_EventCount(CreatureEvent::Telegraph) - S.tele0, 1.5);
-        c.gt("darts shot in 9 s", Animals_ProjectilesThrown() - S.thrown0, 1.5);
+        c.gt("darts shot (two throws by the deadline)", Animals_ProjectilesThrown() - S.thrown0, 1.5);
         c.gt("darts that hit", Animals_ProjectileHits() - S.hits0, 0.5);
         c.gt("it stayed back (m)", Vector3Distance(Animals_Position(Idx()), FeetLocal(c)), S.d0 - 3.0f);
         survival.health = 100.0f;

@@ -29,7 +29,7 @@ SCENARIO("determinism/state-hash") {
     s.tags = { "factory", "water", "determinism" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_FACTORY_LOCKSTEP", "1" }, { "RAYLIBGAME_FLUID_LOCKSTEP", "1" } };
+    s.env = { { "RAYLIBGAME_FACTORY_LOCKSTEP", "1" }, { "RAYLIBGAME_FLUID_LOCKSTEP", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the trench and machines are dug on
     s.timeout = 120.0;
     s.step("dig, build, crank 200 factory ticks; hash the edits and the factory", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+class Inventory; // (#3907) the requester's inventory: the host runs the hand-in on it
+
 bool ResearchGate_On();
 void ResearchGate_SetOn(bool on);
 
@@ -79,9 +81,15 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l);   // (#1271 L6b-2) "
 // (#1271 L6b-2) At a lab: hand in what the team's current milestone (its tier, 3-7) still wants and the inventory holds -
 // every delivery in full, and a find (its sample, or a ruin's schematic standing in) - consumed. How many lines it completed.
 int ResearchGate_HandIn();
+// (#3770/#3907) The same hand-in on a given inventory (the host: a joined player's, with that team selected by
+// ResearchGate_SelectTeam); a non-null doneLines receives each completed line's text instead of a toast.
+int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines = nullptr);
 // (#1271 L6b-2) A working build happened (lab_node: a lab on a steam engine's shaft completed a node; rocket_on_pad): every
 // milestone line of tiers 3-7 with that build is marked done.
 void ResearchGate_MarkBuild(const std::string& what);
+// (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
+// tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
+void ResearchGate_MarkFind(const std::string& what);
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);

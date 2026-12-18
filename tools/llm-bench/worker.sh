@@ -58,6 +58,16 @@ docs_only() {  # <job.json>
   [ -n "$f" ] && ! echo "$f" | grep -qvE '^docs/'
 }
 
+job_kind() {  # <test_cmd>: build KIND for a job (#4612); mixed when it runs both $TESTS and a scenario (as batch_check
+  # always did: a mixed command needs the game binary too), else unit / scenario / game / plain
+  local tc=$1
+  if echo "$tc" | grep -q 'TESTS' && echo "$tc" | grep -q -- '--scenario'; then echo mixed
+  elif echo "$tc" | grep -q 'TESTS'; then echo unit
+  elif echo "$tc" | grep -q -- '--scenario'; then echo scenario
+  elif echo "$tc" | grep -q 'GAME'; then echo game
+  else echo plain; fi
+}
+
 WARM_REFS="staging ladder"   # the shared branches with their own build folder (out-<ref>), kept warm while idle
 build_key() {  # <base ref> <sha>: a shared branch's name, else the shared branch the commit is fewest commits ahead of
   local r best="" n bestn=
@@ -186,12 +196,9 @@ for jd in $(ls -d "$J"/*/ 2>/dev/null | sort); do
   key=$( [ -n "$BD" ] && cat "$BD/key" 2>/dev/null ); [ -n "$key" ] || key=$(build_key "$base_ref" "$sha")
   [ -n "$BD" ] && echo "$key" > "$BD/key"
   # unit: runs $TESTS; scenario: runs $GAME --scenario (the verdict is read from results.json); game: other $GAME runs;
-  # plain: anything else (scripts, static checks), no game build
+  # plain: anything else (scripts, static checks), no game build; mixed: $TESTS and --scenario in one command (#4612)
   tc=$(jq -r .test_cmd "$job")
-  if echo "$tc" | grep -q 'TESTS'; then kind=unit
-  elif echo "$tc" | grep -q -- '--scenario'; then kind=scenario
-  elif echo "$tc" | grep -q 'GAME'; then kind=game
-  else kind=plain; fi
+  kind=$(job_kind "$tc")
   jq --arg sha "$sha" --arg kind "$kind" '{id: ("job-" + .id), base: $sha, kind: $kind, difficulty: "job", subject: .name,
       files: .files, test_cmd: .test_cmd, ref_lines_changed: null}' "$job" > "$T/task.json"
   if docs_only "$job"; then

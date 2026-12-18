@@ -15,6 +15,7 @@
 #include "worldtypes.h"
 #include "world.h"
 #include "scenetarget.h"
+#include "splatrender.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -309,7 +310,7 @@ Scene::Scene(std::string name, bool isActive)
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    if (const char* e = getenv("RAYLIBGAME_WIDE_SHADOWS")) wideShadows = e[0] != '0';
+    wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
     terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
@@ -1248,7 +1249,7 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = !(getenv("RAYLIBGAME_WATER_SSR") && getenv("RAYLIBGAME_WATER_SSR")[0] == '0');
+            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
@@ -1257,6 +1258,10 @@ void Scene::drawScene(int gamestate) {
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
             static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            // (#411) Animated Voronoi caustics on the bed through clear shallow water (water.fs). Default OFF
+            // until the capture gate passes (12-13 ruling); RAYLIBGAME_WATER_CAUSTICS=1 turns them on for the A/B capture.
+            static const bool causticsAllowed = getenv("RAYLIBGAME_WATER_CAUSTICS") && getenv("RAYLIBGAME_WATER_CAUSTICS")[0] == '1';
+            const int causticsOn = causticsAllowed ? 1 : 0;
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1272,6 +1277,7 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
@@ -1325,6 +1331,19 @@ void Scene::drawScene(int gamestate) {
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
+        if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation
+            static bool splatInit = false;
+            static DVec3 splatOrigin{}; // the render origin the test cloud's positions are relative to
+            if (!splatInit) {
+                splatInit = true;
+                if (SplatRender_Init()) {
+                    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+                    splatOrigin = renderOrigin;
+                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                }
+            }
+            SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
+        }
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
@@ -1376,6 +1395,7 @@ Scene::~Scene() {
     MemFree(terrainMaterial.maps);
     MemFree(depthMaterial.maps);
     lighting.unload();
+    SplatRender_Shutdown();
     depth.unload();
     water.unload();
     waterSurface.unload();
@@ -1483,5 +1503,30 @@ TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
     fog = base; d = dens;
     ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
     EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
+}
+
+TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_UNITTEST_ENVFLAGOR";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+#ifndef _WIN32
+    unsetenv(name);
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "unset: the default";
+#endif
+    setV(""); // empty = unset
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "empty: the default";
+    EXPECT_FALSE(EnvFlagOr(name, false));
+    for (const char* v : { "0", "false", "off" }) { setV(v); EXPECT_FALSE(EnvFlagOr(name, true)) << v; }
+    for (const char* v : { "1", "ON", "01" }) { setV(v); EXPECT_TRUE(EnvFlagOr(name, true)) << v; }
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
 }
 #endif

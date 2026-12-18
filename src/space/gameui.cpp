@@ -15,6 +15,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
@@ -30,6 +31,7 @@
 #include <map>
 #include "world.h"
 #include "ship.h"
+#include "uipalette.h"
 
 #include "imgui.h"
 #include <string>
@@ -52,6 +54,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
 #include "gamesave.h"
@@ -210,6 +213,9 @@ void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
+static ImVec4 UiGood() { return ToImColor(Ui().good); }
+static ImVec4 UiWarn() { return ToImColor(Ui().warn); }
+static ImVec4 UiBad() { return ToImColor(Ui().bad); }
 
 static const char* KindName(ItemKind k) { return k == ItemKind::Tool ? "tool" : k == ItemKind::Block ? "block" : "resource"; }
 
@@ -281,11 +287,23 @@ static bool cursorCredited = false;
 static void ReturnCursorStack() {
     if (cursorStack.empty()) { cursorCredited = false; return; }
     ++inventory.muted; // not a pickup (#208)
-    if (cursorStack.hasData()) inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited); // (#1446) one item, record and all
-    else inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+    InvSlot left; // (#3500) what did not fit: dropped at the feet, not deleted
+    if (cursorStack.hasData()) {
+        if (inventory.addInstance(cursorStack.id, cursorStack.data, cursorStack.heat, !cursorCredited) < 0) left = cursorStack; // (#1446) one item, record and all
+    } else {
+        const double rem = inventory.addAmount(cursorStack.id, cursorStack.amount(), cursorStack.heat, !cursorCredited, cursorStack.freshLeft); // still as hot (#580); (#3802) the ticks it still has go in as they are
+        if (rem > 0.0) { left = cursorStack; left.centi = (int64_t)llround(rem * 100.0); }
+    }
     --inventory.muted;
-    cursorStack = InvSlot{};
-    cursorCredited = false;
+    if (left.empty()) { cursorStack = InvSlot{}; cursorCredited = false; return; }
+    // (#3500) The rest drops as a pile at the feet (as DropCursor does, gameui.cpp:301-309); if it cannot drop (fly
+    // mode, no body) it stays on the cursor. Either way nothing was lost: clear overflowed so the game does not toast
+    // "Inventory full: some items were lost" (gameui.cpp:2631).
+    inventory.overflowed = false;
+    if (Combat_Drop(LocalSession(), left)) {
+        cursorStack = InvSlot{}; cursorCredited = false;
+        Audio_Play(Sfx::Pickup, 0.4f, 0.6f); // as DropCursor
+    } else cursorStack = left;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
 // back out until another goes in or the window closes. A click outside the window drops the held stack (right-click:
@@ -391,9 +409,10 @@ struct PlayerGrid : SlotGrid {
             const bool fractions = container.type == PartType::Chest && !MachineAct_Remote();
             const int n = (int)(amount / 100), frac = fractions ? (int)(amount % 100) : 0;
             if (n <= 0 && frac <= 0) return;
+            const int64_t fr = c.freshLeft; // (#3802) capture before the slot mutates
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
-            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac);
+            MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac, {}, fr);
             Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
             return;
         }
@@ -472,6 +491,7 @@ struct ContainerGrid : SlotGrid {
         const InvSlot s = at(i);
         if (s.empty()) return;
         const int have = (int)(s.centi / 100);
+        MagicDiscovery_TookCircle(n > 0 ? std::min(n, have) : have); // (#3771) hand-taken circle output
         const float strain = Transmute_HandStrain(s.id, n > 0 ? std::min(n, have) : have);
         if (strain <= 0.0f) return;
         MagicPlayerState& me = LocalSession().magic;
@@ -929,7 +949,11 @@ namespace {
     bool recipePageOpen = false, recipePageShown = false, recipePageReopen = false;
     ImVec2 recipeAnchorMin{}, recipeAnchorMax{};
     float recipePageH = 0.0f;
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; } recipeTest; // (unit tests: where things were drawn)
+    bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
+    AssemblyWin assemblyWin;
+    int assemblyRecipe = -1; // (#1723 s3) the recipe the window was opened for
+    ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; int composedRecipe = -1; ImVec2 assembleBtn{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1070,10 +1094,22 @@ static void DrawCrafting() {
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
-        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) { selectedRecipe = (int)i; recipePageOpen = true; }
+        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
+            selectedRecipe = (int)i;
+            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+                recipePageOpen = false; assemblyWinOpen = true; assemblyRecipe = (int)i;
+                assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
+            } else { recipePageOpen = true; assemblyWinOpen = false; }
+        }
         const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
-        if (ImGui::IsItemVisible()) cellsDrawn.push_back({ p, qd, (int)i });
+        if (ImGui::IsItemVisible()) {
+            cellsDrawn.push_back({ p, qd, (int)i });
+            if (recipeTest.composedRecipe < 0 && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
+                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedRecipe = (int)i;
+            }
+        }
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
+        if (assemblyWinOpen && assemblyRecipe == (int)i) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
         if (shown == 1) { recipeTest.firstCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.firstRecipe = (int)i; }
         dl->AddRectFilled(p, qd, can ? IM_COL32(34, 40, 36, 230) : IM_COL32(30, 31, 34, 200), 4.0f);
         DrawItemIcon(dl, ImVec2(p.x + 4, p.y + 2), cell - 8, r.output, !can);
@@ -1152,7 +1188,7 @@ static void DrawCrafting() {
             const ItemDef* id = itemDB.find(in.first);
             const int inv = inventory.count(in.first), all = have(in.first);
             const bool enough = creative || all >= in.second, madeFirst = !enough && plan1.ok; // (#928: crafted from what you carry)
-            ImGui::TextColored(enough ? ImVec4(0.55f, 0.9f, 0.55f, 1.0f) : madeFirst ? ImVec4(0.95f, 0.8f, 0.4f, 1.0f) : ImVec4(0.95f, 0.45f, 0.4f, 1.0f), "  %d %s   (have %d%s)%s", in.second,
+            ImGui::TextColored(enough ? UiGood() : madeFirst ? UiWarn() : UiBad(), "  %d %s   (have %d%s)%s", in.second,
                                id ? id->name.c_str() : in.first.c_str(), all, all > inv ? TextFormat(", %d in chests", all - inv) : "", madeFirst ? "  - made first" : "");
             if (ImGui::IsItemClicked()) { HelpManual_OpenItem(in.first); databaseOpen = true; } // (#826) an ingredient: its page
         }
@@ -1193,6 +1229,13 @@ static void DrawCrafting() {
         if (ImGui::Button(creative ? "x20" : TextFormat("All (%d)", most))) queueN(creative ? 20 : most);
         planTip(most);
         ImGui::EndDisabled();
+        if (Composed_Is(r.output)) { // (#1723 s3) the page of a composed output offers the assembly window
+            if (ImGui::SmallButton("Assemble")) {
+                assemblyWinOpen = true; assemblyRecipe = selectedRecipe; assemblyWin.cls = r.output;
+                assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
+            }
+            { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); recipeTest.assembleBtn = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
+        }
         if (!can) {
             if (!plan1.machineOnly.empty()) { // (#928) what a machine must make first: hand crafting can't
                 std::string names;
@@ -1223,6 +1266,17 @@ static void DrawCrafting() {
       recipeTest.pageMin = ImGui::GetWindowPos();
       recipeTest.pageMax = ImVec2(recipeTest.pageMin.x + ImGui::GetWindowWidth(), recipeTest.pageMin.y + recipePageH);
       ImGui::EndPopup();
+    }
+    // (#1723 s3) the assembly window beside its cell: the page's anchor math, then s2's module draws it.
+    if (assemblyWinOpen) {
+        const ImVec2 dsz = ImGui::GetIO().DisplaySize;
+        const float m = 8.0f, w = ImGui::GetFontSize() * 24.0f; // (an estimate: the flip test only)
+        const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
+        float x = assemblyAnchorMax.x + m;
+        if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
+        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
     ImGui::BeginChild("craftqueue", ImVec2(0.0f, 0.0f), true);
@@ -1318,7 +1372,7 @@ static void DrawContainer() {
         ImGui::Text("%s", d ? d->name.c_str() : PartName(container.type));
     }
     ImGui::SameLine();
-    if (v.valid) ImGui::TextColored(v.status == MachineStatus::Working ? ImVec4(0.5f, 0.9f, 0.5f, 1.0f) : ImVec4(0.9f, 0.8f, 0.5f, 1.0f), "  %s", MachineStatusName(v.status));
+    if (v.valid) ImGui::TextColored(v.status == MachineStatus::Working ? UiGood() : UiWarn(), "  %s", MachineStatusName(v.status));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
     if (ImGui::Button("Close")) { container.open = false; return; }
     if (const int t = ContainerTier(); t >= 0) { // (#1427 L7d) its tier and voltage on a line of their own (the title row: name, status, Close)
@@ -1427,7 +1481,9 @@ static void DrawContainer() {
             bool bound = false;
             for (int s = 0; s < 10; ++s) bound = bound || Hotbar_Slot(s) == kv.first;
             if (chest && bound) continue; // keep what's on the hotbar
-            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second); ++kinds; }
+            int64_t fr = -1, wsum = 0; // (#3802) the cells' freshness, averaged by amount (never the younger cell's)
+            for (const InvSlot& s : inventory.grid()) if (s.id == kv.first && s.freshLeft >= 0) { const int64_t amt = std::max<int64_t>(1, s.centi); fr = fr < 0 ? s.freshLeft : (fr * wsum + s.freshLeft * amt) / (wsum + amt); wsum += amt; }
+            if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second, false, 0, {}, fr); ++kinds; }
         }
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
     }
@@ -1674,7 +1730,7 @@ static void DrawSkills() {
     ImGui::TextDisabled("  %.0f / %.0f XP to level %d", into, Skills_XpForLevel(level + 1), level + 1);
     { // (#828) the points on a line of their own (the header ran out of the pane at 1080p)
         const int pts = Skills_PointsFree(st, d.id);
-        ImGui::TextColored(pts > 0 ? ImVec4(0.55f, 0.9f, 0.6f, 1.0f) : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "%d point%s to spend", pts, pts == 1 ? "" : "s");
+        ImGui::TextColored(pts > 0 ? UiGood() : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "%d point%s to spend", pts, pts == 1 ? "" : "s");
         ImGui::SameLine(); ImGui::TextDisabled("   world XP rate %gx", worldXpRate);
     }
     std::string earns;
@@ -1730,13 +1786,13 @@ static void DrawSkills() {
                 ImGui::TextDisabled("%s", p.text.c_str());
                 ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
                 ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
-                if (canLearn) ImGui::TextColored(ImVec4(0.9f, 0.7f, 0.25f, 1.0f), "Click to learn a rank");
+                if (canLearn) ImGui::TextColored(UiWarn(), "Click to learn a rank");
                 if (!p.needs.empty()) {
                     std::string n;
                     for (const std::string& q : p.needs) { const PerkDef* qd = Skills_FindPerk(q); n += (n.empty() ? "" : ", ") + (qd ? qd->name : q); }
                     ImGui::TextDisabled("Needs %s", n.c_str());
                 }
-                if (!canLearn && !full) ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.4f, 1.0f), "%s", why.c_str());
+                if (!canLearn && !full) ImGui::TextColored(UiWarn(), "%s", why.c_str());
                 ImGui::EndTooltip();
             }
             if (clicked && canLearn) { if (gSkillSpendRequest) gSkillSpendRequest(p.id); else Skills_Buy(st, p.id); } // (#920: joined, the server decides)
@@ -1906,7 +1962,7 @@ static void DrawTeam() {
     bool youOwn = false;
     for (const auto& m : t.members) youOwn = youOwn || (m.you && m.owner);
     if (!t.invite.empty()) { // an invite waiting
-        ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
+        ImGui::TextColored(UiGood(), "%s invites you. %s", t.invite.c_str(), t.members.size() <= 1
                            ? "Joining adds your quest progress to the team's."
                            : "Joining shares that team's quest progress; your current team keeps its own.");
         if (ImGui::Button("Accept")) say("/team accept");
@@ -1966,7 +2022,7 @@ static void DrawTeam() {
                 ImGui::TableNextColumn();
                 ImGui::Text("%.0f m across", 2.0f * cv.radius);
                 ImGui::TableNextColumn();
-                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f), "lets you in"); else ImGui::TextDisabled("closed to you"); }
+                if (!cv.ours) { if (cv.allowed) ImGui::TextColored(UiGood(), "lets you in"); else ImGui::TextDisabled("closed to you"); }
             }
         ImGui::EndTable();
     }
@@ -2662,9 +2718,22 @@ void GameUI_DrawHUD(Scene& world) {
         }
         const char* mode = player.flyMode && terrainTool.creative ? "FLY (F)" : player.grounded ? "WALK" : player.hovering ? "HOVER (H)" : player.gravity >= 0.5f ? "AIR" : "SPACE"; // (#932: fly is creative only)
         line(TextFormat("%s   g %.1f   %.1f m/s", mode, player.gravity, Vector3Length(player.groundVelocity(world))), RAYWHITE);
-        const char* biome = Survival_BiomeName();
-        const bool weather = Weather_Here().kind != WeatherKind::Clear && biome[0];
-        if (biome[0]) { line(weather ? TextFormat("%s   %s", biome, Weather_Name(Weather_Here().kind)) : biome, Fade(RAYWHITE, 0.8f)); }
+        // (#1987) The variant's name at the caption size, its type in parentheses in smaller text behind it; the
+        // weather, when it is on, gets its own line.
+        const char* variant = Survival_VariantLabel();
+        const char* btype = Survival_BiomeTypeLabel();
+        const bool weather = Weather_Here().kind != WeatherKind::Clear && (variant[0] || btype[0]);
+        if (variant[0] && btype[0]) {
+            const int sfs = (int)(12 * GameUI_HudScale());
+            const std::string paren = std::string(" (") + btype + ")";
+            const int vw = MeasureText(variant, lfs), x = w - 20 - vw - 6 - MeasureText(paren.c_str(), sfs);
+            DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
+            DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
+            ly += lfs + 4;
+            if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f)); // (own line only beside a variant)
+        } else if (btype[0]) { // no variant: the type and the weather share the line, as before
+            line(weather ? TextFormat("%s   %s", btype, Weather_Name(Weather_Here().kind)) : btype, Fade(RAYWHITE, 0.8f));
+        }
         if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
             const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
             const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
@@ -2724,6 +2793,7 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
 }
@@ -2767,6 +2837,34 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     GameUI_Toast("one");
     GameUI_Toast("two");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
+TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 213.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_FLOAT_EQ(UiGood().y, 228.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal);
+}
+
+TEST(GameUiPalette, StatusHelpersFollowTheMode) {
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().y, 180.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiGood().z, 233.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 240.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().y, 228.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiWarn().z, 66.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 213.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().y, 94.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().z, 0.0f);
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_FLOAT_EQ(UiGood().x, 0.0f);
+    EXPECT_FLOAT_EQ(UiWarn().x, 255.0f / 255.0f);
+    EXPECT_FLOAT_EQ(UiBad().x, 230.0f / 255.0f);
+    UiPalette_Set(ColorVision::Normal); // restore the default mode
 }
 
 TEST(GameUiPreview, DraggingAcrossItTurnsThePlayer) {
@@ -3179,6 +3277,37 @@ TEST_F(InventoryMoves, DroppedItemsKeepTheirRecordOnTheGroundAndInTheSave) {
     EXPECT_GE(inv.findInstance("tool_pickaxe", kRec2), 0);
     EXPECT_EQ(inv.count("stone"), 6);
     EXPECT_EQ(Combat_DroppedPiles(), 0);
+    Combat_Reset();
+}
+
+TEST_F(InventoryMoves, ReturnToAFullInventoryDropsTheRestAtTheFeet) { // (#3500)
+    Combat_Reset();
+    Planetoid body("unit-cursor-return", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    const int piles0 = Combat_DroppedPiles();
+    ++inventory.muted; inventory.addAmount("stone", 1e9); --inventory.muted; // every cell full (the off hand is never filled)
+    inventory.overflowed = false;
+    cursorStack = InvSlot{}; cursorStack.id = "dirt"; cursorStack.centi = 500; // a plain stack that cannot fit
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.count("dirt"), 0);
+    EXPECT_FALSE(inventory.overflowed) << "it was dropped, not lost: no toast (#3500)";
+    InvSlot rec; rec.id = "tool_pickaxe"; rec.centi = 100; rec.data = kRec; // one of a kind, its record and all
+    cursorStack = rec;
+    ReturnCursorStack();
+    EXPECT_TRUE(cursorStack.empty());
+    EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 0);
+    std::vector<InvSlot> pile; // the feet's pile holds both (drops within 1 m merge; the take covers 10 m either way)
+    ASSERT_TRUE(Combat_TakePileNear("unit-cursor-return", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    bool dirt = false, pick = false;
+    for (const InvSlot& s : pile) {
+        if (s.id == "dirt") dirt = s.centi == 500;
+        if (s.id == "tool_pickaxe") pick = s.data == kRec && s.centi == 100;
+    }
+    EXPECT_TRUE(dirt); EXPECT_TRUE(pick);
+    EXPECT_EQ(Combat_DroppedPiles(), piles0);
+    player.nearest = nullptr;
     Combat_Reset();
 }
 

@@ -39,7 +39,8 @@ std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis 
 // Any other point comes back as it is.
 CInt3 BeltTool_SnapEnd(const Plot& plot, CInt3 p, int axis, int sign, bool start);
 // The run planned from the drag's two points: route, snap both ends, route again (a straight run's free end follows the
-// snapped one across). With lift and a.y != b.y the route comes back unsnapped (no machine snapping).
+// snapped one across). With lift and a.y != b.y only the start end snaps to the machine face it crosses; the lifted
+// end stays where the drag left it.
 std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst, bool lift = false);
 // Every outer side-face centre of every machine cell, as the factory wires them (factory.cpp BuildBelts, GUESS in #2052).
 std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot);

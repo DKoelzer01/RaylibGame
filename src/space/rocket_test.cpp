@@ -1,7 +1,7 @@
 // --test-rocket (milestone 7 gate): build, launch, orbit and land.
 // A rocket is built from parts on a plot near the start (an engine on four landing legs, four fuel
 // tanks, a guidance computer, a cockpit), fuelled from the inventory and boarded; the autopilot flies
-// a gravity turn to a 45 km apoapsis, circularises (orbit: periapsis above the 35 km air), burns
+// a gravity turn to a 45 km apoapsis, circularises (orbit gate: periapsis and apoapsis above kRocketOrbitAltitude, rocket.h, #3693), burns
 // retrograde to come down, and lands with a suicide burn. Run with --time-scale (the orbit takes
 // ~25 minutes of world time).
 
@@ -75,7 +75,7 @@ int RocketTest_Update(Scene& world) {
         }
         break;
     case 2: // ascent and circularisation
-        if (t.state == RocketState::Flying && t.periapsis > 35000.0 && t.apoapsis > 35000.0) {
+        if (t.state == RocketState::Flying && t.periapsis > kRocketOrbitAltitude && t.apoapsis > kRocketOrbitAltitude) {
             orbited = true;
             TakeScreenshot("bench_rocket_orbit.png");
             printf("bench: rocket: IN ORBIT after %.0f s: apoapsis %.1f km, periapsis %.1f km, %.0f m/s, fuel %.0f kg left\n",
@@ -203,7 +203,7 @@ int StationTest_Update(Scene& world) {
         if (ST() > 1.0) { Rocket_SetAutopilot(RocketAutopilot::Ascent, 45000.0); SNext(); }
         break;
     case 2: // to orbit
-        if (t.state == RocketState::Flying && t.periapsis > 35000.0 && t.apoapsis > 35000.0) {
+        if (t.state == RocketState::Flying && t.periapsis > kRocketOrbitAltitude && t.apoapsis > kRocketOrbitAltitude) {
             printf("bench: station: in orbit after %.0f s (apoapsis %.1f km, periapsis %.1f km, fuel %.0f kg)\n", GetTime() - sStart, t.apoapsis / 1000.0, t.periapsis / 1000.0, t.fuel);
             SNext();
         } else if (ST() > 240.0) {

@@ -52,12 +52,12 @@ while IFS= read -r line || [ -n "$line" ]; do
   line="${line%$'\r'}"
 
   case "$line" in
-    \#*|adapter*|schema*|"") continue ;;
+    \#*|schema*|"") continue ;;
   esac
 
   read -r kind path hash rest <<< "$line"
 
-  if [ "$kind" != "file" ] || [ -z "$path" ] || [ -z "$hash" ] || [ -n "$rest" ]; then
+  if { [ "$kind" != "file" ] && [ "$kind" != "adapter" ] && [ "$kind" != "base" ]; } || [ -z "$path" ] || [ -z "$hash" ] || [ -n "$rest" ]; then
     echo "fetch_weights: bad manifest line: $line" >&2
     exit 1
   fi

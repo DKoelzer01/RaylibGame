@@ -11,8 +11,9 @@ supersedes: []
 verified: 2026-12-04 fa7f157d water-session
 status: reviewed
 ---
-All run on the planet: runner only, by `tag:frames`. Each `-pose` twin sets `RAYLIBGAME_FRAMES=1` and replaces the
-tags with `pose` alone, so only the full tier's `tag:pose` step runs it.
+All run on the planet: runner only, by `tag:frames`. Since F8a (#2114) frames are on by default, so the
+base scenarios run the frames path too; each `-pose` twin still sets `RAYLIBGAME_FRAMES=1` explicitly and replaces
+the tags with `pose` alone, so only the full tier's `tag:pose` step runs it.
 
 - `frames/still` (tags `frames`, `physics`, `planet`; nightly list): stands 180 s at the start and on the
   equator. Asserts feet drift < 0.05 m, view turn < 0.5 deg, still grounded; with `Frames_On()` also a Fixed frame

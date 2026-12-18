@@ -83,6 +83,12 @@ namespace {
         const Vector3 me = p.toPlot(b.toLocalOf(player.position, world.renderOrigin));
         return FeetInBox(me, at, horiz, below, above);
     }
+    // The sound a replicated trap effect plays on a joined client (mirrors the authority's trigger path).
+    bool TrapFxSound(uint8_t kind, Sfx& sfx, float& volume, float& pitch) {
+        if (kind == 0) { sfx = Sfx::Build; volume = 0.7f; pitch = 0.6f; return true; } // the plate's click
+        if (kind == 1) { sfx = Sfx::Jump; volume = 0.6f; pitch = 1.8f; return true; }  // the click and the dart's hiss
+        return false;
+    }
 }
 
 void DungeonTraps_Reset() { traps.clear(); falling.clear(); darts.clear(); remotes.clear(); fxQueue.clear(); rearmAt.clear(); nextScan = -1.0; stats = {}; }
@@ -93,6 +99,8 @@ void DungeonTraps_TakeFx(std::vector<MsgTrapFx>& out) { fxQueue.swap(out); }
 void DungeonTraps_NetFx(const MsgTrapFx& m) {
     Planetoid* b = Planetoid::findNet(m.body);
     if (!b) return;
+    Sfx sfx; float volume = 0.0f, pitch = 0.0f;
+    if (TrapFxSound(m.kind, sfx, volume, pitch)) Audio_Play(sfx, volume, pitch);
     if (m.kind == 0) {
         falling.push_back({ b, m.plot, m.part, { (float)m.at.x, (float)m.at.y, (float)m.at.z }, m.top, SimTime() });
     } else if (m.kind == 1) {
@@ -411,5 +419,18 @@ TEST(DungeonTraps, NetFxIgnoresUnknownBody) {
     std::vector<MsgTrapFx> fx;
     DungeonTraps_TakeFx(fx);
     EXPECT_TRUE(fx.empty()); // client animation entries are not the host's fx queue
+}
+
+TEST(DungeonTraps, TrapFxSoundMapsKinds) {
+    Sfx s = Sfx::Dig; float v = 0.0f, p = 0.0f;
+    EXPECT_TRUE(TrapFxSound(0, s, v, p));
+    EXPECT_EQ((int)s, (int)Sfx::Build);
+    EXPECT_FLOAT_EQ(v, 0.7f);
+    EXPECT_FLOAT_EQ(p, 0.6f);
+    EXPECT_TRUE(TrapFxSound(1, s, v, p));
+    EXPECT_EQ((int)s, (int)Sfx::Jump);
+    EXPECT_FLOAT_EQ(v, 0.6f);
+    EXPECT_FLOAT_EQ(p, 1.8f);
+    EXPECT_FALSE(TrapFxSound(2, s, v, p));
 }
 #endif

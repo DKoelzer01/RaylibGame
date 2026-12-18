@@ -1,18 +1,18 @@
 ---
 id: progression.gotcha-contraption-plotid-keys
-title: The contraption registry keys bodies by (plotId, anchor) with no body identity: plot ids repeat across planetoids
+title: The contraption registry key is (netId, plotId, anchor): plot ids repeat across planetoids, so every lookup must match all three
 kind: gotcha
 area: progression
 topics: [contraption, plots, registry]
-sources: ["src/engine/contraption.cpp:Contraption_Disassemble", "src/engine/contraption.cpp:Contraption_Update", "src/engine/plots.cpp", "#3839"]
-paths: [src/engine/contraption.cpp]
+sources: ["src/engine/contraption.cpp:Contraption_Disassemble", "src/engine/contraption.cpp:Contraption_Update", "src/engine/contraption.cpp:OwnedBy", "src/engine/contraption.h:Contraption", "#3839"]
+paths: [src/engine/contraption.cpp, src/engine/contraption.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 59939ba6 delegate-p2-3893
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: draft
 ---
-**Symptom.** A piston extends on the wrong planetoid, or `Contraption_Disassemble` removes another body's contraption - latent today: nothing outside the registry file's own unit tests calls them yet.
+**Symptom.** A new contraption lookup or gesture matches only plotId and anchor and steps or disassembles another body's contraption. The `Contraption_Disassemble` comment in src/engine/contraption.h still says "the same plotId and anchor"; the code matches netId too.
 
-**Cause.** The registry (gContraptions, src/engine/contraption.cpp, #3839) keys entries by (plotId, anchor) only: `Contraption_Disassemble` erases the first match and `Contraption_Update`'s filter is `c.plotId != pl.id`, while the struct and the `contraption` save line carry no body field. Plot ids are per-body - each planetoid numbers its plots from its own counter - so one body's update can step or disassemble another's.
+**Cause.** Plot ids are per-PlotSet counters: each planetoid numbers its plots from its own counter, so two loaded bodies share plot ids (#3839 C1e). Every registry entry now carries the owning body's `Planetoid::netId`: `Contraption_Assemble` takes it, `Contraption_Disassemble` and `Contraption_Update` match it, and the `contraption` save line starts with it (test `SamePlotIdOnTwoBodiesDoesNotCollide`).
 
-**What to do.** Cite src/engine/contraption.cpp; a body-aware key (body netId with plotId and anchor) is the fix when the game loop starts calling the registry (the save-file wiring comes with C1e).
+**What to do.** Match all three: netId, plotId, anchor. netId is 0 until assigned; `OwnedBy` then falls back to plot-id-in-set matching, so `Contraption_CountFor` / `Contraption_SaveFor` conflate bodies that share a plot id on a body without a netId.

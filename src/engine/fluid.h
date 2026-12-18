@@ -29,10 +29,13 @@
 
 #include <raylib.h>
 #include "dvec3.h"
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Scene;
@@ -145,6 +148,32 @@ namespace Fluid {
     // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
     uint64_t StateHash();
 
+    struct FluidSnapshot {
+        struct FaceFlow { float x, y, z, w; }; struct LostCell { uint16_t cell; uint8_t units, kind; };
+        struct Brick {
+            int bi, bj, bk;
+            std::array<uint8_t, 4096> fill, flags, target, shut, check;
+            bool ready, keepFill, displace, basin, reach, active, settled;
+            int idle, cpuFarAge; long long checkStep, flatSince; int sinkRelease, blockRelease, blocked;
+            uint32_t cpuMask[4]; std::array<uint64_t, 64> soil;
+            std::vector<LostCell> lost; std::vector<int16_t> carry; std::vector<int32_t> press; std::vector<FaceFlow> faces;
+        };
+        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; };
+        struct Release { int ci, cj, piece, upPiece, peakBlocked; float r, natQ, share; Vector3 centre, down; double sinkUnits; };
+        struct Site { uint64_t body; int index; Vector3 origin, e, n, u; std::vector<Brick> bricks; std::vector<Spring> springs; std::vector<Release> releases; };
+        uint64_t body; long long stepCount; std::vector<Site> sites; std::vector<std::pair<int, float>> riverCur, riverSet;
+    };
+    std::shared_ptr<const FluidSnapshot> Capture(uint64_t bodyId);
+    void Restore(std::shared_ptr<const FluidSnapshot> snap);
+
+    // (#333 lockstep step 2) The client-side stamp clock.
+    enum class StampResult { Equal, Mismatch, ResyncWant };
+    long long LockstepTick();            // the last lockstep tick the client simulated (-1 before the first)
+    void StepToTick(long long target);   // back-to-back catch-up: one CpuTick(1) per tick, no dropped ticks;
+                                         // at most 200 ticks per call; sets a lagging flag when not reached
+    StampResult NoteStamp(long long tick, uint64_t hostHash); // exactly ONE comparison at exactly `tick`
+    int MismatchCount();                 // NoteStamp calls that returned Mismatch so far
+
     struct Stats {
         int sites = 0, bricks = 0, activeBricks = 0, basinBricks = 0, settled = 0; // basinBricks: holding a pond's (finite) water
         double wetCells = 0.0, volume = 0.0;  // cells with water, m^3 (non-source)
@@ -253,13 +282,16 @@ namespace Fluid {
     DamBenchArgs ParseDamBenchArgs(const char* ticksS, const char* repeatsS, const char* outletsS);
 
     // Steady-flow CPU bench (#747; game.exe --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]).
+    // steady = true: source/sink scene allows up to 5% mass drift (massOk).
     struct SteadyBenchResult {
         std::vector<double> ms;                    // ms per tick, repeats concatenated
         double awakeMean = 0.0;                    // awake bricks per tick, mean
         double volumeStart = 0.0, volumeEnd = 0.0; // m^3: first repeat's start, last repeat's end
         bool massOk = false;                       // every repeat ended with its own start's water
+        long long unitsStart = 0, unitsEnd = 0;    // exact fill units: first repeat's start, last repeat's end (#4166)
+        long long firstChangedTick = -1;           // 0-based tick where the total first moved (!steady only); -1 = never (#4166)
     };
-    SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures = 0);
+    SteadyBenchResult RunSteadyBench(bool river, int ticks, int repeats, int structures = 0, bool steady = false);
 
     // Publish bench (#472, #3650; game.exe --bench-fluid-publish [BRICKS_PER_SIDE=24] [TICKS=300]): the step
     // job's publish section (RunJob's t1..t2 wall ms, Fluid::GetStats().meshMs) per timed tick, one changed

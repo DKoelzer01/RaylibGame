@@ -12,4 +12,11 @@ inline int CpuThreads() {
     if (const char* e = getenv("RAYLIBGAME_CPU_THREADS")) return std::max(1, std::min(hw, atoi(e)));
     return hw;
 }
+
+// (#4089) The play loading budgets (the 20 s and 90 s loading timeouts in src/space/main.cpp) scale
+// with the CPU cap: unchanged at 8 threads or more, doubled at 4, never below 1. A pure function of
+// the thread count so the unit test can pin it.
+inline double LoadBudgetScale(int threads) {
+    return std::max(1.0, 8.0 / (double)std::max(1, threads));
+}
 #endif

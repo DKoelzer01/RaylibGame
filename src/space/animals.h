@@ -24,6 +24,7 @@
 
 class Scene;
 class Planetoid;
+class PlanetField;
 
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled);
 void Animals_Draw3D(Scene& world);
@@ -99,6 +100,10 @@ bool Animals_LoadLine(const char* tok, FILE* f);
 // Tests.
 int Animals_Count();
 void Animals_PathStats(int& plans, int& found, double& avgMs, double& worstMs); // route planning (#253): counts and cost
+// (#3776) The A* search of animals.cpp, exported for the settler schedule.
+void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame);
+bool Animals_PathStep(std::vector<Vector3>& out, long long frame);
+int Animals_PathPlanCount(); // searches started so far (tests)
 uint64_t Animals_NetId(int index);                              // its stable id (netid.h, #317)
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point
