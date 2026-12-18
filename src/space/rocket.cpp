@@ -20,6 +20,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "factory.h"
 #include "frames.h"
 #include "researchgate.h"
+#include "deltav.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -218,6 +219,13 @@ namespace {
     }
 
     float RocketMass(const RocketStats& s, float fuel) { return s.dryMass + fuel; }
+
+    void ScaleStageFuel(std::vector<StageSpec>& stages, float loadedFuel, float tankCapacity) {
+        // SplitStages reports each tank's capacity; the plot's fuel is ONE shared pool, not per-tank.
+        // Share each stage's capacity so the stage fuels add up to what is actually loaded.
+        const float share = tankCapacity > 0.0f ? loadedFuel / tankCapacity : 0.0f;
+        for (StageSpec& stage : stages) stage.fuel *= share;
+    }
 
     // Pad: the plot's cockpit centre in world space.
     bool CockpitCentre(const Planetoid& body, const Plot& plot, DVec3& out) {
@@ -721,6 +729,7 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
     RocketStats s;
     float ispThrust = 0.0f;
     int rocketParts = 0;
+    std::vector<StagePart> stageParts;
     for (int pi = 0; pi < (int)plot.parts.size(); ++pi) {
         const Part& p = plot.parts[pi];
         if (p.type == PartType::Count) continue;
@@ -737,6 +746,7 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
             s.damage += dmg;
             if (dmg > 0.0f) ++s.damagedParts;
             ++rocketParts;
+            stageParts.push_back({ (float)p.origin.y, ps.mass, ps.fuel, ps.isp, ps.thrust * health, p.type == PartType::RocketEngine });
             if (p.type == PartType::RocketEngine && dmg < 1.0f) ++s.engines;
             if (p.type == PartType::FuelTank) { ++s.tanks; s.leak += 2.0f * dmg; } // 2 kg/s from a broken tank
             if (p.type == PartType::Cockpit) { ++s.cockpits; ++s.seats; s.airCapacity += 10.0f; }
@@ -746,7 +756,9 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
         } else {
             std::vector<std::pair<Int3, CellShape>> fp;
             Plot::Footprint(p, fp);
-            s.dryMass += (materialMass.count(item) ? materialMass[item] : 100.0f) * (float)fp.size();
+            const float dm = (materialMass.count(item) ? materialMass[item] : 100.0f) * (float)fp.size();
+            s.dryMass += dm;
+            stageParts.push_back({ (float)p.origin.y, dm });
         }
     }
     s.isp = s.thrust > 0.0f ? ispThrust / s.thrust : 0.0f;
@@ -763,6 +775,9 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
     s.twr = m0 > 0.0f ? s.thrust / (m0 * g) : 0.0f;
     s.deltaV = s.dryMass > 0.0f && s.isp > 0.0f ? (float)(s.isp * kG0 * log(m0 / s.dryMass)) : 0.0f;
     s.deltaVNeeded = needed;
+    std::vector<StageSpec> stages = SplitStages(stageParts);
+    ScaleStageFuel(stages, s.fuel, s.fuelCapacity);
+    s.stageDeltaV = StageDeltaVs(stages); // stages do not sum to s.deltaV: each assumes the ones above dropped
     if (s.cockpits == 0) s.missing.push_back("a cockpit");
     if (s.guidance == 0) s.missing.push_back("a guidance computer");
     if (s.engines == 0) s.missing.push_back("a rocket engine");
@@ -1553,6 +1568,38 @@ TEST(RocketLandScan, StopsAtSeaSurfaceOverShallowWater) {
     // Deep water: 900 out of range: 0 = float.
     f->floorR = 800.0f;
     EXPECT_EQ(ScanGroundAt(b, o, up, 900.0f), 0.0f);
+}
+
+TEST(RocketStages, ScaleStageFuelSharesByCapacity) {
+    std::vector<StageSpec> stages = { { 0, 1500, 0 }, { 0, 500, 0 } };
+    ScaleStageFuel(stages, 1000.0f, 2000.0f);
+    EXPECT_NEAR(stages[0].fuel, 750.0f, 1e-3f);
+    EXPECT_NEAR(stages[1].fuel, 250.0f, 1e-3f);
+    stages = { { 0, 1500, 0 }, { 0, 500, 0 } };
+    ScaleStageFuel(stages, 1000.0f, 0.0f);
+    EXPECT_NEAR(stages[0].fuel, 0.0f, 1e-3f);
+    EXPECT_NEAR(stages[1].fuel, 0.0f, 1e-3f);
+}
+
+TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
+    // rocket_test.cpp:52-55; ship_parts.txt: engine 600 kg, 120 kN, isp 300; tank 200 kg, 1500 kg.
+    std::vector<StagePart> parts = {
+        { 0, 600, 0, 300, 120000, true },
+        { 2, 200, 1500, 0, 0, false },
+        { 4, 200, 1500, 0, 0, false },
+        { 6, 200, 1500, 0, 0, false },
+        { 8, 200, 1500, 0, 0, false }
+    };
+    std::vector<StageSpec> stages = SplitStages(parts);
+    ASSERT_EQ(stages.size(), 1u);
+    EXPECT_NEAR(stages[0].dryMass, 1400.0f, 1.0f);
+    EXPECT_NEAR(stages[0].fuel, 6000.0f, 1.0f);
+    EXPECT_NEAR(stages[0].isp, 300.0f, 1.0f);
+    ScaleStageFuel(stages, 3000.0f, 6000.0f);
+    EXPECT_NEAR(stages[0].fuel, 3000.0f, 1.0f);
+    std::vector<float> dv = StageDeltaVs(stages);
+    ASSERT_EQ(dv.size(), 1u);
+    EXPECT_NEAR(dv[0], 3369.0f, 1.0f);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
