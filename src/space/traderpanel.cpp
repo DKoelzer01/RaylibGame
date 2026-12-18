@@ -3,6 +3,10 @@
 #include "gameui.h"
 #include <vector>
 
+#include "imgui.h"
+#include <raylib.h>
+#include <algorithm>
+
 // The panel keeps the trader record loaded once per process: the stock file never changes mid-game.
 static TraderRecord gRecord;
 static TraderTalk gTalk;
@@ -74,6 +78,64 @@ int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
+void TraderPanel_Draw() {
+    if (!gOpen) return;
+
+    const float s = GameUI_HudScale(); // (#3212) HUD's size scale, not the menus'
+    const ImGuiIO& io = ImGui::GetIO();
+
+    ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("##traderpanel", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
+
+    // History child: all display lines, wrapped.
+    const float h = std::min(320.0f * s, io.DisplaySize.y * 0.5f);
+    ImGui::BeginChild("##tphistory", ImVec2(0.0f, h), true);
+    for (const auto& line : gLines) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    // Scroll to the bottom when a new line arrived (gFocus set on the first open frame or a new line).
+    const bool firstFrame = gFocus;
+    if (gFocus) {
+        ImGui::SetScrollHereY(1.0f);
+        gFocus = false;
+    }
+    ImGui::EndChild();
+
+    // Streaming line: partial speech while the trader is responding.
+    const std::string streaming = TraderPanel_TestStreaming();
+    if (!streaming.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(streaming.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    // Status line under the history.
+    if (!gStatus.empty()) {
+        ImGui::TextDisabled("%s", gStatus.c_str());
+    }
+
+    // Focus the input on the first open frame.
+    if (firstFrame) {
+        ImGui::SetKeyboardFocusHere();
+    }
+
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::InputText("##tpinput", gInput, sizeof(gInput), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        Send(gInput);
+    }
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        TraderPanel_Close();
+    }
+
+    ImGui::End();
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
@@ -115,5 +177,37 @@ TEST(TraderPanel, CloseResets) {
     TraderPanel_Close();
     EXPECT_FALSE(TraderPanel_IsOpen());
     EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+}
+
+TEST(TraderPanel, EscapeClosesPanel) {
+    // Headless ImGui context (same pattern as gameui.cpp:2870-2903).
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    ASSERT_TRUE(TraderPanel_IsOpen());
+
+    // One frame with Escape pressed.
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    ImGui::NewFrame();
+    TraderPanel_Draw();
+    ImGui::Render();
+
+    EXPECT_FALSE(TraderPanel_IsOpen());
+
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
 }
 #endif
