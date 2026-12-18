@@ -3,6 +3,7 @@
 #include "utils/logger.h"
 #include "profiler.h"
 #include "envflag.h"
+#include "inflate_safe.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -1488,12 +1489,10 @@ bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
         if (cs == 0) { if (rl != 0) return false; continue; }
         std::vector<unsigned char> buf(cs);
         if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
-        int got = 0;
-        unsigned char* d = DecompressData(buf.data(), cs, &got);
-        const bool good = d && got == rl;
-        if (good) memcpy(out.data() + at, d, (size_t)rl);
-        if (d) MemFree(d);
-        if (!good) return false;
+        std::vector<unsigned char> piece;
+        const int got = InflateChecked(buf.data(), cs, rl, piece); // #3550: cap at rl; a 0-byte result is rejected, not double-freed
+        if (got != rl) return false;
+        memcpy(out.data() + at, piece.data(), (size_t)rl);
         at += (size_t)rl;
     }
     return at == total;
@@ -1642,11 +1641,10 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
             if (!ok || cs == 0) continue;
             std::vector<unsigned char> buf(cs);
             ok = fread(buf.data(), 1, cs, f) == (size_t)cs;
-            int got = 0;
-            unsigned char* d = ok ? DecompressData(buf.data(), cs, &got) : nullptr;
-            ok = ok && d && got == rl;
-            if (ok) memcpy(fl.data() + at, d, (size_t)rl);
-            if (d) MemFree(d);
+            std::vector<unsigned char> piece;
+            const int got = ok ? InflateChecked(buf.data(), cs, rl, piece) : -1; // #3550
+            ok = ok && got == rl;
+            if (ok) memcpy(fl.data() + at, piece.data(), (size_t)rl);
             at += (size_t)rl;
         }
         int nfill = 0;
@@ -1682,10 +1680,9 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         for (size_t k = 0; k < comp.size(); ++k) {
             pool.emplace_back([&, k, at] {
                 if (rawLen[k] == 0) return;
-                int got = 0;
-                unsigned char* d = DecompressData(comp[k].data(), (int)comp[k].size(), &got);
-                if (!d || got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, d, (size_t)got);
-                if (d) MemFree(d);
+                std::vector<unsigned char> piece;
+                const int got = InflateChecked(comp[k].data(), (int)comp[k].size(), rawLen[k], piece); // #3550
+                if (got != rawLen[k]) good = false; else memcpy(rawBuf.data() + at, piece.data(), (size_t)got);
             });
             at += (size_t)rawLen[k];
         }
@@ -1972,6 +1969,27 @@ TEST(DetMath, TrigCloseToLibmAndTheSameBitsEverywhere) {
     EXPECT_EQ(h, 0x5ebe982caa1a1756ull) << std::hex << "the bits differ from the other platforms': got 0x" << h;
 }
 
+// #3550: a damaged cache stream is rejected, not crashed on: a stream inflating to 0 bytes makes raylib
+// return an already-freed pointer, which ReadPieces used to MemFree (double free, abort).
+TEST(ErosionCache, ReadPiecesRejectsADamagedStream) {
+    const std::string path = "readpieces_damaged_3550.tmp";
+    {
+        FILE* f = fopen(path.c_str(), "wb");
+        ASSERT_TRUE(f != nullptr);
+        const int rl = 512, cs = 1;
+        fwrite(&rl, sizeof(int), 1, f); fwrite(&cs, sizeof(int), 1, f);
+        const unsigned char bad[1] = { 0x07 }; // BFINAL=1, BTYPE=11: inflates to 0 bytes (#3550)
+        fwrite(bad, 1, 1, f);
+        fclose(f);
+    }
+    FILE* f = fopen(path.c_str(), "rb");
+    ASSERT_TRUE(f != nullptr);
+    std::vector<unsigned char> out;
+    EXPECT_FALSE(ReadPieces(f, out, 512));
+    fclose(f);
+    std::remove(path.c_str());
+}
+
 // #1989: the bake fields the biome reads. A small planet (3 km) bakes in moments: every field in its range, filled cells
 // wet, the bake cut somewhere, and a cache round trip giving the same hash and the same fields bit for bit.
 TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
@@ -2121,6 +2139,34 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
         EXPECT_LT(PlanetErosion::valleyDetail(1.05f * 60.0f + 23.0f, 60.0f, s40), 0.6f);
         EXPECT_EQ(PlanetErosion::valleyDetail(175.0f, 60.0f, s40), 1.0f);
     }
+}
+
+// ---- Fuzz (#3526): a damaged run of deflated pieces (the erosion and river caches) is refused ----
+// DISABLED until #3550 is fixed (raylib's DecompressData crashes on a damaged stream: SIGSEGV in sinfl_decompress within
+// the first 2,000 inputs of seed 35267; and a piece's size from the file is allocated before it is read).
+#include "fuzz_util.h"
+TEST(FuzzSaves, DISABLED_ErosionPieces_3550) {
+    const std::string dir = UnitTest::ScratchDir();
+    std::vector<unsigned char> raw(40000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));
+    std::string seedBytes;
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "wb"); ASSERT_NE(f, nullptr); WritePieces(f, raw); fclose(f); }
+    if (FILE* f = fopen((dir + "/seed.bin").c_str(), "rb")) { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) seedBytes.append(buf, n); fclose(f); }
+    { FILE* f = fopen((dir + "/seed.bin").c_str(), "rb"); std::vector<unsigned char> back; EXPECT_TRUE(ReadPieces(f, back, raw.size())); EXPECT_EQ(back, raw); fclose(f); }
+    Fuzz::RunFile("ReadPieces", dir, 2000, 35267, (size_t)64 << 20,
+        [&](std::mt19937& rng) {
+            std::vector<uint8_t> v(seedBytes.begin(), seedBytes.end());
+            v = Fuzz::MutateBytes(v, rng);
+            if (rng() % 4 == 0 && v.size() >= 8) { const uint32_t big[] = { 0x7FFFFFFFu, 0x40000000u, 0x10000000u }; const uint32_t x = big[rng() % 3]; memcpy(&v[(rng() & 1) ? 0 : 4], &x, 4); }
+            return std::string(v.begin(), v.end());
+        },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "rb");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            std::vector<unsigned char> out;
+            ReadPieces(f, out, raw.size());
+        });
 }
 
 // #3677: the bake's filled levels. An independent priority flood over the stored heights agrees with every filled cell

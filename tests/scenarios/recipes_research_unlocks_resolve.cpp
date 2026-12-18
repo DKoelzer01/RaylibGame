@@ -12,8 +12,7 @@
 
 namespace {
 
-const std::set<std::string> kKnownGaps = { "blasting_charge", "copper_cable", "detonator", "dynamite", "gunpowder",
-    "overclocker", "steel_shield", "sulfuric_acid", "tnt_charge" };
+const std::set<std::string> kKnownGaps = {};
 
 // The file's lines, '\r' stripped, blank and '#' comment lines skipped.
 std::vector<std::string> Lines(const char* path) {

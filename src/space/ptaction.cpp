@@ -125,6 +125,12 @@ static float PtAct_WaterLevel(const PlanetField& field, const Vector3& d) {
 static std::string PtAct_GotoUnknown(const std::string& item) {
     return "goto cannot travel to " + item + ": valid targets are tree, bush, stone, home, machine, spot, water, clay";
 }
+// (#3219) "stone" means two things: goto stone walks to a loose stone to pick up (LMB), while
+// mine stone <n> digs rock. The goto texts say which one they meant.
+static std::string PtAct_GotoStoneNote(const std::string& a) {
+    if (a != "stone") return "";
+    return " (loose stone to pick up with LMB; dig rock with mine stone <n>)";
+}
 // These items are searched with the shallow DigClay rings (a surface skin), not the 10-90 m FindOre grid.
 static bool PtAct_ShallowSearch(const std::string& item) { return item == "clay" || item == "dirt"; }
 // Item name -> VoxelMaterial enum values (voxel.h:79-81: Rock=0 Regolith=1 Ice=2 Ore=3 Sand=4
@@ -891,7 +897,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = PtAct_GotoUnknown(gAct.a); return true;
             }
             const double dist = (target - pl).length();
-            if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a; return true; }
+            if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a + PtAct_GotoStoneNote(gAct.a); return true; }
             gTravelTarget = target; gTravelDist = dist;
             gWaitLeft = PtAct_TravelSeconds(dist, player.walkSpeed);
             gGotoPhase = 1;
@@ -910,7 +916,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             gMetres += gTravelDist;
             gGotoPhase = 0;
             gDone = true; gScenarioInput = false; gFakeHeld = 0;
-            out.ok = true; out.text = "goto " + gAct.a + ": travel charged " + std::to_string(gTravelDist) + " m";
+            out.ok = true; out.text = "goto " + gAct.a + ": travel charged " + std::to_string(gTravelDist) + " m" + PtAct_GotoStoneNote(gAct.a);
             return true;
         }
         return false;
@@ -1322,6 +1328,13 @@ TEST(PtAct, CraftedComposedCount) {
 TEST(PtAct, GotoUnknownTarget) {
     EXPECT_EQ(PtAct_GotoUnknown("lava"),
               "goto cannot travel to lava: valid targets are tree, bush, stone, home, machine, spot, water, clay");
+}
+
+TEST(PtAct, GotoStoneNoteDisambiguates) {
+    EXPECT_NE(PtAct_GotoStoneNote("stone").find("loose stone"), std::string::npos);
+    EXPECT_NE(PtAct_GotoStoneNote("stone").find("mine stone"), std::string::npos);
+    EXPECT_EQ(PtAct_GotoStoneNote("tree"), "");
+    EXPECT_EQ(PtAct_GotoStoneNote("clay"), "");
 }
 
 TEST(PtAct, GotoWaterLevelMoon) {

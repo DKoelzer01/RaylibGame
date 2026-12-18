@@ -84,6 +84,7 @@ namespace {
     int last = -1, current = -1, pieceEmitter = -1, dangerEmitter = -1;
     double startedAt = 0.0, endsAt = 0.0;
     float pieceVol = 0.0f, danger = 0.0f, dangerTarget = 0.0f;
+    float combatDanger = 0.0f;
     double lastSting = -1e9;
     std::string lastStingName;
     std::unordered_set<int> biomesSeen;
@@ -163,7 +164,7 @@ void Music_Reset() {
     nextAt = -1.0;
     biomesSeen.clear();
     wentUnder = false;
-    danger = dangerTarget = 0.0f;
+    danger = dangerTarget = combatDanger = 0.0f;
 }
 
 void Music_Event(MusicEvent e) {
@@ -173,6 +174,13 @@ void Music_Event(MusicEvent e) {
 }
 
 void Music_SetDanger(float level) { dangerTarget = std::max(dangerTarget, std::clamp(level, 0.0f, 1.0f)); }
+
+float Music_CombatStep(float danger, float amount, float dt) {
+    return std::clamp(danger + amount / MusicTune::kHitFullDanger - dt / MusicTune::kCombatDecaySeconds, 0.0f, 1.0f);
+}
+void Music_NoteDamage(float amount) { combatDanger = std::clamp(combatDanger + amount / MusicTune::kHitFullDanger, 0.0f, 1.0f); }
+float Music_CombatDanger() { return combatDanger; }
+float Music_DangerTarget() { return dangerTarget; }
 
 void Music_PlayNow() { if (Audio_V2()) { if (!loaded) Load(); Start(GetTime()); } }
 
@@ -196,6 +204,8 @@ void Music_Update(Scene& world, float dt) {
     if (dom >= 0 && !biomesSeen.count(dom)) { if (!biomesSeen.empty()) Music_Event(MusicEvent::Discovery); biomesSeen.insert(dom); }
     if (!wentUnder && in.heightAboveGround < -10.0f) { wentUnder = true; Music_Event(MusicEvent::Discovery); }
     // Danger: what was set this frame, gliding (in over a second, out over four); it pushes a calm piece out.
+    combatDanger = Music_CombatStep(combatDanger, 0.0f, dt); // combat danger decays after the last hit (#4294)
+    Music_SetDanger(combatDanger); // hits raise the layer through the same max as creature threat: never lower it
     const float rate = dangerTarget > danger ? dt / 1.0f : dt / 4.0f;
     danger += std::clamp(dangerTarget - danger, -rate, rate);
     dangerTarget = 0.0f;
@@ -267,5 +277,34 @@ TEST(Music, StatusShowsTheLastSting) {
     EXPECT_NE(s.find("sting music_discovery (5 s ago)"), std::string::npos);
     EXPECT_LT(s.size(), sizeof status);
     lastStingName = savedName; lastSting = savedT;
+}
+
+TEST(Music, CombatDangerMapping) {
+    EXPECT_FLOAT_EQ(Music_CombatStep(0.0f, 20.0f, 0.0f), 1.0f);
+    EXPECT_FLOAT_EQ(Music_CombatStep(0.0f, 10.0f, 0.0f), 0.5f);
+    EXPECT_FLOAT_EQ(Music_CombatStep(0.5f, 40.0f, 0.0f), 1.0f);
+    EXPECT_FLOAT_EQ(Music_CombatStep(0.2f, -10.0f, 0.0f), 0.0f);
+    EXPECT_FLOAT_EQ(Music_CombatStep(1.0f, 0.0f, 5.0f), 0.5f);
+    EXPECT_FLOAT_EQ(Music_CombatStep(0.4f, 0.0f, 10.0f), 0.0f);
+    Music_Reset();
+    Music_NoteDamage(10.0f);
+    EXPECT_FLOAT_EQ(Music_CombatDanger(), 0.5f);
+    Music_NoteDamage(30.0f);
+    EXPECT_FLOAT_EQ(Music_CombatDanger(), 1.0f);
+    Music_Reset();
+    EXPECT_FLOAT_EQ(Music_CombatDanger(), 0.0f);
+}
+
+TEST(Music, CombatDangerTakesTheMaxWithCreatureThreat) {
+    Music_Reset();
+    Music_SetDanger(0.8f);                 // a creature threat this frame
+    Music_NoteDamage(4.0f);                // combat danger 0.2
+    Music_SetDanger(Music_CombatDanger()); // what Music_Update feeds
+    EXPECT_FLOAT_EQ(Music_DangerTarget(), 0.8f);
+    Music_Reset();
+    Music_SetDanger(0.3f);
+    Music_NoteDamage(20.0f);
+    Music_SetDanger(Music_CombatDanger());
+    EXPECT_FLOAT_EQ(Music_DangerTarget(), 1.0f);
 }
 #endif
