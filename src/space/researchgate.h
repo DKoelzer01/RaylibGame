@@ -87,6 +87,9 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines = nu
 // (#1271 L6b-2) A working build happened (lab_node: a lab on a steam engine's shaft completed a node; rocket_on_pad): every
 // milestone line of tiers 3-7 with that build is marked done.
 void ResearchGate_MarkBuild(const std::string& what);
+// (#3782) A civ milestone happened: every line of tiers 1-8 whose option matches the kind, its what, a count at least
+// count and a window at least days is marked done (the settled defaults: no what, no counts).
+void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "", int count = 0, int days = 0);
 // (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
 // tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
 void ResearchGate_MarkFind(const std::string& what);
