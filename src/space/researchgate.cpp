@@ -11,6 +11,7 @@
 #include "survival.h"
 #include "recipebook.h"
 #include "disassembly.h"
+#include "civmilestones.h"
 #include <algorithm>
 
 #include <cstdio>
@@ -107,6 +108,7 @@ void ResearchGate_Update() {
     if (next - now > 1.0) next = now;
     if (now < next) return;
     next = now + 0.5;
+    CivMilestones_Update(now);
     static double nextThroughput = 0.0;
     if (now >= nextThroughput || nextThroughput - now > 20.0) { nextThroughput = now + 10.0; if (ResearchGate_On()) CheckThroughput(); } // (#1271 L6b-2)
     std::vector<std::string> locked;
