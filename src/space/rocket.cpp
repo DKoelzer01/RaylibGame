@@ -928,7 +928,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
                 if (alt < 2000.0) ok = false; // close to any ground
             }
         }
-        if (!ok) { warpLevel = 0; GameUI_Toast("Time warp off"); }
+        if (!ok) { TraceLog(LOG_WARNING, "DBGWARP drop state=%d throttle=%f body=%s alt=%f vehicle=%d", (int)state, throttle, FlightBody(world) ? FlightBody(world)->name.c_str() : "none", FlightBody(world) ? (com - FlightBody(world)->worldPos).length() - FlightBody(world)->radius * FlightBody(world)->scale : -1.0, FlightBody(world) ? (int)FlightBody(world)->vehicle : -1); warpLevel = 0; GameUI_Toast("Time warp off"); }
     }
     if (state != RocketState::Flying) interpValid = false;
 }
