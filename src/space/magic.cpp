@@ -117,7 +117,7 @@ ManaEnv Magic_EnvAt(Scene& world, Vector3 dir, float depth) {
     env.biome = (int)pf->biomeAt(dir, elev);
     const float sunUp = Vector3DotProduct(Vector3Normalize(world.sunDirection), p->dirToWorld(dir));
     env.night = std::clamp(-4.0f * sunUp, 0.0f, 1.0f);
-    const WeatherState w = Weather_At(world, dir, WorldTime());
+    WeatherState w = Weather_At(world, dir, WorldTime()); Weather_ApplyRitual(w); // (#1259) the called weather, as Weather_Update's here sees it
     env.wind = Vector3Length(w.wind);
     env.storm = w.kind == WeatherKind::Storm ? 1.0f : 0.0f;
     return env;
