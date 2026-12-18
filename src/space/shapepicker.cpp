@@ -14,6 +14,11 @@ std::vector<int> recent;
 char search[64] = { 0 };
 Cat category = Cat::All;
 
+bool open = false;   // the panel is showing (a quick view while the key is held, or pinned open)
+bool pinned = false; // the panel stays open after the key is released
+float heldSec = 0.0f; // seconds the ShapePicker key has been held this press (s)
+bool wasHeld = false; // the key was held on the previous frame: detects press and release edges
+
 bool ContainsCaseInsensitive(const char* name, const char* needle) {
     if (!*needle) return true;
     // Prefix match with word boundary: name starts with needle followed by non-alnum or end.
@@ -63,6 +68,46 @@ void Reset() {
     recent.clear();
     search[0] = 0;
     category = Cat::All;
+    open = false;
+    pinned = false;
+    heldSec = 0.0f;
+    wasHeld = false;
+}
+
+bool IsOpen() { return open; }
+bool IsPinned() { return pinned; }
+
+void Frame(const PlayerInput& in, bool buildActive, float dt) {
+    if (!buildActive) {
+        // Build mode went away (menu, dead, loading): the panel cannot stay up.
+        open = false;
+        pinned = false;
+    } else {
+        const bool held = in.down(Act::ShapePicker);
+        if (held && !wasHeld) {
+            // First frame of a new press: start from a clean view of every shape.
+            SetSearch("");
+            SetCategory(Cat::All);
+        }
+        if (held) {
+            open = true; // the quick view while held; stays open when pinned
+            heldSec += dt;
+        } else if (wasHeld) { // release edge
+            if (heldSec < 0.3f) { // quick tap (under 0.3 s): pin it, or unpin what a tap pinned
+                if (pinned) {
+                    pinned = false;
+                    open = false;
+                } else {
+                    pinned = true;
+                }
+            } else {
+                open = false; // release after a hold closes
+                pinned = false;
+            }
+            heldSec = 0.0f;
+        }
+        wasHeld = held;
+    }
 }
 
 void SetCategory(Cat c) { category = c; }
@@ -170,5 +215,21 @@ TEST(ShapePickerLogic, FavouriteTogglesAndShowsInItsCategory) {
     EXPECT_EQ(Visible(), (std::vector<int>{3}));
     EXPECT_FALSE(ToggleFavourite(3));
     EXPECT_EQ(Visible(), (std::vector<int>{}));
+}
+
+TEST(ShapePickerState, TapPinsLongHoldCloses) {
+    Reset();
+    PlayerInput in; in.hold(Act::ShapePicker);
+    Frame(in, true, 0.05f); Frame(PlayerInput(), true, 0.05f); // quick tap
+    EXPECT_TRUE(IsOpen()); EXPECT_TRUE(IsPinned());
+    Frame(in, true, 0.05f); Frame(PlayerInput(), true, 0.05f); // second tap unpins
+    EXPECT_FALSE(IsOpen()); EXPECT_FALSE(IsPinned());
+    PlayerInput in3; in3.hold(Act::ShapePicker);
+    Frame(in3, true, 0.5f); Frame(PlayerInput(), true, 0.5f); // hold >= 0.3 s: release closes
+    EXPECT_FALSE(IsOpen());
+    Frame(in3, true, 0.5f); // still held: the quick view is open
+    EXPECT_TRUE(IsOpen());
+    Frame(PlayerInput(), false, 0.0f); // build mode off closes it
+    EXPECT_FALSE(IsOpen());
 }
 #endif
