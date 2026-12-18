@@ -1713,3 +1713,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   rules and the 12-13 seam gates still bind the coarse layer unchanged.
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
+
+## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
+- Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
+  #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
+- #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
+  values stay GUESS for tuning.
