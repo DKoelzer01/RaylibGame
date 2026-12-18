@@ -222,6 +222,26 @@ std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwo
     return nw;
 }
 
+// Decision 1: whole world fill units per tick -> credited ml and kept remainder.
+int64_t PipeTankNet_IntakeCreditMl(int64_t units) {
+    if (units <= 0) return 0;
+    return units * kPipeTankCellUnitMl / kPipeTankFillUnitsPerCell;
+}
+
+int64_t PipeTankNet_IntakeRemainder(int64_t units) {
+    if (units <= 0) {
+        // % on negative int64_t is implementation-defined (C++17); stay deterministic.
+        return 0;
+    }
+    return units * kPipeTankCellUnitMl % kPipeTankFillUnitsPerCell;
+}
+
+// Decision 2: whole units an outlet can pour = floor((amount * 255 + residue) / 15625); the caller bounds it by
+// the outlet's free capacity. Pure.
+int64_t PipeTankNet_PourUnits(const PipeTank& tank, int64_t residue) {
+    return (tank.amount * kPipeTankFillUnitsPerCell + residue) / kPipeTankCellUnitMl;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -486,6 +506,34 @@ TEST(PipeTankNet, RebuildReportsRefusedMixedJoin) {
 
     EXPECT_EQ(refused2, 0);
     EXPECT_EQ(rebuilt2[0].tank.amount, 3000);
+}
+
+TEST(PipeTankNet, IntakeConvertIsPureInteger) {
+    EXPECT_EQ(PipeTankNet_IntakeCreditMl(255), 15625);
+    EXPECT_EQ(PipeTankNet_IntakeRemainder(255), 0);
+    EXPECT_EQ(PipeTankNet_IntakeCreditMl(1), 61);
+    EXPECT_EQ(PipeTankNet_IntakeRemainder(1), 70);
+    EXPECT_EQ(PipeTankNet_IntakeCreditMl(0), 0);
+    EXPECT_EQ(PipeTankNet_IntakeRemainder(0), 0);
+    EXPECT_EQ(PipeTankNet_IntakeCreditMl(-5), 0);
+    for (int64_t u : {1, 7, 254, 255, 1000}) {
+        EXPECT_EQ(PipeTankNet_IntakeCreditMl(u) * kPipeTankFillUnitsPerCell + PipeTankNet_IntakeRemainder(u),
+                  u * kPipeTankCellUnitMl);
+    }
+}
+
+TEST(PipeTankNet, PourUnitsFloorFormula) {
+    PipeTank t;
+    t.amount = 1000;
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 0), 16);
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 125), 16);
+    t.amount = 61;
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 70), 1);
+    t.amount = 0;
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 0), 0);
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 15624), 0);
+    t.amount = 20000;
+    EXPECT_EQ(PipeTankNet_PourUnits(t, 0), 326);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

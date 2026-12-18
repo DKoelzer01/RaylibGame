@@ -29,6 +29,19 @@ std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& ru
 // PipeTank_MixOk(net.fluid, fluid); false refuses the placement joining `fluid` into this network
 bool PipeTankNet_JoinOk(const PipeTank& net, int fluid);
 
+// World fill units <-> network ml (#3682, Water lane decision 1): a whole cell holds 255 fill units and, at the
+// default 0.25 m cell, 15625 ml. Pure integer; the per-network residue keeps the remainder (1/255 ml units).
+constexpr int64_t kPipeTankFillUnitsPerCell = 255;
+constexpr int64_t kPipeTankCellUnitMl = 15625;
+
+// Decision 1: whole world fill units per tick -> credited ml and kept remainder.
+int64_t PipeTankNet_IntakeCreditMl(int64_t units);   // units * kPipeTankCellUnitMl / kPipeTankFillUnitsPerCell
+int64_t PipeTankNet_IntakeRemainder(int64_t units);  // units * kPipeTankCellUnitMl % kPipeTankFillUnitsPerCell
+
+// Decision 2: whole units an outlet can pour = floor((amount * 255 + residue) / 15625); the caller bounds it by
+// the outlet's free capacity. Pure.
+int64_t PipeTankNet_PourUnits(const PipeTank& tank, int64_t residue);
+
 // Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
 // spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
 // recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries
