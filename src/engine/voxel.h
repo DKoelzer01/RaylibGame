@@ -220,6 +220,7 @@ public:
     void setSandbox();
     unsigned int foliageSeed = 0; // the tree system's seed (TreeCanopy matches its forests)
     unsigned int oreSeed = 0;     // ore deposits (oreKind)
+    std::vector<std::string> bodyResources; // (#1276) the body's world-file resources items; a moon places only ores whose item is listed
     SimplexNoise continents, ridges, hills, valleys, detail, cavesA, cavesB, veins, climate, caverns, ravines, ravineMask, streams, rocks, rockMask, rugged, cliffs, warp3, tempNoise, moistNoise, biomeJitter, caveMouths;
     SimplexNoise variantNoise;      // biome variants (#1977): not in gpuNoiseParams (CPU only so far)
     float variantQ[65] = {};        // ...its quantiles over the sphere (variantU maps through them to an even 0..1)
@@ -261,6 +262,7 @@ public:
     static int OreKindCount();                  // (#1466) the kinds in ores.txt
     static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
+    int moonOreKind(Vector3 p, float depth) const; // (#1276) shallow pockets on a moon of the ores its world file lists
     int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
     // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
     // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
