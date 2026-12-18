@@ -11,8 +11,10 @@
 #include "survival.h"
 #include "recipebook.h"
 #include "disassembly.h"
+#include "skills.h"
 #include <algorithm>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -347,8 +349,9 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines) {
         if (s.milestoneDone.count({ tier, l })) continue;
         const MilestoneLine& line = m->lines[l];
         for (const MilestoneOption& o : line.options) {
-            if (o.kind == "deliver" && o.count > 0 && inv.count(o.what) >= o.count) {
-                inv.remove(o.what, o.count);
+            const int need = std::max(1, (int)std::lround(o.count * (double)WorldLengthFactor())); // (#4284) the preset scales the delivery
+            if (o.kind == "deliver" && o.count > 0 && inv.count(o.what) >= need) {
+                inv.remove(o.what, need);
                 Mark(s, tier, l, line.text.empty() ? ResearchGate_LineLabel(line) : line.text, doneLines); ++done; break;
             }
             if (o.kind == "find") { // its sample, or (the finds step is to come) a ruin's schematic standing in
@@ -914,6 +917,38 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
     QuestBook_Select(nullptr);
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#4284) The world length preset scales a milestone's delivery cost.
+TEST(ResearchGate, LengthPresetScalesMilestoneDelivery) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n    milestone | deliver copper_ingot 20 | a deliver\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(1);
+    inventory.clear();
+    World_SetLength(WorldLength::Long); // (need 30: the table's 20 scaled by 1.5)
+    inventory.add("copper_ingot", 29);
+    EXPECT_EQ(ResearchGate_HandIn(), 0) << "one short pays nothing";
+    inventory.add("copper_ingot", 1);
+    EXPECT_EQ(ResearchGate_HandIn(), 1) << "the last ingot completes it";
+    EXPECT_EQ(inventory.count("copper_ingot"), 0) << "all 30 left the inventory";
+    Research_Team(7).milestoneDone.clear();
+    inventory.clear();
+    World_SetLength(WorldLength::Short); // (need 12: the table's 20 scaled by 0.6)
+    inventory.add("copper_ingot", 11);
+    EXPECT_EQ(ResearchGate_HandIn(), 0) << "one short pays nothing";
+    inventory.add("copper_ingot", 1);
+    EXPECT_EQ(ResearchGate_HandIn(), 1) << "the last ingot completes it";
+    EXPECT_EQ(inventory.count("copper_ingot"), 0) << "all 12 left the inventory";
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+    inventory.clear();
+    World_SetLength(WorldLength::Normal);
 }
 
 // (#3907) The overload consumes the given inventory, not the local one, and returns the completed lines instead of toasting them.
