@@ -5,12 +5,12 @@
 #include <limits>
 
 const char* AudioBus_Name(AudioBus b) {
-    static const char* kNames[] = { "Master", "Effects", "Creatures", "Machines", "Ambience", "Music", "UI" };
+    static const char* kNames[] = { "Master", "Effects", "Creatures", "Machines", "Ambience", "Music", "UI", "Voice" };
     return (int)b < (int)AudioBus::Count ? kNames[(int)b] : "?";
 }
 
 const char* AudioBus_Key(AudioBus b) {
-    static const char* kKeys[] = { "master", "effects", "creatures", "machines", "ambience", "music", "ui" };
+    static const char* kKeys[] = { "master", "effects", "creatures", "machines", "ambience", "music", "ui", "voice" };
     return (int)b < (int)AudioBus::Count ? kKeys[(int)b] : "?";
 }
 
@@ -212,5 +212,15 @@ TEST(AudioMixer, AssetSlotFindsFilesInOrder) {
     touch("dig.wav");
     EXPECT_NE(AudioFindAsset(dir, "dig").find("dig.wav"), std::string::npos); // .wav first
     EXPECT_EQ(AudioFindAsset(dir, "build"), "");
+}
+
+TEST(AudioMixer, VoiceBus) {
+    EXPECT_STREQ(AudioBus_Name(AudioBus::Voice), "Voice");
+    EXPECT_STREQ(AudioBus_Key(AudioBus::Voice), "voice");
+    EXPECT_EQ((int)AudioBus::Count, 8);
+    AudioMixer m;
+    EXPECT_FALSE(m.ducks(AudioBus::Voice));
+    m.setBusVolume(AudioBus::Voice, 0.5f);
+    EXPECT_FLOAT_EQ(m.busVolume(AudioBus::Voice), 0.5f);
 }
 #endif
