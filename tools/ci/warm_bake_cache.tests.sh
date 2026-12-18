@@ -29,6 +29,7 @@ c2_root="$tmp/c2/root"
 c2_dest="$tmp/c2/dest"
 mkdir -p "$c2_root/slot1/run/saves"
 echo "erosion-data-1" > "$c2_root/slot1/run/saves/bench.sav.erosion"
+touch -d "2024-01-01 00:00:00" "$c2_root/slot1/run/saves/bench.sav.erosion"
 bash "$SCRIPT" "$c2_root" "$c2_dest" >/dev/null 2>&1 || {
   echo "case one-cache: expected exit 0"
   fail=1
@@ -99,6 +100,42 @@ if [ ! -f "$c5_dest/bench.sav.erosion" ]; then
   fail=1
 elif [ "$(cat "$c5_dest/bench.sav.erosion")" != "source-data" ]; then
   echo "case dest-older: dest was not replaced, got: $(cat "$c5_dest/bench.sav.erosion")"
+  fail=1
+fi
+
+# Case 8: fresh-source — source mtime is under 120 s old, so it is skipped.
+c8_root="$tmp/c8/root"
+c8_dest="$tmp/c8/dest"
+mkdir -p "$c8_root/slot1/run/saves"
+echo "fresh-data" > "$c8_root/slot1/run/saves/bench.sav.erosion"
+bash "$SCRIPT" "$c8_root" "$c8_dest" >/dev/null 2>&1 || {
+  echo "case fresh-source: expected exit 0"
+  fail=1
+}
+if [ -f "$c8_dest/bench.sav.erosion" ]; then
+  echo "case fresh-source: dest should not contain bench.sav.erosion (source is too fresh)"
+  fail=1
+fi
+
+# Case 9: atomic-copy — no temp file left in dest after successful copy.
+c9_root="$tmp/c9/root"
+c9_dest="$tmp/c9/dest"
+mkdir -p "$c9_root/slot1/run/saves" "$c9_dest"
+echo "source-data" > "$c9_root/slot1/run/saves/bench.sav.erosion"
+echo "dest-data-older" > "$c9_dest/bench.sav.erosion"
+touch -d "2025-06-01 12:00:00" "$c9_root/slot1/run/saves/bench.sav.erosion"
+touch -d "2024-01-01 00:00:00" "$c9_dest/bench.sav.erosion"
+bash "$SCRIPT" "$c9_root" "$c9_dest" >/dev/null 2>&1 || {
+  echo "case atomic-copy: expected exit 0"
+  fail=1
+}
+if [ "$(cat "$c9_dest/bench.sav.erosion")" != "source-data" ]; then
+  echo "case atomic-copy: dest content should be source-data, got: $(cat "$c9_dest/bench.sav.erosion")"
+  fail=1
+fi
+leftovers=$(ls -A "$c9_dest" | grep -v '^bench\.sav\.erosion$' || true)
+if [ -n "$leftovers" ]; then
+  echo "case atomic-copy: leftover files in dest: $leftovers"
   fail=1
 fi
 

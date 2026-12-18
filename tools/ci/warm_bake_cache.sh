@@ -9,6 +9,8 @@ dest="${2:?usage: warm_bake_cache.sh <ci-persist-root> <dest-saves-dir>}"
 src=""
 for f in "$root"/slot*/run/saves/bench.sav.erosion; do
   [ -f "$f" ] || continue
+  # A bake may still be writing it: skip sources whose mtime is under 120 s old.
+  if [ -n "$(find "$f" -newermt '-120 seconds' 2>/dev/null)" ]; then continue; fi
   if [ -z "$src" ] || [ "$f" -nt "$src" ]; then src="$f"; fi
 done
 mkdir -p "$dest"
@@ -17,4 +19,8 @@ dst="$dest/bench.sav.erosion"
 if [ -f "$dst" ] && [ ! "$src" -nt "$dst" ]; then
   echo "warm_bake_cache: $dst not older than $src: keeping"; exit 0
 fi
-cp -f "$src" "$dst" && echo "warm_bake_cache: copied $src -> $dst"
+tmp="$dst.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+cp -f "$src" "$tmp"
+mv -f "$tmp" "$dst"
+echo "warm_bake_cache: copied $src -> $dst"
