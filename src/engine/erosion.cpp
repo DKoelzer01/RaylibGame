@@ -750,6 +750,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     }
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
+    if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
     return h;
 }
 
@@ -1074,7 +1075,9 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     flow.clear(); filled.clear(); routeSeconds = 0.0f;
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash grids: coarse %016llx fine %016llx, %d ponds\n", (unsigned long long)HashBits(coarse), (unsigned long long)HashBits(fine), (int)pondList.size());
     if (fe > 0 && !BakeRiversOld()) routeFinal(T); // #547: drainage and channels on the final terrain
-    if (hasFlow()) computeCliffBands(strata, T); // #2527: the cliff band reads the routed terrain (heights unchanged)
+    if (hasFlow()) { // #2527: the cliff band reads the routed terrain (heights unchanged); RAYLIBGAME_CLIFF_FIELD=0 skips it (its own cache, the key above)
+        if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); !e || e[0] != '0') computeCliffBands(strata, T);
+    }
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
     if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
@@ -2136,6 +2139,31 @@ TEST(ErosionBake, CliffBandCacheRoundTrip) {
         ASSERT_EQ((int)q.bed, (int)r.bed);
         ASSERT_EQ((int)q.strength, (int)r.strength);
     }
+}
+
+TEST(ErosionBake, CliffBandSwitchOffBakesItsOwnCache) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    auto strata = [](Vector3, float) { StrataColumn c; c.hardShare = 255; return c; };
+    auto height = [](Vector3 d, float) {
+        return 80.0f + 60.0f * d.y * d.y + 30.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) - 45.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b;
+    b.build(height, R, 5u, p, 2, strata);
+    ASSERT_TRUE(b.ready());
+    ASSERT_TRUE(b.hasFlow());
+    bool marked = false;
+    for (int g = 0; g < b.flowCells(); ++g) marked |= b.bandAt(b.flowDir(g)).strength > 0;
+    ASSERT_TRUE(marked) << "no band marked: the switch test proves nothing";
+    ASSERT_EQ(setenv("RAYLIBGAME_CLIFF_FIELD", "0", 1), 0);
+    const uint64_t keyOff = ErosionParamsKey(p);
+    PlanetErosion c;
+    c.build(height, R, 5u, p, 2, strata);
+    unsetenv("RAYLIBGAME_CLIFF_FIELD");
+    ASSERT_TRUE(c.ready());
+    for (int g = 0; g < c.flowCells(); ++g) ASSERT_EQ((int)c.bandAt(c.flowDir(g)).strength, 0) << "the pass ran with the switch off";
+    EXPECT_NE(keyOff, ErosionParamsKey(p)) << "the switch off must mix into the params key (its own cache)";
 }
 
 TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
