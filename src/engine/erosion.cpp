@@ -2156,11 +2156,19 @@ TEST(ErosionBake, CliffBandSwitchOffBakesItsOwnCache) {
     bool marked = false;
     for (int g = 0; g < b.flowCells(); ++g) marked |= b.bandAt(b.flowDir(g)).strength > 0;
     ASSERT_TRUE(marked) << "no band marked: the switch test proves nothing";
-    ASSERT_EQ(setenv("RAYLIBGAME_CLIFF_FIELD", "0", 1), 0);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CLIFF_FIELD", "0");
+#else
+    setenv("RAYLIBGAME_CLIFF_FIELD", "0", 1);
+#endif
     const uint64_t keyOff = ErosionParamsKey(p);
     PlanetErosion c;
     c.build(height, R, 5u, p, 2, strata);
+#ifdef _WIN32
+    _putenv("RAYLIBGAME_CLIFF_FIELD=");
+#else
     unsetenv("RAYLIBGAME_CLIFF_FIELD");
+#endif
     ASSERT_TRUE(c.ready());
     for (int g = 0; g < c.flowCells(); ++g) ASSERT_EQ((int)c.bandAt(c.flowDir(g)).strength, 0) << "the pass ran with the switch off";
     EXPECT_NE(keyOff, ErosionParamsKey(p)) << "the switch off must mix into the params key (its own cache)";
