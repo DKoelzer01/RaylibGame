@@ -96,16 +96,18 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
     const double now = SimTime();
     const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
-    // (#3688) a tap within kRepeatTapWindow of the previous one degrades the next parry window (anti-spam).
+    // (#3688) a tap within kRepeatTapWindow of the previous one degrades the next parry window (anti-spam). A tap
+    // inside the previous window cannot start a new one: it is a miss, not a raise (below).
     if (held && !sv.rmbHeld) { sv.parrySpam = (now - sv.lastParryTapAt <= kRepeatTapWindow) ? sv.parrySpam + 1 : 0; sv.lastParryTapAt = now; }
     if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(offHandId); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = (IsTowerShield(offHandId) ? 0.0f : sh.parryWindow) * ParryTapScale(sv.parrySpam); sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
-    // the block. After each tap a short recovery before the next can parry (no spamming the window).
+    // the block. After each tap a short recovery before the next can parry (no spamming the window). A tap inside the
+    // previous tap's window does not open one (below): it is a repeat, and a repeat misses.
     // (#3688) a shield whose window is 0 (tower) cannot parry: the hold is a plain block.
     if (held && !sv.rmbHeld) {
         sv.rmbDownAt = now;
-        if (Combat4_On() && sv.shieldParryWindow > 0.0f && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
+        if (sv.parrySpam == 0 && Combat4_On() && sv.shieldParryWindow > 0.0f && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
             sv.parryStartedAt = now; sv.parryLanded = false;
             sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
             if (announceParry) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
@@ -113,8 +115,11 @@ void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std:
     }
     sv.rmbHeld = held;
     sv.parrying = Combat4_On() && !sv.parryLanded && !sv.dead && now - sv.parryStartedAt <= sv.shieldParryWindow + 1e-6;
+    // (#3688) A missed tap still blocks for a short grace after its window closed (GUESS, data), even once released.
+    const double tapClosedAt = sv.rmbDownAt + (double)sv.shieldParryWindow;
+    const bool missedTap = Combat4_On() && !sv.parryLanded && !sv.dead && MissedTap_GraceLeft(tapClosedAt, now, Defense_MissedTapGrace()) > 0.0;
     const bool wasBlocking = sv.blocking;
-    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6) && !Skills_Flag(skills, "no_block"); // (#3433) keystone drawback
+    sv.blocking = ((held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6)) || missedTap) && !Skills_Flag(skills, "no_block"); // (#3433) keystone drawback
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
     if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
@@ -1459,6 +1464,49 @@ TEST(Combat, ParryRepeatTap) { // each tap within 1 s degrades the window x0.6, 
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
     EXPECT_EQ(sv.parrySpam, 0);
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f, 1e-5f);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryMissedTapGrace) { // (#3688) a tap whose window closed unparried still blocks for the grace, released or not
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.parrying);
+    EXPECT_FALSE(sv.blocking);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false); // released: nothing parried it
+    EXPECT_FALSE(sv.blocking); // released inside the window: no block
+    gSimTick += 22; // +0.3667 s: past the 0.33 s window, inside the 0.15 s grace
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    EXPECT_TRUE(sv.blocking);
+    EXPECT_FALSE(sv.parrying);
+    gSimTick += 8; // +0.5 s in all: the grace passed
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    EXPECT_FALSE(sv.blocking);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryRepeatTapNoReset) { // (#3688) a tap inside the previous window degrades it and does not open a new one
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.parrying);
+    EXPECT_EQ(sv.parrySpam, 0);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false); // release
+    gSimTick += 50; // +0.833 s: inside the 1.0 s repeat window
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_EQ(sv.parrySpam, 1);
+    EXPECT_FALSE(sv.parrying); // the repeat did not restart the window
+    EXPECT_FALSE(sv.blocking);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    gSimTick += 65; // over 1.0 s from the last tap: the spam is spent
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_EQ(sv.parrySpam, 0);
+    EXPECT_TRUE(sv.parrying);
     EXPECT_NEAR(sv.shieldParryWindow, 0.33f, 1e-5f);
     gSimTick = saved;
 }
