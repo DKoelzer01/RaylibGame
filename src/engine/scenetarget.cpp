@@ -566,10 +566,7 @@ void main() {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_BLEND);
-        glBindTexture(GL_TEXTURE_2D, S.resolveTex); // sampled with filtering here (the composite fetches texels)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        pass(S.downProg, S.resolveTex, S.w, S.h, 0, true);
+        pass(S.downProg, S.resolveTex, S.w, S.h, 0, true); // (#3041) sampled with filtering: resolveTex is linear since Create
         for (int i = 1; i < State::kBloomLevels; ++i) pass(S.downProg, S.bloomTex[i - 1], S.bloomW[i - 1], S.bloomH[i - 1], i, false);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
@@ -615,8 +612,10 @@ void main() {
         GpuMemTag gm263_("scene target"); // VRAM accounting (#302)
         if (S.hdr) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
         else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        // Linear min/mag (#3041): the bloom down pass and the water SSR sample resolveTex with texture(); the composite
+        // and the exposure pass fetch texels, so filtering changes nothing for them. RunBloom no longer sets this per frame.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindTexture(GL_TEXTURE_2D, 0);
