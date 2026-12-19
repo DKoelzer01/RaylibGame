@@ -445,8 +445,8 @@ jobs:
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
     env:
-      # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
-      # a PR's run (the affected tier) skips them.
+      # (#1768, #1871) The slow report and twin steps (pose twins, world generation metrics) run in the full tier; a PR's
+      # run (the affected tier) skips them. The perf budgets are their own job, on a dispatch with perf only (#3568).
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
@@ -839,10 +839,10 @@ jobs:
             --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
           echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Perf budgets (report-only)
-        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against
-        # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
-        # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
-        # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
+        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against the GPU
+        # vendor's limits (tools/ci/perf_budgets.txt for NVIDIA, perf_budgets_<vendor>.txt otherwise). Report-only:
+        # continue-on-error stays until the user turns blocking on (then drop it and set PERF_BUDGETS_ENFORCE to 1: a miss
+        # over 20% fails the step, up to 20% only warns). Timing gates stay off.
         # (#2353, #3568) The job runs only on a dispatch with perf, so the step no longer checks the tier.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
@@ -851,8 +851,10 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           PERF_BUDGETS_ENFORCE: "0"
-          # (#3568) the limits file by GPU vendor (perf_budgets.sh): read from the game's "GPU: <vendor> / <renderer>" line
-          PERF_BUDGETS_GPU_LOG: ${{ env.RUN }}/perf-budget-1.log ${{ env.RUN }}/scenarios/budget1 ${{ env.RUN }}/prebake.log
+          # (#3568) The vendor (perf_budgets.sh): first the GL renderer each results.json records (the process that measured),
+          # then the game's "GPU: <vendor> / <renderer>" line (stderr, the lock log appended below) or "HEADLESS: EGL" line
+          # (stdout) in these logs, then PERF_BUDGETS_VENDOR from the runner's environment. Not known: nothing is judged.
+          PERF_BUDGETS_GPU_LOG: ${{ env.RUN }}/perf-budget-1.log ${{ env.RUN }}/prebake.log
         run: |
           set +e
           dirs=()

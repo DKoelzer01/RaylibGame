@@ -1,5 +1,6 @@
 # Perf budgets for an Intel GPU (#3568): the same format as perf_budgets.txt (`scene metric limit_ms`), picked by
-# tools/ci/perf_budgets.sh when the run's GPU vendor is Intel (the "GPU: <vendor> / <renderer>" log line).
+# tools/ci/perf_budgets.sh when the run's GPU vendor is Intel (the GL renderer results.json records, e.g. "Mesa Intel(R)
+# UHD Graphics 630 (CFL GT2)"; see the script's header for the order).
 #
 # UNCALIBRATED: no entries yet. The iGPU runner (Intel UHD 630, Mesa, EGL on a /dev/dri render node) is the "budget old
 # laptop" reference. Fill this in from the first on-demand perf run there (selfhosted.yml dispatched with perf): take
