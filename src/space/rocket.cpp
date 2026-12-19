@@ -936,7 +936,10 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     if (warpLevel > 0) {
         bool ok = state == RocketState::Flying && throttle <= 0.0f;
         if (ok) {
-            if (Planetoid* b = FlightBody(world)) {
+            // (#3504 follow-up) Altitude against Dominant (planet bodies only: station and rocket bodies are
+            // vehicles), not FlightBody: on the frame path near a station the frame body is the station, whose
+            // 6 m radius made alt ~14 m at 20 m distance and dropped warp beside the station.
+            if (Planetoid* b = Dominant(world, com)) {
                 const auto* pf = dynamic_cast<const PlanetField*>(b->field.get());
                 const double alt = (com - b->worldPos).length() - b->radius * b->scale;
                 if (pf && !pf->moon && alt < kAirTop) ok = false;
