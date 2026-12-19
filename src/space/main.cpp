@@ -111,6 +111,7 @@
 #include "laddertasks.h"
 #include "researchlabs.h"
 #include "events.h"
+#include "caravan.h"
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -454,6 +455,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
         Events_Reset();
+        Caravan_Reset(); // #3781 caravan visits
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
@@ -11629,10 +11631,13 @@ int main(int argc, char** argv)
                 else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
+            // (#3781) RMB beside a visiting caravan opens the barter (part 3 draws the trade UI)
+            if (!loading && gameInput && alive && !ship.piloted && !Interact_RmbConsumed() && Caravan_BarterAvailable() && PlayerInput_BindingPressed(Act::Secondary)) Caravan_RequestBarter();
             if (!loading) { PROFILE_SCOPE("gu: DungeonTraps_Update"); DungeonTraps_Update(world); } // dungeon traps (#719)
             if (!loading) { PROFILE_SCOPE("gu: CaveGas_Update"); CaveGas_Update(world); } // cave gas pockets (#1472)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
+            if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
