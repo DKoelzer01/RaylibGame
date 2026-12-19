@@ -68,6 +68,7 @@
 #include "telescope.h"
 #include "glcaps.h"
 #include "buildtool.h"
+#include "shapepicker.h" // (#3406) the build tool's shape picker panel
 #include "ruincache.h" // (#2072)
 #include "recorder.h"
 #include "scenario.h"
@@ -11623,7 +11624,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Fishing_Update"); Fishing_Update(world, frameDt, gameInput && alive && !ship.piloted && !Interact_RmbConsumed()); } // (#176)
             if (!loading) { PROFILE_SCOPE("gu: Trapping_Update"); Trapping_Update(world); } // snares (#176)
             // (#822) Q: the off hand's food (eaten, when not full) or consumable (an oxygen canister, a power cell), one at a time
-            if (!loading && gameInput && alive && !GameUI_InventoryOpen() && PlayerInput_BindingPressed(Act::OffHandUse)) {
+            if (!loading && gameInput && alive && !GameUI_InventoryOpen() && !buildTool.active && PlayerInput_BindingPressed(Act::OffHandUse)) {
                 const std::string id = inventory.offHand().id;
                 if (id.empty()) GameUI_Toast("Your off hand is empty: put food or an oxygen canister there (the inventory, beside you)");
                 else if (Survival_IsFood(id) || Survival_IsUsable(id)) { if (!Survival_UseItem(id) && Survival_IsFood(id)) GameUI_Toast("You're not hungry"); }
@@ -12044,6 +12045,7 @@ int main(int argc, char** argv)
         GpuTimer_CpuMark("world+lights");
         if (gameState == 1) Hotbar_Update(world, Interact_FilterRmb(PlayerInput_If(gameInput && alive, PlayerInput_Frame())), ship.piloted); // (#1716: eating, the torch)
         if (gameState == 1) BuildTool_Update(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), !ship.piloted && !Rocket_Boarded() && !player.flyMode && !telescope.active && alive);
+        if (gameState == 1) ShapePicker::Frame(PlayerInput_If(gameInput && alive, PlayerInput_Frame()), buildTool.active, GameFrameTime()); // (#3406) hold Q: the shape picker
         if (gameState == 1 && !loading) Animals_Aim(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); // this frame's camera (#222)
         if (gameState == 1 && !loading) MagicSight_Update(world, std::min(GameFrameTime(), 0.1f), PlayerInput_If(gameInput && alive && !ship.piloted && !GameUI_InventoryOpen(), PlayerInput_Frame())); // (#1249) RAYLIBGAME_MAGIC
         if (gameState == 1 && !loading && alive) MagicDiscovery_Update(world, std::min(GameFrameTime(), 0.1f)); // (#1250) finds, node motes, the Arcane line
@@ -15277,6 +15279,7 @@ int main(int argc, char** argv)
                 rlImGuiBegin();
                 DebugUI_Draw(world);
                 GameUI_Draw(world);
+                if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
                 BugReport_Draw();
                 BugReport_Update();
