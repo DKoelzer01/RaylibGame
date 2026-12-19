@@ -1072,9 +1072,9 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 
 namespace {
 void MachineInteract(Scene& world, const PlayerInput& in) {
+    if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
-    if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1557,6 +1557,8 @@ TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
     EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
     BuildTool_TestAim(7, 3, 2, PartType::Furnace);
     EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace);
+    const PlayerInput in; MachineInteract(UnitTest::FieldOnlyScene(), in); // (#1796) the pin survives MachineInteract
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace); // fails with Count if the guard is not the first line
     BuildTool_TestAimClear();
     EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
 }
