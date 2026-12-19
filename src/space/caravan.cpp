@@ -65,7 +65,10 @@ void Caravan_Save(FILE* f) {
     fprintf(f, "caravan_visit %.3f %.3f %u %llu %.3f %.3f %.3f\n", visitStart, visitEnd, visitId, (unsigned long long)standBody, standLocal.x, standLocal.y, standLocal.z);
     fprintf(f, "caravan_next %.3f\n", nextVisit);
     fprintf(f, "caravan_trades %lld\n", (long long)tradesDone);
-    for (const TradeGoodsEntry& e : goods.goods) fprintf(f, "caravan_good %s %lld\n", e.item.c_str(), (long long)e.stock);
+    // The table in memory holds tier-1 defaults even between visits; only write the stock lines when a visit is active.
+    if (visitEnd > WorldTime()) {
+        for (const TradeGoodsEntry& e : goods.goods) fprintf(f, "caravan_good %s %lld\n", e.item.c_str(), (long long)e.stock);
+    }
 }
 bool Caravan_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "caravan_visit") == 0) {
@@ -139,6 +142,8 @@ void Caravan_SetStandForTests(uint64_t bodyId, DVec3 local) { standBody = bodyId
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include <fstream>
+#include <string>
 
 TEST(Caravan, StockFromTier1Only) {
     Caravan_Reset();
@@ -236,6 +241,38 @@ TEST(Caravan, SaveLoadRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_StandPoint().z, 3.0);
     EXPECT_EQ(Caravan_TradesCompleted(), 1);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
+    Caravan_Reset();
+}
+
+TEST(Caravan, SaveOmitsStockLinesWithoutVisit) {
+    Caravan_Reset(); // tier-1 defaults in memory, visitEnd = -1: no visit
+    const std::string path = UnitTest::ScratchDir() + "/caravan_novisit.sav";
+    FILE* f = fopen(path.c_str(), "w");
+    ASSERT_NE(f, nullptr);
+    Caravan_Save(f);
+    fclose(f);
+    std::string a;
+    {
+        std::ifstream in(path);
+        a.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    Caravan_Reset();
+    f = fopen(path.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Caravan_LoadLine(tok, f);
+    fclose(f);
+    f = fopen(path.c_str(), "w");
+    ASSERT_NE(f, nullptr);
+    Caravan_Save(f);
+    fclose(f);
+    std::string b;
+    {
+        std::ifstream in(path);
+        b.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    EXPECT_EQ(a.find("caravan_good"), std::string::npos);
+    EXPECT_EQ(a, b);
     Caravan_Reset();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
