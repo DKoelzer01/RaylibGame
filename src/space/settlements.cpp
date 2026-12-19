@@ -246,4 +246,22 @@ TEST(Settlements, SaveLoadRoundTrip) {
     EXPECT_DOUBLE_EQ(Settlements_Mood(550006, 2001), 1.0);
     Settlements_Reset();
 }
+
+TEST(Settlements, MalformedSettlementLineRejected) {
+    Settlements_Reset();
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    // one line with too few ids, one with an id too big for unsigned long long
+    fputs("settlement 55 5 2\nsettlement 56 3 1 99999999999999999999999999\n", f);
+    fflush(f);
+    rewind(f);
+    char tok[64];
+    int lines = 0;
+    while (fscanf(f, " %63s", tok) == 1) { EXPECT_TRUE(Settlements_LoadLine(f, tok)) << tok; ++lines; }
+    fclose(f);
+    EXPECT_EQ(lines, 2); // both lines consumed whole, the loop reached the next one
+    EXPECT_EQ(Settlements_Food(55), 0); // rejected: no partial state
+    EXPECT_EQ(Settlements_Food(56), 0);
+    Settlements_Reset();
+}
 #endif
