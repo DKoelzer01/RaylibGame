@@ -366,6 +366,7 @@ struct MsgFluidMismatch { uint32_t tick = 0; uint64_t localHash = 0; };
 struct MsgFluidResyncWant { uint32_t tick = 0; };
 constexpr size_t kNetFluidStatePiece = 64 * 1024; // bytes of resync payload in one FluidState message
 struct MsgFluidState { uint64_t body = 0; uint32_t tick = 0; uint64_t offset = 0, total = 0; std::vector<uint8_t> bytes; };
+constexpr uint64_t kNetFluidStateTotalMax = 64ull * 1024 * 1024; // (#333) largest resync payload total a peer may announce: 64 MiB, 1024x the 64 KiB per-message piece cap kNetFluidStatePiece
 constexpr size_t kNetFluidActionPayloadMax = 4096; // bytes of encoded action in one FluidAction
 struct MsgFluidAction { uint32_t tick = 0; uint32_t seq = 0; uint8_t kind = 0; std::vector<uint8_t> payload; };
 struct MsgGraves { // #804 (at most 256: the nearest matter, and a world with more has bigger problems)

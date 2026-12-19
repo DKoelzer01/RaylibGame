@@ -120,6 +120,16 @@ bool WorldProfile_ParseLine(const std::string& line, WorldProfile& p, std::strin
         else { p.hasSky = true; p.skyHeight = f[0]; p.hazeHeight = f[1]; p.cloudHeight = f[2]; }
         return true;
     }
+
+    if (key == "aerial") {
+        float f;
+        if (v.size() != 1 || !ParsePositive(v[0], f) || f > 8.0f) {
+            error = "aerial is one scale > 0 and <= 8 (1 = today)";
+            return false;
+        }
+        p.hazeViewScale = f;
+        return true;
+    }
     if (key == "biomes") {
         if (v.empty()) { error = "biomes is all or a list of biome names"; return false; }
         if (v.size() == 1 && v[0] == "all") { p.allBiomes = true; p.biomes.clear(); return true; }
@@ -264,6 +274,24 @@ TEST(WorldProfile, ParseLineAcceptsAndRejects) {
     EXPECT_FALSE(WorldProfile_ParseLine("sky 1 2", p, e));
     EXPECT_FALSE(WorldProfile_ParseLine("foliage maybe", p, e));
     EXPECT_FALSE(WorldProfile_ParseLine("colour red", p, e));
+}
+
+// (#3713) the `aerial` key scales the haze view distance; a rejected line keeps the earlier value.
+TEST(WorldProfile, AerialKeyParsesAndDefaultsToOne) {
+    EXPECT_FLOAT_EQ(WorldProfile_Default(BodyKind::Planet, "terra").hazeViewScale, 1.0f);
+    WorldProfile p = WorldProfile_Default(BodyKind::Planet, "z");
+    std::string e;
+    EXPECT_TRUE(WorldProfile_ParseLine("aerial 3", p, e));
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 9", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 0", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 1 2", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
 }
 
 // (#1298) radius and gravity moved from bodies.txt into the world files: the loaded system, and so the lines saves

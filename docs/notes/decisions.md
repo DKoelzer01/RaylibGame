@@ -1719,3 +1719,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
 - #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
   values stay GUESS for tuning.
+
+## Runner: perf budgets and GPU state tracking on demand; the iGPU runner (user, 2026-12-19, #3568, PR #4789)
+- The RTX 2080 SUPER leaves CI (it hosts local models); the `gpu` label moves to an Intel UHD 630 iGPU runner (Mesa, EGL
+  on a /dev/dri render node), which is also the "budget old laptop" perf reference. The GPU water path is gone; CPU only.
+- Perf budgets run only on a dispatch with `perf=true`, at any tier (no full-tier requirement); no schedule or push runs
+  them. GPU state sampling (`gpu_state`) is on demand too; a perf run turns it on. Budgets stay report-only.
+- Limits per GPU vendor; an Intel or unknown-vendor run is never judged against the NVIDIA limits.

@@ -11,7 +11,8 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
     half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
     Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
-    plus the perf budgets, the regression shards, the drawing scenarios and the pose twins); for your own branch, dispatch it: `gh workflow run
+    plus the regression shards, the drawing scenarios and the pose twins); the perf budgets only on demand (`-f perf=true`, any
+    tier), the GPU state sampler only with `-f gpu_state=true` (#3568); for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests here.
     Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) share one `ci-persist` volume; each job takes a
     flock'd slot (`ci-persist/slotN`) with its own out/ and run/ (#1411: shared dirs made join tests stall each other).
@@ -64,8 +65,10 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   too, splitting a GPU span over update code by name (GL_TIME_ELAPSED does not count GPU idle: a CPU-only span reads ~0).
 - **Perf budgets (#1690):** four reference scenes tagged `budget` (`perf/planet-view`, `perf/creatures-60`, `perf/water-shore`,
   `perf/factory-base`: 5 s warm-up, ~20 s on a fixed camera path; metrics "frame mean", "frame p95" and the scene's own cost).
-  The runner's "Perf budgets" step runs them 3 times under `gpu_lock.sh exclusive` and `tools/ci/perf_budgets.sh` judges the
-  medians against `tools/ci/perf_budgets.txt` (runner-only limits: today's median x1.25 for means, x1.35 for p95; 0 = not judged
+  The runner's "Perf budgets" step (a dispatch with `perf=true` only, #3568) runs them 3 times under `gpu_lock.sh exclusive` and
+  `tools/ci/perf_budgets.sh` judges the medians against the GPU vendor's file: `tools/ci/perf_budgets.txt` for NVIDIA,
+  `perf_budgets_<vendor>.txt` otherwise (`perf_budgets_intel.txt` uncalibrated; vendor not known: nothing judged; overrides
+  `PERF_BUDGETS_VENDOR`, `PERF_BUDGETS_FILE`) (runner-only limits: today's median x1.25 for means, x1.35 for p95; 0 = not judged
   yet). Up to 20% over a limit only flags (a warning); more than 20% over blocks once `PERF_BUDGETS_ENFORCE=1` (user ruling
   2026-11-23: the first week is report-only, and the step is `continue-on-error`). A lock timeout reports "not judged". A PR may
   raise a limit in the same diff with a reason. Not done yet: rerunning only the failing scene before failing.

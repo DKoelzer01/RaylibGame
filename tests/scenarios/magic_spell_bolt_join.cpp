@@ -48,6 +48,7 @@ const char* kProgram = "g1/rt,bo,bu/0.0-1,1.0-2";
 struct State {
     NetClient bob;
     double t0 = 0.0, castAt = -1.0;
+    double hitAt = -1.0;
     bool skip = false, sent = false;
     uint64_t net = 0;
     Vector3 at{}, face{}, look{};
@@ -169,8 +170,18 @@ SCENARIO("magic/spell-bolt-join") {
             return false;
         }
         const int i = Idx();
-        c.waitingFor(TextFormat("1 s after the Cast (health lost %.1f, shots %d)", i >= 0 ? S.hp0 - Animals_HealthOf(i) : -1.0f, Projectiles_Count() - S.shots0));
-        if (c.clock - S.castAt < 1.0) return false;
+        const float lost = i >= 0 ? S.hp0 - Animals_HealthOf(i) : 0.0f;
+        c.waitingFor(TextFormat("the hornhide to lose health (lost %.1f, shots %d)", lost, Projectiles_Count() - S.shots0));
+        if (lost < 0.05f) {
+            if (c.clock - S.castAt > 10.0) {
+                c.fail(TextFormat("the bolt never hurt the hornhide within 10 s of the Cast (lost %.1f, shots %d, creature events %d)",
+                                  lost, Projectiles_Count() - S.shots0, Projectiles_Events(ProjEvent::Creature) - S.creatureEvents0));
+                return true;
+            }
+            return false;
+        }
+        if (S.hitAt < 0.0) S.hitAt = c.clock;
+        if (c.clock - S.hitAt < 1.0) return false; // the Burn status' ticks land
         if (!c.check("the hornhide is still there", i >= 0)) return true;
         c.eq("one cast ran on the host", SpellHost_CastsRun(), S.casts0 + 1);
         c.between("creature health lost on the host (Burn 12; the status may add a little)", S.hp0 - Animals_HealthOf(i), 12.0 - 1e-3, 16.0);

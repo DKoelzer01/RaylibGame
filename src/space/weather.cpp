@@ -105,6 +105,15 @@ void Weather_CallRitual(int kind, float seconds) {
     ritualKind = kind;
     ritualUntil = WorldTime() + seconds;
 }
+void Weather_ApplyRitual(WeatherState& w) {
+    if (ritualKind >= 0 && WorldTime() >= ritualUntil) ritualKind = -1;
+    if (ritualKind >= 0) {
+        w.kind = (WeatherKind)ritualKind;
+        w.cloud = ritualKind == 0 ? 0.1f : ritualKind == 1 ? 0.55f : ritualKind == 5 ? 0.4f : ritualKind == 3 ? 0.95f : 0.75f;
+        w.precipitation = ritualKind >= 2 && ritualKind <= 4 ? 0.8f : 0.0f;
+        w.fog = ritualKind == 5 ? 0.9f : 0.0f;
+    }
+}
 const WeatherState& Weather_Here() { return here; }
 bool Weather_StormHere() { return here.kind == WeatherKind::Storm; }
 
@@ -123,13 +132,7 @@ void Weather_Update(Scene& world, float dt, float realDt) {
     }
     { static const int envForce = getenv("RAYLIBGAME_WEATHER_FORCE") ? atoi(getenv("RAYLIBGAME_WEATHER_FORCE")) : -1; if (envForce >= 0) forced = envForce; } // (#1083 captures) 0 clear .. 3 storm (WeatherKind)
     // Ritual call (#1259); Weather_Force below wins.
-    if (ritualKind >= 0 && WorldTime() >= ritualUntil) ritualKind = -1;
-    if (ritualKind >= 0) {
-        target.kind = (WeatherKind)ritualKind;
-        target.cloud = ritualKind == 0 ? 0.1f : ritualKind == 1 ? 0.55f : ritualKind == 5 ? 0.4f : ritualKind == 3 ? 0.95f : 0.75f;
-        target.precipitation = ritualKind >= 2 && ritualKind <= 4 ? 0.8f : 0.0f;
-        target.fog = ritualKind == 5 ? 0.9f : 0.0f;
-    }
+    Weather_ApplyRitual(target);
     if (forced >= 0) {
         target.kind = (WeatherKind)forced;
         target.cloud = forced == 0 ? 0.1f : forced == 1 ? 0.55f : forced == 5 ? 0.4f : forced == 3 ? 0.95f : 0.75f;
@@ -331,5 +334,18 @@ TEST(Weather, RitualYieldsToForce) {
     Weather_Update(w, 25.0f);
     EXPECT_EQ(Weather_Here().kind, WeatherKind::Rain);
     Weather_Force(-1); Weather_CallRitual(-1, 0.0f);
+}
+
+TEST(Weather, RitualOverrideAppliesToState) {
+    Weather_Force(-1);
+    WeatherState w;
+    Weather_ApplyRitual(w);
+    EXPECT_EQ((int)w.kind, (int)WeatherKind::Clear) << "no call: untouched";
+    Weather_CallRitual((int)WeatherKind::Rain, 60.0f);
+    Weather_ApplyRitual(w);
+    EXPECT_EQ(w.kind, WeatherKind::Rain);
+    EXPECT_FLOAT_EQ(w.precipitation, 0.8f);
+    EXPECT_FLOAT_EQ(w.cloud, 0.75f);
+    Weather_CallRitual(-1, 0.0f);
 }
 #endif

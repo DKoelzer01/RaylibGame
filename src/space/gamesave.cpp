@@ -459,6 +459,7 @@ void GameSave_Register() {
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
+        fprintf(f, "world_length %d\n", (int)worldLengthPreset); // (#4284)
         fputs("ladder 1\n", f); // (#1272) written on the new tier ladder: never migrated again
         // Teams and their quest books (#346: quests and tiers are a team's); this game's player is in one (a team of one to
         // start with), and the world's owner is whoever saved it first.
@@ -529,6 +530,7 @@ void GameSave_Register() {
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
+        worldLengthPreset = WorldLength::Normal; // (#4284) a save without the line: normal
         ladderWorld = false; // (#1272) a save without the line: from before the ladder
         playerLoaded = false;
         bodyFramed = false;
@@ -556,6 +558,7 @@ void GameSave_Register() {
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
+            if (strcmp(tok, "world_length") == 0) { int v = 1; if (fscanf(f, " %d", &v) == 1) worldLengthPreset = (WorldLength)std::clamp(v, 0, 2); continue; } // (#4284)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }

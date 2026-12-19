@@ -1770,9 +1770,9 @@ void NetWrite(NetWriter& w, const MsgFluidState& m) {
 }
 bool NetRead(NetReader& r, MsgFluidState& m) {
     m.body = r.varu(); m.tick = r.u32(); m.offset = r.varu(); m.total = r.varu();
-    if (m.offset > m.total) r.ok = false;
+    if (m.offset > m.total || m.total > kNetFluidStateTotalMax) r.ok = false; // (#333) an offset past the end, or a total over the 64 MiB cap, is malformed
     m.bytes = r.blob(kNetFluidStatePiece);
-    if (m.offset + m.bytes.size() > m.total) r.ok = false;
+    if (m.offset <= m.total && m.bytes.size() > m.total - m.offset) r.ok = false; // (#333) subtraction form: offset + size can wrap when offset is near 2^64
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgFluidAction& m) {
@@ -1931,6 +1931,18 @@ TEST(NetProto, FluidMessagesRoundTrip) {
     EXPECT_FALSE(RoundTrip(big, bigb)); // a payload over the cap is malformed
     MsgTerrainEdit te; te.body = 1; te.center = { 10.0, 20.0, 30.0 }; te.radius = 1.0f; te.flags = 1; te.fluidTick = 4242; MsgTerrainEdit teb;
     EXPECT_TRUE(RoundTrip(te, teb)); EXPECT_EQ(teb.fluidTick, 4242u);
+}
+
+TEST(NetProto, FluidStateBoundsRejectedWithoutAlloc) {
+    // (#333) offset + bytes.size() must not wrap: offset UINT64_MAX-1 with a 4-byte payload is malformed
+    MsgFluidState wrap{ 1, 4242, ~0ull - 1, ~0ull, { 1, 2, 3, 4 } }, wb;
+    EXPECT_FALSE(RoundTrip(wrap, wb));
+    // an offset past total is malformed
+    MsgFluidState over{ 1, 4242, 201, 200, { 1, 2, 3, 4 } }, ob;
+    EXPECT_FALSE(RoundTrip(over, ob));
+    // a total over the 64 MiB cap is malformed
+    MsgFluidState huge{ 1, 4242, 0, 64ull * 1024 * 1024 + 1, { 1, 2, 3, 4 } }, hb;
+    EXPECT_FALSE(RoundTrip(huge, hb));
 }
 
 TEST(NetProto, TradeRequestAndResultRoundTrip) {

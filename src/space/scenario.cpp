@@ -760,7 +760,14 @@ int Scenario_Shutdown() {
     // the shared file while this one replaces it.
     const std::string bake = R.scratch + "/world.sav.erosion";
     const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || ErosionBakeCount() > 0)) {
+    // (#4787) Give a cold-baked cache back only when its seed matches: a foreign-seed scenario (world/rivers-diag2875,
+    // seed 2554) must not evict the warm seed-42 cache. #2300's stale-version case is same-seed, so it stays.
+    bool stale = ErosionBakeCount() > 0;
+    if (stale) {
+        uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
+        if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
+    }
+    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
