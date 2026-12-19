@@ -943,12 +943,17 @@ TEST(IpbfSceneE, DynamicsStudy) {
 TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
     if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
-    SolverConfig b;
-    b.blendRate = 1.f / 30;
-    SceneEDyn("blend 0.1-0.4, 1/30", b, &js4);
+    // (#4537) blendRate 1/30 is the default: the A/B varies blend off vs on.
+    SolverConfig bOff;
+    bOff.blendRate = 0.f;
+    SceneEDyn("blend off (blendRate 0)", bOff, &js4);
+    SceneEDyn("blend on (default 1/30)", SolverConfig{}, &js4);
+    // paper damping alone: ApplyDampingTrio (ipbf_solver.h:310) with blend off; the default blend
+    // stays on under the trio otherwise.
     SolverConfig pd;
-    pd.paperDamp = true; pd.dampStarRel = 0.3f;
-    SceneEDyn("paper damping alone 0.3", pd, &js4);
+    ApplyDampingTrio(pd);
+    pd.blendRate = 0.f;
+    SceneEDyn("trio damping, no blend (0.3)", pd, &js4);
 }
 
 // (cost pass) Report only (board 2519/2929, the blend-default check): scene E for 90 s, the outflow over 60-90 s against
@@ -965,13 +970,19 @@ TEST(IpbfSceneE, BlendOutflow90s) {
 TEST(IpbfSceneE, CostKnobsDynamics) {
     if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
-    SolverConfig f;
-    f.search = 3; f.xsphMode = 2; f.laneSum = 1;
-    SolverConfig l = f;
-    l.xsphMode = 1;
+    // (#4537) search 3, xsphMode 1, laneSum 1 are the defaults: vary one knob at a time from
+    // SolverConfig{}, with LegacyConfig() (this file :53, pre-#4210) as the baseline.
+    SceneEDyn("pre-#4210 baseline (legacy)", LegacyConfig(), &js4);
     SceneEDyn("defaults", SolverConfig{}, &js4);
-    SceneEDyn("search 3 + xsph list + lanes", l, &js4);
-    SceneEDyn("search 3 + xsph fused + lanes", f, &js4);
+    SolverConfig s0 = SolverConfig{};
+    s0.search = 0;
+    SceneEDyn("search 0 (grid walk)", s0, &js4);
+    SolverConfig l0 = SolverConfig{};
+    l0.laneSum = 0;
+    SceneEDyn("laneSum 0 (sequential sum)", l0, &js4);
+    SolverConfig x2 = SolverConfig{};
+    x2.xsphMode = 2;
+    SceneEDyn("xsphMode 2 (fused XSPH)", x2, &js4);
 }
 
 // (defaults) scene E 21 s (HeadToHead's end state) on LegacyConfig: pass i's hash 436a04f9e0bd186d (the sorted runs, search 3 and the grid-walk XSPH must not

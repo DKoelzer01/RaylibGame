@@ -86,6 +86,7 @@ namespace {
     float pieceVol = 0.0f, danger = 0.0f, dangerTarget = 0.0f;
     float combatDanger = 0.0f;
     double lastSting = -1e9;
+    std::string lastStingName;
     std::unordered_set<int> biomesSeen;
     bool wentUnder = false;
     char status[160] = "off";
@@ -144,7 +145,16 @@ namespace {
         const int snd = Audio_Sound(name.c_str());
         if (snd < 0) return;
         lastSting = now;
+        lastStingName = name;
         Audio_PlaySound(snd, AudioBus::Music, AudioPriority::Normal, 0.7f, 1.0f);
+    }
+
+    void FormatStatus(double now) {
+        char sting[64];
+        if (lastSting <= -1e8) snprintf(sting, sizeof sting, "; sting none");
+        else snprintf(sting, sizeof sting, "; sting %s (%.0f s ago)", lastStingName.c_str(), std::max(0.0, now - lastSting));
+        snprintf(status, sizeof status, "%s; next in %.0f s; danger %.2f%s", current >= 0 ? table.pieces[current].name.c_str() : "silence",
+                 std::max(0.0, nextAt - now), danger, sting);
     }
 }
 
@@ -214,8 +224,7 @@ void Music_Update(Scene& world, float dt) {
         Audio_EmitterSetVolume(pieceEmitter, 0.7f * pieceVol);
         if (now >= endsAt) { Stop(); nextAt = Music_NextAfter(now, u01(rng)); }
     }
-    snprintf(status, sizeof status, "%s; next in %.0f s; danger %.2f", current >= 0 ? table.pieces[current].name.c_str() : "silence",
-             std::max(0.0, nextAt - now), danger);
+    FormatStatus(now);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -254,6 +263,20 @@ TEST(Music, RareSchedule) {
     EXPECT_LE(Music_FirstAt(100.0, 1.0f), 460.0);
     EXPECT_GE(Music_NextAfter(1000.0, 0.0f), 1600.0); // at least 10 minutes of silence after a piece
     EXPECT_LE(Music_NextAfter(1000.0, 1.0f), 2200.0); // at most 20
+}
+
+TEST(Music, StatusShowsTheLastSting) {
+    const std::string savedName = lastStingName;
+    const double savedT = lastSting;
+    lastStingName.clear(); lastSting = -1e9; current = -1; nextAt = 1500.0; danger = 0.5f;
+    FormatStatus(1000.0);
+    EXPECT_STREQ(Music_Status(), "silence; next in 500 s; danger 0.50; sting none");
+    lastStingName = "music_discovery"; lastSting = 995.0;
+    FormatStatus(1000.0);
+    const std::string s = Music_Status();
+    EXPECT_NE(s.find("sting music_discovery (5 s ago)"), std::string::npos);
+    EXPECT_LT(s.size(), sizeof status);
+    lastStingName = savedName; lastSting = savedT;
 }
 
 TEST(Music, CombatDangerMapping) {
