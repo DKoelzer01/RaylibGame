@@ -21,7 +21,7 @@ bool PtLlm_WriteFile(const std::string& path, const std::string& text) {
     return n == text.size();
 }
 
-PtLlmReply PtLlm_Call(const std::string& url, const std::string& bodyFile, int timeoutS) {
+static PtLlmReply PtLlm_CallCore(const std::string& url, const std::string& bodyFile, const std::string& headerFile, int timeoutS) {
     PtLlmReply r;
     const auto t0 = std::chrono::steady_clock::now();
     const char* o = getenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
@@ -36,6 +36,9 @@ PtLlmReply PtLlm_Call(const std::string& url, const std::string& bodyFile, int t
 #endif
         cmd += " -s -S -m " + std::to_string(timeoutS);
         cmd += " -H \"Content-Type: application/json\"";
+        if (!headerFile.empty()) {
+            cmd += " -H @\"" + headerFile + "\"";
+        }
         cmd += " --data-binary @\"" + bodyFile + "\"";
         cmd += " \"" + url + "\""; // paths quoted; no 2>&1: curl -S stderr goes to the console, fine
     }
@@ -73,6 +76,52 @@ PtLlmReply PtLlm_Call(const std::string& url, const std::string& bodyFile, int t
     }
     r.ok = true;
     return r;
+}
+
+PtLlmReply PtLlm_Call(const std::string& url, const std::string& bodyFile, int timeoutS) {
+    return PtLlm_CallCore(url, bodyFile, "", timeoutS);
+}
+
+bool PtLlm_CallAuth(const std::string& url, const std::string& bodyFile, const std::string& keyFile, int timeoutS, std::string& reply, std::string& err) {
+    std::string key;
+    FILE* f = fopen(keyFile.c_str(), "rb");
+    if (f) {
+        char buf[256];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) key.append(buf, n);
+        fclose(f);
+    }
+
+    size_t start = 0;
+    size_t end = key.size();
+    while (start < end && (key[start] == ' ' || key[start] == '\t' || key[start] == '\r' || key[start] == '\n')) start++;
+    while (end > start && (key[end - 1] == ' ' || key[end - 1] == '\t' || key[end - 1] == '\r' || key[end - 1] == '\n')) end--;
+    std::string trimmedKey = key.substr(start, end - start);
+
+    if (!f || trimmedKey.empty()) {
+        err = "llm key file missing: " + keyFile;
+        return false;
+    }
+
+    std::string headerPath = bodyFile + ".authheader";
+    if (!PtLlm_WriteFile(headerPath, "Authorization: Bearer " + trimmedKey + "\n")) {
+        std::remove(headerPath.c_str());
+        err = "could not write auth header file";
+        return false;
+    }
+
+    PtLlmReply r = PtLlm_CallCore(url, bodyFile, headerPath, timeoutS);
+    std::remove(headerPath.c_str());
+
+    if (r.ok) {
+        reply = r.body;
+        err.clear();
+        return true;
+    } else {
+        reply.clear();
+        err = r.error;
+        return false;
+    }
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -141,5 +190,50 @@ TEST(PtLlm, EmptyReply) {
     UnsetLlmCmd();
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(r.error, "empty reply");
+}
+
+TEST(PtLlm, CallAuthSendsKeyHeader) {
+#ifdef _WIN32
+    GTEST_SKIP() << "type quoting is awkward";
+#else
+    const std::string body = UnitTest::ScratchDir() + "/auth-body.json";
+    const std::string key = UnitTest::ScratchDir() + "/auth-key.txt";
+    ASSERT_TRUE(PtLlm_WriteFile(body, "{}"));
+    ASSERT_TRUE(PtLlm_WriteFile(key, " sk-test-123 \n"));
+
+    std::string cmd = "cat \"" + body + ".authheader\"";
+    SetLlmCmd(cmd.c_str());
+
+    std::string reply, err;
+    bool ok = PtLlm_CallAuth("http://127.0.0.1:1/v1/chat/completions", body, key, 5, reply, err);
+    UnsetLlmCmd();
+
+    ASSERT_TRUE(ok);
+    EXPECT_NE(reply.find("Authorization: Bearer sk-test-123"), std::string::npos);
+
+    FILE* f = fopen((body + ".authheader").c_str(), "rb");
+    EXPECT_EQ(f, nullptr);
+    if (f) fclose(f);
+
+    std::remove(body.c_str());
+    std::remove(key.c_str());
+#endif
+}
+
+TEST(PtLlm, CallAuthMissingOrEmptyKeyFile) {
+    const std::string body = UnitTest::ScratchDir() + "/auth-body2.json";
+    const std::string key = UnitTest::ScratchDir() + "/no-such-key.txt";
+    ASSERT_TRUE(PtLlm_WriteFile(body, "{}"));
+
+    std::string reply, err;
+    EXPECT_FALSE(PtLlm_CallAuth("http://127.0.0.1:1/v1/chat/completions", body, key, 5, reply, err));
+    EXPECT_EQ(err, "llm key file missing: " + key);
+
+    ASSERT_TRUE(PtLlm_WriteFile(key, "  \n"));
+    EXPECT_FALSE(PtLlm_CallAuth("http://127.0.0.1:1/v1/chat/completions", body, key, 5, reply, err));
+    EXPECT_EQ(err, "llm key file missing: " + key);
+
+    std::remove(body.c_str());
+    std::remove(key.c_str());
 }
 #endif

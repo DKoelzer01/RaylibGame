@@ -1,0 +1,26 @@
+Write exactly one structure plan, as plan text: one keyword per line, nothing else. No code fences, no commentary.
+plan 1
+the format version; always 1.
+name <text>
+a name of at most 60 characters, plain words.
+kind ruin|camp
+"ruin" (abandoned, decayed, lootable) or "camp" (a small lived-in site).
+biomes <Biome> <Biome> ...
+one or more biome names, each spelled as the game writes it: Meadow, Forest, Desert, Taiga.
+style <wallMat> <floorMat>
+two material names from the game's material list, walls first, floor second.
+footprint <w> <h>
+the outer footprint of the whole plan, in metres (numbers only, no unit suffix). At most 28 28 for a ruin, 24 24 for a camp.
+floors <n>
+how many floors, 1 to 3.
+roof none|flat
+"none" (open to the sky) or "flat".
+story <key> "<text>"
+one line of flavour text of 10 to 160 characters, in quotes.
+room <id> <floor> <w> <h> <tag>
+one line per room. The id is a single letter from 'a' upward, used once. The floor counts up from 0. w and h are the room's outer size in metres, walls included, 4 to 12. The tag is entry, hall, storage, sleeping, shrine or hearth.
+link <a> <b> <type>
+one line per connection. a and b are room ids, or the word "outside" for the plan's outer doors. The type is door, open, gate or ladder (a ladder joins two floors).
+loot <room> <table>
+one line per loot spot: a room id and a loot table name from the game's loot list.
+Rules the plan is checked against: room ids are single letters from 'a'; the first room, tagged entry, is where you arrive; every room must be reachable from outside through the links; a ruin needs at least one loot; the whole plan stays under a part budget of 360 parts (ruin) or 160 parts (camp).

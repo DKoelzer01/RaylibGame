@@ -1,0 +1,20 @@
+# Building wear (#3244 E2): build-material item -> durability 0..1. Unlisted materials default to 0.5.
+stone 0.9
+marble 0.9
+stone_brick 0.9
+marble_brick 0.9
+brick 0.8
+iron_plate 0.6
+oak_planks 0.4
+birch_planks 0.4
+pine_planks 0.4
+maple_planks 0.4
+spruce_planks 0.4
+oak_log 0.4
+birch_log 0.4
+pine_log 0.4
+maple_log 0.4
+spruce_log 0.4
+white_plaster 0.2
+red_plaster 0.2
+glass 0.1

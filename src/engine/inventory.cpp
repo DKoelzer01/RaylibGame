@@ -25,7 +25,11 @@ namespace {
 // ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
 // placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
-    return !IsShape(t) && t != PartType::ValleyRoof && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
+    // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
+    // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
+    return !IsShape(t) && t != PartType::ValleyRoof
+        && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
+        && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
 } // namespace
 
@@ -920,6 +924,20 @@ TEST(ItemDBPartCost, BuildMaterialStaysResource) {
     ASSERT_STREQ(item, "stone_brick") << "ValleyRoof is costed in build material 0";
     ASSERT_NE(db.find(item), nullptr);
     EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "a build piece's cost item must not become a Block";
+}
+
+// (#3244 E1) The five material-costed decoration pieces are not placeable block items: their default cost item
+// (stone_brick) must stay a Resource, like ValleyRoof (#3727), or the chisel refund truncates to zero.
+TEST(ItemDBPartCost, DecorPiecesStayResource) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const PartType types[] = { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall };
+    for (const PartType t : types) {
+        const char* item = PartCostItem(t);
+        ASSERT_STREQ(item, "stone_brick") << "the default cost item of a material-costed piece";
+        ASSERT_NE(db.find(item), nullptr);
+        EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "stone_brick must stay a Resource (#3727)";
+    }
 }
 
 TEST(ItemDBData, EveryRecipeItemResolves) {
