@@ -1536,12 +1536,11 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     return RiftRepairResult::Repaired;
 }
 
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 local, float range, Inventory& inv, std::string& missing) {
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
     Ensure();
     missing.clear();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!pf) return RiftRepairResult::NotNear;
-    const Vector3 start = StartOf(*pf, body.seed);
     int k = -1; float best = range;
     for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
     if (k < 0) return RiftRepairResult::NotNear;
@@ -2211,8 +2210,8 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     const Site e0 = RiftEnd(*pf, start, 0, "riftinteract");
     ASSERT_TRUE(e0.any);
     const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
-    EXPECT_EQ(Structures_InteractRift(world, body, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
-    EXPECT_EQ(Structures_InteractRift(world, body, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
     EXPECT_TRUE(missing.find("ancient_relic") != std::string::npos) << missing;
     int riftSet = -1;
     for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
@@ -2221,9 +2220,9 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
     for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
     for (const auto& nv : need) inv.add(nv.first, nv.second);
-    EXPECT_EQ(Structures_InteractRift(world, body, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
-    EXPECT_EQ(Structures_InteractRift(world, body, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
     repairedEnds.clear();
 }
 #endif

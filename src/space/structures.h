@@ -60,9 +60,9 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
 enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
-// (Structures_RepairRift; start = the body's StartOf). NotNear: no end in range. `missing` (out): for MissingPieces,
+// (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
 // each cost the inventory falls short of, "<item> x<count>", joined by ", ".
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 local, float range, Inventory& inv, std::string& missing);
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };

@@ -1106,7 +1106,9 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAim.part < 0 && in.enabled && ((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) {
         std::string missing;
         const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
-        switch (Structures_InteractRift(world, *body, me, 30.0f, inventory, missing)) {
+        Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
+        if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
+        switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
         case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
